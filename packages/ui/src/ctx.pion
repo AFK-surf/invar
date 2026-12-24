@@ -502,8 +502,14 @@ pub struct Ctx {
   mut ime_session_told : Int
   mut ime_session_focus : Int
   mut ime_session_editor : Option[EditorState]
+  // (a key catcher's session: the catcher, held here as its node may be gone by the time the session ends)
+  mut ime_session_catcher : Option[Catcher]
   // fields whose composing a session's end let go of, their readers told once the host is told (Ctx::sync_ime)
   mut ime_orphans_owed : Array[EditorState]
+  mut ime_catchers_owed : Array[Catcher]
+  // told as another editor or key catcher comes to stand under the id that has the focus, the focus not moved
+  // (Ctx::typed_in_put): what follows what the focus is on reads it with the focus's own (window_composing)
+  typed_in_put_sig : signals::Signal[Int]
   mut ime_session_editor_rev : Int
   mut ime_session_was_secret : Bool
   mut t_build : Double
@@ -782,7 +788,10 @@ fn Ctx::new() -> Ctx {
     ime_session_told: 0,
     ime_session_focus: 0,
     ime_session_editor: Option::None,
+    ime_session_catcher: Option::None,
     ime_orphans_owed: [],
+    ime_catchers_owed: [],
+    typed_in_put_sig: signals::signal(0),
     ime_session_editor_rev: 0,
     ime_session_was_secret: false,
     t_build: 0.0,

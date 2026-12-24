@@ -1,0 +1,324 @@
+// window_composing: whether an input method is composing in a window, whatever in it is typed into; told as it begins
+// and as it ends alone, and never left true by what was composed in going away.
+
+import "signals"
+import "view"
+
+///|
+/// What is typed into: a field, a document, a key catcher.
+let wc_kinds : Array[String] = ["field", "document", "catcher"]
+
+///|
+struct WcRig {
+  t : Tester
+  field : Field
+  doc : DocSurface
+  kc : signals::Ref[Option[view::View]]
+  seen : Array[Bool]
+  // (each run of what reads it, the same answer again too)
+  runs : signals::Ref[Int]
+  stop : () -> Unit
+  shown : signals::Signal[Bool]
+  modal : signals::Signal[Bool]
+}
+
+///|
+/// A window with one of each, what reads window_composing beside them, and a modal layer to put over them all.
+fn wc_rig() -> WcRig {
+  let f = Field::new(text="甲")
+  let h = TestDocHarness::new([("b0", "乙")])
+  let ds = DocSurface::new(h.make_model())
+  let kc : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let seen : Array[Bool] = []
+  let shown = signals::signal(true)
+  let modal = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.reacts(fn() { window_composing() }, fn(on) { seen.push(on) })
+      root.show(fn() { shown.get() }, fn(b : view::View) { wc_build(b, f, ds, kc) }, at_once=true)
+      root.show(fn() { modal.get() }, fn(m : view::View) {
+        m.over(true).width(200.0).height(100.0).modal(true) |> ignore
+      }, at_once=true)
+    },
+    w=420.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  t.draw()
+  let runs = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    window_composing() |> ignore
+    runs.v = runs.v + 1
+  })
+  WcRig::{ t, field: f, doc: ds, kc, seen, runs, stop, shown, modal }
+}
+
+///|
+fn wc_build(b : view::View, f : Field, ds : DocSurface, kc : signals::Ref[Option[view::View]]) -> Unit {
+  field(b, f, max_lines=1, label="field").width(180.0).height(36.0) |> ignore
+  let doc = doc_surface(b, ds)
+  doc.box(fn(x : view::View) { doc_block(x, ds, "b0", fn() { "乙" }) |> ignore })
+  kc.v = Some(key_catcher_node(b, "catcher", fn(_k) { () }, fn(v) { v.width(120.0).height(40.0) |> ignore }))
+}
+
+///|
+fn WcRig::focus(self : WcRig, kind : String) -> Unit {
+  match kind {
+    "field" => self.field.focus()
+    "document" => self.doc.focus()
+    _ => key_catcher_focus_set(mwf_get_view(self.kc, "kc"), true)
+  }
+}
+
+///|
+/// `kind` with the focus, composing `ni`: what reads it told so once.
+fn WcRig::composes(self : WcRig, kind : String) -> Unit {
+  self.focus(kind)
+  self.t.draw()
+  self.seen.clear()
+  self.runs.v = 0
+  debug_assert(!window_composing(), "\{kind}: the focus alone composes nothing")
+  self.t.compose("n")
+  self.t.compose("ni")
+  self.t.frame()
+  debug_assert(window_composing(), "\{kind}: composing")
+  debug_assert(self.seen == [true], "\{kind}: told as it begins, not at each letter: \{mwf_bools(self.seen)}")
+  debug_assert(self.runs.v == 1, "\{kind}: what reads it run once, not at each letter: \{self.runs.v}")
+}
+
+///|
+/// It ended (`how`): false, and what reads it told so once.
+fn WcRig::ended(self : WcRig, how : String) -> Unit {
+  debug_assert(!window_composing(), "\{how}: composing no more")
+  debug_assert(self.seen == [true, false], "\{how}: told once as it ends: \{mwf_bools(self.seen)}")
+  debug_assert(self.runs.v == 2, "\{how}: what reads it run once as it ends: \{self.runs.v}")
+}
+
+///|
+/// Each kind in a window of its own, composing, then `how` done to it: over.
+fn wc_each(how : String, end : (WcRig, String) -> Unit) -> Unit {
+  for kind in wc_kinds {
+    let r = wc_rig()
+    r.composes(kind)
+    end(r, kind)
+    r.ended("\{kind}, \{how}")
+    r.stop()
+    r.t.dispose()
+  }
+}
+
+test "window composing: false once what is composed is committed" {
+  wc_each("committed", fn(r, _k) { r.t.type_text("你") })
+}
+
+test "window composing: false once the input method cancels" {
+  wc_each("cancelled", fn(r, _k) { r.t.compose("") })
+}
+
+test "window composing: false as the focus is let go" {
+  wc_each("the focus let go", fn(r, _k) { r.t.ctx().blur() })
+}
+
+test "window composing: false as what composes is taken out of the window" {
+  wc_each("its node gone", fn(r, _k) {
+    r.shown.set(false)
+    r.t.frame()
+  })
+}
+
+test "window composing: false under a modal layer" {
+  wc_each("a modal layer over it", fn(r, _k) {
+    r.modal.set(true)
+    r.t.frame()
+  })
+}
+
+test "window composing: false once the person puts the keyboard away" {
+  wc_each("the keyboard put away", fn(r, _k) { on_text(text_keyboard_gone, "", 0, 0) })
+}
+
+test "window composing: false once the host's view of its input method is made anew" {
+  wc_each("made anew", fn(r, _k) { on_text(text_ime_resync, "", 0, 0) })
+}
+
+test "window composing: the focus straight from one that composes to another is false, then as the other composes" {
+  for from in wc_kinds {
+    for to in wc_kinds {
+      if from != to {
+        let r = wc_rig()
+        r.composes(from)
+        r.focus(to)
+        r.ended("\{from} to \{to}")
+        r.t.draw()
+        r.t.compose("hao")
+        debug_assert(window_composing() && r.seen == [true, false, true], "\{from} to \{to}: as the other composes: \{mwf_bools(r.seen)}")
+        r.t.compose("")
+        debug_assert(!window_composing() && r.seen == [true, false, true, false], "\{from} to \{to}: ended there: \{mwf_bools(r.seen)}")
+        r.stop()
+        r.t.dispose()
+      }
+    }
+  }
+}
+
+test "window composing: a field that composes without the focus is not someone composing" {
+  let r = wc_rig()
+  r.field.compose("ni")
+  debug_assert(r.field.composing() && !window_composing(), "a draft the app shows as composed, no focus on it")
+  r.stop()
+  r.t.dispose()
+}
+
+test "window composing: an old view's editor given another Field while it has the focus is followed to it" {
+  let a = Field::new(text="甲")
+  let b = Field::new(text="乙")
+  let second = signals::signal(false)
+  let seen : Array[Bool] = []
+  let t = Tester::new(fn(c : Ctx) {
+    c.editor("draft", field=if second.get() { b } else { a }) |> ignore
+  })
+  t.draw()
+  let stop = signals::effect(fn() { seen.push(window_composing()) })
+  t.ctx().focus_editor("draft")
+  t.draw()
+  second.set(true)
+  t.draw()
+  t.compose("ni")
+  debug_assert(b.composing() && !a.composing(), "the second is typed into")
+  debug_assert(seen == [false, true], "followed to the second: \{mwf_bools(seen)}")
+  t.compose("")
+  debug_assert(seen == [false, true, false], "and as it ends: \{mwf_bools(seen)}")
+  stop()
+  t.dispose()
+}
+
+test "window composing: each window its own, and a closed one false" {
+  for kind in wc_kinds {
+    let main = wc_rig()
+    let f = Field::new(text="丙")
+    let h = TestDocHarness::new([("b0", "乙")])
+    let ds = DocSurface::new(h.make_model())
+    let kc : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let seen : Array[Bool] = []
+    let late = signals::signal(false)
+    let late_seen : Array[Bool] = []
+    set_window_tree(fn(_wid : Int, _what : String) {
+      fn(root : view::View) {
+        root.reacts(fn() { window_composing() }, fn(on) { seen.push(on) })
+        wc_build(root, f, ds, kc)
+        root.show(fn() { late.get() }, fn(b : view::View) {
+          b.reacts(fn() { window_composing() }, fn(on) { late_seen.push(on) })
+        })
+      }
+    })
+    let wid = mwf_open_sec(main.t, "sec")
+    // (one the app keeps past the window)
+    let outlives : Array[Bool] = []
+    let stop = signals::ref_new(fn() { () })
+    main.t.in_window(wid, fn() { stop.v = signals::effect(fn() { outlives.push(window_composing()) }) })
+    main.composes(kind)
+    debug_assert(seen == [false], "\{kind}: the second window hears nothing of the first: \{mwf_bools(seen)}")
+    // (a reader of the second window's made by what the first sets: its own window's still)
+    late.set(true)
+    debug_assert(late_seen == [false], "\{kind}: made from the first window, its own window's: \{mwf_bools(late_seen)}")
+    main.t.in_window(wid, fn() {
+      match kind {
+        "field" => f.focus()
+        "document" => ds.focus()
+        _ => key_catcher_focus_set(mwf_get_view(kc, "kc"), true)
+      }
+    })
+    main.t.draw()
+    main.t.in_window(wid, fn() { main.t.compose("hao") })
+    debug_assert(seen == [false, true] && late_seen == [false, true], "\{kind}: the second composes: \{mwf_bools(seen)} \{mwf_bools(late_seen)}")
+    main.t.compose("")
+    main.ended("\{kind}, the first alone")
+    debug_assert(seen == [false, true], "\{kind}: the second goes on: \{mwf_bools(seen)}")
+    // (the first composing again as the second closes: what reads the closed one must not take the first's for its own)
+    main.t.compose("ma")
+    let gen = window_live_gen.get(wid).unwrap_or(0)
+    let kept = window_composing_said.entries.length()
+    window_close_here(wid)
+    debug_assert(window_composing_said.entries.length() == kept - 1, "\{kind}: nothing kept of the closed window")
+    let was = logical_window_now.v
+    logical_window_now.v = Some((wid, gen, gen))
+    let after = window_composing()
+    logical_window_now.v = was
+    debug_assert(!after && window_composing(), "\{kind}: false for the closed window, the first composing on")
+    debug_assert(main.seen == [true, false, true], "\{kind}: the first told nothing of it: \{mwf_bools(main.seen)}")
+    debug_assert(outlives == [false, true, false], "\{kind}: what outlives the closed window told so: \{mwf_bools(outlives)}")
+    (stop.v)()
+    main.stop()
+    main.t.dispose()
+  }
+}
+
+test "window composing: first read in a window by what another window's event makes, it is its own window's" {
+  let main = wc_rig()
+  let f = Field::new(text="丙")
+  let late = signals::signal(false)
+  let seen : Array[Bool] = []
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      field(root, f, max_lines=1, label="field").width(180.0).height(36.0) |> ignore
+      root.show(fn() { late.get() }, fn(b : view::View) {
+        b.reacts(fn() { window_composing() }, fn(on) { seen.push(on) })
+      }, at_once=true)
+    }
+  })
+  let wid = mwf_open_sec(main.t, "sec")
+  main.composes("field")
+  late.set(true)
+  main.t.draw()
+  debug_assert(seen == [false], "not the first window's: \{mwf_bools(seen)}")
+  main.t.in_window(wid, fn() {
+    f.focus()
+    main.t.compose("hao")
+  })
+  debug_assert(seen == [false, true], "told of its own: \{mwf_bools(seen)}")
+  // (its field written by the app with the first window in place, which goes on composing: worked out in its own window)
+  f.set("丁")
+  debug_assert(!f.composing() && seen == [false, true, false], "its own ended: \{mwf_bools(seen)}")
+  debug_assert(window_composing() && main.seen == [true], "the first goes on: \{mwf_bools(main.seen)}")
+  window_close_here(wid)
+  main.stop()
+  main.t.dispose()
+}
+
+test "window composing: what outlives a window closed on an old view's editor composing is told it ended" {
+  let f = Field::new(text="丙")
+  let t = Tester::tree(fn(_r : view::View) { () }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      old(root, fn(c : Ctx) { c.editor("draft", field=f) |> ignore }).width(300.0).height(80.0) |> ignore
+    }
+  })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  let seen : Array[Bool] = []
+  let stop = signals::ref_new(fn() { () })
+  t.in_window(wid, fn() {
+    stop.v = signals::effect(fn() { seen.push(window_composing()) })
+    f.focus()
+  })
+  t.draw()
+  t.in_window(wid, fn() { t.compose("ni") })
+  debug_assert(seen == [false, true], "the old view's editor composes: \{mwf_bools(seen)}")
+  window_close_here(wid)
+  debug_assert(seen == [false, true, false], "told as its window closes: \{mwf_bools(seen)}")
+  (stop.v)()
+  t.dispose()
+}
+
+test "window composing: nothing is made or worked out where nothing reads it" {
+  let f = Field::new(text="甲")
+  let t = Tester::tree(fn(root : view::View) { field(root, f, max_lines=1, label="field") |> ignore })
+  let had = window_composing_said.entries.length()
+  t.draw()
+  f.focus()
+  t.compose("ni")
+  t.frame()
+  debug_assert(window_composing_said.entries.length() == had, "no reader, nothing made for the window")
+  debug_assert(f.st.said_composing is Option::None, "nor anything followed of the field")
+  t.dispose()
+}

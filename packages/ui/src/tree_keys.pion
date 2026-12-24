@@ -43,7 +43,8 @@ pub fn key_catcher_node(parent : view::View, label : String, keys : (KeyIn) -> U
 }
 
 ///|
-/// The input method's current uncommitted preedit text for key catcher `v` (`""` when none), tracked reactively.
+/// The input method's current uncommitted preedit text for key catcher `v` (`""` when none: let go of, sent nowhere, as
+/// the catcher loses the focus or a modal layer covers it), tracked reactively.
 pub fn key_catcher_composing(v : view::View) -> String {
   let out = signals::ref_new("")
   let _ = run_view_window_if_live(v, fn() {

@@ -2054,3 +2054,17 @@ let ime_said : WindowSlot[Double] = WindowSlot::new(
 let ime_up : WindowSlot[signals::Computed[Bool]] = WindowSlot::new(fn() {
   signals::computed(fn(_) { ime_said.get() > 0.0 }, same=fn(a, b) { a == b }, loc="device.pion:639:40")
 })
+
+// (made as window_composing is first read in a window, worked out again only as what it read changes)
+let window_composing_said : WindowSlot[signals::Computed[Bool]] = WindowSlot::new(fn() {
+  // (what reads it may outlive the window, an effect of the app's: told as the window closes, false from then on)
+  let inst = reactive_window_inst_id()
+  let open = signals::signal(window_inst_is_live_or_closing(inst))
+  if open.untracked() {
+    register_window_instance_cleanup(inst, window_composing_close_id, fn() { open.set(false) })
+  }
+  signals::computed(fn(_) { open.get() && reactive_window_read_bool(window_composing_here) })
+})
+
+// (its place among a window's cleanups, beside the slots': window_slot_seq counts up from 1)
+let window_composing_close_id : Int = -1

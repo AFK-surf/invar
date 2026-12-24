@@ -3903,6 +3903,7 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
       _ => ()
     }
     if c.editors.contains(c.focus) || c.dev.catchers.contains(c.focus) {
+      catcher_commit_composing(c)
       c.blur()
       h_request_frame()
     }

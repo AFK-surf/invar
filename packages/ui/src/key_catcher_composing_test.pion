@@ -1,0 +1,155 @@
+// What a key catcher's input method composes, once the catcher is left: let go of as a field's is (the host's input
+// method told so, nothing sent), so neither key_catcher_composing nor what draws it (a terminal's cursor) keeps it.
+
+import "hostapi"
+import "signals"
+import "utf16"
+import "view"
+
+///|
+struct KccRig {
+  t : Tester
+  kc : view::View
+  told : Array[KeyIn]
+  seen : Array[String]
+  shown : signals::Signal[Bool]
+  modal : signals::Signal[Bool]
+  field : Field
+}
+
+///|
+/// A window with a terminal typed into through a key catcher, a field beside it and a modal layer to put over both.
+fn kcc_rig(platform~ : Int = 0) -> KccRig {
+  let told : Array[KeyIn] = []
+  let seen : Array[String] = []
+  let shown = signals::signal(true)
+  let modal = signals::signal(false)
+  let f = Field::new(text="甲")
+  let kc_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let term_ref : signals::Ref[Option[hostapi::Terminal]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let term = hostapi::Terminal::open(20, 3)
+      match term {
+        Some(it) => it.write(utf16::encode_utf8("$ "))
+        Option::None => panic("no terminal opened")
+      }
+      term_ref.v = term
+      root.show(fn() { shown.get() }, fn(b : view::View) {
+        kc_ref.v = Some(
+          key_catcher_node(b, "terminal", fn(k) { told.push(k) }, fn(v) {
+            v.width(300.0).height(80.0) |> ignore
+            terminal_grid(
+              v, fn() { term }, fn() { 0 }, fn() { 14.0 }, fn() { 18.0 }, fn() { (4.0, 4.0) },
+              fn() { key_catcher_focused(v) }, fn() { key_catcher_composing(v) },
+            ).fill() |> ignore
+          }),
+        )
+      }, at_once=true)
+      field(root, f, max_lines=1, label="beside").width(180.0).height(36.0) |> ignore
+      root.show(fn() { modal.get() }, fn(m : view::View) {
+        m.over(true).width(200.0).height(100.0).modal(true) |> ignore
+      }, at_once=true)
+    },
+    w=400.0,
+    h=300.0,
+    platform=platform,
+  )
+  t.draw()
+  let kc = match kc_ref.v { Some(v) => v, Option::None => panic("no catcher made") }
+  kc.reacts(fn() { key_catcher_composing(kc) }, fn(s) { seen.push(s) })
+  key_catcher_focus_set(kc, true)
+  t.draw()
+  KccRig::{ t, kc, told, seen, shown, modal, field: f }
+}
+
+///|
+/// Whether the terminal draws what is composed at its cursor: the ground it puts under those words.
+fn KccRig::drawn(self : KccRig) -> Bool {
+  for r in self.t.drawn_rects() {
+    if r.4 == 0x252830F8L { return true }
+  }
+  false
+}
+
+///|
+/// It composes `ni`, drawn at the terminal's cursor.
+fn KccRig::composes(self : KccRig) -> Unit {
+  self.t.compose("ni")
+  self.t.frame()
+  debug_assert(key_catcher_composing(self.kc) == "ni", "the catcher composes ni")
+  debug_assert(self.drawn(), "ni drawn at the terminal's cursor")
+}
+
+///|
+/// Left (`how`): nothing composed any more, what reads it told so once, nothing drawn, nothing typed into the terminal,
+/// and the host's input method told to let go of it (`gos`: how often it had been before).
+fn KccRig::left(self : KccRig, how : String, gos : Int) -> Unit {
+  self.t.frame()
+  debug_assert(key_catcher_composing(self.kc) == "", "\{how}: nothing composed, got \{key_catcher_composing(self.kc)}")
+  debug_assert(self.seen == ["", "ni", ""], "\{how}: its reader told once: \{mwf_strs(self.seen)}")
+  debug_assert(!self.drawn(), "\{how}: ni no longer drawn")
+  debug_assert(self.told.is_empty(), "\{how}: nothing uncommitted is typed")
+  debug_assert(self.t.ime_let_go() == gos + 1, "\{how}: the host's input method told to let go: \{self.t.ime_let_go() - gos}")
+}
+
+test "key catcher composing: the focus to a field lets go of what it composes, as a field's" {
+  let r = kcc_rig()
+  r.composes()
+  let gos = r.t.ime_let_go()
+  r.field.focus()
+  debug_assert(key_catcher_composing(r.kc) == "", "let go of as the focus moves, no frame waited for")
+  r.left("to a field", gos)
+  // (what the input method sends from now on is the field's)
+  r.t.compose("hao")
+  debug_assert(key_catcher_composing(r.kc) == "" && r.field.composing(), "the next words composed are the field's")
+  r.t.dispose()
+}
+
+test "key catcher composing: the focus let go lets go of what it composes" {
+  let r = kcc_rig()
+  r.composes()
+  let gos = r.t.ime_let_go()
+  key_catcher_focus_set(r.kc, false)
+  r.left("no focus", gos)
+  r.t.dispose()
+}
+
+test "key catcher composing: a modal layer over it lets go of what it composes, and it composes anew once that goes" {
+  let r = kcc_rig()
+  r.composes()
+  let gos = r.t.ime_let_go()
+  r.modal.set(true)
+  r.t.frame()
+  r.left("under a modal layer", gos)
+  r.modal.set(false)
+  r.t.frame()
+  key_catcher_focus_set(r.kc, true)
+  r.t.compose("hao")
+  debug_assert(key_catcher_composing(r.kc) == "hao", "it composes again, got \{key_catcher_composing(r.kc)}")
+  r.t.dispose()
+}
+
+test "key catcher composing: its node gone as a field takes the focus lets go of what it composes" {
+  let r = kcc_rig()
+  r.composes()
+  let gos = r.t.ime_let_go()
+  // (its node gone first, the field given the focus with no frame between: the catcher known only by its session)
+  r.shown.set(false)
+  r.field.focus()
+  r.t.frame()
+  debug_assert(r.field.focused() && r.t.ime_let_go() == gos + 1, "the host's input method told to let go: \{r.t.ime_let_go() - gos}")
+  debug_assert(r.told.is_empty() && !r.drawn(), "nothing uncommitted typed, nothing drawn")
+  r.t.dispose()
+}
+
+test "key catcher composing: the keyboard put away types what is composed, as a field keeps it as words" {
+  let r = kcc_rig()
+  r.composes()
+  let gos = r.t.ime_let_go()
+  on_text(text_keyboard_gone, "", 0, 0)
+  debug_assert(key_catcher_composing(r.kc) == "" && !key_catcher_focused(r.kc), "nothing composed, the focus gone")
+  debug_assert(r.told.length() == 1 && (match r.told[0] { KeyIn::Text(s) => s == "ni", _ => false }), "ni typed once")
+  debug_assert(r.t.ime_let_go() == gos + 1, "the host's input method told to let go once")
+  r.t.dispose()
+}
