@@ -8333,23 +8333,6 @@ pub fn View::offset_snapped(self : View, into d : Live[(Double, Double)], loc~ :
 }
 
 ///|
-/// Where View::moved_by's binding read node `at` of `tree` is moved to. The same as it read the last only while the node
-/// stands moved so: Tree::place works the move out too, and may have done so of a size told, or of what that telling
-/// sets, only after it (then the binding, reading what it read before, puts it back).
-struct MovedTo {
-  tree : Tree
-  at : Int
-  to : (Double, Double)
-}
-
-///|
-impl Eq for MovedTo {
-  fn equal(self : MovedTo, other : MovedTo) -> Bool {
-    self.to == other.to && self.tree.nodes[self.at].interact.motion.moved == self.to
-  }
-}
-
-///|
 /// Moved off where it is laid out by what `f` gives from how big it is laid out and the moment it is drawn at (w, h, t),
 /// what it holds with it: its place's, as big as it is laid out in the frame drawing it (a sheet rising by its own
 /// height over a time its own height says). Asked as it is placed, nothing laid out again for it, and a frame laying
@@ -8404,8 +8387,8 @@ pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Doub
         } }
         Option::None => ()
       }
-      MovedTo::{ tree, at, to: f(w, h, t) }
-    }), .Place, fn(tree, at, d) { tree.nodes[at].motion_mut().moved = d.to })
+      f(w, h, t)
+    }), .Place, fn(tree, at, d) { tree.nodes[at].motion_mut().moved = d })
   self
 }
 
