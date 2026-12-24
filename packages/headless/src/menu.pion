@@ -10,8 +10,10 @@ import "view"
 // passing it by: the keys go among the items, Tab out of the menu. While the focus is in the menu, or nowhere (a menu a
 // pointer opened, the keys its first), ↓ and ↑ go to the enabled item after and before (from nowhere ↓ the first and ↑
 // the last), around its ends unless `wraps` is false, and Home and End to the first and the last, each moving the
-// focus shown there; disabled items are passed by. Pressing an item (the pointer, Enter or Space while it has the
-// focus, a screen reader's Activate) does what it does (`act`), never while it is disabled. Escape, and `close_key`
+// focus shown there; disabled items are passed by. An item disabled while it has the focus keeps it, and Enter
+// and Space do nothing: the keys go on from where it stands, and it takes no focus again once they left it. Pressing an
+// item (the pointer, Enter or Space while it has the focus, a screen reader's Activate) does what it does (`act`),
+// never while it is disabled. Escape, and `close_key`
 // (the arrow toward the side a submenu opened from: the caller's, its look given the same, headless.pion) while the
 // focus is in it, tell `on_close`: the caller closes what holds the menu and gives the focus back to what opened it.
 // Where it opens, the caller asks the focus onto its first item by the keys (`Menu::focus_first`), or leaves it where
@@ -349,7 +351,13 @@ pub fn Menu::handle_key(self : Menu, k : view::Key) -> Bool {
     if !ours {
       return false
     }
-    let live = self.live()
+    let mut live = self.live()
+    // (from a disabled item that kept the focus: those after it first)
+    if self.rove.kept_off(live) is Some((_, before)) {
+      let on : Array[view::View] = Array::with_capacity(live.length())
+      for i in 0..<live.length() { on.push(live[(before + i) % live.length()]) }
+      live = on
+    }
     return self.typeahead.handle_key(k, live, fn(i) {
       let id = live[i].id()
       for let mut j = 0; j < self.entries.length(); j = j + 1 {
@@ -628,7 +636,8 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
       }
     }
     // (roving: Tab's one stop among the items, the last with the focus; said after `focusable`, which lets a stop go)
-    self.rove.add(v, disabled=off)
+    // (disabled under the focus it keeps it: a key meant for it never does what the next one does)
+    self.rove.add_member(v, off, default_false, true, keeps=true)
   }
   if in_node {
     setup(parent)
