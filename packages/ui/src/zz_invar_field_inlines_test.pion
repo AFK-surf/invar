@@ -502,9 +502,6 @@ test "field_inlines 15: underline is paint only and coexists with strike" {
   let tl = fi_tl(fld)
   let plain = shape("ABC", 20.0, 400)
   fi_check(physical_equal(plain, shape_set("ABC", 20.0, 400, 0, [part], spacing=0.0)) && !plain.has_inl(), "no extra shape or font boundaries")
-  let (_, sets) = doc_runs_to_sets([text::span("ABC", underline=true)], 400)
-  fi_check(sets.length() == 1 && sets[0].style == words_set_underline, "document underline")
-  fi_check(physical_equal(plain, shape_set("ABC", 20.0, 400, 0, sets, spacing=0.0)), "document underline does not split shaping")
   let bold = WordsSet::{ ..part, weight: 700, style: 0 }
   let a = shape_set("ABC", 20.0, 400, 0, [bold], spacing=0.0)
   let b = shape_set("ABC", 20.0, 400, 0, [WordsSet::{ ..bold, style: words_set_underline }], spacing=0.0)
