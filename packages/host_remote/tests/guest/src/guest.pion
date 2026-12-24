@@ -319,6 +319,15 @@ pub extern "C" fn guest_status(which : Int) -> Int {
     42 => imp_count.v
     43 => match imp_tgt.v { Some(t) => t.width(); None => 0 }
     44 => match imp_tgt.v { Some(t) => t.height(); None => 0 }
+    45 => match g3d_pipe.v {
+      Some(p) => match signals::untracked(fn() { p.status() }) {
+        Some(Pending) => 1
+        Some(Ready) => 2
+        Some(Failed) => 3
+        None => 4
+      }
+      None => 0
+    }
     _ => 0
   }
 }

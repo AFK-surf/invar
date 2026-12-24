@@ -202,6 +202,27 @@ static void check_fallback_wake(const char *label) {
   }
 }
 
+// Ticks and loses every packet. Returns the surfaces whose packet carried ops, as bits.
+static unsigned lose_packets(uint32_t caps) {
+  unsigned sent = 0;
+  assert(iv_remote_tick(now()) == IV_OK);
+  while (pop_packet()) {
+    decode_current(IV_WIRE_V2, caps);
+    if (frame.op_count > 0) sent |= 1U << lease.surface;
+    packet = nil;
+    iv_remote_retire(&lease, IV_RELEASED);
+  }
+  return sent;
+}
+
+// Runs the main queue, without a tick, until the timer asks for frames.
+static void await_owed_timer(void) {
+  uint64_t fires = iv_remote_owed_timer_fires_for_test();
+  double start = now();
+  while (iv_remote_owed_timer_fires_for_test() == fires && now() - start < 10000.0) pump_runloop(0.01);
+  assert(iv_remote_owed_timer_fires_for_test() > fires);
+}
+
 static void draw(void) { draw_abi(IV_WIRE_V1, 0); }
 
 static BOOL v2_use_layer = NO;
@@ -1938,15 +1959,80 @@ int main(int argc, char **argv) {
       assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
       v2_use_gpu3d = 1;
 
+      NSView *more[2];
+      for (int i = 0; i < 2; ++i) {
+        more[i] = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 192, 128)];
+        assert(iv_remote_attach((__bridge void *)more[i], "v2gpu3d-more", 0) == 2 + i);
+        assert(iv_remote_resize(2 + i, 192, 128, 2) == IV_OK);
+      }
+      (void)lose_packets(gcaps);
+
       // Red 3D quad into box3 -> center pixel (356, 192) is RED (BGRA: B=0, G=0, R=255, A=255).
       guest_change(80);
       assert(guest_status(32) == 1);
+      assert(guest_status(45) == 1);  // pending until the device reports the pipeline
+
+      // Nothing that is sent arrives, and one surface after another pauses before the frame it was asked for: the ops go
+      // out from whichever is left. With all three paused nothing runs, and the first one resumed sends them.
+      iv_remote_set_paused(2, 1);
+      iv_remote_set_paused(3, 1);
+      iv_remote_invalidate(1);
+      assert(lose_packets(gcaps) == 1U << 1);
+      iv_remote_set_paused(2, 0);
+      iv_remote_set_paused(3, 0);
+      (void)lose_packets(gcaps);
+      iv_remote_set_paused(1, 1);
+      await_owed_timer();
+      iv_remote_set_paused(2, 1);
+      assert(lose_packets(gcaps) == 1U << 3);
+      iv_remote_set_paused(3, 1);
+      while (iv_remote_owed_timer_inflight_for_test() > 0) pump_runloop(0.01);
+      assert(lose_packets(gcaps) == 0U);
+      iv_remote_set_paused(2, 0);
+      assert(lose_packets(gcaps) == 1U << 2 && iv_remote_owed_timer_inflight_for_test() > 0);
+      assert(guest_status(45) == 1);
+      iv_remote_set_paused(2, 1);
+      iv_remote_set_paused(1, 0);
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);  // (its frames were lost as well: from the start again)
+      puts("v2gpu3d: ops sent again by the surface left, and by the first one resumed");
+
       iv_remote_invalidate(1);
       draw_abi(IV_WIRE_V2, gcaps);
+      assert(guest_status(45) == 1);
+      // The report is lost and nothing else happens: the guest sends the ops again by itself, for another report.
+      assert(frame.op_count > 0);
+      uint32_t lost_ops = frame.op_count;
+      assert(render_v2_ex(NO));
+      assert(last_rep_len > 0);
+      iv_remote_retire(&lease, IV_RELEASED);
+      double lost_at = now();
+      while (now() - lost_at < 5000.0) {
+        pump_runloop(0.01);
+        if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
+        if (!pop_packet()) continue;
+        decode_current(IV_WIRE_V2, gcaps);
+        if (frame.op_count == lost_ops) break;
+        packet = nil;
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+      printf("v2gpu3d: ops sent again %.1f ms after their report was lost\n", now() - lost_at);
+      assert(packet && frame.op_count == lost_ops && guest_status(45) == 1);
+      // The report comes with every surface paused. The one resumed after it has not sent these ops last, and nothing is
+      // left to send: its frame still tells the app.
+      iv_remote_set_paused(1, 1);
       NSData *ans = render_v2();
       iv_remote_retire(&lease, IV_RELEASED);
       const uint8_t *p3 = (const uint8_t *)ans.bytes + 41;
       assert(p3[2] > 200 && p3[0] == 0 && p3[3] == 255);
+      while (iv_remote_owed_timer_inflight_for_test() > 0) pump_runloop(0.01);
+      assert(lose_packets(gcaps) == 0U && guest_status(45) == 1);
+      iv_remote_set_paused(3, 0);
+      (void)lose_packets(gcaps);
+      assert(guest_status(45) == 2);
+      puts("v2gpu3d: the app hears of the report from another surface than the one that sent the ops");
+      iv_remote_detach(2);
+      iv_remote_detach(3);
+      iv_remote_set_paused(1, 0);
 
       // Uniform update to BLUE -> center pixel becomes BLUE (BGRA: B=255, G=0, R=0, A=255).
       guest_change(81);
@@ -1995,6 +2081,7 @@ int main(int argc, char **argv) {
       iv_remote_retire(&lease, IV_RELEASED);
       assert(guest_status(33) == 0 && guest_status(31) == 0);
       assert(guest_status(113) > ep_before_drop);
+      assert(guest_status(45) == 4);  // the device is gone, and the handle with it: no compile error
 
       guest_change(83);
       iv_remote_invalidate(1);

@@ -759,6 +759,16 @@ fn hair3d_render(st : Hair3dState, target : ui::ShaderTarget, phase : Double, n_
     return false
   }
   guard st.pipe is Some(pipe) else { return false }
+  match pipe.status() {
+    Some(Ready) => ()
+    Some(Failed) => {
+      hair3d_release_resources(st)
+      st.failed_epoch = ui::gpu_surface_epoch()
+      return false
+    }
+    // (still compiling: the frame that finds it ready runs this again)
+    _ => return false
+  }
   guard st.vb0 is Some(vb0) else { return false }
   guard st.vb1 is Some(vb1) else { return false }
   guard st.ib is Some(ib) else { return false }
@@ -1044,10 +1054,11 @@ pub fn build_scene4_stage(
     }
   }
 
-  // Render once on mount (untracked) so the first displayed frame is never empty even when this
-  // subtree is mounted from inside another `on_before_frame` hook (`run_before_frame_hooks()`
-  // snapshots `before_frame_hooks` before iterating, so hooks registered mid-pass start on the
-  // next frame; mounts between frames run their hook on the very next frame).
+  // Render once on mount (untracked) so the first displayed frame is not empty even when this subtree is
+  // mounted from inside another `on_before_frame` hook (`run_before_frame_hooks()` snapshots
+  // `before_frame_hooks` before iterating, so hooks registered mid-pass start on the next frame; mounts
+  // between frames run their hook on the very next frame). Where the host is still compiling the pipeline
+  // the frame hook draws the scene as soon as it is ready.
   signals::untracked(render_step)
   bind_before_frame(stage, render_step)
   stage.owns(fn() {

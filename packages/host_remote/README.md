@@ -219,7 +219,13 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    subsequent encodes with `IV_NO_SPACE`). Ops piggyback on frames: a truncated
    surface (whose packet could not carry the full unacknowledged window)
    reschedules itself on the next report, or via a 100 ms fallback timer backing
-   off to 6.4 s if reports stop arriving; if the host accepts a packet without
+   off to 6.4 s if reports stop arriving. A 3D pipeline definition keeps that
+   timer running until a report covers it, because the app may be waiting for
+   `Gpu3dPipeline::status()` with nothing else to draw: every surface that is not
+   paused is asked for a frame with the ops, whichever sent them before, and the
+   device answers ops it has already applied with a fresh cumulative report.
+   With all surfaces paused the timer sleeps; the first one resumed sends the ops
+   and starts it again. Otherwise, if the host accepts a packet without
    delivering it to the device, the protocol does not retransmit it on its own,
    relying on the host to later drive a full replay on that surface (as already
    required for frames) or a subsequent frame to carry the remaining
@@ -308,6 +314,12 @@ On macOS the application owns the main loop. The UI runs on the main thread.
      without emitting a reset; `INTERNAL` failures emit a throttled `OUTSIDE_GPU_RESET(0)`,
      which marks all `ui::gpu3d` handles dead so the app recreates its buffers, samplers,
      and pipelines on its reset / `gpu_surface_epoch()` handler).
+   - **Pipeline status**: the guest reads `ui::Gpu3dPipeline::status()` as `Pending` until the device's report
+     acknowledges the op that defines the pipeline, then as `Ready`, or as `Failed` after an
+     `IV_OP_FAIL_G3D_OBJECT_CONTENT`; a report that does either asks every surface for a
+     frame, paused ones for when they are resumed. A reset is no failure: the handle
+     dies and its status is `None`. The device still compiles inside `iv_gpu_encode`, so the embedder's encoding
+     thread is held for as long as that takes; only the guest does not wait.
    - Manual 125k-strand instanced hair benchmarks (not run in CI):
      - macOS / Metal: `bash packages/host_remote/tests/bench_hair/run.sh [width height]`
        (defaults to `1280 720`; also tested at `2560 1440` and `3456 2234`).
