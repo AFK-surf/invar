@@ -697,8 +697,27 @@ static void test_bare_veil_donor(void) {
   CHECK(dof != NULL && dof[4] == -601 && d3d_passes.donor_delegated_count == 1 && is_donor_elig_tid(win_passes(), -601));
   {
     WinD3DGrab own, widened;
-    CHECK(grab_of_with_donors(win_passes(), &own, last_inst, 3, 4, last_count, W, H, dof));
-    CHECK(grab_of_with_donors(win_passes(), &widened, last_inst, 3, 4, last_count, W, H, NULL));
+    CHECK(grab_of_with_donors(win_passes(), &own, last_inst, 3, 4, last_count, W, H, dof, win_passes()->e->clear_surface));
+    CHECK(grab_of_with_donors(win_passes(), &widened, last_inst, 3, 4, last_count, W, H, NULL, win_passes()->e->clear_surface));
+    // Verify transparent surface auto-through contract: kind==6 only, <0.999 threshold, kind==5 unaffected.
+    float test_glass[MB_INST];
+    memset(test_glass, 0, sizeof test_glass);
+    test_glass[0] = 10.0f; test_glass[1] = 10.0f; test_glass[2] = 80.0f; test_glass[3] = 40.0f;
+    test_glass[4] = 16.0f; test_glass[5] = 6.0f; test_glass[6] = 1.0f; test_glass[7] = 6.0f;
+    test_glass[8] = test_glass[9] = test_glass[10] = 1.0f; test_glass[11] = 0.4f;
+    test_glass[12] = 0.5f; test_glass[13] = 14.0f; test_glass[15] = 1.0f;
+    test_glass[16] = 0.0f; test_glass[17] = 0.0f; test_glass[18] = (float)W; test_glass[19] = (float)H;
+    test_glass[20] = -701.0f;
+    WinD3DGrab g_on, g_off, g_edge, g_frost;
+    CHECK(grab_of_with_donors(win_passes(), &g_on, test_glass, 0, 1, 1, W, H, NULL, 1));
+    CHECK(g_on.g.misc[1] == 1.0f);
+    CHECK(grab_of_with_donors(win_passes(), &g_off, test_glass, 0, 1, 1, W, H, NULL, 0));
+    CHECK(g_off.g.misc[1] == 0.0f);
+    CHECK(grab_of_with_donors(win_passes(), &g_edge, test_glass, 0, 1, 1, W, H, NULL, win_d3d_clear_surface_alpha(0.9995f)));
+    CHECK(g_edge.g.misc[1] == 0.0f);
+    test_glass[5] = 5.0f; test_glass[20] = -702.0f;
+    CHECK(grab_of_with_donors(win_passes(), &g_frost, test_glass, 0, 1, 1, W, H, NULL, 1));
+    CHECK(g_frost.g.misc[1] == 0.0f);
     CHECK(own.w < widened.w && widened.px0 <= 10);
   }
   uint8_t *px = read_offscreen_bgra(W, H);
@@ -726,6 +745,90 @@ static void test_bare_veil_donor(void) {
   vscale = saved_vscale;
   fb_w = saved_fb_w;
   fb_h = saved_fb_h;
+}
+
+// Verify win_d3d_clear_surface_alpha boundary values and that an in-process offscreen layer (transparent = 1)
+// inside a transparent window (rw->clear = 1 -> env->clear_surface = 1) does not leak through to kind == 6.
+static void test_clear_surface_layer_isolation(void) {
+  enum { LW = 128, LH = 128 };
+  CHECK(win_d3d_clear_surface_alpha(0.0f) == 1);
+  CHECK(win_d3d_clear_surface_alpha(0.998f) == 1);
+  CHECK(win_d3d_clear_surface_alpha(0.999f) == 0);
+  CHECK(win_d3d_clear_surface_alpha(0.9995f) == 0);
+  CHECK(win_d3d_clear_surface_alpha(1.0f) == 0);
+
+  float g[MB_INST];
+  memset(g, 0, sizeof g);
+  g[0] = 16.0f; g[1] = 16.0f; g[2] = 96.0f; g[3] = 64.0f;
+  g[4] = 16.0f; g[5] = 6.0f; g[6] = 1.0f; g[7] = 6.0f;
+  g[8] = g[9] = g[10] = 1.0f; g[11] = 0.404f;
+  g[12] = 0.5f; g[13] = 14.0f; g[15] = 1.0f;
+  g[16] = 0.0f; g[17] = 0.0f; g[18] = (float)LW; g[19] = (float)LH;
+  g[20] = -703.0f; g[21] = 18.0f; g[22] = 0.06f;
+
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = LW;
+  td.Height = LH;
+  td.MipLevels = td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET;
+  ID3D11Texture2D *tex = NULL;
+  ID3D11RenderTargetView *view = NULL;
+  CHECK(SUCCEEDED(dev->CreateTexture2D(&td, NULL, &tex)));
+  CHECK(SUCCEEDED(dev->CreateRenderTargetView(tex, NULL, &view)));
+  if (!tex || !view) {
+    if (view) view->Release();
+    if (tex) tex->Release();
+    return;
+  }
+  double saved_vw = vw, saved_vh = vh, saved_vscale = vscale;
+  int saved_fb_w = fb_w, saved_fb_h = fb_h;
+  int saved_clear = rw->clear, saved_ad = d3d_passes.ad_mode;
+  vw = (double)LW; vh = (double)LH; vscale = 1.0; fb_w = LW; fb_h = LH;
+  rw->clear = 1;
+  d3d_passes.ad_mode = -1;
+  float bg[3] = {0.2f, 0.2f, 0.2f};
+  CHECK(fill_vbuf(g, 1) == 1);
+  // Sequence: main frame (-1) -> in-process layer (1) -> main frame (-1) on transparent window.
+  d3d_passes.donor_plan_ready = 0;
+  encode(view, LW, LH, 1, bg, g, NULL, -1);
+  CHECK(d3d_passes.encode_inst_submitted == 1);
+  CHECK(d3d_passes.gu.misc[1] == 1.0f);
+  CHECK(win_passes()->e->clear_surface == 1);
+  d3d_passes.donor_plan_ready = 0;
+  encode(view, LW, LH, 1, bg, g, NULL, 1);
+  CHECK(d3d_passes.encode_inst_submitted == 1);
+  CHECK(d3d_passes.gu.misc[1] == 0.0f);
+  CHECK(win_passes()->e->clear_surface == 1);
+  d3d_passes.donor_plan_ready = 0;
+  encode(view, LW, LH, 1, bg, g, NULL, -1);
+  CHECK(d3d_passes.encode_inst_submitted == 1);
+  CHECK(d3d_passes.gu.misc[1] == 1.0f);
+  // Two unmerged kind==6 instances sharing one capture must each run Pass 1 + Pass 2 and keep gu.misc[1] restored.
+  float g2[2 * MB_INST];
+  memcpy(g2, g, sizeof g);
+  memcpy(g2 + MB_INST, g, sizeof g);
+  g2[20] = -704.0f;
+  g2[MB_INST + 0] = 32.0f; g2[MB_INST + 1] = 28.0f; g2[MB_INST + 20] = -704.0f;
+  CHECK(fill_vbuf(g2, 2) == 1);
+  d3d_passes.donor_plan_ready = 0;
+  encode(view, LW, LH, 2, bg, g2, NULL, -1);
+  CHECK(d3d_passes.encode_inst_submitted == 2);
+  CHECK(d3d_passes.gu.misc[1] == 1.0f);
+  d3d_passes.donor_plan_ready = 0;
+  encode(view, LW, LH, 2, bg, g2, NULL, 1);
+  CHECK(d3d_passes.encode_inst_submitted == 2);
+  CHECK(d3d_passes.gu.misc[1] == 0.0f);
+  d3d_passes.donor_plan_ready = 0;
+  rw->clear = saved_clear;
+  d3d_passes.ad_mode = saved_ad;
+  vw = saved_vw; vh = saved_vh; vscale = saved_vscale; fb_w = saved_fb_w; fb_h = saved_fb_h;
+  view->Release();
+  tex->Release();
+  if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
+  if (last_inst && last_count > 0) fill_vbuf(last_inst, last_count, last_bg);
 }
 
 
@@ -5504,6 +5607,7 @@ int main(int argc, char **argv) {
   // 19. Partial redraws cull on the CPU what cannot reach their parts and draw the same pixels as a whole frame.
   test_partial_redraw_cull();
   test_bare_veil_donor();
+  test_clear_surface_layer_isolation();
   test_ensure_ad_tex_partial();
   test_blur_py_keeps_layers();
   test_donor_survives_glass_free();

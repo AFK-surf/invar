@@ -1491,12 +1491,15 @@ static id<MTLTexture> check_reference(MBRenderWin *win, MBFrame *frame, id<MTLBu
 
   // draw_parts already resolved the donors for this exact instance buffer.
   donor_plan_ready = 1;
+  int saved_clear_bg = at_clear_bg;
+  at_clear_bg = frame->clear ? 1 : 0;
   at_win = win;
   const double clear[3] = {0, 0, 0};
   const double *bg = frame->clear ? clear : frame->bg;
   encode(cb, target, mpipe, buf, frame->count, bg[0], bg[1], bg[2], frame->clear ? 0 : 1, NULL, -1, 0);
   [cb commit];
   [cb waitUntilCompleted];
+  at_clear_bg = saved_clear_bg;
   at_win = NULL;
   donor_plan_ready = 0;
   win->ad_cur_mask = mask;
@@ -2099,6 +2102,7 @@ static int drop_frame(MBRenderWin *w, int release_permit, int oom, int why) {
   }
   at_texs = NULL;
   at_through_n = 0;
+  at_clear_bg = 0;
   at_win = NULL;
   at_frame_no_glass = 0;
   at_frame_no_veil = 0;
@@ -2254,6 +2258,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   at_scale = fr->scale;
   at_texs = fr->texs.n ? &fr->texs : NULL;
   at_through_n = fr->through_n;
+  at_clear_bg = fr->clear ? 1 : 0;
   at_win = w;
   at_gamut_p3 = fr->gamut_p3;
   at_frame_no_glass = !fr->glass;
@@ -2533,6 +2538,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   if (check && checked > 0) check_part(cb, checked, w, fr, buf);
   at_texs = NULL;
   at_through_n = 0;
+  at_clear_bg = 0;
   return drawable != nil;
 }
 
@@ -2924,6 +2930,8 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   at_scale = scale;
   at_texs = NULL;
   at_through_n = 0;
+  int saved_clear_bg = at_clear_bg;
+  at_clear_bg = alpha < 0.999;
   at_win = ad_mode < 0 ? NULL : rw;
   int saved_gamut_p3 = at_gamut_p3;
   at_gamut_p3 = mb_host_surface_gamut();
@@ -2946,6 +2954,7 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   id<MTLTexture> tex = read_tex;
   if (!tex) {
     at_gamut_p3 = saved_gamut_p3;
+    at_clear_bg = saved_clear_bg;
     at_win = NULL;
     return NULL;
   }
@@ -2953,6 +2962,7 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   id<MTLCommandBuffer> cb = [queue commandBuffer];
   if (!buf || !cb) {
     at_gamut_p3 = saved_gamut_p3;
+    at_clear_bg = saved_clear_bg;
     at_win = NULL;
     return NULL;
   }
@@ -2962,6 +2972,7 @@ static uint8_t *read_of(const float *f, int32_t count, const double bg[3], doubl
   if (ad_mode > 0 && at_win) ad_finalize_frame(at_win, 1, ad_serial);
   ad_rb_finish(cb, nil, at_win, ad_serial);
   at_gamut_p3 = saved_gamut_p3;
+  at_clear_bg = saved_clear_bg;
   at_win = NULL;
 #if TARGET_OS_OSX
   if (tex.storageMode == MTLStorageModeManaged) {
@@ -3514,6 +3525,7 @@ void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, 
     at_scale = vscale;
     at_texs = NULL;
     at_through_n = 0;
+    at_clear_bg = 0;
     at_win = rw;
     int saved_gamut_p3 = at_gamut_p3;
     at_gamut_p3 = mb_render_color_gamut_requested() ? 1 : 0;
@@ -3776,6 +3788,7 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
     double saved_w = at_w, saved_h = at_h, saved_scale = at_scale;
     const MBFrameTexTable *saved_texs = at_texs;
     int saved_through_n = at_through_n;
+    int saved_clear_bg = at_clear_bg;
     int saved_gamut_p3 = at_gamut_p3;
     MBRenderWin *saved_win = at_win;
     at_w = (double)pw / scale;
@@ -3783,6 +3796,7 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
     at_scale = scale;
     at_texs = NULL;
     at_through_n = 0;
+    at_clear_bg = 0;
     at_gamut_p3 = mb_host_surface_gamut();
     at_win = NULL;
     int n = frame_instances(tmp, inst, count, 0, at_scale);
@@ -3817,6 +3831,7 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
     at_scale = saved_scale;
     at_texs = saved_texs;
     at_through_n = saved_through_n;
+    at_clear_bg = saved_clear_bg;
     at_gamut_p3 = saved_gamut_p3;
     at_win = saved_win;
     if (rw) shown_ok = 0;

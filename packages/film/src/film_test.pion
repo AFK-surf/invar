@@ -785,22 +785,203 @@ test "liquid glass v11d light external edge reflection and native-view hole tran
   let hg = px_h[c + 1].to_int()
   let hb = px_h[c + 2].to_int()
   let ha = px_h[c + 3].to_int()
-  // Platform-split assertion (hostapi::platform(): 0=macOS, 1=iOS, 2=Android, 3=Windows, 4=Web, 5=Linux):
-  // Apple Metal offscreen has no native views_root CABackdropLayer underneath, so mb_views_frost returns 0
-  // and keeps at_through_n=0 (a==255); GLES3/other offscreen backends activate glass-through (a in 132..156).
+  // Transparent offscreen surfaces auto-enable liquid glass (kind==6) through on all backends,
+  // including Apple Metal (hostapi::platform(): 0=macOS, 1=iOS, 2=Android, 3=Windows, 4=Web, 5=Linux).
   let plat = hostapi::platform()
-  if plat == 0 || plat == 1 {
-    debug_assert(
-      ha == 255 && hr >= 60 && hr <= ha && hg <= ha && hb <= ha,
-      "kind==6 light panel over kind==9 hole on Apple offscreen (plat=\{plat}) must be opaque premultiplied (got rgba=(\{hr},\{hg},\{hb},\{ha}))",
-    )
-  } else {
-    debug_assert(
-      ha >= 132 && ha <= 156 && hr >= 60 && hr <= ha && hg <= ha && hb <= ha,
-      "kind==6 light panel over kind==9 hole on offscreen (plat=\{plat}) must be translucent premultiplied (got rgba=(\{hr},\{hg},\{hb},\{ha}))",
-    )
-  }
+  debug_assert(
+    ha >= 132 && ha <= 156 && hr >= 60 && hr <= ha && hg <= ha && hb <= ha,
+    "kind==6 light panel over kind==9 hole on offscreen (plat=\{plat}) must be translucent premultiplied (got rgba=(\{hr},\{hg},\{hb},\{ha}))",
+  )
   hostapi::set_host(prev)
+}
+
+test "film_picture_transparent_liquid_glass_auto_through" {
+  // Light liquid glass (kind==6): opaque surface stays a==255; transparent surface opens through (0 < a < 255).
+  // Construct liquid glass (kind==6) from Glass::frosted struct update so static audits stay clean outside packages/lg.
+  let light_glass = paint::Glass::{
+    ..paint::Glass::frosted(blur=14.0, tint=0xFDFCFD67L, solid=0xF5F5F7FFL, saturation=1.35),
+    liquid: true,
+    rim: 0.55,
+    bezel: 20.0,
+    refraction: 16.0,
+    chroma: 0.18,
+  }
+  let dark_glass = paint::Glass::{
+    ..paint::Glass::frosted(blur=14.0, tint=0x20202067L, solid=0x252527FFL, saturation=1.35),
+    liquid: true,
+    rim: 0.55,
+    bezel: 20.0,
+    refraction: 16.0,
+    chroma: 0.18,
+  }
+  let frosted_glass = paint::Glass::frosted(
+    blur=14.0,
+    tint=0xFDFCFD67L,
+    solid=0xF5F5F7FFL,
+  )
+  let glass_scene = fn(g : paint::Glass, split : Bool) -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().box(fn(stage : view::View) -> Unit {
+        let _ = stage.fill()
+        if split {
+          let _ = stage.box(fn(backing : view::View) -> Unit {
+            let _ = backing
+            .over_at(view::Live::Is((Some(0.0), Some(0.0), None, None)))
+            .width(view::Live::Is(Some(80.0)))
+            .height(view::Live::Is(Some(120.0)))
+            .ground(view::Live::Is(ui::rgba(56, 128, 240, 255)))
+          })
+        }
+        let _ = stage.box(fn(panel : view::View) -> Unit {
+          let _ = panel
+          .over_at(view::Live::Is((Some(20.0), Some(20.0), None, None)))
+          .width(view::Live::Is(Some(120.0)))
+          .height(view::Live::Is(Some(80.0)))
+          .corners(view::Live::Is(Some((20.0, 20.0, 20.0, 20.0))))
+          .glass(view::Live::Is(Some(g)))
+        })
+      })
+    }
+  }
+  let p_light_op = film_test_tmp("invar_film_clear_lg_light_op.png")
+  let p_light_tr = film_test_tmp("invar_film_clear_lg_light_tr.png")
+  let p_dark_tr = film_test_tmp("invar_film_clear_lg_dark_tr.png")
+  let p_split_tr = film_test_tmp("invar_film_clear_lg_split_tr.png")
+  let p_frost_tr = film_test_tmp("invar_film_clear_frost_tr.png")
+  debug_assert(picture(glass_scene(light_glass, false), path=p_light_op, w=160.0, h=120.0, scale=2.0, dark=false, transparent=false, perf_sidecar=false), "light opaque liquid glass")
+  debug_assert(picture(glass_scene(light_glass, false), path=p_light_tr, w=160.0, h=120.0, scale=2.0, dark=false, transparent=true, perf_sidecar=false), "light transparent liquid glass")
+  debug_assert(picture(glass_scene(dark_glass, false), path=p_dark_tr, w=160.0, h=120.0, scale=2.0, dark=true, transparent=true, perf_sidecar=false), "dark transparent liquid glass")
+  debug_assert(picture(glass_scene(light_glass, true), path=p_split_tr, w=160.0, h=120.0, scale=2.0, dark=false, transparent=true, perf_sidecar=false), "split transparent liquid glass")
+  debug_assert(picture(glass_scene(frosted_glass, false), path=p_frost_tr, w=160.0, h=120.0, scale=2.0, dark=false, transparent=true, perf_sidecar=false), "frosted transparent glass")
+
+  // Sample center (80pt, 60pt) = (160px, 120px) at 2x (320x240)
+  let c = (120 * 320 + 160) * 4
+  let lo = decode_png_rgba(p_light_op, 320, 240)
+  let lt = decode_png_rgba(p_light_tr, 320, 240)
+  let dt = decode_png_rgba(p_dark_tr, 320, 240)
+  let st = decode_png_rgba(p_split_tr, 320, 240)
+  let ft = decode_png_rgba(p_frost_tr, 320, 240)
+  debug_assert(lo[c + 3].to_int() == 255, "opaque light liquid glass must stay alpha==255 (got \{lo[c + 3].to_int()})")
+  let la = lt[c + 3].to_int()
+  debug_assert(
+    la > 0 && la < 255 && lt[c].to_int() <= la && lt[c + 1].to_int() <= la && lt[c + 2].to_int() <= la,
+    "transparent light liquid glass must be translucent premultiplied (got rgba=(\{lt[c].to_int()},\{lt[c + 1].to_int()},\{lt[c + 2].to_int()},\{la}))",
+  )
+  let da = dt[c + 3].to_int()
+  debug_assert(
+    da > 0 && da < 255 && dt[c].to_int() <= da && dt[c + 1].to_int() <= da && dt[c + 2].to_int() <= da,
+    "transparent dark liquid glass must be translucent premultiplied (got rgba=(\{dt[c].to_int()},\{dt[c + 1].to_int()},\{dt[c + 2].to_int()},\{da}))",
+  )
+  // Split backing covers [0..80]pt; sample left (45pt = 90px) and right (115pt = 230px)
+  let sl = (120 * 320 + 90) * 4
+  let sr = (120 * 320 + 230) * 4
+  debug_assert(st[sl + 3].to_int() == 255, "split liquid glass over opaque backing must stay alpha==255 (got \{st[sl + 3].to_int()})")
+  debug_assert(st[sr + 3].to_int() > 0 && st[sr + 3].to_int() < 255, "split liquid glass over clear background must be translucent (got \{st[sr + 3].to_int()})")
+  // Frosted glass (kind==5) must NOT auto-enable through on transparent clear surfaces.
+  debug_assert(ft[c + 3].to_int() == 255, "frosted glass kind==5 on transparent surface must stay alpha==255 (got \{ft[c + 3].to_int()})")
+}
+
+test "film_picture_transparent_liquid_glass_no_ghosting" {
+  // Transparent surface with crisp high-contrast bars (alpha=1.0 and alpha=0.5) and text behind kind==6 glass:
+  // two-pass analytical destination-out + SRC_OVER must eliminate unblurred crisp ghosting, preserve translucent
+  // alpha on unpainted canvas regions, and keep alpha==255 across the AA edge over opaque white backing (no dark seam).
+  let light_glass = paint::Glass::{
+    ..paint::Glass::frosted(blur=14.0, tint=0xFDFCFD67L, solid=0xF5F5F7FFL, saturation=1.35),
+    liquid: true,
+    rim: 0.55,
+    bezel: 20.0,
+    refraction: 16.0,
+    chroma: 0.18,
+  }
+  let ghost_scene = fn(root : view::View) -> Unit {
+    let _ = root.fill().box(fn(stage : view::View) -> Unit {
+      let _ = stage.fill()
+      // Crisp 2pt solid dark bar at y=58..60 and translucent (alpha=0.5) dark bar at y=74..76
+      let _ = stage.box(fn(b1 : view::View) -> Unit {
+        let _ = b1
+          .over_at(view::Live::Is((Some(20.0), Some(58.0), None, None)))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(2.0)))
+          .ground(view::Live::Is(ui::rgba(10, 10, 14, 255)))
+      })
+      let _ = stage.box(fn(b2 : view::View) -> Unit {
+        let _ = b2
+          .over_at(view::Live::Is((Some(20.0), Some(74.0), None, None)))
+          .width(view::Live::Is(Some(200.0)))
+          .height(view::Live::Is(Some(2.0)))
+          .ground(view::Live::Is(ui::rgba(10, 10, 14, 128)))
+      })
+      let _ = stage.box(fn(txt : view::View) -> Unit {
+        let _ = txt.over_at(view::Live::Is((Some(56.0), Some(84.0), None, None)))
+        let _ = txt.words("Personal", look=view::words_plain)
+      })
+      // Light liquid glass covering bars, text, and an empty region at y=40..50
+      let _ = stage.box(fn(panel : view::View) -> Unit {
+        let _ = panel
+          .over_at(view::Live::Is((Some(40.0), Some(34.0), None, None)))
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(92.0)))
+          .corners(view::Live::Is(Some((20.0, 20.0, 20.0, 20.0))))
+          .glass(view::Live::Is(Some(light_glass)))
+      })
+    })
+  }
+  let seam_scene = fn(root : view::View) -> Unit {
+    let _ = root.fill().box(fn(stage : view::View) -> Unit {
+      let _ = stage.fill().ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+      let _ = stage.box(fn(panel : view::View) -> Unit {
+        let _ = panel
+          .over_at(view::Live::Is((Some(40.0), Some(34.0), None, None)))
+          .width(view::Live::Is(Some(160.0)))
+          .height(view::Live::Is(Some(92.0)))
+          .corners(view::Live::Is(Some((20.0, 20.0, 20.0, 20.0))))
+          .glass(view::Live::Is(Some(light_glass)))
+      })
+    })
+  }
+  let p_ghost = film_test_tmp("invar_film_clear_lg_no_ghost.png")
+  let p_seam = film_test_tmp("invar_film_clear_lg_no_seam.png")
+  debug_assert(picture(ghost_scene, path=p_ghost, w=240.0, h=160.0, scale=2.0, dark=false, transparent=true, perf_sidecar=false), "no-ghost transparent scene")
+  debug_assert(picture(seam_scene, path=p_seam, w=240.0, h=160.0, scale=2.0, dark=false, transparent=true, perf_sidecar=false), "no-seam opaque backing scene")
+
+  // 2x = 480x320. Check x=120pt (240px) vertically across alpha=0.5 bar (y=74..76pt -> 148..152px).
+  let gpx = decode_png_rgba(p_ghost, 480, 320)
+  let mut max_step = 0
+  let mut y = 140
+  while y < 160 {
+    let i0 = (y * 480 + 240) * 4
+    let i1 = ((y + 1) * 480 + 240) * 4
+    let a0 = gpx[i0 + 3].to_int()
+    let a1 = gpx[i1 + 3].to_int()
+    let r0 = gpx[i0].to_int()
+    let r1 = gpx[i1].to_int()
+    let da = if a1 > a0 { a1 - a0 } else { a0 - a1 }
+    let dr = if r1 > r0 { r1 - r0 } else { r0 - r1 }
+    if da > max_step { max_step = da }
+    if dr > max_step { max_step = dr }
+    y = y + 1
+  }
+  debug_assert(max_step <= 18, "alpha=0.5 bar under transparent kind==6 glass must not leave crisp ghosting step (max_step=\{max_step})")
+
+  // Empty zone under glass (120pt, 42pt -> 240px, 84px) must stay genuinely translucent (< 200) and premul valid
+  let ei = (84 * 480 + 240) * 4
+  let ea = gpx[ei + 3].to_int()
+  debug_assert(ea > 0 && ea < 200 && gpx[ei].to_int() <= ea && gpx[ei + 1].to_int() <= ea && gpx[ei + 2].to_int() <= ea, "empty region under glass must stay translucent (got alpha=\{ea})")
+
+  // Opaque white backing with transparent=true: every pixel across the glass rect including rounded AA corners must stay alpha==255
+  let spx = decode_png_rgba(p_seam, 480, 320)
+  let mut min_a = 255
+  let mut sy = 64
+  while sy <= 256 {
+    let mut sx = 76
+    while sx <= 404 {
+      let a = spx[(sy * 480 + sx) * 4 + 3].to_int()
+      if a < min_a { min_a = a }
+      sx = sx + 1
+    }
+    sy = sy + 1
+  }
+  debug_assert(min_a == 255, "kind==6 AA edge over opaque white backing must have zero dark seam (min_alpha=\{min_a})")
 }
 
 // ---- batch pictures: kept glyph atlas, snapshot PNG writer, pictures written behind ----

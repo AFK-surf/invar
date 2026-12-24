@@ -152,6 +152,8 @@ struct WinD3DPassEnv {
   // frame (its margin cleared, the ground drawn over the frame alone); the surface is being sized (no slot kept, blur
   // layers grown, not made to fit); the fast path for plain rects off (INVAR_FAST_RECT=0)
   int clear_win;
+  // whether the target surface itself is transparent (clear alpha < 0.999), distinct from internal offscreen layers
+  int clear_surface;
   int overalloc_rtv;
   int resizing;
   int fast_rect_off;
@@ -179,6 +181,9 @@ struct WinD3DPassEnv {
   // glass's textures let go of where a level cannot be had (NULL: the passes' shared ones and the surface's)
   void (*glass_free)(void *user);
 };
+
+// Unified transparent-surface alpha threshold for auto-enabling liquid glass through (< 0.999f).
+static inline int win_d3d_clear_surface_alpha(float a) { return a < 0.999f; }
 
 // glass (packages/ui/src/glass.pion): its passes, their constants, the copies they work in (level j 1/2^j of the largest
 // capture yet, the glass and the blur's margin round it, not of the target: a composer's strip, not the window; [4] a
@@ -1165,7 +1170,7 @@ static inline float win_glass_reach_of(const float *b) {
 // what the run [start, end) of glass sees (frosted glass of the same capture further on, glass.pion shares_capture,
 // too): into m, from a target pw × ph; 0 when none of it shows. Nothing drawn.
 static inline int grab_of_with_donors(WinD3DPasses *p, WinD3DGrab *m, const float *f, int32_t start, int32_t end, int32_t count, int pw, int ph,
-                               const int *donor_of) {
+                               const int *donor_of, int clear_surface) {
   const WinD3DPassEnv *env = p->e;
   WinD3DCore *core = p->e->core;
   memset(m, 0, sizeof *m);
@@ -1299,7 +1304,7 @@ static inline int grab_of_with_donors(WinD3DPasses *p, WinD3DGrab *m, const floa
     i++;
   }
   g->misc[0] = (float)n;
-  float through_hole = 0.0f;
+  float through_hole = (kind == 6 && clear_surface) ? 1.0f : 0.0f;
   if (kind == 5 || kind == 6) {
     float gx0 = cap_x0 - margin, gy0 = cap_y0 - margin, gx1 = cap_x1 + margin, gy1 = cap_y1 + margin;
     for (int32_t hi = 0; hi < start; hi++) {
@@ -1769,7 +1774,7 @@ static inline int reaches(const float *f, int32_t i, int32_t run, const float g[
 // children with it, a blur layer's whole content with it, and the frame's shapes' pieces (from `pieces` on) where a
 // shape is among them. 0 when a stream, a native view's hole or an offscreen layer is among them.
 static const int *active_donor_of(WinD3DPasses *p);
-static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int32_t count, int32_t pieces, const WinD3DGrab *m, int pw, int ph) {
+static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int32_t count, int32_t pieces, const WinD3DGrab *m, int pw, int ph, int clear_surface) {
   const WinD3DPassEnv *env = p->e;
   float sc = (float)env->vscale;
   float dep[4] = {(float)m->px0 / sc, (float)m->py0 / sc, (float)(m->px0 + m->w) / sc,
@@ -1839,7 +1844,7 @@ static inline int under_take(WinD3DPasses *p, const float *f, int32_t start, int
           run_end++;
         }
         WinD3DGrab gm;
-        if (grab_of_with_donors(p, &gm, f, first_i, run_end, count, pw, ph, donor_of)) {
+        if (grab_of_with_donors(p, &gm, f, first_i, run_end, count, pw, ph, donor_of, clear_surface)) {
           float ex0 = (float)gm.px0 / sc, ey0 = (float)gm.py0 / sc;
           float ex1 = (float)(gm.px0 + gm.w) / sc, ey1 = (float)(gm.py0 + gm.h) / sc;
           if (ex0 < dep[0]) { dep[0] = ex0; grew = 1; }
@@ -2365,12 +2370,12 @@ static inline void slot_keep(WinD3DPasses *p, int i, const WinD3DGrab *m, const 
 // layer's), so its blur may be kept in a slot and shown again (`pieces`: where the frame's shapes' pieces start, `bg`
 // and `clear` its ground).
 static inline int capture(WinD3DPasses *p, ID3D11RenderTargetView *target, int pw, int ph, const float *f, int32_t start, int32_t end,
-                   int32_t count, int own_target, int32_t pieces, const float *bg, int clear, const int *donor_of, int first_stream) {
+                   int32_t count, int own_target, int32_t pieces, const float *bg, int clear, int clear_surface, const int *donor_of, int first_stream) {
   const WinD3DPassEnv *env = p->e;
   WinD3DSurfaceState *sf = p->e->surface;
   WinD3DGrab m;
   p->last_captured_slot = -1;
-  int shows = grab_of_with_donors(p, &m, f, start, end, count, pw, ph, donor_of);
+  int shows = grab_of_with_donors(p, &m, f, start, end, count, pw, ph, donor_of, clear_surface);
   glass_gu(p, &m);
   if (!shows) return 0;
   // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
@@ -2380,7 +2385,7 @@ static inline int capture(WinD3DPasses *p, ID3D11RenderTargetView *target, int p
   // During interactive live resize of this window, (pw, ph) changes every frame so glass cache slots never hit;
   // skip under_take CPU scans and slot_fill CreateTexture2D/eviction churn until resize settles.
   int slot = own_target ? mb_damage_slot(&p->damage_pins, start) : -1;
-  int known = slot < 0 && !p->e->resizing && own_target && under_take(p, f, start, count, pieces, &m, pw, ph);
+  int known = slot < 0 && !p->e->resizing && own_target && under_take(p, f, start, count, pieces, &m, pw, ph, clear_surface);
   if (known) slot = slot_same(p, &m, key);
   int tid = (int)f[start * MB_INST + 20];
   int reblurred = slot < 0;
@@ -2532,6 +2537,8 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
   int is_partial = parts != NULL && n_parts > 0;
   if (parts != NULL && n_parts == 0) return;
   int clear_win = transparent < 0 ? env->clear_win : transparent;
+  // Explicit transparent >= 0 only controls clearing (e.g. in-process offscreen layers); auto-through belongs only to top-level surfaces.
+  int clear_surface = (transparent < 0 && env->clear_surface) ? 1 : 0;
   float clear[4] = {clear_win ? 0.0f : bg[0], clear_win ? 0.0f : bg[1], clear_win ? 0.0f : bg[2],
                     clear_win ? 0.0f : 1.0f};
   p->encode_missing = 0;
@@ -2820,7 +2827,7 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
         int new_capture = (tid != bound);
         p->glass_drawn = 1;
         if (tid != bound) {
-          shows = capture(p, cur_rtv, pw, ph, f, start, end, count, cur_rtv == target, pieces, bg, clear_win, donor_of, first_backdrop_stream);
+          shows = capture(p, cur_rtv, pw, ph, f, start, end, count, cur_rtv == target, pieces, bg, clear_win, clear_surface, donor_of, first_backdrop_stream);
           first_backdrop_stream = -1;
           bound = tid;
           // (a donor's capture kept for the bare words it serves further on, its slot pinned till the pass is done)
@@ -2851,8 +2858,24 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
             ad_fill_gu(p, sf);
             ctx->UpdateSubresource(core->gbuf, 0, NULL, &p->gu, 0, 0);
           }
-          ctx->DrawInstanced(6, merged_liquid ? 1 : (UINT)(end - start), 0, (UINT)start);
-          p->encode_inst_submitted += merged_liquid ? 1 : (end - start);
+          if (gkind_raw == 6 && p->gu.misc[1] > 0.5f) {
+            int32_t lim = merged_liquid ? start + 1 : end;
+            float saved_through = p->gu.misc[1];
+            for (int32_t j = start; j < lim; j++) {
+              p->gu.misc[1] = 2.0f;
+              ctx->UpdateSubresource(core->gbuf, 0, NULL, &p->gu, 0, 0);
+              ctx->OMSetBlendState(core->blend_hole, NULL, 0xffffffff);
+              ctx->DrawInstanced(6, 1, 0, (UINT)j);
+              p->gu.misc[1] = saved_through;
+              ctx->UpdateSubresource(core->gbuf, 0, NULL, &p->gu, 0, 0);
+              ctx->OMSetBlendState(core->blend, NULL, 0xffffffff);
+              ctx->DrawInstanced(6, 1, 0, (UINT)j);
+              p->encode_inst_submitted++;
+            }
+          } else {
+            ctx->DrawInstanced(6, merged_liquid ? 1 : (UINT)(end - start), 0, (UINT)start);
+            p->encode_inst_submitted += merged_liquid ? 1 : (end - start);
+          }
         }
         start = end;
         continue;

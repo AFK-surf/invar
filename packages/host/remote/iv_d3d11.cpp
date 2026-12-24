@@ -1139,6 +1139,7 @@ static iv_result draw(iv_gpu *g, IvSurface *s, const iv_frame *f, ID3D11Texture2
   for (int i = 0; i < 3; ++i) e->last_bg[i] = c[i];
   // (a ground not opaque: never cleared opaque nor its first rect taken for it, is_redundant_clear_rect)
   e->clear_win = c[3] < 1.0f;
+  e->clear_surface = win_d3d_clear_surface_alpha(c[3]);
   e->surface = &s->state;
   IvRes *atlas = table_find(s, IV_ATLAS_MASK);
   e->atlas_srv = atlas ? atlas->srv : NULL;
@@ -2051,6 +2052,7 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
       e->fb_w = (int)lr->width;
       e->fb_h = (int)lr->height;
       e->clear_win = 1;
+      e->clear_surface = 0;
       e->vbuf = g->layer_vbuf;
       IvRes *atlas_res = table_find(s, IV_ATLAS_MASK);
       e->atlas_srv = atlas_res ? atlas_res->srv : NULL;
