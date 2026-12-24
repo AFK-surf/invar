@@ -658,6 +658,35 @@ if [ -n "$HOST_CC" ]; then
   "$HOST_CC" -std=c99 -Wall -Wextra -Werror -O2 -Ipackages/host/native \
     packages/host/tests/android_sp_present_test.c -o "$EGL_AGE_TMP/android_sp_present_test"
   "$EGL_AGE_TMP/android_sp_present_test"
+
+  # android_host.c's image loads with Java's side faked: needs JNI's headers (the JDK's) and EGL's and GLES' (the NDK's,
+  # else the system's), calls neither.
+  JNI_INC=""
+  if [ -n "$JAVAC_BIN" ]; then
+    JNI_HOME="$("$JAVA_BIN" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')"
+    [ -f "$JNI_HOME/include/jni.h" ] && JNI_INC="$JNI_HOME/include"
+  fi
+  GL_INC=/usr/include
+  [ -n "$NDK_CC" ] && GL_INC="$PREBUILT/sysroot/usr/include"
+  if [ -n "$JNI_INC" ] && [ -f "$GL_INC/GLES3/gl3.h" ] && [ -f "$GL_INC/EGL/egl.h" ]; then
+    mkdir -p "$EGL_AGE_TMP/gl"
+    for d in EGL GLES2 GLES3 KHR; do
+      if [ -d "$GL_INC/$d" ]; then ln -s "$GL_INC/$d" "$EGL_AGE_TMP/gl/$d"; fi
+    done
+    case "$(uname -s)" in
+      Darwin) JNI_OS=darwin; UNRESOLVED=-Wl,-undefined,dynamic_lookup ;;
+      *) JNI_OS=linux; UNRESOLVED=-Wl,--unresolved-symbols=ignore-all ;;
+    esac
+    "$HOST_CC" -O1 -w -Wno-incompatible-pointer-types -D_GNU_SOURCE -DANDROID -D__ANDROID__ -Ipackages/host/tests/android_stubs -I"$EGL_AGE_TMP/gl" \
+      -I"$JNI_INC" -I"$JNI_INC/$JNI_OS" -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/android_image_test.c "$UNRESOLVED" -lm -lpthread -o "$EGL_AGE_TMP/android_image_test"
+    "$EGL_AGE_TMP/android_image_test"
+  elif [ "$CI_FAST" -eq 1 ] && [ "$REQUIRE_AARS" -eq 1 ]; then
+    echo "ERROR: android_image_test needs jni.h (JDK: ${JNI_INC:-none}) and EGL/GLES3 headers ($GL_INC)" >&2
+    exit 1
+  else
+    echo "  SKIP: android_image_test (no jni.h, or no EGL/GLES3 headers)"
+  fi
 fi
 echo "==> [4/5] Verifying full dev/invar/*.java compilation against Android SDK android.jar"
 ANDROID_JAR=""
@@ -812,6 +841,15 @@ EOF
   JAVA_RUN="${JAVA_BIN:-$(dirname "$JAVAC_BIN")/java}"
   "$JAVA_RUN" -cp "$JAVAC_TMP/ime-kinds" dev.invar.ImeKindsTest
   echo "  OK   ImeKinds: every ime_action's EditorInfo input type and action"
+
+  # A page's icons all in the first frame that asks for them (Images.loadNow): Images over the real FrameMail and
+  # ImageUploadQueue, GLES30 and the rest of the host stubs ahead of android.jar.
+  mkdir -p "$JAVAC_TMP/images-now"
+  "$JAVAC_BIN" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/images-now" \
+    android/images/stubs/android/opengl/GLES30.java android/images/stubs/dev/invar/*.java \
+    android/app/src/main/java/dev/invar/{Images,ImageMips,ImageUploadQueue,FrameMail,RawPremul}.java \
+    android/images/ImagesNowTest.java
+  "$JAVA_RUN" -cp "$JAVAC_TMP/images-now:$ANDROID_JAR" dev.invar.ImagesNowTest
 
   if [ -x "$JAVAP_BIN" ]; then
     # C -> Java: all method and field lookups on dev/invar classes must resolve by name, descriptor and staticness.

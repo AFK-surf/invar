@@ -158,6 +158,10 @@ fn patch_native_text_and_images(cur : hostapi::Host) -> Unit {
     host::gpu3d_pipeline_destroy,
     host::gpu3d_pass_run,
     host::gpu3d_reset,
+    pipelines_create=Some(host::gpu3d_pipelines_create),
+    texture_create=Some(host::gpu3d_texture_create),
+    texture_destroy=Some(host::gpu3d_texture_destroy),
+    backend_name=Some(host::gpu3d_backend_name),
   )
   hostapi::set_mesh_hook(host::mesh_draw_batch)
   hostapi::set_layer_read_hook(host::layer_read_rgba)
@@ -293,6 +297,7 @@ fn native_tester(
       fanout_limit=0,
       keeps_sources=keeps_sources,
       keep_glyph_atlas=keep,
+      keep_app_fonts=true,
       color_gamut_supported=p3,
       begun=run_begun,
     )
@@ -316,6 +321,7 @@ fn native_tester(
       fanout_limit=0,
       keeps_sources=keeps_sources,
       keep_glyph_atlas=keep,
+      keep_app_fonts=true,
       color_gamut_supported=p3,
       begun=run_begun,
     )
@@ -648,6 +654,7 @@ pub fn picture(
       ui::set_glass_solid(None)
     }
     say("picture: offscreen renderer initialization failed")
+    emit_shot_font_report()
     return false
   }
   // (drawn as the app runs: a fault is told, not stopped at, as in ui::run; isolated and restored once the Tester is gone)
@@ -736,14 +743,17 @@ pub fn picture(
     ui::set_glass_solid(None)
   }
   if !gates_ok || !ok_faults {
+    emit_shot_font_report()
     return false
   }
   if !saved {
     say("picture: could not write \{path}")
+    emit_shot_font_report()
     return false
   }
   let pic_asked = if pic_frames > 0 { pic_frames } else { 1 }
   record_film_perf("picture", path, w, h, scale, pic_asked, 1, pic_elapsed, pic_counts, pic_sp, perf_sidecar)
+  emit_shot_font_report()
   true
 }
 
@@ -925,6 +935,7 @@ pub fn film(
   hostapi::set_host(prev_init)
   if !ok_init {
     say("film: offscreen renderer initialization failed")
+    emit_shot_font_report()
     return false
   }
   // (drawn as the app runs, as picture's)
@@ -941,6 +952,7 @@ pub fn film(
       host::set_offscreen_gamut(None)
       dispose_keeping_atlas(t, scale)
       let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
+      emit_shot_font_report()
       return false
     }
   }
@@ -950,6 +962,7 @@ pub fn film(
     host::set_offscreen_gamut(None)
     dispose_keeping_atlas(t, scale)
     let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
+    emit_shot_font_report()
     return false
   }
   let written = ui::ref_new(0)
@@ -1073,6 +1086,7 @@ pub fn film(
       perf_sidecar,
     )
   }
+  emit_shot_font_report()
   ok_media && published
 }
 

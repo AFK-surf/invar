@@ -10,6 +10,7 @@
 @end
 
 extern void ivr_window_drag(void);
+extern int ivr_platform(void);
 extern void ivr_request_all(void);
 extern void ivr_request_surface(int wid);
 extern void ivr_test_request_frame_on(int wid);
@@ -319,6 +320,7 @@ static int paused_surface(void *parent, double t) {
 
 int ivr_exercise(void) {
   @autoreleasepool {
+    if (ivr_platform() != 0) return 0;
     iv_remote_sink config = {sizeof(config), IV_WIRE_V1, NULL, wake, packet, NULL};
     NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 80)];
     void *p = (__bridge void *)parent;

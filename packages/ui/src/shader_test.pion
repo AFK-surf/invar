@@ -252,6 +252,7 @@ test "shader_compile_run_ping_pong_and_lifecycle" {
   let tgt = ShaderTarget::new(64, 48, float16=false)
   sh_check(tgt.is_alive() && tgt.layer_id() >= 4000001 && tgt.layer_id() <= 4194303, "layer id in reserved float32-safe band")
   sh_check(tgt.texture_id() == hostapi::layer_tex_base + tgt.layer_id(), "texture_id = layer_tex_base + layer_id")
+  sh_check(tgt.depth_texture_id() == hostapi::layer_depth_tex_base + tgt.layer_id(), "depth_texture_id = layer_depth_tex_base + layer_id")
   sh_check(shader_target_live_count() == 1, "1 live target")
 
   // Self-aliasing rejected cleanly
@@ -293,6 +294,7 @@ test "shader_compile_run_ping_pong_and_lifecycle" {
 
   // Idempotent destroy & leak check
   tgt.destroy()
+  sh_check(tgt.depth_texture_id() == 0, "destroyed target depth_texture_id must be 0")
   tgt.destroy()
   pp.destroy()
   sh.destroy()

@@ -43,6 +43,7 @@
 #include "android_corners.h"
 #include "android_sp_present.h"
 #include "locale_parse.h"
+#include "raw_premul.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "invar", __VA_ARGS__)
 
@@ -73,7 +74,7 @@ static jmethodID m_posted;
 // (Host.clipboardSetHtmlResult; NULL with an app's Host from before it: plain text only)
 static jmethodID m_clipboard_html_result;
 static jmethodID m_request_frame, m_wake_after, m_frames_paced, m_start_drive, m_set_ime, m_clipboard_result, m_log, m_bench,
-    m_exit, m_metrics, m_metrics_base, m_cap_height, m_shape, m_shape_detached, m_glyph, m_glyph_put, m_glyph_picture, m_atlas_put, m_generation, m_img_load, m_img_free, m_img_reload, m_bl_start, m_bl_port,
+    m_exit, m_metrics, m_metrics_base, m_cap_height, m_shape, m_shape_detached, m_glyph, m_glyph_put, m_glyph_picture, m_atlas_put, m_generation, m_img_load, m_img_load_now, m_img_free, m_img_reload, m_bl_start, m_bl_port,
     m_bl_open, m_bl_back, m_bl_end, m_back_enabled, m_pk_start, m_pk_state, m_pk_count, m_pk_name, m_pk_bytes, m_pk_info,
     m_pk_end, m_pk_read, m_pk_release, m_drive, m_ref_begin, m_ref_text, m_ref_end, m_ref_frame, m_text_key, m_v_open, m_v_site_name, m_v_drop_partition, m_v_place, m_v_close,
     m_v_control, m_v_info, m_v_read_next, m_v_read_answer, m_v_site_next, m_v_site_body, m_v_site_head,
@@ -235,6 +236,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_ref_end = (*env)->GetStaticMethodID(env, text_cls, "refEnd", "(Ljava/lang/String;)Z");
   m_ref_frame = (*env)->GetStaticMethodID(env, text_cls, "refFrame", "(Ljava/lang/String;)Z");
   m_img_load = (*env)->GetStaticMethodID(env, images_cls, "load", "(ILjava/lang/String;[BI)V");
+  m_img_load_now = (*env)->GetStaticMethodID(env, images_cls, "loadNow", "(I[BI)V");
   m_img_free = (*env)->GetStaticMethodID(env, images_cls, "free", "(I)V");
   m_img_reload = (*env)->GetStaticMethodID(env, images_cls, "reload", "()V");
   m_img_hold = (*env)->GetStaticMethodID(env, images_cls, "hold", "()V");
@@ -385,6 +387,20 @@ static int *img_mips;
 static uint8_t *img_gone;
 static int img_tex_cap;
 
+// INVAR_IMAGE_LOG=1 (or debug.invar.image_log 1, the app started anew): where each image is on its way to the screen,
+// on the log, to tell a slow decode, a long queue and a frame never asked for apart. Each image's stages (asked, queued:
+// Images.java, uploaded, told, drawn: the first frame with it), and each frame's counts: as the app makes it (`made`:
+// images drawn, still waiting, failed) and as the GL thread draws it (`shown`: images drawn, those with no texture).
+// `ms` is CLOCK_MONOTONIC's. Asked once, as the first image is loaded or frame made.
+static int image_log(void);
+static double image_log_ms(void);
+#define IMAGE_LOG(...)                 \
+  do {                                 \
+    if (image_log()) LOG(__VA_ARGS__); \
+  } while (0)
+static uint8_t *img_seen;  // (GL thread, the log alone) by id: drawn once already
+static int img_seen_cap;
+
 // whether image `id` has a slot (grown to hold it); none for an id that is no image's (above MB_STREAM_TEX: a
 // stream's or a native view's picture) or out of memory: the arrays kept as they were
 static int img_texs_hold(int id) {
@@ -478,6 +494,9 @@ static int one_thread = 1;
 // draws it is drawn again then, not left as the frames drawn without it had it. With two threads the decoding again is
 // asked on the app's thread right after the `told` are cleared (MBView.contextMade), so no upload's telling can come
 // before that clearing there.
+static int img_context;  // (GL thread) how many contexts were lost with the images' textures
+JNIEXPORT jint JNICALL Java_dev_invar_Native_imagesContext(JNIEnv *env, jclass c) { return img_context; }
+
 static int images_lost(JNIEnv *env) {
   static int first = 1;
   if (first) {
@@ -488,6 +507,7 @@ static int images_lost(JNIEnv *env) {
     memset(img_texs, 0, (size_t)img_tex_cap * sizeof *img_texs);
     memset(img_mips, 0, (size_t)img_tex_cap * sizeof *img_mips);
   }
+  img_context++;
   white_tex = 0;
   if (one_thread) (*env)->CallStaticVoidMethod(env, images_cls, m_img_reload);
   streams_lost(env);
@@ -536,6 +556,10 @@ static int image_mips(int id) {
   return (id > 0 && id <= MB_STREAM_TEX && id < img_tex_cap && img_texs[id] && img_mips[id] > 0) ? img_mips[id] : 1;
 }
 
+static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r, double g, double b, double scale,
+                       int32_t x, int32_t y, int32_t w, int32_t h, void *out);
+void mb_images_upload(void);
+#define MB_GL3D_IMAGES 1
 #include "gles_render.h"
 // (frame_mail.h's, below: whether the surface shows the frame kept whole, told as it is drawn, made or sized anew)
 static void fm_shown(int ok);
@@ -691,6 +715,7 @@ static void progs_ahead_start(unsigned gen) {
 
 // (UI thread, MBView.surfaceDestroyed) the programs being made ahead stopped (gles_render.h gl_progs_ahead_fence)
 JNIEXPORT void JNICALL Java_dev_invar_Native_surfaceGone(JNIEnv *env, jclass c) {
+  GL3D_CLEAR_CAPS();
   drive_stop();
 #ifdef MB_PROGS_AHEAD
   gl_progs_ahead_fence();
@@ -734,8 +759,6 @@ static pthread_mutex_t layer_op_mu = PTHREAD_MUTEX_INITIALIZER;
 static MBLayerOpQueue layer_ops;
 static uint64_t fm_published_layer_seq, gl_taken_layer_seq;
 static atomic_int gl_max_tex_cached;
-// GL thread only. The kept buffer outlives the layers it samples.
-static int kept_layer_uvs_flipped;
 
 static void discard_context_layer_ops(void) {
   pthread_mutex_lock(&layer_op_mu);
@@ -969,6 +992,46 @@ static void android_retry_glass(void) {
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_twoThreads(JNIEnv *env, jclass c) { one_thread = 0; }
 
+// The images (not a stream's, a native view's or a layer's picture) among `count` instances of `f`, and with `shown` (GL
+// thread) those with no texture, each drawn for the first time said.
+static int image_log_scan(const float *f, int32_t count, int *shown) {
+  int n = 0;
+  for (int32_t i = 0; i < count; i++) {
+    const float *b = f + (size_t)i * MB_INST;
+    int id = b[5] == 4.0f && b[20] > 0.0f && b[20] < (float)MB_STREAM_TEX ? (int)b[20] : 0;
+    if (!id) continue;
+    n++;
+    if (!shown) continue;
+    if (id >= img_tex_cap || !img_texs[id]) {
+      ++*shown;
+      continue;
+    }
+    if (id >= img_seen_cap) {
+      uint8_t *seen = realloc(img_seen, (size_t)img_tex_cap);
+      if (!seen) continue;
+      memset(seen + img_seen_cap, 0, (size_t)(img_tex_cap - img_seen_cap));
+      img_seen = seen;
+      img_seen_cap = img_tex_cap;
+    }
+    if (!img_seen[id]) {
+      img_seen[id] = 1;
+      LOG("image_log: ms=%.2f image=%d drawn", image_log_ms(), id);
+    }
+  }
+  return n;
+}
+
+// (the app's thread) the frame made, `count` instances of `f`
+static void image_log_made(const float *f, int32_t count) {
+  int waiting = 0, failed = 0;
+  for (int i = 1; i < nimgs; i++) {
+    waiting += imgs[i].state == 0;
+    failed += imgs[i].state == -1 && imgs[i].told;  // (one freed is not told)
+  }
+  LOG("image_log: ms=%.2f made images=%d waiting=%d failed=%d", image_log_ms(), image_log_scan(f, count, NULL), waiting,
+      failed);
+}
+
 // the size the app lays out at (Native.frame: the app's thread), handed over with the frame it makes
 static double app_w, app_h, app_scale;
 
@@ -1003,6 +1066,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
     gl_present(buf, count, r, g, b);
     return;
   }
+  if (image_log()) image_log_made(buf, count);
   float *f = fm_present(gl_frame_floats(count), count, r, g, b, app_w, app_h, app_scale);
   // (off-clip geometry compacted out: the frame handed over is as many as are drawn, groups.h)
   fm_made.count = mb_groups_floats_scan(f, buf, count, mb_groups_cull_at(app_scale), &fm_made.scan_flags);
@@ -1165,6 +1229,11 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint vi
     encode_missing = 1;
     surface_forget();
   }
+  if (image_log()) {
+    int missing = 0;
+    int n = image_log_scan(fbuf, kept_count, &missing);
+    LOG("image_log: ms=%.2f shown images=%d missing=%d", image_log_ms(), n, missing);
+  }
   resume_frame_log("draw", can_age, layers_ok, 1, &snap);
   fm_shown(!encode_missing);
 }
@@ -1293,6 +1362,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_pollAdaptiveSettling(JNIEnv *en
 
 // (MBView.trim, GL thread, its context current: the view paused, the system short of memory)
 JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) {
+  GL3D_CLEAR_CAPS();
   mb_resume_log_arm(&resume_log, MB_RESUME_TRIM);
   drain_layer_ops_up_to(env, taken_layer_seq(), 0);
   mb_render_trim();
@@ -1381,6 +1451,7 @@ void mb_images_upload(void);
 
 static int32_t gl_sync_run(void) {
   switch (sync_ask.kind) {
+    case 12: return gl3d_run((const GL3DRequest *)sync_ask.in);
     case 1: return gles_drawn_pixels(sync_ask.x, sync_ask.y, sync_ask.w, sync_ask.h, sync_ask.out);
     case 2: {
       // The picture can place glyphs at its own scale before the app hands this frame to GL.
@@ -3117,6 +3188,7 @@ static int32_t image_unmade(JNIEnv *env, int id, const char *what) {
 int32_t mb_host_image_load(moonbit_string_t src, int32_t max_px) {
   JNIEnv *env = env_();
   int id = image_new();
+  IMAGE_LOG("image_log: ms=%.2f image=%d asked", image_log_ms(), id);
   jstring s = jstr(env, src);
   if (!s) return image_unmade(env, id, "its source");
   (*env)->CallStaticVoidMethod(env, images_cls, m_img_load, id, s, NULL, max_px);
@@ -3125,14 +3197,43 @@ int32_t mb_host_image_load(moonbit_string_t src, int32_t max_px) {
   return id;
 }
 
+// A small MBRAWPRE image needing no downscale (raw_premul.h's mb_raw_premul_sync_ok) is ready as the load returns: its
+// texture is made on the GL thread before the frame that asked for it is drawn (Images.loadNow, MBView.toRender), so an
+// icon shows with the words beside it, not a few a frame as pictures decoded are (ImageUploadQueue). Bytes with the
+// magic that do not parse fail here too. Neither is told: the app reads the state as it asks (mb_host_image_info), at
+// once. 0: not one made here (too big, to downscale), left to the pool. As linux_image.c's load_raw_premul_now.
+static int image_ready_now(int id, const uint8_t *data, size_t len, int max_px) {
+  if (!mb_raw_premul_is(data, len)) return 0;
+  int w = 0, h = 0, tw = 0, th = 0;
+  if (!mb_raw_premul_parse(data, len, &w, &h)) {
+    imgs[id] = (mb_image){-1, 0, 0, 0, 0, 1};
+    return -1;
+  }
+  // (2048, the least any GLES3 context takes: the context's own is the GL thread's to know, and a size read now is
+  // never shrunk as its texture is made)
+  mb_raw_premul_target_size(w, h, max_px, 2048, &tw, &th);
+  if (!mb_raw_premul_sync_ok(w, h, tw, th)) return 0;
+  imgs[id] = (mb_image){1, w, h, w, h, 1};
+  return 1;
+}
+
 int32_t mb_host_image_load_raw_bytes(const uint8_t *data, size_t len, int32_t max_px) {
   JNIEnv *env = env_();
   int id = image_new();
+  IMAGE_LOG("image_log: ms=%.2f image=%d asked bytes=%zu", image_log_ms(), id, len);
   if (len > (size_t)INT32_MAX) return image_unmade(env, id, "its bytes");
+  int now = image_ready_now(id, data, len, max_px);
+  if (now < 0) return id;
   jsize n = (jsize)len;
   jbyteArray b = (*env)->NewByteArray(env, n);
   if (!b) return image_unmade(env, id, "its bytes");
   if (n > 0 && data) (*env)->SetByteArrayRegion(env, b, 0, n, (const jbyte *)data);
+  if (now) {
+    (*env)->CallStaticVoidMethod(env, images_cls, m_img_load_now, id, b, max_px);
+    (*env)->DeleteLocalRef(env, b);
+    if ((*env)->ExceptionCheck(env)) return image_unmade(env, id, "its load");
+    return id;
+  }
   jstring s = (*env)->NewStringUTF(env, "(bytes)");
   if (!s) {
     (*env)->DeleteLocalRef(env, b);
@@ -3214,6 +3315,7 @@ int32_t mb_host_image_pixels(int32_t id, moonbit_bytes_t out) {
 enum { MB_IMAGE_DONE_FAILED = -1, MB_IMAGE_DONE_GONE = 0, MB_IMAGE_DONE_KEPT = 1 };
 JNIEXPORT jint JNICALL Java_dev_invar_Native_imageDone(JNIEnv *env, jclass c, jint id, jint tex, jint mips) {
   GLuint t = (GLuint)tex;
+  IMAGE_LOG("image_log: ms=%.2f image=%d uploaded ok=%d", image_log_ms(), id, t != 0);
   if (id <= 0) {
     if (t) glDeleteTextures(1, &t);
     return MB_IMAGE_DONE_GONE;
@@ -3232,14 +3334,20 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_imageDone(JNIEnv *env, jclass c, ji
   return MB_IMAGE_DONE_KEPT;
 }
 
+// (any thread) image `id` decoded, its upload queued for the GL thread: said alone (INVAR_IMAGE_LOG)
+JNIEXPORT void JNICALL Java_dev_invar_Native_imageQueued(JNIEnv *env, jclass c, jint id) {
+  IMAGE_LOG("image_log: ms=%.2f image=%d queued", image_log_ms(), id);
+}
+
 // (the app's thread) image `id`'s upload done: what it is, and the app told once (not again as it is decoded anew for
-// a new context)
+// a new context), but for one said ready before its texture was made (image_ready_now) that then failed: always told
 JNIEXPORT void JNICALL Java_dev_invar_Native_imageTold(JNIEnv *env, jclass c, jint id, jboolean ok, jint w, jint h,
                                                      jint ow, jint oh) {
   if (id <= 0 || id >= nimgs || imgs[id].state == -1) return;  // freed meanwhile
-  int told = imgs[id].told;
+  int told = imgs[id].told && !(imgs[id].state == 1 && !ok);
   imgs[id] = (mb_image){ok ? 1 : -1, w, h, ow, oh, 1};
   if (told) return;
+  IMAGE_LOG("image_log: ms=%.2f image=%d told ok=%d", image_log_ms(), id, ok ? 1 : 0);
   if (outside_cb) outside_cb(MB_OUTSIDE_IMAGE, id, ok ? 1 : -1);
 }
 
@@ -4242,6 +4350,18 @@ static int switched_on(const char *env, const char *prop) {
   if (!v && switch_prop(prop, p)) v = p;
   return v && strcmp(v, "1") == 0;
 }
+
+static int image_log(void) {
+  static atomic_int on = -1;  // (asked on the app's thread or the GL thread, the same answer on either)
+  int v = atomic_load_explicit(&on, memory_order_relaxed);
+  if (v < 0) {
+    v = switched_on("INVAR_IMAGE_LOG", "debug.invar.image_log");
+    atomic_store_explicit(&on, v, memory_order_relaxed);
+  }
+  return v;
+}
+
+static double image_log_ms(void) { return (double)android_monotonic_ns() / 1e6; }
 
 // Sample once before GL threads start. Mask 6 limits damage to 25%. For paired replays,
 // INVAR_SP_AREA_45=1 or debug.invar.sp_area_45=1 raises it to 45%.

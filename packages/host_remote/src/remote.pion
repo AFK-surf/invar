@@ -83,6 +83,7 @@ extern "C" fn mods() -> Int = "ivr_mods"
 extern "C" fn current() -> Int = "ivr_current"
 extern "C" fn window_drag() -> Unit = "ivr_window_drag"
 extern "C" fn window_state(id : Int) -> Int = "ivr_window_state"
+extern "C" fn platform() -> Int = "ivr_platform"
 extern "C" fn request_all() -> Unit = "ivr_request_all"
 extern "C" fn request_surface(id : Int) -> Unit = "ivr_request_surface"
 extern "C" fn wake_ptr() -> Ptr = "ivr_wake_ptr"
@@ -302,6 +303,7 @@ pub fn install() -> Unit {
   h.window_drag = window_drag
   h.windows_in_process = fn() { true }
   h.window_state_id = Some(window_state)
+  h.platform = platform
   h.now = now
   h.wall_ms = wall
   h.event_time = event_time

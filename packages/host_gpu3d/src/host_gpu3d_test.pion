@@ -90,7 +90,7 @@ fn assert_f16_rgba_exact(got : FixedArray[Byte], expected_f16 : Bytes, label : S
 }
 
 // Returns `false` on platforms without host-adopted 3D support (e.g. Linux CI) so tests skip cleanly.
-fn setup_host_metal() -> Bool {
+fn setup_host_gpu3d() -> Bool {
   host::install()
   let _ = host::init_offscreen(128.0, 128.0, 1.0)
   if !install() {
@@ -98,6 +98,71 @@ fn setup_host_metal() -> Bool {
   }
   ui::gpu3d_supported()
 }
+
+let color_vs : String =
+"#version 300 es\n" +
+"precision highp float;\n" +
+"layout(location=0) in vec3 pos;\n" +
+"layout(location=1) in vec4 col;\n" +
+"out vec4 color;\n" +
+"void main() {\n" +
+"  gl_Position = vec4(pos.xy, pos.z * 2.0 - 1.0, 1.0);\n" +
+"  color = col;\n" +
+"}\n"
+
+let color_fs : String =
+"#version 300 es\n" +
+"precision highp float;\n" +
+"in vec4 color;\n" +
+"out vec4 frag;\n" +
+"void main() { frag = color; }\n"
+
+let instanced_vs : String =
+"#version 300 es\n" +
+"precision highp float;\n" +
+"layout(location=0) in vec3 pos;\n" +
+"layout(location=1) in mat4 model;\n" +
+"layout(location=5) in vec4 col;\n" +
+"out vec4 color;\n" +
+"void main() {\n" +
+"  vec4 p = model * vec4(pos, 1.0);\n" +
+"  gl_Position = vec4(p.xy, p.z * 2.0 - p.w, p.w);\n" +
+"  color = col;\n" +
+"}\n"
+
+let quad_vs : String =
+"#version 300 es\n" +
+"precision highp float;\n" +
+"layout(location=0) in vec2 pos;\n" +
+"layout(location=1) in vec2 coord;\n" +
+"out vec2 uv;\n" +
+"void main() {\n" +
+"  gl_Position = vec4(pos, -1.0, 1.0);\n" +
+"  uv = coord;\n" +
+"}\n"
+
+let sample_fs : String =
+"#version 300 es\n" +
+"precision highp float;\n" +
+"in vec2 uv;\n" +
+"uniform highp sampler2D u_tex;\n" +
+"out vec4 frag;\n" +
+"void main() { frag = texture(u_tex, uv); }\n"
+
+let unpack_fs : String =
+"#version 300 es\n" +
+"precision highp float;\n" +
+"precision highp int;\n" +
+"uniform highp sampler2D u_tex;\n" +
+"out vec4 frag;\n" +
+"void main() {\n" +
+"  vec4 value = texelFetch(u_tex, ivec2(gl_FragCoord.xy), 0);\n" +
+"  uint bits = packHalf2x16(value."
+
+let unpack_tail : String =
+");\n" +
+"  frag = vec4((uvec4(bits) >> uvec4(0, 8, 16, 24)) & 255u) / 255.0;\n" +
+"}\n"
 
 let msl_color_3d : String =
 "#include <metal_stdlib>\n" +
@@ -155,7 +220,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
   let _ = host::install_gpu3d_api(ptr_null())
   h3d_check(!ui::gpu3d_supported(), "must be unsupported before host_gpu3d::install()")
 
-  if !setup_host_metal() {
+  if !setup_host_gpu3d() {
     return
   }
   let dev = match gpu::Device::new_headless() {
@@ -186,8 +251,8 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
     Err(e) => panic(e.message())
   }
   let g_pipe1 = match dev.create_pipeline(gpu::PipelineDesc::{
-    glsl_vertex: "",
-    glsl_fragment: "",
+    glsl_vertex: color_vs,
+    glsl_fragment: color_fs,
     msl_source: msl_color_3d,
     msl_vertex_entry: "vs_main",
     msl_fragment_entry: "fs_main",
@@ -257,7 +322,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
   }
   let u_pipe1 = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
     has_depth: true,
     depth_state: ui::Gpu3dDepthState::less(),
@@ -299,8 +364,8 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
     Err(e) => panic(e.message())
   }
   let g_pipe4 = match dev.create_pipeline(gpu::PipelineDesc::{
-    glsl_vertex: "",
-    glsl_fragment: "",
+    glsl_vertex: color_vs,
+    glsl_fragment: color_fs,
     msl_source: msl_color_3d,
     msl_vertex_entry: "vs_main",
     msl_fragment_entry: "fs_main",
@@ -366,7 +431,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
   let u_t4 = ui::ShaderTarget::new(w, h)
   let u_pipe4 = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
     has_depth: true,
     sample_count: 4,
@@ -421,8 +486,8 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
   }
   let g_pipe_inst = match dev.create_pipeline_with(
     gpu::PipelineDesc::{
-      glsl_vertex: "",
-      glsl_fragment: "",
+      glsl_vertex: instanced_vs,
+      glsl_fragment: color_fs,
       msl_source: msl_instanced_mat4,
       msl_vertex_entry: "vs_main",
       msl_fragment_entry: "fs_main",
@@ -523,7 +588,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
   let u_pipe_inst = match ui::Gpu3dPipeline::new(
     ui::Gpu3dPipelineDesc::{
       ..ui::Gpu3dPipelineDesc::default(),
-      shader: ui::Gpu3dShaderSource::per_backend(msl=msl_instanced_mat4),
+      shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=instanced_vs, glsl_fragment=color_fs, msl=msl_instanced_mat4),
       vertex_layout: ui::Gpu3dVertexLayout::{ stride: 12, attrs: [] },
     },
     options=Some(ui::Gpu3dPipelineOptions::{
@@ -604,13 +669,13 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
     Err(e) => panic(e.message())
   }
   let g_pipe_tex = match dev.create_pipeline(gpu::PipelineDesc::{
-    glsl_vertex: "",
-    glsl_fragment: "",
+    glsl_vertex: quad_vs,
+    glsl_fragment: sample_fs,
     msl_source: msl_sample_tex,
     msl_vertex_entry: "vs_main",
     msl_fragment_entry: "fs_main",
     uniform_blocks: [],
-    texture_bindings: [(0, 0, "t")],
+    texture_bindings: [(0, 0, "u_tex")],
     vertex_layout: gpu::VertexBufferLayout::{
       stride: 16,
       attrs: [
@@ -692,8 +757,8 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
   }
   let u_pipe_tex = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_sample_tex),
-    texture_bindings: [(0, 0, "t")],
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=quad_vs, glsl_fragment=sample_fs, msl=msl_sample_tex),
+    texture_bindings: [(0, 0, "u_tex")],
     vertex_layout: ui::Gpu3dVertexLayout::{
       stride: 16,
       attrs: [
@@ -755,8 +820,8 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
     Err(e) => panic(e.message())
   }
   let g_pipe_f16 = match dev.create_pipeline(gpu::PipelineDesc::{
-    glsl_vertex: "",
-    glsl_fragment: "",
+    glsl_vertex: color_vs,
+    glsl_fragment: color_fs,
     msl_source: msl_color_3d,
     msl_vertex_entry: "vs_main",
     msl_fragment_entry: "fs_main",
@@ -822,7 +887,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
   let u_t_f16 = ui::ShaderTarget::new(w, h, float16=true)
   let u_pipe_f16 = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
     color_format: ui::Gpu3dTargetFormat::Rgba16Float,
   }) {
@@ -870,7 +935,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
   "}\n"
   let u_pipe_rg = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_unpack_rg),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=quad_vs, glsl_fragment=unpack_fs + "rg" + unpack_tail, msl=msl_unpack_rg),
     texture_bindings: [(0, 0, "u_tex")],
     vertex_layout: quad_uv_layout(),
   }) {
@@ -879,7 +944,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
   }
   let u_pipe_ba = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_unpack_ba),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=quad_vs, glsl_fragment=unpack_fs + "ba" + unpack_tail, msl=msl_unpack_ba),
     texture_bindings: [(0, 0, "u_tex")],
     vertex_layout: quad_uv_layout(),
   }) {
@@ -959,8 +1024,8 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
     Err(e) => panic(e.message())
   }
   let g_pipe_bl = match dev.create_pipeline(gpu::PipelineDesc::{
-    glsl_vertex: "",
-    glsl_fragment: "",
+    glsl_vertex: color_vs,
+    glsl_fragment: color_fs,
     msl_source: msl_color_3d,
     msl_vertex_entry: "vs_main",
     msl_fragment_entry: "fs_main",
@@ -1033,7 +1098,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
   }
   let u_pipe_bl = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
     blend_state: ui::Gpu3dBlendState::premul_alpha(),
   }) {
@@ -1077,7 +1142,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
 }
 
 test "host_gpu3d: fresh target without clear_color clears outside geometry to transparent black" {
-  if !setup_host_metal() {
+  if !setup_host_gpu3d() {
     return
   }
   let w = 32
@@ -1094,7 +1159,7 @@ test "host_gpu3d: fresh target without clear_color clears outside geometry to tr
   }
   let pipe = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
   }) {
     Some(p) => p
@@ -1145,7 +1210,7 @@ test "host_gpu3d: fresh target without clear_color clears outside geometry to tr
 }
 
 test "host_gpu3d: mipmap ShaderTarget keeps mip levels and generates level 1+" {
-  if !setup_host_metal() {
+  if !setup_host_gpu3d() {
     return
   }
   let verts = pack_f32s([
@@ -1170,7 +1235,7 @@ test "host_gpu3d: mipmap ShaderTarget keeps mip levels and generates level 1+" {
   }
   let pipe = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
   }) {
     Some(p) => p
@@ -1227,7 +1292,7 @@ test "host_gpu3d: mipmap ShaderTarget keeps mip levels and generates level 1+" {
 }
 
 test "host_gpu3d: failure leaves target untouched (missing pipe, OOB buffer, self-sample, bad id, destroyed target)" {
-  if !setup_host_metal() {
+  if !setup_host_gpu3d() {
     return
   }
   let w = 32
@@ -1243,7 +1308,7 @@ test "host_gpu3d: failure leaves target untouched (missing pipe, OOB buffer, sel
   }
   let pipe = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
   }) {
     Some(p) => p
@@ -1432,7 +1497,7 @@ test "host_gpu3d: failure leaves target untouched (missing pipe, OOB buffer, sel
 }
 
 test "host_gpu3d: target resize drops old RT wrapper and tracks attachment memory accurately" {
-  if !setup_host_metal() {
+  if !setup_host_gpu3d() {
     return
   }
   let t = ui::ShaderTarget::new(64, 64)
@@ -1482,7 +1547,7 @@ test "host_gpu3d: target resize drops old RT wrapper and tracks attachment memor
 }
 
 test "host_gpu3d: native GPU reset clears native tables and rebuild renders byte-identically" {
-  if !setup_host_metal() {
+  if !setup_host_gpu3d() {
     return
   }
   let w = 32
@@ -1498,7 +1563,7 @@ test "host_gpu3d: native GPU reset clears native tables and rebuild renders byte
   }
   let pipe1 = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
     has_depth: true,
     sample_count: 4,
@@ -1560,7 +1625,7 @@ test "host_gpu3d: native GPU reset clears native tables and rebuild renders byte
   }
   let pipe2 = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
     has_depth: true,
     sample_count: 4,
@@ -1600,7 +1665,7 @@ test "host_gpu3d: native GPU reset clears native tables and rebuild renders byte
 }
 
 test "host_gpu3d: input texture replaced under same tid samples new texture content" {
-  if !setup_host_metal() {
+  if !setup_host_gpu3d() {
     return
   }
   ui::shader_clear_all()
@@ -1630,7 +1695,7 @@ test "host_gpu3d: input texture replaced under same tid samples new texture cont
   }
   let pipe = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
     ..ui::Gpu3dPipelineDesc::default(),
-    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_sample_tex),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=quad_vs, glsl_fragment=sample_fs, msl=msl_sample_tex),
     texture_bindings: [(0, 0, "u_tex")],
     vertex_layout: quad_uv_layout(),
   }) {
@@ -1702,7 +1767,7 @@ test "host_gpu3d: input texture replaced under same tid samples new texture cont
 }
 
 test "host_gpu3d: film two-frame draw_3d clear-color change repaints bound shader_view" {
-  if !setup_host_metal() {
+  if !setup_host_gpu3d() {
     return
   }
   ui::shader_clear_all()

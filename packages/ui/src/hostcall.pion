@@ -333,6 +333,8 @@ pub struct FakeHost {
   priv open_view_ids : Array[Int]
   priv open_stream_ids : Array[Int]
   priv open_term_ids : Array[Int]
+  priv saved_faces : Option[SavedFaces]
+  priv mut faces_closed : Bool
 }
 
 ///|

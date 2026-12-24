@@ -1,0 +1,513 @@
+// Included by gles_render.h. Only the rendering thread owns these tables and GL names.
+#include "gpu3d_exec.h"
+
+static mb_gpu3d_exec gl3d;
+static EGLContext gl3d_context;
+static mb_gpu3d_id_map gl3d_mips, gl3d_warnings;
+static int gl3d_top_count;
+#ifdef MB_GL3D_SYNC
+static atomic_int gl3d_cached_caps;
+#define GL3D_CLEAR_CAPS() atomic_store(&gl3d_cached_caps, 0)
+#else
+#define GL3D_CLEAR_CAPS() ((void)0)
+#endif
+
+static void gl3d_rows(MBOffLayer *l, int top) {
+  if (l->top_down == top) return;
+  int tid = MB_LAYER_TEX + l->id;
+#ifdef MB_GL3D_SYNC
+  // Frames taken before the first layer still have their original UVs.
+  if (kept_layer_uvs_flipped)
+#endif
+  {
+    if (fbuf && (kept_scan_flags & MB_SCAN_POS_TEX)) flip_layer_instances(fbuf, kept_count, tid);
+  }
+#ifdef MB_FLIP_OTHER_WINDOWS
+  MB_FLIP_OTHER_WINDOWS(tid);
+#endif
+  gl3d_top_count += top - l->top_down;
+  l->top_down = top;
+}
+
+static int gl_layer_flip(int tid) {
+  if (tid <= MB_LAYER_TEX) return 0;
+  if (!gl3d_top_count) return 1;
+  MBOffLayer *l = gl_layer_find(tid - MB_LAYER_TEX);
+  return !l || !l->top_down;
+}
+
+static void gl3d_layer_written_2d(MBOffLayer *l) {
+  if (!l->top_down) return;
+  gl3d_rows(l, 0);
+  mb_gpu3d_exec_invalidate_layer(&gl3d, l->id);
+}
+
+static void gl3d_reset(int lost) {
+  mb_gpu3d_exec_reset(&gl3d);
+  if (!lost) {
+    for (size_t i = 0; i < gl3d_mips.cap; i++) {
+      if (gl3d_mips.slots[i].state != 1) continue;
+      GLuint name = (GLuint)gl3d_mips.slots[i].val;
+      glDeleteTextures(1, &name);
+    }
+  }
+  mb_gpu3d_map_free(&gl3d_mips);
+  mb_gpu3d_map_free(&gl3d_warnings);
+  gl3d_context = EGL_NO_CONTEXT;
+}
+
+static void gl3d_lost(void) {
+  GL3D_CLEAR_CAPS();
+  gl3d_top_count = 0;
+  if (!gl3d.dev) return;
+  // device_close releases CPU handles without issuing GL deletes on a different context.
+  // If EGL recycled the context pointer, temporarily unbind it to force the same path.
+  EGLContext ctx = eglGetCurrentContext();
+  if (ctx != gl3d_context) {
+    gl3d_reset(1);
+    return;
+  }
+  EGLDisplay dpy = eglGetCurrentDisplay();
+  EGLSurface draw = eglGetCurrentSurface(EGL_DRAW), read = eglGetCurrentSurface(EGL_READ);
+  if (!eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) {
+    // Never let the stale device operate on the new namespace.
+    gl3d.dev = 0;
+    gl3d_reset(1);
+    return;
+  }
+  gl3d_reset(1);
+  if (!eglMakeCurrent(dpy, draw, read, ctx)) LOG("Failed to restore EGL context after loss");
+}
+
+static mb_gpu3d_host_texture gl3d_texture(GLuint name, int w, int h, int fmt, int levels) {
+  return (mb_gpu3d_host_texture){sizeof(mb_gpu3d_host_texture), (void *)(uintptr_t)name, w, h, fmt, levels};
+}
+
+static mb_gpu3d_host_texture gl3d_color(const MBOffLayer *l) {
+  return gl3d_texture(l->tex, l->pw, l->ph, l->is_f16 ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_RGBA8_UNORM,
+                      l->mipmaps ? mb_gpu3d_mip_count(l->pw, l->ph) : 1);
+}
+
+static void gl3d_dispose(MBOffLayer *l) {
+  if (l->fb) glDeleteFramebuffers(1, &l->fb);
+  if (l->tex) glDeleteTextures(1, &l->tex);
+}
+
+// Allocate before replacing. A row conversion blits in the same context and never maps pixels.
+static int gl3d_alloc(MBOffLayer *dst, const MBOffLayer *src) {
+  GLint read, draw, tex;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+  gl_drain_errors();
+  int w = dst->pw, h = dst->ph;
+  glGenTextures(1, &dst->tex);
+  glGenFramebuffers(1, &dst->fb);
+  if (!dst->tex || !dst->fb) goto fail;
+  glBindTexture(GL_TEXTURE_2D, dst->tex);
+  glTexStorage2D(GL_TEXTURE_2D, gl3d_color(dst).levels, dst->is_f16 ? GL_RGBA16F : GL_RGBA8, w, h);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, dst->mipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  gl_bind_fb(GL_DRAW_FRAMEBUFFER, dst->fb);
+  glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst->tex, 0);
+  int ok = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  if (ok && src) {
+    GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    gl_bind_fb(GL_READ_FRAMEBUFFER, src->fb);
+    glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    if (dst->mipmaps) glGenerateMipmap(GL_TEXTURE_2D);
+  }
+  gl_bind_fb(GL_READ_FRAMEBUFFER, (GLuint)read);
+  gl_bind_fb(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+  glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+  if (ok && glGetError() == GL_NO_ERROR) return 1;
+fail:
+  gl3d_dispose(dst);
+  gl_drain_errors();
+  return 0;
+}
+
+static void gl3d_commit(MBOffLayer *l, MBOffLayer next) {
+  if (!l->id) l->id = next.id;
+  gl3d_rows(l, next.top_down);
+  gl3d_dispose(l);
+  *l = next;
+  slots_invalidate_layer(l->id);
+  canvas_invalidate();
+}
+
+static int gl3d_orient(MBOffLayer *l, int top) {
+  if (l->top_down == top) return 1;
+  MBOffLayer next = *l;
+  next.fb = next.tex = 0;
+  next.top_down = top;
+  if (!gl3d_alloc(&next, l)) return 0;
+  mb_gpu3d_exec_invalidate_layer(&gl3d, l->id);
+  gl3d_commit(l, next);
+  return 1;
+}
+
+static int gl3d_lookup(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
+  (void)ctx;
+  if (tid <= 0 || tid >= MB_LAYER_DEPTH_TEX) return 0;
+  if (tid > MB_LAYER_TEX) {
+    MBOffLayer *l = gl_layer_find(tid - MB_LAYER_TEX);
+    if (!l || !l->tex || !gl3d_orient(l, 1)) return 0;
+    *out = gl3d_color(l);
+    return 1;
+  }
+#ifdef MB_GL3D_IMAGES
+  extern int32_t mb_host_image_info(int32_t, double *);
+  double dims[4];
+  if (tid >= MB_STREAM_TEX || mb_host_image_info(tid, dims) != 1) return 0;
+  GLuint name = image_tex(tid);
+  if (!name) return 0;
+  *out = gl3d_texture(name, (int)dims[0], (int)dims[1], MB_GPU3D_FMT_RGBA8_UNORM, image_mips(tid));
+  return 1;
+#else
+  return 0;
+#endif
+}
+
+static int gl3d_pass(int id, int w, int h, int flags, const uint8_t *data, int64_t len) {
+  if (id <= 0 || id >= MB_LAYER_DEPTH_TEX - MB_LAYER_TEX || w <= 0 || h <= 0 ||
+      w > gl3d.caps.max_texture_dim || h > gl3d.caps.max_texture_dim || (flags & ~15)) return 0;
+  int depth = flags & MB_GPU3D_TARGET_DEPTH ? MB_GPU3D_FMT_DEPTH24_STENCIL8 : MB_GPU3D_FMT_NONE;
+  int samples = flags & MB_GPU3D_TARGET_MSAA_4X ? 4 : 1;
+  int has_clear = 0;
+  if (!mb_gpu3d_pass_scan(data, len, w, h, depth, samples, MB_LAYER_TEX + id, &has_clear, NULL, NULL)) return 0;
+  int f16 = !!(flags & MB_GPU3D_TARGET_FLOAT16);
+  int mips = (flags & MB_GPU3D_TARGET_MIPMAPS) && (w > 1 || h > 1);
+  MBOffLayer *l = gl_layer_find(id);
+  if (!l && gl_layers_n == gl_layers_cap) {
+    int cap = gl_layers_cap ? gl_layers_cap * 2 : 16;
+    MBOffLayer *grown = realloc(gl_layers, (size_t)cap * sizeof *grown);
+    if (!grown) return 0;
+    gl_layers = grown;
+    gl_layers_cap = cap;
+  }
+  int fresh = !l || !l->fb || l->pw != w || l->ph != h || l->is_f16 != f16 || l->mipmaps != mips;
+  MBOffLayer next = {.id=id, .pw=w, .ph=h, .is_f16=f16, .mipmaps=mips, .top_down=1};
+  if (fresh) {
+    if (!gl3d_alloc(&next, NULL)) return 0;
+  } else if (!has_clear && !gl3d_orient(l, 1)) return 0;
+  MBOffLayer *dst = fresh ? &next : l;
+  mb_gpu3d_host_texture target = gl3d_color(dst);
+  int ok = mb_gpu3d_exec_pass(&gl3d, id, &target, fresh, depth, samples, data, len, gl3d_lookup, NULL, NULL);
+  if (ok && mips) {
+    GLint prev;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+    glBindTexture(GL_TEXTURE_2D, dst->tex);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
+    ok = glGetError() == GL_NO_ERROR;
+  }
+  if (!ok) {
+    mb_gpu3d_exec_invalidate_layer(&gl3d, id);
+    if (fresh) gl3d_dispose(&next);
+    return 0;
+  }
+  if (fresh) {
+    if (!l) {
+      l = &gl_layers[gl_layers_n++];
+      *l = (MBOffLayer){0};
+    }
+    gl3d_commit(l, next);
+  } else {
+    gl3d_rows(l, 1);
+    slots_invalidate_layer(id);
+    canvas_invalidate();
+  }
+  return 1;
+}
+
+static void gl3d_drop_mips(int id) {
+  GLuint name = (GLuint)mb_gpu3d_map_del(&gl3d_mips, id);
+  if (name) glDeleteTextures(1, &name);
+}
+
+// The adopted backend borrows the complete mip chain. Use the same CPU filter as
+// Metal and D3D11 so sRGB and half float textures work without filter extensions.
+static int gl3d_upload(int id, int w, int h, int fmt, int mips, const uint8_t *data, int64_t len) {
+  if (!mb_gpu3d_validate_texture_args(&gl3d, id, w, h, fmt, mips, data, len)) return 0;
+  if (!mips) {
+    if (!mb_gpu3d_exec_texture_create(&gl3d, id, w, h, fmt, 0, data, len)) return 0;
+    gl3d_drop_mips(id);
+    return 1;
+  }
+  GLenum internal, channels = GL_RGBA, type = GL_UNSIGNED_BYTE;
+  switch (fmt) {
+    case MB_GPU3D_FMT_RGBA8_UNORM: internal = GL_RGBA8; break;
+    case MB_GPU3D_FMT_RGBA8_UNORM_SRGB: internal = GL_SRGB8_ALPHA8; break;
+    case MB_GPU3D_FMT_RG16_FLOAT: internal = GL_RG16F; type = GL_HALF_FLOAT; channels = GL_RG; break;
+    case MB_GPU3D_FMT_RGBA16_FLOAT: internal = GL_RGBA16F; type = GL_HALF_FLOAT; break;
+    default: return 0;
+  }
+  GLint tex, pbo, unpack[4];
+  const GLenum params[] = {GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS};
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+  glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &pbo);
+  for (int i = 0; i < 4; i++) {
+    glGetIntegerv(params[i], &unpack[i]);
+    glPixelStorei(params[i], i ? 0 : 1);
+  }
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  GLuint name = 0;
+  gl_drain_errors();
+  glGenTextures(1, &name);
+  int levels = mb_gpu3d_mip_count(w, h);
+  int ok = name != 0;
+  if (ok) {
+    glBindTexture(GL_TEXTURE_2D, name);
+    glTexStorage2D(GL_TEXTURE_2D, levels, internal, w, h);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, channels, type, data);
+    int cw = w, ch = h;
+    uint8_t *prev = NULL;
+    for (int lv = 1; lv < levels; lv++) {
+      int dw = cw > 1 ? cw / 2 : 1, dh = ch > 1 ? ch / 2 : 1;
+      uint8_t *next = malloc((size_t)dw * dh * mb_gpu3d_tex_fmt_bpp(fmt));
+      ok = next && mb_gpu3d_downsample_mip(fmt, prev ? prev : data, cw, ch, next, dw, dh);
+      free(prev);
+      prev = next;
+      if (!ok) break;
+      glTexSubImage2D(GL_TEXTURE_2D, lv, 0, 0, dw, dh, channels, type, next);
+      cw = dw;
+      ch = dh;
+    }
+    free(prev);
+  }
+  glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)pbo);
+  for (int i = 0; i < 4; i++) glPixelStorei(params[i], unpack[i]);
+  mb_gpu3d_host_texture desc = gl3d_texture(name, w, h, fmt, levels);
+  int64_t old = 0;
+  if (glGetError() != GL_NO_ERROR || !ok || !mb_gpu3d_map_set(&gl3d_mips, id, name, &old)) goto fail;
+  if (!mb_gpu3d_exec_texture_wrap_owned(&gl3d, id, &desc)) {
+    // An existing key cannot require another growth after the successful insertion above.
+    if (old) mb_gpu3d_map_set(&gl3d_mips, id, old, NULL);
+    else mb_gpu3d_map_del(&gl3d_mips, id);
+    goto fail;
+  }
+  if (old) {
+    GLuint retired = (GLuint)old;
+    glDeleteTextures(1, &retired);
+  }
+  return 1;
+fail:
+  if (name) glDeleteTextures(1, &name);
+  gl_drain_errors();
+  return 0;
+}
+
+// Synchronous requests borrow caller memory only until gl_sync returns. Only
+// destruction (kind and id, never pointers) can outlive a missing surface.
+typedef enum {
+  G3_CAPS, G3_NAME, G3_BUFFER, G3_UPDATE, G3_TEXTURE, G3_SAMPLER, G3_PIPE, G3_BATCH, G3_PASS,
+  G3_COUNTS, G3_MEMORY, G3_DROP_BUFFER, G3_DROP_TEXTURE, G3_DROP_SAMPLER, G3_DROP_PIPE, G3_RESET
+} GL3DOp;
+
+typedef struct {
+  GL3DOp op;
+  int id, w, h, fmt, mips, usage, flags;
+  int wrap_s, wrap_t, mag, min_filter, cmp;
+  const int32_t *ids;
+  const uint8_t *data;
+  int64_t offset, len;
+  void *out;
+} GL3DRequest;
+
+static const mb_gpu3d_host_api *gl3d_api;
+static struct GL3DDrop { GL3DOp op; int id; } *gl3d_pending;
+static size_t gl3d_n_pending;
+static int gl3d_pending_reset;
+
+static void gl3d_drop(GL3DOp op, int id) {
+  switch (op) {
+    case G3_DROP_BUFFER: mb_gpu3d_exec_buffer_destroy(&gl3d, id); break;
+    case G3_DROP_SAMPLER: mb_gpu3d_exec_sampler_destroy(&gl3d, id); break;
+    case G3_DROP_PIPE: mb_gpu3d_exec_pipeline_destroy(&gl3d, id); break;
+    case G3_DROP_TEXTURE:
+      mb_gpu3d_exec_texture_destroy(&gl3d, id);
+      gl3d_drop_mips(id);
+      break;
+    case G3_RESET: gl3d_reset(0); break;
+    default: break;
+  }
+}
+
+// A retry gets a new resource ID. Deduplicate by descriptor for this device,
+// and inspect the wire strings only after a failed creation.
+static void gl3d_missing_shader(const uint8_t *desc, size_t len) {
+  size_t pos = 0;
+  if (!mb_gpu3d_skip_str(desc, len, &pos)) return;
+  int vertex = pos == 4;
+  size_t end = pos + 4;
+  if (!mb_gpu3d_skip_str(desc, len, &pos)) return;
+  int fragment = pos == end;
+  if (!vertex && !fragment) return;
+  uint32_t hash = 2166136261u;
+  for (size_t i = 0; i < len; i++) hash = (hash ^ desc[i]) * 16777619u;
+  int key = (int)(hash >> 1) | 1;
+  if (mb_gpu3d_map_get(&gl3d_warnings, key)) return;
+  mb_gpu3d_map_set(&gl3d_warnings, key, 1, NULL);
+  LOG("gles3 pipeline missing %s", vertex && fragment ? "glsl_vertex and glsl_fragment" :
+      vertex ? "glsl_vertex" : "glsl_fragment");
+}
+
+static int gl3d_pipelines(const GL3DRequest *a) {
+  if (a->op == G3_PIPE) {
+    if (mb_gpu3d_exec_pipeline_create(&gl3d, a->id, a->data, a->len)) return 1;
+    if (a->data && a->len > 0) gl3d_missing_shader(a->data, (size_t)a->len);
+    return 0;
+  }
+  if (mb_gpu3d_exec_pipelines_create_batch(&gl3d, a->ids, a->w, a->data, a->len)) return 1;
+  if (!a->data || a->len < 4 || a->len > MB_GPU3D_MAX_BATCH_BYTES || a->w > MB_GPU3D_MAX_BATCH_PIPELINES) return 0;
+  size_t pos = 4;
+  for (int i = 0; i < a->w; i++) {
+    size_t start = pos + 4;
+    if (!mb_gpu3d_skip_str(a->data, (size_t)a->len, &pos)) break;
+    gl3d_missing_shader(a->data + start, pos - start);
+  }
+  return 0;
+}
+
+static int gl3d_run(const GL3DRequest *a) {
+  EGLContext ctx = eglGetCurrentContext();
+  if (!ctx || (gl3d.dev && ctx != gl3d_context)) return 0;
+  if (gl3d_pending_reset) gl3d_reset(0);
+  gl3d_pending_reset = 0;
+  for (size_t i = 0; i < gl3d_n_pending; i++) gl3d_drop(gl3d_pending[i].op, gl3d_pending[i].id);
+  if (gl3d_pending) {
+    free(gl3d_pending);
+    gl3d_pending = NULL;
+    gl3d_n_pending = 0;
+  }
+  if (a->op >= G3_DROP_BUFFER) {
+    gl3d_drop(a->op, a->id);
+    return 1;
+  }
+  if (!gl3d.dev) {
+    if (!gl3d_api || !mb_gpu3d_exec_init(&gl3d, gl3d_api, MB_GPU3D_HOST_GLES3, eglGetCurrentDisplay(),
+                                        ctx, MB_GPU3D_FMT_RGBA8_UNORM, MB_LAYER_TEX)) return 0;
+    gl3d_context = ctx;
+  }
+  switch (a->op) {
+    case G3_CAPS: {
+      int bits = mb_gpu3d_exec_caps_bits(&gl3d);
+#ifdef MB_GL3D_SYNC
+      atomic_store(&gl3d_cached_caps, bits);
+#endif
+      return bits;
+    }
+    case G3_NAME: return mb_gpu3d_exec_backend_name(&gl3d, a->out, a->w);
+    case G3_BUFFER: return mb_gpu3d_exec_buffer_create(&gl3d, a->id, a->usage, a->data, a->len);
+    case G3_UPDATE: return mb_gpu3d_exec_buffer_update(&gl3d, a->id, a->offset, a->data, a->len);
+    case G3_TEXTURE: return gl3d_upload(a->id, a->w, a->h, a->fmt, a->mips, a->data, a->len);
+    case G3_SAMPLER:
+      return mb_gpu3d_exec_sampler_create(&gl3d, a->id, a->wrap_s, a->wrap_t, a->mag, a->min_filter, a->cmp);
+    case G3_PIPE:
+    case G3_BATCH: return gl3d_pipelines(a);
+    case G3_PASS:
+#ifdef MB_GL3D_IMAGES
+      mb_images_upload();
+#endif
+      return gl3d_pass(a->id, a->w, a->h, a->flags, a->data, a->len);
+    case G3_MEMORY: *(uint64_t *)a->out = mb_gpu3d_exec_rt_mem_bytes(&gl3d); return 1;
+    case G3_COUNTS: {
+      mb_gpu3d_live_counts c = mb_gpu3d_exec_live_counts(&gl3d);
+      int32_t values[] = {c.buffers, c.samplers, c.pipelines, c.rts, c.texs};
+      memcpy(a->out, values, sizeof values);
+      return 1;
+    }
+    default: return 0;
+  }
+}
+
+static int gl3d_call(GL3DRequest a) {
+  if (!gl3d_api && a.op != G3_RESET) return 0;
+#ifdef MB_GL3D_SYNC
+  return MB_GL3D_SYNC(12, 0, &a, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+#else
+#ifdef MB_GL3D_IMAGES
+  if (!render_current() || !canvas_ctx) return 0;
+#endif
+  return gl3d_run(&a);
+#endif
+}
+
+static void gl3d_release(GL3DOp op, int id) {
+  if (op == G3_RESET) GL3D_CLEAR_CAPS();
+  if (!gl3d_api || gl3d_call((GL3DRequest){.op=op, .id=id})) return;
+  if (op == G3_RESET) {
+    gl3d_pending_reset = 1;
+    gl3d_n_pending = 0;
+  } else if (!gl3d_pending_reset) {
+    struct GL3DDrop *q = realloc(gl3d_pending, (gl3d_n_pending + 1) * sizeof *q);
+    if (!q) {
+      LOG("GPU resource release queue allocation failed");
+      return;
+    }
+    GL3D_CLEAR_CAPS();
+    gl3d_pending = q;
+    q[gl3d_n_pending++] = (struct GL3DDrop){op, id};
+  }
+}
+
+int32_t mb_host_gpu3d_set_api(const void *api) {
+  if (!api) gl3d_release(G3_RESET, 0);
+  else if ((gl3d_api && gl3d_api != api) || !mb_gpu3d_api_valid(api)) return 0;
+  GL3D_CLEAR_CAPS();
+  gl3d_api = api;
+  return 1;
+}
+int32_t mb_host_gpu3d_caps(void) {
+#ifdef MB_GL3D_SYNC
+  int cached = atomic_load(&gl3d_cached_caps);
+  if (cached) return cached;
+#endif
+  return gl3d_call((GL3DRequest){.op=G3_CAPS});
+}
+int32_t mb_host_gpu3d_backend_name(char *buf, int32_t cap) {
+  return gl3d_call((GL3DRequest){.op=G3_NAME, .out=buf, .w=cap});
+}
+int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len) {
+  return gl3d_call((GL3DRequest){.op=G3_BUFFER, .id=id, .usage=usage, .data=data, .len=len});
+}
+int32_t mb_host_gpu3d_buffer_update(int32_t id, int64_t offset, const uint8_t *data, int64_t len) {
+  return gl3d_call((GL3DRequest){.op=G3_UPDATE, .id=id, .offset=offset, .data=data, .len=len});
+}
+int32_t mb_host_gpu3d_texture_create(int32_t id, int32_t w, int32_t h, int32_t fmt, int32_t mips,
+                                     const uint8_t *data, int64_t len) {
+  return gl3d_call((GL3DRequest){.op=G3_TEXTURE, .id=id, .w=w, .h=h, .fmt=fmt, .mips=mips, .data=data, .len=len});
+}
+int32_t mb_host_gpu3d_sampler_create(int32_t id, int32_t s, int32_t t, int32_t mag, int32_t min_f, int32_t cmp) {
+  return gl3d_call((GL3DRequest){.op=G3_SAMPLER, .id=id, .wrap_s=s, .wrap_t=t, .mag=mag, .min_filter=min_f, .cmp=cmp});
+}
+int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len) {
+  return gl3d_call((GL3DRequest){.op=G3_PIPE, .id=id, .data=desc, .len=len});
+}
+int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t n, const uint8_t *frame, int64_t len) {
+  return gl3d_call((GL3DRequest){.op=G3_BATCH, .ids=ids, .w=n, .data=frame, .len=len});
+}
+int32_t mb_host_gpu3d_pass_run(int32_t id, int32_t w, int32_t h, int32_t flags, const uint8_t *pass, int64_t len) {
+  return gl3d_call((GL3DRequest){.op=G3_PASS, .id=id, .w=w, .h=h, .flags=flags, .data=pass, .len=len});
+}
+void mb_host_gpu3d_buffer_destroy(int32_t id) { gl3d_release(G3_DROP_BUFFER, id); }
+void mb_host_gpu3d_texture_destroy(int32_t id) { gl3d_release(G3_DROP_TEXTURE, id); }
+void mb_host_gpu3d_pipeline_destroy(int32_t id) { gl3d_release(G3_DROP_PIPE, id); }
+void mb_host_gpu3d_sampler_destroy(int32_t id) { gl3d_release(G3_DROP_SAMPLER, id); }
+void mb_host_gpu3d_reset(void) { gl3d_release(G3_RESET, 0); }
+uint64_t mb_host_gpu3d_rt_mem_bytes(void) {
+  uint64_t bytes = 0;
+  gl3d_call((GL3DRequest){.op=G3_MEMORY, .out=&bytes});
+  return bytes;
+}
+void mb_host_gpu3d_live_counts(int32_t *out) {
+  if (out && !gl3d_call((GL3DRequest){.op=G3_COUNTS, .out=out})) memset(out, 0, 5 * sizeof *out);
+}
+void mb_host_gpu3d_set_timing(int32_t on) { (void)on; }
+void mb_host_gpu3d_last_timing(double *out) { if (out) out[0] = out[1] = 0; }

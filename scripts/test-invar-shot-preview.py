@@ -349,6 +349,241 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
             self.assertEqual([os.path.basename(p["file"]) for p in pngs], [".demo_200x120_light.png"])
             self.assertEqual([os.path.basename(v["file"]) for v in mp4s], [".demo_200x120_light.mp4"])
 
+    def test_parse_font_output_takes_last_unions_failures_and_validates(self):
+        self.assertEqual(INVAR_MOD._parse_font_output("no font line here"), ([], [], []))
+        sample = "\n".join([
+            'INVAR_FONT_JSON:[{"kind":"path","face":1,"name":"first.ttf","weight":400,"bytes":0,"ok":false,"seq":1}]',
+            "log noise",
+            'INVAR_FONT_JSON:[{"kind":"path","face":1,"name":"second.ttf","weight":400,"bytes":0,"ok":true,"seq":2}]',
+        ])
+        fonts, missing, errs = INVAR_MOD._parse_font_output(sample)
+        self.assertEqual(errs, [])
+        self.assertEqual([f["name"] for f in fonts], ["second.ttf"])
+        self.assertEqual([m["name"] for m in missing], ["first.ttf"])
+
+        _, _, bad_json = INVAR_MOD._parse_font_output("INVAR_FONT_JSON:{oops")
+        self.assertEqual(len(bad_json), 1)
+        self.assertIn("malformed", bad_json[0])
+        _, _, not_arr = INVAR_MOD._parse_font_output('INVAR_FONT_JSON:{"ok":true}')
+        self.assertEqual(len(not_arr), 1)
+        _, _, not_objs = INVAR_MOD._parse_font_output('INVAR_FONT_JSON:["x"]')
+        self.assertEqual(len(not_objs), 1)
+        # An earlier malformed snapshot must not be masked by a later valid snapshot.
+        _, _, early_bad = INVAR_MOD._parse_font_output(
+            "INVAR_FONT_JSON:{oops\nINVAR_FONT_JSON:[]"
+        )
+        self.assertEqual(len(early_bad), 1)
+
+        # Error message identifies missing bytes font, fallback rendering, and comparison warning.
+        bytes_missing = [
+            {"kind": "bytes", "face": 2, "name": "", "weight": 500, "bytes": 128, "ok": False, "seq": 1},
+        ]
+        msg = INVAR_MOD._format_missing_fonts_error(bytes_missing)
+        self.assertIn("bytes(128 B, face=2, weight=500)", msg)
+        self.assertIn("fallback font", msg)
+        self.assertIn("do not use this image for visual comparison", msg)
+
+    def _write_mock_shot_bin(self, path, body):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                f"sys.path.insert(0, {SCRIPT_DIR!r})\n"
+                "import importlib.machinery, importlib.util\n"
+                f"loader = importlib.machinery.SourceFileLoader('inv', {INVAR_CLI!r})\n"
+                "spec = importlib.util.spec_from_loader(loader.name, loader)\n"
+                "mod = importlib.util.module_from_spec(spec)\n"
+                "loader.exec_module(mod)\n"
+                + body
+            )
+        os.chmod(path, 0o755)
+
+    def test_shot_font_fault_preview_non_preview_and_all_keep_png(self):
+        with tempfile.TemporaryDirectory(prefix="invar_shot_fonts_") as td:
+            # 1) Preview binary: env gate forced to "1" even when parent has "0", missing font fails but keeps PNG.
+            prev_bin = os.path.join(td, "mock_preview_font_fail.py")
+            prev_out = os.path.join(td, "prev_out")
+            self._write_mock_shot_bin(
+                prev_bin,
+                "assert os.environ.get('INVAR_SHOT_FONT_REPORT') == '1'\n"
+                "out = os.environ['INVAR_SHOT_OUT']\n"
+                "png = os.path.join(out, 'demo_120x80_light.png')\n"
+                "mod.encode_png_rgba(png, 8, 8, bytearray(b'\\xff\\xff\\xff\\xff' * 64))\n"
+                "print('INVAR_PREVIEW_JSON:' + json.dumps({\n"
+                "    'name': 'demo', 'w': 120, 'h': 80, 'scale': 1, 'theme': 'light',\n"
+                "    'ok': True, 'drive_ok': True, 'png': png, 'video': '',\n"
+                "    'frames': [], 'missing_frames': [], 'total_frames': 1, 'drawn_count': 1,\n"
+                "    'faults': [], 'fault_boxes': [], 'error': '',\n"
+                "}))\n"
+                "print('INVAR_FONT_JSON:' + json.dumps([\n"
+                "    {'kind': 'path', 'face': 1, 'name': 'missing-preview-reg.ttf', 'weight': 400, 'bytes': 0, 'ok': False, 'seq': 1},\n"
+                "    {'kind': 'path', 'face': 1, 'name': 'wrong-weight.ttf', 'weight': 700, 'bytes': 0, 'ok': True, 'seq': 2},\n"
+                "]))\n",
+            )
+            env = os.environ.copy()
+            env["INVAR_SHOT_FONT_REPORT"] = "0"
+            r_prev = subprocess.run(
+                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", prev_bin, "--sizes", "120x80", "--themes", "light", "--out", prev_out, "--json"],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertNotEqual(r_prev.returncode, 0)
+            d_prev = json.loads(r_prev.stdout)
+            self.assertFalse(d_prev["ok"])
+            self.assertEqual(len(d_prev["fonts"]), 2)
+            self.assertEqual([m["name"] for m in d_prev["missing_fonts"]], ["missing-preview-reg.ttf"])
+            self.assertIn("missing-preview-reg.ttf", d_prev["error"])
+            self.assertIn("fallback font", d_prev["error"])
+            self.assertIn("visual comparison", d_prev["error"])
+            self.assertTrue(os.path.isfile(os.path.join(prev_out, "demo_120x80_light.png")))
+            with open(os.path.join(prev_out, "audit.json"), "r", encoding="utf-8") as af:
+                audit_d = json.load(af)
+            self.assertFalse(audit_d["ok"])
+            self.assertEqual([m["name"] for m in audit_d["missing_fonts"]], ["missing-preview-reg.ttf"])
+
+            # 1b) Preview --frames 0: frame 0 snapshot misses font, later viewport snapshot only has ok=true -> STILL fails.
+            prev_f0_bin = os.path.join(td, "mock_preview_frame0_fail.py")
+            prev_f0_out = os.path.join(td, "prev_f0_out")
+            self._write_mock_shot_bin(
+                prev_f0_bin,
+                "out = os.environ['INVAR_SHOT_OUT']\n"
+                "f0 = os.path.join(out, 'demo_120x80_light_f0.png')\n"
+                "png = os.path.join(out, 'demo_120x80_light.png')\n"
+                "mod.encode_png_rgba(f0, 8, 8, bytearray(b'\\xff\\xff\\xff\\xff' * 64))\n"
+                "print('INVAR_FONT_JSON:' + json.dumps([\n"
+                "    {'kind': 'family', 'face': 1, 'name': 'Frame0Missing', 'weight': 0, 'bytes': 0, 'ok': False, 'seq': 1},\n"
+                "]))\n"
+                "mod.encode_png_rgba(png, 8, 8, bytearray(b'\\xff\\xff\\xff\\xff' * 64))\n"
+                "print('INVAR_PREVIEW_JSON:' + json.dumps({\n"
+                "    'name': 'demo', 'w': 120, 'h': 80, 'scale': 1, 'theme': 'light',\n"
+                "    'ok': True, 'drive_ok': True, 'png': png, 'video': '',\n"
+                "    'frames': [{'frame': 0, 'file': f0, 'drawn_count': 1}], 'missing_frames': [], 'total_frames': 2, 'drawn_count': 1,\n"
+                "    'faults': [], 'fault_boxes': [], 'error': '',\n"
+                "}))\n"
+                "print('INVAR_FONT_JSON:' + json.dumps([\n"
+                "    {'kind': 'path', 'face': 1, 'name': 'recovered-later.ttf', 'weight': 0, 'bytes': 0, 'ok': True, 'seq': 2},\n"
+                "]))\n",
+            )
+            r_f0 = subprocess.run(
+                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", prev_f0_bin, "--sizes", "120x80", "--themes", "light", "--frames", "0", "--out", prev_f0_out, "--json"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r_f0.returncode, 0)
+            d_f0 = json.loads(r_f0.stdout)
+            self.assertFalse(d_f0["ok"])
+            self.assertEqual([f["name"] for f in d_f0["fonts"]], ["recovered-later.ttf"])
+            self.assertEqual([m["name"] for m in d_f0["missing_fonts"]], ["Frame0Missing"])
+            self.assertTrue(os.path.isfile(os.path.join(prev_f0_out, "demo_120x80_light_f0.png")))
+            self.assertTrue(os.path.isfile(os.path.join(prev_f0_out, "demo_120x80_light.png")))
+
+            # 2) Two shots in one process where only the second shot recovers the font must STILL fail;
+            #    same-name retry before saving the image passes.
+            np_two_shot_bin = os.path.join(td, "mock_np_two_shot.py")
+            np_two_shot_out = os.path.join(td, "np_two_shot_out")
+            self._write_mock_shot_bin(
+                np_two_shot_bin,
+                "out = os.environ['INVAR_LG_OUT']\n"
+                "mod.encode_png_rgba(os.path.join(out, 'shot1.png'), 8, 8, bytearray(b'\\xff\\xff\\xff\\xff' * 64))\n"
+                "print('INVAR_FONT_JSON:' + json.dumps([\n"
+                "    {'kind': 'path', 'face': 1, 'name': 'sys.ttf', 'weight': 400, 'bytes': 0, 'ok': False, 'seq': 1},\n"
+                "]))\n"
+                "mod.encode_png_rgba(os.path.join(out, 'shot2.png'), 8, 8, bytearray(b'\\xff\\xff\\xff\\xff' * 64))\n"
+                "print('INVAR_FONT_JSON:' + json.dumps([\n"
+                "    {'kind': 'path', 'face': 1, 'name': 'bundled.ttf', 'weight': 400, 'bytes': 0, 'ok': True, 'seq': 2},\n"
+                "]))\n",
+            )
+            r_np_two = subprocess.run(
+                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", np_two_shot_bin, "--out", np_two_shot_out, "--json"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r_np_two.returncode, 0)
+            d_np_two = json.loads(r_np_two.stdout)
+            self.assertFalse(d_np_two["ok"])
+            self.assertEqual([f["name"] for f in d_np_two["fonts"]], ["bundled.ttf"])
+            self.assertEqual([m["name"] for m in d_np_two["missing_fonts"]], ["sys.ttf"])
+            self.assertTrue(os.path.isfile(os.path.join(np_two_shot_out, "shot1.png")))
+            self.assertTrue(os.path.isfile(os.path.join(np_two_shot_out, "shot2.png")))
+
+            np_ok_bin = os.path.join(td, "mock_np_ok.py")
+            np_ok_out = os.path.join(td, "np_ok_out")
+            self._write_mock_shot_bin(
+                np_ok_bin,
+                "out = os.environ['INVAR_LG_OUT']\n"
+                "mod.encode_png_rgba(os.path.join(out, 'shot.png'), 8, 8, bytearray(b'\\xff\\xff\\xff\\xff' * 64))\n"
+                "print('INVAR_FONT_JSON:' + json.dumps([\n"
+                "    {'kind': 'path', 'face': 1, 'name': 'same.ttf', 'weight': 400, 'bytes': 0, 'ok': True, 'seq': 2},\n"
+                "]))\n",
+            )
+            r_np_ok = subprocess.run(
+                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", np_ok_bin, "--out", np_ok_out, "--json"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_np_ok.returncode, 0, r_np_ok.stdout + r_np_ok.stderr)
+            d_np_ok = json.loads(r_np_ok.stdout)
+            self.assertTrue(d_np_ok["ok"])
+            self.assertEqual(len(d_np_ok["fonts"]), 1)
+            self.assertEqual(d_np_ok["missing_fonts"], [])
+
+            np_fail_bin = os.path.join(td, "mock_np_fail.py")
+            np_fail_out = os.path.join(td, "np_fail_out")
+            self._write_mock_shot_bin(
+                np_fail_bin,
+                "out = os.environ['INVAR_LG_OUT']\n"
+                "mod.encode_png_rgba(os.path.join(out, 'shot.png'), 8, 8, bytearray(b'\\xff\\xff\\xff\\xff' * 64))\n"
+                "print('INVAR_FONT_JSON:' + json.dumps([\n"
+                "    {'kind': 'path', 'face': 1, 'name': 'missing-reg.ttf', 'weight': 400, 'bytes': 0, 'ok': False, 'seq': 1},\n"
+                "]))\n",
+            )
+            r_np_fail = subprocess.run(
+                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", np_fail_bin, "--out", np_fail_out, "--json"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r_np_fail.returncode, 0)
+            d_np_fail = json.loads(r_np_fail.stdout)
+            self.assertFalse(d_np_fail["ok"])
+            self.assertEqual([m["name"] for m in d_np_fail["missing_fonts"]], ["missing-reg.ttf"])
+            self.assertIn("fallback font", d_np_fail["error"])
+            self.assertTrue(os.path.isfile(os.path.join(np_fail_out, "shot.png")))
+
+            # 3) --all presets: preset reporting isolates missing fonts and keeps PNG on disk.
+            all_bin = os.path.join(td, "mock_all.py")
+            all_out = os.path.join(td, "all_out")
+            self._write_mock_shot_bin(
+                all_bin,
+                "if os.environ.get('INVAR_LG_LIST') == '1':\n"
+                "    print('shots presets: good, bad')\n"
+                "else:\n"
+                "    preset = os.environ['INVAR_LG_ONLY']\n"
+                "    out = os.environ['INVAR_LG_OUT']\n"
+                "    mod.encode_png_rgba(os.path.join(out, preset + '.png'), 8, 8, bytearray(b'\\xff\\xff\\xff\\xff' * 64))\n"
+                "    if preset == 'bad':\n"
+                "        print('INVAR_FONT_JSON:' + json.dumps([\n"
+                "            {'kind': 'family', 'face': 1, 'name': 'BadPresetFont', 'weight': 0, 'bytes': 0, 'ok': False, 'seq': 1},\n"
+                "        ]))\n"
+                "    else:\n"
+                "        print('INVAR_FONT_JSON:[]')\n",
+            )
+            r_all = subprocess.run(
+                [sys.executable, INVAR_CLI, "shot", "--prebuilt-bin", all_bin, "--all", "--out", all_out, "--json"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r_all.returncode, 0)
+            d_all = json.loads(r_all.stdout)
+            self.assertFalse(d_all["ok"])
+            self.assertEqual(d_all["failed"], ["bad"])
+            by_p = {p["preset"]: p for p in d_all["presets"]}
+            self.assertTrue(by_p["good"]["ok"])
+            self.assertFalse(by_p["bad"]["ok"])
+            self.assertEqual([m["name"] for m in by_p["bad"]["missing_fonts"]], ["BadPresetFont"])
+            self.assertEqual(d_all["missing_fonts"][0]["preset"], "bad")
+            self.assertTrue(os.path.isfile(os.path.join(all_out, "bad", "bad.png")))
+
 
 class TestInvarShotPreviewE2E(unittest.TestCase):
     def test_external_package_shot_preview_positive_and_negative(self):
@@ -457,7 +692,10 @@ pub fn main() -> Int {
                 f.write(main_pion)
 
             if build_only:
-                subprocess.run([pionc["path"], "build", "--jobs", "4", pkg_dir,
+                raw_jobs = os.environ.get("INVAR_SHOT_BUILD_JOBS", "4").strip()
+                if not raw_jobs.isascii() or not raw_jobs.isdigit() or int(raw_jobs) <= 0:
+                    raise RuntimeError(f"FAIL: invalid INVAR_SHOT_BUILD_JOBS={raw_jobs!r}")
+                subprocess.run([pionc["path"], "build", "--jobs", raw_jobs, pkg_dir,
                                 "-o", os.path.join(td, "preview")], check=True)
                 return
 

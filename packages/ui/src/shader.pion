@@ -325,6 +325,14 @@ pub fn ShaderTarget::texture_id(self : ShaderTarget) -> Int {
   if self.alive && self.lid > 0 { hostapi::layer_tex_base + self.lid } else { 0 }
 }
 
+/// GPU texture id (`hostapi::layer_depth_tex_base + layer_id`) for sampling this target's depth
+/// attachment inside a subsequent 3D pass (`Gpu3dDrawCall.textures`). Returns `0` if destroyed.
+/// For raw depth on every host, sample it with `Nearest` min and mag and `compare = None` (see `Gpu3dDrawCall`).
+/// Never pass this id to 2D UI views, `CustomShader::run`, or `TextureWarp`.
+pub fn ShaderTarget::depth_texture_id(self : ShaderTarget) -> Int {
+  if self.alive && self.lid > 0 { hostapi::layer_depth_tex_base + self.lid } else { 0 }
+}
+
 pub fn ShaderTarget::width(self : ShaderTarget) -> Int {
   self.pw
 }

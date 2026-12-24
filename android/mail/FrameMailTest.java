@@ -628,7 +628,44 @@ public final class FrameMailTest {
         draw(m, log);
     }
 
+    /** A read back with a frame waiting: the tasks before it and every texture, never a stream's later frame. */
+    private static void readBackTextures() {
+        List<String> log = new ArrayList<>();
+        Native n = new Native(log);
+        FrameMail<String> m = new FrameMail<>(n);
+        m.task(() -> log.add("before"));
+        n.present();
+        m.handOver(1, glyphs(), false);
+        m.task(() -> log.add("stream"));
+        m.texture(() -> log.add("icon"));
+        FrameMail.Taken<String> t = m.takeForSync();
+        check(t.took, "the frame waiting taken to read back");
+        log.clear();
+        m.runForRead(t);
+        check(log.equals(Arrays.asList("before", "icon")), "the icon made, the later stream's frame not latched: " + log);
+        n.present();
+        m.handOver(2, glyphs(), false);
+        log.clear();
+        m.runTasks(m.take().seq);
+        check(log.contains("stream") && !log.contains("icon"), "the stream's frame with the frame after it: " + log);
+        // (no frame waiting: the textures still)
+        m.texture(() -> log.add("alone"));
+        m.runForRead(m.takeForSync());
+        check(log.contains("alone"), "a texture made with no frame waiting");
+        // (a texture among the frames as any task is)
+        log.clear();
+        m.texture(() -> log.add("first"));
+        n.present();
+        m.handOver(3, glyphs(), false);
+        m.texture(() -> log.add("second"));
+        long seq = m.take().seq;
+        log.clear();
+        m.runTasks(seq);
+        check(log.equals(Arrays.asList("first")), "textures before the frame they were asked before: " + log);
+    }
+
     public static void main(String[] args) {
+        readBackTextures();
         quietFrames();
         newestDrawn();
         droppedCounted();

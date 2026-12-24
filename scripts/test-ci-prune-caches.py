@@ -64,8 +64,15 @@ class Retention(unittest.TestCase):
 
     def test_protected(self):
         for prefix in ("invar-webview2-v1-", "android-compile-jars-v1-", "linux-apt-debs-v5-",
-                       "pion-qbe-rt-v3-", "win-shaders-baked-ok-v1-", "unknown-", RETIRED):
+                       "linux-apt-debs-webkit-v1-", "win-shaders-baked-ok-v1-", "unknown-", RETIRED):
             self.assertFalse(eligible(*(item(i, prefix + DIGEST) for i in range(4, 8))))
+        linux_apt = "linux-apt-debs-v5-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache-gst"
+        webkit = "linux-apt-debs-webkit-v1-ubuntu26-webkit6-xvfb"
+        for key in (linux_apt, webkit, "invar-webview2-v1-" + DIGEST,
+                    "android-compile-jars-v1-" + DIGEST, "win-shaders-baked-ok-v1-" + DIGEST):
+            self.assertTrue(p.is_managed(key), key)
+            self.assertFalse(eligible(item(4, key)), key)
+        self.assertFalse(p.is_managed("unknown-" + DIGEST))
         for field, value in [("ref", "refs/heads/other"), ("version", ""), ("size_in_bytes", -1),
                              ("created_at", "bad"), ("last_accessed_at", None),
                              ("last_accessed_at", EDGE), ("last_accessed_at", "2099-01-01T00:00:00Z")]:
@@ -90,19 +97,45 @@ class Retention(unittest.TestCase):
         self.assertEqual(eligible(a, b, dict(a, id=7), dict(a, id=8)), [a])
 
     def test_windows_groups(self):
+        edge_1h = (NOW - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        recent_2h = (NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         for prefix in ("win-shaders-bake-bin-v1-", "win-shaders-bin-v5-", "win-host-tests-bin-v1-"):
-            rows = [item(i, prefix + ENV + "-" + f"{i:064x}") for i in range(4, 7)]
+            rows = [item(i, prefix + ENV + "-" + f"{i:064x}",
+                         created_at=recent_2h, last_accessed_at=recent_2h) for i in range(4, 7)]
             other = item(7, prefix + ENV.replace("340", "335") + "-" + DIGEST)
+            # Does not wait 72h: oldest beyond newest 2 is eligible once past 1h grace.
             self.assertEqual(eligible(*rows, other), rows[:1])
+            fresh = dict(rows[0], last_accessed_at=edge_1h)
+            self.assertFalse(eligible(fresh, *rows[1:], other))
         for env_fp in (ENV, "win22-20261213.394.1"):
             rows = [item(i, "invar-win-vcvars-v1-" + env_fp + "-" + f"{i:064x}") for i in range(4, 7)]
             other = item(7, "invar-win-vcvars-v1-" + env_fp.replace("13", "12") + "-" + DIGEST)
             self.assertEqual(eligible(*rows, other), rows[:1], env_fp)
 
+    def test_non_main_stale(self):
+        old_8d = (NOW - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        edge_7d = (NOW - timedelta(hours=168)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        stale_nm = item(4, "unknown-pr-cache", ref="refs/pull/42/merge",
+                        created_at=old_8d, last_accessed_at=old_8d)
+        border_nm = item(5, "unknown-pr-cache", ref="refs/pull/43/merge",
+                         created_at=old_8d, last_accessed_at=edge_7d)
+        recent_nm = item(6, "unknown-pr-cache", ref="refs/pull/44/merge",
+                         created_at=OLD, last_accessed_at=OLD)
+        # Non-main stale >=168h is deleted even if key is unrecognized, before main retired/rolling.
+        self.assertEqual(eligible(item(7), stale_nm, border_nm, recent_nm), [stale_nm, item(7)])
+        # Invalid ref or missing size still skipped.
+        self.assertFalse(eligible(dict(stale_nm, ref=""), dict(stale_nm, size_in_bytes=0)))
+
     def test_other_rolling(self):
         linux = "linux-x86_64-ubuntu26-cc-Ubuntu-15.2.0-16ubuntu1-15.2.0--"
+        mac = "macos-arm64-macos15-Apple-clang-version-17.0.0-clang-170-"
         for key in ("ccache-v1-" + linux + DIGEST, "native-host-v5-" + linux + DIGEST,
-                    "pion-cstub-v1-" + linux + DIGEST, "invar-win-embed-cas-v2-" + PIN + "-" + DIGEST,
+                    "pion-cstub-v1-" + linux + DIGEST,
+                    "pion-cstub-v1-" + mac + "mac15.5--" + DIGEST,
+                    "pion-cstub-cdylib-v2-" + mac + "mac15.5--" + DIGEST,
+                    "pion-qbe-rt-v3-" + linux + DIGEST,
+                    "pion-qbe-rt-v4-" + mac + DIGEST,
+                    "invar-win-embed-cas-v2-" + PIN + "-" + DIGEST,
                     "invar-win-cstub-v1-clang-version-20.1.8-vc14.44.35207-sdk10.0.26100.0-" + DIGEST,
                     "pion-cas-v6-" + linux + DIGEST + "-" + DIGEST + "-full-run-1-1"):
             rows = [item(i, key) for i in range(4, 7)]
@@ -177,7 +210,10 @@ class Retention(unittest.TestCase):
                     "linux-apt-debs-v3-" + apt, "linux-apt-debs-v4-" + apt + "-ccache",
                     "native-host-v4-" + linux + DIGEST, "native-host-v3-" + mac + "ios18.5--mac15.5--" + DIGEST,
                     "pion-v6-linux-x86_64-" + HEAD, "pion-v6-macos-arm64-" + HEAD,
-                    "pion-tree-v2-" + linux + DIGEST, "pion-tree-v2-" + mac + DIGEST, RETIRED):
+                    "pion-v5-linux-x86_64-" + HEAD, "pion-v5-macos-arm64-" + HEAD,
+                    "win-shaders-bin-v2-" + ENV + "-" + DIGEST,
+                    "pion-tree-v2-" + linux + DIGEST, "pion-tree-v2-" + mac + DIGEST,
+                    "pion-cstub-cdylib-v1-" + mac + "mac15.5--" + DIGEST, RETIRED):
             self.assertTrue(eligible(item(4, key)), key)
             self.assertFalse(eligible(item(4, key + "-extra")))
             self.assertFalse(eligible(item(4, key, last_accessed_at=EDGE)))
@@ -215,10 +251,12 @@ class Maintenance(unittest.TestCase):
         else:
             self.assertTrue(path.startswith("actions/caches?"))
             params = parse_qs(urlsplit(path).query)
-            self.assertEqual(params["ref"], [p.MAIN])
             self.assertEqual(params["per_page"], ["100"])
             rows = self.rows
+            if "ref" in params:
+                rows = [r for r in rows if r["ref"] == params["ref"][0]]
             if "key" in params:
+                self.assertIn("ref", params)
                 prefix = params["key"][0]
                 rows = [r for r in rows if r["key"].startswith(prefix)]
             start = (int(params.get("page", ["1"])[0]) - 1) * 100
@@ -265,6 +303,25 @@ class Maintenance(unittest.TestCase):
         self.running.append(dict(queued(98), status="in_progress"))
         p.run()
         self.assertEqual(self.deleted, ["actions/caches/5"])
+
+    def test_non_main_maintenance_and_verify_ttl(self):
+        old_8d = (NOW - timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        old_5d = (NOW - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        recent_2h = (NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        nm_stale = item(10, "pr-foo-" + DIGEST, ref="refs/pull/99/merge",
+                        created_at=old_8d, last_accessed_at=old_8d)
+        nm_tool = item(11, p.WIN_BASE + HEAD, ref="refs/pull/100/merge",
+                       created_at=old_8d, last_accessed_at=old_8d)
+        nm_keep = item(12, "pr-keep-" + DIGEST, ref="refs/pull/101/merge",
+                       created_at=old_5d, last_accessed_at=old_5d)
+        wb_rows = [item(i, "win-host-tests-bin-v1-" + ENV + "-" + f"{i:064x}",
+                        created_at=recent_2h, last_accessed_at=recent_2h) for i in range(20, 23)]
+        self.rows = PINS + [nm_stale, nm_tool, nm_keep] + wb_rows
+        self.running.append(dict(queued(98), status="in_progress"))
+        p.run()
+        # Busy main skips main toolchains only; stale non-main (even matching WIN_BASE) and win-bin >keep-2 run.
+        self.assertEqual(self.deleted, ["actions/caches/10", "actions/caches/11", "actions/caches/20"])
+        self.assertFalse(p.verify_entry(nm_keep, 0))
 
     def test_queue_boundary(self):
         for seconds in (-1, 0, 1):
@@ -449,19 +506,19 @@ class Maintenance(unittest.TestCase):
 
     def test_head_moved_before_snapshot(self):
         self.head = PIN
-        with patch.object(p, "snapshot") as snapshot:
+        with patch.object(p, "snapshot_all") as snapshot:
             self.assert_deferred([])
             snapshot.assert_not_called()
 
     def test_head_moved_after_snapshot(self):
-        snapshot = p.snapshot
+        snapshot = p.snapshot_all
 
         def move(deadline):
             rows = snapshot(deadline)
             self.head = PIN
             return rows
 
-        with patch.object(p, "snapshot", side_effect=move):
+        with patch.object(p, "snapshot_all", side_effect=move):
             self.assert_deferred([])
 
     def test_invalid_main_sha(self):

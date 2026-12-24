@@ -1842,7 +1842,7 @@ pub fn enter_sends_by(max_lines : Int, ime_action : Int) -> Bool {
 /// UTF-16 code units a person's edits may leave in the field (0 or omitted: no limit; surrogate pairs are never split,
 /// rejected inserts at the cap leave the words, caret and undo history untouched, and programmatic `Field::set` is
 /// unaffected).
-pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String) -> EditorResult {
+pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String) -> EditorResult {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let shorter = match shorter { Some(v) => v, None => no_words }
   let w = match w { Some(v) => v, None => Size::Fill(1.0) }
@@ -1855,6 +1855,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   let color = match color { Some(v) => v, None => 0x1D1D1FFFL }
   let placeholder_color = match placeholder_color { Some(v) => v, None => 0x8E8E93FFL }
   let caret_color = match caret_color { Some(v) => v, None => 0x0A84FFFFL }
+  let caret_width = match caret_width { Some(v) => caret_width_or_default(v), None => caret_w }
   let command_sends = command_sends.unwrap_or(false)
   let leaves = match leaves { Some(v) => v, None => [] }
   let ime_action = ime_action.unwrap_or(0)
@@ -2025,6 +2026,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   st.ph_alpha_by = Option::None
   st.caret_color = caret_color
   st.sel_color = (caret_color & -256L) | 0x40L
+  st.caret_width = caret_width
   let focused = self.has_focus(id)
   let i = self.alloc(kind_editor)
   // in Tab's order (focus.pion); its keys are its own
@@ -2372,6 +2374,17 @@ fn EditorState::drawn_box(self : EditorState, x : Double, y : Double, w : Double
 // moved to 00_init_order.pion: caret_w
 
 ///|
+/// Returns `w` when finite and strictly positive, otherwise the default `caret_w`.
+fn caret_width_or_default(w : Double) -> Double {
+  if w.is_finite() && w > 0.0 { w } else { caret_w }
+}
+
+///|
+fn EditorState::caret_w(self : EditorState) -> Double {
+  caret_width_or_default(self.caret_width)
+}
+
+///|
 /// Where the caret at `off` is drawn in the field placed as `b`, laid out as `tl` (x, y, w, h; round, its ends half circles):
 /// about where it stands, kept in the field (where the words start at the field's edge, as a field with no frame of its
 /// own has them, the field's clip would cut half of it at a line's start; Compose's TextFieldCursor.kt coerces it so
@@ -2380,11 +2393,12 @@ fn EditorState::drawn_box(self : EditorState, x : Double, y : Double, w : Double
 fn EditorState::caret_box(self : EditorState, tl : TextLayout, b : FieldBox, off : Int) -> (Double, Double, Double, Double) {
   let (cx, cl) = self.place_of(tl, off)
   let top = self.oy + cl.to_double() * tl.line_h
-  let x = dmax(b.x, dmin(self.ox + cx - caret_w / 2.0, b.x + b.w - caret_w))
+  let cw = self.caret_w()
+  let x = dmax(b.x, dmin(self.ox + cx - cw / 2.0, b.x + b.w - cw))
   if field_touch_feel() {
-    (x, top, caret_w, tl.line_h)
+    (x, top, cw, tl.line_h)
   } else {
-    (x, top + 2.0, caret_w, tl.line_h - 4.0)
+    (x, top + 2.0, cw, tl.line_h - 4.0)
   }
 }
 
@@ -2962,8 +2976,13 @@ fn Ctx::paint_field(
     let (x, y, w, h) = st.caret_box(tl, fb, st.display_caret())
     // on whole pixels across: at 150% a caret on a half pixel is smeared over one column more, and where it starts at
     // the field's clip, that column's centre is on the clip's edge, kept on some rows and cut on others
-    let x = on_pixels(x, self.scale)
-    let w = on_pixels(w, self.scale)
+    let (x, w) = if w * self.scale < 1.0 {
+      // (thinner than a pixel: one whole pixel, never rounded away, and kept inside the field's clip at its right edge)
+      let px = 1.0 / self.scale
+      (dmin(on_pixels(x, self.scale), ((fb.x + fb.w) * self.scale + 1.0e-6).floor() / self.scale - px), px)
+    } else {
+      (on_pixels(x, self.scale), on_pixels(w, self.scale))
+    }
     let i0 = self.ninst
     self.emit_rect(x, y, w, h, w / 2.0, st.caret_color, 0.0, 0L, alpha)
     if !resting {
@@ -2975,7 +2994,7 @@ fn Ctx::paint_field(
   let up = st.scroll
   let down = if field_is_single_line(fb, tl) { 0.0 } else { dmax(0.0, tl.h - (fb.h - fb.pad_t - fb.pad_b)) - st.scroll }
   let back = st.scroll_x
-  let on = dmax(0.0, tl.w - field_room(avail_w, field_is_single_line(fb, tl), held)) - st.scroll_x
+  let on = dmax(0.0, tl.w - field_room(avail_w, field_is_single_line(fb, tl), held, st.caret_w())) - st.scroll_x
   if up > 0.0 || down > 0.0 || back > 0.0 || on > 0.0 {
     let a = self.inst
     for q in i0..<self.ninst {
@@ -3324,7 +3343,7 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
         let x = st.ox + cx
         let y = st.oy + cl.to_double() * tl.line_h
         // (where it is drawn, as big)
-        let (x, y, w, h) = st.drawn_box(x, y, 2.0, tl.line_h)
+        let (x, y, w, h) = st.drawn_box(x, y, st.caret_w(), tl.line_h)
         let (a, b) = st.sel()
         let sig = "\{ime_sig_coord(x)},\{ime_sig_coord(y)},\{w.to_string()},\{h.to_string()},\{window_zoom_drawn.v.to_string()},\{a},\{b},\{utf16::len(st.text)},\{stable_hash(st.text)}"
         if sig != self.ime_sig || st.retell || st.let_go || need_new_epoch || action_changed {
@@ -3467,6 +3486,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     ph_color: 0L,
     ph_alpha_by: Option::None,
     caret_color: 0L,
+    caret_width: caret_w,
     sel_color: 0L,
     secret: false,
     words: false,
@@ -3932,6 +3952,23 @@ pub fn Field::colors(self : Field, placeholder~ : Int64, caret~ : Int64) -> Unit
   self.st.ph_color = placeholder
   self.st.caret_color = caret
   self.st.sel_color = (caret & -256L) | 0x40L
+}
+
+///|
+/// Updates the field's caret width in points (non-finite or `<= 0` falls back to the default `2.0`),
+/// scheduling a redraw when the effective width changes.
+pub fn Field::set_caret_width(self : Field, width : Double) -> Unit {
+  let next = caret_width_or_default(width)
+  if self.st.caret_width != next {
+    self.st.caret_width = next
+    tree_field_redraw_st(self.st)
+  }
+}
+
+///|
+/// Returns the field's effective caret width in points.
+pub fn Field::caret_width(self : Field) -> Double {
+  self.st.caret_w()
 }
 
 ///|

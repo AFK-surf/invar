@@ -429,6 +429,17 @@ class OfflineEnvOptions
   }
 };
 static ComPtr<ICoreWebView2EnvironmentOptions> (*win_test_env_options)(void) = NULL;  // test-only; NULL in prod
+static void (*win_test_on_ctrl_req)(int vid) = NULL;                                  // test-only; NULL in prod
+static void (*win_test_on_made)(int vid) = NULL;                                      // test-only; NULL in prod
+static HRESULT (*win_test_create_env)(
+    const wchar_t *dir, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *cb) = NULL;  // test-only; NULL in prod
+
+static const wchar_t *runtime_dir(void);
+static HRESULT win_create_env(const wchar_t *dir, ICoreWebView2EnvironmentOptions *env_opts,
+                              ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *cb) {
+  if (win_test_create_env) return win_test_create_env(dir, cb);
+  return CreateCoreWebView2EnvironmentWithOptions(runtime_dir(), dir, env_opts, cb);
+}
 static int runtime;    // what a test says of the runtime (1 installed, -1 not); 0, as the program has it: looked for
 static std::deque<std::pair<int, int>> told;  // (id, state) for the app (mb_views_tell)
 static std::deque<std::pair<int, int>> grabs;  // (id, state) of pages grabbed, for the app (mb_views_tell)
@@ -966,8 +977,10 @@ static void maybe_suspend(View *v) {
   if (FAILED(v->web.As(&w3))) return;
   v->suspending = true;
   int vid = v->vid;
+  auto cb_ran = std::make_shared<bool>(false);
   HRESULT hr = w3->TrySuspend(
-      Callback<ICoreWebView2TrySuspendCompletedHandler>([vid](HRESULT r, BOOL ok) -> HRESULT {
+      Callback<ICoreWebView2TrySuspendCompletedHandler>([vid, cb_ran](HRESULT r, BOOL ok) -> HRESULT {
+        *cb_ran = true;
         View *view = find(vid);
         if (!view || view->closed) return S_OK;
         view->suspending = false;
@@ -979,7 +992,10 @@ static void maybe_suspend(View *v) {
         }
         return S_OK;
       }).Get());
-  if (FAILED(hr)) v->suspending = false;
+  if (FAILED(hr) && !*cb_ran) {
+    View *cur = find(vid);
+    if (cur) cur->suspending = false;
+  }
 }
 
 // Synchronize WebView2 controller visibility and renderer suspension (or native player visibility) with current state.
@@ -1153,9 +1169,11 @@ static void refresh_snap(View *v) {
   int vid = v->vid;
   v->snapping = true;
   apply_visibility(v);
+  auto cb_ran = std::make_shared<bool>(false);
   HRESULT hr = v->web->CapturePreview(
       COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st.Get(),
-      Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, st](HRESULT r) -> HRESULT {
+      Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, st, cb_ran](HRESULT r) -> HRESULT {
+        *cb_ran = true;
         View *v = find(vid);
         if (!v) return S_OK;
         v->snapping = false;
@@ -1165,9 +1183,12 @@ static void refresh_snap(View *v) {
         mb_host_request_frame();
         return S_OK;
       }).Get());
-  if (FAILED(hr)) {
-    v->snapping = false;
-    apply_visibility(v);
+  if (FAILED(hr) && !*cb_ran) {
+    View *cur = find(vid);
+    if (cur) {
+      cur->snapping = false;
+      apply_visibility(cur);
+    }
   }
 }
 
@@ -1755,18 +1776,24 @@ static void gate_act(View *v, int act) {
 // preload, counted already, refused with it where this one is).
 static void gate_script(View *v, const std::wstring &js, bool then_preload) {
   int vid = v->vid;
+  auto cb_ran = std::make_shared<bool>(false);
   HRESULT hr = v->web->AddScriptToExecuteOnDocumentCreated(
       js.c_str(), Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
-                      [vid, then_preload](HRESULT r, LPCWSTR) -> HRESULT {
+                      [vid, then_preload, cb_ran](HRESULT r, LPCWSTR) -> HRESULT {
+                        *cb_ran = true;
                         View *v = find(vid);
                         if (!v) return S_OK;
                         bool ok = SUCCEEDED(r);
                         if (ok && then_preload && !v->closed && v->web) gate_script(v, uri_wide(v->preload), false);
-                        gate_act(v, mb_bridge_gate_done(&v->gate, ok));
+                        v = find(vid);
+                        if (v) gate_act(v, mb_bridge_gate_done(&v->gate, ok));
                         return S_OK;
                       })
                       .Get());
-  if (FAILED(hr)) gate_act(v, mb_bridge_gate_done(&v->gate, 0));
+  if (FAILED(hr) && !*cb_ran) {
+    View *cur = find(vid);
+    if (cur) gate_act(cur, mb_bridge_gate_done(&cur->gate, 0));
+  }
 }
 
 // Whether a browser asked for a bridge (NativeView::browser's `said`: its page's `invarHost` and web messages heard).
@@ -2283,6 +2310,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     mb_render_commit();
   }
   vlog("view %d: web view made", vid);
+  if (win_test_on_made) win_test_on_made(vid);
   // (its first page asked for once its document-start scripts are in: at once where it asked for none)
   gate_act(v, mb_bridge_gate_arm(&v->gate));
 }
@@ -2309,8 +2337,8 @@ static ComPtr<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandl
       [vid](HRESULT r, ICoreWebView2CompositionController *cc) -> HRESULT {
         View *v = find(vid);
         if (v) v->creating = false;
-        if (!v) {
-          // closed meanwhile
+        if (!v || v->closed || v->failed || v->comp) {
+          // closed, failed, or already created meanwhile
           ComPtr<ICoreWebView2Controller> c;
           if (cc && SUCCEEDED(cc->QueryInterface(IID_PPV_ARGS(&c)))) c->Close();
           return S_OK;
@@ -2344,9 +2372,15 @@ static void set_web_background(View *v, unsigned long rgba) {
 
 static void make_unbridged_web(View *v);
 
+// Whether `v` uses the run's default WebView2 environment (`env`). Persistent browsers use per-partition
+// environments (`kept_envs`) and unbridged sites use the offline environment (`unbridged_env`).
+static bool view_uses_default_env(const View *v) {
+  return is_web(v) && !(v->kind == 5 && v->opts.persistent) && !(v->kind == 3 && v->unbridged);
+}
+
 static void make_web(View *v) {
   // (one ask for its web view at most: one under way, or made, is not asked again; a view that failed never again)
-  if (v->creating || v->comp || v->failed) return;
+  if (!v || v->closed || v->creating || v->comp || v->failed) return;
   // (an unbridged site: in the offline environment, never the run's)
   if (v->kind == 3 && v->unbridged) {
     make_unbridged_web(v);
@@ -2362,7 +2396,8 @@ static void make_web(View *v) {
     fail(v, "this WebView2 runtime hosts no visuals", E_NOINTERFACE);
     return;
   }
-  ComPtr<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler> done = made_when(v->vid);
+  int vid = v->vid;
+  ComPtr<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler> done = made_when(vid);
   HRESULT hr;
   // InPrivate where the runtime has it: nothing of it kept (as Apple's non-persistent data store); but a page (kind 2:
   // a visualization), in the environment's own profile, its folder's cache kept across runs (as Apple's page_store):
@@ -2387,18 +2422,28 @@ static void make_web(View *v) {
       return;
     }
     v->creating = true;
+    if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
     hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), done.Get());
-    if (FAILED(hr)) v->creating = false, fail(v, "its web view could not be asked for", hr);
+    if (FAILED(hr)) {
+      View *cur = find(vid);
+      if (cur && cur->creating && !cur->comp && !cur->closed && !cur->failed)
+        cur->creating = false, fail(cur, "its web view could not be asked for", hr);
+    }
     return;
   }
   v->creating = true;
+  if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
   if (v->kind != 2 && SUCCEEDED(env.As(&e10)) && SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&opts))) {
     opts->put_IsInPrivateModeEnabled(TRUE);
     hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), done.Get());
   } else {
     hr = e3->CreateCoreWebView2CompositionController((HWND)mb_app_hwnd(), done.Get());
   }
-  if (FAILED(hr)) v->creating = false, fail(v, "its web view could not be asked for", hr);
+  if (FAILED(hr)) {
+    View *cur = find(vid);
+    if (cur && cur->creating && !cur->comp && !cur->closed && !cur->failed)
+      cur->creating = false, fail(cur, "its web view could not be asked for", hr);
+  }
 }
 
 // INVAR_WEBVIEW2_DIR: a fixed-version runtime's folder to use instead of the installed one (NULL: the installed one)
@@ -2411,13 +2456,16 @@ static bool default_env_dir(std::wstring &out);
 
 // The unbridged sites waiting on their environment, failed (`why`) or made.
 static void unbridged_env_came(const char *why, HRESULT hr) {
-  std::vector<View *> waiting;
+  std::vector<int> waiting;
   for (auto &kv : views) {
     View *o = kv.second;
     if (o->kind == 3 && o->unbridged && !o->closed && !o->failed && !o->comp && !o->creating && !o->make_after_frame)
-      waiting.push_back(o);
+      waiting.push_back(kv.first);
   }
-  for (View *o : waiting) {
+  for (int vid : waiting) {
+    View *o = find(vid);
+    if (!o || o->kind != 3 || !o->unbridged || o->closed || o->failed || o->comp || o->creating || o->make_after_frame)
+      continue;
     if (why) fail(o, why, hr);
     else make_web(o);
   }
@@ -2451,8 +2499,8 @@ static void ensure_unbridged_env(void) {
   }
   CoTaskMemFree(ver);
   ComPtr<OfflineEnvOptions> opts = Microsoft::WRL::Make<OfflineEnvOptions>(target_ver);
-  HRESULT hr = opts ? CreateCoreWebView2EnvironmentWithOptions(
-                          runtime_dir(), dir.c_str(), opts.Get(),
+  HRESULT hr = opts ? win_create_env(
+                          dir.c_str(), opts.Get(),
                           Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
                               [](HRESULT r, ICoreWebView2Environment *e) -> HRESULT {
                                 if (FAILED(r) || !e) {
@@ -2467,7 +2515,7 @@ static void ensure_unbridged_env(void) {
                                 return S_OK;
                               }).Get())
                     : E_OUTOFMEMORY;
-  if (FAILED(hr)) {
+  if (FAILED(hr) && unbridged_env_state == 1) {
     vlog("view: the offline WebView2 environment could not be asked for (0x%08lx)", (unsigned long)hr);
     unbridged_env_state = -1;
     unbridged_env_came("no offline WebView2 environment", hr);
@@ -2477,7 +2525,11 @@ static void ensure_unbridged_env(void) {
 // An unbridged site's web view: in the offline environment (unbridged_env, its requests' answers made by it),
 // InPrivate where the runtime has it; none where that environment cannot be had (fail-closed: never the run's).
 static void make_unbridged_web(View *v) {
+  int vid = v->vid;
   ensure_unbridged_env();
+  // CreateCoreWebView2EnvironmentWithOptions may invoke its completion handler synchronously.
+  v = find(vid);
+  if (!v || v->closed || v->failed || v->creating || v->comp) return;
   if (unbridged_env_state == 1) return;  // (made as it comes: unbridged_env_came)
   if (unbridged_env_state < 0 || !unbridged_env) {
     fail(v, "no offline WebView2 environment", E_FAIL);
@@ -2495,12 +2547,18 @@ static void make_unbridged_web(View *v) {
   HRESULT hr;
   if (SUCCEEDED(unbridged_env.As(&e10)) && SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&opts))) {
     opts->put_IsInPrivateModeEnabled(TRUE);
+    if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
     hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(),
-                                                                 made_when(v->vid).Get());
+                                                                 made_when(vid).Get());
   } else {
-    hr = e3->CreateCoreWebView2CompositionController((HWND)mb_app_hwnd(), made_when(v->vid).Get());
+    if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
+    hr = e3->CreateCoreWebView2CompositionController((HWND)mb_app_hwnd(), made_when(vid).Get());
   }
-  if (FAILED(hr)) v->creating = false, fail(v, "its web view could not be asked for", hr);
+  if (FAILED(hr)) {
+    View *cur = find(vid);
+    if (cur && cur->creating && !cur->comp && !cur->closed && !cur->failed)
+      cur->creating = false, fail(cur, "its web view could not be asked for", hr);
+  }
 }
 
 // ---- a partition kept on the device (NativeView::browser's `persistent`, a named partition's alone) ----
@@ -2787,22 +2845,28 @@ static View *win_cookie_find_live_view(const std::string &partition, bool persis
 static ICoreWebView2 *win_cookie_find_live_web(const std::string &partition, bool persistent, unsigned cur_gen);
 
 // The browsers of `partition` kept on the device and waiting on its environment, failed (`why`) or made.
-static void kept_env_came(const std::string &partition, const char *why, HRESULT hr) {
-  std::vector<View *> waiting;
+static void kept_env_came(const std::string &partition_arg, const char *why, HRESULT hr) {
+  std::string partition = partition_arg;
+  std::vector<int> waiting;
   for (auto &kv : views) {
     View *o = kv.second;
-    if (o->kind == 5 && !o->closed && !o->failed && !o->comp && !o->creating && o->opts.persistent &&
-        o->partition == partition)
-      waiting.push_back(o);
+    if (o->kind == 5 && !o->closed && !o->failed && !o->comp && !o->creating && !o->make_after_frame &&
+        o->opts.persistent && o->partition == partition)
+      waiting.push_back(kv.first);
   }
-  for (View *o : waiting) {
+  for (int vid : waiting) {
+    View *o = find(vid);
+    if (!o || o->kind != 5 || o->closed || o->failed || o->comp || o->creating || o->make_after_frame ||
+        !o->opts.persistent || o->partition != partition)
+      continue;
     if (why) fail(o, why, hr);
     else make_web(o);
   }
   win_cookie_on_kept_env(partition, why);
 }
 
-static void ensure_kept_env(const std::string &partition) {
+static void ensure_kept_env(const std::string &partition_arg) {
+  std::string partition = partition_arg;
   KeptEnv &k = kept_envs[partition];
   if (k.state != 0) return;
   k.state = 1;
@@ -2816,8 +2880,8 @@ static void ensure_kept_env(const std::string &partition) {
   }
   unsigned req = k.req;
   ComPtr<ICoreWebView2EnvironmentOptions> env_opts = win_test_env_options ? win_test_env_options() : nullptr;
-  HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-      runtime_dir(), dir.c_str(), env_opts.Get(),
+  HRESULT hr = win_create_env(
+      dir.c_str(), env_opts.Get(),
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [partition, req, dir](HRESULT r, ICoreWebView2Environment *e) -> HRESULT {
             auto it = kept_envs.find(partition);
@@ -2849,8 +2913,11 @@ static void ensure_kept_env(const std::string &partition) {
             return S_OK;
           }).Get());
   if (FAILED(hr)) {
-    k.state = -1;
-    kept_env_came(partition, "no WebView2 environment for its partition kept on the device", hr);
+    auto it = kept_envs.find(partition);
+    if (it != kept_envs.end() && it->second.req == req && it->second.state == 1) {
+      it->second.state = -1;
+      kept_env_came(partition, "no WebView2 environment for its partition kept on the device", hr);
+    }
   }
 }
 
@@ -2859,10 +2926,18 @@ static void make_kept_web(View *v) {
     fail(v, "its partition was dropped before it opened", E_ABORT);
     return;
   }
+  int vid = v->vid;
   ensure_kept_env(v->partition);
-  KeptEnv &k = kept_envs[v->partition];
-  if (k.state == 1) return;
-  if (k.state < 0) {
+  // CreateCoreWebView2EnvironmentWithOptions may invoke its completion handler synchronously.
+  v = find(vid);
+  if (!v || v->closed || v->failed || v->creating || v->comp) return;
+  if (browser_gen_of(v->partition) != v->gen) {
+    fail(v, "its partition was dropped before it opened", E_ABORT);
+    return;
+  }
+  auto it = kept_envs.find(v->partition);
+  if (it != kept_envs.end() && it->second.state == 1) return;
+  if (it == kept_envs.end() || it->second.state < 0 || !it->second.env) {
     fail(v, "no WebView2 environment for its partition kept on the device", E_FAIL);
     return;
   }
@@ -2870,25 +2945,34 @@ static void make_kept_web(View *v) {
   ComPtr<ICoreWebView2Environment10> e10;
   ComPtr<ICoreWebView2ControllerOptions> opts;
   HRESULT hr;
-  if (FAILED(hr = k.env.As(&e10)) || FAILED(hr = e10->CreateCoreWebView2ControllerOptions(&opts)) ||
+  if (FAILED(hr = it->second.env.As(&e10)) || FAILED(hr = e10->CreateCoreWebView2ControllerOptions(&opts)) ||
       FAILED(hr = opts->put_IsInPrivateModeEnabled(FALSE)) ||
       FAILED(hr = opts->put_ProfileName(kept_profile(v->partition).c_str()))) {
     fail(v, "this WebView2 runtime cannot keep a browser's data apart: no browser", hr);
     return;
   }
   v->creating = true;
-  hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), made_when(v->vid).Get());
+  if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
+  hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), made_when(vid).Get());
   if (FAILED(hr)) {
-    v->creating = false;
-    fail(v, "its web view could not be asked for", hr);
+    View *cur = find(vid);
+    if (cur && cur->creating && !cur->comp && !cur->closed && !cur->failed) {
+      cur->creating = false;
+      fail(cur, "its web view could not be asked for", hr);
+    }
   }
 }
 
 static void fail_env(HRESULT hr) {
   env_state = -1;
   vlog("view: no WebView2 environment (0x%08lx)", (unsigned long)hr);
+  std::vector<int> waiting;
   for (auto &kv : views)
-    if (is_web(kv.second)) fail(kv.second, "no WebView2 environment", hr);
+    if (view_uses_default_env(kv.second)) waiting.push_back(kv.first);
+  for (int vid : waiting) {
+    View *v = find(vid);
+    if (v && view_uses_default_env(v)) fail(v, "no WebView2 environment", hr);
+  }
   win_cookie_on_ephemeral_env("no WebView2 environment");
 }
 
@@ -2918,8 +3002,8 @@ static void make_env(void) {
     return;
   }
   ComPtr<ICoreWebView2EnvironmentOptions> env_opts = win_test_env_options ? win_test_env_options() : nullptr;
-  HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-      runtime_dir(), dir.c_str(), env_opts.Get(),
+  HRESULT hr = win_create_env(
+      dir.c_str(), env_opts.Get(),
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [](HRESULT r, ICoreWebView2Environment *e) -> HRESULT {
             if (FAILED(r) || !e) {
@@ -2928,13 +3012,19 @@ static void make_env(void) {
             }
             env = e;
             env_state = 2;
+            std::vector<int> waiting;
             for (auto &kv : views)
-              if (is_web(kv.second) && !kv.second->comp && !kv.second->failed && !kv.second->make_after_frame)
-                make_web(kv.second);
+              if (view_uses_default_env(kv.second) && !kv.second->comp && !kv.second->failed &&
+                  !kv.second->make_after_frame)
+                waiting.push_back(kv.first);
+            for (int vid : waiting) {
+              View *v = find(vid);
+              if (v && view_uses_default_env(v) && !v->comp && !v->failed && !v->make_after_frame) make_web(v);
+            }
             win_cookie_on_ephemeral_env(NULL);
             return S_OK;
           }).Get());
-  if (FAILED(hr)) fail_env(hr);
+  if (FAILED(hr) && env_state == 1) fail_env(hr);
 }
 
 // Whether WebView2's runtime is installed (a version of it said), looked for once from whichever thread asks first
@@ -3108,11 +3198,17 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   }
   // (its box and backing there at once: the hole the app paints for it shows the page's background colour from its
   // first frame, not the window's backdrop, while its web view is made and before its page draws)
-  if (env_state >= 0) ensure_web_visuals(v);
-  if (env_state == 2) make_web(v);
-  else if (env_state == 0) make_env();
-  else if (env_state < 0) fail(v, "no WebView2 environment", E_FAIL);
-  return v->vid;
+  int vid = v->vid;
+  if (!view_uses_default_env(v)) {
+    ensure_web_visuals(v);
+    make_web(v);
+  } else {
+    if (env_state >= 0) ensure_web_visuals(v);
+    if (env_state == 2) make_web(v);
+    else if (env_state == 0) make_env();
+    else if (env_state < 0) fail(v, "no WebView2 environment", E_FAIL);
+  }
+  return vid;
 }
 
 extern "C" void mb_host_view_place(int32_t vid, double x, double y, double w, double h, double cx0, double cy0,
@@ -3225,11 +3321,27 @@ extern "C" void mb_host_browser_drop_partition(moonbit_string_t s) {
   }
   // (a browser of it opened after, or opened before and not made yet: a profile name of its own, never used before;
   // those not made yet are let go of as they are made)
-  browser_gens[partition] = ++browser_next_gen;
+  unsigned cur_gen = ++browser_next_gen;
+  browser_gens[partition] = cur_gen;
   // (its store on the device, a run's before this one's too: deleted at once where no browser of it is open, else as
   // the last of them closes, its data cleared above)
   if (!partition.empty()) {
     kept_drop(partition);
+  }
+  // Persistent views still waiting for env completion will never see their stale kept_env callback after drop
+  // bumps the generation and erases kept_envs; fail them now by ID.
+  std::vector<int> stale_kept;
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (v && v->kind == 5 && !v->closed && !v->failed && !v->comp && !v->creating && !v->make_after_frame &&
+        v->opts.persistent && v->partition == partition && v->gen != cur_gen)
+      stale_kept.push_back(kv.first);
+  }
+  for (int vid : stale_kept) {
+    View *v = find(vid);
+    if (v && v->kind == 5 && !v->closed && !v->failed && !v->comp && !v->creating && !v->make_after_frame &&
+        v->opts.persistent && v->partition == partition && v->gen != cur_gen)
+      fail(v, "its partition was dropped before it opened", E_ABORT);
   }
   win_cookie_store.drop_partition(partition);
   win_cookie_drop_ephemeral_anchor(partition);
@@ -4259,10 +4371,12 @@ static void win_cookie_open_ephemeral_anchor(const std::shared_ptr<WinCookieJob>
   }
   bool had_live_at_start = (win_cookie_find_live_view(job->partition, false, job->req_gen) != NULL) ||
                            win_cookie_has_ephemeral_anchor(job->partition, job->req_gen);
+  auto cb_ran = std::make_shared<bool>(false);
   HRESULT hr = e10->CreateCoreWebView2ControllerWithOptions(
       msg_hwnd, opts.Get(),
       Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-          [job, msg_hwnd, had_live_at_start](HRESULT r, ICoreWebView2Controller *ctrl) -> HRESULT {
+          [job, msg_hwnd, had_live_at_start, cb_ran](HRESULT r, ICoreWebView2Controller *ctrl) -> HRESULT {
+            *cb_ran = true;
             if (FAILED(r) || !ctrl) {
               DestroyWindow(msg_hwnd);
               win_cookie_finish_err(job, "ephemeral WebView2 controller creation failed");
@@ -4311,7 +4425,7 @@ static void win_cookie_open_ephemeral_anchor(const std::shared_ptr<WinCookieJob>
             win_cookie_run_on_cm(job, cm);
             return S_OK;
           }).Get());
-  if (FAILED(hr)) {
+  if (FAILED(hr) && !*cb_ran) {
     DestroyWindow(msg_hwnd);
     win_cookie_finish_err(job, "ephemeral WebView2 controller request failed");
   }
@@ -4451,13 +4565,18 @@ static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
       }
     }
     ensure_kept_env(job->partition);
-    KeptEnv &k = kept_envs[job->partition];
-    if (k.state == 1) {
+    if (job->finished) return;
+    if (job->is_dropped()) {
+      win_cookie_finish_err(job, "partition dropped");
+      return;
+    }
+    auto kit = kept_envs.find(job->partition);
+    if (kit != kept_envs.end() && kit->second.state == 1) {
       kept_cookie_waiters[job->partition].push_back(job);
       return;
     }
-    if (k.state == 2 && k.env) {
-      win_cookie_open_headless_persistent(job, k.env);
+    if (kit != kept_envs.end() && kit->second.state == 2 && kit->second.env) {
+      win_cookie_open_headless_persistent(job, kit->second.env);
       return;
     }
     win_cookie_finish_err(job, "WebView2 persistent environment unavailable");
@@ -4509,6 +4628,11 @@ static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
     return;
   }
   if (env_state == 0) make_env();
+  if (job->finished) return;
+  if (job->is_dropped()) {
+    win_cookie_finish_err(job, "partition dropped");
+    return;
+  }
   if (env_state == 1) {
     ephemeral_cookie_waiters.push_back(job);
     return;
@@ -4685,9 +4809,11 @@ static void grab_page(View *v) {
     return;
   }
   apply_visibility(v);
+  auto cb_ran = std::make_shared<bool>(false);
   HRESULT hr = v->web->CapturePreview(
       COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st.Get(),
-      Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, gen, st](HRESULT r) -> HRESULT {
+      Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, gen, st, cb_ran](HRESULT r) -> HRESULT {
+        *cb_ran = true;
         View *v = find(vid);
         if (!v || v->closed || v->grab_gen != gen) return S_OK;
         STATSTG info = {};
@@ -4706,11 +4832,14 @@ static void grab_page(View *v) {
         mb_host_request_frame();
         return S_OK;
       }).Get());
-  if (FAILED(hr) && v->grab_gen == gen && v->still_state == 1) {
-    v->still_state = -1;
-    grabs.push_back({vid, -1});
-    apply_visibility(v);
-    mb_host_request_frame();
+  if (FAILED(hr) && !*cb_ran) {
+    View *cur = find(vid);
+    if (cur && !cur->closed && cur->grab_gen == gen && cur->still_state == 1) {
+      cur->still_state = -1;
+      grabs.push_back({vid, -1});
+      apply_visibility(cur);
+      mb_host_request_frame();
+    }
   }
 }
 
@@ -5106,12 +5235,14 @@ extern "C" int mb_views_count(void) { return (int)views.size(); }
 // The run's first frame done (win_app.c draw_frame): the views its first tree opened made now, as any opened since is
 // at once (their box and backing, then their web view, its environment first where none is yet).
 extern "C" void mb_views_after_first_frame(void) {
-  std::vector<View *> due;
+  std::vector<int> due;
   for (auto &kv : views)
-    if (kv.second && kv.second->make_after_frame && !kv.second->closed) due.push_back(kv.second);
-  for (View *v : due) {
+    if (kv.second && kv.second->make_after_frame && !kv.second->closed) due.push_back(kv.first);
+  for (int vid : due) {
+    View *v = find(vid);
+    if (!v || !v->make_after_frame || v->closed) continue;
     v->make_after_frame = false;
-    vlog("view %d: opened in the first tree (kind %d), made after its first frame", v->vid, v->kind);
+    vlog("view %d: opened in the first tree (kind %d), made after its first frame", vid, v->kind);
     if (!mb_render_dcomp()) {
       fail(v, "no composition to show it in", E_FAIL);
       continue;
@@ -5120,12 +5251,18 @@ extern "C" void mb_views_after_first_frame(void) {
       fail(v, "no WebView2 runtime", E_FAIL);
       continue;
     }
-    if (env_state >= 0) ensure_web_visuals(v);
-    if (env_state == 2) make_web(v);
-    else if (env_state == 0) make_env();
-    else if (env_state < 0) fail(v, "no WebView2 environment", E_FAIL);
+    if (!view_uses_default_env(v)) {
+      ensure_web_visuals(v);
+      make_web(v);
+    } else {
+      if (env_state >= 0) ensure_web_visuals(v);
+      if (env_state == 2) make_web(v);
+      else if (env_state == 0) make_env();
+      else if (env_state < 0) fail(v, "no WebView2 environment", E_FAIL);
+    }
     // (its place as last told: placed before it had a box)
-    if (v->placed) apply_place(v);
+    v = find(vid);
+    if (v && !v->closed && v->placed) apply_place(v);
   }
   if (!due.empty()) mb_render_commit();
 }

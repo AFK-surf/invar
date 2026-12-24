@@ -475,6 +475,7 @@ int ivr_window_state(int id) {
   Surface *s = surface(id);
   return s ? 1 | (s->focused << 1) : 0;
 }
+int ivr_platform(void) { return 3; }
 void ivr_window_drag(void) {
   if (current && current->pressing) current->drag_asked = 1;
 }

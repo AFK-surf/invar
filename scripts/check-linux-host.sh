@@ -92,7 +92,8 @@ fi
 
 PKG_CFLAGS="$(pkg-config --cflags $PKG_LIBS)"
 CURRENT_CC_VER="$($CC --version 2>&1 | head -n 1)"
-CURRENT_META="$CURRENT_CC_VER | $(pkg-config --modversion $PKG_LIBS | tr '\n' ' ')"
+GPU_REV="$(awk -F'"' '/^name = "gpu"$/ {gpu=1} gpu && /^rev = / {print $2; exit}' pion.lock)"
+CURRENT_META="$GPU_REV | $CURRENT_CC_VER | $(pkg-config --modversion $PKG_LIBS | tr '\n' ' ')"
 
 TEST_LOG_DIR="$OUT_DIR/test-logs"
 mkdir -p "$OBJ_DIR" "$TEST_LOG_DIR"
@@ -203,6 +204,21 @@ if [ "$REUSE_OK" -ne 1 ]; then
   mkdir -p "$TEST_OBJ_DIR"
   EPOXY_ZLIB_CFLAGS="$(pkg-config --cflags epoxy zlib)"
   EPOXY_ZLIB_LIBS="$(pkg-config --libs epoxy zlib)"
+  # Link the real adopted backend into the renderer and GTK tests only. Prefer the Pion checkout.
+  [[ "$GPU_REV" =~ ^[0-9a-f]{40}$ ]]
+  gpu="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$GPU_REV/packages/gpu/native"
+  if [ ! -f "$gpu/pion_gpu_host.h" ]; then
+    dep="$OUT_DIR/gpu-$GPU_REV"
+    gpu="$dep/packages/gpu/native"
+    if [ ! -f "$gpu/pion_gpu_host.h" ]; then
+      git init -q "$dep"
+      git -C "$dep" fetch -q --depth=1 https://github.com/AFK-surf/pion-native.git "$GPU_REV"
+      git -C "$dep" checkout -q "$GPU_REV" -- packages/gpu/native
+    fi
+  fi
+  for src in pion_gpu pion_gpu_gles3; do
+    "$CC" -O2 -DPION_GPU_HOST_ONLY -c "$gpu/$src.c" -o "$TEST_OBJ_DIR/$src.o"
+  done
 fi
 (
   set -euo pipefail
@@ -219,8 +235,8 @@ fi
     # shellcheck disable=SC2086
     cc_link "$CC" packages/host/tests/gles_render_test.c "$OUT_DIR/gles_render_test" \
       -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
-      -Ipackages/host/compat -Ipackages/host/native $EPOXY_ZLIB_CFLAGS \
-      -- $EPOXY_ZLIB_LIBS -lm
+      -DMB_TEST_GPU3D -I"$gpu" -Ipackages/host/compat -Ipackages/host/native $EPOXY_ZLIB_CFLAGS \
+      -- "$TEST_OBJ_DIR/pion_gpu.o" "$TEST_OBJ_DIR/pion_gpu_gles3.o" $EPOXY_ZLIB_LIBS -ldl -lpthread -lm
   fi
   if [ "$BUILD_ONLY" = "1" ]; then
     echo "  BUILT  (not run: --build-only) $OUT_DIR/gles_render_test (--part=1..$GLES_SHARDS/$GLES_SHARDS)"
@@ -230,6 +246,7 @@ fi
   GLES_RUN=(env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
     LP_NUM_THREADS="${INVAR_GLES_LP_NUM_THREADS:-${LP_NUM_THREADS:-1}}"
     "$OUT_DIR/gles_render_test")
+  INVAR_TEST_GPU3D=1 "${GLES_RUN[@]}"
   # (a count of parts the program cannot make refused before any is started)
   if ! "$OUT_DIR/gles_render_test" --list-parts="$GLES_SHARDS" > /dev/null; then
     echo "ERROR: INVAR_GLES_TEST_SHARDS=$GLES_SHARDS: gles_render_test cannot run in that many parts" >&2
@@ -751,8 +768,13 @@ linux_away_test() {
     # shellcheck disable=SC2046,SC2086
     cc_link "$CC" packages/host/tests/linux_away_test.c "$OUT_DIR/linux_away_test" \
       -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
-      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
-      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+      -I"$gpu" -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      -- "$TEST_OBJ_DIR/pion_gpu.o" "$TEST_OBJ_DIR/pion_gpu_gles3.o" "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+  fi
+  run_t env -u EGL_PLATFORM INVAR_OFFSCREEN_GPU3D=1 LIBGL_ALWAYS_SOFTWARE=1 "$OUT_DIR/linux_away_test"
+  if command -v xvfb-run >/dev/null 2>&1; then
+    run_t env -u EGL_PLATFORM INVAR_GTK_GPU3D=1 GDK_BACKEND=x11 GSK_RENDERER=ngl GDK_DISABLE=glx \
+      LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "$OUT_DIR/linux_away_test"
   fi
   if [ -n "${DISPLAY:-}" ]; then
     run_t env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 "$OUT_DIR/linux_away_test"

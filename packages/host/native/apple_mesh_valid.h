@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 static inline int apple_mesh_f32_exact_int(float f, int32_t *out) {
-  if (!(f == f) || f < -16777216.0f || f > 16777216.0f) return 0;
+  if (!(f == f) || f < -16777216.0f || f >= 16777216.0f) return 0;
   int32_t v = (int32_t)f;
   if ((float)v != f) return 0;
   *out = v;
@@ -31,7 +31,7 @@ static inline int apple_mesh_validate_standalone(int32_t layer_tex_base,
         !apple_mesh_f32_exact_int(c[2], &bv) || !apple_mesh_f32_exact_int(c[3], &t0) ||
         !apple_mesh_f32_exact_int(c[4], &t1) || !apple_mesh_f32_exact_int(c[5], &bm) ||
         !apple_mesh_f32_exact_int(c[6], &sm)) return 0;
-    if (t0 == target_tid || t1 == target_tid) return 0;
+    if (t0 == target_tid || t1 == target_tid || t0 >= 16777216 || t1 >= 16777216) return 0;
     if (bm < 0 || bm > 6 || sm < 0 || sm > 2) return 0;
     if (ic < 3 || io < 0 || ic > n_indices - io || bv < 0 || bv >= n_verts) return 0;
     int32_t max_rel = n_verts - bv;

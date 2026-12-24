@@ -720,6 +720,11 @@ static void checked_use_program(GLuint p) {
 // (the CPU's time counting the pixels of a frame timed by stage, said: gpu_stages)
 #define MB_GS_COVER_TIMED 1
 #define MB_GLES_TEST_HOOKS 1
+#ifdef MB_TEST_GPU3D
+#include <stdatomic.h>
+static int sync3(int kind, int id, const void *request, ...);
+#define MB_GL3D_SYNC sync3
+#endif
 #include "gles_render.h"
 #ifdef MB_PROGS_AHEAD
 static unsigned test_progs_ahead_started;
@@ -5353,6 +5358,10 @@ static int usage(void) {
   return 2;
 }
 
+#ifdef MB_TEST_GPU3D
+#include "gles_gpu3d_test.h"
+#endif
+
 int main(int argc, char **argv) {
   // (no argument, or exactly one of them)
   int list_n = 0;
@@ -5408,6 +5417,10 @@ int main(int argc, char **argv) {
 
   atlas_storage_bytes = 0;
   gl_setup();
+
+#ifdef MB_TEST_GPU3D
+  if (getenv("INVAR_TEST_GPU3D")) return test_gpu3d(dpy, cfg, ctx, ctx_attrs);
+#endif
 
   // 0) a context set up compiles no program: each is made as a frame first draws with it (gles_render.h use_prog)
   SEG(lazy_setup) {

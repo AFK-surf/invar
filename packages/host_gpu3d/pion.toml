@@ -5,7 +5,7 @@ license = "MIT"
 
 [dependencies]
 host = { path = "../host" }
-gpu = { git = "https://github.com/AFK-surf/pion-native.git", tag = "gpu-v0.5.0", subdir = "packages/gpu" }
+gpu = { git = "https://github.com/AFK-surf/pion-native.git", tag = "gpu-v0.8.0", subdir = "packages/gpu" }
 
 [dev-dependencies]
 film = { path = "../film" }

@@ -162,6 +162,7 @@ pub struct EditorState {
   priv mut ph_color : Int64
   priv mut ph_alpha_by : Option[() -> Double]
   priv mut caret_color : Int64
+  priv mut caret_width : Double
   priv mut sel_color : Int64
   priv mut secret : Bool
   priv mut words : Bool

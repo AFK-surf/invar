@@ -27,6 +27,7 @@ extern "C" {
 
 #define MB_GPU3D_HOST_METAL 1u
 #define MB_GPU3D_HOST_D3D11 2u
+#define MB_GPU3D_HOST_GLES3 3u
 
 #define MB_GPU3D_OK 0
 
@@ -44,6 +45,24 @@ extern "C" {
 #define MB_GPU3D_MAX_VERTEX_BUFFERS 8
 #define MB_GPU3D_MAX_INSTANCES (1 << 24)
 #define MB_GPU3D_MAX_BINDINGS 16
+#define MB_GPU3D_MAX_BATCH_PIPELINES 256
+#define MB_GPU3D_MAX_BATCH_BYTES (256u * 1024u * 1024u)
+
+#ifndef MB_LAYER_DEPTH_TEX
+#define MB_LAYER_DEPTH_TEX 16777216
+#endif
+
+#ifndef MB_GPU3D_TEX_BASE
+#define MB_GPU3D_TEX_BASE 20971520
+#endif
+
+#define MB_GPU3D_TEX_MAX_ID 4194303
+
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(MB_LAYER_DEPTH_TEX == 16777216, "MB_LAYER_DEPTH_TEX must equal 4 << 22");
+_Static_assert(MB_GPU3D_TEX_BASE == 20971520, "MB_GPU3D_TEX_BASE must equal 5 << 22");
+_Static_assert(MB_GPU3D_TEX_MAX_ID == (1 << 22) - 1, "MB_GPU3D_TEX_MAX_ID must equal (1 << 22) - 1");
+#endif
 
 // Capability bits mirrored in `packages/hostapi/src/invar_ext.pion`.
 #define MB_GPU3D_CAP_SUPPORTED 1
@@ -175,12 +194,15 @@ typedef struct mb_gpu3d_exec {
   int64_t dev;
   mb_gpu3d_host_caps caps;
   int caps_valid;
+  uint32_t backend;
   int target_8bit_fmt;
   int32_t layer_tex_base;
+  int32_t layer_depth_tex_base;
 
   mb_gpu3d_id_map buffers;
   mb_gpu3d_id_map samplers;
   mb_gpu3d_id_map pipelines;
+  mb_gpu3d_id_map textures;
 
   // Wrapped render targets are cached per layer (owning MSAA/depth attachments); if a layer's
   // backing texture is replaced by another path, the stale wrapper is evicted on the next 3D
@@ -412,6 +434,7 @@ static inline void mb_gpu3d_exec_reset(mb_gpu3d_exec *ex) {
   mb_gpu3d_map_free(&ex->buffers);
   mb_gpu3d_map_free(&ex->samplers);
   mb_gpu3d_map_free(&ex->pipelines);
+  mb_gpu3d_map_free(&ex->textures);
 
   free(ex->rts);
   ex->rts = NULL;
@@ -437,8 +460,12 @@ static inline int mb_gpu3d_exec_init(mb_gpu3d_exec *ex, const mb_gpu3d_host_api 
   if (!ex || !native_dev || !mb_gpu3d_api_valid(api)) return 0;
   mb_gpu3d_exec_reset(ex);
   ex->api = api;
+  ex->backend = backend;
   ex->target_8bit_fmt = target_8bit_fmt;
   ex->layer_tex_base = layer_tex_base;
+  ex->layer_depth_tex_base = (layer_tex_base >= 0 && layer_tex_base <= INT32_MAX - 4194304)
+                                 ? (layer_tex_base + 4194304)
+                                 : 0;
 
   mb_gpu3d_host_device hdev;
   memset(&hdev, 0, sizeof(hdev));
@@ -470,11 +497,14 @@ static inline int mb_gpu3d_exec_init(mb_gpu3d_exec *ex, const mb_gpu3d_host_api 
 
 static inline int32_t mb_gpu3d_exec_caps_bits(const mb_gpu3d_exec *ex) {
   if (!ex || !ex->api || ex->dev <= 0 || !ex->caps_valid) return 0;
-  int32_t bits = MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_DEPTH_SAMPLE;
+  int32_t bits = MB_GPU3D_CAP_SUPPORTED;
+  if (ex->api->rt_depth_texture != NULL) {
+    bits |= MB_GPU3D_CAP_DEPTH_SAMPLE;
+    if (ex->caps.depth_resolve_4x) bits |= MB_GPU3D_CAP_DEPTH_RESOLVE_4X;
+  }
   if (ex->caps.msaa_4x) bits |= MB_GPU3D_CAP_MSAA_4X;
   if (ex->caps.float_targets) bits |= MB_GPU3D_CAP_FLOAT_TARGETS;
   if (ex->caps.float_msaa) bits |= MB_GPU3D_CAP_FLOAT_MSAA;
-  if (ex->caps.depth_resolve_4x) bits |= MB_GPU3D_CAP_DEPTH_RESOLVE_4X;
   if (ex->caps.bgra8_targets) bits |= MB_GPU3D_CAP_BGRA8_TARGETS;
   return bits;
 }
@@ -491,8 +521,200 @@ static inline mb_gpu3d_live_counts mb_gpu3d_exec_live_counts(const mb_gpu3d_exec
   c.samplers = (int32_t)ex->samplers.count;
   c.pipelines = (int32_t)ex->pipelines.count;
   c.rts = (int32_t)ex->rt_len;
-  c.texs = 0;
+  c.texs = (int32_t)ex->textures.count;
   return c;
+}
+
+static inline int32_t mb_gpu3d_exec_backend_name(const mb_gpu3d_exec *ex, char *buf, int32_t cap) {
+  if (!ex || !ex->api || ex->dev <= 0 || !ex->caps_valid || !ex->api->backend_name) return 0;
+  if (!buf || cap <= 1) return 0;
+  const char *name = ex->api->backend_name();
+  if (!name || !name[0]) return 0;
+  size_t n = strlen(name);
+  if (n >= (size_t)cap) return 0;
+  for (size_t i = 0; i < n; i++) {
+    unsigned char ch = (unsigned char)name[i];
+    if (ch >= 'A' && ch <= 'Z') ch = (unsigned char)(ch + ('a' - 'A'));
+    buf[i] = (char)ch;
+  }
+  buf[n] = '\0';
+  return (int32_t)n;
+}
+
+static inline int mb_gpu3d_tex_fmt_bpp(int fmt) {
+  switch (fmt) {
+    case MB_GPU3D_FMT_RGBA8_UNORM:
+    case MB_GPU3D_FMT_RGBA8_UNORM_SRGB:
+    case MB_GPU3D_FMT_RG16_FLOAT:
+      return 4;
+    case MB_GPU3D_FMT_RGBA16_FLOAT:
+      return 8;
+    case MB_GPU3D_FMT_RGBA32_FLOAT:
+      return 16;
+    default:
+      return 0;
+  }
+}
+
+static inline int mb_gpu3d_mip_count(int w, int h) {
+  int levels = 1;
+  int cw = w > 0 ? w : 1;
+  int ch = h > 0 ? h : 1;
+  while (cw > 1 || ch > 1) {
+    if (cw > 1) cw /= 2;
+    if (ch > 1) ch /= 2;
+    levels++;
+  }
+  return levels;
+}
+
+static inline int mb_gpu3d_validate_texture_args(const mb_gpu3d_exec *ex, int32_t id, int w, int h, int fmt,
+                                                 int mipmaps, const void *data, int64_t len) {
+  if (!ex || !ex->api || ex->dev <= 0) return 0;
+  if (id <= 0 || id > MB_GPU3D_TEX_MAX_ID) return 0;
+  if (w <= 0 || h <= 0) return 0;
+  if (mipmaps != 0 && mipmaps != 1) return 0;
+  int bpp = mb_gpu3d_tex_fmt_bpp(fmt);
+  if (bpp <= 0) return 0;
+  if (fmt == MB_GPU3D_FMT_RGBA32_FLOAT && mipmaps != 0) return 0;
+  if (!data || len <= 0) return 0;
+  if (ex->caps_valid && ex->caps.max_texture_dim > 0 &&
+      (w > ex->caps.max_texture_dim || h > ex->caps.max_texture_dim)) {
+    return 0;
+  }
+  uint64_t uw = (uint64_t)w;
+  uint64_t uh = (uint64_t)h;
+  uint64_t ub = (uint64_t)bpp;
+  if (uw > UINT64_MAX / uh || uw * uh > UINT64_MAX / ub) return 0;
+  if (uw * uh * ub != (uint64_t)len) return 0;
+  return 1;
+}
+
+static inline float mb_gpu3d_srgb_to_lin(float c) {
+  if (c <= 0.04045f) return c / 12.92f;
+  return powf((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static inline float mb_gpu3d_lin_to_srgb(float c) {
+  if (c <= 0.0f) return 0.0f;
+  if (c >= 1.0f) return 1.0f;
+  if (c <= 0.0031308f) return c * 12.92f;
+  return 1.055f * powf(c, 1.0f / 2.4f) - 0.055f;
+}
+
+static inline uint8_t mb_gpu3d_u8_clamp(float v) {
+  float s = v * 255.0f + 0.5f;
+  if (s <= 0.0f) return 0;
+  if (s >= 255.0f) return 255;
+  return (uint8_t)s;
+}
+
+static inline float mb_gpu3d_f16_to_f32(uint16_t h) {
+  uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+  uint32_t exp = (uint32_t)((h >> 10) & 0x1Fu);
+  uint32_t mant = (uint32_t)(h & 0x03FFu);
+  uint32_t bits = 0;
+  if (exp == 0u) {
+    if (mant == 0u) {
+      bits = sign;
+    } else {
+      exp = 113u;
+      while ((mant & 0x0400u) == 0u) {
+        mant <<= 1;
+        exp--;
+      }
+      mant &= 0x03FFu;
+      bits = sign | (exp << 23) | (mant << 13);
+    }
+  } else if (exp == 31u) {
+    bits = sign | 0x7F800000u | (mant << 13);
+  } else {
+    bits = sign | ((exp + 112u) << 23) | (mant << 13);
+  }
+  float f = 0.0f;
+  memcpy(&f, &bits, 4u);
+  return f;
+}
+
+static inline uint16_t mb_gpu3d_f32_to_f16(float f) {
+  uint32_t bits = 0;
+  memcpy(&bits, &f, 4u);
+  uint32_t sign = (bits >> 16) & 0x8000u;
+  int32_t exp = (int32_t)((bits >> 23) & 0xFFu) - 127 + 15;
+  uint32_t mant = bits & 0x007FFFFFu;
+  if (exp <= 0) {
+    if (exp < -10) return (uint16_t)sign;
+    uint32_t full = mant | 0x00800000u;
+    uint32_t shift = (uint32_t)(14 - exp);
+    uint32_t half_mant = full >> shift;
+    uint32_t rem = full & ((1u << shift) - 1u);
+    uint32_t halfway = 1u << (shift - 1u);
+    if (rem > halfway || (rem == halfway && (half_mant & 1u))) half_mant++;
+    return (uint16_t)(sign | half_mant);
+  }
+  if (exp >= 31) {
+    if (exp == 143 && mant != 0u) return (uint16_t)(sign | 0x7E00u);
+    return (uint16_t)(sign | 0x7C00u);
+  }
+  uint32_t half_bits = sign | ((uint32_t)exp << 10) | (mant >> 13);
+  uint32_t rem = mant & 0x1FFFu;
+  if (rem > 0x1000u || (rem == 0x1000u && (half_bits & 1u))) half_bits++;
+  return (uint16_t)half_bits;
+}
+
+// CPU 2x2 clamped box-filter mipmap downsample shared across Metal/D3D11 adopted-device paths.
+static inline int mb_gpu3d_downsample_mip(int fmt, const uint8_t *src, int sw, int sh,
+                                          uint8_t *dst, int dw, int dh) {
+  if (!src || !dst || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return 0;
+  int bpp = mb_gpu3d_tex_fmt_bpp(fmt);
+  if (bpp <= 0 || fmt == MB_GPU3D_FMT_RGBA32_FLOAT) return 0;
+  for (int dy = 0; dy < dh; dy++) {
+    int sy0 = dy * 2;
+    if (sy0 >= sh) sy0 = sh - 1;
+    int sy1 = sy0 + 1 < sh ? sy0 + 1 : sy0;
+    for (int dx = 0; dx < dw; dx++) {
+      int sx0 = dx * 2;
+      if (sx0 >= sw) sx0 = sw - 1;
+      int sx1 = sx0 + 1 < sw ? sx0 + 1 : sx0;
+      const uint8_t *p00 = src + ((size_t)sy0 * (size_t)sw + (size_t)sx0) * (size_t)bpp;
+      const uint8_t *p10 = src + ((size_t)sy0 * (size_t)sw + (size_t)sx1) * (size_t)bpp;
+      const uint8_t *p01 = src + ((size_t)sy1 * (size_t)sw + (size_t)sx0) * (size_t)bpp;
+      const uint8_t *p11 = src + ((size_t)sy1 * (size_t)sw + (size_t)sx1) * (size_t)bpp;
+      uint8_t *dp = dst + ((size_t)dy * (size_t)dw + (size_t)dx) * (size_t)bpp;
+      if (fmt == MB_GPU3D_FMT_RGBA8_UNORM) {
+        for (int c = 0; c < 4; c++) {
+          float avg = ((float)p00[c] + (float)p10[c] + (float)p01[c] + (float)p11[c]) * (0.25f / 255.0f);
+          dp[c] = mb_gpu3d_u8_clamp(avg);
+        }
+      } else if (fmt == MB_GPU3D_FMT_RGBA8_UNORM_SRGB) {
+        for (int c = 0; c < 3; c++) {
+          float avg = (mb_gpu3d_srgb_to_lin((float)p00[c] / 255.0f) +
+                       mb_gpu3d_srgb_to_lin((float)p10[c] / 255.0f) +
+                       mb_gpu3d_srgb_to_lin((float)p01[c] / 255.0f) +
+                       mb_gpu3d_srgb_to_lin((float)p11[c] / 255.0f)) *
+                      0.25f;
+          dp[c] = mb_gpu3d_u8_clamp(mb_gpu3d_lin_to_srgb(avg));
+        }
+        float a_avg = ((float)p00[3] + (float)p10[3] + (float)p01[3] + (float)p11[3]) * (0.25f / 255.0f);
+        dp[3] = mb_gpu3d_u8_clamp(a_avg);
+      } else {
+        int ch = (fmt == MB_GPU3D_FMT_RG16_FLOAT) ? 2 : 4;
+        for (int c = 0; c < ch; c++) {
+          uint16_t h00 = 0, h10 = 0, h01 = 0, h11 = 0;
+          memcpy(&h00, p00 + c * 2, 2u);
+          memcpy(&h10, p10 + c * 2, 2u);
+          memcpy(&h01, p01 + c * 2, 2u);
+          memcpy(&h11, p11 + c * 2, 2u);
+          float avg = (mb_gpu3d_f16_to_f32(h00) + mb_gpu3d_f16_to_f32(h10) +
+                       mb_gpu3d_f16_to_f32(h01) + mb_gpu3d_f16_to_f32(h11)) *
+                      0.25f;
+          uint16_t oh = mb_gpu3d_f32_to_f16(avg);
+          memcpy(dp + c * 2, &oh, 2u);
+        }
+      }
+    }
+  }
+  return 1;
 }
 
 // ---- Resource operations ----
@@ -529,6 +751,46 @@ static inline void mb_gpu3d_exec_buffer_destroy(mb_gpu3d_exec *ex, int32_t id) {
   if (h > 0) ex->api->buffer_destroy(ex->dev, h);
 }
 
+static inline int mb_gpu3d_exec_texture_store(mb_gpu3d_exec *ex, int32_t id, int64_t h) {
+  int64_t old = 0;
+  if (!mb_gpu3d_map_set(&ex->textures, id, h, &old)) {
+    ex->api->texture_destroy(ex->dev, h);
+    return 0;
+  }
+  if (old > 0) ex->api->texture_destroy(ex->dev, old);
+  return 1;
+}
+
+static inline int mb_gpu3d_exec_texture_create(mb_gpu3d_exec *ex, int32_t id, int w, int h, int fmt, int mipmaps,
+                                               const void *data, int64_t len) {
+  if (!mb_gpu3d_validate_texture_args(ex, id, w, h, fmt, mipmaps, data, len)) return 0;
+  if (!ex->api->texture_new) return 0;
+  char *err = NULL;
+  int64_t th = ex->api->texture_new(ex->dev, w, h, fmt, mipmaps, data, len, &err);
+  if (err && ex->api->free_fn) ex->api->free_fn(err);
+  if (th <= 0) return 0;
+  return mb_gpu3d_exec_texture_store(ex, id, th);
+}
+
+// Wraps an already-allocated host texture (used for adopted-device mipmapped uploads where
+// `texture_new` rejects `mipmaps != 0`) and records the wrapped handle under `ex->textures`.
+static inline int mb_gpu3d_exec_texture_wrap_owned(mb_gpu3d_exec *ex, int32_t id, const mb_gpu3d_host_texture *htex) {
+  if (!ex || !ex->api || ex->dev <= 0 || id <= 0 || id > MB_GPU3D_TEX_MAX_ID || !htex || !htex->texture) return 0;
+  if (mb_gpu3d_tex_fmt_bpp(htex->fmt) <= 0 || htex->w <= 0 || htex->h <= 0 || htex->levels <= 0) return 0;
+  if (htex->fmt == MB_GPU3D_FMT_RGBA32_FLOAT && htex->levels != 1) return 0;
+  char *err = NULL;
+  int64_t th = ex->api->texture_wrap(ex->dev, htex, &err);
+  if (err && ex->api->free_fn) ex->api->free_fn(err);
+  if (th <= 0) return 0;
+  return mb_gpu3d_exec_texture_store(ex, id, th);
+}
+
+static inline void mb_gpu3d_exec_texture_destroy(mb_gpu3d_exec *ex, int32_t id) {
+  if (!ex || !ex->api || ex->dev <= 0 || id <= 0 || id > MB_GPU3D_TEX_MAX_ID) return;
+  int64_t h = mb_gpu3d_map_del(&ex->textures, id);
+  if (h > 0) ex->api->texture_destroy(ex->dev, h);
+}
+
 static inline int mb_gpu3d_exec_sampler_create(mb_gpu3d_exec *ex, int32_t id, int wrap_s, int wrap_t, int mag_f,
                                                int min_f, int cmp_f) {
   if (!ex || !ex->api || ex->dev <= 0 || id <= 0) return 0;
@@ -551,9 +813,10 @@ static inline void mb_gpu3d_exec_sampler_destroy(mb_gpu3d_exec *ex, int32_t id) 
   if (h > 0) ex->api->sampler_destroy(ex->dev, h);
 }
 
-// Finds the byte offset of `color_format` in a serialized `PipelineDesc` (`pion_gpu_host.h` §1).
-// Returns 1 on success and writes the offset into `*out_off`, or 0 if malformed.
-static inline int mb_gpu3d_find_pipeline_color_fmt_offset(const uint8_t *p, size_t len, size_t *out_off) {
+// Finds the byte offset of `color_format` and attribute count in a serialized `PipelineDesc` (`pion_gpu_host.h` §1).
+// Returns 1 on success and writes into `*out_off` / `*out_n_attrs` (if non-NULL), or 0 if malformed.
+static inline int mb_gpu3d_find_pipeline_color_fmt_and_attrs(const uint8_t *p, size_t len, size_t *out_off,
+                                                             int32_t *out_n_attrs) {
   size_t pos = 0;
   // 5 strings: glsl_vertex, glsl_fragment, msl_source, msl_vertex_entry, msl_fragment_entry
   for (int i = 0; i < 5; i++) {
@@ -581,24 +844,79 @@ static inline int mb_gpu3d_find_pipeline_color_fmt_offset(const uint8_t *p, size
   pos += attr_bytes;
   if (pos + 4u > len) return 0;
   *out_off = pos;
+  if (out_n_attrs) *out_n_attrs = n_attrs;
+  return 1;
+}
+
+static inline int mb_gpu3d_find_pipeline_color_fmt_offset(const uint8_t *p, size_t len, size_t *out_off) {
+  return mb_gpu3d_find_pipeline_color_fmt_and_attrs(p, len, out_off, NULL);
+}
+
+// Validates and strips an optional v0.5 WGSL tail (`wgsl_src`, `wgsl_vs`, `wgsl_fs`) appended
+// after the v0.2 and v0.4 HLSL tails in a serialized `PipelineDesc`.
+// Native `pion_gpu.c` strictly requires `r.pos == r.len` right after v0.4.
+// Returns 1 and writes the stripped byte length (`<= len`) to `*out_len`, or 0 on malformed /
+// truncated v0.2/v0.4/v0.5 tails or unexpected trailing bytes after v0.5.
+static inline int mb_gpu3d_strip_pipeline_v05(const uint8_t *p, size_t len, size_t *out_len) {
+  size_t cf_off = 0;
+  int32_t n_attrs = 0;
+  *out_len = len;
+  if (!mb_gpu3d_find_pipeline_color_fmt_and_attrs(p, len, &cf_off, &n_attrs)) return 1;
+  // v0.1 ends 64 bytes (16 i32s) after `color_format`.
+  if (len - cf_off <= 64u) return 1;
+  size_t pos = cf_off + 64u;
+  // v0.2 extension: polygon_offset_enabled, factor, units, n_streams, streams, attr_stream_idx
+  int32_t poly_on = 0, factor_bits = 0, units_bits = 0, n_streams = 0;
+  if (!mb_gpu3d_read_i32(p, len, &pos, &poly_on) || !mb_gpu3d_read_i32(p, len, &pos, &factor_bits) ||
+      !mb_gpu3d_read_i32(p, len, &pos, &units_bits) || !mb_gpu3d_read_i32(p, len, &pos, &n_streams)) {
+    return 0;
+  }
+  if (poly_on != 0 && poly_on != 1) return 0;
+  if (n_streams < 1 || n_streams > MB_GPU3D_MAX_VERTEX_BUFFERS) return 0;
+  for (int32_t s = 0; s < n_streams; s++) {
+    int32_t st_stride = 0, step_mode = 0;
+    if (!mb_gpu3d_read_i32(p, len, &pos, &st_stride) || !mb_gpu3d_read_i32(p, len, &pos, &step_mode)) return 0;
+    if (st_stride < 0 || (step_mode != 0 && step_mode != 1)) return 0;
+  }
+  for (int32_t a = 0; a < n_attrs; a++) {
+    int32_t st_idx = 0;
+    if (!mb_gpu3d_read_i32(p, len, &pos, &st_idx)) return 0;
+    if (st_idx < 0 || st_idx >= n_streams) return 0;
+  }
+  if (pos == len) return 1;
+  // v0.4 HLSL tail: hlsl_src, hlsl_vs, hlsl_fs
+  for (int i = 0; i < 3; i++) {
+    if (!mb_gpu3d_skip_str(p, len, &pos)) return 0;
+  }
+  size_t v04_end = pos;
+  if (v04_end == len) return 1;
+  // v0.5 WGSL tail: wgsl_src, wgsl_vs, wgsl_fs (must end cleanly at `len`).
+  for (int i = 0; i < 3; i++) {
+    if (!mb_gpu3d_skip_str(p, len, &pos)) return 0;
+  }
+  if (pos != len) return 0;
+  *out_len = v04_end;
   return 1;
 }
 
 static inline int mb_gpu3d_exec_pipeline_create(mb_gpu3d_exec *ex, int32_t id, const void *desc, int64_t len) {
   if (!ex || !ex->api || ex->dev <= 0 || id <= 0 || !desc || len <= 0) return 0;
   const uint8_t *src = (const uint8_t *)desc;
+  size_t pass_len = (size_t)len;
+  if (!mb_gpu3d_strip_pipeline_v05(src, (size_t)len, &pass_len)) return 0;
+
   uint8_t *patched = NULL;
   const void *to_pass = desc;
 
   if (ex->target_8bit_fmt == MB_GPU3D_FMT_BGRA8_UNORM) {
     size_t off = 0;
-    if (mb_gpu3d_find_pipeline_color_fmt_offset(src, (size_t)len, &off)) {
+    if (mb_gpu3d_find_pipeline_color_fmt_offset(src, pass_len, &off)) {
       size_t tmp_pos = off;
       int32_t fmt = -1;
-      if (mb_gpu3d_read_i32(src, (size_t)len, &tmp_pos, &fmt) && fmt == MB_GPU3D_FMT_RGBA8_UNORM) {
-        patched = (uint8_t *)malloc((size_t)len);
+      if (mb_gpu3d_read_i32(src, pass_len, &tmp_pos, &fmt) && fmt == MB_GPU3D_FMT_RGBA8_UNORM) {
+        patched = (uint8_t *)malloc(pass_len);
         if (!patched) return 0;
-        memcpy(patched, src, (size_t)len);
+        memcpy(patched, src, pass_len);
         uint32_t bgra = (uint32_t)MB_GPU3D_FMT_BGRA8_UNORM;
         patched[off + 0u] = (uint8_t)(bgra & 0xFFu);
         patched[off + 1u] = (uint8_t)((bgra >> 8) & 0xFFu);
@@ -610,7 +928,7 @@ static inline int mb_gpu3d_exec_pipeline_create(mb_gpu3d_exec *ex, int32_t id, c
   }
 
   char *err = NULL;
-  int64_t h = ex->api->pipeline_new(ex->dev, to_pass, len, &err);
+  int64_t h = ex->api->pipeline_new(ex->dev, to_pass, (int64_t)pass_len, &err);
   free(patched);
   if (err && ex->api->free_fn) ex->api->free_fn(err);
   if (h <= 0) return 0;
@@ -620,6 +938,187 @@ static inline int mb_gpu3d_exec_pipeline_create(mb_gpu3d_exec *ex, int32_t id, c
     return 0;
   }
   if (old > 0) ex->api->pipeline_destroy(ex->dev, old);
+  return 1;
+}
+
+static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const int32_t *ids, int32_t count,
+                                                       const void *descs_frame, int64_t frame_len) {
+  if (!ex || !ex->api || ex->dev <= 0) return 0;
+  if (count < 0 || count > MB_GPU3D_MAX_BATCH_PIPELINES) return 0;
+  if (!descs_frame || frame_len < 4 || (uint64_t)frame_len > (uint64_t)MB_GPU3D_MAX_BATCH_BYTES) return 0;
+
+  const uint8_t *in = (const uint8_t *)descs_frame;
+  size_t flen = (size_t)frame_len;
+  size_t pos = 0;
+  int32_t frame_count = 0;
+  if (!mb_gpu3d_read_i32(in, flen, &pos, &frame_count) || frame_count != count) return 0;
+  if (count == 0) return pos == flen ? 1 : 0;
+  if (!ids) return 0;
+
+  for (int32_t i = 0; i < count; i++) {
+    if (ids[i] <= 0) return 0;
+    for (int32_t j = 0; j < i; j++) {
+      if (ids[i] == ids[j]) return 0;
+    }
+  }
+
+  size_t offs[MB_GPU3D_MAX_BATCH_PIPELINES];
+  size_t dlens[MB_GPU3D_MAX_BATCH_PIPELINES];
+  size_t stripped_dlens[MB_GPU3D_MAX_BATCH_PIPELINES];
+  int any_stripped = 0;
+  size_t new_flen = 4u;
+  for (int32_t i = 0; i < count; i++) {
+    int32_t dlen = 0;
+    if (!mb_gpu3d_read_i32(in, flen, &pos, &dlen) || dlen <= 0 || (size_t)dlen > flen - pos) return 0;
+    offs[i] = pos;
+    dlens[i] = (size_t)dlen;
+    pos += (size_t)dlen;
+    size_t slen = dlens[i];
+    if (!mb_gpu3d_strip_pipeline_v05(in + offs[i], dlens[i], &slen)) return 0;
+    stripped_dlens[i] = slen;
+    if (slen != dlens[i]) any_stripped = 1;
+    new_flen += 4u + slen;
+  }
+  if (pos != flen) return 0;
+
+  size_t use_offs[MB_GPU3D_MAX_BATCH_PIPELINES];
+  size_t use_dlens[MB_GPU3D_MAX_BATCH_PIPELINES];
+  uint8_t *patched = NULL;
+  const void *to_pass = descs_frame;
+  size_t pass_flen = flen;
+  if (any_stripped) {
+    patched = (uint8_t *)malloc(new_flen);
+    if (!patched) return 0;
+    uint32_t cnt_u = (uint32_t)count;
+    patched[0] = (uint8_t)(cnt_u & 0xFFu);
+    patched[1] = (uint8_t)((cnt_u >> 8) & 0xFFu);
+    patched[2] = (uint8_t)((cnt_u >> 16) & 0xFFu);
+    patched[3] = (uint8_t)((cnt_u >> 24) & 0xFFu);
+    size_t wpos = 4u;
+    for (int32_t i = 0; i < count; i++) {
+      uint32_t sl_u = (uint32_t)stripped_dlens[i];
+      patched[wpos + 0u] = (uint8_t)(sl_u & 0xFFu);
+      patched[wpos + 1u] = (uint8_t)((sl_u >> 8) & 0xFFu);
+      patched[wpos + 2u] = (uint8_t)((sl_u >> 16) & 0xFFu);
+      patched[wpos + 3u] = (uint8_t)((sl_u >> 24) & 0xFFu);
+      wpos += 4u;
+      memcpy(patched + wpos, in + offs[i], stripped_dlens[i]);
+      use_offs[i] = wpos;
+      use_dlens[i] = stripped_dlens[i];
+      if (ex->target_8bit_fmt == MB_GPU3D_FMT_BGRA8_UNORM) {
+        size_t off = 0;
+        if (mb_gpu3d_find_pipeline_color_fmt_offset(patched + wpos, stripped_dlens[i], &off)) {
+          size_t tmp_pos = off;
+          int32_t fmt = -1;
+          if (mb_gpu3d_read_i32(patched + wpos, stripped_dlens[i], &tmp_pos, &fmt) &&
+              fmt == MB_GPU3D_FMT_RGBA8_UNORM) {
+            uint32_t bgra = (uint32_t)MB_GPU3D_FMT_BGRA8_UNORM;
+            size_t abs_off = wpos + off;
+            patched[abs_off + 0u] = (uint8_t)(bgra & 0xFFu);
+            patched[abs_off + 1u] = (uint8_t)((bgra >> 8) & 0xFFu);
+            patched[abs_off + 2u] = (uint8_t)((bgra >> 16) & 0xFFu);
+            patched[abs_off + 3u] = (uint8_t)((bgra >> 24) & 0xFFu);
+          }
+        }
+      }
+      wpos += stripped_dlens[i];
+    }
+    to_pass = patched;
+    pass_flen = new_flen;
+  } else {
+    for (int32_t i = 0; i < count; i++) {
+      use_offs[i] = offs[i];
+      use_dlens[i] = dlens[i];
+    }
+    if (ex->target_8bit_fmt == MB_GPU3D_FMT_BGRA8_UNORM) {
+      for (int32_t i = 0; i < count; i++) {
+        size_t off = 0;
+        if (mb_gpu3d_find_pipeline_color_fmt_offset(in + offs[i], dlens[i], &off)) {
+          size_t tmp_pos = off;
+          int32_t fmt = -1;
+          if (mb_gpu3d_read_i32(in + offs[i], dlens[i], &tmp_pos, &fmt) && fmt == MB_GPU3D_FMT_RGBA8_UNORM) {
+            if (!patched) {
+              patched = (uint8_t *)malloc(flen);
+              if (!patched) return 0;
+              memcpy(patched, in, flen);
+            }
+            uint32_t bgra = (uint32_t)MB_GPU3D_FMT_BGRA8_UNORM;
+            size_t abs_off = offs[i] + off;
+            patched[abs_off + 0u] = (uint8_t)(bgra & 0xFFu);
+            patched[abs_off + 1u] = (uint8_t)((bgra >> 8) & 0xFFu);
+            patched[abs_off + 2u] = (uint8_t)((bgra >> 16) & 0xFFu);
+            patched[abs_off + 3u] = (uint8_t)((bgra >> 24) & 0xFFu);
+          }
+        }
+      }
+      if (patched) to_pass = patched;
+    }
+  }
+
+  int64_t out_handles[MB_GPU3D_MAX_BATCH_PIPELINES];
+  memset(out_handles, 0, (size_t)count * sizeof(out_handles[0]));
+
+  if (ex->api->pipelines_new != NULL) {
+    int32_t failed_idx = -1;
+    char *err = NULL;
+    int rc = ex->api->pipelines_new(ex->dev, to_pass, (int64_t)pass_flen, out_handles, (int64_t)count, &failed_idx,
+                                    &err);
+    free(patched);
+    patched = NULL;
+    if (err && ex->api->free_fn) ex->api->free_fn(err);
+    if (rc != count) return 0;
+    for (int32_t i = 0; i < count; i++) {
+      if (out_handles[i] <= 0) {
+        for (int32_t j = 0; j < count; j++) {
+          if (out_handles[j] > 0) ex->api->pipeline_destroy(ex->dev, out_handles[j]);
+        }
+        return 0;
+      }
+    }
+  } else {
+    const uint8_t *base = (const uint8_t *)to_pass;
+    for (int32_t i = 0; i < count; i++) {
+      char *err = NULL;
+      int64_t h = ex->api->pipeline_new(ex->dev, base + use_offs[i], (int64_t)use_dlens[i], &err);
+      if (err && ex->api->free_fn) ex->api->free_fn(err);
+      if (h <= 0) {
+        for (int32_t j = 0; j < i; j++) ex->api->pipeline_destroy(ex->dev, out_handles[j]);
+        free(patched);
+        return 0;
+      }
+      out_handles[i] = h;
+    }
+    free(patched);
+    patched = NULL;
+  }
+
+  // Reserve enough room in `ex->pipelines` up front so inserting all `count` handles cannot fail
+  // mid-way (leaves existing entries untouched on OOM and destroys overwritten old handles only
+  // after every new handle has been installed).
+  if (!ex->pipelines.slots || (ex->pipelines.used + (size_t)count) * 10u >= ex->pipelines.cap * 7u) {
+    size_t nc = ex->pipelines.cap ? ex->pipelines.cap : 32u;
+    size_t need = ex->pipelines.count + (size_t)count;
+    while (need * 10u >= nc * 7u) {
+      if (nc > SIZE_MAX / 2u) {
+        for (int32_t i = 0; i < count; i++) ex->api->pipeline_destroy(ex->dev, out_handles[i]);
+        return 0;
+      }
+      nc *= 2u;
+    }
+    if (!mb_gpu3d_map_grow(&ex->pipelines, nc)) {
+      for (int32_t i = 0; i < count; i++) ex->api->pipeline_destroy(ex->dev, out_handles[i]);
+      return 0;
+    }
+  }
+
+  int64_t old_handles[MB_GPU3D_MAX_BATCH_PIPELINES];
+  for (int32_t i = 0; i < count; i++) {
+    old_handles[i] = 0;
+    (void)mb_gpu3d_map_set(&ex->pipelines, ids[i], out_handles[i], &old_handles[i]);
+  }
+  for (int32_t i = 0; i < count; i++) {
+    if (old_handles[i] > 0) ex->api->pipeline_destroy(ex->dev, old_handles[i]);
+  }
   return 1;
 }
 
@@ -731,7 +1230,7 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
                                      int64_t pass_len, mb_gpu3d_lookup_tex_fn lookup_tex, void *lookup_ctx,
                                      void *host_cmd) {
   if (!ex || !ex->api || ex->dev <= 0 || target_layer_id <= 0 || !target || !target->texture || !pass_bytes ||
-      pass_len <= 0 || !host_cmd) {
+      pass_len <= 0 || ((host_cmd == NULL) != (ex->backend == MB_GPU3D_HOST_GLES3))) {
     return 0;
   }
   if (samples != 1 && samples != 4) return 0;
@@ -870,19 +1369,62 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
       if (tid <= 0 || tid == target_tid || sid <= 0) goto done;
       int64_t sh = mb_gpu3d_map_get(&ex->samplers, sid);
       if (sh <= 0) goto done;
-      if (!lookup_tex) goto done;
-      mb_gpu3d_host_texture htex;
-      memset(&htex, 0, sizeof(htex));
-      htex.struct_size = (uint32_t)sizeof(htex);
-      if (!lookup_tex(lookup_ctx, tid, &htex) || !htex.texture) goto done;
-      if (htex.texture == target->texture) goto done;
-      char *werr = NULL;
-      int64_t th = ex->api->texture_wrap(ex->dev, &htex, &werr);
-      if (werr && ex->api->free_fn) ex->api->free_fn(werr);
-      if (th <= 0) goto done;
-      if (!mb_gpu3d_tmp_tex_push(ex, &tmp_tex_n, th)) {
-        ex->api->texture_destroy(ex->dev, th);
-        goto done;
+      int64_t th = 0;
+      if (tid >= MB_GPU3D_TEX_BASE) {
+        if (tid == MB_GPU3D_TEX_BASE || tid >= MB_GPU3D_TEX_BASE + MB_GPU3D_TEX_MAX_ID + 1) goto done;
+        int32_t tex_id = tid - MB_GPU3D_TEX_BASE;
+        th = mb_gpu3d_map_get(&ex->textures, tex_id);
+        if (th <= 0) goto done;
+        // Owned by `ex->textures`: must NOT be pushed into `tmp_texs`.
+      } else if (ex->layer_depth_tex_base > 0 && tid >= ex->layer_depth_tex_base) {
+        if (!lookup_tex) goto done;
+        if (tid == ex->layer_depth_tex_base) goto done;
+        int32_t src_lid = tid - ex->layer_depth_tex_base;
+        if (src_lid <= 0 || src_lid == target_layer_id) goto done;
+        if (!ex->api->rt_depth_texture) goto done;
+        if (src_lid > INT32_MAX - ex->layer_tex_base) goto done;
+        mb_gpu3d_rt_entry *e = NULL;
+        for (size_t ri = 0; ri < ex->rt_len; ri++) {
+          if (ex->rts[ri].layer_id == src_lid) {
+            e = &ex->rts[ri];
+            break;
+          }
+        }
+        if (!e || e->rt_handle <= 0 || e->depth_fmt == MB_GPU3D_FMT_NONE) goto done;
+        if (e->samples == 4 && !ex->caps.depth_resolve_4x) goto done;
+        void *exp_tex = e->native_tex;
+        int exp_w = e->w, exp_h = e->h, exp_fmt = e->fmt, exp_levels = e->levels;
+        int64_t src_rt = e->rt_handle;
+        mb_gpu3d_host_texture src_color;
+        memset(&src_color, 0, sizeof(src_color));
+        src_color.struct_size = (uint32_t)sizeof(src_color);
+        if (!lookup_tex(lookup_ctx, ex->layer_tex_base + src_lid, &src_color) || !src_color.texture ||
+            src_color.texture != exp_tex || src_color.w != exp_w || src_color.h != exp_h ||
+            src_color.fmt != exp_fmt || src_color.levels != exp_levels) {
+          mb_gpu3d_exec_invalidate_layer(ex, src_lid);
+          goto done;
+        }
+        if (src_color.texture == target->texture) goto done;
+        char *derr = NULL;
+        th = ex->api->rt_depth_texture(ex->dev, src_rt, &derr);
+        if (derr && ex->api->free_fn) ex->api->free_fn(derr);
+        if (th <= 0) goto done;
+        // Borrowed from `rt`: must NOT be pushed into `tmp_texs` (lifecycle tied to `rt_destroy`).
+      } else {
+        if (!lookup_tex) goto done;
+        mb_gpu3d_host_texture htex;
+        memset(&htex, 0, sizeof(htex));
+        htex.struct_size = (uint32_t)sizeof(htex);
+        if (!lookup_tex(lookup_ctx, tid, &htex) || !htex.texture) goto done;
+        if (htex.texture == target->texture) goto done;
+        char *werr = NULL;
+        th = ex->api->texture_wrap(ex->dev, &htex, &werr);
+        if (werr && ex->api->free_fn) ex->api->free_fn(werr);
+        if (th <= 0) goto done;
+        if (!mb_gpu3d_tmp_tex_push(ex, &tmp_tex_n, th)) {
+          ex->api->texture_destroy(ex->dev, th);
+          goto done;
+        }
       }
       if (!mb_gpu3d_put_i32(ex, &wpos, tslot) || !mb_gpu3d_put_i32(ex, &wpos, sslot) ||
           !mb_gpu3d_put_i64(ex, &wpos, th) || !mb_gpu3d_put_i64(ex, &wpos, sh)) {
@@ -921,7 +1463,11 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
   err = NULL;
   rc = ex->api->render_pass_host(ex->dev, rt, ex->pass_buf, (int64_t)wpos, host_cmd, &err);
   if (err && ex->api->free_fn) ex->api->free_fn(err);
-  ok = (rc == MB_GPU3D_OK) ? 1 : 0;
+  if (rc == MB_GPU3D_OK) {
+    ok = 1;
+  } else {
+    mb_gpu3d_exec_invalidate_layer(ex, target_layer_id);
+  }
 
 done:
   mb_gpu3d_tmp_tex_destroy_all(ex, tmp_tex_n);
@@ -939,6 +1485,7 @@ typedef struct mb_gpu3d_tables_snapshot {
   mb_gpu3d_id_map buffers;
   mb_gpu3d_id_map samplers;
   mb_gpu3d_id_map pipelines;
+  mb_gpu3d_id_map textures;
 } mb_gpu3d_tables_snapshot;
 
 static inline int mb_gpu3d_map_clone(const mb_gpu3d_id_map *src, mb_gpu3d_id_map *dst) {
@@ -964,9 +1511,10 @@ static inline void mb_gpu3d_tables_snapshot_free(mb_gpu3d_tables_snapshot *snap)
   mb_gpu3d_map_free(&snap->buffers);
   mb_gpu3d_map_free(&snap->samplers);
   mb_gpu3d_map_free(&snap->pipelines);
+  mb_gpu3d_map_free(&snap->textures);
 }
 
-// Deep-copies `ex`'s per-ID tables (`buffers`, `samplers`, `pipelines`) into
+// Deep-copies `ex`'s per-ID tables (`buffers`, `samplers`, `pipelines`, `textures`) into
 // `out`. `out` must be uninitialized or previously freed. On allocation
 // failure, zeros `out`, leaves `ex` unchanged, and returns 0.
 static inline int mb_gpu3d_exec_tables_save(const mb_gpu3d_exec *ex, mb_gpu3d_tables_snapshot *out) {
@@ -975,7 +1523,8 @@ static inline int mb_gpu3d_exec_tables_save(const mb_gpu3d_exec *ex, mb_gpu3d_ta
   memset(&tmp, 0, sizeof(tmp));
   if (!mb_gpu3d_map_clone(&ex->buffers, &tmp.buffers) ||
       !mb_gpu3d_map_clone(&ex->samplers, &tmp.samplers) ||
-      !mb_gpu3d_map_clone(&ex->pipelines, &tmp.pipelines)) {
+      !mb_gpu3d_map_clone(&ex->pipelines, &tmp.pipelines) ||
+      !mb_gpu3d_map_clone(&ex->textures, &tmp.textures)) {
     mb_gpu3d_tables_snapshot_free(&tmp);
     memset(out, 0, sizeof(*out));
     return 0;
@@ -995,13 +1544,15 @@ static inline void mb_gpu3d_exec_tables_restore(mb_gpu3d_exec *ex, mb_gpu3d_tabl
   mb_gpu3d_map_free(&ex->buffers);
   mb_gpu3d_map_free(&ex->samplers);
   mb_gpu3d_map_free(&ex->pipelines);
+  mb_gpu3d_map_free(&ex->textures);
   ex->buffers = snap->buffers;
   ex->samplers = snap->samplers;
   ex->pipelines = snap->pipelines;
+  ex->textures = snap->textures;
   memset(snap, 0, sizeof(*snap));
 }
 
-// Destroys every live buffer, sampler, pipeline, and cached wrapped render
+// Destroys every live buffer, sampler, pipeline, texture, and cached wrapped render
 // target in `ex` via `ex->api->*_destroy` and clears the tables, WITHOUT
 // closing `ex->dev`. Unlike `mb_gpu3d_exec_reset` (which calls `device_close`
 // and frees scratch buffers), `ex` remains initialized and ready to create new
@@ -1026,6 +1577,11 @@ static inline void mb_gpu3d_exec_clear(mb_gpu3d_exec *ex) {
         ex->api->pipeline_destroy(ex->dev, ex->pipelines.slots[i].val);
       }
     }
+    for (size_t i = 0; i < ex->textures.cap; i++) {
+      if (ex->textures.slots[i].state == 1 && ex->textures.slots[i].val > 0) {
+        ex->api->texture_destroy(ex->dev, ex->textures.slots[i].val);
+      }
+    }
     for (size_t i = 0; i < ex->rt_len; i++) {
       if (ex->rts[i].rt_handle > 0) {
         ex->api->rt_destroy(ex->dev, ex->rts[i].rt_handle);
@@ -1035,6 +1591,7 @@ static inline void mb_gpu3d_exec_clear(mb_gpu3d_exec *ex) {
   mb_gpu3d_map_free(&ex->buffers);
   mb_gpu3d_map_free(&ex->samplers);
   mb_gpu3d_map_free(&ex->pipelines);
+  mb_gpu3d_map_free(&ex->textures);
   ex->rt_len = 0;
   ex->rt_mem_bytes = 0;
 }
@@ -1141,7 +1698,12 @@ static inline int mb_gpu3d_pass_scan(const void *pass_bytes, int64_t pass_len,
       if (tslot < 0 || tslot >= MB_GPU3D_MAX_BINDINGS || sslot < 0 || sslot >= MB_GPU3D_MAX_BINDINGS) return 0;
       if (t_seen & (1u << tslot)) return 0;
       t_seen |= (1u << tslot);
-      if (tid <= 0 || tid == target_tid || sid <= 0) return 0;
+      if (tid <= 0 || tid == target_tid ||
+          tid == MB_GPU3D_TEX_BASE || tid >= MB_GPU3D_TEX_BASE + MB_GPU3D_TEX_MAX_ID + 1 ||
+          (target_tid > 0 && target_tid <= INT32_MAX - 4194304 && tid == target_tid + 4194304) ||
+          sid <= 0) {
+        return 0;
+      }
       if (cb && !cb(cb_ctx, MB_GPU3D_SCAN_SAMPLER, sid)) return 0;
       if (cb && !cb(cb_ctx, MB_GPU3D_SCAN_TEXTURE, tid)) return 0;
     }

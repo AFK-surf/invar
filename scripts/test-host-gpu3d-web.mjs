@@ -1,0 +1,3124 @@
+#!/usr/bin/env node
+/**
+ * Real-GPU Headless Chromium E2E test for `host_gpu3d` Gap 2 across BOTH
+ * WebGPU (primary) and WebGL2 (fallback) via `web/host.js` + `web/host_webgpu.js`.
+ *
+ * Usage:
+ *   node scripts/test-host-gpu3d-web.mjs [--json]
+ *   CHROME_BIN=/path/to/chrome-headless-shell node scripts/test-host-gpu3d-web.mjs
+ */
+
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
+const HOST_WEBGPU_JS_PATH = path.join(REPO_ROOT, 'web', 'host_webgpu.js');
+const JSON_MODE = process.argv.includes('--json');
+
+function isExecutable(p) {
+  if (!p) return false;
+  try {
+    fs.accessSync(p, fs.constants.X_OK);
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function findInPlaywrightCache(cacheDir) {
+  if (!fs.existsSync(cacheDir)) return null;
+  let entries;
+  try {
+    entries = fs.readdirSync(cacheDir);
+  } catch {
+    return null;
+  }
+  const sortDesc = (a, b) => b.localeCompare(a, undefined, { numeric: true });
+  const shellDirs = entries.filter((e) => e.startsWith('chromium_headless_shell-')).sort(sortDesc);
+  const fullDirs = entries.filter((e) => /^chromium-\d+/.test(e)).sort(sortDesc);
+  const candidates = [];
+  for (const dir of shellDirs) {
+    const base = path.join(cacheDir, dir);
+    candidates.push(
+      path.join(base, 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell'),
+      path.join(base, 'chrome-headless-shell-mac-x64', 'chrome-headless-shell'),
+      path.join(base, 'chrome-headless-shell-linux64', 'chrome-headless-shell'),
+      path.join(base, 'chrome-linux', 'headless_shell'),
+    );
+  }
+  for (const dir of fullDirs) {
+    const base = path.join(cacheDir, dir);
+    candidates.push(
+      path.join(base, 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
+      path.join(base, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
+      path.join(base, 'chrome-linux', 'chrome'),
+      path.join(base, 'chrome-linux64', 'chrome'),
+    );
+  }
+  for (const c of candidates) if (isExecutable(c)) return c;
+  return null;
+}
+
+function findChromeBinary() {
+  if (process.env.CHROME_BIN) {
+    if (isExecutable(process.env.CHROME_BIN)) return process.env.CHROME_BIN;
+    throw new Error(`CHROME_BIN is not executable: ${process.env.CHROME_BIN}`);
+  }
+  const home = os.homedir();
+  for (const dir of [path.join(home, 'Library', 'Caches', 'ms-playwright'), path.join(home, '.cache', 'ms-playwright')]) {
+    const found = findInPlaywrightCache(dir);
+    if (found) return found;
+  }
+  for (const c of ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium']) {
+    if (isExecutable(c)) return c;
+  }
+  for (const name of ['google-chrome', 'chromium', 'chromium-browser', 'chrome-headless-shell']) {
+    const res = spawnSync('which', [name], { encoding: 'utf8' });
+    if (res.status === 0 && isExecutable(res.stdout.trim())) return res.stdout.trim();
+  }
+  throw new Error('No Chromium/Chrome binary found. Set CHROME_BIN.');
+}
+
+const IFRAME_HTML = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>gpu3d iframe</title></head>
+<body>
+<canvas id="c" style="position:fixed;left:0;top:0;width:64px;height:64px"></canvas>
+<textarea id="ime"></textarea>
+<script src="/host.js"></script>
+<script>
+window.__ready = true;
+</script>
+</body>
+</html>`;
+
+const IFRAME_WRAP_HTML = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>gpu3d iframe wrap</title></head>
+<body>
+<canvas id="c" style="position:fixed;left:0;top:0;width:64px;height:64px"></canvas>
+<textarea id="ime"></textarea>
+<script>
+(() => {
+  const rejectProbe = new URLSearchParams(location.search).get('REJECT_PROBE') === '1';
+  const maskF32Filter = new URLSearchParams(location.search).get('MASK_F32_FILTER') === '1';
+  window.__probeIntercepted = false;
+  window.__pipes = [];
+  window.__releaseProbe = null;
+  window.__f32Masked = false;
+  if (navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
+    const origReqAd = navigator.gpu.requestAdapter.bind(navigator.gpu);
+    navigator.gpu.requestAdapter = async (...args) => {
+      const ad = await origReqAd(...args);
+      if (!ad) return ad;
+      if (maskF32Filter) {
+        const origHas = ad.features && ad.features.has ? ad.features.has.bind(ad.features) : () => false;
+        const fakeFeatures = { has: (feat) => feat === 'float32-filterable' ? false : origHas(feat) };
+        Object.defineProperty(ad, 'features', { value: fakeFeatures, configurable: true });
+        window.__f32Masked = true;
+      }
+      const origReqDev = ad.requestDevice.bind(ad);
+      ad.requestDevice = async (...dArgs) => {
+        if (maskF32Filter && dArgs[0] && Array.isArray(dArgs[0].requiredFeatures)) {
+          dArgs[0] = Object.assign({}, dArgs[0], {
+            requiredFeatures: dArgs[0].requiredFeatures.filter((x) => x !== 'float32-filterable'),
+          });
+        }
+        const dev = await origReqDev(...dArgs);
+        // Each pipeline compiled off thread and how long it took: what a 'deferred' frame waits for.
+        const origAsync = dev.createRenderPipelineAsync.bind(dev);
+        dev.createRenderPipelineAsync = (desc) => {
+          const c = desc.fragment && desc.fragment.constants;
+          const job = { what: desc.label || (c ? 'kind ' + c.ONE_KIND + (c.SHORT_CLIP ? ' clip' : '') : 'pipeline'), t0: performance.now(), ms: -1 };
+          const p = origAsync(desc);
+          const end = () => { job.ms = Math.round(performance.now() - job.t0); };
+          job.done = p.then(end, end);
+          window.__pipes.push(job);
+          return p;
+        };
+        if (rejectProbe || !maskF32Filter) {
+          let armed = false;
+          let popDelayLeft = 0;
+          const origCrp = dev.createRenderPipeline.bind(dev);
+          const origPop = dev.popErrorScope.bind(dev);
+          dev.createRenderPipeline = (desc) => {
+            if (!window.__probeIntercepted && desc && desc.label === 'invar-gpu3d-depth-resolve-4x') {
+              armed = true;
+              popDelayLeft = 3;
+            }
+            return origCrp(desc);
+          };
+          window.__lastDevice = dev;
+          dev.popErrorScope = () => {
+            const p = origPop();
+            if (armed && popDelayLeft > 0) {
+              popDelayLeft--;
+              if (popDelayLeft === 0) {
+                armed = false;
+                window.__probeIntercepted = true;
+                return new Promise((res, rej) => {
+                  window.__releaseProbe = () => {
+                    if (rejectProbe) rej(new Error('synthetic probe reject'));
+                    else p.then(res, rej);
+                  };
+                });
+              }
+            }
+            return p;
+          };
+        } else {
+          window.__lastDevice = dev;
+        }
+        return dev;
+      };
+      return ad;
+    };
+  }
+})();
+</script>
+<script src="/host.js"></script>
+<script>window.__ready = true;</script>
+</body>
+</html>`;
+
+const MAIN_HTML = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>gpu3d E2E</title></head>
+<body>
+<script>
+(() => {
+  const INST = 64;
+  const LAYER_TEX = 12582912;
+  const LAYER_DEPTH_TEX = 16777216;
+  const CAP_SUPPORTED = 1, CAP_MSAA_4X = 2, CAP_FLOAT = 4, CAP_FLOAT_MSAA = 8, CAP_DEPTH_SAMPLE = 16, CAP_DEPTH_RESOLVE_4X = 32;
+  const TGT_F16 = 1, TGT_DEPTH = 2, TGT_MSAA_4X = 4, TGT_MIPMAPS = 8;
+
+  class Enc {
+    constructor() { this.chunks = []; this.len = 0; }
+    i32(v) { const b = new ArrayBuffer(4); new DataView(b).setInt32(0, v, true); this.chunks.push(new Uint8Array(b)); this.len += 4; }
+    f32(v) { const b = new ArrayBuffer(4); new DataView(b).setFloat32(0, v, true); this.chunks.push(new Uint8Array(b)); this.len += 4; }
+    bool(v) { this.i32(v ? 1 : 0); }
+    str(s) {
+      const u = new TextEncoder().encode(s || '');
+      this.i32(u.length);
+      if (u.length) { this.chunks.push(u); this.len += u.length; }
+    }
+    bytes(u) { this.i32(u.byteLength); this.chunks.push(u); this.len += u.byteLength; }
+    finish() {
+      const out = new Uint8Array(this.len);
+      let off = 0;
+      for (const c of this.chunks) { out.set(c, off); off += c.byteLength; }
+      return out;
+    }
+  }
+
+  function encPipeline({
+    glslVs = '', glslFs = '',
+    wgsl = '', wgslVs = 'vs_main', wgslFs = 'fs_main',
+    uniformBlocks = [], textureBindings = [],
+    streams = [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
+    colorFormat = 0, hasDepth = false, sampleCount = 1,
+    topology = 0, cullMode = 0, frontFace = 0,
+    depthTest = false, depthWrite = false, depthCompare = 0,
+    blendEnabled = false,
+    srcRgb = 1, dstRgb = 0, opRgb = 0, srcAlpha = 1, dstAlpha = 0, opAlpha = 0,
+    polyOffset = false, polyFactor = 0, polyUnits = 0,
+  }) {
+    const allAttrs = [];
+    const attrStream = [];
+    streams.forEach((st, si) => st.attrs.forEach((a) => { allAttrs.push(a); attrStream.push(si); }));
+    const e = new Enc();
+    e.str(glslVs); e.str(glslFs); e.str(''); e.str('vs_main'); e.str('fs_main');
+    e.i32(uniformBlocks.length);
+    for (const [slot, name] of uniformBlocks) { e.i32(slot); e.str(name); }
+    e.i32(textureBindings.length);
+    for (const [ts, ss, name] of textureBindings) { e.i32(ts); e.i32(ss); e.str(name); }
+    e.i32(streams[0].stride);
+    e.i32(allAttrs.length);
+    for (const a of allAttrs) { e.i32(a.loc); e.i32(a.fmt); e.i32(a.off); }
+    e.i32(colorFormat); e.bool(hasDepth); e.i32(sampleCount);
+    e.i32(topology); e.i32(cullMode); e.i32(frontFace);
+    e.bool(depthTest); e.bool(depthWrite); e.i32(depthCompare);
+    e.bool(blendEnabled);
+    e.i32(srcRgb); e.i32(dstRgb); e.i32(opRgb); e.i32(srcAlpha); e.i32(dstAlpha); e.i32(opAlpha);
+    // v0.2
+    e.bool(polyOffset); e.f32(polyFactor); e.f32(polyUnits);
+    e.i32(streams.length);
+    for (const st of streams) { e.i32(st.stride); e.i32(st.stepMode); }
+    for (const si of attrStream) e.i32(si);
+    // v0.4 empty HLSL + v0.5 WGSL
+    if (wgsl) {
+      e.str(''); e.str(''); e.str('');
+      e.str(wgsl); e.str(wgslVs); e.str(wgslFs);
+    }
+    return e.finish();
+  }
+
+  function encBatch(descs) {
+    const e = new Enc();
+    e.i32(descs.length);
+    for (const d of descs) e.bytes(d);
+    return e.finish();
+  }
+
+  function encPass({ clearColor = null, clearDepth = null, viewport = [0, 0, 64, 64], draws = [] }) {
+    const e = new Enc();
+    if (clearColor) { e.i32(1); for (let i = 0; i < 4; i++) e.f32(clearColor[i]); }
+    else { e.i32(0); for (let i = 0; i < 4; i++) e.f32(0); }
+    if (clearDepth !== null) { e.i32(1); e.f32(clearDepth); }
+    else { e.i32(0); e.f32(1); }
+    for (let i = 0; i < 4; i++) e.i32(viewport[i]);
+    e.i32(draws.length);
+    for (const d of draws) {
+      e.i32(d.pipe);
+      e.i32(d.vbs.length);
+      for (const v of d.vbs) e.i32(v);
+      e.i32(d.ib || 0);
+      e.i32(d.ibU32 ? 1 : 0);
+      e.i32(d.count);
+      e.i32(d.first || 0);
+      e.i32(d.inst === undefined ? 1 : d.inst);
+      const us = d.uniforms || [];
+      e.i32(us.length);
+      for (const [slot, bid] of us) { e.i32(slot); e.i32(bid); }
+      const ts = d.textures || [];
+      e.i32(ts.length);
+      for (const [tslot, sslot, tid, sid] of ts) { e.i32(tslot); e.i32(sslot); e.i32(tid); e.i32(sid); }
+      if (d.scissor) { e.i32(1); for (let i = 0; i < 4; i++) e.i32(d.scissor[i]); }
+      else { e.i32(0); e.i32(0); e.i32(0); e.i32(0); e.i32(0); }
+    }
+    return e.finish();
+  }
+
+  function setLayerImage(arr, x, y, w, h, layerId, off = 0) {
+    arr[off + 0] = x; arr[off + 1] = y; arr[off + 2] = w; arr[off + 3] = h;
+    arr[off + 4] = 0; arr[off + 5] = 4; arr[off + 6] = 0; arr[off + 7] = 0;
+    arr[off + 8] = 1; arr[off + 9] = 1; arr[off + 10] = 1; arr[off + 11] = 1;
+    arr[off + 12] = 0; arr[off + 13] = 0; arr[off + 14] = 1; arr[off + 15] = 1;
+    arr[off + 16] = 0; arr[off + 17] = 0; arr[off + 18] = 1e9; arr[off + 19] = 1e9;
+    arr[off + 20] = LAYER_TEX + layerId; arr[off + 21] = 0; arr[off + 22] = 0; arr[off + 23] = 0;
+    arr[off + 40] = 0; arr[off + 41] = 0; arr[off + 42] = 1e9; arr[off + 43] = 1e9;
+  }
+
+  const pxAt = (buf, w, x, y) => {
+    if (!buf) return [-1, -1, -1, -1];
+    const i = (y * w + x) * 4;
+    return [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]];
+  };
+  const near = (a, b, tol = 3) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
+  const t0 = performance.now();
+  const mark = (step) => {
+    try {
+      const msg = step + ' @' + Math.round(performance.now() - t0) + 'ms';
+      if (navigator && typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon('/progress?s=' + encodeURIComponent(msg));
+      } else {
+        fetch('/progress?s=' + encodeURIComponent(msg), { method: 'POST', keepalive: true }).catch(() => {});
+      }
+    } catch {}
+  };
+  const waitUntil = async (fn, maxMs = 2000, stepMs = 15) => {
+    const end = performance.now() + maxMs;
+    while (!fn() && performance.now() < end) {
+      await new Promise((r) => setTimeout(r, stepMs));
+    }
+    return !!fn();
+  };
+
+  // Presents until the frame is submitted. While it is 'deferred' it waits for a pipeline still compiling (iframe-wrap's
+  // list) to end, not for a fixed time. A stuck compile is the host's to end: past INVAR_WEBGPU_TIMEOUT_MS (45 s here) it
+  // goes to WebGL2, which ends this too, with nothing presented there; the limit is only for a frame deferred with nothing
+  // compiling.
+  async function presentCompiled(w, H, present) {
+    const deadline = performance.now() + 60000;
+    let status = present();
+    while (status === 'deferred') {
+      const going = w.__pipes.filter((j) => j.ms < 0);
+      await Promise.race([...going.map((j) => j.done), new Promise((r) => setTimeout(r, going.length ? 500 : 25))]);
+      if (H.backendKind() !== 'webgpu' || performance.now() >= deadline) break;
+      status = present();
+    }
+    return status;
+  }
+  const wgpuShown = (H, status) => H.backendKind() === 'webgpu' && (status === 'presented' || status === 'pending-scope');
+  // The pipelines compiled so far, slowest first, those still compiling before them.
+  const pipesSaid = (w) => {
+    const now = w.performance.now(); // (the iframe's clock, as t0)
+    const ms = (j) => (j.ms < 0 ? Math.round(now - j.t0) : j.ms);
+    const list = w.__pipes.slice().sort((a, b) => (a.ms < 0) === (b.ms < 0) ? ms(b) - ms(a) : a.ms < 0 ? -1 : 1);
+    return list.length + ' [' + list.slice(0, 8).map((j) => j.what + ' ' + ms(j) + 'ms' + (j.ms < 0 ? ' still compiling' : '')).join(', ') + ']';
+  };
+
+  async function loadIframe(src) {
+    const f = document.createElement('iframe');
+    f.style.cssText = 'position:fixed;left:0;top:0;width:64px;height:64px;border:0;';
+    f.src = src;
+    document.body.appendChild(f);
+    await new Promise((res, rej) => {
+      const to = setTimeout(() => rej(new Error('iframe load timeout: ' + src)), 15000);
+      f.addEventListener('load', () => { clearTimeout(to); res(); }, { once: true });
+    });
+    return f;
+  }
+
+  async function readCanvas(H, isWgpu, cw = 256, ch = 256) {
+    if (isWgpu) {
+      const res = await H.renderPixelsAsync();
+      return res && res.px ? res.px : null;
+    }
+    const px = new Uint8Array(cw * ch * 4);
+    const out = H.renderPixels();
+    if (out && out.px) return out.px;
+    if (out instanceof Uint8Array) return out;
+    return px;
+  }
+
+  async function runBackendSuite(mode, onInitDone) {
+    const W = 64, Hpx = 64;
+    const GRID = 4, CW = W * GRID, CH = Hpx * GRID;
+    const isWgpu = mode === 'webgpu';
+    const qs = isWgpu ? 'INVAR_WEB_BACKEND=webgpu&INVAR_WEBGPU_TIMEOUT_MS=45000&REJECT_PROBE=0' : 'INVAR_WEB_BACKEND=webgl2';
+    mark(mode + ':loadIframe');
+    const f = await loadIframe((isWgpu ? '/iframe-wrap?' : '/iframe?') + qs);
+    const w = f.contentWindow;
+    const H = w.__mbhost;
+    const checks = [];
+    const capChecks = [];
+    const logs = [];
+    const errors = [];
+    w.addEventListener('error', (e) => errors.push(String(e.message || e.error || e)));
+    w.addEventListener('unhandledrejection', (e) => errors.push(String(e.reason || e)));
+    const origLog = H.log;
+    if (origLog) H.log = (s) => { logs.push(String(s)); origLog(s); };
+    const expectedLogIndices = new Set();
+    const markExpectedLogsFrom = (startIdx) => {
+      for (let i = startIdx; i < logs.length; i++) expectedLogIndices.add(i);
+    };
+    const record = (name, ok, detail) => { checks.push({ name, ok: !!ok, detail }); mark(mode + ':' + name + '=' + (ok ? 'OK' : 'FAIL')); };
+
+    let capsDuringPending = -1;
+    if (isWgpu) {
+      w.addEventListener('invar:backend', (ev) => {
+        if (ev && ev.detail && ev.detail.backend === 'webgpu') {
+          capsDuringPending = H.gpu3dCaps();
+          setTimeout(() => { if (typeof w.__releaseProbe === 'function') w.__releaseProbe(); }, 20);
+        }
+      });
+    }
+    mark(mode + ':renderInit');
+    try {
+      if (isWgpu) {
+        await H.renderInitAsync(CW, CH, 1, { warmPipelines: 'none' });
+        if (H.backendKind() === 'webgpu') {
+          await waitUntil(() => (H.gpu3dCaps() & CAP_DEPTH_RESOLVE_4X) !== 0, 15000, 10);
+        }
+      } else {
+        H.renderInit(CW, CH, 1);
+      }
+    } finally {
+      if (typeof onInitDone === 'function') onInitDone();
+    }
+    const actualBackend = H.backendKind();
+    if (isWgpu && actualBackend === 'webgpu') {
+      const capsAfterProbe = H.gpu3dCaps();
+      const probeIntercepted = !!w.__probeIntercepted;
+      capChecks.push({
+        name: 'wgpu_depth_resolve_cap_gated_until_validated',
+        ok: probeIntercepted && (capsDuringPending & CAP_DEPTH_RESOLVE_4X) === 0 && (capsAfterProbe & CAP_DEPTH_RESOLVE_4X) !== 0,
+        detail: { probeIntercepted, capsDuringPending, capsAfter: capsAfterProbe },
+      });
+      mark('cap-gates:wgpu_depth_resolve_cap_gated_until_validated');
+    } else if (isWgpu) {
+      capChecks.push({ name: 'wgpu_depth_resolve_cap_gated_until_validated', ok: false, detail: { actual: actualBackend } });
+    }
+    let backendInfo = null;
+    try { backendInfo = typeof H.backendInfo === 'function' ? H.backendInfo() : null; } catch (e) { backendInfo = { err: String(e) }; }
+    let diag = null;
+    if (actualBackend !== mode) {
+      diag = { backendInfo, hasNavigatorGpu: !!(w.navigator && w.navigator.gpu), adapter: null, adapterErr: null };
+      if (w.navigator && w.navigator.gpu && typeof w.navigator.gpu.requestAdapter === 'function') {
+        try {
+          const ad = await w.navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+            || await w.navigator.gpu.requestAdapter({});
+          diag.adapter = ad ? {
+            info: ad.info ? {
+              vendor: ad.info.vendor, architecture: ad.info.architecture,
+              device: ad.info.device, description: ad.info.description,
+              isFallbackAdapter: ad.info.isFallbackAdapter,
+            } : null,
+            limits: ad.limits ? {
+              maxTextureDimension2D: ad.limits.maxTextureDimension2D,
+              maxTextureArrayLayers: ad.limits.maxTextureArrayLayers,
+              maxStorageBufferBindingSize: ad.limits.maxStorageBufferBindingSize,
+              maxUniformBufferBindingSize: ad.limits.maxUniformBufferBindingSize,
+              maxBufferSize: ad.limits.maxBufferSize,
+            } : null,
+          } : null;
+        } catch (e) { diag.adapterErr = String(e); }
+      }
+    }
+    record('backend_selected', actualBackend === mode, { actualBackend, expected: mode, ...(diag ? { diag } : {}) });
+    if (actualBackend !== mode) {
+      f.remove();
+      return { mode, actualBackend, caps: 0, checks, capChecks, logs, errors };
+    }
+
+    // Instrument WebGL2 to ensure zero readPixels / texImage2D inside gpu3dPassRun + present!
+    let glReadsDuring3d = 0, glUploadsDuring3d = 0, trackGl = false;
+    if (!isWgpu) {
+      const cv = w.document.getElementById('c');
+      const gl = cv.getContext('webgl2');
+      if (gl) {
+        const origRead = gl.readPixels.bind(gl);
+        const origTexImg = gl.texImage2D.bind(gl);
+        gl.readPixels = (...a) => { if (trackGl) glReadsDuring3d++; return origRead(...a); };
+        gl.texImage2D = (...a) => { if (trackGl) glUploadsDuring3d++; return origTexImg(...a); };
+      }
+    }
+
+    const caps = H.gpu3dCaps();
+    const hasSup = (caps & CAP_SUPPORTED) !== 0;
+    const hasMsaa = (caps & CAP_MSAA_4X) !== 0;
+    const hasF16 = (caps & CAP_FLOAT) !== 0;
+    const hasF16Msaa = (caps & CAP_FLOAT_MSAA) !== 0;
+    const hasDepthSmp = (caps & CAP_DEPTH_SAMPLE) !== 0;
+    const hasDepthRes4x = (caps & CAP_DEPTH_RESOLVE_4X) !== 0;
+    record('caps_honest', hasSup && hasDepthSmp, { caps, hasMsaa, hasF16, hasF16Msaa, hasDepthSmp, hasDepthRes4x });
+
+    const cropTile = (buf, slot) => {
+      if (!buf) return null;
+      const out = new Uint8Array(W * Hpx * 4);
+      const ox = (slot % GRID) * W, oy = Math.floor(slot / GRID) * Hpx;
+      for (let y = 0; y < Hpx; y++) {
+        const srcOff = ((oy + y) * CW + ox) * 4;
+        out.set(buf.subarray(srcOff, srcOff + W * 4), y * W * 4);
+      }
+      return out;
+    };
+    const presentBatch = async (lids, stopGlTrack = false) => {
+      const inst = new Float64Array(INST * lids.length);
+      for (let i = 0; i < lids.length; i++) {
+        setLayerImage(inst, (i % GRID) * W, Math.floor(i / GRID) * Hpx, W, Hpx, lids[i], i * INST);
+      }
+      let full;
+      if (isWgpu) {
+        // Only 'deferred' (2D pipelines still compiling on first use) is submitted again; a submitted frame is read once.
+        const status = await presentCompiled(w, H, () => H.present(inst, lids.length, 0, 0, 0));
+        const at = 'layers [' + lids.join(',') + '] present=' + status + ' backend=' + H.backendKind() + ' ' + pipesSaid(w);
+        if (!wgpuShown(H, status)) throw new Error('not presented: ' + at);
+        full = await readCanvas(H, true, CW, CH);
+        if (!full) throw new Error('empty readback: ' + at);
+      } else {
+        H.present(inst, lids.length, 0, 0, 0);
+        if (stopGlTrack) trackGl = false;
+        full = await readCanvas(H, false, CW, CH);
+      }
+      const out = new Map();
+      for (let i = 0; i < lids.length; i++) out.set(lids[i], cropTile(full, i));
+      return out;
+    };
+    const presentLayer = async (lid, stopGlTrack = false) => (await presentBatch([lid], stopGlTrack)).get(lid);
+
+    // ---- Shaders ----
+    // 1. Uniform + instancing + depth occlusion (2 streams: stream0=vec3 pos, stream1=vec4 offset+color_bias)
+    const glslVsU = \`#version 300 es
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec4 a_inst;
+layout(std140) uniform U { vec4 u_col; };
+out vec4 v_col;
+void main() {
+  gl_Position = vec4(a_pos.xy + a_inst.xy, a_pos.z, 1.0);
+  v_col = vec4(u_col.rgb * a_inst.z + vec3(0.0, 0.0, a_inst.w), 1.0);
+}\`;
+    const glslFsU = \`#version 300 es
+precision highp float;
+in vec4 v_col;
+out vec4 o;
+void main() { o = v_col; }\`;
+    const wgslU = \`
+struct U { col: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: U;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) inst: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p.xy + inst.xy, p.z, 1.0);
+  o.col = vec4<f32>(u.col.rgb * inst.z + vec3<f32>(0.0, 0.0, inst.w), 1.0);
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+
+    // 2. Simple position+color shader for depth-write & MSAA tests
+    const glslVsFlat = \`#version 300 es
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec4 a_col;
+out vec4 v_col;
+void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col; }\`;
+    const glslFsFlat = \`#version 300 es
+precision highp float;
+in vec4 v_col;
+out vec4 o;
+void main() { o = v_col; }\`;
+    const wgslFlat = \`
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c;
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+
+    // 3. Textured quad sampling color layer texture
+    const glslVsTex = \`#version 300 es
+layout(location=0) in vec2 a_pos;
+layout(location=1) in vec2 a_uv;
+out vec2 v_uv;
+void main() { gl_Position = vec4(a_pos, 0.0, 1.0); v_uv = a_uv; }\`;
+    const glslFsTex = \`#version 300 es
+precision highp float;
+uniform sampler2D u_tex;
+in vec2 v_uv;
+out vec4 o;
+void main() { o = texture(u_tex, v_uv); }\`;
+    const wgslTex = \`
+@group(0) @binding(16) var t0: texture_2d<f32>;
+@group(0) @binding(32) var s0: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 0.0, 1.0);
+  o.uv = uv;
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return textureSample(t0, s0, v.uv); }\`;
+
+    // 4. Depth-texture reader shader (uses texelLoad/texelFetch + textureSample variant)
+    const glslFsDepth = \`#version 300 es
+precision highp float;
+uniform sampler2D u_depth;
+in vec2 v_uv;
+out vec4 o;
+void main() {
+  ivec2 c = ivec2(clamp(v_uv * 64.0, vec2(0.0), vec2(63.0)));
+  float d = texelFetch(u_depth, c, 0).r;
+  o = vec4(d, d, d, 1.0);
+}\`;
+    const wgslDepth = \`
+@group(0) @binding(16) var d0: texture_depth_2d;
+@group(0) @binding(32) var s0: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 0.0, 1.0);
+  o.uv = uv;
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> {
+  let d = textureSample(d0, s0, v.uv);
+  return vec4<f32>(d, d, d, 1.0);
+}\`;
+
+    // ---- Create buffers & samplers ----
+    // Near quad on upper-left (-0.9..0.1, 0.0..0.9, z=0.2), drawn first; far full-screen quad z=0.8 drawn second!
+    const nearPos = new Float32Array([
+      -0.8, 0.8, 0.2,  -0.8, 0.0, 0.2,   0.0, 0.0, 0.2,   0.0, 0.8, 0.2,
+    ]);
+    const idx16 = new Uint16Array([0, 1, 2, 0, 2, 3]);
+    const idx32 = new Uint32Array([0, 1, 2, 0, 2, 3]);
+    const instData = new Float32Array([
+      0.0, 0.0, 1.0, 0.0, // instance 0: top-left, u_col * 1 + (0,0,0)
+      0.8, 0.0, 0.0, 1.0, // instance 1: shifted right, pure blue
+    ]);
+    const uniInit = new Float32Array([0.0, 1.0, 0.0, 1.0]); // initial green, updated partially to red!
+    const uniRedPatch = new Float32Array([1.0, 0.0]);
+    const fsQuad = new Float32Array([
+      -1, 1, 0, 0,   -1, -1, 0, 1,   1, -1, 1, 1,
+      -1, 1, 0, 0,    1, -1, 1, 1,   1,  1, 1, 0,
+    ]);
+    // Depth split geometry: left half z=0.25 (red), right half z=0.75 (green)
+    const depthSplitVerts = new Float32Array([
+      -1,  1, 0.25, 1, 0, 0, 1,  -1, -1, 0.25, 1, 0, 0, 1,   0, -1, 0.25, 1, 0, 0, 1,
+      -1,  1, 0.25, 1, 0, 0, 1,   0, -1, 0.25, 1, 0, 0, 1,   0,  1, 0.25, 1, 0, 0, 1,
+       0,  1, 0.75, 0, 1, 0, 1,   0, -1, 0.75, 0, 1, 0, 1,   1, -1, 0.75, 0, 1, 0, 1,
+       0,  1, 0.75, 0, 1, 0, 1,   1, -1, 0.75, 0, 1, 0, 1,   1,  1, 0.75, 0, 1, 0, 1,
+    ]);
+    // Far full-screen blue quad (z=0.8) drawn AFTER left z=0.25 & right z=0.75 -> must NOT occlude either!
+    const farFullQuad = new Float32Array([
+      -1,  1, 0.8, 0, 0, 1, 1,  -1, -1, 0.8, 0, 0, 1, 1,   1, -1, 0.8, 0, 0, 1, 1,
+      -1,  1, 0.8, 0, 0, 1, 1,   1, -1, 0.8, 0, 0, 1, 1,   1,  1, 0.8, 0, 0, 1, 1,
+    ]);
+    // Diagonal triangle for MSAA edge coverage test
+    const diagTri = new Float32Array([
+      -0.8, 0.8, 0.5, 1, 0, 0, 1,
+      -0.8, -0.8, 0.5, 1, 0, 0, 1,
+       0.8, -0.8, 0.5, 1, 0, 0, 1,
+    ]);
+
+    record('buf_create_all',
+      H.gpu3dBufferCreate(1, 0, new Uint8Array(nearPos.buffer)) &&
+      H.gpu3dBufferCreate(2, 1, new Uint8Array(idx16.buffer)) &&
+      H.gpu3dBufferCreate(3, 2, new Uint8Array(idx32.buffer)) &&
+      H.gpu3dBufferCreate(4, 0, new Uint8Array(instData.buffer)) &&
+      H.gpu3dBufferCreate(5, 3, new Uint8Array(uniInit.buffer)) &&
+      H.gpu3dBufferCreate(6, 0, new Uint8Array(fsQuad.buffer)) &&
+      H.gpu3dBufferCreate(7, 0, new Uint8Array(depthSplitVerts.buffer)) &&
+      H.gpu3dBufferCreate(8, 0, new Uint8Array(farFullQuad.buffer)) &&
+      H.gpu3dBufferCreate(9, 0, new Uint8Array(diagTri.buffer)),
+      {}
+    );
+    // Partial uniform update: green -> red!
+    record('buf_update_partial', H.gpu3dBufferUpdate(5, 0, new Uint8Array(uniRedPatch.buffer)) === 1, {});
+    record('samp_create',
+      H.gpu3dSamplerCreate(1, 0, 0, 0, 0, 0) === 1 && // Nearest Clamp
+      H.gpu3dSamplerCreate(2, 0, 0, 1, 1, 0) === 1,   // Linear Clamp
+      {}
+    );
+
+    // ---- Test 1: Atomic batch pipeline creation + partial failure rollback ----
+    const dInst = encPipeline({
+      glslVs: glslVsU, glslFs: glslFsU, wgsl: wgslU,
+      uniformBlocks: [[0, 'U']],
+      streams: [
+        { stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] },
+        { stride: 16, stepMode: 1, attrs: [{ loc: 1, fmt: 3, off: 0 }] },
+      ],
+      hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
+    });
+    const dDepthSplit = encPipeline({
+      glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat,
+      streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+      hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
+    });
+    const dTex = encPipeline({
+      glslVs: glslVsTex, glslFs: glslFsTex, wgsl: wgslTex,
+      textureBindings: [[0, 0, 'u_tex']],
+      streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
+    });
+    const dReadDepth = encPipeline({
+      glslVs: glslVsTex, glslFs: glslFsDepth, wgsl: wgslDepth,
+      textureBindings: [[0, 0, 'u_depth']],
+      streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
+    });
+    const dBad = isWgpu
+      ? encPipeline({ glslVs: glslVsTex, glslFs: glslFsTex, wgsl: '' }) // empty WGSL rejected on WebGPU
+      : encPipeline({ glslVs: '#version 300 es\\nINVALID', glslFs: glslFsTex, wgsl: wgslTex });
+
+    record('batch_empty_ok', H.gpu3dPipelinesCreate(new Int32Array(0), encBatch([])) === 1, {});
+    record('batch_dup_rejected', H.gpu3dPipelinesCreate(new Int32Array([10, 10]), encBatch([dInst, dDepthSplit])) === 0, {});
+    record('batch_ok', H.gpu3dPipelinesCreate(new Int32Array([1, 2, 3, 4]), encBatch([dInst, dDepthSplit, dTex, dReadDepth])) === 1, {});
+    // Partial failure must fail atomically and keep pipeline 1 working!
+    record('batch_partial_fail', H.gpu3dPipelinesCreate(new Int32Array([1, 99]), encBatch([dDepthSplit, dBad])) === 0, {});
+
+    // ---- Test 2: Instancing + partial uniform update + multi-stream + scissor + shader_view composition (zero GL readPixels/texImage2D) ----
+    if (!isWgpu) { glReadsDuring3d = 0; glUploadsDuring3d = 0; trackGl = true; }
+    const passInstOk = H.gpu3dPassRun(1, W, Hpx, TGT_DEPTH, encPass({
+      clearColor: [0, 0, 0, 1],
+      clearDepth: 1.0,
+      viewport: [0, 0, W, Hpx],
+      draws: [{
+        pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 2,
+        uniforms: [[0, 5]],
+      }],
+    }));
+    const instCanvas = await presentLayer(1, true);
+    const pxInst0 = pxAt(instCanvas, W, 16, 16); // instance 0 top-left: red
+    const pxInst1 = pxAt(instCanvas, W, 44, 16); // instance 1 top-right: blue
+    const pxBgBot = pxAt(instCanvas, W, 32, 56); // bottom: clear black
+    record('instanced_uniform_present',
+      passInstOk === 1 && near(pxInst0, [255, 0, 0, 255]) && near(pxInst1, [0, 0, 255, 255]) && near(pxBgBot, [0, 0, 0, 255]),
+      { passInstOk, pxInst0, pxInst1, pxBgBot }
+    );
+    if (!isWgpu) {
+      record('webgl2_zero_readback_upload', glReadsDuring3d === 0 && glUploadsDuring3d === 0, { glReadsDuring3d, glUploadsDuring3d });
+    }
+
+    // ---- Test 1b: WebGPU async batch rollback & overlapping pending ID guard ----
+    // Runs after first presentLayer so ww.cv exists and readCanvas(H, true) really flushes the queue.
+    let pendingTest1b = null;
+    if (isWgpu) {
+      const dBadEntry = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat, wgslVs: 'vs_nonexistent', wgslFs: 'fs_main',
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+      });
+      const logStart = logs.length;
+      const asyncNewBatchAccepted = H.gpu3dPipelinesCreate(new Int32Array([50, 51]), encBatch([dDepthSplit, dBadEntry]));
+      // Overwrite existing pipeline 1 alongside invalid entry point: accepted while settled.
+      const asyncOverwriteAccepted = H.gpu3dPipelinesCreate(new Int32Array([1, 99]), encBatch([dDepthSplit, dBadEntry]));
+      // Overlapping pending ID 1 while the previous batch for ID 1 is still unsettled must fail synchronously.
+      const asyncOverlapRejected = H.gpu3dPipelinesCreate(new Int32Array([1, 201]), encBatch([dDepthSplit, dBadEntry]));
+      // Flush the WebGPU device queue + wait for both batch rollbacks to settle.
+      await readCanvas(H, true, CW, CH);
+      await waitUntil(() => logs.slice(logStart).filter((l) => /pipeline batch rolled back/i.test(l)).length >= 2, 10000, 15);
+      await new Promise((r) => setTimeout(r, 30));
+      const newLogs = logs.slice(logStart);
+      markExpectedLogsFrom(logStart);
+      const p50After = H.gpu3dPassRun(16, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 50, vbs: [7], count: 12, inst: 1 }],
+      }));
+      const p51After = H.gpu3dPassRun(16, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 51, vbs: [7], count: 12, inst: 1 }],
+      }));
+      const p99After = H.gpu3dPassRun(16, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 99, vbs: [7], count: 12, inst: 1 }],
+      }));
+      const p201After = H.gpu3dPassRun(16, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 201, vbs: [7], count: 12, inst: 1 }],
+      }));
+      const p1RestoredOk = H.gpu3dPassRun(16, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 2, uniforms: [[0, 5]] }],
+      }));
+      const rollbackCount = newLogs.filter((l) => /pipeline batch rolled back/i.test(l)).length;
+      // After rollback settles, ID 1 is no longer pending so replacing it with a valid batch succeeds.
+      const logSettleStart = logs.length;
+      const rebindAfterSettle = H.gpu3dPipelinesCreate(new Int32Array([1]), encBatch([dInst]));
+      markExpectedLogsFrom(logSettleStart);
+      pendingTest1b = { asyncNewBatchAccepted, asyncOverwriteAccepted, asyncOverlapRejected, rollbackCount, p50After, p51After, p99After, p201After, p1RestoredOk, rebindAfterSettle };
+    }
+
+    // ---- Test 1c: WebGPU cross-chunk atomic batch rollback via gpu3dBatchGroupSet ----
+    let crossChunkCheck = null;
+    if (isWgpu) {
+      const dBadEntry = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat, wgslVs: 'vs_nonexistent', wgslFs: 'fs_main',
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+      });
+      const base250Ok = H.gpu3dPipelineCreate(250, dInst);
+      const ids256 = new Int32Array(256);
+      ids256[0] = 250;
+      const descs256 = [dDepthSplit];
+      for (let i = 1; i < 256; i++) {
+        ids256[i] = 299 + i;
+        descs256.push(dDepthSplit);
+      }
+      const x1LogStart = logs.length;
+      H.gpu3dBatchGroupSet(100);
+      const x1c1 = H.gpu3dPipelinesCreate(ids256, encBatch(descs256));
+      const x1c2 = H.gpu3dPipelinesCreate(new Int32Array([555]), encBatch([dBadEntry]));
+      H.gpu3dBatchGroupSet(0);
+      const x1OverlapRejected = H.gpu3dPipelinesCreate(new Int32Array([300]), encBatch([dDepthSplit]));
+      await readCanvas(H, true, CW, CH);
+      await waitUntil(() => logs.slice(x1LogStart).some((l) => /pipeline batch rolled back/i.test(l)), 15000, 15);
+      await new Promise((r) => setTimeout(r, 20));
+      markExpectedLogsFrom(x1LogStart);
+      const p300After = H.gpu3dPassRun(17, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 300, vbs: [7], count: 12, inst: 1 }] }));
+      const p554After = H.gpu3dPassRun(17, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 554, vbs: [7], count: 12, inst: 1 }] }));
+      const p555After = H.gpu3dPassRun(17, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 555, vbs: [7], count: 12, inst: 1 }] }));
+      const p250Restored1 = H.gpu3dPassRun(17, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 250, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 2, uniforms: [[0, 5]] }],
+      }));
+
+      // Byte-budget-style 2-chunk async failure (distinct group 101)
+      const x2LogStart = logs.length;
+      H.gpu3dBatchGroupSet(101);
+      const x2c1 = H.gpu3dPipelinesCreate(new Int32Array([250, 600]), encBatch([dDepthSplit, dDepthSplit]));
+      const x2c2 = H.gpu3dPipelinesCreate(new Int32Array([601]), encBatch([dBadEntry]));
+      H.gpu3dBatchGroupSet(0);
+      await readCanvas(H, true, CW, CH);
+      await waitUntil(() => logs.slice(x2LogStart).some((l) => /pipeline batch rolled back/i.test(l)), 15000, 15);
+      await new Promise((r) => setTimeout(r, 20));
+      markExpectedLogsFrom(x2LogStart);
+      const p600After = H.gpu3dPassRun(17, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 600, vbs: [7], count: 12, inst: 1 }] }));
+      const p601After = H.gpu3dPassRun(17, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 601, vbs: [7], count: 12, inst: 1 }] }));
+      const p250Restored2 = H.gpu3dPassRun(17, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 250, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 2, uniforms: [[0, 5]] }],
+      }));
+
+      // Synchronous chunk-2 failure inside group 102 immediately rolls back chunk 1 without awaiting.
+      const x3LogStart = logs.length;
+      H.gpu3dBatchGroupSet(102);
+      const x3c1 = H.gpu3dPipelinesCreate(new Int32Array([250, 610]), encBatch([dDepthSplit, dDepthSplit]));
+      const x3c2 = H.gpu3dPipelinesCreate(new Int32Array([611]), encBatch([dBad]));
+      H.gpu3dBatchGroupSet(0);
+      markExpectedLogsFrom(x3LogStart);
+      const p610After = H.gpu3dPassRun(17, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 610, vbs: [7], count: 12, inst: 1 }] }));
+      const p611After = H.gpu3dPassRun(17, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 611, vbs: [7], count: 12, inst: 1 }] }));
+      const p250Restored3 = H.gpu3dPassRun(17, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 250, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 2, uniforms: [[0, 5]] }],
+      }));
+
+      crossChunkCheck = {
+        base250Ok, x1c1, x1c2, x1OverlapRejected, p300After, p554After, p555After, p250Restored1,
+        x2c1, x2c2, p600After, p601After, p250Restored2,
+        x3c1, x3c2, p610After, p611After, p250Restored3,
+      };
+    }
+
+    // ---- Test 3: Depth occlusion [0, 1] + 1x depth texture sampling (read together with layer 16 in one presentBatch!) ----
+    const passDepthOk = H.gpu3dPassRun(2, W, Hpx, TGT_DEPTH, encPass({
+      clearColor: [0, 0, 0, 1],
+      clearDepth: 1.0,
+      viewport: [0, 0, W, Hpx],
+      draws: [
+        { pipe: 2, vbs: [7], count: 12, inst: 1 }, // left z=0.25 red, right z=0.75 green
+        { pipe: 2, vbs: [8], count: 6, inst: 1 },  // far full-screen z=0.8 blue -> occluded!
+      ],
+    }));
+    const passTexOk = H.gpu3dPassRun(3, W, Hpx, 0, encPass({
+      clearColor: [0, 0, 0, 1],
+      draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 2, 1]] }],
+    }));
+    const passDsOk = H.gpu3dPassRun(4, W, Hpx, 0, encPass({
+      clearColor: [0, 0, 0, 1],
+      draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 2, 1]] }],
+    }));
+    const batchB = await presentBatch(isWgpu ? [16, 17, 2, 3, 4] : [2, 3, 4]);
+    if (pendingTest1b) {
+      const p1Canvas = batchB.get(16);
+      const t = pendingTest1b;
+      record('batch_async_nonempty_bad_entrypoint_rollback',
+        t.asyncNewBatchAccepted === 1 && t.asyncOverwriteAccepted === 1 && t.asyncOverlapRejected === 0 &&
+        t.rollbackCount === 2 && t.p50After === 0 && t.p51After === 0 && t.p99After === 0 && t.p201After === 0 &&
+        t.p1RestoredOk === 1 && t.rebindAfterSettle === 1 &&
+        near(pxAt(p1Canvas, W, 16, 16), [255, 0, 0, 255]) && near(pxAt(p1Canvas, W, 44, 16), [0, 0, 255, 255]),
+        { ...t, p1Tl: pxAt(p1Canvas, W, 16, 16), p1Tr: pxAt(p1Canvas, W, 44, 16) }
+      );
+    }
+    if (crossChunkCheck) {
+      const c250 = batchB.get(17);
+      const x = crossChunkCheck;
+      record('batch_group_cross_chunk_rollback',
+        x.base250Ok === 1 &&
+        x.x1c1 === 1 && x.x1c2 === 1 && x.x1OverlapRejected === 0 &&
+        x.p300After === 0 && x.p554After === 0 && x.p555After === 0 && x.p250Restored1 === 1 &&
+        x.x2c1 === 1 && x.x2c2 === 1 && x.p600After === 0 && x.p601After === 0 && x.p250Restored2 === 1 &&
+        x.x3c1 === 1 && x.x3c2 === 0 && x.p610After === 0 && x.p611After === 0 && x.p250Restored3 === 1 &&
+        near(pxAt(c250, W, 16, 16), [255, 0, 0, 255]) && near(pxAt(c250, W, 44, 16), [0, 0, 255, 255]),
+        { ...x, p250Tl: pxAt(c250, W, 16, 16), p250Tr: pxAt(c250, W, 44, 16) }
+      );
+    }
+    const occCanvas = batchB.get(2);
+    const occL = pxAt(occCanvas, W, 16, 32);
+    const occR = pxAt(occCanvas, W, 48, 32);
+    record('depth_occlusion_01',
+      passDepthOk === 1 && near(occL, [255, 0, 0, 255]) && near(occR, [0, 255, 0, 255]),
+      { passDepthOk, occL, occR }
+    );
+    const texCanvas = batchB.get(3);
+    const texL = pxAt(texCanvas, W, 16, 32);
+    const texR = pxAt(texCanvas, W, 48, 32);
+    record('color_texture_sample',
+      passTexOk === 1 && near(texL, [255, 0, 0, 255]) && near(texR, [0, 255, 0, 255]),
+      { passTexOk, texL, texR }
+    );
+    const expDepthByte = (z) => Math.round((isWgpu ? z : z * 0.5 + 0.5) * 255);
+    const expD025 = expDepthByte(0.25);
+    const expD075 = expDepthByte(0.75);
+    const dsCanvas = batchB.get(4);
+    const dsL = pxAt(dsCanvas, W, 16, 32);
+    const dsR = pxAt(dsCanvas, W, 48, 32);
+    record('depth_sample_1x',
+      passDsOk === 1 && Math.abs(dsL[0] - expD025) <= 6 && Math.abs(dsR[0] - expD075) <= 6 && dsL[0] < dsR[0],
+      { passDsOk, dsL, dsR, expD025, expD075 }
+    );
+
+    // ---- Test 3a: Binding LAYER_DEPTH_TEX to a float texture_2d<f32> slot with textureSample (1x & 4x) ----
+    {
+      const glslFsDepthFloat = \`#version 300 es
+precision highp float;
+uniform sampler2D u_tex;
+in vec2 v_uv;
+out vec4 o;
+void main() {
+  float v = texture(u_tex, v_uv).r;
+  o = vec4(v, 0.0, 0.0, 1.0);
+}\`;
+      const wgslDepthFloat = \`
+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vs_main(@location(0) p: vec2f, @location(1) uv: vec2f) -> VOut {
+  var o: VOut;
+  o.pos = vec4f(p, 0.0, 1.0);
+  o.uv = uv;
+  return o;
+}
+@group(0) @binding(16) var t0: texture_2d<f32>;
+@group(0) @binding(32) var s0: sampler;
+@fragment fn fs_main(in: VOut) -> @location(0) vec4f {
+  let v = textureSample(t0, s0, in.uv).r;
+  return vec4f(v, 0.0, 0.0, 1.0);
+}\`;
+      const dFloatTexPipe = encPipeline({
+        glslVs: glslVsTex, glslFs: glslFsDepthFloat, wgsl: wgslDepthFloat,
+        textureBindings: [[0, 0, 'u_tex']],
+        streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
+      });
+      const p151Ok = H.gpu3dPipelineCreate(151, dFloatTexPipe) === 1;
+      const p152Ok = H.gpu3dPipelineCreate(152, dFloatTexPipe) === 1;
+      const colSrcOk = H.gpu3dPassRun(150, W, Hpx, 0, encPass({
+        clearColor: [1, 0, 0, 1], draws: [],
+      })) === 1;
+      const depth1xSrcOk = H.gpu3dPassRun(151, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+      })) === 1;
+      const runFloatTex = (dst, tid, sid, pipeId) => H.gpu3dPassRun(dst, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: pipeId, vbs: [6], count: 6, inst: 1, textures: [[0, 0, tid, sid]] }],
+      }));
+      // Order A (pipe 151): color first -> 1x depth -> color again
+      const colA1 = runFloatTex(152, LAYER_TEX + 150, 2, 151) === 1;
+      const depA1 = runFloatTex(153, LAYER_DEPTH_TEX + 151, 1, 151) === 1;
+      const colA2 = runFloatTex(154, LAYER_TEX + 150, 2, 151) === 1;
+      // Order B (pipe 152): 1x depth first -> color -> 1x depth again
+      const depB1 = runFloatTex(155, LAYER_DEPTH_TEX + 151, 1, 152) === 1;
+      const colB1 = runFloatTex(156, LAYER_TEX + 150, 2, 152) === 1;
+      const depB2 = runFloatTex(157, LAYER_DEPTH_TEX + 151, 1, 152) === 1;
+      // Linear sampler (id 2) with depth in float slot must fail explicitly (WebGPU).
+      const linLogStart = logs.length;
+      const linRej = isWgpu ? (runFloatTex(158, LAYER_DEPTH_TEX + 151, 2, 151) === 0) : true;
+      if (isWgpu) markExpectedLogsFrom(linLogStart);
+      // 4x MSAA depth resolve -> float slot
+      let dep4xSrcOk = true, dep4xReadOk = true, dep4xLinRej = true;
+      if (hasMsaa && hasDepthRes4x) {
+        const p4xSplit = H.gpu3dPipelineCreate(153, encPipeline({
+          glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat,
+          streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+          hasDepth: true, sampleCount: 4, depthTest: true, depthWrite: true, depthCompare: 2,
+        })) === 1;
+        dep4xSrcOk = p4xSplit && H.gpu3dPassRun(159, W, Hpx, TGT_DEPTH | TGT_MSAA_4X, encPass({
+          clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+          draws: [{ pipe: 153, vbs: [7], count: 12, inst: 1 }],
+        })) === 1;
+        dep4xReadOk = runFloatTex(160, LAYER_DEPTH_TEX + 159, 1, 151) === 1;
+        const l4Start = logs.length;
+        dep4xLinRej = isWgpu ? (runFloatTex(161, LAYER_DEPTH_TEX + 159, 2, 151) === 0) : true;
+        if (isWgpu) markExpectedLogsFrom(l4Start);
+      }
+      const dfLids = hasMsaa && hasDepthRes4x ? [152, 153, 154, 155, 156, 157, 160] : [152, 153, 154, 155, 156, 157];
+      const dfBatch = await presentBatch(dfLids);
+      const pColA1 = pxAt(dfBatch.get(152), W, 32, 32);
+      const pDepA1L = pxAt(dfBatch.get(153), W, 16, 32), pDepA1R = pxAt(dfBatch.get(153), W, 48, 32);
+      const pColA2 = pxAt(dfBatch.get(154), W, 32, 32);
+      const pDepB1L = pxAt(dfBatch.get(155), W, 16, 32), pDepB1R = pxAt(dfBatch.get(155), W, 48, 32);
+      const pColB1 = pxAt(dfBatch.get(156), W, 32, 32);
+      const pDepB2L = pxAt(dfBatch.get(157), W, 16, 32), pDepB2R = pxAt(dfBatch.get(157), W, 48, 32);
+      const pDep4xL = (hasMsaa && hasDepthRes4x) ? pxAt(dfBatch.get(160), W, 16, 32) : [expD025, 0, 0, 255];
+      const pDep4xR = (hasMsaa && hasDepthRes4x) ? pxAt(dfBatch.get(160), W, 48, 32) : [expD075, 0, 0, 255];
+      const dfOk = p151Ok && p152Ok && colSrcOk && depth1xSrcOk &&
+        colA1 && depA1 && colA2 && depB1 && colB1 && depB2 && linRej &&
+        dep4xSrcOk && dep4xReadOk && dep4xLinRej &&
+        near(pColA1, [255, 0, 0, 255]) && near(pColA2, [255, 0, 0, 255]) && near(pColB1, [255, 0, 0, 255]) &&
+        Math.abs(pDepA1L[0] - expD025) <= 6 && Math.abs(pDepA1R[0] - expD075) <= 6 &&
+        Math.abs(pDepB1L[0] - expD025) <= 6 && Math.abs(pDepB1R[0] - expD075) <= 6 &&
+        Math.abs(pDepB2L[0] - expD025) <= 6 && Math.abs(pDepB2R[0] - expD075) <= 6 &&
+        Math.abs(pDep4xL[0] - expD025) <= 6 && Math.abs(pDep4xR[0] - expD075) <= 6;
+      record('depth_sample_float_slot_1x_4x', dfOk, {
+        p151Ok, p152Ok, colSrcOk, depth1xSrcOk,
+        colA1, depA1, colA2, depB1, colB1, depB2, linRej,
+        dep4xSrcOk, dep4xReadOk, dep4xLinRej,
+        pColA1, pDepA1L, pDepA1R, pColA2, pDepB1L, pDepB1R, pColB1, pDepB2L, pDepB2R, pDep4xL, pDep4xR,
+        expD025, expD075,
+      });
+    }
+
+    // ---- Test 4: Depth texture guardrails & fail-closed invalidation ----
+    const selfDepth = H.gpu3dPassRun(2, W, Hpx, TGT_DEPTH, encPass({
+      clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+      draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 2, 1]] }],
+    }));
+    const sentinelDepth = H.gpu3dPassRun(4, W, Hpx, 0, encPass({
+      clearColor: [0, 0, 0, 1],
+      draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX, 1]] }],
+    }));
+    // Re-create layer 2 depth, then test invalidation via shaderRun, meshDrawBatch, layerUploadRgba, layerRender, has_depth=false, fail, destroy.
+    const rebuildDepth2 = () => H.gpu3dPassRun(2, W, Hpx, TGT_DEPTH, encPass({
+      clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+      draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+    }));
+    const trySample2 = () => H.gpu3dPassRun(4, W, Hpx, 0, encPass({
+      clearColor: [0, 0, 0, 1],
+      draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 2, 1]] }],
+    }));
+
+    rebuildDepth2();
+    const shBlocked = H.shaderCreate(77, 'vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }',
+      'fn invar_frag(uv: vec2<f32>) -> vec4<f32> { return invar_tex0(uv); }');
+    const shDepthBlocked = H.shaderRun(77, 5, 16, 16, new Float64Array(0), 0, new Int32Array([LAYER_DEPTH_TEX + 2]), 1, 0);
+    const meshDepthBlocked = H.meshDrawBatch(5, 16, 16, 1, new Float32Array(0), 0, new Int32Array(0), 0,
+      (() => { const c = new Float32Array(24); c[0]=0; c[1]=3; c[2]=0; c[3]=LAYER_DEPTH_TEX+2; return c; })(), 1);
+    H.shaderDestroy(77);
+
+    // has_depth=false invalidates
+    rebuildDepth2();
+    const pNoDepth = encPipeline({
+      glslVs: glslVsTex, glslFs: glslFsTex, wgsl: wgslTex,
+      textureBindings: [[0, 0, 'u_tex']],
+      streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
+    });
+    H.gpu3dPipelineCreate(10, pNoDepth);
+    H.gpu3dPassRun(2, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [] }));
+    const afterNoDepth = trySample2();
+
+    // layerUploadRgba invalidates
+    rebuildDepth2();
+    H.layerUploadRgba(2, W, Hpx, new Uint8Array(W * Hpx * 4));
+    const afterUpload = trySample2();
+
+    // layerRender invalidates
+    rebuildDepth2();
+    H.layerRender(2, W, Hpx, 1.0, new Float64Array(0), 0);
+    const afterLayerRender = trySample2();
+
+    // meshDrawBatch invalidates
+    rebuildDepth2();
+    H.meshDrawBatch(2, W, Hpx, 1, new Float32Array(0), 0, new Int32Array(0), 0, new Float32Array(0), 0);
+    const afterMesh = trySample2();
+
+    // shaderRun invalidates
+    rebuildDepth2();
+    H.shaderCreate(78, 'vec4 invar_frag(vec2 uv) { return vec4(1.0); }',
+      'fn invar_frag(uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }');
+    H.shaderRun(78, 2, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+    H.shaderDestroy(78);
+    const afterShaderRun = trySample2();
+
+    // failed pass invalidates
+    rebuildDepth2();
+    const failRes = H.gpu3dPassRun(2, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1] })); // missing clearDepth
+    const afterFailPass = trySample2();
+
+    // maxDim+1 failure invalidates existing depth and recovers cleanly after rewrite
+    let realMaxDim = 8192;
+    if (isWgpu) {
+      const ad = await w.navigator.gpu.requestAdapter({});
+      if (ad && ad.limits && ad.limits.maxTextureDimension2D) realMaxDim = ad.limits.maxTextureDimension2D;
+    } else {
+      const cv = w.document.getElementById('c');
+      const gl = cv.getContext('webgl2');
+      if (gl) realMaxDim = gl.getParameter(gl.MAX_TEXTURE_SIZE) | 0;
+    }
+    rebuildDepth2();
+    const beforeMaxDimSample = trySample2();
+    const maxDimFail = H.gpu3dPassRun(2, realMaxDim + 1, Hpx, TGT_DEPTH, encPass({
+      clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+      viewport: [0, 0, realMaxDim + 1, Hpx],
+      draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+    }));
+    const batchCLids = [];
+    const afterBatchC = [];
+    const afterMaxDimFail = trySample2();
+    const rewriteAfterMaxDim = rebuildDepth2();
+    const recoverAfterMaxDim = H.gpu3dPassRun(25, W, Hpx, 0, encPass({
+      clearColor: [0, 0, 0, 1],
+      draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 2, 1]] }],
+    }));
+    batchCLids.push(25);
+    afterBatchC.push((bc) => {
+      const recoverCanvas = bc.get(25);
+      record('maxdim_fail_invalidates_depth_and_recovers',
+        beforeMaxDimSample === 1 && maxDimFail === 0 && afterMaxDimFail === 0 &&
+        rewriteAfterMaxDim === 1 && recoverAfterMaxDim === 1 &&
+        Math.abs(pxAt(recoverCanvas, W, 16, 32)[0] - expD025) <= 6 &&
+        Math.abs(pxAt(recoverCanvas, W, 48, 32)[0] - expD075) <= 6,
+        { realMaxDim, beforeMaxDimSample, maxDimFail, afterMaxDimFail, rewriteAfterMaxDim, recoverAfterMaxDim, recL: pxAt(recoverCanvas, W, 16, 32), recR: pxAt(recoverCanvas, W, 48, 32) }
+      );
+    });
+
+    // missing UBO / missing texture / OOB index buffer rejected and invalidate depth immediately (no rewrite, no await)
+    rebuildDepth2();
+    const beforeMissUbo = trySample2();
+    const missUbo = H.gpu3dPassRun(2, W, Hpx, TGT_DEPTH, encPass({
+      clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+      draws: [{ pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 1, uniforms: [] }],
+    }));
+    const afterMissUbo = trySample2();
+
+    rebuildDepth2();
+    const beforeMissTex = trySample2();
+    const missTex = H.gpu3dPassRun(2, W, Hpx, 0, encPass({
+      clearColor: [0, 0, 0, 1],
+      draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [] }],
+    }));
+    const afterMissTex = trySample2();
+
+    rebuildDepth2();
+    const beforeIbOobFirst = trySample2();
+    const ibOobFirst = H.gpu3dPassRun(2, W, Hpx, TGT_DEPTH, encPass({
+      clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+      draws: [{ pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 2, inst: 1, uniforms: [[0, 5]] }],
+    }));
+    const afterIbOobFirst = trySample2();
+
+    rebuildDepth2();
+    const beforeIbOobCount = trySample2();
+    const ibOobCount = H.gpu3dPassRun(2, W, Hpx, TGT_DEPTH, encPass({
+      clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+      draws: [{ pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 8, first: 0, inst: 1, uniforms: [[0, 5]] }],
+    }));
+    const afterIbOobCount = trySample2();
+    record('required_bindings_and_index_bounds',
+      beforeMissUbo === 1 && missUbo === 0 && afterMissUbo === 0 &&
+      beforeMissTex === 1 && missTex === 0 && afterMissTex === 0 &&
+      beforeIbOobFirst === 1 && ibOobFirst === 0 && afterIbOobFirst === 0 &&
+      beforeIbOobCount === 1 && ibOobCount === 0 && afterIbOobCount === 0,
+      { beforeMissUbo, missUbo, afterMissUbo, beforeMissTex, missTex, afterMissTex, beforeIbOobFirst, ibOobFirst, afterIbOobFirst, beforeIbOobCount, ibOobCount, afterIbOobCount }
+    );
+
+    // WebGPU sync undersized UBO invalidation (no await, no rewrite) + late async scope error preserving newer depth.
+    if (isWgpu) {
+      const wgslBigUbo = \`
+struct BigU { a: vec4<f32>, b: vec4<f32> };
+@group(0) @binding(0) var<uniform> u: BigU;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u.b;
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const pBigUbo = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslBigUbo,
+        uniformBlocks: [[0, 'BigU']],
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
+      });
+      const pBigOk = H.gpu3dPipelineCreate(60, pBigUbo);
+      const smallUboOk = H.gpu3dBufferCreate(60, 3, new Uint8Array(new Float32Array([1, 2, 3, 4]).buffer)); // 16 bytes < 32 bytes required
+      // 1) Undersized UBO fails synchronously, invalidates A's depth immediately without await, and recovers after rewrite.
+      const prime20 = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+      }));
+      const sampleBeforeSmall = H.gpu3dPassRun(21, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 20, 1]] }],
+      }));
+      const submitSmall = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 60, vbs: [7], count: 12, inst: 1, uniforms: [[0, 60]] }],
+      }));
+      // Immediately sample A's depth without await or rewrite: must be rejected.
+      const sampleAfterSmallNoAwait = H.gpu3dPassRun(21, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 20, 1]] }],
+      }));
+      const rewrite20 = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+      }));
+      const sampleRecover20 = H.gpu3dPassRun(21, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 20, 1]] }],
+      }));
+      batchCLids.push(21);
+      afterBatchC.push((bc) => {
+        const s21Canvas = bc.get(21);
+        record('webgpu_undersized_ubo_sync_invalidates_depth',
+          pBigOk === 1 && smallUboOk === 1 && prime20 === 1 && sampleBeforeSmall === 1 &&
+          submitSmall === 0 && sampleAfterSmallNoAwait === 0 && rewrite20 === 1 && sampleRecover20 === 1 &&
+          Math.abs(pxAt(s21Canvas, W, 16, 32)[0] - 64) <= 6 &&
+          Math.abs(pxAt(s21Canvas, W, 48, 32)[0] - 191) <= 6,
+          { pBigOk, smallUboOk, prime20, sampleBeforeSmall, submitSmall, sampleAfterSmallNoAwait, rewrite20, sampleRecover20, l: pxAt(s21Canvas, W, 16, 32), r: pxAt(s21Canvas, W, 48, 32) }
+        );
+      });
+
+      // 1b) Whitespace in var <uniform>, const array length, and unverified uniform fail-closed on hasDepth (all sync, no await).
+      const wgslSpaceVar = \`
+struct BigU { a: vec4<f32>, b: vec4<f32> };
+@group(0) @binding(0) var <uniform> u: BigU;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u.b;
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const wgslConstArr = \`
+const N = 2;
+@group(0) @binding(0) var<uniform> u: array<vec4f, N>;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u[1];
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const wgslUnverified = \`
+const N: u32 = max(1u, 2u);
+@group(0) @binding(0) var<uniform> u: array<vec4<f32>, N>;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u[1];
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const mkUboPipe = (wgsl) => encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl,
+        uniformBlocks: [[0, 'U']],
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
+      });
+      const pSpaceOk = H.gpu3dPipelineCreate(61, mkUboPipe(wgslSpaceVar));
+      const pConstOk = H.gpu3dPipelineCreate(62, mkUboPipe(wgslConstArr));
+      const pUnverOk = H.gpu3dPipelineCreate(63, mkUboPipe(wgslUnverified));
+      const bigUboOk = H.gpu3dBufferCreate(61, 3, new Uint8Array(new Float32Array([0, 0, 0, 0, 0, 0, 0, 0]).buffer)); // 32 bytes
+      const testSyncFailDepth = (pipeId, uboId) => {
+        const wOk = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
+          clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+        }));
+        const before = H.gpu3dPassRun(21, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1], draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 20, 1]] }],
+        }));
+        const sub = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
+          clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: pipeId, vbs: [7], count: 12, inst: 1, uniforms: [[0, uboId]] }],
+        }));
+        const after = H.gpu3dPassRun(21, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1], draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 20, 1]] }],
+        }));
+        return { wOk, before, sub, after };
+      };
+      const rSpace = testSyncFailDepth(61, 60);
+      const rConst = testSyncFailDepth(62, 60);
+      const rUnver = testSyncFailDepth(63, 61);
+      // Restore layer 20 depth for the late-error test immediately below.
+      const restoreAfterGuards = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+      }));
+      record('webgpu_uniform_layout_bypasses_fail_closed',
+        pSpaceOk === 1 && pConstOk === 1 && pUnverOk === 1 && bigUboOk === 1 && restoreAfterGuards === 1 &&
+        rSpace.wOk === 1 && rSpace.before === 1 && rSpace.sub === 0 && rSpace.after === 0 &&
+        rConst.wOk === 1 && rConst.before === 1 && rConst.sub === 0 && rConst.after === 0 &&
+        rUnver.wOk === 1 && rUnver.before === 1 && rUnver.sub === 0 && rUnver.after === 0,
+        { pSpaceOk, pConstOk, pUnverOk, bigUboOk, restoreAfterGuards, rSpace, rConst, rUnver }
+      );
+
+      // 1c) Nested block comments, function-local const shadowing, and module-scope ambiguity (all sync, no await).
+      const wgslNestedComment = \`
+@group(0) @binding(0) var<uniform> u: array<vec4f, 2>;
+/* outer /* inner */ @group(0) @binding(0) var<uniform> u: vec4f; */
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u[1];
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const wgslLocalShadow = \`
+const N = 2;
+@group(0) @binding(0) var<uniform> u: array<vec4f, N>;
+fn other() { const N = 1; }
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u[1];
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const wgslAmbGroup = \`
+@group(max(0u, 0u)) @binding(0) var<uniform> u: array<vec4<f32>, 2>;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u[1];
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const wgslDupConst = \`
+const N = 2;
+const N = 1;
+@group(0) @binding(0) var<uniform> u: array<vec4f, N>;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u[1];
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const wgslUnclosedComment = \`
+@group(0) @binding(0) var<uniform> u: array<vec4f, 2>;
+/* unclosed outer /* inner */
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u[1];
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const testGoodAndBadUbo = (pipeId) => {
+        const goodSub = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
+          clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: pipeId, vbs: [7], count: 12, inst: 1, uniforms: [[0, 61]] }],
+        }));
+        const goodSample = H.gpu3dPassRun(21, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1], draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 20, 1]] }],
+        }));
+        const badSub = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
+          clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: pipeId, vbs: [7], count: 12, inst: 1, uniforms: [[0, 60]] }],
+        }));
+        const badSample = H.gpu3dPassRun(21, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1], draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 20, 1]] }],
+        }));
+        return { goodSub, goodSample, badSub, badSample };
+      };
+      const pNestedOk = H.gpu3dPipelineCreate(64, mkUboPipe(wgslNestedComment));
+      const pShadowOk = H.gpu3dPipelineCreate(65, mkUboPipe(wgslLocalShadow));
+      const pAmbGroupOk = H.gpu3dPipelineCreate(66, mkUboPipe(wgslAmbGroup));
+      const rNested = testGoodAndBadUbo(64);
+      const rShadow = testGoodAndBadUbo(65);
+      const rAmbGroup = testSyncFailDepth(66, 61);
+      // Table-driven WGSL §3.1 line breaks (LF, CRLF, CR, VT, FF, NEL, LS, PS): '// first<LB> b: vec4f,' must not swallow field b.
+      const wgslLineBreaks = [
+        ['LF', '\\n'],
+        ['CRLF', '\\r\\n'],
+        ['CR', '\\r'],
+        ['VT', '\\u000b'],
+        ['FF', '\\u000c'],
+        ['NEL', '\\u0085'],
+        ['LS', '\\u2028'],
+        ['PS', '\\u2029'],
+      ];
+      const lbResults = [];
+      for (let i = 0; i < wgslLineBreaks.length; i++) {
+        const [label, lb] = wgslLineBreaks[i];
+        const wgslLb =
+          'struct U { a: vec4f, // first' + lb + ' b: vec4f,\\n};\\n' +
+          '@group(0) @binding(0) var<uniform> u: U;\\n' +
+          'struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };\\n' +
+          '@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {\\n' +
+          '  var o: VOut;\\n' +
+          '  o.pos = vec4<f32>(p, 1.0);\\n' +
+          '  o.col = c + u.b;\\n' +
+          '  return o;\\n' +
+          '}\\n' +
+          '@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }';
+        const pipeId = 70 + i;
+        const ok = H.gpu3dPipelineCreate(pipeId, mkUboPipe(wgslLb));
+        lbResults.push({ label, ok, ...testGoodAndBadUbo(pipeId) });
+      }
+      const wgslAliasStruct = \`
+alias U = vec4f;
+struct U { a: vec4f, b: vec4f };
+@group(0) @binding(0) var<uniform> u: U;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u.b;
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const wgslTexThenUni = \`
+@group(0) @binding(0) var t: texture_2d<f32>;
+@group(0) @binding(0) var<uniform> u: array<vec4f, 2>;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u[1];
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const wgslUniThenTex = \`
+@group(0) @binding(0) var<uniform> u: array<vec4f, 2>;
+@group(0) @binding(0) var t: texture_2d<f32>;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u[1];
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      const wgslBodyParenMismatch = \`
+@group(0) @binding(0) var<uniform> u: array<vec4f, 2>;
+fn other() { let x = (1; }
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+@vertex fn vs_main(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>) -> VOut {
+  var o: VOut;
+  o.pos = vec4<f32>(p, 1.0);
+  o.col = c + u[1];
+  return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return v.col; }\`;
+      // Invalid WGSL cases (duplicate module const, unclosed block comment, alias/struct collision,
+      // same-slot texture/uniform collision in both orders, unbalanced paren in fn body):
+      // assert real creation and sync fail-closed without await, then flush expected async compile errors.
+      const ambLogStart = logs.length;
+      const pDupConstOk = H.gpu3dPipelineCreate(67, mkUboPipe(wgslDupConst));
+      const pUnclosedOk = H.gpu3dPipelineCreate(68, mkUboPipe(wgslUnclosedComment));
+      const pAliasStructOk = H.gpu3dPipelineCreate(80, mkUboPipe(wgslAliasStruct));
+      const pTexUniOk = H.gpu3dPipelineCreate(81, mkUboPipe(wgslTexThenUni));
+      const pUniTexOk = H.gpu3dPipelineCreate(82, mkUboPipe(wgslUniThenTex));
+      const pBodyParenOk = H.gpu3dPipelineCreate(83, mkUboPipe(wgslBodyParenMismatch));
+      const rDupConst = testSyncFailDepth(67, 61);
+      const rUnclosed = testSyncFailDepth(68, 61);
+      const rAliasStruct = testSyncFailDepth(80, 61);
+      const rTexUni = testSyncFailDepth(81, 61);
+      const rUniTex = testSyncFailDepth(82, 61);
+      const rBodyParen = testSyncFailDepth(83, 61);
+      await readCanvas(H, true, CW, CH);
+      await new Promise((r) => setTimeout(r, 20));
+      markExpectedLogsFrom(ambLogStart);
+      const restoreAfterLex = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+      }));
+      const allLbOk = lbResults.length === 8 && lbResults.every((r) =>
+        r.ok === 1 && r.goodSub === 1 && r.goodSample === 1 && r.badSub === 0 && r.badSample === 0
+      );
+      const isSyncFail = (r) => r.wOk === 1 && r.before === 1 && r.sub === 0 && r.after === 0;
+      record('webgpu_wgsl_module_scanner_and_ambiguity_fail_closed',
+        pNestedOk === 1 && pShadowOk === 1 && pAmbGroupOk === 1 &&
+        pDupConstOk === 1 && pUnclosedOk === 1 && pAliasStructOk === 1 &&
+        pTexUniOk === 1 && pUniTexOk === 1 && pBodyParenOk === 1 &&
+        restoreAfterLex === 1 && allLbOk &&
+        rNested.goodSub === 1 && rNested.goodSample === 1 && rNested.badSub === 0 && rNested.badSample === 0 &&
+        rShadow.goodSub === 1 && rShadow.goodSample === 1 && rShadow.badSub === 0 && rShadow.badSample === 0 &&
+        isSyncFail(rAmbGroup) && isSyncFail(rDupConst) && isSyncFail(rUnclosed) &&
+        isSyncFail(rAliasStruct) && isSyncFail(rTexUni) && isSyncFail(rUniTex) && isSyncFail(rBodyParen),
+        {
+          pNestedOk, pShadowOk, pAmbGroupOk, pDupConstOk, pUnclosedOk, pAliasStructOk,
+          pTexUniOk, pUniTexOk, pBodyParenOk, restoreAfterLex, lbResults,
+          rNested, rShadow, rAmbGroup, rDupConst, rUnclosed, rAliasStruct, rTexUni, rUniTex, rBodyParen,
+        }
+      );
+
+      // 2) WebGPU depthSubmitSeq: late async error on submit #1 must NOT clobber submit #2's depth on the same attachments.
+      const dev = w.__lastDevice;
+      const pushedFilters = [];
+      let resolveLateErr = null;
+      const origPush = dev && dev.pushErrorScope.bind(dev);
+      const origPop = dev && dev.popErrorScope.bind(dev);
+      let armedLatePop = false;
+      if (dev && origPush && origPop) {
+        dev.pushErrorScope = (f) => { pushedFilters.push(f); return origPush(f); };
+        dev.popErrorScope = () => {
+          const p = origPop();
+          if (armedLatePop) {
+            armedLatePop = false;
+            return new Promise((res) => {
+              resolveLateErr = () => p.then(() => res({ message: 'synthetic late pass error' }), () => res({ message: 'synthetic late pass error' }));
+            });
+          }
+          return p;
+        };
+      }
+      const seqLogStart = logs.length;
+      armedLatePop = true;
+      const submit1 = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+      }));
+      if (dev && origPush && origPop) {
+        dev.pushErrorScope = origPush;
+        dev.popErrorScope = origPop;
+      }
+      const submit2 = H.gpu3dPassRun(20, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+      }));
+      if (resolveLateErr) resolveLateErr();
+      await waitUntil(() => logs.slice(seqLogStart).some((l) => /synthetic late pass error/i.test(l)), 10000, 15);
+      await new Promise((r) => setTimeout(r, 20));
+      const seqLogs = logs.slice(seqLogStart);
+      markExpectedLogsFrom(seqLogStart);
+      const sawPassScopeErr = seqLogs.some((l) => /pass scope error.*synthetic late pass error/i.test(l));
+      const sample20 = H.gpu3dPassRun(22, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 20, 1]] }],
+      }));
+      batchCLids.push(22);
+      afterBatchC.push((bc) => {
+        const s22Canvas = bc.get(22);
+        record('webgpu_late_pass_error_preserves_newer_depth',
+          submit1 === 1 && submit2 === 1 &&
+          pushedFilters.join(',') === 'out-of-memory,validation,internal' &&
+          sawPassScopeErr && sample20 === 1 &&
+          Math.abs(pxAt(s22Canvas, W, 16, 32)[0] - 64) <= 6 &&
+          Math.abs(pxAt(s22Canvas, W, 48, 32)[0] - 191) <= 6,
+          { submit1, submit2, pushedFilters, sawPassScopeErr, sample20, l: pxAt(s22Canvas, W, 16, 32), r: pxAt(s22Canvas, W, 48, 32) }
+        );
+      });
+    }
+
+    // layerDestroy invalidates
+    rebuildDepth2();
+    H.layerDestroy(2);
+    const afterDestroy = trySample2();
+
+    record('depth_guards_and_invalidation',
+      selfDepth === 0 && sentinelDepth === 0 &&
+      shBlocked === 1 && shDepthBlocked === 0 && meshDepthBlocked === 0 &&
+      afterNoDepth === 0 && afterUpload === 0 && afterLayerRender === 0 &&
+      afterMesh === 0 && afterShaderRun === 0 && failRes === 0 &&
+      afterFailPass === 0 && afterDestroy === 0,
+      { selfDepth, sentinelDepth, shDepthBlocked, meshDepthBlocked, afterNoDepth, afterUpload, afterLayerRender, afterMesh, afterShaderRun, failRes, afterFailPass, afterDestroy }
+    );
+
+    // ---- Test 5: 4x MSAA rendering + honest 4x depth resolve ----
+    if (hasMsaa) {
+      const pMsaa = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        hasDepth: true, sampleCount: 4, depthTest: true, depthWrite: true, depthCompare: 2,
+      });
+      const pmOk = H.gpu3dPipelineCreate(20, pMsaa);
+      const noClearRejected = H.gpu3dPassRun(6, W, Hpx, TGT_DEPTH | TGT_MSAA_4X, encPass({
+        clearDepth: 1.0, draws: [{ pipe: 20, vbs: [9], count: 3, inst: 1 }],
+      }));
+      const msaaOk = H.gpu3dPassRun(6, W, Hpx, TGT_DEPTH | TGT_MSAA_4X, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 20, vbs: [7], count: 12, inst: 1 }],
+      }));
+      batchCLids.push(6);
+      afterBatchC.push((bc) => {
+        const msaaCanvas = bc.get(6);
+        const mL = pxAt(msaaCanvas, W, 16, 32);
+        const mR = pxAt(msaaCanvas, W, 48, 32);
+        record('msaa_4x_render',
+          pmOk === 1 && noClearRejected === 0 && msaaOk === 1 &&
+          near(mL, [255, 0, 0, 255]) && near(mR, [0, 255, 0, 255]),
+          { pmOk, noClearRejected, msaaOk, mL, mR }
+        );
+      });
+      const sample4x = H.gpu3dPassRun(7, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 6, 1]] }],
+      }));
+      if (hasDepthRes4x) {
+        batchCLids.push(7);
+        afterBatchC.push((bc) => {
+          const d4Canvas = bc.get(7);
+          const d4L = pxAt(d4Canvas, W, 16, 32);
+          const d4R = pxAt(d4Canvas, W, 48, 32);
+          record('depth_resolve_4x_sample',
+            sample4x === 1 && Math.abs(d4L[0] - expD025) <= 6 && Math.abs(d4R[0] - expD075) <= 6,
+            { sample4x, d4L, d4R, expD025, expD075 }
+          );
+        });
+      } else {
+        record('depth_resolve_4x_honest_reject', sample4x === 0, { sample4x });
+      }
+    }
+
+    // ---- Test 6: Float16 target + mipmaps ----
+    if (hasF16) {
+      const pF16 = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        colorFormat: 3,
+      });
+      const pfOk = H.gpu3dPipelineCreate(21, pF16);
+      const runF16 = H.gpu3dPassRun(8, W, Hpx, TGT_F16 | TGT_MIPMAPS, encPass({
+        clearColor: [0, 0, 0, 1], draws: [{ pipe: 21, vbs: [7], count: 12, inst: 1 }],
+      }));
+      batchCLids.push(8);
+      afterBatchC.push((bc) => {
+        const f16Canvas = bc.get(8);
+        record('float16_mipmaps_target',
+          pfOk === 1 && runF16 === 1 && near(pxAt(f16Canvas, W, 16, 32), [255, 0, 0, 255]),
+          { pfOk, runF16, px: pxAt(f16Canvas, W, 16, 32) }
+        );
+      });
+    }
+
+    // ---- Test 7: Scissor + out-of-bounds scissor clamp + viewport + index32 + blend + cull + polygon offset + preserve + resize + gpu3dReset ----
+    const scOk = H.gpu3dPassRun(9, W, Hpx, 0, encPass({
+      clearColor: [0, 0, 0, 1],
+      viewport: [0, 0, W, Hpx],
+      draws: [
+        { pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 3, 1]], scissor: [0, 0, 32, 32] },
+        { pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 3, 1]], scissor: [-10, -10, 8, 8] }, // clamped empty/tiny, must not fail
+        { pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 3, 1]], scissor: [80, 80, 20, 20] }, // fully outside, skipped cleanly
+      ],
+    }));
+    batchCLids.push(9);
+    afterBatchC.push((bc) => {
+      const scCanvas = bc.get(9);
+      record('scissor_top_left_and_oob_clamp',
+        scOk === 1 && near(pxAt(scCanvas, W, 16, 16), [255, 0, 0, 255]) && near(pxAt(scCanvas, W, 48, 48), [0, 0, 0, 255]),
+        { scOk, tl: pxAt(scCanvas, W, 16, 16), br: pxAt(scCanvas, W, 48, 48) }
+      );
+    });
+
+    // index32 + premul blend + cull + polyOffset(LineList & TriangleList) + fresh/preserve clearColor=None
+    const pBlendIdx = encPipeline({
+      glslVs: glslVsU, glslFs: glslFsU, wgsl: wgslU,
+      uniformBlocks: [[0, 'U']],
+      streams: [
+        { stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] },
+        { stride: 16, stepMode: 1, attrs: [{ loc: 1, fmt: 3, off: 0 }] },
+      ],
+      hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
+      blendEnabled: true, srcRgb: 1, dstRgb: 5, opRgb: 0, srcAlpha: 1, dstAlpha: 5, opAlpha: 0,
+      polyOffset: true, polyFactor: 1.0, polyUnits: 1.0,
+      cullMode: 2, frontFace: 0, // Back, CCW (nearPos is CCW: TL->BL->BR->TR)
+    });
+    const pMinMaxLine = encPipeline({
+      glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat,
+      streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+      topology: 1, hasDepth: true, depthTest: false, depthWrite: false, depthCompare: 0,
+      blendEnabled: true, srcRgb: 4, dstRgb: 5, opRgb: 4, srcAlpha: 4, dstAlpha: 5, opAlpha: 4, // Max with non-one factors (WebGPU normalizes)
+      polyOffset: true, polyFactor: 2.0, polyUnits: 2.0,
+    });
+    const pNoDepthDraw = encPipeline({
+      glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat,
+      streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+    });
+    const extraPipesOk = H.gpu3dPipelinesCreate(new Int32Array([30, 31, 32]), encBatch([pBlendIdx, pMinMaxLine, pNoDepthDraw]));
+    const idx32Ok = H.gpu3dPassRun(10, W, Hpx, TGT_DEPTH, encPass({
+      clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+      draws: [
+        { pipe: 30, vbs: [1, 4], ib: 3, ibU32: true, count: 3, first: 3, inst: 1, uniforms: [[0, 5]] }, // upper-right triangle of nearPos via index32+first=3
+        { pipe: 31, vbs: [7], count: 2, inst: 1 },
+      ],
+    }));
+    batchCLids.push(10);
+    afterBatchC.push((bc) => {
+      const idx32Canvas = bc.get(10);
+      record('index32_first_cull_blend_polyoffset',
+        extraPipesOk === 1 && idx32Ok === 1 && near(pxAt(idx32Canvas, W, 24, 16), [255, 0, 0, 255]),
+        { extraPipesOk, idx32Ok, px: pxAt(idx32Canvas, W, 24, 16) }
+      );
+    });
+
+    // Fresh 1x no-depth target with clear_color=None auto-clears to transparent; subsequent pass with clear_color=None preserves pixels!
+    const freshNoClear = H.gpu3dPassRun(11, W, Hpx, 0, encPass({
+      draws: [{ pipe: 32, vbs: [7], count: 6, inst: 1 }], // left half red only
+    }));
+    const preserveNoClear = H.gpu3dPassRun(11, W, Hpx, 0, encPass({
+      draws: [{ pipe: 32, vbs: [7], count: 6, first: 6, inst: 1 }], // right half green, must keep left red!
+    }));
+    batchCLids.push(11);
+    afterBatchC.push((bc) => {
+      const presCanvas = bc.get(11);
+      record('fresh_and_preserve_no_clear',
+        freshNoClear === 1 && preserveNoClear === 1 &&
+        near(pxAt(presCanvas, W, 16, 32), [255, 0, 0, 255]) &&
+        near(pxAt(presCanvas, W, 48, 32), [0, 255, 0, 255]),
+        { freshNoClear, preserveNoClear, l: pxAt(presCanvas, W, 16, 32), r: pxAt(presCanvas, W, 48, 32) }
+      );
+    });
+
+    // Preserve 3D rows when an uncleared 2D mesh touches only the top left.
+    {
+      const bands = depthSplitVerts.slice();
+      for (let i = 0; i < bands.length; i += 7) {
+        const x = bands[i];
+        bands[i] = bands[i + 1];
+        bands[i + 1] = -x;
+        bands[i + 5] = bands[i + 4];
+        bands[i + 4] = 0;
+      }
+      const made = H.gpu3dBufferCreate(145, 0, new Uint8Array(bands.buffer));
+      const drawn = H.gpu3dPassRun(145, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1,
+        draws: [{ pipe: 2, vbs: [145], count: 12, inst: 1 }],
+      }));
+      const cmd = new Float32Array(24);
+      cmd.set([0, 6, 0, 0, 0, 0, 0, 1, W / 2, Hpx / 2, 2 / W, 2 / Hpx]);
+      cmd[21] = 1;
+      const corner = new Float32Array([0,0,0,0, 8,0,1,0, 8,8,1,1, 0,8,0,1]);
+      const mesh = H.meshDrawBatch(145, W, Hpx, 0, corner, 4, new Int32Array(idx32), 6, cmd, 1);
+      const pixels = await presentLayer(145);
+      const top = pxAt(pixels, W, 32, 12), bottom = pxAt(pixels, W, 32, 52), mark = pxAt(pixels, W, 4, 4);
+      record('mesh_preserves_3d_rows', made && drawn && mesh && near(top, [255,0,0,255]) &&
+        near(bottom, [0,0,255,255]) && near(mark, [0,255,0,255]), { made, drawn, mesh, top, bottom, mark });
+      H.layerDestroy(145);
+      H.gpu3dBufferDestroy(145);
+    }
+
+    // Top-vs-bottom orientation check on WebGPU (top half red z=0.25, bottom half green z=0.75)
+    if (isWgpu) {
+      const tbVerts = new Float32Array([
+        -1,  1, 0.25, 1, 0, 0, 1,  -1,  0, 0.25, 1, 0, 0, 1,   1,  0, 0.25, 1, 0, 0, 1,
+        -1,  1, 0.25, 1, 0, 0, 1,   1,  0, 0.25, 1, 0, 0, 1,   1,  1, 0.25, 1, 0, 0, 1,
+        -1,  0, 0.75, 0, 1, 0, 1,  -1, -1, 0.75, 0, 1, 0, 1,   1, -1, 0.75, 0, 1, 0, 1,
+        -1,  0, 0.75, 0, 1, 0, 1,   1, -1, 0.75, 0, 1, 0, 1,   1,  0, 0.75, 0, 1, 0, 1,
+      ]);
+      H.gpu3dBufferCreate(12, 0, new Uint8Array(tbVerts.buffer));
+      const tbOk = H.gpu3dPassRun(12, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 2, vbs: [12], count: 12, inst: 1 }],
+      }));
+      const tbColorSampleOk = H.gpu3dPassRun(13, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 12, 1]] }],
+      }));
+      const tbDepthSampleOk = H.gpu3dPassRun(14, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 12, 1]] }],
+      }));
+      batchCLids.push(13, 14);
+      afterBatchC.push((bc) => {
+        const tbC = bc.get(13);
+        const tbD = bc.get(14);
+        record('webgpu_top_left_color_and_depth_uv',
+          tbOk === 1 && tbColorSampleOk === 1 && tbDepthSampleOk === 1 &&
+          near(pxAt(tbC, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(tbC, W, 32, 52), [0, 255, 0, 255]) &&
+          Math.abs(pxAt(tbD, W, 32, 12)[0] - 64) <= 6 && Math.abs(pxAt(tbD, W, 32, 52)[0] - 191) <= 6,
+          { topC: pxAt(tbC, W, 32, 12), botC: pxAt(tbC, W, 32, 52), topD: pxAt(tbD, W, 32, 12), botD: pxAt(tbD, W, 32, 52) }
+        );
+      });
+    }
+
+    // Resize invalidates old depth attachment cleanly
+    rebuildDepth2();
+    H.gpu3dPassRun(2, 32, 32, 0, encPass({ viewport: [0, 0, 32, 32], clearColor: [0, 0, 0, 1], draws: [] }));
+    const afterResizeNoDepth = trySample2();
+    record('resize_invalidates_depth', afterResizeNoDepth === 0, { afterResizeNoDepth });
+
+    // ---- Test 8: depthTest=false && depthWrite=true writes depth unconditionally (both backends) ----
+    const dWriteNoTest = encPipeline({
+      glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat,
+      streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+      hasDepth: true, depthTest: false, depthWrite: true, depthCompare: 2, // Less ignored when depthTest=false
+    });
+    const dwPipeOk = H.gpu3dPipelineCreate(40, dWriteNoTest);
+    const z01Quad = new Float32Array([
+      -1,  1, 0.1, 1, 0, 0, 1,  -1, -1, 0.1, 1, 0, 0, 1,   1, -1, 0.1, 1, 0, 0, 1,
+      -1,  1, 0.1, 1, 0, 0, 1,   1, -1, 0.1, 1, 0, 0, 1,   1,  1, 0.1, 1, 0, 0, 1,
+    ]);
+    const z04Quad = new Float32Array([
+      -1,  1, 0.4, 0, 1, 0, 1,  -1, -1, 0.4, 0, 1, 0, 1,   1, -1, 0.4, 0, 1, 0, 1,
+      -1,  1, 0.4, 0, 1, 0, 1,   1, -1, 0.4, 0, 1, 0, 1,   1,  1, 0.4, 0, 1, 0, 1,
+    ]);
+    H.gpu3dBufferCreate(40, 0, new Uint8Array(z01Quad.buffer));
+    H.gpu3dBufferCreate(41, 0, new Uint8Array(z04Quad.buffer));
+    const dwPassOk = H.gpu3dPassRun(17, W, Hpx, TGT_DEPTH, encPass({
+      clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+      draws: [
+        { pipe: 2, vbs: [40], count: 6, inst: 1 },  // writes z=0.1 with depthTest=true
+        { pipe: 40, vbs: [41], count: 6, inst: 1 }, // must overwrite with z=0.4 despite depthCompare=Less
+      ],
+    }));
+    const dwSampleOk = H.gpu3dPassRun(18, W, Hpx, 0, encPass({
+      clearColor: [0, 0, 0, 1],
+      draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 17, 1]] }],
+    }));
+    batchCLids.push(18);
+    const expD04 = expDepthByte(0.4);
+    afterBatchC.push((bc) => {
+      const dwCanvas = bc.get(18);
+      const dwPx = pxAt(dwCanvas, W, 32, 32);
+      record('depth_write_without_test',
+        dwPipeOk === 1 && dwPassOk === 1 && dwSampleOk === 1 && Math.abs(dwPx[0] - expD04) <= 6,
+        { dwPipeOk, dwPassOk, dwSampleOk, dwPx, expD04 }
+      );
+    });
+
+    // ---- Test 9: 2-byte unaligned Index16 buffer_update (including non-multiple-of-4 buffer size) ----
+    const quadPos = new Float32Array([
+      -1,  1, 0,  -1, -1, 0,   1, -1, 0,   1,  1, 0,
+    ]);
+    const tri6 = new Uint16Array([0, 1, 2]); // 6 bytes total -> allocSize 8 on WebGPU
+    H.gpu3dBufferCreate(42, 0, new Uint8Array(quadPos.buffer));
+    H.gpu3dBufferCreate(43, 1, new Uint8Array(tri6.buffer));
+    const u1 = H.gpu3dBufferUpdate(43, 2, new Uint8Array(new Uint16Array([3]).buffer)); // [0, 3, 2] -> top-right triangle
+    const dPosOnly = encPipeline({
+      glslVs: \`#version 300 es
+layout(location=0) in vec3 a_pos;
+void main() { gl_Position = vec4(a_pos, 1.0); }\`,
+      glslFs: \`#version 300 es
+precision highp float;
+out vec4 o;
+void main() { o = vec4(1.0, 0.0, 0.0, 1.0); }\`,
+      wgsl: \`
+@vertex fn vs_main(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
+  return vec4<f32>(p, 1.0);
+}
+@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }\`,
+      streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
+    });
+    const pPosOnlyOk = H.gpu3dPipelineCreate(41, dPosOnly);
+    const triRun1 = H.gpu3dPassRun(19, W, Hpx, 0, encPass({
+      clearColor: [0, 0, 0, 1],
+      draws: [{ pipe: 41, vbs: [42], ib: 43, ibU32: false, count: 3, first: 0, inst: 1 }],
+    }));
+    const u2 = H.gpu3dBufferUpdate(43, 4, new Uint8Array(new Uint16Array([1]).buffer)); // [0, 3, 1] -> top-left triangle
+    const triRun2 = H.gpu3dPassRun(26, W, Hpx, 0, encPass({
+      clearColor: [0, 0, 0, 1],
+      draws: [{ pipe: 41, vbs: [42], ib: 43, ibU32: false, count: 3, first: 0, inst: 1 }],
+    }));
+    batchCLids.push(19, 26);
+    afterBatchC.push((bc) => {
+      const triC1 = bc.get(19);
+      const triC2 = bc.get(26);
+      record('buf_update_unaligned_index16',
+        pPosOnlyOk === 1 && u1 === 1 && triRun1 === 1 &&
+        near(pxAt(triC1, W, 48, 16), [255, 0, 0, 255]) && near(pxAt(triC1, W, 16, 48), [0, 0, 0, 255]) &&
+        u2 === 1 && triRun2 === 1 &&
+        near(pxAt(triC2, W, 16, 16), [255, 0, 0, 255]) && near(pxAt(triC2, W, 48, 48), [0, 0, 0, 255]),
+        { pPosOnlyOk, u1, triRun1, c1Tr: pxAt(triC1, W, 48, 16), c1Bl: pxAt(triC1, W, 16, 48), u2, triRun2, c2Tl: pxAt(triC2, W, 16, 16), c2Br: pxAt(triC2, W, 48, 48) }
+      );
+    });
+    const batchC = await presentBatch(batchCLids);
+    for (const fn of afterBatchC) fn(batchC);
+
+    // ---- Test 9b: Gap 1b gpu3dBackendName() + gpu3dTextureCreate/Destroy (5 formats, CPU mipmaps, top-left, isolation) ----
+    {
+      const GPU3D_TEX_BASE = 20971520;
+      const bname = H.gpu3dBackendName();
+      const expectName = isWgpu ? 'webgpu' : 'webgl2';
+      const f32ToF16 = (val) => {
+        const f32 = new Float32Array([val]);
+        const u32 = new Uint32Array(f32.buffer)[0];
+        const s = (u32 >>> 16) & 0x8000;
+        const e = ((u32 >>> 23) & 0xff) - 127 + 15;
+        const m = u32 & 0x007fffff;
+        if (e <= 0) return s;
+        if (e >= 31) return s | 0x7c00;
+        return s | (e << 10) | (m >>> 13);
+      };
+      const glslTexVs = \`#version 300 es
+layout(location=0) in vec2 a_pos;
+layout(location=1) in vec2 a_uv;
+out vec2 v_uv;
+void main() { v_uv = a_uv; gl_Position = vec4(a_pos, 0.0, 1.0); }\`;
+      const glslTexFs = \`#version 300 es
+precision highp float;
+uniform sampler2D u_tex;
+in vec2 v_uv;
+out vec4 o;
+void main() { o = texture(u_tex, v_uv); }\`;
+      const glslTexM1Fs = \`#version 300 es
+precision highp float;
+uniform sampler2D u_tex;
+in vec2 v_uv;
+out vec4 o;
+void main() { o = textureLod(u_tex, v_uv, 1.0); }\`;
+      const wgslTexSample = \`
+@group(0) @binding(16) var t0: texture_2d<f32>;
+@group(0) @binding(32) var s0: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VOut {
+  var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); o.uv = uv; return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return textureSample(t0, s0, v.uv); }
+@fragment fn fs_m1(v: VOut) -> @location(0) vec4<f32> { return textureSampleLevel(t0, s0, v.uv, 1.0); }\`;
+      const texStreams = [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }];
+      const pT0Ok = H.gpu3dPipelineCreate(90, encPipeline({
+        glslVs: glslTexVs, glslFs: glslTexFs, wgsl: wgslTexSample, wgslFs: 'fs_main',
+        textureBindings: [[0, 0, 'u_tex']], streams: texStreams,
+      }));
+      const pT1Ok = H.gpu3dPipelineCreate(91, encPipeline({
+        glslVs: glslTexVs, glslFs: glslTexM1Fs, wgsl: wgslTexSample, wgslFs: 'fs_m1',
+        textureBindings: [[0, 0, 'u_tex']], streams: texStreams,
+      }));
+      // Top-left (-1,+1)->uv(0,0), bottom-right (+1,-1)->uv(1,1)
+      const fsqUv = new Float32Array([
+        -1,  1, 0, 0,  -1, -1, 0, 1,   1, -1, 1, 1,
+        -1,  1, 0, 0,   1, -1, 1, 1,   1,  1, 1, 0,
+      ]);
+      H.gpu3dBufferCreate(90, 0, new Uint8Array(fsqUv.buffer));
+      H.gpu3dSamplerCreate(90, 0, 0, 0, 0, 0); // nearest
+      H.gpu3dSamplerCreate(91, 0, 0, 1, 2, 0); // linear + mip linear
+
+      const tb = new Uint8Array([255, 0, 0, 255,  255, 0, 0, 255,  0, 0, 255, 255,  0, 0, 255, 255]);
+      const srgbGray = new Uint8Array([128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255]);
+      const srgbHalf = new Uint8Array([255, 0, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255]);
+      const rg16 = new Uint16Array([f32ToF16(0.5), f32ToF16(0.75), f32ToF16(0.5), f32ToF16(0.75),
+                                    f32ToF16(0.5), f32ToF16(0.75), f32ToF16(0.5), f32ToF16(0.75)]);
+      const rgba16 = new Uint16Array([
+        f32ToF16(0.25), f32ToF16(0.5), f32ToF16(0.75), f32ToF16(1.0),
+        f32ToF16(0.25), f32ToF16(0.5), f32ToF16(0.75), f32ToF16(1.0),
+        f32ToF16(0.25), f32ToF16(0.5), f32ToF16(0.75), f32ToF16(1.0),
+        f32ToF16(0.25), f32ToF16(0.5), f32ToF16(0.75), f32ToF16(1.0),
+      ]);
+      const rgba32 = new Float32Array([
+        0.2, 0.4, 0.6, 1.0,  0.2, 0.4, 0.6, 1.0,
+        0.2, 0.4, 0.6, 1.0,  0.2, 0.4, 0.6, 1.0,
+      ]);
+      const tc1 = H.gpu3dTextureCreate(1, 2, 2, 0, true, tb);
+      const tc2 = H.gpu3dTextureCreate(2, 2, 2, 1, false, srgbGray);
+      const tc3 = H.gpu3dTextureCreate(3, 2, 2, 1, true, srgbHalf);
+      const tc4 = H.gpu3dTextureCreate(4, 2, 2, 2, true, new Uint8Array(rg16.buffer));
+      const tc5 = H.gpu3dTextureCreate(5, 2, 2, 3, true, new Uint8Array(rgba16.buffer));
+      const tc6RejMip = H.gpu3dTextureCreate(6, 2, 2, 6, true, new Uint8Array(rgba32.buffer));
+      const tc6 = H.gpu3dTextureCreate(6, 2, 2, 6, false, new Uint8Array(rgba32.buffer));
+      const tcBadLen = H.gpu3dTextureCreate(7, 2, 2, 0, false, tb.subarray(0, 12));
+      const tcBadId = H.gpu3dTextureCreate(4194304, 2, 2, 0, false, tb);
+
+      const r1 = H.gpu3dPassRun(90, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 1, 90]] }] }));
+      const r1m = H.gpu3dPassRun(91, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 91, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 1, 91]] }] }));
+      const r2 = H.gpu3dPassRun(92, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 2, 90]] }] }));
+      const r3m = H.gpu3dPassRun(93, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 91, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 3, 91]] }] }));
+      const r4 = H.gpu3dPassRun(94, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 4, 91]] }] }));
+      const r5 = H.gpu3dPassRun(95, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 5, 91]] }] }));
+      const r6 = H.gpu3dPassRun(96, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 6, 90]] }] }));
+      const r6RejLin = H.gpu3dPassRun(96, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 6, 91]] }] }));
+      const rBase0Rej = H.gpu3dPassRun(96, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE, 90]] }] }));
+      const rOverRej = H.gpu3dPassRun(96, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 4194304, 90]] }] }));
+
+      // 2D path must ignore/reject GPU3D_TEX_BASE (draws blank instead of sampling Gpu3dTexture).
+      const inst2d = new Float64Array(INST);
+      inst2d[0] = 0; inst2d[1] = 0; inst2d[2] = W; inst2d[3] = Hpx;
+      inst2d[20] = GPU3D_TEX_BASE + 1;
+      inst2d[32] = 0;
+      H.present(inst2d, 1, 0, 1, 0);
+      const px2d = await readCanvas(H, isWgpu, W, Hpx);
+      const twoDIsolated = pxAt(px2d, W, 32, 12)[0] < 32;
+
+      // Cross-slot sampler pairing & duplicate-sslot conflict validation (matches native pion_gpu.c).
+      const glslCrossFs = \`#version 300 es
+precision highp float;
+uniform sampler2D u_t0;
+uniform sampler2D u_t1;
+in vec2 v_uv;
+out vec4 o;
+void main() { o = vec4(texture(u_t0, v_uv).rgb, texture(u_t1, v_uv).a); }\`;
+      const wgslCross = \`
+@group(0) @binding(16) var t0: texture_2d<f32>;
+@group(0) @binding(17) var t1: texture_2d<f32>;
+@group(0) @binding(32) var s0: sampler;
+@group(0) @binding(33) var s1: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VOut {
+  var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); o.uv = uv; return o;
+}
+@fragment fn fs_cross(v: VOut) -> @location(0) vec4<f32> {
+  return vec4<f32>(textureSample(t0, s1, v.uv).rgb, textureSample(t1, s0, v.uv).a);
+}\`;
+      const wgslShared = \`
+@group(0) @binding(16) var t0: texture_2d<f32>;
+@group(0) @binding(17) var t1: texture_2d<f32>;
+@group(0) @binding(32) var s0: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VOut {
+  var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); o.uv = uv; return o;
+}
+@fragment fn fs_shared(v: VOut) -> @location(0) vec4<f32> {
+  return vec4<f32>(textureSample(t0, s0, v.uv).rgb, textureSample(t1, s0, v.uv).a);
+}\`;
+      const pCrossOk = H.gpu3dPipelineCreate(92, encPipeline({
+        glslVs: glslTexVs, glslFs: glslCrossFs, wgsl: wgslCross, wgslFs: 'fs_cross',
+        textureBindings: [[0, 1, 'u_t0'], [1, 0, 'u_t1']], streams: texStreams,
+      }));
+      const pSharedOk = H.gpu3dPipelineCreate(93, encPipeline({
+        glslVs: glslTexVs, glslFs: glslCrossFs, wgsl: wgslShared, wgslFs: 'fs_shared',
+        textureBindings: [[0, 0, 'u_t0'], [1, 0, 'u_t1']], streams: texStreams,
+      }));
+      // Draw binds (t0,s0,F32,nearest) + (t1,s1,RGBA8,linear), pipeline pairs (t0,s1) + (t1,s0) -> F32+linear rejected!
+      const crossBad = H.gpu3dPassRun(97, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 92, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 6, 90], [1, 1, GPU3D_TEX_BASE + 1, 91]] }] }));
+      // Draw binds (t0,s0,F32,linear) + (t1,s1,RGBA8,nearest), pipeline pairs (t0,s1) + (t1,s0) -> F32+nearest allowed!
+      const crossGood = H.gpu3dPassRun(97, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 92, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 6, 91], [1, 1, GPU3D_TEX_BASE + 1, 90]] }] }));
+      // Same sslot with conflicting sid rejected; same sslot with identical sid accepted.
+      const dupConflict = H.gpu3dPassRun(98, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 93, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 1, 90], [1, 0, GPU3D_TEX_BASE + 2, 91]] }] }));
+      const dupSame = H.gpu3dPassRun(98, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 93, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 1, 90], [1, 0, GPU3D_TEX_BASE + 2, 90]] }] }));
+
+      // WebGL2 UNPACK_ROW_LENGTH / UNPACK_SKIP_ROWS / UNPACK_SKIP_PIXELS save/zero/restore isolation.
+      let unpackIsolated = true;
+      if (!isWgpu) {
+        const gl = w.document.getElementById('c').getContext('webgl2');
+        const oldRL = gl.getParameter(gl.UNPACK_ROW_LENGTH);
+        const oldSR = gl.getParameter(gl.UNPACK_SKIP_ROWS);
+        const oldSP = gl.getParameter(gl.UNPACK_SKIP_PIXELS);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 4);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 1);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 1);
+        const tcSkip = H.gpu3dTextureCreate(8, 2, 2, 0, false, tb);
+        const keptRL = gl.getParameter(gl.UNPACK_ROW_LENGTH);
+        const keptSR = gl.getParameter(gl.UNPACK_SKIP_ROWS);
+        const keptSP = gl.getParameter(gl.UNPACK_SKIP_PIXELS);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, oldRL);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, oldSR);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, oldSP);
+        const rSkip = H.gpu3dPassRun(99, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 8, 90]] }] }));
+        unpackIsolated = tcSkip === 1 && keptRL === 4 && keptSR === 1 && keptSP === 1 && rSkip === 1;
+      }
+
+      const tBatch = await presentBatch(isWgpu ? [90, 91, 92, 93, 94, 95, 96, 97, 98] : [90, 91, 92, 93, 94, 95, 96, 97, 98, 99]);
+      const pTop = pxAt(tBatch.get(90), W, 32, 12);
+      const pBot = pxAt(tBatch.get(90), W, 32, 52);
+      const pMip = pxAt(tBatch.get(91), W, 32, 32);
+      const pSrgb = pxAt(tBatch.get(92), W, 32, 32);
+      const pSrgbM1 = pxAt(tBatch.get(93), W, 32, 32);
+      const pRg16 = pxAt(tBatch.get(94), W, 32, 32);
+      const pRgba16 = pxAt(tBatch.get(95), W, 32, 32);
+      const pRgba32 = pxAt(tBatch.get(96), W, 32, 32);
+      const pCross = pxAt(tBatch.get(97), W, 32, 32);
+      const pSharedTop = pxAt(tBatch.get(98), W, 32, 12);
+      const pSkipTop = isWgpu ? [255, 0, 0, 255] : pxAt(tBatch.get(99), W, 32, 12);
+      if (!isWgpu) H.gpu3dTextureDestroy(8);
+
+      // Destroy fails closed.
+      H.gpu3dTextureDestroy(1);
+      const r1AfterDel = H.gpu3dPassRun(90, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 1, 90]] }] }));
+
+      record('gap1b_backend_name_and_textures',
+        bname === expectName && pT0Ok === 1 && pT1Ok === 1 && pCrossOk === 1 && pSharedOk === 1 &&
+        tc1 === 1 && tc2 === 1 && tc3 === 1 && tc4 === 1 && tc5 === 1 &&
+        tc6RejMip === 0 && tc6 === 1 && tcBadLen === 0 && tcBadId === 0 &&
+        r1 === 1 && r1m === 1 && r2 === 1 && r3m === 1 && r4 === 1 && r5 === 1 && r6 === 1 &&
+        r6RejLin === 0 && rBase0Rej === 0 && rOverRej === 0 && r1AfterDel === 0 && twoDIsolated &&
+        crossBad === 0 && crossGood === 1 && dupConflict === 0 && dupSame === 1 && unpackIsolated &&
+        near(pTop, [255, 0, 0, 255], 6) && near(pBot, [0, 0, 255, 255], 6) &&
+        near(pMip, [128, 0, 128, 255], 8) &&
+        pSrgb[0] >= 48 && pSrgb[0] <= 64 &&
+        pSrgbM1[0] >= 118 && pSrgbM1[0] <= 138 &&
+        pRg16[0] >= 120 && pRg16[0] <= 136 && pRg16[1] >= 184 && pRg16[1] <= 198 &&
+        pRgba16[0] >= 58 && pRgba16[0] <= 70 && pRgba16[1] >= 120 && pRgba16[1] <= 136 && pRgba16[2] >= 184 && pRgba16[2] <= 198 &&
+        pRgba32[0] >= 45 && pRgba32[0] <= 58 && pRgba32[1] >= 96 && pRgba32[1] <= 108 && pRgba32[2] >= 146 && pRgba32[2] <= 160 &&
+        pCross[0] >= 45 && pCross[0] <= 58 && pCross[1] >= 96 && pCross[1] <= 108 && pCross[2] >= 146 && pCross[2] <= 160 &&
+        near(pSharedTop, [255, 0, 0, 255], 6) && near(pSkipTop, [255, 0, 0, 255], 6),
+        { bname, expectName, pT0Ok, pT1Ok, pCrossOk, pSharedOk, tc1, tc2, tc3, tc4, tc5, tc6RejMip, tc6, tcBadLen, tcBadId,
+          r1, r1m, r2, r3m, r4, r5, r6, r6RejLin, rBase0Rej, rOverRej, r1AfterDel, twoDIsolated,
+          crossBad, crossGood, dupConflict, dupSame, unpackIsolated,
+          pTop, pBot, pMip, pSrgb, pSrgbM1, pRg16, pRgba16, pRgba32, pCross, pSharedTop, pSkipTop }
+      );
+    }
+
+    // ---- Test 10: WebGL2 full GL state preservation (success + fail) & subsequent 2D rendering ----
+    if (!isWgpu) {
+      const cv = w.document.getElementById('c');
+      const gl = cv.getContext('webgl2');
+      const dFb = gl.createFramebuffer();
+      const rFb = gl.createFramebuffer();
+      const dRb = gl.createRenderbuffer();
+      const dVao = gl.createVertexArray();
+      const dVbo = gl.createBuffer();
+      const dEbo = gl.createBuffer();
+      const dUbo = gl.createBuffer();
+      const dUboIndexed = gl.createBuffer();
+      gl.bindBuffer(gl.UNIFORM_BUFFER, dUboIndexed);
+      gl.bufferData(gl.UNIFORM_BUFFER, new Uint8Array(512), gl.STATIC_DRAW);
+      const dTex0 = gl.createTexture();
+      const dTex2 = gl.createTexture();
+      const dSamp2 = gl.createSampler();
+      const dVs = gl.createShader(gl.VERTEX_SHADER);
+      gl.shaderSource(dVs, '#version 300 es\\nvoid main(){gl_Position=vec4(0.0,0.0,0.0,1.0);}');
+      gl.compileShader(dVs);
+      const dFs = gl.createShader(gl.FRAGMENT_SHADER);
+      gl.shaderSource(dFs, '#version 300 es\\nprecision highp float;out vec4 o;void main(){o=vec4(1.0);}');
+      gl.compileShader(dFs);
+      const dProg = gl.createProgram();
+      gl.attachShader(dProg, dVs); gl.attachShader(dProg, dFs); gl.linkProgram(dProg);
+      gl.deleteShader(dVs); gl.deleteShader(dFs);
+
+      const dFbTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, dFbTex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 8, 8);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dFb);
+      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, dFbTex, 0);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, rFb);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, dRb);
+      gl.bindVertexArray(dVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, dVbo);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, dEbo);
+      gl.bindBufferRange(gl.UNIFORM_BUFFER, 0, dUboIndexed, 256, 256);
+      gl.bindBuffer(gl.UNIFORM_BUFFER, dUbo);
+      gl.useProgram(dProg);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, dTex0);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, dTex2);
+      gl.bindSampler(2, dSamp2);
+      gl.viewport(1, 2, 30, 31);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(3, 4, 20, 21);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      gl.depthFunc(gl.GREATER);
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(1.5, 2.5);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.FRONT);
+      gl.frontFace(gl.CW);
+      gl.disable(gl.BLEND);
+      gl.blendEquationSeparate(gl.FUNC_SUBTRACT, gl.FUNC_REVERSE_SUBTRACT);
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.DST_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.colorMask(true, false, true, false);
+      gl.clearColor(0.1, 0.2, 0.3, 0.4);
+      gl.clearDepth(0.25);
+
+      const snap = () => {
+        const prevA = gl.getParameter(gl.ACTIVE_TEXTURE);
+        gl.activeTexture(gl.TEXTURE0);
+        const t0 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        gl.activeTexture(gl.TEXTURE2);
+        const t2 = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        const s2 = gl.getParameter(gl.SAMPLER_BINDING);
+        gl.activeTexture(prevA);
+        return {
+          drawFb: gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),
+          readFb: gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),
+          rb: gl.getParameter(gl.RENDERBUFFER_BINDING),
+          vao: gl.getParameter(gl.VERTEX_ARRAY_BINDING),
+          vbo: gl.getParameter(gl.ARRAY_BUFFER_BINDING),
+          ebo: gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING),
+          ubo: gl.getParameter(gl.UNIFORM_BUFFER_BINDING),
+          uboSlot0: gl.getIndexedParameter(gl.UNIFORM_BUFFER_BINDING, 0),
+          uboSlot0Start: gl.getIndexedParameter(gl.UNIFORM_BUFFER_START, 0),
+          uboSlot0Size: gl.getIndexedParameter(gl.UNIFORM_BUFFER_SIZE, 0),
+          prog: gl.getParameter(gl.CURRENT_PROGRAM),
+          activeTex: prevA,
+          t0, t2, s2,
+          viewport: Array.from(gl.getParameter(gl.VIEWPORT)),
+          scissorTest: gl.isEnabled(gl.SCISSOR_TEST),
+          scissorBox: Array.from(gl.getParameter(gl.SCISSOR_BOX)),
+          depthTest: gl.isEnabled(gl.DEPTH_TEST),
+          depthMask: gl.getParameter(gl.DEPTH_WRITEMASK),
+          depthFunc: gl.getParameter(gl.DEPTH_FUNC),
+          polyFill: gl.isEnabled(gl.POLYGON_OFFSET_FILL),
+          polyFactor: gl.getParameter(gl.POLYGON_OFFSET_FACTOR),
+          polyUnits: gl.getParameter(gl.POLYGON_OFFSET_UNITS),
+          cullFace: gl.isEnabled(gl.CULL_FACE),
+          cullMode: gl.getParameter(gl.CULL_FACE_MODE),
+          frontFace: gl.getParameter(gl.FRONT_FACE),
+          blend: gl.isEnabled(gl.BLEND),
+          blendEqRgb: gl.getParameter(gl.BLEND_EQUATION_RGB),
+          blendEqAlpha: gl.getParameter(gl.BLEND_EQUATION_ALPHA),
+          blendSrcRgb: gl.getParameter(gl.BLEND_SRC_RGB),
+          blendDstRgb: gl.getParameter(gl.BLEND_DST_RGB),
+          blendSrcAlpha: gl.getParameter(gl.BLEND_SRC_ALPHA),
+          blendDstAlpha: gl.getParameter(gl.BLEND_DST_ALPHA),
+          colorMask: Array.from(gl.getParameter(gl.COLOR_WRITEMASK)),
+          clearColor: Array.from(gl.getParameter(gl.COLOR_CLEAR_VALUE)).map((v) => Math.round(v * 100)),
+          clearDepth: Math.round(gl.getParameter(gl.DEPTH_CLEAR_VALUE) * 100),
+        };
+      };
+      const beforeState = snap();
+      const okPass = H.gpu3dPassRun(22, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 2, uniforms: [[0, 5]] }],
+      }));
+      const afterOkState = snap();
+      const okErr = gl.getError();
+      const failPass = H.gpu3dPassRun(22, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 8, first: 0, inst: 1, uniforms: [[0, 5]] }],
+      }));
+      const afterFailState = snap();
+      const failErr = gl.getError();
+      // Real finally-entering draw failure: 32-byte std140 UBO block bound to a 16-byte buffer triggers GL_INVALID_OPERATION inside drawArraysInstanced.
+      const glslBigUboVs = \`#version 300 es
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec4 a_col;
+layout(std140) uniform BigU { vec4 a; vec4 b; };
+out vec4 v_col;
+void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
+      const pBigGl = encPipeline({
+        glslVs: glslBigUboVs, glslFs: glslFsFlat,
+        uniformBlocks: [[0, 'BigU']],
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
+      });
+      const pBigGlOk = H.gpu3dPipelineCreate(61, pBigGl);
+      const uSmallGlOk = H.gpu3dBufferCreate(61, 3, new Uint8Array(new Float32Array([1, 2, 3, 4]).buffer));
+      const prime22 = H.gpu3dPassRun(22, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 2, uniforms: [[0, 5]] }],
+      }));
+      const failDrawLogStart = logs.length;
+      const failDrawPass = H.gpu3dPassRun(22, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 61, vbs: [7], count: 6, inst: 1, uniforms: [[0, 61]] }],
+      }));
+      const afterFailDrawState = snap();
+      const failDrawErr = gl.getError();
+      const failDrawLogged = logs.slice(failDrawLogStart).some((l) => /webgl2 gpu3d GL error at draw/i.test(l));
+      markExpectedLogsFrom(failDrawLogStart);
+      const afterFailDrawSample = H.gpu3dPassRun(4, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 22, 1]] }],
+      }));
+      const sameState = (a, b) => Object.keys(a).every((k) => {
+        const av = a[k], bv = b[k];
+        return Array.isArray(av) ? av.length === bv.length && av.every((x, i) => x === bv[i]) : av === bv;
+      });
+      // Restore neutral host GL state before verifying subsequent 2D rendering.
+      gl.disable(gl.SCISSOR_TEST); gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
+      gl.disable(gl.POLYGON_OFFSET_FILL); gl.disable(gl.CULL_FACE); gl.frontFace(gl.CCW);
+      gl.colorMask(true, true, true, true); gl.enable(gl.BLEND);
+      gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+      gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.activeTexture(gl.TEXTURE2); gl.bindSampler(2, null); gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, null);
+      gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, null); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+      gl.bindBuffer(gl.UNIFORM_BUFFER, null); gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.useProgram(null);
+      gl.deleteFramebuffer(dFb); gl.deleteFramebuffer(rFb); gl.deleteRenderbuffer(dRb); gl.deleteVertexArray(dVao);
+      gl.deleteBuffer(dVbo); gl.deleteBuffer(dEbo); gl.deleteBuffer(dUbo); gl.deleteBuffer(dUboIndexed);
+      gl.deleteTexture(dTex0); gl.deleteTexture(dTex2); gl.deleteTexture(dFbTex); gl.deleteSampler(dSamp2); gl.deleteProgram(dProg);
+
+      const post2d = await presentLayer(1);
+      const twoDOk = near(pxAt(post2d, W, 16, 16), [255, 0, 0, 255]) && near(pxAt(post2d, W, 44, 16), [0, 0, 255, 255]);
+      record('webgl2_state_preserved_and_2d_ok',
+        okPass === 1 && failPass === 0 && pBigGlOk === 1 && uSmallGlOk === 1 && prime22 === 1 &&
+        failDrawPass === 0 && failDrawLogged && afterFailDrawSample === 0 &&
+        okErr === gl.NO_ERROR && failErr === gl.NO_ERROR && failDrawErr === gl.NO_ERROR &&
+        beforeState.uboSlot0 === dUboIndexed && beforeState.uboSlot0Start === 256 && beforeState.uboSlot0Size === 256 &&
+        sameState(beforeState, afterOkState) && sameState(beforeState, afterFailState) && sameState(beforeState, afterFailDrawState) && twoDOk,
+        { okPass, failPass, pBigGlOk, uSmallGlOk, prime22, failDrawPass, failDrawLogged, afterFailDrawSample, okErr, failErr, failDrawErr, okMatch: sameState(beforeState, afterOkState), failMatch: sameState(beforeState, afterFailState), failDrawMatch: sameState(beforeState, afterFailDrawState), uboSlot0Start: afterFailDrawState.uboSlot0Start, uboSlot0Size: afterFailDrawState.uboSlot0Size, twoDOk }
+      );
+    }
+
+    // WebGL2 standard GL [-1, 1] depth, top-left origin, winding, point/frag coords, 2D/readback/shader/mesh topDown contract
+    if (!isWgpu) {
+      const cv = w.document.getElementById('c');
+      const gl = cv.getContext('webgl2');
+      // 1) Invalid buffer usage rejected (Vertex buffer as Index).
+      const badUsage = H.gpu3dPassRun(15, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 1, vbs: [1, 4], ib: 1, ibU32: false, count: 6, inst: 1, uniforms: [[0, 5]] }],
+      }));
+      record('reject_bad_buffer_usage', badUsage === 0, { badUsage });
+
+      // 2) Wrapper rejects shaders missing #version 300 es; accepts inline comment on #version line, block comment on next line, and no trailing newline.
+      const noVerRejected = H.gpu3dPipelineCreate(120, encPipeline({
+        glslVs: 'layout(location=0) in vec3 a_pos;\\nvoid main() { gl_Position = vec4(a_pos, 1.0); }',
+        glslFs: glslFsFlat,
+      }));
+      const commentVsOk = H.gpu3dPipelineCreate(121, encPipeline({
+        glslVs: '#version 300 es /* hdr */\\n/* multi\\nline */ layout(location=0) in vec3 a_pos;\\nlayout(location=1) in vec4 a_col;\\nout vec4 v_col;\\nvoid main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col; }',
+        glslFs: glslFsFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        hasDepth: true, depthTest: true, depthWrite: true, depthCompare: 2,
+      }));
+
+      // 3) Standard OpenGL [-1, 1] depth test (negative z in [-1, 0) unclipped and ordered correctly, z < -1 clipped).
+      const negZBaseVerts = new Float32Array([
+        // Left half: z = -0.5 red -> GL depth 0.25 (~64/255)
+        -1,  1, -0.5, 1, 0, 0, 1,  -1, -1, -0.5, 1, 0, 0, 1,   0, -1, -0.5, 1, 0, 0, 1,
+        -1,  1, -0.5, 1, 0, 0, 1,   0, -1, -0.5, 1, 0, 0, 1,   0,  1, -0.5, 1, 0, 0, 1,
+        // Right half: z = +0.5 green -> GL depth 0.75 (~191/255)
+         0,  1,  0.5, 0, 1, 0, 1,   0, -1,  0.5, 0, 1, 0, 1,   1, -1,  0.5, 0, 1, 0, 1,
+         0,  1,  0.5, 0, 1, 0, 1,   1, -1,  0.5, 0, 1, 0, 1,   1,  1,  0.5, 0, 1, 0, 1,
+        // Top-left patch: z = -0.9 yellow -> GL depth 0.05 (~13/255)
+        -1,  1, -0.9, 1, 1, 0, 1,  -1,  0.5, -0.9, 1, 1, 0, 1,  -0.5,  0.5, -0.9, 1, 1, 0, 1,
+        -1,  1, -0.9, 1, 1, 0, 1,  -0.5,  0.5, -0.9, 1, 1, 0, 1,  -0.5,  1, -0.9, 1, 1, 0, 1,
+        // Bottom-left patch: z = -1.2 white -> MUST be clipped outside [-1, 1]
+        -1, -0.5, -1.2, 1, 1, 1, 1,  -1, -1, -1.2, 1, 1, 1, 1,  -0.5, -1, -1.2, 1, 1, 1, 1,
+        -1, -0.5, -1.2, 1, 1, 1, 1,  -0.5, -1, -1.2, 1, 1, 1, 1,  -0.5, -0.5, -1.2, 1, 1, 1, 1,
+        // Full-screen mid plane drawn last: z = +0.2 cyan -> depth 0.60 (~153/255); occludes +0.5, NOT -0.5 / -0.9
+        -1,  1,  0.2, 0, 1, 1, 1,  -1, -1,  0.2, 0, 1, 1, 1,   1, -1,  0.2, 0, 1, 1, 1,
+        -1,  1,  0.2, 0, 1, 1, 1,   1, -1,  0.2, 0, 1, 1, 1,   1,  1,  0.2, 0, 1, 1, 1,
+      ]);
+      H.gpu3dBufferCreate(120, 0, new Uint8Array(negZBaseVerts.buffer));
+      const negZOk = H.gpu3dPassRun(120, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 121, vbs: [120], count: 30, inst: 1 }],
+      }));
+      const negZDepthOk = H.gpu3dPassRun(121, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 120, 1]] }],
+      }));
+      const negZRead = new Uint8Array(W * Hpx * 4);
+      const negZReadN = H.layerReadRgba(120, negZRead);
+      const negZDepthRead = new Uint8Array(W * Hpx * 4);
+      const negZDepthReadN = H.layerReadRgba(121, negZDepthRead);
+      record('webgl2_gl_depth_neg1_to_1',
+        noVerRejected === 0 && commentVsOk === 1 && negZOk === 1 && negZDepthOk === 1 &&
+        negZReadN === W * Hpx * 4 && negZDepthReadN === W * Hpx * 4 &&
+        near(pxAt(negZRead, W, 16, 40), [255, 0, 0, 255]) &&
+        near(pxAt(negZRead, W, 48, 32), [0, 255, 255, 255]) &&
+        near(pxAt(negZRead, W, 8, 8), [255, 255, 0, 255]) &&
+        near(pxAt(negZRead, W, 8, 56), [255, 0, 0, 255]) &&
+        Math.abs(pxAt(negZDepthRead, W, 16, 40)[0] - 64) <= 6 &&
+        Math.abs(pxAt(negZDepthRead, W, 8, 8)[0] - 13) <= 6 &&
+        Math.abs(pxAt(negZDepthRead, W, 48, 32)[0] - 153) <= 6,
+        {
+          noVerRejected, commentVsOk, negZOk, negZDepthOk,
+          left: pxAt(negZRead, W, 16, 40), right: pxAt(negZRead, W, 48, 32),
+          tl: pxAt(negZRead, W, 8, 8), bl: pxAt(negZRead, W, 8, 56),
+          dLeft: pxAt(negZDepthRead, W, 16, 40)[0], dTl: pxAt(negZDepthRead, W, 8, 8)[0], dRight: pxAt(negZDepthRead, W, 48, 32)[0],
+        }
+      );
+
+      // 4) Top-left origin parity suite: color/depth UV, Gpu3dTexture, viewport, scissor, gl_FragCoord.y, gl_PointCoord.y,
+      //    CCW/CW winding, 2D present(), layerReadRgba (RGBA8 + RGBA16F), shaderRun/meshDrawBatch sampling, and topDown reset.
+      const tbRBVerts = new Float32Array([
+        // Top half: red, z = -0.5 -> GL depth 0.25 (~64)
+        -1,  1, -0.5, 1, 0, 0, 1,  -1,  0, -0.5, 1, 0, 0, 1,   1,  0, -0.5, 1, 0, 0, 1,
+        -1,  1, -0.5, 1, 0, 0, 1,   1,  0, -0.5, 1, 0, 0, 1,   1,  1, -0.5, 1, 0, 0, 1,
+        // Bottom half: blue, z = +0.5 -> GL depth 0.75 (~191)
+        -1,  0,  0.5, 0, 0, 1, 1,  -1, -1,  0.5, 0, 0, 1, 1,   1, -1,  0.5, 0, 0, 1, 1,
+        -1,  0,  0.5, 0, 0, 1, 1,   1, -1,  0.5, 0, 0, 1, 1,   1,  0,  0.5, 0, 0, 1, 1,
+      ]);
+      const fsqSolidRed = new Float32Array([
+        -1, 1, 0, 1, 0, 0, 1,  -1, -1, 0, 1, 0, 0, 1,   1, -1, 0, 1, 0, 0, 1,
+        -1, 1, 0, 1, 0, 0, 1,   1, -1, 0, 1, 0, 0, 1,   1,  1, 0, 1, 0, 0, 1,
+      ]);
+      const fsqSolidGreen = new Float32Array([
+        -1, 1, 0, 0, 1, 0, 1,  -1, -1, 0, 0, 1, 0, 1,   1, -1, 0, 0, 1, 0, 1,
+        -1, 1, 0, 0, 1, 0, 1,   1, -1, 0, 0, 1, 0, 1,   1,  1, 0, 0, 1, 0, 1,
+      ]);
+      // Winding test: triangle 0 is CCW (TL->BL->BR, red), triangle 1 is CW (TL->TR->BR, green) in clip-space y-up.
+      const windVerts = new Float32Array([
+        -0.8,  0.8, 0, 1, 0, 0, 1,  -0.8, -0.8, 0, 1, 0, 0, 1,   0.8, -0.8, 0, 1, 0, 0, 1,
+        -0.8,  0.8, 0, 0, 1, 0, 1,   0.8,  0.8, 0, 0, 1, 0, 1,   0.8, -0.8, 0, 0, 1, 0, 1,
+      ]);
+      const ptVert = new Float32Array([0, 0, 0]);
+      H.gpu3dBufferCreate(122, 0, new Uint8Array(tbRBVerts.buffer));
+      H.gpu3dBufferCreate(123, 0, new Uint8Array(fsqSolidRed.buffer));
+      H.gpu3dBufferCreate(124, 0, new Uint8Array(fsqSolidGreen.buffer));
+      H.gpu3dBufferCreate(125, 0, new Uint8Array(windVerts.buffer));
+      H.gpu3dBufferCreate(126, 0, new Uint8Array(ptVert.buffer));
+      const pFragCoord = encPipeline({
+        glslVs: glslVsFlat,
+        glslFs: '#version 300 es\\nprecision highp float;\\nout vec4 o;\\nvoid main() { o = vec4(0.0, gl_FragCoord.y / 64.0, 0.0, 1.0); }',
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+      });
+      const ptSize = Math.min(32, (gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) || [1, 32])[1]);
+      const pPoint = encPipeline({
+        glslVs: '#version 300 es\\nlayout(location=0) in vec3 a_pos;\\nvoid main() { gl_Position = vec4(a_pos, 1.0); gl_PointSize = ' + ptSize.toFixed(1) + '; }',
+        glslFs: '#version 300 es\\nprecision highp float;\\nout vec4 o;\\nvoid main() { o = gl_PointCoord.y < 0.5 ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0); }',
+        streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
+        topology: 2,
+      });
+      const pCullCcw = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        cullMode: 2, frontFace: 0,
+      });
+      const pCullCw = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        cullMode: 2, frontFace: 1,
+      });
+      const pNoDepthFlat = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+      });
+      const pF16TopDown = encPipeline({
+        glslVs: glslVsFlat, glslFs: glslFsFlat,
+        streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+        colorFormat: 3,
+      });
+      const tlPipesOk = H.gpu3dPipelinesCreate(
+        new Int32Array([122, 123, 124, 125, 126]),
+        encBatch([pFragCoord, pPoint, pCullCcw, pCullCw, pNoDepthFlat])
+      );
+      const tlF16PipeOk = hasF16 ? H.gpu3dPipelineCreate(127, pF16TopDown) : 1;
+
+      const tlBaseOk = H.gpu3dPassRun(122, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 2, vbs: [122], count: 12, inst: 1 }],
+      }));
+      const tlColorSampleOk = H.gpu3dPassRun(123, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 122, 1]] }],
+      }));
+      const tlDepthSampleOk = H.gpu3dPassRun(124, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 122, 1]] }],
+      }));
+      const tlTexOk = H.gpu3dTextureCreate(122, 2, 2, 0, false, new Uint8Array([
+        255, 0, 0, 255,  255, 0, 0, 255,
+        0, 0, 255, 255,  0, 0, 255, 255,
+      ]));
+      const tlTexSampleOk = H.gpu3dPassRun(125, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, 20971520 + 122, 1]] }],
+      }));
+      const tlVpOk = H.gpu3dPassRun(126, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1], viewport: [0, 0, W / 2, Hpx / 2],
+        draws: [{ pipe: 126, vbs: [123], count: 6, inst: 1 }],
+      }));
+      const tlScOk = H.gpu3dPassRun(127, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1], viewport: [0, 0, W, Hpx],
+        draws: [{ pipe: 126, vbs: [124], count: 6, inst: 1, scissor: [W / 2, 0, W / 2, Hpx / 2] }],
+      }));
+      const tlFcOk = H.gpu3dPassRun(128, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 122, vbs: [123], count: 6, inst: 1 }],
+      }));
+      const tlPtOk = H.gpu3dPassRun(129, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 123, vbs: [126], count: 1, inst: 1 }],
+      }));
+      const tlCcwOk = H.gpu3dPassRun(130, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 124, vbs: [125], count: 6, inst: 1 }],
+      }));
+      const tlCwOk = H.gpu3dPassRun(131, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 125, vbs: [125], count: 6, inst: 1 }],
+      }));
+      const tlF16Ok = hasF16 ? H.gpu3dPassRun(132, W, Hpx, TGT_F16, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 127, vbs: [122], count: 12, inst: 1 }],
+      })) : 1;
+      const tlF16Read = new Uint8Array(W * Hpx * 4);
+      const tlF16ReadOk = !hasF16 || (
+        H.layerReadRgba(132, tlF16Read) === W * Hpx * 4 &&
+        near(pxAt(tlF16Read, W, 32, 12), [255, 0, 0, 255]) &&
+        near(pxAt(tlF16Read, W, 32, 52), [0, 0, 255, 255])
+      );
+      const tlBaseRead = new Uint8Array(W * Hpx * 4);
+      const tlBaseReadN = H.layerReadRgba(122, tlBaseRead);
+
+      // Sample topDown=true layer 122 from shaderRun & meshDrawBatch (both t0 color & t1 mask).
+      const shSampleCreated = H.shaderCreate(120, 'vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }', '');
+      const shSampleOk = H.shaderRun(120, 133, W, Hpx, new Float64Array(0), 0, new Int32Array([LAYER_TEX + 122]), 1, 0);
+      H.shaderDestroy(120);
+      const meshVerts = new Float32Array([0, 0, 0, 0,  0, Hpx, 0, 1,  W, Hpx, 1, 1,  W, 0, 1, 0]);
+      const meshIdx = new Int32Array([0, 1, 2, 0, 2, 3]);
+      const mkMeshCmd = (t0, t1, sel1r, tr, tg, tb) => {
+        const c = new Float32Array(24);
+        c[0] = 0; c[1] = 6; c[2] = 0; c[3] = t0; c[4] = t1; c[5] = 0; c[6] = 0; c[7] = 1;
+        c[8] = W / 2; c[9] = Hpx / 2; c[10] = 2 / W; c[11] = 2 / Hpx;
+        c[12] = sel1r; c[20] = tr; c[21] = tg; c[22] = tb;
+        return c;
+      };
+      const meshSampleOk = H.meshDrawBatch(134, W, Hpx, 1, meshVerts, 4, meshIdx, 6, mkMeshCmd(LAYER_TEX + 122, 0, 0, 1, 1, 1), 1);
+      const meshMaskOk = H.meshDrawBatch(135, W, Hpx, 1, meshVerts, 4, meshIdx, 6, mkMeshCmd(0, LAYER_TEX + 122, 1, 0, 1, 0), 1);
+
+      const tlBatch1 = await presentBatch([122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 133, 134, 135]);
+      H.gpu3dTextureDestroy(122);
+
+      // Non-3D overwrite resets L.topDown = false on layer 122 across layerUploadRgba, shaderRun, layerRender, meshDrawBatch.
+      const upBytes = new Uint8Array(W * Hpx * 4);
+      for (let y = 0; y < Hpx; y++) {
+        const c = y < Hpx / 2 ? [0, 255, 0, 255] : [255, 255, 0, 255];
+        for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          upBytes[i] = c[0]; upBytes[i + 1] = c[1]; upBytes[i + 2] = c[2]; upBytes[i + 3] = c[3];
+        }
+      }
+      const ovUpOk = H.layerUploadRgba(122, W, Hpx, upBytes);
+      const ovUpRead = new Uint8Array(W * Hpx * 4);
+      const ovUpReadN = H.layerReadRgba(122, ovUpRead);
+      const ovUpPres = await presentLayer(122);
+
+      H.gpu3dPassRun(122, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [122], count: 12, inst: 1 }] }));
+      H.shaderCreate(121, 'vec4 invar_frag(vec2 uv) { return uv.y < 0.5 ? vec4(0.0, 1.0, 1.0, 1.0) : vec4(1.0, 0.0, 1.0, 1.0); }', '');
+      const ovShOk = H.shaderRun(121, 122, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+      H.shaderDestroy(121);
+      const ovShRead = new Uint8Array(W * Hpx * 4);
+      const ovShReadN = H.layerReadRgba(122, ovShRead);
+      const ovShPres = await presentLayer(122);
+
+      const lrTopYellow = new Float64Array(INST);
+      lrTopYellow[0] = 0; lrTopYellow[1] = 0; lrTopYellow[2] = W; lrTopYellow[3] = Hpx / 2;
+      lrTopYellow[8] = 1; lrTopYellow[9] = 1; lrTopYellow[10] = 0; lrTopYellow[11] = 1;
+      lrTopYellow[16] = 0; lrTopYellow[17] = 0; lrTopYellow[18] = 1e9; lrTopYellow[19] = 1e9;
+      H.gpu3dPassRun(122, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [122], count: 12, inst: 1 }] }));
+      const ovLrOk = H.layerRender(122, W, Hpx, 1.0, lrTopYellow, 1);
+      const ovLrRead = new Uint8Array(W * Hpx * 4);
+      const ovLrReadN = H.layerReadRgba(122, ovLrRead);
+      const ovLrPres = await presentLayer(122);
+
+      H.gpu3dPassRun(122, W, Hpx, TGT_DEPTH, encPass({ clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [122], count: 12, inst: 1 }] }));
+      const meshTopVerts = new Float32Array([0, 0, 0, 0,  0, Hpx / 2, 0, 1,  W, Hpx / 2, 1, 1,  W, 0, 1, 0]);
+      const ovMeshOk = H.meshDrawBatch(122, W, Hpx, 1, meshTopVerts, 4, meshIdx, 6, mkMeshCmd(0, 0, 0, 0, 1, 0), 1);
+      const ovMeshRead = new Uint8Array(W * Hpx * 4);
+      const ovMeshReadN = H.layerReadRgba(122, ovMeshRead);
+      const ovMeshPres = await presentLayer(122);
+
+      const bBase = tlBatch1.get(122), bCol = tlBatch1.get(123), bDep = tlBatch1.get(124), bTex = tlBatch1.get(125);
+      const bVp = tlBatch1.get(126), bSc = tlBatch1.get(127), bFc = tlBatch1.get(128), bPt = tlBatch1.get(129);
+      const bCcw = tlBatch1.get(130), bCw = tlBatch1.get(131), bSh = tlBatch1.get(133), bMesh = tlBatch1.get(134), bMask = tlBatch1.get(135);
+      const ptOff = Math.max(2, Math.floor(ptSize * 0.25));
+      const topLeftOk =
+        tlPipesOk === 1 && tlF16PipeOk === 1 && tlBaseOk === 1 && tlColorSampleOk === 1 && tlDepthSampleOk === 1 &&
+        tlTexOk === 1 && tlTexSampleOk === 1 && tlVpOk === 1 && tlScOk === 1 && tlFcOk === 1 && tlPtOk === 1 &&
+        tlCcwOk === 1 && tlCwOk === 1 && tlF16Ok === 1 && tlF16ReadOk && tlBaseReadN === W * Hpx * 4 &&
+        shSampleCreated === 1 && shSampleOk === 1 && meshSampleOk === 1 && meshMaskOk === 1 &&
+        near(pxAt(bBase, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(bBase, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(tlBaseRead, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(tlBaseRead, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(bCol, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(bCol, W, 32, 52), [0, 0, 255, 255]) &&
+        Math.abs(pxAt(bDep, W, 32, 12)[0] - 64) <= 6 && Math.abs(pxAt(bDep, W, 32, 52)[0] - 191) <= 6 &&
+        near(pxAt(bTex, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(bTex, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(bVp, W, 16, 16), [255, 0, 0, 255]) && near(pxAt(bVp, W, 48, 16), [0, 0, 0, 255]) &&
+        near(pxAt(bVp, W, 16, 48), [0, 0, 0, 255]) && near(pxAt(bVp, W, 48, 48), [0, 0, 0, 255]) &&
+        near(pxAt(bSc, W, 48, 16), [0, 255, 0, 255]) && near(pxAt(bSc, W, 16, 16), [0, 0, 0, 255]) &&
+        near(pxAt(bSc, W, 16, 48), [0, 0, 0, 255]) && near(pxAt(bSc, W, 48, 48), [0, 0, 0, 255]) &&
+        pxAt(bFc, W, 32, 4)[1] < 40 && pxAt(bFc, W, 32, 59)[1] > 210 &&
+        near(pxAt(bPt, W, 32, 32 - ptOff), [255, 0, 0, 255]) && near(pxAt(bPt, W, 32, 32 + ptOff), [0, 0, 255, 255]) &&
+        near(pxAt(bCcw, W, 16, 48), [255, 0, 0, 255]) && near(pxAt(bCcw, W, 48, 16), [0, 0, 0, 255]) &&
+        near(pxAt(bCw, W, 48, 16), [0, 255, 0, 255]) && near(pxAt(bCw, W, 16, 48), [0, 0, 0, 255]) &&
+        near(pxAt(bSh, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(bSh, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(bMesh, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(bMesh, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(bMask, W, 32, 12), [0, 255, 0, 255]) && near(pxAt(bMask, W, 32, 52), [0, 0, 0, 255]) &&
+        ovUpOk === 1 && ovUpReadN === W * Hpx * 4 &&
+        near(pxAt(ovUpRead, W, 32, 12), [0, 255, 0, 255]) && near(pxAt(ovUpRead, W, 32, 52), [255, 255, 0, 255]) &&
+        near(pxAt(ovUpPres, W, 32, 12), [0, 255, 0, 255]) && near(pxAt(ovUpPres, W, 32, 52), [255, 255, 0, 255]) &&
+        ovShOk === 1 && ovShReadN === W * Hpx * 4 &&
+        near(pxAt(ovShRead, W, 32, 12), [0, 255, 255, 255]) && near(pxAt(ovShRead, W, 32, 52), [255, 0, 255, 255]) &&
+        near(pxAt(ovShPres, W, 32, 12), [0, 255, 255, 255]) && near(pxAt(ovShPres, W, 32, 52), [255, 0, 255, 255]) &&
+        ovLrOk === 1 && ovLrReadN === W * Hpx * 4 &&
+        near(pxAt(ovLrRead, W, 32, 12), [255, 255, 0, 255]) && pxAt(ovLrRead, W, 32, 52)[3] === 0 &&
+        near(pxAt(ovLrPres, W, 32, 12), [255, 255, 0, 255]) && near(pxAt(ovLrPres, W, 32, 52), [0, 0, 0, 255]) &&
+        ovMeshOk === 1 && ovMeshReadN === W * Hpx * 4 &&
+        near(pxAt(ovMeshRead, W, 32, 12), [0, 255, 0, 255]) && pxAt(ovMeshRead, W, 32, 52)[3] === 0 &&
+        near(pxAt(ovMeshPres, W, 32, 12), [0, 255, 0, 255]) && near(pxAt(ovMeshPres, W, 32, 52), [0, 0, 0, 255]);
+      record('webgl2_top_left_color_and_depth_uv', topLeftOk, {
+        tlPipesOk, tlF16PipeOk, tlBaseOk, tlColorSampleOk, tlDepthSampleOk, tlTexOk, tlTexSampleOk,
+        tlVpOk, tlScOk, tlFcOk, tlPtOk, tlCcwOk, tlCwOk, tlF16Ok, tlF16ReadOk,
+        shSampleCreated, shSampleOk, meshSampleOk, meshMaskOk,
+        baseTop: pxAt(bBase, W, 32, 12), baseBot: pxAt(bBase, W, 32, 52),
+        readTop: pxAt(tlBaseRead, W, 32, 12), readBot: pxAt(tlBaseRead, W, 32, 52),
+        colTop: pxAt(bCol, W, 32, 12), colBot: pxAt(bCol, W, 32, 52),
+        depTop: pxAt(bDep, W, 32, 12)[0], depBot: pxAt(bDep, W, 32, 52)[0],
+        texTop: pxAt(bTex, W, 32, 12), texBot: pxAt(bTex, W, 32, 52),
+        vpTl: pxAt(bVp, W, 16, 16), vpTr: pxAt(bVp, W, 48, 16), vpBl: pxAt(bVp, W, 16, 48), vpBr: pxAt(bVp, W, 48, 48),
+        scTr: pxAt(bSc, W, 48, 16), scTl: pxAt(bSc, W, 16, 16), scBl: pxAt(bSc, W, 16, 48), scBr: pxAt(bSc, W, 48, 48),
+        fcTopG: pxAt(bFc, W, 32, 4)[1], fcBotG: pxAt(bFc, W, 32, 59)[1],
+        ptSize, ptTop: pxAt(bPt, W, 32, 32 - ptOff), ptBot: pxAt(bPt, W, 32, 32 + ptOff),
+        ccwBl: pxAt(bCcw, W, 16, 48), ccwTr: pxAt(bCcw, W, 48, 16),
+        cwTr: pxAt(bCw, W, 48, 16), cwBl: pxAt(bCw, W, 16, 48),
+        shTop: pxAt(bSh, W, 32, 12), shBot: pxAt(bSh, W, 32, 52),
+        meshTop: pxAt(bMesh, W, 32, 12), meshBot: pxAt(bMesh, W, 32, 52),
+        maskTop: pxAt(bMask, W, 32, 12), maskBot: pxAt(bMask, W, 32, 52),
+        ovUpOk, ovUpReadTop: pxAt(ovUpRead, W, 32, 12), ovUpPresTop: pxAt(ovUpPres, W, 32, 12),
+        ovShOk, ovShReadTop: pxAt(ovShRead, W, 32, 12), ovShPresTop: pxAt(ovShPres, W, 32, 12),
+        ovLrOk, ovLrReadTop: pxAt(ovLrRead, W, 32, 12), ovLrReadBot: pxAt(ovLrRead, W, 32, 52), ovLrPresBot: pxAt(ovLrPres, W, 32, 52),
+        ovMeshOk, ovMeshReadTop: pxAt(ovMeshRead, W, 32, 12), ovMeshReadBot: pxAt(ovMeshRead, W, 32, 52), ovMeshPresBot: pxAt(ovMeshPres, W, 32, 52),
+      });
+
+      // 5) P1 regressions: non-3D bottom-up layer sampled by 3D pass, and 1x hasCc=false 3D scissor preserve over bottom-up layer.
+      const rbBytes = new Uint8Array(W * Hpx * 4);
+      for (let y = 0; y < Hpx; y++) {
+        const c = y < Hpx / 2 ? [255, 0, 0, 255] : [0, 0, 255, 255];
+        for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          rbBytes[i] = c[0]; rbBytes[i + 1] = c[1]; rbBytes[i + 2] = c[2]; rbBytes[i + 3] = c[3];
+        }
+      }
+      // 5a) shaderRun bottom-up source -> 3D sample v=0.2 (red) / v=0.8 (blue), source stays upright in 2D & readback.
+      const shSrcCreated = H.shaderCreate(122, 'vec4 invar_frag(vec2 uv) { return uv.y < 0.5 ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0); }', '');
+      const shSrcOk = H.shaderRun(122, 136, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+      const sampleShOk = H.gpu3dPassRun(137, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 136, 1]] }],
+      }));
+      const src136Read = new Uint8Array(W * Hpx * 4);
+      const src136ReadN = H.layerReadRgba(136, src136Read);
+      const out137Read = new Uint8Array(W * Hpx * 4);
+      const out137ReadN = H.layerReadRgba(137, out137Read);
+      // 5b) layerUploadRgba bottom-up source -> 3D sample (also under masked colorMask + scissor to prove blit ignores caller mask/scissor).
+      const upSrcOk = H.layerUploadRgba(138, W, Hpx, rbBytes);
+      const prevCm = gl.getParameter(gl.COLOR_WRITEMASK);
+      const prevScEn = gl.isEnabled(gl.SCISSOR_TEST);
+      const prevScBox = gl.getParameter(gl.SCISSOR_BOX);
+      gl.colorMask(true, false, true, false);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, 0, 4, 4);
+      const sampleUpOk = H.gpu3dPassRun(139, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 138, 1]] }],
+      }));
+      const postCm = gl.getParameter(gl.COLOR_WRITEMASK);
+      const postScEn = gl.isEnabled(gl.SCISSOR_TEST);
+      const postScBox = gl.getParameter(gl.SCISSOR_BOX);
+      const dirtyStateRestored =
+        postCm[0] === true && postCm[1] === false && postCm[2] === true && postCm[3] === false &&
+        postScEn === true &&
+        postScBox[0] === 0 && postScBox[1] === 0 && postScBox[2] === 4 && postScBox[3] === 4;
+      gl.colorMask(prevCm[0], prevCm[1], prevCm[2], prevCm[3]);
+      if (prevScEn) gl.enable(gl.SCISSOR_TEST);
+      else gl.disable(gl.SCISSOR_TEST);
+      gl.scissor(prevScBox[0], prevScBox[1], prevScBox[2], prevScBox[3]);
+      const src138Read = new Uint8Array(W * Hpx * 4);
+      const src138ReadN = H.layerReadRgba(138, src138Read);
+      const out139Read = new Uint8Array(W * Hpx * 4);
+      const out139ReadN = H.layerReadRgba(139, out139Read);
+
+      const buSampleBatch = await presentBatch([136, 137, 138, 139]);
+      const p136 = buSampleBatch.get(136), p137 = buSampleBatch.get(137);
+      const p138 = buSampleBatch.get(138), p139 = buSampleBatch.get(139);
+      // v=0.2 -> y=13, v=0.8 -> y=51
+      record('webgl2_non3d_bottom_up_sampled_by_3d',
+        shSrcCreated === 1 && shSrcOk === 1 && sampleShOk === 1 && upSrcOk === 1 && sampleUpOk === 1 &&
+        dirtyStateRestored &&
+        src136ReadN === W * Hpx * 4 && out137ReadN === W * Hpx * 4 &&
+        src138ReadN === W * Hpx * 4 && out139ReadN === W * Hpx * 4 &&
+        near(pxAt(out137Read, W, 32, 13), [255, 0, 0, 255]) && near(pxAt(out137Read, W, 32, 51), [0, 0, 255, 255]) &&
+        near(pxAt(p137, W, 32, 13), [255, 0, 0, 255]) && near(pxAt(p137, W, 32, 51), [0, 0, 255, 255]) &&
+        near(pxAt(src136Read, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(src136Read, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p136, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(p136, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(out139Read, W, 32, 13), [255, 0, 0, 255]) && near(pxAt(out139Read, W, 32, 51), [0, 0, 255, 255]) &&
+        near(pxAt(p139, W, 32, 13), [255, 0, 0, 255]) && near(pxAt(p139, W, 32, 51), [0, 0, 255, 255]) &&
+        near(pxAt(src138Read, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(src138Read, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p138, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(p138, W, 32, 52), [0, 0, 255, 255]),
+        {
+          shSrcOk, sampleShOk, upSrcOk, sampleUpOk, dirtyStateRestored,
+          postCm: Array.from(postCm), postScEn, postScBox: Array.from(postScBox),
+          s136ReadTop: pxAt(src136Read, W, 32, 12), s136PresTop: pxAt(p136, W, 32, 12),
+          o137ReadTop: pxAt(out137Read, W, 32, 13), o137ReadBot: pxAt(out137Read, W, 32, 51),
+          o137PresTop: pxAt(p137, W, 32, 13), o137PresBot: pxAt(p137, W, 32, 51),
+          s138ReadTop: pxAt(src138Read, W, 32, 12), s138PresTop: pxAt(p138, W, 32, 12),
+          o139ReadTop: pxAt(out139Read, W, 32, 13), o139ReadBot: pxAt(out139Read, W, 32, 51),
+          o139PresTop: pxAt(p139, W, 32, 13), o139PresBot: pxAt(p139, W, 32, 51),
+        }
+      );
+
+      // 5c) layerUploadRgba bottom-up target -> 1x hasCc=false 3D pass with left-half scissor green & zero-draw preserve pass.
+      const presUpOk = H.layerUploadRgba(140, W, Hpx, rbBytes);
+      const presPassOk = H.gpu3dPassRun(140, W, Hpx, 0, encPass({
+        clearColor: null,
+        viewport: [0, 0, W, Hpx],
+        draws: [{ pipe: 126, vbs: [124], count: 6, inst: 1, scissor: [0, 0, W / 2, Hpx] }],
+      }));
+      const pres140Read = new Uint8Array(W * Hpx * 4);
+      const pres140ReadN = H.layerReadRgba(140, pres140Read);
+
+      const noopUpOk = H.layerUploadRgba(141, W, Hpx, rbBytes);
+      const noopPassOk = H.gpu3dPassRun(141, W, Hpx, 0, encPass({ clearColor: null, draws: [] }));
+      const noop141Read = new Uint8Array(W * Hpx * 4);
+      const noop141ReadN = H.layerReadRgba(141, noop141Read);
+
+      const presBatch = await presentBatch([140, 141]);
+      const p140 = presBatch.get(140), p141 = presBatch.get(141);
+      record('webgl2_non3d_bottom_up_3d_preserve_scissor',
+        presUpOk === 1 && presPassOk === 1 && pres140ReadN === W * Hpx * 4 &&
+        noopUpOk === 1 && noopPassOk === 1 && noop141ReadN === W * Hpx * 4 &&
+        near(pxAt(pres140Read, W, 16, 16), [0, 255, 0, 255]) && near(pxAt(pres140Read, W, 16, 48), [0, 255, 0, 255]) &&
+        near(pxAt(pres140Read, W, 48, 12), [255, 0, 0, 255]) && near(pxAt(pres140Read, W, 48, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p140, W, 16, 16), [0, 255, 0, 255]) && near(pxAt(p140, W, 16, 48), [0, 255, 0, 255]) &&
+        near(pxAt(p140, W, 48, 12), [255, 0, 0, 255]) && near(pxAt(p140, W, 48, 52), [0, 0, 255, 255]) &&
+        near(pxAt(noop141Read, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(noop141Read, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p141, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(p141, W, 32, 52), [0, 0, 255, 255]),
+        {
+          presUpOk, presPassOk, noopUpOk, noopPassOk,
+          r140L: pxAt(pres140Read, W, 16, 16), r140RT: pxAt(pres140Read, W, 48, 12), r140RB: pxAt(pres140Read, W, 48, 52),
+          p140L: pxAt(p140, W, 16, 16), p140RT: pxAt(p140, W, 48, 12), p140RB: pxAt(p140, W, 48, 52),
+          r141T: pxAt(noop141Read, W, 32, 12), r141B: pxAt(noop141Read, W, 32, 52),
+          p141T: pxAt(p141, W, 32, 12), p141B: pxAt(p141, W, 32, 52),
+        }
+      );
+
+      // 5d) Fresh shaderRun(mipmaps=true) targets (never sampled as 3D input first) -> 1x TGT_MIPMAPS hasCc=false preserve.
+      const mipShOk = H.shaderRun(122, 142, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 2);
+      const mipPassOk = H.gpu3dPassRun(142, W, Hpx, TGT_MIPMAPS, encPass({
+        clearColor: null,
+        viewport: [0, 0, W, Hpx],
+        draws: [{ pipe: 126, vbs: [124], count: 6, inst: 1, scissor: [0, 0, W / 2, Hpx] }],
+      }));
+      const mip142Read = new Uint8Array(W * Hpx * 4);
+      const mip142ReadN = H.layerReadRgba(142, mip142Read);
+
+      const mipNoopShOk = H.shaderRun(122, 143, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 2);
+      H.shaderDestroy(122);
+      const mipNoopPassOk = H.gpu3dPassRun(143, W, Hpx, TGT_MIPMAPS, encPass({ clearColor: null, draws: [] }));
+      const mip143Read = new Uint8Array(W * Hpx * 4);
+      const mip143ReadN = H.layerReadRgba(143, mip143Read);
+
+      const mipBatch = await presentBatch([142, 143]);
+      const p142 = mipBatch.get(142), p143 = mipBatch.get(143);
+      record('webgl2_shader_mipmap_preserve_scissor',
+        mipShOk === 1 && mipPassOk === 1 && mip142ReadN === W * Hpx * 4 &&
+        mipNoopShOk === 1 && mipNoopPassOk === 1 && mip143ReadN === W * Hpx * 4 &&
+        near(pxAt(mip142Read, W, 16, 16), [0, 255, 0, 255]) && near(pxAt(mip142Read, W, 16, 48), [0, 255, 0, 255]) &&
+        near(pxAt(mip142Read, W, 48, 12), [255, 0, 0, 255]) && near(pxAt(mip142Read, W, 48, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p142, W, 16, 16), [0, 255, 0, 255]) && near(pxAt(p142, W, 16, 48), [0, 255, 0, 255]) &&
+        near(pxAt(p142, W, 48, 12), [255, 0, 0, 255]) && near(pxAt(p142, W, 48, 52), [0, 0, 255, 255]) &&
+        near(pxAt(mip143Read, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(mip143Read, W, 32, 52), [0, 0, 255, 255]) &&
+        near(pxAt(p143, W, 32, 12), [255, 0, 0, 255]) && near(pxAt(p143, W, 32, 52), [0, 0, 255, 255]),
+        {
+          mipShOk, mipPassOk, mipNoopShOk, mipNoopPassOk,
+          r142L: pxAt(mip142Read, W, 16, 16), r142RT: pxAt(mip142Read, W, 48, 12), r142RB: pxAt(mip142Read, W, 48, 52),
+          p142L: pxAt(p142, W, 16, 16), p142RT: pxAt(p142, W, 48, 12), p142RB: pxAt(p142, W, 48, 52),
+          r143T: pxAt(mip143Read, W, 32, 12), r143B: pxAt(mip143Read, W, 32, 52),
+          p143T: pxAt(p143, W, 32, 12), p143B: pxAt(p143, W, 32, 52),
+        }
+      );
+    } else {
+      const badUsage = H.gpu3dPassRun(15, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 1, vbs: [1, 4], ib: 1, ibU32: false, count: 6, inst: 1, uniforms: [[0, 5]] }],
+      }));
+      record('reject_bad_buffer_usage', badUsage === 0, { badUsage });
+    }
+
+    // Reuse already-initialized WebGPU device to verify createCommandEncoder throw invalidates depth synchronously.
+    if (isWgpu) {
+      const dev = w.__lastDevice;
+      if (dev && typeof dev.createCommandEncoder === 'function') {
+        const writeOk = H.gpu3dPassRun(27, W, Hpx, TGT_DEPTH, encPass({
+          clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+        }));
+        const sampleBefore = H.gpu3dPassRun(28, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1], draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 27, 1]] }],
+        }));
+        const origCreateEnc = dev.createCommandEncoder.bind(dev);
+        dev.createCommandEncoder = () => { throw new Error('synthetic encoder OOM'); };
+        let threwOut = false;
+        let passRes = -1;
+        const throwLogStart = logs.length;
+        try {
+          passRes = H.gpu3dPassRun(27, W, Hpx, TGT_DEPTH, encPass({
+            clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+          }));
+        } catch { threwOut = true; }
+        dev.createCommandEncoder = origCreateEnc;
+        markExpectedLogsFrom(throwLogStart);
+        const sampleAfterNoAwait = H.gpu3dPassRun(28, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1], draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 27, 1]] }],
+        }));
+        const recoverOk = H.gpu3dPassRun(27, W, Hpx, TGT_DEPTH, encPass({
+          clearColor: [0, 0, 0, 1], clearDepth: 1.0, draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+        }));
+        const sampleRecover = H.gpu3dPassRun(28, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1], draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 27, 1]] }],
+        }));
+        capChecks.push({
+          name: 'wgpu_pass_throw_invalidates_depth_and_recovers',
+          ok: writeOk === 1 && sampleBefore === 1 && !threwOut && passRes === 0 && sampleAfterNoAwait === 0 && recoverOk === 1 && sampleRecover === 1,
+          detail: { writeOk, sampleBefore, threwOut, passRes, sampleAfterNoAwait, recoverOk, sampleRecover },
+        });
+        mark('cap-gates:wgpu_pass_throw_invalidates_depth_and_recovers');
+      } else {
+        capChecks.push({ name: 'wgpu_pass_throw_invalidates_depth_and_recovers', ok: false, detail: { hasDev: !!dev } });
+      }
+    }
+
+    H.gpu3dReset();
+    const afterReset = H.gpu3dPassRun(9, W, Hpx, 0, encPass({
+      clearColor: [0, 0, 0, 1],
+      draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 3, 1]] }],
+    }));
+    record('reset_invalidates_handles', afterReset === 0, { afterReset });
+
+    // Wait briefly so any async WebGPU validation scopes settle before finishing!
+    if (isWgpu) { await readCanvas(H, true, CW, CH); await new Promise((r) => setTimeout(r, 30)); }
+    const scopeErrs = logs.filter((l, i) => !expectedLogIndices.has(i) && /scope error|WGSL error|pass error|batch rolled back/i.test(l));
+    record('zero_async_gpu_errors', errors.length === 0 && scopeErrs.length === 0, { errors, scopeErrs });
+
+    f.remove();
+    return { mode, actualBackend, caps, checks, capChecks, logs, errors, pipes: isWgpu ? pipesSaid(w) : '' };
+  }
+
+  async function runWgpuRejectProbeGate() {
+    mark('cap-gates:load-probe-true');
+    // Share the 2nd WebGPU iframe with the masked float32-filterable check so CI stays within its timeout
+    // without paying for a 3rd cold SwiftShader WebGPU device initialization.
+    const f = await loadIframe('/iframe-wrap?INVAR_WEB_BACKEND=webgpu&INVAR_WEBGPU_TIMEOUT_MS=45000&REJECT_PROBE=1&MASK_F32_FILTER=1');
+    const w = f.contentWindow;
+    const H = w.__mbhost;
+    let capsDuringPending = -1;
+    const logs = [];
+    const origLog = H.log;
+    if (origLog) H.log = (s) => { logs.push(String(s)); origLog(s); };
+    w.addEventListener('invar:backend', (ev) => {
+      if (ev && ev.detail && ev.detail.backend === 'webgpu') {
+        capsDuringPending = H.gpu3dCaps();
+        setTimeout(() => { if (typeof w.__releaseProbe === 'function') w.__releaseProbe(); }, 20);
+      }
+    });
+    await H.renderInitAsync(64, 64, 1, { warmPipelines: 'none' });
+    const actual = H.backendKind();
+    let rejCheck;
+    let nf32Check;
+    if (actual !== 'webgpu') {
+      rejCheck = { name: 'wgpu_depth_resolve_cap_reject_stays_zero', ok: false, detail: { actual } };
+      nf32Check = { name: 'wgpu_no_float32_filterable_rgba32f_nearest', ok: false, detail: { actual } };
+    } else {
+      await waitUntil(() => logs.some((l) => /depth resolve 4x unavailable/i.test(l)), 15000, 15);
+      const capsAfter = H.gpu3dCaps();
+      const probeIntercepted = !!w.__probeIntercepted;
+      const logged = logs.some((l) => /depth resolve 4x unavailable/i.test(l));
+      rejCheck = {
+        name: 'wgpu_depth_resolve_cap_reject_stays_zero',
+        ok: probeIntercepted && (capsDuringPending & CAP_DEPTH_RESOLVE_4X) === 0 && (capsAfter & CAP_DEPTH_RESOLVE_4X) === 0 && logged,
+        detail: { probeIntercepted, capsDuringPending, capsAfter, logged },
+      };
+      mark('cap-gates:wgpu_depth_resolve_cap_reject_stays_zero');
+
+      const nf32LogStart = logs.length;
+      const devHasF32 = !!(w.__lastDevice && w.__lastDevice.features && w.__lastDevice.features.has('float32-filterable'));
+      const bname = H.gpu3dBackendName();
+      const fsq = new Float32Array([-1, 1, 0, 0, -1, -1, 0, 1, 1, -1, 1, 1, -1, 1, 0, 0, 1, -1, 1, 1, 1, 1, 1, 0]);
+      H.gpu3dBufferCreate(1, 0, new Uint8Array(fsq.buffer));
+      H.gpu3dSamplerCreate(1, 0, 0, 0, 0, 0); // nearest
+      H.gpu3dSamplerCreate(2, 0, 0, 1, 2, 0); // linear
+      const wgsl = \`
+@group(0) @binding(16) var t0: texture_2d<f32>;
+@group(0) @binding(32) var s0: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VOut {
+  var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); o.uv = uv; return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return textureSample(t0, s0, v.uv); }\`;
+      const pipeOk = H.gpu3dPipelineCreate(1, encPipeline({
+        wgsl, wgslFs: 'fs_main', textureBindings: [[0, 0, 'u_tex']],
+        streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
+      }));
+      const f32Data = new Float32Array([0.2, 0.4, 0.6, 1.0, 0.2, 0.4, 0.6, 1.0, 0.2, 0.4, 0.6, 1.0, 0.2, 0.4, 0.6, 1.0]);
+      const texOk = H.gpu3dTextureCreate(1, 2, 2, 6, false, new Uint8Array(f32Data.buffer));
+      const linRej = H.gpu3dPassRun(1, 64, 64, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 1, vbs: [1], count: 6, inst: 1, textures: [[0, 0, 20971521, 2]] }] }));
+      const runOk = H.gpu3dPassRun(1, 64, 64, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 1, vbs: [1], count: 6, inst: 1, textures: [[0, 0, 20971521, 1]] }] }));
+      const inst = new Float64Array(INST);
+      setLayerImage(inst, 0, 0, 64, 64, 1);
+      let out = null;
+      let lastPres = '';
+      lastPres = String(await presentCompiled(w, H, () => H.present(inst, 1, 0, 0, 0)));
+      const shown = wgpuShown(H, lastPres);
+      const pipes = pipesSaid(w);
+      if (shown) out = await readCanvas(H, true, 64, 64);
+      await new Promise((r) => setTimeout(r, 30));
+      const px = pxAt(out, 64, 32, 32);
+      const nf32Logs = logs.slice(nf32LogStart);
+      const noScopeErr = !nf32Logs.some((l) => /scope error|unfilterable variant error/i.test(l));
+      nf32Check = {
+        name: 'wgpu_no_float32_filterable_rgba32f_nearest',
+        ok: shown && !!w.__f32Masked && !devHasF32 && bname === 'webgpu' && pipeOk === 1 && texOk === 1 && linRej === 0 && runOk === 1 &&
+            noScopeErr && px[0] >= 45 && px[0] <= 58 && px[1] >= 96 && px[1] <= 108 && px[2] >= 146 && px[2] <= 160,
+        detail: { f32Masked: !!w.__f32Masked, devHasF32, bname, pipeOk, texOk, linRej, runOk, noScopeErr, lastPres, shown, pipes, gotOut: !!out, backendNow: H.backendKind(), capsNow: H.gpu3dCaps(), px, logs: nf32Logs },
+      };
+      mark('cap-gates:wgpu_no_float32_filterable_rgba32f_nearest');
+    }
+    f.remove();
+    return { rejCheck, nf32Check };
+  }
+
+  async function runWebgl2HalfFloatGate() {
+    mark('cap-gates:load-half-float');
+    const f = await loadIframe('/iframe?INVAR_WEB_BACKEND=webgl2');
+    const w = f.contentWindow;
+    const H = w.__mbhost;
+    const origGetCtx = w.HTMLCanvasElement.prototype.getContext;
+    let maskedFloat = false;
+    let hasNativeHalfFloat = false;
+    let wrapHit = false;
+    w.HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+      const ctx = origGetCtx.call(this, type, ...args);
+      if (type === 'webgl2' && ctx && !ctx.__halfFloatWrapped) {
+        ctx.__halfFloatWrapped = true;
+        wrapHit = true;
+        const origExt = ctx.getExtension.bind(ctx);
+        const hasRealFloat = !!origExt('EXT_color_buffer_float');
+        hasNativeHalfFloat = !!origExt('EXT_color_buffer_half_float');
+        if (hasRealFloat) {
+          maskedFloat = true;
+          ctx.getExtension = (n) => {
+            if (n === 'EXT_color_buffer_float') return null;
+            if (n === 'EXT_color_buffer_half_float') return {};
+            return origExt(n);
+          };
+        }
+      }
+      return ctx;
+    };
+    H.renderInit(64, 64, 1);
+    const caps = H.gpu3dCaps();
+    const q = new Float32Array([-1, 1, 0,  -1, -1, 0,  1, -1, 0,  -1, 1, 0,  1, -1, 0,  1, 1, 0]);
+    H.gpu3dBufferCreate(1, 0, new Uint8Array(q.buffer));
+    const pF16 = encPipeline({
+      glslVs: '#version 300 es\\nlayout(location=0) in vec3 a_pos;\\nvoid main(){gl_Position=vec4(a_pos,1.0);}',
+      glslFs: '#version 300 es\\nprecision highp float;\\nout vec4 o;\\nvoid main(){o=vec4(0.0,1.0,0.0,1.0);}',
+      streams: [{ stride: 12, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }] }],
+      colorFormat: 3,
+    });
+    const pipeOk = H.gpu3dPipelineCreate(1, pF16);
+    const runOk = H.gpu3dPassRun(1, 64, 64, TGT_F16, encPass({
+      clearColor: [0, 0, 0, 1], draws: [{ pipe: 1, vbs: [1], count: 6, inst: 1 }],
+    }));
+    const inst = new Float64Array(INST);
+    setLayerImage(inst, 0, 0, 64, 64, 1);
+    H.present(inst, 1, 0, 0, 0);
+    const f16Px = await readCanvas(H, false, 64, 64);
+    const px = pxAt(f16Px, 64, 32, 32);
+    const modeLabel = maskedFloat ? 'masked-float-to-half-float' : (hasNativeHalfFloat ? 'native-half-float' : 'no-float-ext');
+    mark('cap-gates:webgl2_half_float_only_f16_target');
+    f.remove();
+    return {
+      name: 'webgl2_half_float_only_f16_target',
+      ok: wrapHit && (maskedFloat || hasNativeHalfFloat) && (caps & CAP_FLOAT) !== 0 && pipeOk === 1 && runOk === 1 && near(px, [0, 255, 0, 255]),
+      detail: { modeLabel, wrapHit, maskedFloat, hasNativeHalfFloat, caps, pipeOk, runOk, px },
+    };
+  }
+
+  (async () => {
+    const capChecks = [];
+    const safeRun = async (mode, fn) => {
+      try { return await fn(); }
+      catch (e) { return { mode, fatal: String(e && e.stack || e), checks: [], capChecks: [], logs: [], errors: [String(e)] }; }
+    };
+    let resolveWgpuInit;
+    const wgpuInitDone = new Promise((r) => { resolveWgpuInit = r; });
+    const [wgpuLane, glLane] = await Promise.all([
+      (async () => {
+        const res = await safeRun('webgpu', () => runBackendSuite('webgpu', resolveWgpuInit)).finally(resolveWgpuInit);
+        // Run the 2nd WebGPU iframe (probe-reject + masked float32-filterable) right after the
+        // main WebGPU suite finishes so both lanes stay balanced after wgpuInitDone.
+        let rejCheck, nf32Check;
+        try { ({ rejCheck, nf32Check } = await runWgpuRejectProbeGate()); }
+        catch (e) {
+          const err = String(e && e.stack || e);
+          rejCheck = { name: 'wgpu_depth_resolve_cap_reject_stays_zero', ok: false, detail: { err } };
+          nf32Check = { name: 'wgpu_no_float32_filterable_rgba32f_nearest', ok: false, detail: { err } };
+        }
+        return { res, rejCheck, nf32Check };
+      })(),
+      (async () => {
+        // Wait for the WebGPU iframe to finish cold renderInitAsync before spawning WebGL2 so
+        // the two iframes do not race each other for SwiftShader during startup.
+        await wgpuInitDone;
+        const res = await safeRun('webgl2', () => runBackendSuite('webgl2'));
+        let hfCheck;
+        try { hfCheck = await runWebgl2HalfFloatGate(); }
+        catch (e) { hfCheck = { name: 'webgl2_half_float_only_f16_target', ok: false, detail: { err: String(e && e.stack || e) } }; }
+        return { res, hfCheck };
+      })(),
+    ]);
+    if (wgpuLane.res.capChecks) capChecks.push(...wgpuLane.res.capChecks);
+    capChecks.push(wgpuLane.rejCheck);
+    capChecks.push(wgpuLane.nf32Check);
+    capChecks.push(glLane.hfCheck);
+    const results = [
+      wgpuLane.res,
+      glLane.res,
+      { mode: 'cap-gates', actualBackend: 'mixed', caps: 0, checks: capChecks, logs: [], errors: [] },
+    ];
+    const ok = results.every((r) => !r.fatal && r.checks.length > 0 && r.checks.every((c) => c.ok));
+    await fetch('/result', { method: 'POST', body: JSON.stringify({ ok, results }) });
+  })();
+})();
+</script>
+</body>
+</html>`;
+
+async function main() {
+  const chromeBin = findChromeBinary();
+  let resolveResult, rejectResult;
+  const resultPromise = new Promise((res, rej) => { resolveResult = res; rejectResult = rej; });
+  const tStart = Date.now();
+  let lastStep = 'starting-server';
+  const stepLog = [];
+
+  const server = http.createServer((req, res) => {
+    const rawUrl = req.url || '/';
+    const qIdx = rawUrl.indexOf('?');
+    const u = qIdx >= 0 ? rawUrl.slice(0, qIdx) : rawUrl;
+    if (u === '/progress') {
+      const qs = qIdx >= 0 ? new URLSearchParams(rawUrl.slice(qIdx + 1)) : null;
+      const s = qs && qs.get('s');
+      if (s) {
+        lastStep = s;
+        const line = `+${Date.now() - tStart}ms ${s}`;
+        stepLog.push(line);
+        if (process.env.GPU3D_TRACE === '1') console.error('TRACE ' + line);
+        if (stepLog.length > 40) stepLog.shift();
+      }
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (u === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(MAIN_HTML);
+      return;
+    }
+    if (u === '/iframe') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(IFRAME_HTML);
+      return;
+    }
+    if (u === '/iframe-wrap') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(IFRAME_WRAP_HTML);
+      return;
+    }
+    if (u === '/host.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(fs.readFileSync(HOST_JS_PATH));
+      return;
+    }
+    if (u === '/host_webgpu.js') {
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
+      res.end(fs.readFileSync(HOST_WEBGPU_JS_PATH));
+      return;
+    }
+    if (u === '/result' && req.method === 'POST') {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('ok');
+        try { resolveResult(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+        catch (e) { rejectResult(e); }
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'invar-gpu3d-web-'));
+  const isHeadlessShell = path.basename(chromeBin).includes('headless');
+  const args = [
+    ...(isHeadlessShell ? [] : ['--headless=new']),
+    '--enable-unsafe-webgpu',
+    '--use-gl=angle',
+    ...(process.platform === 'darwin'
+      ? ['--use-angle=metal']
+      : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
+    ...(process.platform === 'linux'
+      ? ['--enable-features=Vulkan', '--use-vulkan=swiftshader', '--disable-dev-shm-usage']
+      : []),
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    `--user-data-dir=${userDataDir}`,
+    `http://127.0.0.1:${port}/`,
+  ];
+  const child = spawn(chromeBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const stderrChunks = [];
+  child.stderr.on('data', (d) => stderrChunks.push(d));
+  const timeoutMs = Number(process.env.WEB_SHADER_TIMEOUT_MS || 60000);
+  const timer = setTimeout(() => {
+    const stderrTail = Buffer.concat(stderrChunks).toString('utf8').slice(-2000).trim();
+    const msg = [
+      `Timeout after ${timeoutMs}ms waiting for Chrome gpu3d test (lastStep=${lastStep})`,
+      stepLog.length ? 'Recent steps:\n  ' + stepLog.slice(-15).join('\n  ') : '',
+      stderrTail ? 'Chrome stderr:\n' + stderrTail : '',
+    ].filter(Boolean).join('\n');
+    rejectResult(new Error(msg));
+  }, timeoutMs);
+
+  let report;
+  try {
+    report = await resultPromise;
+  } finally {
+    clearTimeout(timer);
+    try { child.kill('SIGTERM'); } catch {}
+    server.close();
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+  }
+  const elapsedMs = Date.now() - tStart;
+
+  if (JSON_MODE) {
+    console.log(JSON.stringify({ ...report, elapsedMs }, null, 2));
+  } else {
+    for (const r of report.results) {
+      console.log(`\n[${r.mode}] actualBackend=${r.actualBackend || 'error'} caps=0x${(r.caps || 0).toString(16)}`);
+      if (r.fatal) console.log(`  FATAL: ${r.fatal}`);
+      if (r.pipes) console.log(`  2D pipelines: ${r.pipes}`);
+      for (const c of r.checks) {
+        console.log(`  ${c.ok ? 'PASS' : 'FAIL'} ${c.name}${c.ok ? '' : ' ' + JSON.stringify(c.detail)}`);
+      }
+      if (r.logs && r.logs.length) console.log('  logs:', r.logs);
+    }
+    console.log(`\nElapsed: ${elapsedMs}ms`);
+    if (!report.ok) {
+      const stderrTail = Buffer.concat(stderrChunks).toString('utf8').slice(-2000).trim();
+      if (stderrTail) console.log('\nChrome stderr:\n' + stderrTail);
+    }
+  }
+  process.exit(report.ok ? 0 : 1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

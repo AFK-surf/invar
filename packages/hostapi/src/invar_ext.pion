@@ -266,12 +266,17 @@ struct Gpu3dHooks {
   mut buffer_create : (Int, Int, Bytes) -> Bool
   mut buffer_update : (Int, Int, Bytes) -> Bool
   mut buffer_destroy : (Int) -> Unit
+  mut texture_create : (Int, Int, Int, Int, Bool, Bytes) -> Bool
+  mut texture_destroy : (Int) -> Unit
   mut sampler_create : (Int, Int, Int, Int, Int, Int) -> Bool
   mut sampler_destroy : (Int) -> Unit
   mut pipeline_create : (Int, Bytes) -> Bool
+  mut pipelines_create : Option[(Array[Int], Bytes) -> Bool]
+  mut batch_group_set : (Int) -> Unit
   mut pipeline_destroy : (Int) -> Unit
   mut pass_run : (Int, Int, Int, Int, Bytes) -> Bool
   mut reset : () -> Unit
+  mut backend_name : () -> String
 }
 
 struct MicHooks {
@@ -468,12 +473,17 @@ fn gpu3d_hooks_noop() -> Gpu3dHooks {
     buffer_create: fn(_, _, _) { false },
     buffer_update: fn(_, _, _) { false },
     buffer_destroy: noop_unit_int,
+    texture_create: fn(_, _, _, _, _, _) { false },
+    texture_destroy: noop_unit_int,
     sampler_create: fn(_, _, _, _, _, _) { false },
     sampler_destroy: noop_unit_int,
     pipeline_create: fn(_, _) { false },
+    pipelines_create: None,
+    batch_group_set: noop_unit_int,
     pipeline_destroy: noop_unit_int,
     pass_run: fn(_, _, _, _, _) { false },
     reset: noop_unit,
+    backend_name: fn() { "" },
   }
 }
 
@@ -558,6 +568,23 @@ let midi_hooks : MidiHooks = midi_hooks_noop()
 /// `3 << 22 = 12582912` stays strictly inside IEEE-754 f32 exact integer range (`<= 2^24`).
 pub let layer_tex_base : Int = 12582912
 
+/// Base texture id for sampled depth attachments of `ShaderTarget`s (`layer_depth_tex_base + id`).
+/// `4 << 22 = 16777216`, strictly disjoint from `layer_tex_base`. For 3D `Gpu3dDrawCall.textures`
+/// 32-bit `Int` handles only; never enters 2D UI `f32` instance buffers.
+pub let layer_depth_tex_base : Int = 16777216
+
+/// Base texture id for standalone immutable 3D textures (`gpu3d_tex_base + id`).
+/// `5 << 22 = 20971520`, strictly disjoint from `layer_tex_base` and `layer_depth_tex_base`.
+/// For 3D `Gpu3dDrawCall.textures` 32-bit `Int` handles only; never enters 2D UI `f32` instance buffers.
+pub let gpu3d_tex_base : Int = 20971520
+
+/// Pixel format codes for `gpu3d_texture_create` (1:1 with `MB_GPU3D_FMT_*`).
+pub let gpu3d_fmt_rgba8_unorm : Int = 0
+pub let gpu3d_fmt_rgba8_unorm_srgb : Int = 1
+pub let gpu3d_fmt_rg16_float : Int = 2
+pub let gpu3d_fmt_rgba16_float : Int = 3
+pub let gpu3d_fmt_rgba32_float : Int = 6
+
 /// Flag bit for `shader_run`: request an `RGBA16F` half-float offscreen target texture
 /// when supported by the GPU (falling back gracefully to 8-bit RGBA when unavailable).
 pub let shader_flag_float16 : Int = 1
@@ -576,6 +603,9 @@ pub let gpu3d_cap_supported : Int = 1
 pub let gpu3d_cap_msaa_4x : Int = 2
 pub let gpu3d_cap_float_targets : Int = 4
 pub let gpu3d_cap_float_msaa : Int = 8
+pub let gpu3d_cap_depth_sample : Int = 16
+pub let gpu3d_cap_depth_resolve_4x : Int = 32
+pub let gpu3d_cap_bgra8_targets : Int = 64
 
 /// Target attachment flags passed to `gpu3d_pass_run`.
 pub let gpu3d_target_float16 : Int = 1
@@ -794,17 +824,39 @@ pub fn set_gpu3d_hooks(
   pipeline_destroy : (Int) -> Unit,
   pass_run : (Int, Int, Int, Int, Bytes) -> Bool,
   reset : () -> Unit,
+  pipelines_create~ : Option[(Array[Int], Bytes) -> Bool] = None,
+  batch_group_set~ : Option[(Int) -> Unit] = None,
+  texture_create~ : Option[(Int, Int, Int, Int, Bool, Bytes) -> Bool] = None,
+  texture_destroy~ : Option[(Int) -> Unit] = None,
+  backend_name~ : Option[() -> String] = None,
 ) -> Unit {
   gpu3d_hooks.caps = caps
   gpu3d_hooks.buffer_create = buffer_create
   gpu3d_hooks.buffer_update = buffer_update
   gpu3d_hooks.buffer_destroy = buffer_destroy
+  gpu3d_hooks.texture_create = match texture_create {
+    Some(f) => f
+    None => fn(_, _, _, _, _, _) { false }
+  }
+  gpu3d_hooks.texture_destroy = match texture_destroy {
+    Some(f) => f
+    None => noop_unit_int
+  }
   gpu3d_hooks.sampler_create = sampler_create
   gpu3d_hooks.sampler_destroy = sampler_destroy
   gpu3d_hooks.pipeline_create = pipeline_create
+  gpu3d_hooks.pipelines_create = pipelines_create
+  gpu3d_hooks.batch_group_set = match batch_group_set {
+    Some(f) => f
+    None => noop_unit_int
+  }
   gpu3d_hooks.pipeline_destroy = pipeline_destroy
   gpu3d_hooks.pass_run = pass_run
   gpu3d_hooks.reset = reset
+  gpu3d_hooks.backend_name = match backend_name {
+    Some(f) => f
+    None => fn() { "" }
+  }
 }
 
 /// Resets 3D pass GPU hooks to no-ops (also called automatically by `set_host_ext`).
@@ -814,12 +866,17 @@ pub fn reset_gpu3d_hooks() -> Unit {
   gpu3d_hooks.buffer_create = n.buffer_create
   gpu3d_hooks.buffer_update = n.buffer_update
   gpu3d_hooks.buffer_destroy = n.buffer_destroy
+  gpu3d_hooks.texture_create = n.texture_create
+  gpu3d_hooks.texture_destroy = n.texture_destroy
   gpu3d_hooks.sampler_create = n.sampler_create
   gpu3d_hooks.sampler_destroy = n.sampler_destroy
   gpu3d_hooks.pipeline_create = n.pipeline_create
+  gpu3d_hooks.pipelines_create = n.pipelines_create
+  gpu3d_hooks.batch_group_set = n.batch_group_set
   gpu3d_hooks.pipeline_destroy = n.pipeline_destroy
   gpu3d_hooks.pass_run = n.pass_run
   gpu3d_hooks.reset = n.reset
+  gpu3d_hooks.backend_name = n.backend_name
 }
 
 /// Saves the currently installed 3D pass GPU hooks so a test harness can restore them after `set_host_ext`.
@@ -829,12 +886,17 @@ pub fn save_gpu3d_hooks() -> Unit {
     buffer_create: gpu3d_hooks.buffer_create,
     buffer_update: gpu3d_hooks.buffer_update,
     buffer_destroy: gpu3d_hooks.buffer_destroy,
+    texture_create: gpu3d_hooks.texture_create,
+    texture_destroy: gpu3d_hooks.texture_destroy,
     sampler_create: gpu3d_hooks.sampler_create,
     sampler_destroy: gpu3d_hooks.sampler_destroy,
     pipeline_create: gpu3d_hooks.pipeline_create,
+    pipelines_create: gpu3d_hooks.pipelines_create,
+    batch_group_set: gpu3d_hooks.batch_group_set,
     pipeline_destroy: gpu3d_hooks.pipeline_destroy,
     pass_run: gpu3d_hooks.pass_run,
     reset: gpu3d_hooks.reset,
+    backend_name: gpu3d_hooks.backend_name,
   })
 }
 
@@ -846,12 +908,17 @@ pub fn restore_gpu3d_hooks() -> Unit {
   gpu3d_hooks.buffer_create = saved.buffer_create
   gpu3d_hooks.buffer_update = saved.buffer_update
   gpu3d_hooks.buffer_destroy = saved.buffer_destroy
+  gpu3d_hooks.texture_create = saved.texture_create
+  gpu3d_hooks.texture_destroy = saved.texture_destroy
   gpu3d_hooks.sampler_create = saved.sampler_create
   gpu3d_hooks.sampler_destroy = saved.sampler_destroy
   gpu3d_hooks.pipeline_create = saved.pipeline_create
+  gpu3d_hooks.pipelines_create = saved.pipelines_create
+  gpu3d_hooks.batch_group_set = saved.batch_group_set
   gpu3d_hooks.pipeline_destroy = saved.pipeline_destroy
   gpu3d_hooks.pass_run = saved.pass_run
   gpu3d_hooks.reset = saved.reset
+  gpu3d_hooks.backend_name = saved.backend_name
 }
 
 /// Installs the active on-demand GPU layer RGBA readback hook alongside `HostExt`.
@@ -4346,6 +4413,61 @@ pub fn gpu3d_buffer_destroy(id : Int) -> Unit {
   }
 }
 
+fn gpu3d_tex_fmt_bpp(fmt_code : Int) -> Int {
+  match fmt_code {
+    0 => 4
+    1 => 4
+    2 => 4
+    3 => 8
+    6 => 16
+    _ => 0
+  }
+}
+
+/// Creates or replaces a standalone immutable 3D GPU texture under `id` (`1..4194303`).
+/// `fmt_code` must be one of `gpu3d_fmt_*`. `gpu3d_fmt_rgba32_float` does not support mipmaps.
+pub fn gpu3d_texture_create(
+  id : Int,
+  width : Int,
+  height : Int,
+  fmt_code : Int,
+  mipmaps : Bool,
+  data : Bytes,
+) -> Bool {
+  if id <= 0 || id >= 4194304 || width <= 0 || height <= 0 {
+    return false
+  }
+  let bpp = gpu3d_tex_fmt_bpp(fmt_code)
+  if bpp == 0 {
+    return false
+  }
+  if fmt_code == gpu3d_fmt_rgba32_float && mipmaps {
+    return false
+  }
+  let len = data.length()
+  if len <= 0 || len % bpp != 0 {
+    return false
+  }
+  let max_px = len / bpp
+  if max_px < height || max_px % height != 0 || max_px / height != width {
+    return false
+  }
+  (gpu3d_hooks.texture_create)(id, width, height, fmt_code, mipmaps, data)
+}
+
+/// Releases standalone 3D GPU texture `id` (`1..4194303`), if any.
+pub fn gpu3d_texture_destroy(id : Int) -> Unit {
+  if id > 0 && id < 4194304 {
+    (gpu3d_hooks.texture_destroy)(id)
+  }
+}
+
+/// Returns the active 3D GPU backend's canonical lowercase name (`"metal"`, `"d3d11"`,
+/// `"webgpu"`, `"webgl2"`), or `""` when no backend is active.
+pub fn gpu3d_backend_name() -> String {
+  (gpu3d_hooks.backend_name)()
+}
+
 /// Creates or replaces a 3D GPU sampler under `id` (`> 0`).
 pub fn gpu3d_sampler_create(
   id : Int,
@@ -4374,6 +4496,44 @@ pub fn gpu3d_pipeline_create(id : Int, desc : Bytes) -> Bool {
     return false
   }
   (gpu3d_hooks.pipeline_create)(id, desc)
+}
+
+/// Whether the active host installed a native batch pipeline creation hook.
+pub fn gpu3d_has_pipelines_create() -> Bool {
+  gpu3d_hooks.pipelines_create is Some(_)
+}
+
+/// Creates or replaces a batch of 3D GPU pipelines from a framed batch blob
+/// (`[i32 count][i32 len_0][desc_0]...`). Returns `false` when no batch hook is installed
+/// or when validation or compilation fails.
+pub fn gpu3d_pipelines_create(ids : Array[Int], batch_blob : Bytes) -> Bool {
+  guard gpu3d_hooks.pipelines_create is Some(f) else { return false }
+  let n = ids.length()
+  if n < 0 || n > 256 || batch_blob.length() < 4 {
+    return false
+  }
+  for id in ids {
+    if id <= 0 {
+      return false
+    }
+  }
+  let hdr_count = batch_blob[0].to_int() |
+  (batch_blob[1].to_int() << 8) |
+  (batch_blob[2].to_int() << 16) |
+  (batch_blob[3].to_int() << 24)
+  if hdr_count != n {
+    return false
+  }
+  if n == 0 && batch_blob.length() != 4 {
+    return false
+  }
+  f(ids, batch_blob)
+}
+
+/// Marks the start (`group_id > 0`) or end (`group_id <= 0`) of a multi-chunk atomic pipeline
+/// batch group so asynchronous hosts (WebGPU) roll back all chunks together if any chunk fails.
+pub fn gpu3d_batch_group_set(group_id : Int) -> Unit {
+  (gpu3d_hooks.batch_group_set)(group_id)
 }
 
 /// Releases 3D GPU pipeline `id` (`> 0`), if any.

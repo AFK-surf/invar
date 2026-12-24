@@ -301,3 +301,599 @@ test "corners_holds_unfollowing_scales_too_square_by_u" {
     )
   }
 }
+
+///|
+fn oac_has_lit_square(faults : Array[String]) -> Bool {
+  for f in faults {
+    if f.contains("lit square under the hand") {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn oac_has_drawn_color(t : Tester, col : Int64) -> Bool {
+  for r in t.drawn_rects() {
+    if r.4 == col {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn oac_strip_theme() -> () -> Theme {
+  fn() {
+    Theme::{
+      ..Theme::light(),
+      corner_ladder: [8.0, 16.0, 24.0, 32.0],
+      corner_fit: Some(paint::CornerFit::{ least: 8.0, most: 20.0, near: 4.0, far: 20.0 }),
+    }
+  }
+}
+
+///|
+fn oac_strip_seg(parent : view::View, w : Double, h : Double, name : String) -> Unit {
+  let hover_col = rgba(80, 84, 96, 255)
+  parent.box(fn(s : view::View) {
+    s
+    .width(.Is(Some(w)))
+    .height(.Is(Some(h)))
+    .radius(.Is(0.0))
+    .says(.Is(Some(view::said(.Button, label=name))))
+    .on_press(fn() { () })
+    .ground(.By(fn() { if s.pointed() { hover_col } else { 0L } }))
+    |> ignore
+  })
+  |> ignore
+}
+
+///|
+fn oac_strip_rule(parent : view::View, w~ : Double = 1.5) -> Unit {
+  parent.box(fn(r : view::View) {
+    r.width(.Is(Some(w))).height(.Is(Some(30.0))).ground(.Is(rgba(120, 120, 130, 255))) |> ignore
+  })
+  |> ignore
+}
+
+///|
+fn oac_assert_lit_square_rest_and_hover(
+  t : Tester,
+  hx : Double,
+  hy : Double,
+  hover_col : Int64,
+  label : String,
+) -> Unit {
+  t.frame()
+  oac_assert(
+    !oac_has_drawn_color(t, hover_col),
+    "expected no hover fill at rest for \{label}",
+  )
+  let rest = t.corner_faults()
+  oac_assert(
+    oac_has_lit_square(rest),
+    "expected lit square fault at rest for \{label}, got: \{rest.join(" | ")}",
+  )
+  t.move_to(hx, hy)
+  t.frame()
+  oac_assert(
+    oac_has_drawn_color(t, hover_col),
+    "expected hover fill at (\{hx}, \{hy}) for \{label}",
+  )
+  let hover = t.corner_faults()
+  oac_assert(
+    oac_has_lit_square(hover),
+    "expected lit square fault on hover for \{label}, got: \{hover.join(" | ")}",
+  )
+}
+
+///|
+test "corners_lit_square_clipped_horizontal_strip_exempt_and_controls" {
+  let theme = oac_strip_theme()
+  let hover_col = rgba(80, 84, 96, 255)
+
+  // 1) Clipped horizontal segmented capsule with 1.5pt hairlines (3px gap at u=2, distinguishing u=2 from unscaled u=1)
+  //    and nested non-clipping wrappers: 0 faults at rest and on verified hover at both u=1.0 and u=2.0.
+  for u in [1.0, 2.0] {
+    let t_clip = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(host : view::View) {
+          if u != 1.0 {
+            host.scale(u, about=.At(0.0, 0.0))
+          }
+          host.box(fn(pill : view::View) {
+            pill
+            .row(.Is(true))
+            .width(.Is(Some(223.0)))
+            .height(.Is(Some(30.0)))
+            .radius(.Is(15.0))
+            .clips(.Is(true))
+            .ground(.Is(rgba(30, 30, 36, 255)))
+            |> ignore
+            pill.box(fn(wrap_l : view::View) {
+              wrap_l.row(.Is(true)).height(.Is(Some(30.0))) |> ignore
+              oac_strip_seg(wrap_l, 60.0, 30.0, "Left")
+              oac_strip_rule(wrap_l, w=1.5)
+            })
+            |> ignore
+            oac_strip_seg(pill, 100.0, 30.0, "Middle")
+            pill.box(fn(wrap_r : view::View) {
+              wrap_r.row(.Is(true)).height(.Is(Some(30.0))) |> ignore
+              oac_strip_rule(wrap_r, w=1.5)
+              oac_strip_seg(wrap_r, 60.0, 30.0, "Right")
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      },
+      w=600.0,
+      h=200.0,
+      theme=theme,
+      corners_held=false,
+    )
+    t_clip.frame()
+    oac_assert(
+      !oac_has_drawn_color(t_clip, hover_col),
+      "expected no hover fill at rest for clipped horizontal strip (u=\{u})",
+    )
+    let rest_faults = t_clip.corner_faults()
+    oac_assert(
+      rest_faults.is_empty(),
+      "expected 0 faults for clipped horizontal strip (u=\{u}) at rest, got: \{rest_faults.join(" | ")}",
+    )
+    t_clip.move_to(111.5 * u, 15.0 * u)
+    t_clip.frame()
+    oac_assert(
+      oac_has_drawn_color(t_clip, hover_col),
+      "expected middle hover fill to be drawn for clipped horizontal strip (u=\{u})",
+    )
+    let hover_faults = t_clip.corner_faults()
+    oac_assert(
+      hover_faults.is_empty(),
+      "expected 0 faults for clipped horizontal strip (u=\{u}) on hover, got: \{hover_faults.join(" | ")}",
+    )
+    t_clip.dispose()
+  }
+
+  // 2) Negative: lone full-height square button floating inside a clipped rounded pill still faults.
+  let t_lone = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(pill : view::View) {
+        pill
+        .row(.Is(true))
+        .width(.Is(Some(220.0)))
+        .height(.Is(Some(30.0)))
+        .padding(.Is((60.0, 0.0, 60.0, 0.0)))
+        .radius(.Is(15.0))
+        .clips(.Is(true))
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        oac_strip_seg(pill, 100.0, 30.0, "Lone")
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_lone, 110.0, 15.0, hover_col, "lone button in clipped pill")
+  t_lone.dispose()
+
+  // 3) Negative: same-color non-interactive decorative filler boxes flanking a lone square button still fault.
+  let t_filler = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(pill : view::View) {
+        pill
+        .row(.Is(true))
+        .width(.Is(Some(220.0)))
+        .height(.Is(Some(30.0)))
+        .radius(.Is(15.0))
+        .clips(.Is(true))
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        pill.box(fn(fl : view::View) {
+          fl.width(.Is(Some(60.0))).height(.Is(Some(30.0))).ground(.Is(rgba(30, 30, 36, 255))) |> ignore
+        })
+        |> ignore
+        oac_strip_seg(pill, 100.0, 30.0, "LoneBetweenFillers")
+        pill.box(fn(fr : view::View) {
+          fr.width(.Is(Some(60.0))).height(.Is(Some(30.0))).ground(.Is(rgba(30, 30, 36, 255))) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_filler, 110.0, 15.0, hover_col, "same-color non-interactive filler boxes")
+  t_filler.dispose()
+
+  // 4) Negative: single-side-flush middle segment (top-flush only, shorter than pill) still faults.
+  let t_short = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(pill : view::View) {
+        pill
+        .row(.Is(true))
+        .width(.Is(Some(220.0)))
+        .height(.Is(Some(30.0)))
+        .radius(.Is(15.0))
+        .clips(.Is(true))
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        oac_strip_seg(pill, 60.0, 30.0, "Left")
+        oac_strip_seg(pill, 100.0, 24.0, "ShortMid")
+        oac_strip_seg(pill, 60.0, 30.0, "Right")
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_short, 110.0, 12.0, hover_col, "single-side-flush middle segment")
+  t_short.dispose()
+
+  // 5) Negative: clipped rounded vertical panel with an inset square row still faults.
+  let t_panel = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(panel : view::View) {
+        panel
+        .width(.Is(Some(240.0)))
+        .height(.Is(Some(120.0)))
+        .padding(.Is((16.0, 16.0, 16.0, 16.0)))
+        .radius(.Is(16.0))
+        .clips(.Is(true))
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        oac_strip_seg(panel, 208.0, 36.0, "Row")
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_panel, 120.0, 34.0, hover_col, "inset row in clipped vertical panel")
+  t_panel.dispose()
+
+  // 6) Negative: unclipped rounded horizontal container with 3 segments still faults.
+  let t_unclipped = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(bar : view::View) {
+        bar
+        .row(.Is(true))
+        .width(.Is(Some(220.0)))
+        .height(.Is(Some(30.0)))
+        .radius(.Is(15.0))
+        .clips(.Is(false))
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        oac_strip_seg(bar, 60.0, 30.0, "Left")
+        oac_strip_seg(bar, 100.0, 30.0, "Mid")
+        oac_strip_seg(bar, 60.0, 30.0, "Right")
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_unclipped, 110.0, 15.0, hover_col, "unclipped horizontal strip")
+  t_unclipped.dispose()
+
+  // 7) Negative: directional clip (down=true, clips_way != 0) leaves sides open and still faults.
+  let t_dir = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(bar : view::View) {
+        bar
+        .row(.Is(true))
+        .width(.Is(Some(220.0)))
+        .height(.Is(Some(30.0)))
+        .radius(.Is(15.0))
+        .clips(.Is(true), down=true)
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        oac_strip_seg(bar, 60.0, 30.0, "Left")
+        oac_strip_seg(bar, 100.0, 30.0, "Mid")
+        oac_strip_seg(bar, 60.0, 30.0, "Right")
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_dir, 110.0, 15.0, hover_col, "directional clip (down=true)")
+  t_dir.dispose()
+
+  // 8) Negative: extended clip (clips_past != 0) on strip still faults.
+  let t_past = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(bar : view::View) {
+        bar
+        .row(.Is(true))
+        .width(.Is(Some(220.0)))
+        .height(.Is(Some(30.0)))
+        .radius(.Is(15.0))
+        .clips(.Is(true))
+        .clips_past(.Is(4.0))
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        oac_strip_seg(bar, 60.0, 30.0, "Left")
+        oac_strip_seg(bar, 100.0, 30.0, "Mid")
+        oac_strip_seg(bar, 60.0, 30.0, "Right")
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_past, 110.0, 15.0, hover_col, "extended clips_past on strip")
+  t_past.dispose()
+
+  // 9) Negative: square clipping host directly wrapping a separate same-size rounded background (ct.ground != ct.node)
+  //    and the 3-segment row still faults.
+  let t_layered = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(host : view::View) {
+        host.width(.Is(Some(220.0))).height(.Is(Some(30.0))).clips(.Is(true)) |> ignore
+        host.box(fn(bg : view::View) {
+          bg
+          .over_at((Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+          .radius(.Is(8.0))
+          .ground(.Is(rgba(30, 30, 36, 255)))
+          |> ignore
+        })
+        |> ignore
+        host.box(fn(wrap : view::View) {
+          wrap.row(.Is(true)).width(.Is(Some(220.0))).height(.Is(Some(30.0))) |> ignore
+          oac_strip_seg(wrap, 60.0, 30.0, "Left")
+          oac_strip_seg(wrap, 100.0, 30.0, "Mid")
+          oac_strip_seg(wrap, 60.0, 30.0, "Right")
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_layered, 110.0, 15.0, hover_col, "square clipping host over layered rounded ground")
+  t_layered.dispose()
+
+  // 10) Negative: intermediate clipping wrapper shortening the middle segment vertically (clips_past(-8.0)) still faults.
+  let t_mid_clip = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(pill : view::View) {
+        pill
+        .row(.Is(true))
+        .width(.Is(Some(220.0)))
+        .height(.Is(Some(30.0)))
+        .radius(.Is(15.0))
+        .clips(.Is(true))
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        oac_strip_seg(pill, 60.0, 30.0, "Left")
+        pill.box(fn(wrap_m : view::View) {
+          wrap_m
+          .row(.Is(true))
+          .width(.Is(Some(100.0)))
+          .height(.Is(Some(30.0)))
+          .clips(.Is(true))
+          .clips_past(.Is(-8.0))
+          |> ignore
+          oac_strip_seg(wrap_m, 100.0, 30.0, "MidShortClipped")
+        })
+        |> ignore
+        oac_strip_seg(pill, 60.0, 30.0, "Right")
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_mid_clip, 110.0, 11.0, hover_col, "intermediate clips_past shortening middle")
+  t_mid_clip.dispose()
+
+  // 11) Negative: intermediate clipping wrapper shifted by drawn_off((0, 8)) with counter-shifted child still faults.
+  let t_mid_off = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(pill : view::View) {
+        pill
+        .row(.Is(true))
+        .width(.Is(Some(220.0)))
+        .height(.Is(Some(30.0)))
+        .radius(.Is(15.0))
+        .clips(.Is(true))
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        oac_strip_seg(pill, 60.0, 30.0, "Left")
+        pill.box(fn(wrap_m : view::View) {
+          wrap_m
+          .row(.Is(true))
+          .width(.Is(Some(100.0)))
+          .height(.Is(Some(30.0)))
+          .clips(.Is(true))
+          .drawn_off(.Is((0.0, 8.0)))
+          |> ignore
+          wrap_m.box(fn(s : view::View) {
+            s
+            .width(.Is(Some(100.0)))
+            .height(.Is(Some(30.0)))
+            .radius(.Is(0.0))
+            .drawn_off(.Is((0.0, -8.0)))
+            .says(.Is(Some(view::said(.Button, label="MidShifted"))))
+            .on_press(fn() { () })
+            .ground(.By(fn() { if s.pointed() { hover_col } else { 0L } }))
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        oac_strip_seg(pill, 60.0, 30.0, "Right")
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_mid_off, 110.0, 15.0, hover_col, "intermediate drawn_off clipping middle")
+  t_mid_off.dispose()
+
+  // 12) Negative: intermediate clipping wrappers hiding both outer neighbors (cut_across(0, 0)) still faults.
+  let t_side_cut = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(pill : view::View) {
+        pill
+        .row(.Is(true))
+        .width(.Is(Some(220.0)))
+        .height(.Is(Some(30.0)))
+        .radius(.Is(15.0))
+        .clips(.Is(true))
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        pill.box(fn(wrap_l : view::View) {
+          wrap_l
+          .row(.Is(true))
+          .width(.Is(Some(60.0)))
+          .height(.Is(Some(30.0)))
+          .clips(.Is(true))
+          .cut_across(.Is(Some((0.0, 0.0))))
+          |> ignore
+          oac_strip_seg(wrap_l, 60.0, 30.0, "LeftCut")
+        })
+        |> ignore
+        oac_strip_seg(pill, 100.0, 30.0, "Mid")
+        pill.box(fn(wrap_r : view::View) {
+          wrap_r
+          .row(.Is(true))
+          .width(.Is(Some(60.0)))
+          .height(.Is(Some(30.0)))
+          .clips(.Is(true))
+          .cut_across(.Is(Some((0.0, 0.0))))
+          |> ignore
+          oac_strip_seg(wrap_r, 60.0, 30.0, "RightCut")
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_side_cut, 110.0, 15.0, hover_col, "intermediate cut_across hiding neighbors")
+  t_side_cut.dispose()
+
+  // 13) Negative: NaN drawn_off on neighbor wrappers must not synthesize full-height neighbors via dmax/dmin.
+  let nan_v = 0.0 / 0.0
+  let t_nan = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(pill : view::View) {
+        pill
+        .row(.Is(true))
+        .width(.Is(Some(220.0)))
+        .height(.Is(Some(30.0)))
+        .radius(.Is(15.0))
+        .clips(.Is(true))
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        pill.box(fn(wrap_l : view::View) {
+          wrap_l
+          .row(.Is(true))
+          .width(.Is(Some(60.0)))
+          .height(.Is(Some(30.0)))
+          .drawn_off(.Is((0.0, nan_v)), exact=true)
+          |> ignore
+          oac_strip_seg(wrap_l, 60.0, 30.0, "LeftNaN")
+        })
+        |> ignore
+        oac_strip_seg(pill, 100.0, 30.0, "Mid")
+        pill.box(fn(wrap_r : view::View) {
+          wrap_r
+          .row(.Is(true))
+          .width(.Is(Some(60.0)))
+          .height(.Is(Some(30.0)))
+          .drawn_off(.Is((0.0, nan_v)), exact=true)
+          |> ignore
+          oac_strip_seg(wrap_r, 60.0, 30.0, "RightNaN")
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(t_nan, 110.0, 15.0, hover_col, "NaN drawn_off on neighbor wrappers")
+  t_nan.dispose()
+
+  // 14) Negative: non-interactive decorative fillers reading parent `pill.pointed_in()` (so `lit_ground()` is true
+  //     without `hit`) flanking a lone square button still fault at rest and on hover.
+  let t_pointed_filler = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(pill : view::View) {
+        pill
+        .row(.Is(true))
+        .width(.Is(Some(220.0)))
+        .height(.Is(Some(30.0)))
+        .radius(.Is(15.0))
+        .clips(.Is(true))
+        .ground(.Is(rgba(30, 30, 36, 255)))
+        |> ignore
+        pill.box(fn(fl : view::View) {
+          fl
+          .width(.Is(Some(60.0)))
+          .height(.Is(Some(30.0)))
+          .ground(.By(fn() { if pill.pointed_in() { rgba(30, 30, 36, 255) } else { 0L } }))
+          |> ignore
+        })
+        |> ignore
+        oac_strip_seg(pill, 100.0, 30.0, "LoneBetweenPointedFillers")
+        pill.box(fn(fr : view::View) {
+          fr
+          .width(.Is(Some(60.0)))
+          .height(.Is(Some(30.0)))
+          .ground(.By(fn() { if pill.pointed_in() { rgba(30, 30, 36, 255) } else { 0L } }))
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    theme=theme,
+    corners_held=false,
+  )
+  oac_assert_lit_square_rest_and_hover(
+    t_pointed_filler,
+    110.0,
+    15.0,
+    hover_col,
+    "non-interactive fillers reading parent pointed_in()",
+  )
+  t_pointed_filler.dispose()
+}

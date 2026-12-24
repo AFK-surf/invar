@@ -44,6 +44,7 @@ struct FieldPaintCache {
   // (the face its words were set in, EditorState's `words_face`: another as wide still drawn again)
   words_face : Int
   color : Int64
+  caret_width : Double
   ph_shown : Int64
   alpha : Double
   scale : Double
@@ -304,8 +305,9 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// said otherwise: read anew, its words kept; where it says nothing, `label`, else its placeholder). `read_only` /
 /// `read_only_by`: keeps the field focusable, scrollable, selectable, and copyable while blocking edits, IME, paste,
 /// cut, undo/redo, Enter, and `Action::SetText` (`read_only_by` takes precedence over `read_only` when provided).
+/// `caret_width`: insertion caret thickness in points (default `2.0`; non-finite or `<= 0` falls back to `2.0`).
 /// The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool, read_only? : Bool, read_only_by? : () -> Bool) -> view::View {
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool, read_only? : Bool, read_only_by? : () -> Bool) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
   let weight = weight.unwrap_or(weight_regular)
@@ -315,6 +317,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
   let color = match color { Some(v) => v, None => 0x1D1D1FFFL }
   let placeholder_color = match placeholder_color { Some(v) => v, None => 0x8E8E93FFL }
   let caret_color = match caret_color { Some(v) => v, None => 0x0A84FFFFL }
+  let caret_width = match caret_width { Some(v) => caret_width_or_default(v), None => caret_w }
   let command_sends = command_sends.unwrap_or(false)
   let shorter = match shorter { Some(v) => v, None => no_words }
   let trim = trim.unwrap_or(false)
@@ -396,6 +399,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     }
     st.caret_color = caret_color
     st.sel_color = (caret_color & -256L) | 0x40L
+    st.caret_width = caret_width
     // (followed as they change where it is painted (paint_tree_field), its paint's watch reading them: painted again in
     // them in the frame they change in, the clock followed while a way they read goes, never a frame more asked for it)
     match colors_by {
@@ -791,11 +795,7 @@ pub fn Field::let_go(self : Field) -> Unit {
   }
 }
 
-///|
-/// Whether the editor holding field `self` has the keyboard's focus (a field of the window's tree, or an old view's
-/// editor it was given), followed as Ctx::has_focus is: what reads it told as the focus comes to that editor or leaves
-/// it. Held by none: false (a focus asked for it is the Field's own till one holds it, Field::focus).
-pub fn Field::focused(self : Field) -> Bool {
+fn Field::focused_here(self : Field) -> Bool {
   // (followed whoever holds it as it is read, or none yet: what read it before its field of the tree was made, which
   // the focus then comes to, told as it does, not left reading none)
   hand.focus_id.get()
@@ -829,17 +829,41 @@ pub fn Field::focused(self : Field) -> Bool {
 }
 
 ///|
-/// Whether `self` had the keyboard's focus when an open modal layer took it, and will get it back as that layer goes.
-pub fn Field::parked(self : Field) -> Bool {
+/// Whether the editor holding field `self` has the keyboard's focus (a field of the window's tree, or an old view's
+/// editor it was given), followed as Ctx::has_focus is: what reads it told as the focus comes to that editor or leaves
+/// it. Held by none: false (a focus asked for it is the Field's own till one holds it, Field::focus).
+pub fn Field::focused(self : Field) -> Bool {
+  if logical_window_now.v is None {
+    return self.focused_here()
+  }
+  reactive_window_read_bool(fn() { self.focused_here() })
+}
+
+///|
+fn Field::parked_here(self : Field) -> Bool {
   let c = g()
   let id = match self.st.tree_node {
-    Some(n) if tree_fields.contains(n) => tree_said_of.get(n).unwrap_or(0)
+    Some(n) =>
+    match tree_fields.get(n) {
+      Some(tf) if physical_equal(tf.st, self.st) => tree_said_of.get(n).unwrap_or(0)
+      _ if collections::opt_map_or(c.editors.get(self.st.built_id), false, fn(e) { physical_equal(e, self.st) }) => self.st.built_id
+      _ => 0
+    }
     _ if collections::opt_map_or(c.editors.get(self.st.built_id), false, fn(e) { physical_equal(e, self.st) }) => self.st.built_id
     _ => 0
   }
   hand.focus_id.get()
   c.has_focus(id)
   c.focus_parked(id)
+}
+
+///|
+/// Whether `self` had the keyboard's focus when an open modal layer took it, and will get it back as that layer goes.
+pub fn Field::parked(self : Field) -> Bool {
+  if logical_window_now.v is None {
+    return self.parked_here()
+  }
+  reactive_window_read_bool(fn() { self.parked_here() })
 }
 
 ///|
@@ -1012,15 +1036,22 @@ pub fn field_sends_by(f : view::View, by : () -> (Bool, Bool)) -> Unit {
   })
 }
 
+fn field_has_focus_here() -> Bool {
+  sync_ctx_focus_from_tree()
+  hand.focus_id.get()
+  let c = g()
+  c.focus != 0 && (c.editors.contains(c.focus) || doc_surface_hook_is_said(c.focus))
+}
+
 ///|
 /// Whether a field (a field of the window's tree, or an old view's editor) has the keyboard's focus, followed as
 /// Ctx::field_focused is: what reads it told as the focus comes to one or leaves it (what a composer's hint says with
 /// nothing focused, made as nodes).
 pub fn field_has_focus() -> Bool {
-  sync_ctx_focus_from_tree()
-  hand.focus_id.get()
-  let c = g()
-  c.focus != 0 && (c.editors.contains(c.focus) || doc_surface_hook_is_said(c.focus))
+  if logical_window_now.v is None {
+    return field_has_focus_here()
+  }
+  reactive_window_read_bool(field_has_focus_here)
 }
 
 ///|
@@ -1219,10 +1250,12 @@ pub fn field_edit_now(id : Int, what : Int) -> Unit {
 /// field_has_focus, a field focused that is node `v`'s own to answer to: under no modal layer that does not hold `v`
 /// (Ctx::field_focused_here's for a node of the window's tree).
 pub fn field_focused_here_node(v : view::View) -> Bool {
-  field_has_focus() &&
-  (match view_app.v {
-    Some(t) => signals::untracked(fn() { t.allows_as_its_own(v.id()) })
-    Option::None => true
+  view_window_read_bool(v, fn() {
+    field_has_focus_here() &&
+    (match view_app.v {
+      Some(t) => signals::untracked(fn() { t.allows_as_its_own(v.id()) })
+      Option::None => true
+    })
   })
 }
 
@@ -2243,6 +2276,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       c.rtl == st.rtl &&
       c.words_face == st.words_face &&
       c.color == st.color &&
+      c.caret_width == st.caret_w() &&
       c.alpha == alpha &&
       c.scale == self.scale &&
       (!keep_owners || c.cell_x0.length() == c.inst.length() / inst_size) &&
@@ -2453,6 +2487,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       rtl: fb.rtl,
       words_face: st.words_face,
       color: st.color,
+      caret_width: st.caret_w(),
       ph_shown: ph_shown,
       alpha: alpha,
       scale: self.scale,

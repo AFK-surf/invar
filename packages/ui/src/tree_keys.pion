@@ -45,14 +45,18 @@ pub fn key_catcher_node(parent : view::View, label : String, keys : (KeyIn) -> U
 ///|
 /// The input method's current uncommitted preedit text for key catcher `v` (`""` when none), tracked reactively.
 pub fn key_catcher_composing(v : view::View) -> String {
-  match tree_said_of.get(v.id()) {
-    Option::Some(said) =>
-    match g().dev.catchers.get(said) {
-      Option::Some(st) => st.composing_sig.get()
-      Option::None => ""
+  let out = signals::ref_new("")
+  let _ = run_view_window_if_live(v, fn() {
+    match tree_said_of.get(v.id()) {
+      Option::Some(said) =>
+      match g().dev.catchers.get(said) {
+        Option::Some(st) => out.v = st.composing_sig.get()
+        Option::None => ()
+      }
+      Option::None => ()
     }
-    Option::None => ""
-  }
+  })
+  out.v
 }
 
 ///|
