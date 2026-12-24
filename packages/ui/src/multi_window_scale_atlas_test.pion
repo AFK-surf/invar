@@ -578,3 +578,89 @@ test "multi_window_scale_atlas: mid-frame 9th scale defers reset and invalid sca
 
   t.dispose()
 }
+
+test "multi_window_scale_atlas: deferred scale_overflow repaints on next host frame" {
+  let show_b = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(a : view::View) {
+        let _ = a.words(view::Live::Is("A"))
+      })
+      root.show(fn() { show_b.get() }, fn(b : view::View) {
+        let _ = b.box(fn(c : view::View) {
+          let _ = c.words(view::Live::Is("B"))
+        })
+      })
+    },
+    w=400.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  t.frame()
+  let mut base_k = -1
+  text_cache.glyphs.each(fn(k, _g) {
+    if base_k < 0 && k >= 0 {
+      base_k = k & 0x0FFFFFFF
+    }
+  })
+  debug_assert(base_k >= 0, "base glyph key discovered")
+  debug_assert(glyph_quads(t).0 == 1, "frame 1 draws A")
+
+  // Keep slot 0 (scale 1.0 for A) and fill the remaining 7 slots.
+  for sc in [1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75] {
+    let sl = glyph_scale_slot_try(sc)
+    debug_assert(sl >= 0, "expected slot for \{sc}")
+  }
+  debug_assert(glyph_scale_slots_full(), "all 8 scale slots filled")
+
+  // Simulate mid-frame 9th-scale overflow during frame 2 (while paint_phase == 1 and ninst > 0):
+  // glyph(base_k, 3.0) returns no_glyph and sets scale_overflow = true; refuse B's glyph in the
+  // same host frame so frame 2 finishes short (owed == true, only 1 glyph on screen).
+  let h = hostapi::host()
+  let prev_glyph = h.glyph
+  let fired = signals::ref_new(false)
+  h.glyph = fn(key : Int, out : FixedArray[Double]) {
+    if !fired.v {
+      fired.v = true
+      let ov = glyph(base_k, 3.0)
+      debug_assert(ov.plot < 0, "9th scale must return no_glyph mid-frame")
+      out[0] = -1.0
+      return
+    }
+    prev_glyph(key, out)
+  }
+
+  let fgen0 = text_cache.forget_gen
+  show_b.set(true)
+  t.record_host()
+  // Frame 2: A draws from cache (ninst > 0), B hits h.glyph -> triggers 9th-scale overflow and comes up short.
+  t.run_as_host(16.0, skip_unasked=true)
+  h.glyph = prev_glyph
+  let glyphs_mid = glyph_quads(t).0
+  let ov_mid = text_cache.scale_overflow
+  let owed_mid = glyphs_short_owed()
+  let frames_mid = t.host_frames().length()
+  // Frame 3: host runs the requested recovery frame; text_arrive resets the atlas and MUST repaint.
+  t.run_as_host(16.0, skip_unasked=true)
+  let frames_recover = t.host_frames().length()
+  let glyphs_after = glyph_quads(t).0
+  let fgen_after = text_cache.forget_gen
+  let ov_after = text_cache.scale_overflow
+  let owed_after = glyphs_short_owed()
+  let rest_after = t.at_rest()
+  let painted_why_after = painted_why.v
+  let built_why_after = built_why.v
+  // Frame 4: stays quiet once recovered (no redraw loop).
+  t.run_as_host(16.0, skip_unasked=true)
+  let frames_settled = t.host_frames().length()
+  t.dispose()
+  debug_assert(
+    fired.v && ov_mid && owed_mid && glyphs_mid == 1 && frames_mid == 1,
+    "expected mid-frame overflow: fired=\{fired.v} ov=\{ov_mid} owed=\{owed_mid} glyphs=\{glyphs_mid} frames_mid=\{frames_mid}",
+  )
+  debug_assert(
+    fgen_after == fgen0 + 1 && !ov_after && !owed_after && rest_after && glyphs_after == 2 && frames_recover == 1 && frames_settled == 0 && painted_why_after == "glyph scale slots filled",
+    "expected recovery repaint: fgen_delta=\{fgen_after - fgen0} ov=\{ov_after} owed=\{owed_after} rest=\{rest_after} glyphs=\{glyphs_after} frames=\{frames_mid}->\{frames_recover}->\{frames_settled} built_why='\{built_why_after}' painted_why='\{painted_why_after}'",
+  )
+}

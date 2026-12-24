@@ -1160,6 +1160,9 @@ fn text_arrive(scale~ : Double = -1.0) -> Unit {
     glyphs_forget(told=false, reason=Other)
     halos_forget()
     presented.forget()
+    if paint_said.v == "" {
+      paint_said.v = "glyph scale slots filled"
+    }
   }
   if has_sc {
     let _ = glyph_scale_slot_try(sc_now)
