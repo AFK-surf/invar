@@ -90,6 +90,7 @@ typedef void (*wk_scheme_fn)(void *request, gpointer data);
   X(void, webkit_web_view_go_back, (void *))                                                                         \
   X(void, webkit_web_view_go_forward, (void *))                                                                      \
   X(void, webkit_web_view_reload, (void *))                                                                          \
+  X(void, webkit_web_view_reload_bypass_cache, (void *))                                                             \
   X(void, webkit_web_view_stop_loading, (void *))                                                                    \
   X(gboolean, webkit_web_view_can_go_back, (void *))                                                                 \
   X(gboolean, webkit_web_view_can_go_forward, (void *))                                                              \
@@ -3145,7 +3146,7 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
   switch (op) {
     case 5: if (wk.webkit_web_view_can_go_back(v->web)) wk.webkit_web_view_go_back(v->web); break;
     case 6: if (wk.webkit_web_view_can_go_forward(v->web)) wk.webkit_web_view_go_forward(v->web); break;
-    case 7: wk.webkit_web_view_reload(v->web); break;
+    case 7: value != 0 ? wk.webkit_web_view_reload_bypass_cache(v->web) : wk.webkit_web_view_reload(v->web); break;
     case 12: wk.webkit_web_view_stop_loading(v->web); break;  // (its load stopped: what came of it stays)
     // laid out at its rect over the scale, drawn at the scale
     case 8:

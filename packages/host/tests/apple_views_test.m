@@ -1086,6 +1086,20 @@ static void dl_reply(int c, const char *type, const char *extra, const char *bod
   (void)!write(c, body, strlen(body));
 }
 
+// How often /cached and the script in it were asked for, and what the last request of each said of caches: `fresh` that
+// none may answer (Cache-Control: no-cache), `known` that only a change is wanted (If-None-Match).
+typedef struct {
+  int asked, fresh, known;
+} CacheAsk;
+static CacheAsk cache_asks[2];
+static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static CacheAsk cache_ask(int script) {
+  pthread_mutex_lock(&cache_lock);
+  CacheAsk a = cache_asks[script];
+  pthread_mutex_unlock(&cache_lock);
+  return a;
+}
+
 static void *dl_serve(void *arg) {
   (void)arg;
   for (;;) {
@@ -1138,6 +1152,15 @@ static void *dl_serve(void *arg) {
       (void)!write(c, nc, sizeof nc - 1);
     } else if (!strncmp(path, "/bin", 4)) {
       dl_reply(c, "application/x-invar-test-unknown", "", "secret");
+    } else if (!strcmp(path, "/cached") || !strcmp(path, "/cached.js")) {
+      // (a page and its script, both to be kept for an hour)
+      int script = path[7] == '.';
+      pthread_mutex_lock(&cache_lock);
+      cache_asks[script] = (CacheAsk){cache_asks[script].asked + 1, strcasestr(req, "\r\nCache-Control: no-cache") != NULL,
+                                      strcasestr(req, "\r\nIf-None-Match:") != NULL};
+      pthread_mutex_unlock(&cache_lock);
+      dl_reply(c, script ? "text/javascript" : "text/html", "Cache-Control: max-age=3600\r\nETag: \"1\"\r\n",
+               script ? "window.ran=1" : "<html><head><script src='/cached.js'></script></head><body>ok</body></html>");
     } else if (!strncmp(path, "/held", 5)) {
       // (never answered, its connection left open: a page asking for it goes on loading)
       continue;
@@ -3342,6 +3365,32 @@ static double page_number(MBNative *v, NSString *js) {
   for (int i = 0; i < 250 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
   return got;
 }
+// A browser's page loaded again (view_control 7): plainly, as its cache lets it; past the cache (1), the page and its
+// script both asked of the server anew, saying that no cache may answer.
+static void run_browser_reload_past_cache(void) {
+  int port = dl_server();
+  int32_t vid = mb_host_view_open(5, u16([NSString stringWithFormat:@"http://127.0.0.1:%d/cached", port]));
+  MBNative *v = views[@(vid)];
+  CHECK(port && v);
+  BOOL (^loaded)(int) = ^BOOL(int asked) {
+    for (int i = 0; i < 500 && (cache_ask(0).asked < asked || v.web.loading); i++)
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    return cache_ask(0).asked == asked && !v.web.loading && page_number(v, @"window.ran") == 1;
+  };
+  CHECK(loaded(1) && cache_ask(1).asked == 1);
+  mb_host_view_control(vid, 7, 0);
+  CHECK(loaded(2) && !cache_ask(0).fresh && !cache_ask(1).fresh);
+  int script_asked = cache_ask(1).asked;
+  mb_host_view_control(vid, 7, 1);
+  CHECK(loaded(3) && cache_ask(1).asked == script_asked + 1);
+  for (int i = 0; i < 2; i++) {
+    CacheAsk a = cache_ask(i);
+    fprintf(stderr, "reload past the cache: %s asked %d times, the last no-cache %d, if-none-match %d\n",
+            i ? "script" : "page", a.asked, a.fresh, a.known);
+    CHECK(a.fresh && !a.known);
+  }
+  mb_host_view_close(vid);
+}
 static void pump_for(double s) {
   for (double t0 = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t0 < s;)
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
@@ -3576,6 +3625,7 @@ int main(void) {
     run_browser_fullscreen_windows();
     run_browser_background_playback_mute();
     run_page_sound_out_of_sight();
+    run_browser_reload_past_cache();
     run_native_view_backing();
     run_browser_dialogs();
     run_site_media_and_input();

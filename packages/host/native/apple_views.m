@@ -2035,7 +2035,7 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
     switch (op) {
       case 5: if (v.web.canGoBack) [v asksLoad], [v.web goBack]; break;
       case 6: if (v.web.canGoForward) [v asksLoad], [v.web goForward]; break;
-      case 7: [v asksLoad], [v.web reload]; break;
+      case 7: [v asksLoad], value != 0 ? [v.web reloadFromOrigin] : [v.web reload]; break;
       case 12: [v.web stopLoading]; break;  // (its load stopped: what came of it stays)
       case 40:
         if (v.kind == 5 && !v.closed) {

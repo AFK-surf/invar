@@ -5308,6 +5308,109 @@ static void test_page_sound_out_of_sight(void) {
   g_stub_dcomp = g_stub_under = NULL;
 }
 
+// A page loaded again: past the cache (`reload(bypass_cache=true)`) it and what it loads are asked for anew, with no copy
+// to compare; plainly, its script comes from the cache.
+static void test_reload_past_cache(void) {
+  if (!env) return;
+  printf("win_views_cookie_test: running live reload past the cache...\n");
+  FakeDComp dcomp;
+  FakeVisual root;
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  HWND old0 = g_stub_hwnds[0], hw = win_cookie_create_hidden_hwnd();
+  int old_wid = g_stub_wid, saved_env_state = env_state;
+  g_stub_hwnds[0] = hw;
+  g_stub_wid = 0;
+  ShowWindow(hw, SW_SHOWNA);
+  mb_views_window_visible(0, 1);
+  WSADATA wsa;
+  WSAStartup(MAKEWORD(2, 2), &wsa);
+  SOCKET ls = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in addr = {};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int alen = sizeof addr;
+  CHECK(ls != INVALID_SOCKET && bind(ls, (sockaddr *)&addr, sizeof addr) == 0 && listen(ls, 8) == 0 &&
+        getsockname(ls, (sockaddr *)&addr, &alen) == 0);
+  // (0 the page, 1 its script: how often asked for, and whether the last asked past caches or with a copy to compare)
+  std::atomic<int> asked[2], no_cache[2], compared[2];
+  for (int i = 0; i < 2; i++) asked[i] = no_cache[i] = compared[i] = 0;
+  std::atomic<bool> stop_srv(false);
+  std::thread srv([&]() {
+    u_long nb = 1;
+    ioctlsocket(ls, FIONBIO, &nb);
+    while (!stop_srv.load()) {
+      SOCKET cs = accept(ls, NULL, NULL);
+      if (cs == INVALID_SOCKET) {
+        Sleep(5);
+        continue;
+      }
+      u_long blk = 0;
+      ioctlsocket(cs, FIONBIO, &blk);
+      DWORD wait_ms = 1000;  // (a connection opened ahead and never asked on holds up none after it)
+      setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, (const char *)&wait_ms, sizeof wait_ms);
+      std::string req;
+      char buf[2048];
+      for (int n; req.find("\r\n\r\n") == std::string::npos && (n = recv(cs, buf, sizeof buf, 0)) > 0;) req.append(buf, n);
+      for (char &c : req) c = (char)tolower((unsigned char)c);
+      int k = req.compare(0, 11, "get /cached") ? -1 : req.compare(11, 3, ".js") ? 0 : 1;
+      if (k >= 0) {
+        no_cache[k] = req.find("\r\ncache-control: no-cache") != std::string::npos;
+        compared[k] = req.find("\r\nif-none-match:") != std::string::npos;
+        asked[k]++;
+      }
+      std::string body = k == 0 ? "<!doctype html><title>c</title><script src='/cached.js'></script>" : "window.ran=1";
+      std::string resp = std::string("HTTP/1.1 200 OK\r\nContent-Type: ") + (k == 0 ? "text/html" : "text/javascript") +
+                         "\r\nCache-Control: max-age=600\r\nETag: \"1\"\r\nContent-Length: " +
+                         std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+      send(cs, resp.data(), (int)resp.size(), 0);
+      closesocket(cs);
+    }
+    closesocket(ls);
+  });
+  std::string url = "http://127.0.0.1:" + std::to_string(ntohs(addr.sin_port)) + "/cached";
+  env_state = 1;
+  int32_t vid = mb_host_view_open(5, U16Arg(url).ptr());
+  env_state = saved_env_state;
+  View *v = find(vid);
+  CHECK(v != NULL);
+  if (v) {
+    mb_host_view_place(vid, 0, 0, 160, 120, 0, 0, 160, 120, 0, 0, 0, 0, 1);
+    make_web(v);
+    const char *said[] = {"first", "again", "past the cache"};
+    int before[2] = {0, 0};
+    for (int c = 0; c < 3; c++) {
+      if (c) mb_host_view_control(vid, 7, c == 2 ? 1 : 0);
+      // (loaded: the page asked for again and its script run in it, marked by what the last load was not)
+      bool ok = false;
+      double ran = 0;
+      for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 20000 && ran != 1; Sleep(5)) {
+        drain_calls_and_messages();
+        if (v->web && !v->loading && asked[0] > before[0])
+          ran = page_number(v, L"window.ran&&!window.old&&document.readyState=='complete'?1:0", &ok);
+      }
+      CHECK(ran == 1);
+      if (v->web) page_number(v, L"window.old=1", &ok);
+      for (int k = 0; k < 2; k++)
+        printf("  reload past the cache: %s: %s asked %d times, the last no-cache %d, if-none-match %d\n", said[c],
+               k ? "script" : "page", asked[k].load(), no_cache[k].load(), compared[k].load());
+      if (c == 1) CHECK(asked[0] == before[0] + 1 && !(asked[1] > before[1] && no_cache[1]));
+      if (c == 2)
+        for (int k = 0; k < 2; k++) CHECK(asked[k] == before[k] + 1 && no_cache[k] && !compared[k]);
+      for (int k = 0; k < 2; k++) before[k] = asked[k];
+    }
+    mb_host_view_close(vid);
+  }
+  drain_calls_and_messages();
+  stop_srv.store(true);
+  srv.join();
+  WSACleanup();
+  g_stub_hwnds[0] = old0;
+  g_stub_wid = old_wid;
+  DestroyWindow(hw);
+  g_stub_dcomp = g_stub_under = NULL;
+}
+
 // A real page with the keyboard, keys sent as the system's come: which of them the app is asked about first, and as
 // which window's, with another window in place as they come (win_app.c: the first is, between frames and input).
 static void press_key(WORD vk, int mods) {
@@ -6417,6 +6520,7 @@ int main(int argc, char **argv) {
   test_browser_focus_fullscreen_error_committed_url();
   test_browser_background_playback_mute();
   test_page_sound_out_of_sight();
+  test_reload_past_cache();
   test_browser_mute_order_and_parent_handoff();
   test_live_secondary_window_webview_place();
   test_live_cookie_unsaid_and_ended();
