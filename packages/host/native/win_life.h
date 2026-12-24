@@ -668,6 +668,7 @@ static void win_on_suspend_edge(int edge) {
     if (!looked_at_run()) {
       win_note_trimmed(mb_render_trim_all());
     }
+    win_occlusion_follow();
   } else if (edge == MB_WIN_SUSPEND_EXITED) {
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slot_live(&win_slots[k])) continue;
@@ -715,7 +716,7 @@ static void life_suspend_start(void) {
 }
 
 static void life_suspend_stop(void) {
-  win_unhook_occ_event_hooks();
+  mb_win_occ_stop();
   if (power_display_notify) {
     UnregisterPowerSettingNotification(power_display_notify);
     power_display_notify = NULL;
