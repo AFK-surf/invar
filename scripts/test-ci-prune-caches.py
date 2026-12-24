@@ -326,6 +326,41 @@ class Maintenance(unittest.TestCase):
         p.run()
         self.assertEqual(self.deleted, ["actions/caches/4"])
 
+    def test_toolchain_idle_recheck_throttled(self):
+        # 7 entries under WIN_BASE (keep-2 preserves 11 and 12) -> 5 eligible (6..10).
+        tools = [item(i, p.WIN_BASE + f"{i:040x}", size_in_bytes=200) for i in range(6, 13)]
+        self.rows = PINS + tools
+        run_checks = []
+        clock = [100.0]
+        base_fake = self.fake
+
+        def side(path, deadline, method="GET"):
+            if path.startswith("actions/runs?status=queued"):
+                run_checks.append(clock[0])
+                # Simulate the 2nd check (first toolchain delete) taking 2.0s before returning,
+                # verifying last_idle_check is stamped after runs_idle() completes.
+                if len(run_checks) == 2:
+                    res = base_fake(path, deadline, method)
+                    clock[0] += 2.0
+                    return res
+            return base_fake(path, deadline, method)
+
+        def advance_on_delete():
+            if len(self.deleted) == 1:
+                # Turn busy immediately after the 1st delete: deletes within the <=5.0s window
+                # reuse allow_toolchains, then the recheck at threshold stops remaining deletes.
+                self.running.append(dict(queued(98), status="in_progress"))
+                clock[0] += 1.0  # 103.0 (+1.0s since post-return 102.0)
+            else:
+                clock[0] += 2.0  # 105.0 (+3.0s since 102.0, though +5.0s since 100.0), then 107.0 (+5.0s)
+
+        self.change = advance_on_delete
+        p.api.side_effect = side
+        with patch.object(p.time, "monotonic", side_effect=lambda: clock[0]):
+            p.run()
+        self.assertEqual(self.deleted, ["actions/caches/6", "actions/caches/7", "actions/caches/8"])
+        self.assertEqual(run_checks, [100.0, 100.0, 107.0])
+
     def test_changed_entry_skips(self):
         self.rows = PINS + [item(4), item(5), item(6)]
         self.change = lambda: next(r for r in self.rows if r["id"] == 5).update(last_accessed_at=EDGE)
