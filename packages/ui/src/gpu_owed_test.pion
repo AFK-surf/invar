@@ -34,6 +34,8 @@ struct GodHost {
   mut mute : Bool
   // how often it was asked how far a pipeline is
   mut asked : Int
+  // the most layers there were at once as one was drawn by a pass
+  mut most : Int
 }
 
 fn god_mix(a : Int, b : Int) -> Int {
@@ -85,7 +87,7 @@ fn god_word(b : Bytes, at : Int) -> Int {
 }
 
 fn god_install() -> GodHost {
-  let h = GodHost::{ said: Map::new(), shows: Map::new(), passes: 0, refused: 0, runs: 0, err: hostapi::gpu3d_err_none, wide: Map::new(), holds: Map::new(), gone: Map::new(), dead: 0, waits: false, mute: false, asked: 0 }
+  let h = GodHost::{ said: Map::new(), shows: Map::new(), passes: 0, refused: 0, runs: 0, err: hostapi::gpu3d_err_none, wide: Map::new(), holds: Map::new(), gone: Map::new(), dead: 0, waits: false, mute: false, asked: 0, most: 0 }
   let drop = fn(id : Int) { h.let_go(id) }
   let ext = hostapi::host_ext()
   ext.layer_supported = fn() { true }
@@ -152,6 +154,9 @@ fn god_install() -> GodHost {
       }
       h.shows.set(lid, god_after(h.shown(hostapi::layer_tex_base + lid), whole, mark, inputs))
       h.passes = h.passes + 1
+      if h.shows.length() > h.most {
+        h.most = h.shows.length()
+      }
       h.wide.set(lid, w)
       true
     },
@@ -1074,8 +1079,9 @@ test "ui: gpu3d owed: what is kept has a limit in bytes too, and one draw is kep
   let most = 64L * 1024L * 1024L
   let frame = 1920L * 1080L * 4L
   // What brings a full HD picture into every step of a simulation whose scene is still compiling: an upload, a texture
-  // released right after, a target destroyed right after, a mesh, a buffer released right after.
-  for how in 0..<5 {
+  // released right after, a target destroyed right after, a mesh, a buffer released right after, a target that is drawn by a
+  // pass that waits too and destroyed right after, with depth (as many bytes again) or not.
+  for how in 0..<7 {
     let slow = god_pipe()
     let video = ShaderTarget::new(1920, 1080)
     let sim = PingPongTarget::new(16, 16, float16=false)
@@ -1113,6 +1119,15 @@ test "ui: gpu3d owed: what is kept has a limit in bytes too, and one draw is kep
           hostapi::mesh_write_cmd(cmds, 0, 0, 3, 0, 0, 0, 0, 0, 1.0, 0.0, 0.0, 1.0, 1.0) |> ignore
           (sim.write().draw_mesh_batch(false, verts, 3, FixedArray::make(3, 0), 3, cmds, 1), 0)
         }
+        5 | 6 => {
+          let one = ShaderTarget::new(1920, 1080)
+          let first = god_pass(slow, mark, true, [])
+          let first = if how == 6 { Gpu3dPassDesc::{ ..first, has_depth: true, clear_depth: Some(1.0) } } else { first }
+          one.draw_3d(first) |> ignore
+          let ok = sim.write().draw_3d(god_pass_of(slow, 5, true, [old, one.texture_id()]))
+          one.destroy()
+          (ok, god_after(0, true, mark, []))
+        }
         _ => {
           let pass = god_pass_of(slow, 5, true, [old])
           guard Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, px) is Some(vb) else { panic("buffer refused") }
@@ -1140,13 +1155,13 @@ test "ui: gpu3d owed: what is kept has a limit in bytes too, and one draw is kep
         god_check(gpu3d_last_error() == Some(Gpu3dError::TooManyWaiting), "\{how}: said")
       }
       let held = gpu_owed_bytes(gpu_owed.v)
-      god_check(held <= most + frame + 65536L, "\{how}: \{held} bytes after \{i} frames")
+      god_check(held <= most + frame * (if how == 6 { 2L } else { 1L }) + 65536L, "\{how}: \{held} bytes after \{i} frames")
       // (what the app says goes on in the meantime)
       if i % 40 == 0 {
         t.frame()
       }
     }
-    god_check(kept == 9, "\{how}: as many as there is room for: \{kept}")
+    god_check(kept == (if how == 6 { 5 } else { 9 }), "\{how}: as many as there is room for: \{kept}")
     god_rest(t) |> ignore
     god_check(!t.frame_requested(), "\{how}: no frame in which there is still no room")
     h.ready(slow)
@@ -1155,6 +1170,46 @@ test "ui: gpu3d owed: what is kept has a limit in bytes too, and one draw is kep
     god_check(h.on(sim.read()) == v && h.dead == 0, "\{how}: every step it said it made: \{h.on(sim.read())}, not \{v}, \{h.dead}")
     god_rest(t) |> ignore
   }
+
+  // (four samples of the picture and of the depth, and the depth made of those)
+  god_check(gpu_attached_bytes(10, 10, 4, false, 1, true) == 0L, "nothing beside the picture")
+  god_check(gpu_attached_bytes(10, 10, 4, true, 1, true) == 400L, "depth")
+  god_check(gpu_attached_bytes(10, 10, 4, true, 4, true) == 3600L, "all of it")
+  god_check(gpu_attached_bytes(10, 10, 8, true, 4, false) == 4800L, "of a float16 one, with no depth to sample")
+
+  // A target destroyed counts as large as it is, or as it will be once drawn, whatever draws it. (Another is larger.)
+  let (still, now) = (god_pipe(), god_pipe())
+  h.ready(now)
+  t.frame()
+  let other = ShaderTarget::new(300, 300)
+  other.draw_3d(god_pass(still, 1, true, [])) |> ignore
+  let deep = fn(pass : Gpu3dPassDesc) { Gpu3dPassDesc::{ ..pass, has_depth: true, clear_depth: Some(1.0) } }
+  for how in 0..<5 {
+    let one = ShaderTarget::new(10, 10)
+    if how == 4 {
+      one.resize(100, 50)
+      god_check(one.draw_3d(deep(god_pass(now, 1, true, []))) && one.rev() == 1, "drawn")
+      one.resize(10, 10)
+    }
+    one.draw_3d(god_pass(still, 2, true, [])) |> ignore
+    ShaderTarget::new(16, 16).draw_3d(god_pass(still, 3, true, [one])) |> ignore
+    one.resize(100, 50)
+    let ok = match how {
+      0 => one.upload_rgba(Bytes::new(100 * 50 * 4), 100, 50)
+      1 => god_mesh(one, 4, true, 0)
+      2 => sh.run(one, uniforms=[5.0])
+      3 => one.draw_3d(deep(god_pass(still, 6, true, [])))
+      _ => true
+    }
+    ShaderTarget::new(16, 16).draw_3d(god_pass(still, 7, true, [one])) |> ignore
+    let n = gpu_owed_bytes(gpu_owed.v)
+    one.destroy()
+    let more = gpu_owed_bytes(gpu_owed.v) - n
+    god_check(ok && more == (if how < 3 { 20000L } else { 40000L }), "\{how}: \{more} bytes")
+  }
+  h.ready(still)
+  t.frame()
+  god_check(gpu_owed.v.is_empty() && gpu_owed_held.v.is_empty() && h.dead == 0, "all drawn")
 
   // One larger than all of the room, which waits behind a pass that is small.
   let (slow, late) = (god_pipe(), god_pipe())
@@ -1184,6 +1239,44 @@ test "ui: gpu3d owed: what is kept has a limit in bytes too, and one draw is kep
     t.frame()
     god_check(gpu_owed.v.length() == 1 && gpu_owed_held.v.length() == 1, "which is gone, with its picture")
   }
+  t.dispose()
+}
+
+test "ui: gpu3d owed: what was released goes with the last draw that needs it, not with the last of all" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let slow = god_pipe()
+  let sim = PingPongTarget::new(16, 16, float16=false)
+  let mut v = 0
+  for i in 0..<100 {
+    let one = ShaderTarget::new(16, 16)
+    one.draw_3d(god_pass(slow, i + 2, true, [])) |> ignore
+    god_check(sim.write().draw_3d(god_pass(slow, 5, true, [sim.read(), one])), "kept")
+    one.destroy()
+    sim.swap()
+    v = god_after(0, true, 5, [v, god_after(0, true, i + 2, [])])
+  }
+  h.ready(slow)
+  t.frame()
+  god_check(h.passes == 200 && h.on(sim.read()) == v && h.dead == 0, "all drawn, each with its own")
+  god_check(h.most == 3, "one step's layers at a time: \{h.most}")
+  god_check(gpu_owed_held.v.is_empty(), "nothing kept")
+
+  // Not with the last one drawn, if one that needs it still waits for something else.
+  let (soon, late) = (god_pipe(), god_pipe())
+  let (a, b, one) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16), ShaderTarget::new(16, 16))
+  one.draw_3d(god_pass(soon, 7, true, [])) |> ignore
+  let id = god_layer_key + one.layer_id()
+  a.draw_3d(god_pass(soon, 2, true, [one])) |> ignore
+  b.draw_3d(god_pass(late, 3, true, [one])) |> ignore
+  one.destroy()
+  h.ready(soon)
+  t.frame()
+  let seven = god_after(0, true, 7, [])
+  god_check(h.on(a) == god_after(0, true, 2, [seven]) && !h.gone.contains(id), "kept for the other")
+  h.ready(late)
+  t.frame()
+  god_check(h.on(b) == god_after(0, true, 3, [seven]) && h.gone.contains(id) && h.dead == 0, "and gone with it")
   t.dispose()
 }
 

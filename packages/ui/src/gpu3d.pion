@@ -1928,7 +1928,8 @@ fn encode_gpu3d_pass(
 /// `CustomShader`, an upload) keeps one frame waiting, however long. It stays out if the one in its place is lost after all:
 /// with a scene A replaced by B while both compile, and B failing, A is not drawn either. `B.status()` is `Failed`.
 /// A simulation, each step out of the one before, keeps them all, up to 256 draws and up to 64 MiB of what they hold:
-/// the pixels, meshes and buffer bytes they came with, and what the app has released since. One draw, however large, is
+/// the pixels, meshes and buffer bytes they came with, and what the app has released since (a target at the size, and with
+/// the depth, it will have). One draw, however large, is
 /// always kept if those before it hold less than that.
 ///
 /// An accepted pass is still lost if one of its pipelines fails, the host refuses it as its turn comes, or the GPU is
@@ -2017,6 +2018,8 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
   }
   let (pw, ph) = (self.pw, self.ph)
   let lid = self.lid
+  let px = if self.f16 { 8 } else { 4 }
+  let attached = gpu_attached_bytes(pw, ph, px, pass.has_depth, pass.sample_count, caps.depth_resolve_4x)
   // (each once, however many draws use it)
   let pipes : Array[(Gpu3dPipeline, Int)] = []
   if !gpu3d_pending.v.is_empty() {
@@ -2028,7 +2031,7 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
     }
   }
   if pipes.is_empty() && gpu_owed.v.is_empty() {
-    return self.run_3d(lid, pw, ph, flags, blob, has_draw, false)
+    return self.run_3d(lid, pw, ph, flags, blob, has_draw, attached, false)
   }
   let reads : Array[Int] = []
   let uses : Array[(Gpu3dResKind, Int)] = []
@@ -2059,8 +2062,9 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
     uses,
     pipes,
     size: blob.length().to_int64(),
+    makes: gpu_picture_bytes(pw, ph, px, self.mipmaps) + attached,
     n: 0,
-    draw: fn() { self.run_3d(lid, pw, ph, flags, blob, has_draw, !pipes.is_empty()) },
+    draw: fn() { self.run_3d(lid, pw, ph, flags, blob, has_draw, attached, !pipes.is_empty()) },
   })
 }
 
@@ -2074,6 +2078,7 @@ fn ShaderTarget::run_3d(
   flags : Int,
   blob : Bytes,
   has_draw : Bool,
+  attached : Int64,
   waits : Bool,
 ) -> Bool {
   if !hostapi::gpu3d_pass_run(lid, pw, ph, flags, blob) {
@@ -2087,6 +2092,7 @@ fn ShaderTarget::run_3d(
   }
   self.rendered_w = pw
   self.rendered_h = ph
+  self.attached = attached
   self.cleared_empty = false
   if has_draw {
     perf_budget_record_shader_run(area_px=pw.to_double() * ph.to_double())

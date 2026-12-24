@@ -277,6 +277,8 @@ pub struct ShaderTarget {
   mut pass_failed : Bool
   /// Set when a draw accepted while it had to wait for a 3D pipeline could not be made: the next draw says so (gpu_owed.pion).
   mut owed_failed : Bool
+  /// The bytes of what its last 3D pass keeps beside its picture (`gpu_attached_bytes`).
+  mut attached : Int64
   f16 : Bool
   mipmaps : Bool
   mut stream : Int
@@ -328,6 +330,7 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mi
     cleared_empty: true,
     pass_failed: false,
     owed_failed: false,
+    attached: 0L,
     f16: float16,
     mipmaps,
     stream: 0,
@@ -440,6 +443,7 @@ pub fn ShaderTarget::draw_mesh_batch(
     uses,
     pipes: [],
     size: 4L * (vs.length() + ixs.length() + cs.length()).to_int64(),
+    makes: self.bytes_at(pw, ph),
     n: 0,
     draw: fn() {
       (empty && self.cleared_empty) ||
@@ -527,6 +531,7 @@ pub fn ShaderTarget::upload_rgba(self : ShaderTarget, rgba : Bytes, width : Int,
       uses: [],
       pipes: [],
       size: px.length().to_int64(),
+      makes: self.bytes_at(width, height),
       n: 0,
       draw: fn() { self.run_upload(lid, px, width, height) },
     })
@@ -655,9 +660,14 @@ pub fn ShaderTarget::encode_png_async(
   })
 }
 
-/// The bytes of the picture it holds.
+/// The bytes of its layer as it was last drawn.
 fn ShaderTarget::bytes(self : ShaderTarget) -> Int64 {
-  gpu_picture_bytes(self.rendered_w, self.rendered_h, if self.f16 { 8 } else { 4 }, self.mipmaps)
+  self.bytes_at(self.rendered_w, self.rendered_h) + self.attached
+}
+
+/// The bytes of its picture alone at `w` x `h`.
+fn ShaderTarget::bytes_at(self : ShaderTarget, w : Int, h : Int) -> Int64 {
+  gpu_picture_bytes(w, h, if self.f16 { 8 } else { 4 }, self.mipmaps)
 }
 
 /// Release the underlying GPU offscreen texture immediately (idempotent).
@@ -1113,6 +1123,7 @@ pub fn CustomShader::run(
     uses,
     pipes: [],
     size: 8L * (us.length() + ins.length()).to_int64(),
+    makes: target.bytes_at(pw, ph),
     n: 0,
     draw: fn() { self.run_into(pid, target, lid, pw, ph, us, ins) },
   })
