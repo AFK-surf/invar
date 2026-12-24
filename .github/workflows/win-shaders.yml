@@ -262,8 +262,11 @@ jobs:
           /scripts/ci-win-vcvars.py
           /packages/host/tools/win_bake_pass1.cpp
           /packages/host/tools/bake_win_shaders.c
+          /packages/host/tools/bake_win_backdrop_warp_shaders.py
           /packages/host/native/win_d3d_core.h
           /packages/host/native/win_shaders_baked.h
+          /packages/host/native/win_backdrop_warp_shaders.hlsl
+          /packages/host/native/win_backdrop_warp_shaders_baked.h
           /packages/host/native/corner_sl.h
           /packages/host/native/contained.h
           /packages/host/native/update_delta.h
@@ -460,6 +463,10 @@ jobs:
           if [ "$SKIP_PASS1" != "true" ]; then
             diff -u --strip-trailing-cr packages/host/native/win_shaders_baked.h build_win_shaders_bake/win_shaders_baked.h
           fi
+
+      - name: Verify backdrop warp baked DXBC matches HLSL
+        shell: cmd
+        run: python packages\host\tools\bake_win_backdrop_warp_shaders.py --verify
 
       - name: Write verified baked-shader stamp (main only)
         if: ${{ success() && github.ref == 'refs/heads/main' && steps.pass1-reuse.outputs.skip != 'true' }}
