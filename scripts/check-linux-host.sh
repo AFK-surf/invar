@@ -771,6 +771,7 @@ linux_away_test() {
       -I"$gpu" -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
       -- "$TEST_OBJ_DIR/pion_gpu.o" "$TEST_OBJ_DIR/pion_gpu_gles3.o" "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
+  run_t env -u EGL_PLATFORM INVAR_OFFSCREEN_GPU3D=1 LIBGL_ALWAYS_SOFTWARE=1 "$OUT_DIR/linux_away_test"
   if command -v xvfb-run >/dev/null 2>&1; then
     run_t env -u EGL_PLATFORM INVAR_GTK_GPU3D=1 GDK_BACKEND=x11 GSK_RENDERER=ngl GDK_DISABLE=glx \
       LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a "$OUT_DIR/linux_away_test"

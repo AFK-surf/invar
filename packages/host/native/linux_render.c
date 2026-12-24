@@ -61,7 +61,7 @@ static EGLContext canvas_ctx, off_ctx;
 
 static int render_current(void) {
   if (!ready) return 0;
-  if (canvas_ctx && (canvas_ctx == off_ctx || eglGetCurrentContext() == canvas_ctx)) return 1;
+  if (canvas_ctx && eglGetCurrentContext() == canvas_ctx) return 1;
   return mb_app_gl_current() && eglGetCurrentContext() == canvas_ctx;
 }
 

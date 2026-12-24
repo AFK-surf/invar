@@ -160,6 +160,9 @@ static void wake_from_thread(int n) {
 
 #include <epoxy/egl.h>
 #include "gpu3d_exec.h"
+extern int mb_render_init_offscreen(double w, double h, double scale);
+extern int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const uint8_t *rgba, int32_t len);
+extern int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl);
 int32_t mb_host_gpu3d_set_api(const void *api_ptr);
 int32_t mb_host_gpu3d_caps(void);
 int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len);
@@ -242,7 +245,48 @@ static int gtk_gpu3d(GtkWidget *win, GtkWidget *area) {
   return 0;
 }
 
+static int offscreen_gpu3d(void) {
+  REQUIRE3(mb_render_init_offscreen(64.0, 64.0, 1.0));
+  EGLDisplay d = eglGetCurrentDisplay();
+  EGLContext off = eglGetCurrentContext();
+  REQUIRE3(d != EGL_NO_DISPLAY && off != EGL_NO_CONTEXT);
+  REQUIRE3(mb_host_gpu3d_set_api(pion_gpu_host_api_v1()));
+  static const EGLint attrs[] = {EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE};
+  EGLContext other = eglCreateContext(d, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, attrs);
+  if (other == EGL_NO_CONTEXT) {
+    static const EGLint want[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE};
+    EGLConfig cfg = NULL;
+    EGLint n = 0;
+    eglChooseConfig(d, want, &cfg, 1, &n);
+    other = eglCreateContext(d, n > 0 ? cfg : EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, attrs);
+  }
+  REQUIRE3(other != EGL_NO_CONTEXT && other != off);
+  REQUIRE3(eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, other));
+  // First 3D/layer/shader calls while a foreign context is current must fail instead of adopting it.
+  uint8_t px[16] = {0};
+  REQUIRE3(mb_host_gpu3d_caps() == 0);
+  REQUIRE3(mb_host_gpu3d_buffer_create(1, 0, px, sizeof px) == 0);
+  REQUIRE3(mb_host_layer_upload_rgba(1, 2, 2, px, sizeof px) == 0);
+  REQUIRE3(mb_host_shader_create(1, "", "vec4 invar_frag(vec2 uv){return vec4(1.0);}", "") == 0);
+  REQUIRE3(eglGetCurrentContext() == other);
+  // Once off_ctx is current again, 3D initializes on off_ctx and stays rejected on other.
+  REQUIRE3(eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, off));
+  REQUIRE3(mb_host_gpu3d_caps() != 0);
+  triangle3();
+  pipe3(BANDS3);
+  pass3(1, BANDS3, 0);
+  REQUIRE3(eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, other));
+  REQUIRE3(mb_host_gpu3d_caps() == 0);
+  REQUIRE3(eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, off));
+  REQUIRE3(mb_host_gpu3d_set_api(NULL));
+  eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  eglDestroyContext(d, other);
+  puts("offscreen_gpu3d: foreign context rejected before first 3D init");
+  return 0;
+}
+
 int main(void) {
+  if (getenv("INVAR_OFFSCREEN_GPU3D")) return offscreen_gpu3d();
   if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) {
     fprintf(stderr, "linux_away_test: SKIP (no display)\n");
     return 0;
