@@ -3453,6 +3453,164 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
           p143T: pxAt(p143, W, 32, 12), p143B: pxAt(p143, W, 32, 52),
         }
       );
+
+      // 5e) Alternating shaderRun + 3D sample on the same layer reuses L.flip (zero alloc / checkFb / delete during steady flips).
+      const shAltA = H.shaderCreate(123, 'vec4 invar_frag(vec2 uv) { return uv.y < 0.5 ? vec4(1.0, 0.0, 0.0, 1.0) : vec4(0.0, 0.0, 1.0, 1.0); }', '');
+      const shAltB = H.shaderCreate(124, 'vec4 invar_frag(vec2 uv) { return uv.y < 0.5 ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 1.0, 0.0, 1.0); }', '');
+      const altFlipOnce = (useB, mipFlags) => {
+        const sOk = H.shaderRun(useB ? 124 : 123, 144, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, mipFlags);
+        const pOk = H.gpu3dPassRun(145, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1],
+          draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 144, 1]] }],
+        }));
+        return sOk === 1 && pOk === 1;
+      };
+      const altWarmOk = shAltA === 1 && shAltB === 1 && altFlipOnce(false, 0) && altFlipOnce(true, 0);
+      const oCreateTex = gl.createTexture, oTexStore = gl.texStorage2D, oCreateFb = gl.createFramebuffer;
+      const oDelTex = gl.deleteTexture, oDelFb = gl.deleteFramebuffer, oCheckFb = gl.checkFramebufferStatus;
+      const altCounts = { createTex: 0, texStore: 0, createFb: 0, delTex: 0, delFb: 0, checkFb: 0, getError: 0, getParameter: 0, getIndexedParameter: 0, isEnabled: 0, finish: 0, readPixels: 0 };
+      const oGetErrA = gl.getError, oGetParamA = gl.getParameter, oGetIdxA = gl.getIndexedParameter;
+      const oIsEnA = gl.isEnabled, oFinA = gl.finish, oReadA = gl.readPixels;
+      let altTrack = false;
+      gl.createTexture = function () { if (altTrack) altCounts.createTex++; return oCreateTex.apply(this, arguments); };
+      gl.texStorage2D = function () { if (altTrack) altCounts.texStore++; return oTexStore.apply(this, arguments); };
+      gl.createFramebuffer = function () { if (altTrack) altCounts.createFb++; return oCreateFb.apply(this, arguments); };
+      gl.deleteTexture = function () { if (altTrack) altCounts.delTex++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { if (altTrack) altCounts.delFb++; return oDelFb.apply(this, arguments); };
+      gl.checkFramebufferStatus = function () { if (altTrack) altCounts.checkFb++; return oCheckFb.apply(this, arguments); };
+      gl.getError = function () { if (altTrack) altCounts.getError++; return oGetErrA.apply(this, arguments); };
+      gl.getParameter = function () { if (altTrack) altCounts.getParameter++; return oGetParamA.apply(this, arguments); };
+      gl.getIndexedParameter = function () { if (altTrack) altCounts.getIndexedParameter++; return oGetIdxA.apply(this, arguments); };
+      gl.isEnabled = function () { if (altTrack) altCounts.isEnabled++; return oIsEnA.apply(this, arguments); };
+      gl.finish = function () { if (altTrack) altCounts.finish++; return oFinA.apply(this, arguments); };
+      gl.readPixels = function () { if (altTrack) altCounts.readPixels++; return oReadA.apply(this, arguments); };
+      let altOk = true;
+      try {
+        altTrack = true;
+        for (let i = 0; i < 5; i++) {
+          if (!altFlipOnce((i & 1) === 0, 0)) { altOk = false; break; }
+        }
+      } finally {
+        altTrack = false;
+        gl.createTexture = oCreateTex; gl.texStorage2D = oTexStore; gl.createFramebuffer = oCreateFb;
+        gl.deleteTexture = oDelTex; gl.deleteFramebuffer = oDelFb; gl.checkFramebufferStatus = oCheckFb;
+        gl.getError = oGetErrA; gl.getParameter = oGetParamA; gl.getIndexedParameter = oGetIdxA;
+        gl.isEnabled = oIsEnA; gl.finish = oFinA; gl.readPixels = oReadA;
+      }
+      // Last frame i=4 -> useB=true (green top, yellow bottom).
+      const altRead144 = new Uint8Array(W * Hpx * 4);
+      const altRead145 = new Uint8Array(W * Hpx * 4);
+      const altR144 = H.layerReadRgba(144, altRead144) === W * Hpx * 4;
+      const altR145 = H.layerReadRgba(145, altRead145) === W * Hpx * 4;
+      const altPres = await presentBatch([144, 145]);
+      // Repeat with mipmapped shaderRun(flags=2) alternating with 3D sample.
+      const altMipWarmOk = altFlipOnce(false, 2) && altFlipOnce(true, 2);
+      const altMipCounts = { createTex: 0, texStore: 0, createFb: 0, checkFb: 0 };
+      gl.createTexture = function () { if (altTrack) altMipCounts.createTex++; return oCreateTex.apply(this, arguments); };
+      gl.texStorage2D = function () { if (altTrack) altMipCounts.texStore++; return oTexStore.apply(this, arguments); };
+      gl.createFramebuffer = function () { if (altTrack) altMipCounts.createFb++; return oCreateFb.apply(this, arguments); };
+      gl.checkFramebufferStatus = function () { if (altTrack) altMipCounts.checkFb++; return oCheckFb.apply(this, arguments); };
+      let altMipOk = true;
+      try {
+        altTrack = true;
+        for (let i = 0; i < 4; i++) {
+          if (!altFlipOnce((i & 1) === 1, 2)) { altMipOk = false; break; }
+        }
+      } finally {
+        altTrack = false;
+        gl.createTexture = oCreateTex; gl.texStorage2D = oTexStore; gl.createFramebuffer = oCreateFb;
+        gl.checkFramebufferStatus = oCheckFb;
+      }
+      const altMipRead = new Uint8Array(W * Hpx * 4);
+      const altMipReadOk = H.layerReadRgba(145, altMipRead) === W * Hpx * 4;
+      // Destroying layer 144 while active must delete BOTH primary and spare flip texture/framebuffer.
+      let destroyDelTex = 0, destroyDelFb = 0;
+      gl.deleteTexture = function () { destroyDelTex++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { destroyDelFb++; return oDelFb.apply(this, arguments); };
+      H.layerDestroy(144);
+      gl.deleteTexture = oDelTex;
+      gl.deleteFramebuffer = oDelFb;
+      // Flush any earlier idle flip targets from Tests 5a-5d before measuring layer 146's exact 60-frame reclaim.
+      const idleEmpty = new Float64Array(0);
+      for (let f = 0; f < 60; f++) H.present(idleEmpty, 0, 0, 0, 0);
+      // Single flip then idle: spare L.flip must be reclaimed at frame 60 without extra allocations.
+      const idleStartOk = H.shaderRun(123, 146, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 0) === 1 &&
+        H.gpu3dPassRun(147, W, Hpx, 0, encPass({
+          clearColor: [0, 0, 0, 1],
+          draws: [{ pipe: 3, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_TEX + 146, 1]] }],
+        })) === 1;
+      let idleDelTexBefore = 0, idleDelFbBefore = 0;
+      gl.deleteTexture = function () { idleDelTexBefore++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { idleDelFbBefore++; return oDelFb.apply(this, arguments); };
+      for (let f = 0; f < 59; f++) H.present(idleEmpty, 0, 0, 0, 0);
+      let idleDelTexAt60 = 0, idleDelFbAt60 = 0;
+      gl.deleteTexture = function () { idleDelTexAt60++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { idleDelFbAt60++; return oDelFb.apply(this, arguments); };
+      H.present(idleEmpty, 0, 0, 0, 0);
+      let idleDestroyDelTex = 0, idleDestroyDelFb = 0;
+      gl.deleteTexture = function () { idleDestroyDelTex++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { idleDestroyDelFb++; return oDelFb.apply(this, arguments); };
+      H.layerDestroy(146);
+      gl.deleteTexture = oDelTex;
+      gl.deleteFramebuffer = oDelFb;
+      // Live-context gpu3dReset followed by a 2D flip and lazy init via gpu3dCaps must keep the new spare tracked.
+      const resetClearOk = H.gpu3dPassRun(148, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [] })) === 1;
+      H.gpu3dReset();
+      const resetFlipOk = H.shaderRun(123, 148, W, Hpx, new Float64Array(0), 0, new Int32Array(0), 0, 0) === 1;
+      const resetCapsOk = H.gpu3dCaps() !== 0;
+      let resetIdleDelTexBefore = 0, resetIdleDelFbBefore = 0;
+      gl.deleteTexture = function () { resetIdleDelTexBefore++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { resetIdleDelFbBefore++; return oDelFb.apply(this, arguments); };
+      for (let f = 0; f < 59; f++) H.present(idleEmpty, 0, 0, 0, 0);
+      let resetIdleDelTexAt60 = 0, resetIdleDelFbAt60 = 0;
+      gl.deleteTexture = function () { resetIdleDelTexAt60++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { resetIdleDelFbAt60++; return oDelFb.apply(this, arguments); };
+      H.present(idleEmpty, 0, 0, 0, 0);
+      let resetIdleDelTexAfter = 0, resetIdleDelFbAfter = 0;
+      gl.deleteTexture = function () { resetIdleDelTexAfter++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { resetIdleDelFbAfter++; return oDelFb.apply(this, arguments); };
+      for (let f = 0; f < 60; f++) H.present(idleEmpty, 0, 0, 0, 0);
+      let resetDestroyDelTex = 0, resetDestroyDelFb = 0;
+      gl.deleteTexture = function () { resetDestroyDelTex++; return oDelTex.apply(this, arguments); };
+      gl.deleteFramebuffer = function () { resetDestroyDelFb++; return oDelFb.apply(this, arguments); };
+      H.layerDestroy(148);
+      gl.deleteTexture = oDelTex;
+      gl.deleteFramebuffer = oDelFb;
+      H.shaderDestroy(123);
+      H.shaderDestroy(124);
+      const altZeroAlloc =
+        altCounts.createTex === 0 && altCounts.texStore === 0 && altCounts.createFb === 0 &&
+        altCounts.delTex === 0 && altCounts.delFb === 0 && altCounts.checkFb === 0 &&
+        altMipCounts.createTex === 0 && altMipCounts.texStore === 0 && altMipCounts.createFb === 0 &&
+        altMipCounts.checkFb === 0;
+      const altZeroSync =
+        altCounts.getError === 0 && altCounts.getParameter === 0 && altCounts.getIndexedParameter === 0 &&
+        altCounts.isEnabled === 0 && altCounts.finish === 0 && altCounts.readPixels === 0;
+      record('webgl2_orient_layer_reuses_flip_target',
+        altWarmOk && altOk && altMipWarmOk && altMipOk && altZeroAlloc && altZeroSync &&
+        altR144 && altR145 && altMipReadOk &&
+        destroyDelTex === 2 && destroyDelFb === 2 &&
+        idleStartOk && idleDelTexBefore === 0 && idleDelFbBefore === 0 &&
+        idleDelTexAt60 === 1 && idleDelFbAt60 === 1 &&
+        idleDestroyDelTex === 1 && idleDestroyDelFb === 1 &&
+        resetClearOk && resetFlipOk && resetCapsOk &&
+        resetIdleDelTexBefore === 0 && resetIdleDelFbBefore === 0 &&
+        resetIdleDelTexAt60 === 1 && resetIdleDelFbAt60 === 1 &&
+        resetIdleDelTexAfter === 0 && resetIdleDelFbAfter === 0 &&
+        resetDestroyDelTex === 1 && resetDestroyDelFb === 1 &&
+        near(pxAt(altRead144, W, 32, 12), [0, 255, 0, 255]) && near(pxAt(altRead144, W, 32, 52), [255, 255, 0, 255]) &&
+        near(pxAt(altRead145, W, 32, 13), [0, 255, 0, 255]) && near(pxAt(altRead145, W, 32, 51), [255, 255, 0, 255]) &&
+        near(pxAt(altPres.get(144), W, 32, 12), [0, 255, 0, 255]) && near(pxAt(altPres.get(145), W, 32, 51), [255, 255, 0, 255]) &&
+        near(pxAt(altMipRead, W, 32, 13), [0, 255, 0, 255]) && near(pxAt(altMipRead, W, 32, 51), [255, 255, 0, 255]),
+        { altWarmOk, altOk, altMipWarmOk, altMipOk, altZeroSync, altCounts, altMipCounts, destroyDelTex, destroyDelFb,
+          idleStartOk, idleDelTexBefore, idleDelFbBefore, idleDelTexAt60, idleDelFbAt60, idleDestroyDelTex, idleDestroyDelFb,
+          resetClearOk, resetFlipOk, resetCapsOk, resetIdleDelTexBefore, resetIdleDelFbBefore,
+          resetIdleDelTexAt60, resetIdleDelFbAt60, resetIdleDelTexAfter, resetIdleDelFbAfter,
+          resetDestroyDelTex, resetDestroyDelFb,
+          r144T: pxAt(altRead144, W, 32, 12), r144B: pxAt(altRead144, W, 32, 52),
+          r145T: pxAt(altRead145, W, 32, 13), r145B: pxAt(altRead145, W, 32, 51),
+          mipT: pxAt(altMipRead, W, 32, 13), mipB: pxAt(altMipRead, W, 32, 51) }
+      );
     } else {
       const badUsage = H.gpu3dPassRun(15, W, Hpx, TGT_DEPTH, encPass({
         clearColor: [0, 0, 0, 1], clearDepth: 1.0,
