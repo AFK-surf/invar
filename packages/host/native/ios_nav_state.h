@@ -68,15 +68,6 @@ static inline BOOL mb_ios_nav_tab_bar_uses_accent(NSString *wantId, NSString *ac
   return YES;
 }
 
-// Whether tapping an already-selected regular tab must emit a nav event from `shouldSelectTab:` because
-// UIKit does not call `didSelectTab:` when the tab is already selected, yet the active destination
-// (`selectedPlaceId`) is elsewhere (e.g. empty for an out-of-bar destination).
-static inline BOOL mb_ios_nav_should_emit_retap(NSString *tabId, NSString *selectedPlaceId) {
-  if (!tabId.length) return NO;
-  if (!selectedPlaceId.length) return YES;
-  return ![selectedPlaceId isEqualToString:tabId];
-}
-
 // Whether overflow handoff should anchor the morph glyph at the live pressed lens. True only when the
 // live snapshot actually captured accented artwork inside the overflow slot; otherwise `overflowGlyphImage:`
 // falls back to slot-centered `drawSlot:` and `handoffGlyphAtLens` must stay NO so both paths agree.

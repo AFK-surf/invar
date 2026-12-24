@@ -4363,6 +4363,17 @@ pub fn system_display_changed(json : String) -> Bool {
   }
 }
 
+/// Whether a `"nav"` event (`{"nav": id, "again": true}`) from a `system_channel` JSON payload is the place the app is
+/// on (nav_bar's `selected`) pressed again: false for any other press, and where the host does not say.
+pub fn system_nav_again(json : String) -> Bool {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return false
+  }
+  guard v is .Object(m) else { return false }
+  m.get("nav") is Some(codec::Json::String(_)) && m.get("again") is Some(.True)
+}
+
 /// Parses a `"menu"` event's window (`{"menu": action, "wid": wid}`) from a `system_channel` JSON payload: the window
 /// of the run that was in front (the key window) as the item was chosen, so what it does is done in that window
 /// (@ui's as_window); None where it says none (`wid` -1 or left out: an older host's, a tray's menu, the app behind)

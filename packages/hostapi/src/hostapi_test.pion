@@ -762,6 +762,17 @@ test "system_display_changed parses system_channel display_changed payloads" {
   ha_assert(!system_display_changed("not-json"), "invalid json rejected")
 }
 
+test "system_nav_again: the place the app is on pressed again" {
+  let again = "{\"nav\":\"place/a\",\"again\":true}"
+  ha_assert(system_nav_again(again), "pressed again")
+  ha_assert(!system_nav_again("{\"nav\":\"place/a\"}"), "gone to")
+  ha_assert(!system_nav_again("{\"nav\":\"place/a\",\"again\":false}"), "said not")
+  ha_assert(!system_nav_again("{\"menu\":\"new\",\"again\":true}"), "not a place's")
+  ha_assert(!system_nav_again("{"), "malformed json")
+  // (an app that does not ask: the press as any other)
+  ha_assert(system_said(again) == [SystemSaid::NavTapped("place/a")], "SystemSaid::NavTapped unchanged")
+}
+
 test "system_menu_window parses the key window a menu item was chosen in" {
   ha_assert(system_menu_window("{\"menu\":\"close\",\"wid\":2}") == Some(2), "menu with wid 2")
   ha_assert(system_menu_window("{\"menu\":\"new\",\"wid\":0}") == Some(0), "menu with wid 0 (the first)")

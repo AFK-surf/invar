@@ -54,7 +54,11 @@ import "collections"
 // - `{"menu": action, "wid": wid}`: one of the app's items in the menu bar chosen (@hostapi.menu_setup: an item's
 //   `action`), `wid` the window of the run in front (the key window) as it was chosen, -1 where none was (the app
 //   behind, a tray's menu): system_menu_window.
-// - `{"nav": id}`: a tab or an item of the system's own bars chosen (nav.pion: iOS's tab bar and navigation bar).
+// - `{"nav": id, "again"?: true}`: a tab or an item of the system's own bars chosen (nav.pion: iOS's tab bar and
+//   navigation bar), once for each press. `again`: the place pressed is the one the app last said it is on
+//   (NavBar.selected), in the tab bar or its overflow menu: nowhere to go, the place's own to do (back to its first
+//   page, to its top): system_nav_again. Never with what is done and not gone to (`act/`, `menu/`, the prominent
+//   action), nor for a place the app chose itself, which is not said at all.
 // - `{"nav_action": {"x": …, "y": …, "w": …, "h": …}}`: where the system's bars put the app's action of its own (iOS
 //   27's prominent tab: an iPhone Duo's round one at the column's foot) in the app's view, in points (`w` 0: none
 //   shown); said as it moves.
