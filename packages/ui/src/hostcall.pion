@@ -1519,6 +1519,10 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     layer_lost_heard(id)
     return
   }
+  if kind == hostapi::outside_a11y {
+    a11y_now(id) |> ignore
+    return
+  }
   if kind == hostapi::outside_layer_import {
     shader_on_layer_import(id, state)
     return

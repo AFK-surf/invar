@@ -1,3 +1,5 @@
+#include "../../host/native/apple_a11y.h"
+
 // The tree is made on the first query, at once, from what the surface last laid out. It then follows each frame while
 // something reads it: a query in the last 10 s, VoiceOver, or the keyboard focus in a surface that was asked. Otherwise
 // frames tell nothing, the elements stay as they were, and the next query brings them up to date before it is answered.
@@ -23,12 +25,7 @@ static void ask(IVSurface *s) {
   if (!s->ax_fresh) schedule(s);
 }
 
-// AppKit passes the host's view over for its children, so their parent, and what has the focus when none of them does,
-// is what holds the view.
-static id ax_holder(IVSurface *s) {
-  NSView *v = (__bridge NSView *)s->view;
-  return v.window ? NSAccessibilityUnignoredAncestor(v) ?: v : v;
-}
+static id ax_holder(IVSurface *s) { return mb_a11y_holder((__bridge NSView *)s->view); }
 
 @interface IVElement : NSAccessibilityElement
 @property(nonatomic, weak) IVSurface *surface;
@@ -208,29 +205,6 @@ const char *ivr_ax_next(void) {
   return message.UTF8String;
 }
 
-static NSString *ax_unescape(NSString *s) {
-  if (!s || [s rangeOfString:@"\\"].location == NSNotFound) return s ?: @"";
-  NSUInteger len = s.length;
-  NSMutableString *out = [NSMutableString stringWithCapacity:len];
-  for (NSUInteger i = 0; i < len; i++) {
-    unichar c = [s characterAtIndex:i];
-    if (c == '\\' && i + 1 < len) {
-      unichar nxt = [s characterAtIndex:i + 1];
-      if (nxt == '\\') { [out appendString:@"\\"]; i++; continue; }
-      if (nxt == 'n') { [out appendString:@"\n"]; i++; continue; }
-      if (nxt == 'r') { [out appendString:@"\r"]; i++; continue; }
-      if (nxt == 'u' && i + 5 < len &&
-          [[s substringWithRange:NSMakeRange(i + 2, 4)].lowercaseString isEqualToString:@"001f"]) {
-        [out appendString:@"\x1f"];
-        i += 5;
-        continue;
-      }
-    }
-    [out appendFormat:@"%C", c];
-  }
-  return out;
-}
-
 static BOOL same_layout(NSArray<NSString *> *a, NSArray<NSString *> *b) {
   if (!a || ![a[2] isEqual:b[2]] || [a[3] containsString:@"v"] != [b[3] containsString:@"v"]) return NO;
   for (int i = 4; i <= 7; i++) if (![a[i] isEqual:b[i]]) return NO;
@@ -244,12 +218,12 @@ static void update_fields(IVElement *e, NSArray<NSString *> *a, NSArray<NSString
     e.accessibilityEnabled = ![a[3] containsString:@"d"];
   }
   if (![prev[8] isEqual:a[8]] || ![prev[2] isEqual:a[2]]) {
-    e.storedLabel = ax_unescape(a[8]);
+    e.storedLabel = mb_a11y_unescape(a[8]);
     e.accessibilityLabel = e.staticText ? nil : e.storedLabel;
   }
   // The public value setter queues a guest edit.
-  if (![prev[9] isEqual:a[9]]) e.storedValue = ax_unescape(a[9]);
-  if (![prev[10] isEqual:a[10]]) e.accessibilityHelp = ax_unescape(a[10]);
+  if (![prev[9] isEqual:a[9]]) e.storedValue = mb_a11y_unescape(a[9]);
+  if (![prev[10] isEqual:a[10]]) e.accessibilityHelp = mb_a11y_unescape(a[10]);
   if (![prev[11] isEqual:a[11]] || ![prev[12] isEqual:a[12]] || ![prev[13] isEqual:a[13]]) {
     e.rangeValue = a[12].length ? @(a[12].doubleValue) : nil;
     e.accessibilityMinValue = e.rangeValue ? @(a[11].doubleValue) : nil;
@@ -263,7 +237,7 @@ static void update_fields(IVElement *e, NSArray<NSString *> *a, NSArray<NSString
     NSArray<NSString *> *at = [a[23] componentsSeparatedByString:@","];
     e.selectedRange = at.count == 2 ? NSMakeRange(MAX(0, at[0].intValue), MAX(0, at[1].intValue))
                                     : NSMakeRange(NSNotFound, 0);
-    e.selectedWords = ax_unescape(a[24]);
+    e.selectedWords = mb_a11y_unescape(a[24]);
   } else e.selectedWords = nil;
   e.fields = a;
 }
@@ -282,37 +256,6 @@ static NSArray *elements(IVSurface *s, NSNumber *key, id parent, NSPoint origin,
                         a[6].doubleValue, a[7].doubleValue);
   IVElement *e = nil;
   if (key.intValue && ![a[3] containsString:@"v"]) {
-    static NSDictionary<NSString *, NSString *> *roles;
-    if (!roles)
-      roles = @{
-        @"Text" : NSAccessibilityStaticTextRole, @"Status" : NSAccessibilityStaticTextRole,
-        @"Timer" : NSAccessibilityStaticTextRole, @"Alert" : NSAccessibilityGroupRole,
-        @"Option" : NSAccessibilityStaticTextRole, @"Heading" : @"AXHeading",
-        @"Button" : NSAccessibilityButtonRole, @"Link" : NSAccessibilityLinkRole,
-        @"Checkbox" : NSAccessibilityCheckBoxRole, @"Switch" : NSAccessibilityCheckBoxRole,
-        @"Radio" : NSAccessibilityRadioButtonRole, @"Tab" : NSAccessibilityRadioButtonRole,
-        @"Slider" : NSAccessibilitySliderRole, @"ProgressBar" : NSAccessibilityProgressIndicatorRole,
-        @"Meter" : NSAccessibilityLevelIndicatorRole,
-        @"TabList" : NSAccessibilityTabGroupRole, @"Tooltip" : NSAccessibilityHelpTagRole,
-        @"Menu" : NSAccessibilityMenuRole, @"MenuBar" : NSAccessibilityMenuBarRole,
-        @"MenuItem" : NSAccessibilityMenuItemRole, @"MenuItemCheckbox" : NSAccessibilityMenuItemRole,
-        @"MenuItemRadio" : NSAccessibilityMenuItemRole, @"Listbox" : NSAccessibilityListRole,
-        @"Combobox" : NSAccessibilityComboBoxRole, @"Toolbar" : NSAccessibilityToolbarRole,
-        @"Image" : NSAccessibilityImageRole, @"TextField" : NSAccessibilityTextFieldRole,
-        @"ScrollArea" : NSAccessibilityScrollAreaRole,
-        @"Table" : NSAccessibilityTableRole, @"Row" : NSAccessibilityRowRole,
-        @"ColumnHeader" : NSAccessibilityCellRole, @"Cell" : NSAccessibilityCellRole,
-        @"List" : NSAccessibilityListRole, @"ListItem" : NSAccessibilityGroupRole,
-        @"Tree" : NSAccessibilityOutlineRole, @"TreeItem" : NSAccessibilityRowRole,
-        @"Grid" : NSAccessibilityTableRole, @"GridCell" : NSAccessibilityCellRole,
-        @"RowHeader" : NSAccessibilityCellRole,
-      };
-    static NSDictionary *subroles;
-    if (!subroles) subroles = @{
-      @"Switch": NSAccessibilitySwitchSubrole, @"Tab": NSAccessibilityTabButtonSubrole,
-      @"Dialog": NSAccessibilityDialogSubrole, @"AlertDialog": NSAccessibilityDialogSubrole,
-      @"Alert": @"AXApplicationAlert", @"TreeItem": NSAccessibilityOutlineRowSubrole,
-    };
     NSRect shown = NSIntersectionRect(clip, r);
     e = s->elements[key];
     if (e && !NSEqualRects(e.local, shown)) *moved = YES;
@@ -321,10 +264,10 @@ static NSArray *elements(IVSurface *s, NSNumber *key, id parent, NSPoint origin,
     e.surface = s;
     e.local = shown;
     e.accessibilityParent = parent;
-    NSAccessibilityRole role = roles[a[2]] ?: NSAccessibilityGroupRole;
+    NSAccessibilityRole role = mb_a11y_role(a[2]);
     e.accessibilityRole = role;
     e.staticText = [role isEqual:NSAccessibilityStaticTextRole];
-    e.accessibilitySubrole = subroles[a[2]];
+    e.accessibilitySubrole = mb_a11y_subrole(a[2]);
     e.roleKey = a[2];
     if (e.fields != a) update_fields(e, a, e.fields);
   }

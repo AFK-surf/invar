@@ -552,8 +552,12 @@ static void accessible(NSView *v) {
   guest_change(111);
   frame_of(1);
   guest_ax_reads(nil);
-  assert(count_of(guest_ax_posted(), NSAccessibilityTitleChangedNotification, action) == 1);
+  // (the other surface can draw in the same tick)
+  NSArray *heard = guest_ax_posted();
+  assert(count_of(heard, NSAccessibilityTitleChangedNotification, action) == 1);
   frame_of(2);
+  heard = [heard arrayByAddingObjectsFromArray:guest_ax_posted()];
+  assert(count_of(heard, NSAccessibilityLayoutChangedNotification, cold) == 1);
   assert(button(cold.accessibilityChildren) && button(cold.accessibilityChildren) != action);
   iv_remote_detach(2);
   guest_change(110);
