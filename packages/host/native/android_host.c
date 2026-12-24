@@ -584,6 +584,7 @@ static int image_gl_dims(int id, int *w, int *h) {
 }
 
 static _Thread_local int gl_sync_last_started;
+static MBGlSyncWait gl_sync_wait;
 static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r, double g, double b, double scale,
                        int32_t x, int32_t y, int32_t w, int32_t h, void *out);
 static int32_t gl3d_async_submit(const void *req_ptr, int32_t *err_out);
@@ -2146,6 +2147,25 @@ static void gl_sync_copy_out(const MBGlSyncJob *j, void *caller_out) {
   mb_glsync_job_copy_out(j, caller_out, 0, 0);
 }
 
+// (GL thread) the job taken up, before anything done for it: the frame, glyphs and images that go first may be what hangs
+JNIEXPORT void JNICALL Java_dev_invar_Native_glSyncBegan(JNIEnv *env, jclass c, jlong job_ptr) {
+  (void)env;
+  (void)c;
+  MBGlSyncJob *j = (MBGlSyncJob *)(intptr_t)job_ptr;
+  if (!j) return;
+  atomic_store_explicit(&j->began_ns, android_monotonic_ns(), memory_order_release);
+  mb_glsync_wait_phase(&gl_sync_wait, j, MB_GLSYNC_WAIT_BEGAN);
+}
+
+// (the waiting thread, still waiting after a while: GlSyncCoordinator) the wait under way said to the system's log,
+// which a report of the app not responding carries: a wait that never ends says nothing after it
+JNIEXPORT void JNICALL Java_dev_invar_Native_glSyncStillWaiting(JNIEnv *env, jclass c) {
+  (void)env;
+  (void)c;
+  char line[200];
+  if (mb_glsync_wait_line(&gl_sync_wait, android_monotonic_ns(), line, sizeof line)) LOG("%s", line);
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_glSyncRun(JNIEnv *env, jclass c, jlong job_ptr) {
   (void)c;
   MBGlSyncJob *j = (MBGlSyncJob *)(intptr_t)job_ptr;
@@ -2156,6 +2176,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_glSyncRun(JNIEnv *env, jclass c, jl
     drain_layer_ops_up_to(env, UINT64_MAX, 0);
     // Single CAS PENDING -> STARTED: cannot race with gl_sync's PENDING -> CANCELLED.
     if (mb_glsync_job_try_start(j)) {
+      mb_glsync_wait_phase(&gl_sync_wait, j, MB_GLSYNC_WAIT_RUNNING);
       j->result = gl_sync_run_job(j);
     }
   }
@@ -2172,9 +2193,30 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_glSyncFinish(JNIEnv *env, jclass c,
   mb_glsync_job_release(j);
 }
 
+// This thread's slow waits since it last asked, by kind: until the GL thread began, and from then on (ns). Its own
+// thread asks (mb_host_gl_sync_took, as the journal takes a piece's parts).
+#define MB_GLSYNC_KINDS 13
+static _Thread_local int64_t gl_sync_took[MB_GLSYNC_KINDS][2];
+static _Thread_local int gl_sync_took_any;
+
+int32_t mb_host_gl_sync_took(double *out) {
+  if (!gl_sync_took_any || !out) return 0;
+  for (int k = 1; k < MB_GLSYNC_KINDS; k++) {
+    int64_t *t = gl_sync_took[k];
+    if (!t[0] && !t[1]) continue;
+    out[0] = (double)t[0] / 1e6;
+    out[1] = (double)t[1] / 1e6;
+    t[0] = t[1] = 0;
+    return k;
+  }
+  gl_sync_took_any = 0;
+  return 0;
+}
+
 static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r, double g, double b, double scale,
                        int32_t x, int32_t y, int32_t w, int32_t h, void *out) {
   int64_t t0 = android_monotonic_ns();
+  int64_t began = 0;
   int32_t res = 0;
   gl_sync_last_started = 0;
   if (one_thread) {
@@ -2190,7 +2232,12 @@ static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r
       (*env)->DeleteLocalRef(env, v);
       m_gl_sync_job = (*env)->GetStaticMethodID(env, mbview_cls, "glSyncJob", "(J)I");
     }
+    mb_glsync_wait_begin(&gl_sync_wait, job, t0);
+    uint64_t wait = job->wait;
     jint status = (*env)->CallStaticIntMethod(env, mbview_cls, m_gl_sync_job, (jlong)(intptr_t)job);
+    mb_glsync_wait_end(&gl_sync_wait, wait);
+    // (this thread still holds its own reference here, whatever became of the job)
+    began = atomic_load_explicit(&job->began_ns, memory_order_acquire);
     if ((*env)->ExceptionCheck(env)) {
       (*env)->ExceptionClear(env);
       status = 0;
@@ -2216,7 +2263,14 @@ static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r
   }
   int64_t elapsed_ns = android_monotonic_ns() - t0;
   if (elapsed_ns > 4000000LL) {
-    LOG("gl_sync slow: kind=%d id=%d ms=%.2f", kind, id, (double)elapsed_ns / 1000000.0);
+    int64_t before = one_thread ? 0 : began ? began - t0 : elapsed_ns;
+    LOG("gl_sync slow: kind=%d id=%d ms=%.2f until_begun=%.2f", kind, id, (double)elapsed_ns / 1000000.0,
+        (double)before / 1000000.0);
+    if (!one_thread && kind > 0 && kind < MB_GLSYNC_KINDS) {
+      gl_sync_took[kind][0] += before;
+      gl_sync_took[kind][1] += elapsed_ns - before;
+      gl_sync_took_any = 1;
+    }
   }
   return res;
 }
@@ -3287,6 +3341,9 @@ void mb_host_recent(void (*each)(const char *line)) {
   }
   pthread_mutex_unlock(&mb_recent_mu);
   for (int k = 0; k < count; k++) each(snap[k]);
+  // (and what the app's thread waits on the GL thread for as this is asked: read without a lock)
+  char now[200];
+  if (mb_glsync_wait_line(&gl_sync_wait, android_monotonic_ns(), now, sizeof now)) each(now);
 }
 
 static void recent_keep(moonbit_string_t s) {

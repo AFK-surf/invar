@@ -2200,6 +2200,15 @@ int32_t mb_host_present_sample(double *out) {
 #endif
 
 
+// The app's thread's slow waits on the GL thread (@host gl_sync_waits, for the journal's hangs): only Android's host has
+// them (android_host.c gl_sync).
+#if !defined(__ANDROID__)
+int32_t mb_host_gl_sync_took(double *out) {
+  (void)out;
+  return 0;
+}
+#endif
+
 // The parts of the frame just presented (@host present, for the journal's hangs): only Windows' renderer times them
 // (win_render.cpp); every other host says none.
 #if !defined(_WIN32)

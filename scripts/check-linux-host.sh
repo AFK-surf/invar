@@ -470,6 +470,7 @@ REQUIRED_SYMS=(
   mb_host_thread_run_delay_ms
   mb_host_present_sample
   mb_host_present_stages
+  mb_host_gl_sync_took
   mb_host_open_url
   mb_host_reveal_file
   mb_host_browser_login_open

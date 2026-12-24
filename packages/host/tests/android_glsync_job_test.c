@@ -181,7 +181,105 @@ static void test_completed_and_not_enqueued(void) {
   mb_glsync_job_release(j2);
 }
 
+static MBGlSyncJob *wait_job(int kind, int id) {
+  return mb_glsync_job_new(kind, id, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, 0);
+}
+
+static void drop_both(MBGlSyncJob *j) {
+  mb_glsync_job_release(j);
+  mb_glsync_job_release(j);
+}
+
+static void test_wait_record(void) {
+  static MBGlSyncWait w;
+  MBGlSyncWaiting now;
+  char line[200];
+  assert(!mb_glsync_wait_read(&w, &now) && !mb_glsync_wait_line(&w, 0, line, sizeof line));
+
+  MBGlSyncJob *a = wait_job(8, -7), *b = wait_job(12, 0);
+  mb_glsync_wait_begin(&w, a, 1000000);
+  assert(mb_glsync_wait_read(&w, &now));
+  assert(now.kind == 8 && now.id == -7 && now.phase == MB_GLSYNC_WAIT_QUEUED && now.since_ns == 1000000);
+  assert(mb_glsync_wait_line(&w, 1235000000, line, sizeof line));
+  assert(!strcmp(line, "HANG now: waiting for gl_sync kind=8 (shader_run) id=-7 for 1234 ms, GL thread has not begun it"));
+
+  // A clock read before the wait began: 0, never below.
+  assert(mb_glsync_wait_line(&w, -50000000, line, sizeof line) && strstr(line, " for 0 ms,"));
+
+  // A second waiter neither takes the first's record nor ends it.
+  mb_glsync_wait_begin(&w, b, 5000000);
+  assert(b->wait == 0);
+  mb_glsync_wait_phase(&w, b, MB_GLSYNC_WAIT_BEGAN);
+  mb_glsync_wait_end(&w, b->wait);
+  assert(mb_glsync_wait_read(&w, &now) && now.kind == 8 && now.phase == MB_GLSYNC_WAIT_QUEUED);
+
+  mb_glsync_wait_phase(&w, a, MB_GLSYNC_WAIT_BEGAN);
+  assert(mb_glsync_wait_read(&w, &now) && now.phase == MB_GLSYNC_WAIT_BEGAN && now.since_ns == 1000000);
+  mb_glsync_wait_phase(&w, a, MB_GLSYNC_WAIT_RUNNING);
+  assert(mb_glsync_wait_read(&w, &now) && now.phase == MB_GLSYNC_WAIT_RUNNING);
+  mb_glsync_wait_end(&w, a->wait);
+  assert(!mb_glsync_wait_read(&w, &now));
+
+  // The GL thread takes up a job its waiter gave up on, another of the same kind and id waited for: nothing changes.
+  MBGlSyncJob *late = wait_job(8, 3), *next = wait_job(8, 3);
+  mb_glsync_wait_begin(&w, late, 1);
+  mb_glsync_wait_end(&w, late->wait);
+  mb_glsync_wait_phase(&w, late, MB_GLSYNC_WAIT_BEGAN);
+  assert(!mb_glsync_wait_read(&w, &now));
+  mb_glsync_wait_begin(&w, next, 2);
+  mb_glsync_wait_phase(&w, late, MB_GLSYNC_WAIT_BEGAN);
+  assert(mb_glsync_wait_read(&w, &now) && now.phase == MB_GLSYNC_WAIT_QUEUED && now.since_ns == 2);
+  mb_glsync_wait_end(&w, next->wait);
+  drop_both(a);
+  drop_both(b);
+  drop_both(late);
+  drop_both(next);
+}
+
+// Read by another thread as waits come and go: what it reads is always of one wait (since_ns made from kind and id).
+static MBGlSyncWait raced;
+static atomic_int raced_over;
+
+static void *read_waits(void *arg) {
+  (void)arg;
+  while (!atomic_load(&raced_over)) {
+    MBGlSyncWaiting now;
+    if (!mb_glsync_wait_read(&raced, &now)) continue;
+    assert(now.since_ns == (int64_t)now.kind * 1000000 + now.id);
+    assert(now.phase >= MB_GLSYNC_WAIT_QUEUED && now.phase <= MB_GLSYNC_WAIT_RUNNING);
+  }
+  return NULL;
+}
+
+static void *make_waits(void *arg) {
+  int kind = (int)(intptr_t)arg;
+  MBGlSyncJob *j = wait_job(kind, 0);
+  for (int i = 0; i < 100000; i++) {
+    j->id = i;
+    mb_glsync_wait_begin(&raced, j, (int64_t)kind * 1000000 + i);
+    mb_glsync_wait_phase(&raced, j, MB_GLSYNC_WAIT_BEGAN);
+    mb_glsync_wait_phase(&raced, j, MB_GLSYNC_WAIT_RUNNING);
+    mb_glsync_wait_end(&raced, j->wait);
+  }
+  drop_both(j);
+  return NULL;
+}
+
+static void test_wait_read_while_changing(void) {
+  pthread_t reader, one, two;
+  assert(pthread_create(&reader, NULL, read_waits, NULL) == 0);
+  assert(pthread_create(&one, NULL, make_waits, (void *)(intptr_t)8) == 0);
+  assert(pthread_create(&two, NULL, make_waits, (void *)(intptr_t)12) == 0);
+  assert(pthread_join(one, NULL) == 0 && pthread_join(two, NULL) == 0);
+  atomic_store(&raced_over, 1);
+  assert(pthread_join(reader, NULL) == 0);
+  MBGlSyncWaiting now;
+  assert(!mb_glsync_wait_read(&raced, &now));
+}
+
 int main(void) {
+  test_wait_record();
+  test_wait_read_while_changing();
   test_deep_copy_ownership();
   test_abort_while_gl_running_owns_memory();
   test_completed_and_not_enqueued();

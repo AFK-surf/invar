@@ -1140,6 +1140,57 @@ public final class FrameMailTest {
         check(mail.pending3dFrames() == 0 && !mail.pauseIf3dBacklogFull(), "clear3dBacklog resets state");
     }
 
+    /** A wait that goes on is said at 1 s, 4 s and 16 s, and that changes neither the limit nor the end. */
+    static void glSyncWaitsSaid() {
+        check(GlSyncCoordinator.noticeMs(0) == 1_000L && GlSyncCoordinator.noticeMs(1) == 4_000L
+                && GlSyncCoordinator.noticeMs(2) == 16_000L && GlSyncCoordinator.noticeMs(99) > 0L, "when it is said");
+        final long[] now = {0L};
+        final List<String> said = new ArrayList<>();
+
+        // Never begun: said once at 1 s, given up at 2 s as before (the clock moves on by 1.5 s each time it is read, so
+        // nothing here sleeps).
+        GlSyncCoordinator.Slot never = new GlSyncCoordinator.Slot(null);
+        boolean ended = never.await(2_000L, () -> now[0] += 1_500_000_000L, () -> said.add("queued"));
+        check(!ended && said.size() == 1 && !never.tryBegin(), "said once and given up: " + said);
+        check(now[0] == 4_500_000_000L, "given up at the first look past 2 s: " + now[0]);
+
+        // Begun: said again and again, never given up, and its end still seen; the lock is free as it is said.
+        said.clear();
+        now[0] = 0L;
+        final GlSyncCoordinator.Slot slow = new GlSyncCoordinator.Slot(null);
+        check(slow.tryBegin(), "begun");
+        ended = slow.await(2_000L, () -> now[0] += 20_000_000_000L, () -> {
+            check(!Thread.holdsLock(slow), "said outside the lock");
+            said.add("running");
+            if (said.size() == 3) slow.tryFinish();
+        });
+        check(ended && said.size() == 3, "said thrice, then its end: " + said);
+
+        // Aborted as it is said: given up at once.
+        now[0] = 0L;
+        final GlSyncCoordinator.Slot gone = new GlSyncCoordinator.Slot(null);
+        check(gone.tryBegin() && !gone.await(2_000L, () -> now[0] += 1_500_000_000L, gone::abort), "aborted as it is said");
+
+        // Interrupted: given up, the interrupt kept.
+        GlSyncCoordinator.Slot cut = new GlSyncCoordinator.Slot(null);
+        Thread.currentThread().interrupt();
+        check(!cut.await(2_000L, System::nanoTime, () -> fail("not said")) && Thread.interrupted() && !cut.tryBegin(),
+                "interrupted: given up, never begun after");
+
+        // Through submit, on real time: a quick one says nothing, a slow one is said by the thread that waits.
+        final java.util.concurrent.atomic.AtomicReference<Thread> by = new java.util.concurrent.atomic.AtomicReference<>();
+        GlSyncCoordinator coord = new GlSyncCoordinator(() -> by.set(Thread.currentThread()));
+        for (long takes : new long[] {0L, 1_300L}) {
+            check(by.get() == null, "a quick wait says nothing");
+            int rc = coord.submit(() -> true, 2_000L, r -> { new Thread(r).start(); return true; }, () -> {
+                try { Thread.sleep(takes); } catch (InterruptedException e) { return false; }
+                return true;
+            }, null, null, null, null);
+            check(rc == GlSyncCoordinator.COMPLETED, "completed");
+        }
+        check(by.get() == Thread.currentThread(), "said by the waiting thread");
+    }
+
     private static void fail(String what) {
         check(false, what);
     }
@@ -1163,6 +1214,7 @@ public final class FrameMailTest {
         threeDBacklogThrottlesSlowGl();
         threeDBacklogRaceNoLostWakeup();
         threeDBacklogPauseResumeAndClear();
+        glSyncWaitsSaid();
         if (failed > 0) {
             System.err.println("FrameMailTest: " + failed + " failed");
             System.exit(1);

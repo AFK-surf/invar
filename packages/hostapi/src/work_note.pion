@@ -102,6 +102,20 @@ pub fn work_took(what : String, ms : Double) -> Unit {
 }
 
 ///|
+/// The host's own parts, which it keeps until asked: `tell` says them by work_took (None: it keeps none).
+pub fn work_untold_by(tell : Option[() -> Unit]) -> Unit {
+  work_untold.v = tell
+}
+
+///|
+/// The journal takes a piece's parts: the host tells those it kept first (work_untold_by).
+pub fn work_tell_untold() -> Unit {
+  if work_untold.v is Some(tell) {
+    tell()
+  }
+}
+
+///|
 /// Run `f` with a scoped work tap orthogonal to `work_noted_by`: inside `f`, `work_took(what, ms)` delivers every
 /// non-negative duration (`ms >= 0.0`) to active taps from innermost to outermost (skipping a tap already executing on
 /// the current call stack to prevent self-recursion), while `work_noting` keeps its constant `work_noted_ms` gate and

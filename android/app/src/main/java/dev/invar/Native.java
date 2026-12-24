@@ -81,6 +81,10 @@ public final class Native {
      * JNI also sets 4 (FramePacer.SolidWake.STARTED) only when a new 15-second window opens.
      * This bit schedules the app frames for entry and expiry. It carries no error information. */
     static native int takeGpuError();
+    /** The GL thread took up {@code job}: first of all it does for it, before the frame and uploads that go ahead of it. */
+    static native void glSyncBegan(long job);
+    /** The app's thread still waits for a synchronous GL job ({@link GlSyncCoordinator}): said to the system's log. */
+    static native void glSyncStillWaiting();
     /**
      * Runs a queued synchronous GL job (GL thread: MBView.glSyncJob) without releasing its native
      * handle yet; {@link #glSyncFinish(long, boolean)} runs after commit/abort arbitration.

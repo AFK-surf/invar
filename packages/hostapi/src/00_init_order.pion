@@ -252,6 +252,8 @@ let work_noting : collections::Cell[Option[(() -> Double, (String, Double) -> Un
 
 let work_noted_ms : Double = 0.1
 
+let work_untold : collections::Cell[Option[() -> Unit]] = collections::cell(Option::None)
+
 let work_taps : Array[(() -> Double, (String, Double) -> Unit)] = []
 
 let work_tap_busy : Array[Bool] = []

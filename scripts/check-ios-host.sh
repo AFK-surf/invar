@@ -215,6 +215,7 @@ REQUIRED_SYMS=(
   _mb_host_window_set_hit_rects
   _mb_host_present_sample
   _mb_host_present_stages
+  _mb_host_gl_sync_took
   _mb_core_pushed
   _mb_core_pushed_info
   _invar_host_app_calls_utf8
