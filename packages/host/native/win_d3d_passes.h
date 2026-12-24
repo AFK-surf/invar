@@ -1321,7 +1321,8 @@ static inline int grab_of_with_donors(WinD3DPasses *p, WinD3DGrab *m, const floa
         } else {
           sh->uv[0] = 0.0f; sh->uv[1] = 0.0f; sh->uv[2] = 1.0f; sh->uv[3] = 1.0f;
         }
-      } else if (kind == 6) {
+      } else if (kind == 6 || is_progressive) {
+        // (a progressive frost too: a view's hole is nothing in the canvas, and frosted opaque it is a black band)
         through_hole = 1.0f;
       }
     }
@@ -2860,8 +2861,8 @@ static inline void win_d3d_passes_encode_rects(WinD3DPasses *p, ID3D11RenderTarg
             ad_fill_gu(p, sf);
             ctx->UpdateSubresource(core->gbuf, 0, NULL, &p->gu, 0, 0);
           }
-          int is_prog_clear = (gkind_raw == 5 && f[start * MB_INST + 22] < -0.5f && env->clear_surface);
-          if ((gkind_raw == 6 || is_prog_clear) && p->gu.misc[1] > 0.5f) {
+          int is_prog = (gkind_raw == 5 && f[start * MB_INST + 22] < -0.5f);
+          if ((gkind_raw == 6 || is_prog) && p->gu.misc[1] > 0.5f) {
             int32_t lim = merged_liquid ? start + 1 : end;
             float saved_through = p->gu.misc[1];
             for (int32_t j = start; j < lim; j++) {

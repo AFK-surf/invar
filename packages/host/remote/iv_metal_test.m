@@ -1234,6 +1234,65 @@ static void test_clear_progressive_frost(void) {
     assert(pixels[op_p + 3] == 255 && pixels[op_p + 1] <= 4);
   }
 
+  // 5) Opaque surface with a native view's hole (kind 9) in its right half, under a half white progressive band: over the
+  //    hole the band's veil alone stays in the canvas, falling to none at its foot, so the view shows under it (opaque, the
+  //    hole's nothing was a black band). Beside the hole the canvas stays opaque white. More holes' frosts than
+  //    MB_THROUGH in the frame all go through: none takes a place there from other glass.
+  //    Unchanged: a hole painted after the band, a hole away from it, and glass that is not progressive (the views
+  //    frost none here), each opaque.
+  {
+    enum { HOLE_BEFORE, HOLE_AFTER, HOLE_AWAY, NOT_PROGRESSIVE, MANY, MANY_BANDS = 18 /* MB_THROUGH + 2 */ };
+    const int hx = W * 3 / 4, wx = W / 8;
+    for (int pass = HOLE_BEFORE; pass <= MANY; ++pass) {
+      f.clear[0] = f.clear[1] = f.clear[2] = f.clear[3] = 1.0f;
+      f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+      f.instance_count = 0;
+      float *bg = quad(0, 0, 0, W, H, 1.0f, 1.0f, 1.0f);
+      bg[16] = 0; bg[17] = 0; bg[18] = (float)W; bg[19] = (float)H;
+      const int bands = pass == MANY ? MANY_BANDS : 1;
+      const float band_h = pass == MANY ? 8.0f : 80.0f;
+      for (int step = 0; step < 2; ++step) {
+        if (step == (pass == HOLE_AFTER)) {
+          const int hy = pass == HOLE_AWAY ? H - 8 : 0;
+          float *hole = quad(9, W / 2, hy, W / 2, H - hy, 1.0f, 1.0f, 1.0f);
+          hole[16] = 0; hole[17] = 0; hole[18] = (float)W; hole[19] = (float)H;
+        } else {
+          for (int k = 0; k < bands; ++k) {
+            float *g = scene + MB_INST * f.instance_count++;
+            fill_test_prog_frost(g, 0, k * band_h, (float)W, band_h, 0, 0, 1.0f, 1.0f, 1.0f, 0.5f,
+                                 pass == MANY ? 1.0f : 8.0f, 1.0f, -750.0f - (float)(pass * 32 + k));
+            if (pass == NOT_PROGRESSIVE) g[22] = g[54] = g[55] = 0.0f;
+          }
+        }
+      }
+      {
+        id<MTLCommandBuffer> cb = [injected commandBuffer];
+        assert(submit(cb, target, nil, &lease) == IV_OK);
+        frame_done(cb, lease);
+        read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+      }
+      int top_a = pixels[(0 * W + hx) * 4 + 3], foot_a = pixels[(79 * W + hx) * 4 + 3];
+      int beside_a = pixels[(20 * W + wx) * 4 + 3], beside_g = pixels[(20 * W + wx) * 4 + 1];
+      printf("prog_frost over a view's hole pass=%d top_a=%d foot_a=%d beside=(%d,%d)\n",
+             pass, top_a, foot_a, beside_g, beside_a);
+      assert(beside_a == 255 && beside_g >= 254);
+      if (pass == HOLE_BEFORE) {
+        assert(top_a >= 120 && top_a <= 136 && foot_a <= 4);
+        for (int y = 1; y < 80; ++y) {
+          const uint8_t *q = pixels + (y * W + hx) * 4;
+          assert(q[3] <= q[3 - 4 * W] + 1);
+          assert(q[0] <= q[3] && q[1] <= q[3] && q[2] <= q[3]);
+        }
+      } else if (pass == MANY) {
+        for (int k = 0; k < bands; ++k) assert(pixels[((int)(k * band_h) * W + hx) * 4 + 3] <= 136);
+      } else if (pass == HOLE_AFTER) {
+        assert(top_a == 0);
+      } else {
+        assert(top_a == 255);
+      }
+    }
+  }
+
   free(ref_pixels);
   assert(iv_gpu_unbind(gpu, 5, 1) == IV_OK);
 }

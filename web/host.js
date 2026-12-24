@@ -7764,7 +7764,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       visX = vx0; visY = vy0; visW = vx1 - vx0; visH = vy1 - vy0;
     }
     let through = (kind === 6 || isProgressive) && clearBg;
-    if (kind === 6) {
+    // (a progressive frost too: a view's hole is nothing in the canvas, and frosted opaque it is a black band)
+    if (kind === 6 || isProgressive) {
       const gx0 = capX0 - margin, gy0 = capY0 - margin, gx1 = capX1 + margin, gy1 = capY1 + margin;
       // (the holes before it: frameIndex's)
       for (let q = 0; q < ix.holesN; q++) {

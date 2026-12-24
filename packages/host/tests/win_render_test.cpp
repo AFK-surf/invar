@@ -885,6 +885,20 @@ static int run_v8_v9_2d_roi(void) {
       int over_w = dr + (255 * (255 - da) + 127) / 255;
       int hole_dark_ok = (da >= 180 && da <= 205 && dr <= da && dg <= da && db <= da && over_w <= 105);
 
+      // 5b. Progressive kind == 5 (a bar's scroll edge) over kind == 9 hole: its veil alone, never a black band
+      np = 0;
+      push_inst(inst, &np, 0.0, 0.0, 160.0, 120.0, 0.0, 9.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 8388608.0 + 7.0, 0.0, 0.0, 0.0);
+      push_inst(inst, &np, 0.0, 0.0, 160.0, 60.0, 0.0, 5.0, 1.0, 16.0,
+                1.0, 1.0, 1.0, 0.5, 0.0, 0.0, 0.0, 1.0, -393.0, 0.0, -1.0, 0.0);
+      inst[INST_SIZE + 54] = 60.0f;
+      inst[INST_SIZE + 55] = 60.0f;
+      if (!render_rgba(inst, np, 1.0, 1.0, 1.0, 2.0, 320, 240, pbuf)) return 0;
+      const uint8_t *pt = pbuf + (size_t)(1 * 320 + 160) * 4, *pf = pbuf + (size_t)(117 * 320 + 160) * 4;
+      int hole_prog_ok = pt[3] >= 120 && pt[3] <= 136 && pt[0] + 2 >= pt[3] && pt[0] <= pt[3] && pf[3] <= 8;
+      printf("  [%s] progressive frost over a view's hole: top=(%d,a=%d) foot a=%d\n", hole_prog_ok ? "PASS" : "FAIL",
+             pt[0], pt[3], pf[3]);
+
       // 6. Opaque canvas (no kind == 9 hole): stays fully opaque (a == 255)
       np = 0;
       push_inst(inst, &np, 0.0, 0.0, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0,
@@ -921,7 +935,7 @@ static int run_v8_v9_2d_roi(void) {
       int d_dab = ctrl_max_diff(32.0/255.0, 32.0/255.0, 32.0/255.0, 171.0/255.0, 60.0/255.0, 120.0/255.0, 210.0/255.0);
       int ctrl_ok = (d_l85 == 0 && d_lab == 0 && d_dab == 0);
 
-      int v12_ok = bf_ok && ff_ok && mono_ok && hole_light_ok && hole_dark_ok && hole_opaque_ok && ctrl_ok;
+      int v12_ok = bf_ok && ff_ok && mono_ok && hole_light_ok && hole_dark_ok && hole_prog_ok && hole_opaque_ok && ctrl_ok;
       printf("  [%s] V12-Overlay-And-Hole: 0x80 B-R=%d dRim=%.1f mono=%.1f->%.1f 0xFF |dL|=%.2f; holeL=(%d,%d,%d,a=%d) holeD=(%d,%d,%d,a=%d,ow=%d) opqA=%d ctrlDiff=(%d,%d,%d)\n",
              v12_ok ? "PASS" : "FAIL", center_chroma, top_l - center_l, l_g60, l_g72, fabs(top_ff - center_ff),
              lr, lg, lb, la, dr, dg, db, da, over_w, (int)pbuf[kh + 3], d_l85, d_lab, d_dab);

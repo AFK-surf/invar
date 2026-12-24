@@ -9964,7 +9964,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       };
       // A frame does not wait for a glass pipeline: a plain fill takes the shape's place (glassStandIn).
       const checkGlass = (k, isRgba8, sc, isProg = false) => {
-        const maybeThrough = isProg ? clearBg : (k !== 5 && (seenHole || clearBg));
+        const maybeThrough = (isProg || k !== 5) && (seenHole || clearBg);
         if (pictureKept()) {
           checkPipe(k, isRgba8, 'premul', sc, true);
           if (maybeThrough) checkPipe(k, isRgba8, 'destout', sc, true);
