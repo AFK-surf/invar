@@ -1,0 +1,54 @@
+import "signals"
+import "view"
+
+///|
+/// The faults of two lines one over the other going down by their `NodeLook`s alone, laid out where they were all along:
+/// the upper by 10 a frame, the lower by what `under` says, as opaque as `alpha`; as each frame's own check finds
+/// them, from the words the walk for sizes (or for corners) saw.
+fn gaps_look_trace(under : Array[Double], alpha~ : Double = 1.0) -> Int {
+  let plain = gaps_look_found(under, alpha, false)
+  gsc_check(gaps_look_found(under, alpha, true) == plain, "found otherwise where corners are judged too")
+  plain
+}
+
+///|
+fn gaps_look_found(under : Array[Double], alpha : Double, corners : Bool) -> Int {
+  let by = [signals::ref_new(0.0), signals::ref_new(0.0)]
+  let t = Tester::tree(fn(root : view::View) {
+    for i in 0..<2 {
+      root.box(fn(line : view::View) {
+        line.over(true, from_top=true)
+        .offset((20.0, 100.0 + 200.0 * i.to_double()))
+        .width(200.0).height(20.0)
+        .words(if i == 0 { "Top" } else { "Bottom" }, ink=0x111111FFL, look=view::words_plain)
+        .visual_look(fn(_) { (if i == 1 { alpha } else { 1.0 }, 0.0, by[i].v, -1.0) })
+      })
+    }
+  }, w=400.0, h=900.0, corners_held=corners, theme=fn() { if corners { tck_theme() } else { Theme::light() } })
+  t.motion = MotionJudged::Count
+  t.frame(ms=16.0)
+  for k, dy in under {
+    by[0].v = 10.0 * (k + 1).to_double()
+    by[1].v = dy
+    t.frame(ms=16.0)
+  }
+  let found = gaps_steady.found.length()
+  t.dispose()
+  found
+}
+
+test "gaps_steady: a room that opens and closes again by the lines' looks alone is a fault" {
+  if test_at_a_rate() { return }
+  gsc_check(gaps_look_trace([16.0, 32.0, 36.0, 40.0]) == 1, "a reversal drawn by a look missed")
+}
+
+test "gaps_steady: a room that only opens by looks, or keeps under two moving as one, is steady" {
+  if test_at_a_rate() { return }
+  gsc_check(gaps_look_trace([16.0, 32.0, 48.0, 64.0]) == 0, "a room going one way reported")
+  gsc_check(gaps_look_trace([10.0, 20.0, 30.0, 40.0]) == 0, "two lines moving as one reported")
+}
+
+test "gaps_steady: a line its look draws unseen has no room to change" {
+  if test_at_a_rate() { return }
+  gsc_check(gaps_look_trace([16.0, 32.0, 36.0, 40.0], alpha=0.0) == 0, "words not seen reported")
+}

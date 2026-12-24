@@ -1552,7 +1552,7 @@ fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off :
   let prev_len = self.len
   self.len = 0
   self.box_at.clear()
-  let cap_gaps = gaps_tree_words_capture.v && tr.node_looks_n == 0
+  let cap_gaps = gaps_tree_words_capture.v
   let cap_has_particles = if cap_gaps { tr.has_particle_flights() } else { false }
   let cap_has_extras = if cap_gaps { !tree_fields.is_empty() || !tree_terminals.is_empty() } else { false }
   if cap_gaps {
@@ -1626,7 +1626,9 @@ fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off :
     }
     if cap_gaps && bones_zero &&
     (dwords != "" || (cap_has_extras && (tree_fields.contains(view::NodeId::{ at, gen }) || tree_terminals.contains(view::NodeId::{ at, gen })))) {
-      gaps_push_tree_word(tr, cap_has_particles, cap_has_extras, view::NodeId::{ at, gen }, dx, dy, dw, dh, dalpha, dwords, dwords_look, dwords_breaks, gaps_tree_words_buf)
+      // (sizes are of where nodes are laid out, rooms between words of where their looks draw them)
+      let (gx, gy, ga) = tr.node_look_drawn(at, dx, dy, dalpha, s)
+      gaps_push_tree_word(tr, cap_has_particles, cap_has_extras, view::NodeId::{ at, gen }, gx, gy, dw, dh, ga, dwords, dwords_look, dwords_breaks, gaps_tree_words_buf)
     }
   })
   if cap_gaps {

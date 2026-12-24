@@ -25920,6 +25920,17 @@ pub fn Tree::has_node_look(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+/// Where and as opaque as node `at` is drawn with its `NodeLook`, from where a walk of the tree puts it (`x`, `y`, `a`,
+/// at scale `s`); as given where it carries none.
+pub fn Tree::node_look_drawn(self : Tree, at : Int, x : Double, y : Double, a : Double, s : Double) -> (Double, Double, Double) {
+  if self.node_looks_n > 0 && at >= 0 && at < self.nodes.length() {
+    self.drawn_node_look(at, self.nodes[at], x, y, a, s)
+  } else {
+    (x, y, a)
+  }
+}
+
+///|
 /// Each live node of the tree carrying a `NodeLook` pushed onto `out` (none carried: nothing pushed, nothing walked).
 pub fn Tree::node_look_ids_into(self : Tree, out : Array[NodeId]) -> Unit {
   if self.node_looks_n == 0 {
