@@ -900,8 +900,20 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
   if ui_ctx_epoch.v != my_epoch {
     return
   }
-  // (the focus on a node of the tree before: none's now, its id nobody's)
-  focus_told_tree(g())
+  // (the focus asked for as it was built, given now it is up; one it gave a node of its own itself then, kept)
+  focus_waits_told(tree)
+  if ui_ctx_epoch.v != my_epoch {
+    return
+  }
+  if tree.focused_now().0 is Some(_) {
+    sync_ctx_focus_from_tree()
+  } else {
+    // (the focus on a node of the tree before: none's now, its id nobody's)
+    focus_told_tree(g())
+  }
+  if ui_ctx_epoch.v != my_epoch {
+    return
+  }
   doc_surface_hook_asked_told()
   // (the old frame: the old views in the tree, where they are placed; or what is built around them, which puts them
   // where it says: old_views_here)
@@ -1114,6 +1126,7 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
     // (the mouse dragging what scrolls up or down only where the frames say it drags lists: Ctx::mouse_drags_lists, the
     // last said holding, as an old view's list is dragged; said before `make`, so what `make` says of it stands)
     root.tree.pointer_drags_scroll(fn() { desk.mouse_drags })
+    view_focus_asks(tree)
     make(root)
     root.reacts(fn() { view_words_style() }, fn(_s) {
       match made.v {
@@ -1177,11 +1190,10 @@ fn tree_building_here(t : view::Tree) -> Bool {
 ///|
 /// `f` in the window tree `t` is drawn in (what it tells its host: view_build_tree, view_wire_tree), found by the tree,
 /// never by a window number another window may have been given since: at once where it is the one in place; told
-/// while windows are being switched, left till that is over (after_frame_app) and found again then, or dropped where
-/// `sync` (a focus asked: none moved in the window in place); a tree let go, dropped. A tree no window holds is told
-/// at once only while view_build_tree is building it in the window instance in place (building_tree); one closing, let go of
-/// by its window but not yet disposed, dropped.
-fn in_tree_wired(t : view::Tree, f : () -> Unit, sync~ : Bool = false) -> Unit {
+/// while windows are being switched, left till that is over (after_frame_app) and found again then; a tree let go,
+/// dropped. A tree no window holds is told at once only while view_build_tree is building it in the window instance in
+/// place (building_tree); one closing, let go of by its window but not yet disposed, dropped.
+fn in_tree_wired(t : view::Tree, f : () -> Unit) -> Unit {
   if view_app.v is Some(a) && physical_equal(a, t) {
     f()
     return
@@ -1191,9 +1203,7 @@ fn in_tree_wired(t : view::Tree, f : () -> Unit, sync~ : Bool = false) -> Unit {
     if wid == window_now.now {
       f()
     } else if window_switching.v {
-      if !sync {
-        after_frame_app(fn() { in_tree_wired(t, f) })
-      }
+      after_frame_app(fn() { in_tree_wired(t, f) })
     } else {
       in_window(wid, f)
     }
@@ -1204,6 +1214,20 @@ fn in_tree_wired(t : view::Tree, f : () -> Unit, sync~ : Bool = false) -> Unit {
       f()
     }
   }
+}
+
+///|
+/// What hosts `t` told as a node of it asks for the focus: said before its builder runs, and once, so that what asks as
+/// the tree is built, in the middle of a switch or with its window up comes in by one way (focus_ask). What
+/// view_wire_tree says once the tree is built comes of input or of a layout, which one being built has none of, or is
+/// taken from the tree as it is by then.
+fn view_focus_asks(t : view::Tree) -> Unit {
+  // (a node asking for the focus (View::ask_focus): the old frame's focus moved there, the tree told back as of any
+  // move: one focus on either side; on a touch pointer-down on a non-editor control with visible=false, keep focus
+  // and the soft keyboard in the currently focused editor to match Ctx::focus_on_press's field_keeps)
+  t.on_focus_asked(fn(id, visible) {
+    focus_ask(t, id, fn() { view_focus_asked(t, id, visible) }, visible~)
+  })
 }
 
 ///|
@@ -1290,12 +1314,6 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   // (a column of it moving what it scrolls by its offset alone: moved by its header as the next frame comes, nothing
   // painted for it (frame_watch.pion's list_looks); painted anew where the last paint drew it in the window's terms)
   t.on_offset(fn(at) { in_tree_wired(t, fn() { view_offset_moved(at) }) })
-  // (a node asking for the focus (View::ask_focus): the old frame's focus moved there, the tree told back as of any
-  // move: one focus on either side; on a touch pointer-down on a non-editor control with visible=false, keep focus
-  // and the soft keyboard in the currently focused editor to match Ctx::focus_on_press's field_keeps)
-  t.on_focus_asked(fn(id, visible) {
-    in_tree_wired(t, fn() { view_focus_asked(t, id, visible) }, sync=true)
-  })
   view_app.v = Some(t)
   // (a layer of the tree's giving the focus as it opens, given back as it goes: either side's, as the old frame's
   // layers do)
@@ -1346,7 +1364,7 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
 /// Ctx::view_unseen; View::image_ask for what is wanted before it is drawn); and the focus let go of as Ctx::blur lets it
 /// go, on either side.
 fn view_drawn_by(t : view::Tree) -> Unit {
-  t.drawn_by(words_scale=fn() { font_scale() }, pixel_scale=fn() { g().scale_sig.get() }, glass_solid=fn() { g().glass_solid() }, keyboard_inset=fn() { ime_said.get() }, image_ready=fn(src, _) { image_ready_asking_none(src) }, image_ask=fn(src, px) { g().image_ready(src, px) |> ignore }, focus_let_go=fn() { g().blur() }, resolve_ring=resolve_ring)
+  t.drawn_by(words_scale=fn() { font_scale() }, pixel_scale=fn() { g().scale_sig.get() }, glass_solid=fn() { g().glass_solid() }, keyboard_inset=fn() { ime_said.get() }, image_ready=fn(src, _) { image_ready_asking_none(src) }, image_ask=fn(src, px) { g().image_ready(src, px) |> ignore }, focus_let_go=fn() { focus_let_go(t, Option::None, fn() { g().blur() }) }, resolve_ring=resolve_ring)
 }
 
 ///|

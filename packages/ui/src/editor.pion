@@ -3502,6 +3502,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     built_key: "",
     built_id: 0,
     tree_node: Option::None,
+    tree_in: Option::None,
     focus_asked: false,
     placed_x: 0.0,
     placed_y: 0.0,

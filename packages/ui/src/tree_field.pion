@@ -391,6 +391,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
       }
     })
     st.tree_node = Some(id)
+    st.tree_in = Some(f.tree)
     st.color = color
     st.ph_color = placeholder_color
     match (placeholder_by, shown_hint) {
@@ -719,7 +720,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     if st.focus_asked {
       st.focus_asked = false
       clear_pending_focus_field(st)
-      in_tree_window(f.tree, fn() { tree_field_focus(id) })
+      focus_ask(f.tree, id, fn() { tree_field_focus(id) })
     }
   })
 }
@@ -729,42 +730,27 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
 /// window's tree holds it, at once; where an old view's editor drawn now holds it (a composer an old view hosted in a
 /// page made as nodes draws), at once too, as Ctx::focus_field gives it, not as that old view is next built (which may
 /// be never: nothing it reads changed); else as one comes to hold it (words begun over a picture, a note opened: its
-/// node made as what says so changes).
+/// node made as what says so changes). While its window is being built or windows are being switched, once the window is
+/// ready: the last asked for in it is given. In the window the field is of, whichever is in place, whose own focus stays.
 pub fn Field::focus(self : Field) -> Unit {
-  match self.st.tree_node {
-    Some(id) =>
-    match tree_fields.get(id) {
-      Some(tf) if physical_equal(tf.st, self.st) => {
-        if tf.is_disabled() {
-          tf.st.focus_asked = false
-          clear_pending_focus_field(tf.st)
-          return
-        }
-        let in_current = match view_app.v {
-          Some(t) => physical_equal(tf.view.tree, t)
-          Option::None => false
-        }
-        if in_current {
-          tree_field_focus(id)
-          if tf.st.focus_asked && no_modal_blocks_pending_focus() {
-            g().focus_moved(0)
-            pending_focus_field.v = Some(self.st)
-          }
-        } else {
-          tf.view.tree.focus_to(Some(id))
-          self.st.focus_asked = true
-        }
-      }
-      // Mounted in another window's tree: do not move this window's focus or arm pending focus.
-      _ => ()
+  let pending = fn() {
+    if no_modal_blocks_pending_focus() {
+      g().focus_moved(0)
+      pending_focus_field.v = Some(self.st)
     }
-    Option::None => {
+  }
+  match (self.st.tree_node, self.st.tree_in) {
+    (Some(id), Some(tree)) =>
+    focus_ask(tree, id, fn() {
+      tree_field_focus(id)
+      if self.st.focus_asked { pending() }
+    })
+    _ => {
       self.st.focus_asked = true
-      if no_modal_blocks_pending_focus() {
-        g().focus_moved(0)
-        pending_focus_field.v = Some(self.st)
-      }
-      g().focus_field(self)
+      focus_ask_unheld(fn() {
+        pending()
+        g().focus_field(self)
+      })
     }
   }
 }
@@ -772,26 +758,21 @@ pub fn Field::focus(self : Field) -> Unit {
 ///|
 /// The keyboard's focus let go of where field `self` has it (what was written in it done with): no field takes keys,
 /// the keyboard goes, none gives it back (Ctx::blur); a focus asked for it and not given yet, asked no more. Where the
-/// focus is elsewhere, it stays.
+/// focus is elsewhere, or asked for elsewhere, it stays so. In the window the field is of, as Field::focus.
 pub fn Field::let_go(self : Field) -> Unit {
   self.st.focus_asked = false
   clear_pending_focus_field(self.st)
-  let c = g()
-  let id = match self.st.tree_node {
-    Some(n) =>
-    match tree_fields.get(n) {
-      Some(tf) if physical_equal(tf.st, self.st) => {
-        tree_field_ask_drop(n)
-        if modal_forget_editor(n) { tf.redraw() }
-        tree_said_of.get(n).unwrap_or(0)
-      }
-      Some(_) => 0
-      Option::None => self.st.built_id
-    }
-    Option::None => self.st.built_id
+  let blur = fn(said : Int) {
+    if said != 0 && g().focus == said { g().blur() }
   }
-  if id != 0 && c.focus == id {
-    c.blur()
+  match (self.st.tree_node, self.st.tree_in) {
+    (Some(n), Some(tree)) =>
+    focus_let_go(tree, Some(n), fn() {
+      tree_field_ask_drop(n)
+      if modal_forget_editor(n) && tree_fields.get(n) is Some(tf) { tf.redraw() }
+      blur(tree_said_of.get(n).unwrap_or(0))
+    })
+    _ => blur(self.st.built_id)
   }
 }
 
@@ -1287,6 +1268,7 @@ fn tree_field_gone(id : view::NodeId) -> Unit {
       }
       if tf.st.tree_node == Some(id) {
         tf.st.tree_node = Option::None
+        tf.st.tree_in = Option::None
         // (a point its caret was to be put at as it is laid out (Field::pick_at): not kept for where it is next held)
         tf.st.pick_wait = Option::None
         clear_pending_focus_field(tf.st)
