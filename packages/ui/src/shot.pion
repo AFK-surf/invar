@@ -802,7 +802,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     let rings_drawn = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, turn, ground_drawn)
     let ring_at = view_ring_at(rings_drawn)
     let ring_count = view_ring_count(rings_drawn)
-    let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, x, y, a_eff, s)
+    let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, x, y, a_eff, s, ground_drawn)
     self.corners_round = prev_round
     // (as the window's tree cuts it (Ctx::view_paint): past its foot as it says, to its ground as it is drawn)
     let mut clip_simple = false

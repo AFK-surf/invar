@@ -6289,7 +6289,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if ring_w != 0.0 && bones == 0L {
       let prev_round = self.corners_round
       self.corners_round = round
-      let (oa, oc) = self.emit_outer_ring(tree, tree.paint_content_at(node_at), x, y, a_eff, s)
+      let (oa, oc) = self.emit_outer_ring(tree, tree.paint_content_at(node_at), x, y, a_eff, s, ground_drawn)
       self.corners_round = prev_round
       outer_ring_at = oa
       outer_ring_count = oc
@@ -8183,10 +8183,20 @@ fn Ctx::emit_flush_outer_ring_seal(self : Ctx, tree : view::Tree, c : view::Cont
 ///|
 /// Instance `k` of the frame taken out (those after it one back), with who drew it (inst_owners'): a node's edge composed
 /// as the rest of it, held till what it holds is drawn (view_paint's rings).
-fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double) -> (Int, Int) {
+fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ground_drawn : view::GroundShape) -> (Int, Int) {
   guard c.bones == 0L else { return (-1, 0) }
   let (rw, rgap, rc) = resolve_ring(c.ring)
   guard rw > 0.0 && (rc & 0xFFL) != 0L else { return (-1, 0) }
+  // (round its ground where that is drawn, as big and as round: a shape on its way takes its ring with it as its edge;
+  // no ground drawn, no ring round it)
+  let g = ground_drawn
+  let (c, x, y) = if g.reshaped() {
+    guard c.w + g.dw > 0.0 && c.h + g.dh > 0.0 else { return (-1, 0) }
+    let corners = if g.corners is Some(_) { g.corners } else { c.corners }
+    (view::Content::{ ..c, w: c.w + g.dw, h: c.h + g.dh, corners }, x + g.dx * s, y + g.dy * s)
+  } else {
+    (c, x, y)
+  }
   let gap_color = tree.ring_gap_color_of(c.id)
   let inset = tree.ring_inset_of(c.id)
   let half = dmin(c.w, c.h) / 2.0

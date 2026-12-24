@@ -1,0 +1,72 @@
+import "collections"
+import "view"
+
+// The outer ring of a node whose ground is drawn other than as it is laid out (View::ring, View::focus_ring and
+// View::ground_drawn): round the ground where that is drawn, in the window and in a picture of it alike.
+
+let rgd_blue : Int64 = 0x0A84FFFFL
+
+/// Each ring (its left, top, width, height and first corner) of what `inst` holds, `n` of them.
+fn rgd_rings(inst : FixedArray[Float], n : Int) -> Array[(Double, Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double, Double)] = []
+  for i in 0..<n {
+    let o = i * inst_size
+    // (a band alone, no fill, in the ring's blue)
+    if inst[o + 5] == 0.0f && inst[o + 11] == 0.0f && inst[o + 6] > 0.0f && inst[o + 14] == 1.0f && inst[o + 12] < 0.1f {
+      out.push((inst[o].to_double(), inst[o + 1].to_double(), inst[o + 2].to_double(), inst[o + 3].to_double(), inst[o + 36].to_double()))
+    }
+  }
+  out
+}
+
+/// The rings of a capsule 100 by 40 at (24, 24), its ground drawn as `shape` says: in the window, then in a picture.
+fn rgd_seen(shape : view::GroundShape, inset~ : Bool = false) -> Array[Array[(Double, Double, Double, Double, Double)]] {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.pad_all(24.0)
+      root.box(fn(v : view::View) -> Unit {
+        v.width(100.0).height(40.0).radius(20.0).ground(0xEEEEEEFFL).ring((2.0, 2.0, rgd_blue)).ring_inset(inset).ground_drawn(shape)
+        |> ignore
+      })
+      |> ignore
+    },
+    w=300.0,
+    h=100.0,
+  )
+  t.draw()
+  let sc = t.scene()
+  let window = rgd_rings(sc.inst, sc.ninst)
+  let ctx = g()
+  ctx.ninst = 0
+  push_clip(0.0, 0.0, 300.0, 100.0)
+  ctx.tree_shot_paint(collections::opt_unwrap(view_tree()))
+  pop_clip()
+  let picture = rgd_rings(ctx.inst, ctx.ninst)
+  t.dispose()
+  [window, picture]
+}
+
+test "a ring goes round its node's ground where that is drawn, as big and as round" {
+  let laid = view::ground_as_laid
+  let cases : Array[(String, view::GroundShape, Bool, (Double, Double, Double, Double, Double))] = [
+    ("as laid out", laid, false, (20.0, 20.0, 108.0, 48.0, 24.0)),
+    ("wider yet than it is laid out", { ..laid, dw: 60.0 }, false, (20.0, 20.0, 168.0, 48.0, 24.0)),
+    ("off, smaller, of corners of its own", { dx: 10.0, dy: 4.0, dw: -40.0, dh: -8.0, corners: Some((8.0, 8.0, 8.0, 8.0)) }, false, (30.0, 24.0, 68.0, 40.0, 12.0)),
+    ("inside it", { ..laid, dw: 60.0 }, true, (26.0, 26.0, 156.0, 36.0, 18.0)),
+  ]
+  for c in cases {
+    let (what, shape, inset, want) = c
+    for where_, rings in rgd_seen(shape, inset~) {
+      let on = if where_ == 0 { "the window" } else { "a picture" }
+      debug_assert(rings.length() == 1, "\{what}, in \{on}: one ring, not \{rings.length()}")
+      let (x, y, w, h, r) = rings[0]
+      debug_assert(rings[0] == want, "\{what}, in \{on}: at (\{x}, \{y}) \{w}x\{h} round \{r}")
+    }
+  }
+}
+
+test "no ring round a ground drawn at no size" {
+  for where_, rings in rgd_seen({ ..view::ground_as_laid, dw: -100.0 }) {
+    debug_assert(rings.is_empty(), "\{if where_ == 0 { "the window" } else { "a picture" }}: \{rings.length()} rings")
+  }
+}
