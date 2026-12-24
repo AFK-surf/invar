@@ -910,6 +910,8 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
     Option::None => old_frame
   })
   old_around.v = around is Some(_)
+  window_tree_up_said()
+  window_waits_told()
 }
 
 ///|
@@ -1166,6 +1168,13 @@ fn view_focus_asked(t : view::Tree, id : view::NodeId, visible : Bool) -> Unit {
 }
 
 ///|
+/// Whether view_build_tree is building `t` now in the window instance in place: its nodes and what they keep are that
+/// window's already, though no window holds it nor is it view_app till it is wired.
+fn tree_building_here(t : view::Tree) -> Bool {
+  !window_switching.v && t.alive() > 0 && building_tree.v == Some((t.phys_id(), current_window_inst_id()))
+}
+
+///|
 /// `f` in the window tree `t` is drawn in (what it tells its host: view_build_tree, view_wire_tree), found by the tree,
 /// never by a window number another window may have been given since: at once where it is the one in place; told
 /// while windows are being switched, left till that is over (after_frame_app) and found again then, or dropped where
@@ -1191,7 +1200,7 @@ fn in_tree_wired(t : view::Tree, f : () -> Unit, sync~ : Bool = false) -> Unit {
     // (no window's: the tree being built here, at once; one closing, let go of by its window, or one of another window
     // being built, dropped)
     None =>
-    if !window_switching.v && t.alive() > 0 && building_tree.v == Some((t.phys_id(), current_window_inst_id())) {
+    if tree_building_here(t) {
       f()
     }
   }
