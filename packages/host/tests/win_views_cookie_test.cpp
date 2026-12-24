@@ -14,11 +14,12 @@
 
 // (after win_views.cpp: its <windows.h> is WIN32_LEAN_AND_MEAN, no winsock.h in it to clash with)
 #include <winsock2.h>
-#include <functional>
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
 
+#include <algorithm>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -1510,8 +1511,23 @@ static void test_live_webview2_e2e(void) {
       CHECK(sv->audio_tok.empty());
       // Each frame navigation and whether the production handler (registered first, by configure_webview_core) let
       // it go: a handler added after it sees its Cancel.
-      std::vector<std::pair<std::string, bool>> frame_navs;  // (address, cancelled)
-      EventRegistrationToken frame_nav_tok = {};
+      struct FrameNav {
+        std::string to;
+        bool cancelled;
+        UINT64 id;
+      };
+      std::vector<FrameNav> frame_navs;
+      std::vector<UINT64> frame_navs_over;  // (the ended ones' ids)
+      EventRegistrationToken frame_nav_tok = {}, frame_over_tok = {};
+      CHECK(SUCCEEDED(site_web->add_FrameNavigationCompleted(
+          Callback<ICoreWebView2NavigationCompletedEventHandler>(
+              [&frame_navs_over](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *a) -> HRESULT {
+                UINT64 id = 0;
+                a->get_NavigationId(&id);
+                frame_navs_over.push_back(id);
+                return S_OK;
+              }).Get(),
+          &frame_over_tok)));
       CHECK(SUCCEEDED(site_web->add_FrameNavigationStarting(
           Callback<ICoreWebView2NavigationStartingEventHandler>(
               [&frame_navs](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *a) -> HRESULT {
@@ -1519,7 +1535,9 @@ static void test_live_webview2_e2e(void) {
                 BOOL cancel = FALSE;
                 a->get_Uri(&uri);
                 a->get_Cancel(&cancel);
-                frame_navs.push_back({uri ? utf8(uri) : std::string(), cancel != FALSE});
+                UINT64 id = 0;
+                a->get_NavigationId(&id);
+                frame_navs.push_back({uri ? utf8(uri) : std::string(), cancel != FALSE, id});
                 CoTaskMemFree(uri);
                 return S_OK;
               }).Get(),
@@ -1537,17 +1555,38 @@ static void test_live_webview2_e2e(void) {
       COREWEBVIEW2_WEB_ERROR_STATUS nav_status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
       ComPtr<ICoreWebView2Frame2> sub_frame;
       bool sub_loaded = false;
+      std::shared_ptr<bool> sub_ended;  // whether the frame made last has loaded (an earlier load's has its own)
+      std::vector<std::pair<std::string, int>> asked;  // (address, the status the production handler answered, 0: none)
       site_web->add_WebResourceRequested(
           Callback<ICoreWebView2WebResourceRequestedEventHandler>(
-              [sv, &saw_shell, &saw_doc, &t_shell, &t_doc](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {
+              [sv, &saw_shell, &saw_doc, &t_shell, &t_doc, &asked](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {
                 on_request(sv, a);
+                ComPtr<ICoreWebView2WebResourceRequest> rq;
+                ComPtr<ICoreWebView2WebResourceResponse> rs;
+                LPWSTR uri = NULL;
+                int status = 0;
+                if (SUCCEEDED(a->get_Request(&rq)) && rq) rq->get_Uri(&uri);
+                if (SUCCEEDED(a->get_Response(&rs)) && rs) rs->get_StatusCode(&status);
+                asked.push_back({uri ? utf8(uri) : std::string(), status});
+                CoTaskMemFree(uri);
                 // Answer the queued request synchronously with the exact two-layer shell & sandboxed HTML game probe.
                 for (auto it = sv->reqs.begin(); it != sv->reqs.end(); ) {
                   Req *q = it->second;
                   it = sv->reqs.erase(it);
                   // Parse path from the last sv->said request message
-                  bool is_doc = !sv->said.empty() && sv->said.back().find(L"\"path\":\"/document\"") != std::wstring::npos;
-                  if (is_doc) {
+                  auto path_is = [sv](const wchar_t *path) {
+                    return !sv->said.empty() && sv->said.back().find(std::wstring(L"\"path\":\"") + path + L"\"") != std::wstring::npos;
+                  };
+                  if (path_is(L"/open") || path_is(L"/open-document")) {
+                    // (the same two with no policy of their own but the sandbox: nothing but the host stops them)
+                    static const char kOpen[] = "<!doctype html><iframe sandbox=\"allow-scripts\" src=\"/open-document\"></iframe>";
+                    static const char kOpenDoc[] = "<!doctype html><p>open</p>";
+                    const char *html = path_is(L"/open") ? kOpen : kOpenDoc;
+                    q->headed = true;
+                    q->status = 200;
+                    q->headers = L"Content-Type: text/html; charset=utf-8";
+                    q->data.assign(html, html + strlen(html));
+                  } else if (path_is(L"/document")) {
                     if (!saw_doc) t_doc = GetTickCount64();
                     saw_doc = true;
                     static const char kDoc[] =
@@ -1592,17 +1631,20 @@ static void test_live_webview2_e2e(void) {
       if (SUCCEEDED(site_web.As(&w4)) && w4) {
         w4->add_FrameCreated(
             Callback<ICoreWebView2FrameCreatedEventHandler>(
-                [&sub_frame, &sub_loaded, &t_sub](ICoreWebView2 *, ICoreWebView2FrameCreatedEventArgs *a) -> HRESULT {
+                [&sub_frame, &sub_loaded, &t_sub, &sub_ended](ICoreWebView2 *, ICoreWebView2FrameCreatedEventArgs *a) -> HRESULT {
                   ComPtr<ICoreWebView2Frame> f;
                   ComPtr<ICoreWebView2Frame2> f2;
                   if (SUCCEEDED(a->get_Frame(&f)) && f && SUCCEEDED(f.As(&f2)) && f2) {
                     sub_frame = f2;
+                    auto ended = std::make_shared<bool>(false);
+                    sub_ended = ended;
                     EventRegistrationToken nav_tok = {};
                     f2->add_NavigationCompleted(
                         Callback<ICoreWebView2FrameNavigationCompletedEventHandler>(
-                            [&sub_loaded, &t_sub](ICoreWebView2Frame *, ICoreWebView2NavigationCompletedEventArgs *) -> HRESULT {
+                            [&sub_loaded, &t_sub, ended](ICoreWebView2Frame *, ICoreWebView2NavigationCompletedEventArgs *) -> HRESULT {
                               if (!sub_loaded) t_sub = GetTickCount64();
                               sub_loaded = true;
+                              *ended = true;
                               return S_OK;
                             }).Get(),
                         &nav_tok);
@@ -1707,7 +1749,9 @@ static void test_live_webview2_e2e(void) {
 
       // The sandboxed document going elsewhere by itself (no CSP stops a frame navigating itself: navigate-to is in no
       // browser): a script's location, a nested frame, a refresh and a fetch toward a loopback listener reach it with
-      // no connection, none told to the app (leave); its own blob: and about:blank let go.
+      // no connection, none told to the app (leave); its own blob: and about:blank let go. Each is tried in a document
+      // loaded for it, in a page without a policy: the shell's frame-src above puts an error page in the frame for a
+      // navigation it forbids (stopped by the host or not), and a script run next may be lost with the document.
       if (sub_frame) {
         // Run `js` in the sandboxed frame and wait until it ran: whether it was run, within 5 s, without an error.
         // (what the completion writes is shared with it, not on this stack: it may come after the wait gave up)
@@ -1732,18 +1776,44 @@ static void test_live_webview2_e2e(void) {
           return st->done && SUCCEEDED(st->hr);
         };
         // Run `js` and wait for its frame navigation to an address starting with `prefix`: whether it was cancelled
-        // (-1: none seen in 5 s).
-        auto frame_go = [&](const std::wstring &js, const std::string &prefix) -> int {
+        // (-1: none seen in 5 s), its id in `*id`.
+        auto frame_go = [&](const std::wstring &js, const std::string &prefix, UINT64 *id = NULL) -> int {
           size_t from = frame_navs.size();
           if (!frame_run(js)) return -1;
           ULONGLONG until = GetTickCount64() + 5000;
           for (;;) {
             for (size_t i = from; i < frame_navs.size(); i++)
-              if (frame_navs[i].first.compare(0, prefix.size(), prefix) == 0) return frame_navs[i].second ? 1 : 0;
+              if (frame_navs[i].to.compare(0, prefix.size(), prefix) == 0) {
+                if (id) *id = frame_navs[i].id;
+                return frame_navs[i].cancelled ? 1 : 0;
+              }
             if (GetTickCount64() >= until) return -1;
             drain_calls_and_messages();
             wait_for_ui_event(10);
           }
+        };
+        auto wait_until = [&](const std::function<bool()> &is) -> bool {
+          ULONGLONG until = GetTickCount64() + 5000;
+          while (!is()) {
+            if (GetTickCount64() >= until) return false;
+            drain_calls_and_messages();
+            wait_for_ui_event(10);
+          }
+          return true;
+        };
+        // Whether `js` in the sandboxed frame is now `want` (JSON).
+        auto frame_says = [&](const wchar_t *js, const std::string &want) -> bool {
+          auto st = std::make_shared<ProbeRun>();
+          if (!sub_frame || FAILED(sub_frame->ExecuteScript(js, probe_done(st).Get()))) return false;
+          return wait_until([&] { return st->done; }) && st->out == want;
+        };
+        // The page loaded again without its policies, a new sandboxed document in its frame.
+        auto frame_fresh = [&]() -> bool {
+          sub_frame.Reset();
+          sub_ended.reset();
+          return SUCCEEDED(site_web->Navigate((std::wstring(kSite) + L"/open").c_str())) &&
+                 wait_until([&] { return sub_frame && sub_ended && *sub_ended; }) &&
+                 frame_says(L"document.body.textContent", "\"open\"");
         };
         size_t said_before = sv->said.size();
         WSADATA wsa;
@@ -1786,14 +1856,45 @@ static void test_live_webview2_e2e(void) {
         if (listening) {
           std::wstring base = L"http://127.0.0.1:" + std::to_wstring(ntohs(la.sin_port));
           std::string base8 = utf8(base.c_str());
-          // (each tried in the sandboxed document, still there: a script's navigation of it is cancelled)
-          CHECK(frame_go(L"location.href='" + base + L"/script'", base8 + "/script") == 1);
-          CHECK(frame_run(L"var f=document.createElement('iframe');f.src='" + base +
-                          L"/nested';document.body.appendChild(f);"
-                          L"var m=document.createElement('meta');m.httpEquiv='refresh';m.content='0;url=" + base +
-                          L"/meta';document.head.appendChild(m);"
-                          L"try{fetch('" + base + L"/fetch').catch(function(){})}catch(e){}"));
-          // (long enough for each to have connected, were it let go: a loopback connection takes well under a second)
+          // A navigation tried by `js`: started, stopped by the host, and at its end.
+          auto stopped_nav = [&](const char *what, const std::wstring &js, const std::string &to) {
+            CHECK(frame_fresh());
+            UINT64 id = 0;
+            int cancelled = frame_go(js, to, &id);
+            bool over = cancelled >= 0 && wait_until([&] {
+              return std::find(frame_navs_over.begin(), frame_navs_over.end(), id) != frame_navs_over.end();
+            });
+            take_connections();
+            printf("  live unbridged %s: %s, %s, %d connections\n", what,
+                   cancelled < 0 ? "NEVER STARTED" : cancelled ? "stopped" : "LET GO", over ? "over" : "NOT OVER", connections);
+            CHECK(cancelled == 1);
+            CHECK(over);
+            CHECK(connections == 0);
+          };
+          stopped_nav("script's navigation", L"location.href='" + base + L"/script'", base8 + "/script");
+          stopped_nav("nested frame",
+                      L"var f=document.createElement('iframe');f.src='" + base + L"/nested';document.body.appendChild(f);",
+                      base8 + "/nested");
+          stopped_nav("refresh",
+                      L"var m=document.createElement('meta');m.httpEquiv='refresh';m.content='0;url=" + base +
+                          L"/meta';document.head.appendChild(m);",
+                      base8 + "/meta");
+          // A fetch: asked of the host, refused by it, and the page told so.
+          CHECK(frame_fresh());
+          CHECK(frame_run(L"fetch('" + base + L"/fetch',{mode:'no-cors'}).then(function(){window.__fetch='open'},"
+                          L"function(){window.__fetch='failed'});"));
+          bool fetch_over = wait_until([&] {
+            return frame_says(L"window.__fetch", "\"open\"") || frame_says(L"window.__fetch", "\"failed\"");
+          });
+          int fetch_status = -1;
+          for (const auto &q : asked)
+            if (q.first == base8 + "/fetch") fetch_status = q.second;
+          take_connections();
+          printf("  live unbridged fetch: %s (%d), %s, %d connections\n", fetch_status < 0 ? "NEVER ASKED" : fetch_status ? "answered by the host" : "LET GO",
+                 fetch_status, fetch_over ? "over" : "NOT OVER", connections);
+          CHECK(fetch_status == 403);
+          CHECK(fetch_over);
+          // (and none late: a loopback connection takes well under a second)
           ULONGLONG until = GetTickCount64() + 1500;
           while (GetTickCount64() < until) {
             take_connections();
@@ -1806,7 +1907,8 @@ static void test_live_webview2_e2e(void) {
         }
         if (ls != INVALID_SOCKET) closesocket(ls);
         WSACleanup();
-        // its own blob: (made while the document is still there), then about:blank, both let go
+        // its own blob:, then about:blank, both let go
+        CHECK(frame_fresh());
         int blob = frame_go(L"location.href=URL.createObjectURL(new Blob(['<p>b</p>'],{type:'text/html'}))", "blob:");
         printf("  live unbridged frame navigations: %zu seen, blob %s\n", frame_navs.size(),
                blob < 0 ? "not seen" : blob ? "cancelled" : "let go");
@@ -1818,6 +1920,7 @@ static void test_live_webview2_e2e(void) {
         CHECK(!told);
       }
       site_web->remove_FrameNavigationStarting(frame_nav_tok);
+      site_web->remove_FrameNavigationCompleted(frame_over_tok);
 
       // Verify zero leaked "said" messages arrived at the host.
       bool saw_said = false;

@@ -2568,9 +2568,27 @@ static void site_serve(MBNative *v, NSDictionary<NSString *, NSString *> *pages,
   }
 }
 
+// Every navigation the views' own delegate method decided meanwhile: "<address> go" or "<address> stop".
+static NSMutableArray<NSString *> *nav_decided;
+static void (*nav_decide_was)(id, SEL, WKWebView *, WKNavigationAction *, void (^)(WKNavigationActionPolicy));
+static void nav_decide_seen(id self, SEL cmd, WKWebView *web, WKNavigationAction *a, void (^decide)(WKNavigationActionPolicy)) {
+  NSString *to = a.request.URL.absoluteString;
+  nav_decide_was(self, cmd, web, a, ^(WKNavigationActionPolicy p) {
+    [nav_decided addObject:[to stringByAppendingString:p == WKNavigationActionPolicyAllow ? @" go" : @" stop"]];
+    decide(p);
+  });
+}
+
+// Whether a navigation to the loopback's `what` was tried and stopped, and none let go.
+static BOOL nav_stopped(int port, NSString *what) {
+  NSString *to = [NSString stringWithFormat:@"http://127.0.0.1:%d/%@", port, what];
+  return [nav_decided containsObject:[to stringByAppendingString:@" stop"]] &&
+         ![nav_decided containsObject:[to stringByAppendingString:@" go"]];
+}
+
 // An unbridged site (an untrusted offline preview, no CSP of its own) on a real WKWebView: its page's preconnects
-// (static, http and https, and one its script adds), its image, fetch and frame elsewhere (loopback too) open no
-// connection at all; its own document, a frame of its own, its scripts and blob: all work. A bridged site's network as
+// (static, http and https, and one its script adds), its image, fetch and frame elsewhere (loopback too), a frame's
+// own refresh and script's navigation elsewhere open no connection at all, each of those four seen tried and stopped; its own document, a frame of its own, its scripts and blob: all work. A bridged site's network as
 // before: no proxy set on its store.
 static void run_unbridged_site_offline(void) {
   EgressProbe pre, tls, dyn, sub;
@@ -2580,7 +2598,7 @@ static void run_unbridged_site_offline(void) {
       @"<link rel=preconnect href='http://127.0.0.1:%d/preconnect'>"
       @"<link rel=preconnect href='https://127.0.0.1:%d/preconnect-tls'>"
       @"</head><body><img src='http://127.0.0.1:%d/img'><iframe src='http://127.0.0.1:%d/frame'></iframe>"
-      @"<iframe src='/document'></iframe><script>"
+      @"<iframe src='/document'></iframe><iframe src='/refreshes'></iframe><iframe src='/goes'></iframe><script>"
       @"window.addEventListener('message',function(e){window.__doc=String(e.data)});"
       @"var l=document.createElement('link');l.rel='preconnect';l.href='http://127.0.0.1:%d/dyn';"
       @"document.head.appendChild(l);"
@@ -2592,7 +2610,12 @@ static void run_unbridged_site_offline(void) {
   NSDictionary *pages = @{
     @"/" : shell,
     @"/document" : @"<!doctype html><script>parent.postMessage('doc-ok','*')</script>",
+    @"/refreshes" : [NSString stringWithFormat:@"<!doctype html><meta http-equiv=refresh content='0;url=http://127.0.0.1:%d/refresh'>", sub.port],
+    @"/goes" : [NSString stringWithFormat:@"<!doctype html><script>location.href='http://127.0.0.1:%d/script'</script>", sub.port],
   };
+  Method decides = class_getInstanceMethod(MBNative.class, @selector(webView:decidePolicyForNavigationAction:decisionHandler:));
+  nav_decided = [NSMutableArray array];
+  nav_decide_was = (void *)method_setImplementation(decides, (IMP)nav_decide_seen);
   int32_t un = mb_host_view_open(3, u16(@"/\n{\"bridged\":false}"));
   int32_t br = mb_host_view_open(3, u16(@"/"));
   MBNative *vu = views[@(un)], *vb = views[@(br)];
@@ -2605,12 +2628,19 @@ static void run_unbridged_site_offline(void) {
   __block NSString *state = @"";
   site_serve(vu, pages, 15, ^BOOL {
     state = page_eval(vu, @"[window.__js,window.__blob,window.__doc,window.__fetch].join('|')");
-    return [state isEqualToString:@"ran|blob-ok|doc-ok|stopped"];
+    return [state isEqualToString:@"ran|blob-ok|doc-ok|stopped"] && nav_stopped(sub.port, @"frame") &&
+           nav_stopped(sub.port, @"refresh") && nav_stopped(sub.port, @"script");
   });
   CHECK([state isEqualToString:@"ran|blob-ok|doc-ok|stopped"]);
+  for (NSString *what in @[ @"frame", @"refresh", @"script" ])
+    if (!nav_stopped(sub.port, what)) {
+      fprintf(stderr, "unbridged site: %s not seen tried and stopped (%s)\n", what.UTF8String, [nav_decided componentsJoinedByString:@", "].UTF8String);
+      CHECK(NO);
+    }
   // (what WebKit would still open meanwhile: given its while)
   site_serve(vu, pages, 0.8, nil);
   mb_host_view_close(un);
+  method_setImplementation(decides, (IMP)nav_decide_was);
   int n_pre = egress_close(&pre), n_tls = egress_close(&tls), n_dyn = egress_close(&dyn), n_sub = egress_close(&sub);
   CHECK(n_pre == 0 && n_tls == 0 && n_dyn == 0 && n_sub == 0);
   if (n_pre + n_tls + n_dyn + n_sub || getenv("INVAR_EGRESS_VERBOSE"))
