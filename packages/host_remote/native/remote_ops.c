@@ -951,6 +951,13 @@ uint64_t ivo_owed_timer_stale_fires(void) { return ivo_g.owed_timer_stale_fires;
 uint32_t ivo_owed_timer_delay_ms(void) { return ivo_g.owed_timer_last_delay_ms; }
 uint32_t ivo_owed_timer_inflight(void) { return ivo_g.owed_timer_inflight; }
 
+static bool any_active_surface(void) {
+  for (int wid = ivo_host.next_surface(0); wid > 0; wid = ivo_host.next_surface(wid)) {
+    if (ivo_host.surface_state(wid) == IVO_SURFACE_ACTIVE) return true;
+  }
+  return false;
+}
+
 static bool has_active_owed_surface(void) {
   for (size_t i = 0; i < ivo_g.owed_surfaces.count; ++i) {
     if (ivo_host.surface_state(ivo_g.owed_surfaces.items[i]) == IVO_SURFACE_ACTIVE) return true;
@@ -958,8 +965,24 @@ static bool has_active_owed_surface(void) {
   return false;
 }
 
+// A pipeline whose definition no report has covered yet. An app may be waiting for it with nothing else to draw, and the
+// frame that carries it or the report may be lost: until one comes, the op stream owes it again, whichever surface can
+// tick. The device answers an op it has applied before with a fresh report. ui reads the status in any frame.
+static bool awaits_pipeline(void) {
+  for (size_t i = 0; i < ivo_g.unacked_ops.count; ++i) {
+    if (ivo_g.unacked_ops.items[i].op.kind == IV_OP_G3D_PIPELINE) return true;
+  }
+  return false;
+}
+
+// Whether a surface that can tick has something to send again. With every surface paused the timer sleeps, until
+// ivo_resume_owed.
+static bool owed_can_send(void) {
+  return has_active_owed_surface() || (awaits_pipeline() && any_active_surface());
+}
+
 static void arm_owed_timer(void) {
-  if (ivo_g.owed_timer_armed || !has_active_owed_surface()) return;
+  if (ivo_g.owed_timer_armed || !owed_can_send()) return;
   ivo_g.owed_timer_armed = true;
   ++ivo_g.owed_timer_inflight;
   uint64_t gen = ivo_g.owed_timer_gen;
@@ -967,6 +990,15 @@ static void arm_owed_timer(void) {
   uint32_t delay_ms = 100U << shift;
   ivo_g.owed_timer_last_delay_ms = delay_ms;
   ivo_host.arm_timer(IVO_TIMER_OWED, (double)delay_ms, gen);
+}
+
+// A pipeline was defined. The frame just asked for may never come, so the timer runs from here, not from its packet.
+static void owe_pipeline(void) {
+  if (!ivo_g.owed_timer_armed) {
+    ivo_g.owed_idle_fires = 0U;
+    ivo_g.owed_last_acked_seq = ivo_g.acked_op_seq;
+  }
+  arm_owed_timer();
 }
 
 void ivo_timer(int which, uint64_t gen) {
@@ -983,7 +1015,7 @@ void ivo_timer(int which, uint64_t gen) {
       return;
     }
     ivo_g.owed_timer_armed = false;
-    if (!has_active_owed_surface()) return;
+    if (!owed_can_send()) return;
     ++ivo_g.owed_timer_fires;
     if (ivo_g.acked_op_seq == ivo_g.owed_last_acked_seq) {
       if (ivo_g.owed_idle_fires < 6U) ++ivo_g.owed_idle_fires;
@@ -991,16 +1023,12 @@ void ivo_timer(int which, uint64_t gen) {
       ivo_g.owed_idle_fires = 0U;
       ivo_g.owed_last_acked_seq = ivo_g.acked_op_seq;
     }
-    size_t n = ivo_g.owed_surfaces.count;
-    int stack_ids[64];
-    int *ids = n <= 64U ? stack_ids : (int *)ivo_alloc_bookkeeping(n * sizeof(int));
-    if (n > 0U) memcpy(ids, ivo_g.owed_surfaces.items, n * sizeof(int));
-    for (size_t i = 0; i < n; ++i) {
-      if (ivo_host.surface_state(ids[i]) == IVO_SURFACE_ACTIVE) {
-        ivo_host.schedule_surface(ids[i]);
-      }
+    // (the surface that sent a pipeline may be paused, gone or out of buffers, and so may any other one picked: ask all)
+    bool any = awaits_pipeline();
+    for (int wid = ivo_host.next_surface(0); wid > 0; wid = ivo_host.next_surface(wid)) {
+      if (ivo_host.surface_state(wid) != IVO_SURFACE_ACTIVE) continue;
+      if (any || ivo_owed(wid)) ivo_host.schedule_surface(wid);
     }
-    if (ids != stack_ids) free(ids);
     if (ivo_g.unacked_ops.count > 0U) arm_owed_timer();
   }
 }
@@ -1091,6 +1119,7 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
   ++ivo_g.reset_timer_gen;
   ivo_g.layer_event_seq = 0U;
   ivo_g.g3d_reset_seq = new_ops_applied;
+  ivo_g.g3d_ending_seq = 0U;
   ivo_g.unacked_op_bytes = 0U;
   ivo_g.unacked_g3d_upload_bytes = 0U;
   ivo_g.acked_op_seq = ivo_g.sent_op_seq = ivo_g.next_op_seq = new_ops_applied;
@@ -1107,7 +1136,7 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
   u32_set_clear(&ivo_g.g3d_layer_special_target);
   ivo_g.g3d_live_rt_bytes = 0U;
   u32_set_clear(&ivo_g.g3d_samplers);
-  u32_set_clear(&ivo_g.g3d_pipelines);
+  u64_map_clear(&ivo_g.g3d_pipelines);
   u32_set_clear(&ivo_g.g3d_failed_buffers);
   u32_set_clear(&ivo_g.g3d_failed_samplers);
   u32_set_clear(&ivo_g.g3d_failed_pipelines);
@@ -1153,7 +1182,7 @@ void ivo_configure(uint32_t abi_version, uint32_t shader_lang, uint32_t caps, ui
   blocked_free(&ivo_g.blocked_layers);
   g3d_buf_free(&ivo_g.g3d_buffers);
   u32_set_free(&ivo_g.g3d_samplers);
-  u32_set_free(&ivo_g.g3d_pipelines);
+  u64_map_free(&ivo_g.g3d_pipelines);
   u32_set_free(&ivo_g.g3d_failed_buffers);
   u32_set_free(&ivo_g.g3d_failed_samplers);
   u32_set_free(&ivo_g.g3d_failed_pipelines);
@@ -1163,6 +1192,7 @@ void ivo_configure(uint32_t abi_version, uint32_t shader_lang, uint32_t caps, ui
   ivo_g.g3d_live_rt_bytes = 0U;
   ivo_g.unacked_g3d_upload_bytes = 0U;
   ivo_g.g3d_reset_seq = 0U;
+  ivo_g.g3d_ending_seq = 0U;
   op_queue_free(&ivo_g.unacked_ops);
   ++ivo_g.stream_gen;
   report_queue_clear(&ivo_g.queued_ops_reports);
@@ -1202,8 +1232,9 @@ void ivo_surface_detached(int wid) { i32_set_remove(&ivo_g.owed_surfaces, wid); 
 
 bool ivo_owed(int wid) { return ivo_i32_set_has(&ivo_g.owed_surfaces, wid); }
 
-void ivo_resume_owed(void) {
+bool ivo_resume_owed(int wid) {
   if (ivo_g.unacked_ops.count > 0U) arm_owed_timer();
+  return ivo_owed(wid) || awaits_pipeline();
 }
 
 // ---- Shader create / destroy ----
@@ -1559,7 +1590,7 @@ static void report_one(const uint8_t *bytes, size_t length) {
       if (fail_seq && fail_seq <= ivo_g.g3d_reset_seq) continue;
       bool live_now = (obj_kind == IV_G3D_OBJ_BUFFER && ivo_g3d_buffer_find(&ivo_g.g3d_buffers, obj_id) != NULL) ||
                       (obj_kind == IV_G3D_OBJ_SAMPLER && ivo_u32_set_has(&ivo_g.g3d_samplers, obj_id)) ||
-                      (obj_kind == IV_G3D_OBJ_PIPELINE && ivo_u32_set_has(&ivo_g.g3d_pipelines, obj_id));
+                      (obj_kind == IV_G3D_OBJ_PIPELINE && ivo_u64_map_get(&ivo_g.g3d_pipelines, obj_id, NULL));
       if (!live_now) continue;
       bool covered = false;
       if (fail_seq) {
@@ -1656,6 +1687,7 @@ static void report_one(const uint8_t *bytes, size_t length) {
     }
   }
   if (need_reset_event && !tail_sent) {
+    ivo_g.g3d_ending_seq = ivo_g.acked_op_seq;
     ivo_request_reset(0.0);
     if (gen != ivo_g.stream_gen) goto done;
   } else if (any_promoted) {
@@ -1683,6 +1715,14 @@ static void report_one(const uint8_t *bytes, size_t length) {
     if (ivo_g.owed_surfaces.count > 0U && ivo_g.unacked_ops.count > 0U) arm_owed_timer();
   } else if (ivo_g.owed_surfaces.count == 0U && ivo_g.unacked_ops.count > 0U) {
     ivo_host.schedule_any(0);
+  }
+  // A pipeline the app may be waiting for: its status is read as a frame begins, and nothing asks again after this
+  // report. So every surface owes a frame, also a paused one, which keeps it until it is resumed: whichever ticks next
+  // tells the app, whatever pauses or closes before.
+  for (size_t i = 0; i < acked_batch.count; ++i) {
+    if (acked_batch.items[i].op.kind != IV_OP_G3D_PIPELINE) continue;
+    for (int wid = ivo_host.next_surface(0); wid > 0; wid = ivo_host.next_surface(wid)) ivo_host.schedule_surface(wid);
+    break;
   }
   imports_tell();
 
@@ -2156,7 +2196,7 @@ void ivo_gpu3d_sampler_destroy(int wid, int id) {
 int ivo_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len) {
   if (!ivo_gpu3d_enabled() || id <= 0 || !desc || desc_len <= 0 || desc_len > IV_G3D_PIPELINE_MAX) return 0;
   uint32_t pid = (uint32_t)id;
-  if (!ivo_u32_set_has(&ivo_g.g3d_pipelines, pid) && ivo_g.g3d_pipelines.count >= (size_t)IV_MAX_G3D_PIPELINES)
+  if (!ivo_u64_map_get(&ivo_g.g3d_pipelines, pid, NULL) && ivo_g.g3d_pipelines.count >= (size_t)IV_MAX_G3D_PIPELINES)
     return 0;
   ivo_blob *blob = ivo_blob_new(desc, (size_t)desc_len);
   if (!blob) return 0;
@@ -2169,9 +2209,10 @@ int ivo_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len
     return 0;
   }
   ivo_blob_release(blob);
-  ivo_u32_set_add(&ivo_g.g3d_pipelines, pid);
+  u64_map_set(&ivo_g.g3d_pipelines, pid, ivo_g.next_op_seq);
   ivo_u32_set_remove(&ivo_g.g3d_failed_pipelines, pid);
   ivo_host.schedule_any(wid);
+  owe_pipeline();
   return 1;
 }
 
@@ -2179,10 +2220,18 @@ void ivo_gpu3d_pipeline_destroy(int wid, int id) {
   if (id <= 0) return;
   uint32_t pid = (uint32_t)id;
   ivo_u32_set_remove(&ivo_g.g3d_failed_pipelines, pid);
-  if (!ivo_u32_set_has(&ivo_g.g3d_pipelines, pid)) return;
-  ivo_u32_set_remove(&ivo_g.g3d_pipelines, pid);
+  if (!ivo_u64_map_get(&ivo_g.g3d_pipelines, pid, NULL)) return;
+  u64_map_remove(&ivo_g.g3d_pipelines, pid);
   iv_op drop = {.kind = IV_OP_G3D_PIPELINE_DROP, .u.g3d_pipeline_drop = {.id = pid}};
   if (ivo_queue_op(&drop, NULL)) ivo_host.schedule_any(wid);
+}
+
+int ivo_gpu3d_pipeline_status(int id) {
+  uint64_t def_seq = 0U;
+  if (id <= 0 || !ivo_u64_map_get(&ivo_g.g3d_pipelines, (uint32_t)id, &def_seq)) return IVO_G3D_PIPELINE_FAILED;
+  // (a reset asked for always comes, at once or by its timer, and ends the handle: the app is told of that alone)
+  if (def_seq > ivo_g.acked_op_seq || def_seq <= ivo_g.g3d_ending_seq) return IVO_G3D_PIPELINE_PENDING;
+  return ivo_u32_set_has(&ivo_g.g3d_failed_pipelines, (uint32_t)id) ? IVO_G3D_PIPELINE_FAILED : IVO_G3D_PIPELINE_READY;
 }
 
 static int guest_g3d_pass_scan_cb(void *ctx, int kind, int32_t id) {
@@ -2190,7 +2239,7 @@ static int guest_g3d_pass_scan_cb(void *ctx, int kind, int32_t id) {
   if (id <= 0) return 0;
   uint32_t uid = (uint32_t)id;
   if (kind == MB_GPU3D_SCAN_PIPELINE) {
-    return ivo_u32_set_has(&ivo_g.g3d_pipelines, uid) && !ivo_u32_set_has(&ivo_g.g3d_failed_pipelines, uid);
+    return ivo_u64_map_get(&ivo_g.g3d_pipelines, uid, NULL) && !ivo_u32_set_has(&ivo_g.g3d_failed_pipelines, uid);
   }
   if (kind == MB_GPU3D_SCAN_BUFFER) {
     return ivo_g3d_buffer_find(&ivo_g.g3d_buffers, uid) != NULL &&
@@ -2274,7 +2323,7 @@ void ivo_gpu3d_reset(int wid) {
   u32_set_clear(&ivo_g.g3d_layer_special_target);
   ivo_g.g3d_live_rt_bytes = 0U;
   u32_set_clear(&ivo_g.g3d_samplers);
-  u32_set_clear(&ivo_g.g3d_pipelines);
+  u64_map_clear(&ivo_g.g3d_pipelines);
   u32_set_clear(&ivo_g.g3d_failed_buffers);
   u32_set_clear(&ivo_g.g3d_failed_samplers);
   u32_set_clear(&ivo_g.g3d_failed_pipelines);
@@ -2422,7 +2471,7 @@ void ivo_sent(ivo_present_batch *batch, uint32_t sent_ops, int wid) {
     if (last_sent > ivo_g.sent_op_seq) ivo_g.sent_op_seq = last_sent;
     ivo_g.epoch_ops_sent = true;
   }
-  if ((size_t)sent_ops < ivo_g.unacked_ops.count) {
+  if ((size_t)sent_ops < ivo_g.unacked_ops.count || awaits_pipeline()) {
     ivo_mark_owed(wid);
   } else {
     i32_set_remove(&ivo_g.owed_surfaces, wid);

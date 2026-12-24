@@ -1151,8 +1151,11 @@ fn gpu_surface_reset() -> Unit {
   images_on_gpu_reset()
   nav_page_layer_on_gpu_reset()
   snapshot_on_gpu_reset()
-  gpu3d_on_gpu_reset()
-  gpu_surface_epoch_sig.set(gpu_surface_epoch_sig.untracked() + 1)
+  // (together: what makes its 3D pipelines again as their status goes, or as the epoch changes, runs after both)
+  signals::batch(fn() {
+    gpu3d_on_gpu_reset()
+    gpu_surface_epoch_sig.set(gpu_surface_epoch_sig.untracked() + 1)
+  })
 }
 
 /// A layer write the host had accepted failed later (`hostapi::outside_layer_lost`). What was cached on that

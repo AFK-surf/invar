@@ -516,6 +516,8 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   present_sample_consume()
   // (the host's settings, each read of the host so: what read one built again as it changes, host_said.pion)
   host_settings_arrive()
+  // (the 3D pipelines the host has finished compiling since, told to what waits for them: gpu3d.pion)
+  gpu3d_pipelines_arrive()
   env_at_frame()
   // (what words are measured in and the pixels they are set on, as this frame has them, before the window's tree is
   // brought (view_frame) and lays out and measures anything of it: its first frame measured once, in the faces given

@@ -274,6 +274,7 @@ struct Gpu3dHooks {
   mut pipelines_create : Option[(Array[Int], Bytes) -> Bool]
   mut batch_group_set : (Int) -> Unit
   mut pipeline_destroy : (Int) -> Unit
+  mut pipeline_status : Option[(Int) -> Int]
   mut pass_run : (Int, Int, Int, Int, Bytes) -> Bool
   mut reset : () -> Unit
   mut backend_name : () -> String
@@ -481,6 +482,7 @@ fn gpu3d_hooks_noop() -> Gpu3dHooks {
     pipelines_create: None,
     batch_group_set: noop_unit_int,
     pipeline_destroy: noop_unit_int,
+    pipeline_status: None,
     pass_run: fn(_, _, _, _, _) { false },
     reset: noop_unit,
     backend_name: fn() { "" },
@@ -606,6 +608,11 @@ pub let gpu3d_cap_float_msaa : Int = 8
 pub let gpu3d_cap_depth_sample : Int = 16
 pub let gpu3d_cap_depth_resolve_4x : Int = 32
 pub let gpu3d_cap_bgra8_targets : Int = 64
+
+/// What `gpu3d_pipeline_status` says of a pipeline.
+pub let gpu3d_pipeline_failed : Int = -1
+pub let gpu3d_pipeline_pending : Int = 0
+pub let gpu3d_pipeline_ready : Int = 1
 
 /// Target attachment flags passed to `gpu3d_pass_run`.
 pub let gpu3d_target_float16 : Int = 1
@@ -826,6 +833,7 @@ pub fn set_gpu3d_hooks(
   reset : () -> Unit,
   pipelines_create~ : Option[(Array[Int], Bytes) -> Bool] = None,
   batch_group_set~ : Option[(Int) -> Unit] = None,
+  pipeline_status~ : Option[(Int) -> Int] = None,
   texture_create~ : Option[(Int, Int, Int, Int, Bool, Bytes) -> Bool] = None,
   texture_destroy~ : Option[(Int) -> Unit] = None,
   backend_name~ : Option[() -> String] = None,
@@ -851,6 +859,7 @@ pub fn set_gpu3d_hooks(
     None => noop_unit_int
   }
   gpu3d_hooks.pipeline_destroy = pipeline_destroy
+  gpu3d_hooks.pipeline_status = pipeline_status
   gpu3d_hooks.pass_run = pass_run
   gpu3d_hooks.reset = reset
   gpu3d_hooks.backend_name = match backend_name {
@@ -874,6 +883,7 @@ pub fn reset_gpu3d_hooks() -> Unit {
   gpu3d_hooks.pipelines_create = n.pipelines_create
   gpu3d_hooks.batch_group_set = n.batch_group_set
   gpu3d_hooks.pipeline_destroy = n.pipeline_destroy
+  gpu3d_hooks.pipeline_status = n.pipeline_status
   gpu3d_hooks.pass_run = n.pass_run
   gpu3d_hooks.reset = n.reset
   gpu3d_hooks.backend_name = n.backend_name
@@ -894,6 +904,7 @@ pub fn save_gpu3d_hooks() -> Unit {
     pipelines_create: gpu3d_hooks.pipelines_create,
     batch_group_set: gpu3d_hooks.batch_group_set,
     pipeline_destroy: gpu3d_hooks.pipeline_destroy,
+    pipeline_status: gpu3d_hooks.pipeline_status,
     pass_run: gpu3d_hooks.pass_run,
     reset: gpu3d_hooks.reset,
     backend_name: gpu3d_hooks.backend_name,
@@ -916,6 +927,7 @@ pub fn restore_gpu3d_hooks() -> Unit {
   gpu3d_hooks.pipelines_create = saved.pipelines_create
   gpu3d_hooks.batch_group_set = saved.batch_group_set
   gpu3d_hooks.pipeline_destroy = saved.pipeline_destroy
+  gpu3d_hooks.pipeline_status = saved.pipeline_status
   gpu3d_hooks.pass_run = saved.pass_run
   gpu3d_hooks.reset = saved.reset
   gpu3d_hooks.backend_name = saved.backend_name
@@ -4540,6 +4552,22 @@ pub fn gpu3d_batch_group_set(group_id : Int) -> Unit {
 pub fn gpu3d_pipeline_destroy(id : Int) -> Unit {
   if id > 0 {
     (gpu3d_hooks.pipeline_destroy)(id)
+  }
+}
+
+/// Whether 3D GPU pipeline `id` can be drawn with yet (`gpu3d_pipeline_*`). A host that installs no status hook
+/// has its pipelines taken as ready once created.
+///
+/// A host that installs the hook answers from what it knows, without waiting, and asks for a frame when a pending
+/// pipeline becomes ready or fails: `ui` asks again only as a frame begins. A pipeline whose result can no longer
+/// arrive must be reported failed unless a GPU reset is certain to follow. An id the host does not know is failed.
+pub fn gpu3d_pipeline_status(id : Int) -> Int {
+  if id <= 0 {
+    return gpu3d_pipeline_failed
+  }
+  match gpu3d_hooks.pipeline_status {
+    Some(f) => f(id)
+    None => gpu3d_pipeline_ready
   }
 }
 

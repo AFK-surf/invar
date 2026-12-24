@@ -1,0 +1,440 @@
+// `Gpu3dPipeline::status()`: what a pipeline says while the host compiles it, against a host whose answers the test sets.
+
+fn gst_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("gpu3d_status_test failed: " + msg)
+  }
+}
+
+struct GstHost {
+  // id -> what the host says of it; an id not in here is pending
+  said : Map[Int, Int]
+  made : Array[Int]
+  asked : Array[Int]
+  dropped : Array[Int]
+  mut passes : Int
+  mut resets : Int
+}
+
+fn gst_install(batches~ : Bool = true) -> GstHost {
+  let h = GstHost::{ said: Map::new(), made: [], asked: [], dropped: [], passes: 0, resets: 0 }
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_destroy = fn(_id) { () }
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(id, _) { h.made.push(id); true },
+    fn(id) { h.dropped.push(id) },
+    fn(_, _, _, _, _) { h.passes = h.passes + 1; true },
+    fn() { h.resets = h.resets + 1 },
+    pipelines_create=if batches {
+      Some(fn(ids : Array[Int], _blob : Bytes) -> Bool {
+        for id in ids {
+          h.made.push(id)
+        }
+        true
+      })
+    } else {
+      None
+    },
+    pipeline_status=Some(fn(id : Int) -> Int {
+      h.asked.push(id)
+      match h.said.get(id) {
+        Some(s) => s
+        None => hostapi::gpu3d_pipeline_pending
+      }
+    }),
+  )
+  h
+}
+
+fn GstHost::says(self : GstHost, status : Int) -> Unit {
+  for id in self.made {
+    self.said.set(id, status)
+  }
+}
+
+fn gst_desc() -> Gpu3dPipelineDesc {
+  Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(msl="vertex void v() {}"),
+  }
+}
+
+fn gst_pipe() -> Gpu3dPipeline {
+  match Gpu3dPipeline::new(gst_desc()) {
+    Some(p) => p
+    None => panic("gpu3d_status_test: pipeline refused")
+  }
+}
+
+fn gst_batch(n : Int) -> Array[Gpu3dPipeline] {
+  let descs : Array[Gpu3dPipelineDesc] = []
+  for _ in 0..<n {
+    descs.push(gst_desc())
+  }
+  match Gpu3dPipeline::new_batch(descs) {
+    Some(ps) => ps
+    None => panic("gpu3d_status_test: batch refused")
+  }
+}
+
+fn gst_now(p : Gpu3dPipeline) -> Option[Gpu3dPipelineStatus] {
+  signals::untracked(fn() { p.status() })
+}
+
+fn gst_all(ps : Array[Gpu3dPipeline], want : Option[Gpu3dPipelineStatus]) -> Bool {
+  for p in ps {
+    if gst_now(p) != want {
+      return false
+    }
+  }
+  true
+}
+
+fn gst_draw(target : ShaderTarget, vb : Gpu3dBuffer, pipe : Gpu3dPipeline) -> Bool {
+  target.draw_3d(Gpu3dPassDesc::{
+    ..Gpu3dPassDesc::default(),
+    clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+    draws: [Gpu3dDrawCall::{ ..Gpu3dDrawCall::default(), pipeline: pipe, vertex_buffers: [vb], count: 3 }],
+  })
+}
+
+fn gst_vb() -> Gpu3dBuffer {
+  match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(36)) {
+    Some(b) => b
+    None => panic("gpu3d_status_test: buffer refused")
+  }
+}
+
+let gst_pending : Option[Gpu3dPipelineStatus] = Some(Gpu3dPipelineStatus::Pending)
+let gst_ready : Option[Gpu3dPipelineStatus] = Some(Gpu3dPipelineStatus::Ready)
+let gst_failed : Option[Gpu3dPipelineStatus] = Some(Gpu3dPipelineStatus::Failed)
+
+test "ui: gpu3d status is ready at once where the host installs no status hook, and none once the handle is dead" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+  )
+  let p = gst_pipe()
+  let ps = gst_batch(3)
+  gst_check(gst_now(p) == gst_ready && gst_all(ps, gst_ready), "ready at once")
+  gst_check(gpu3d_pending.v.is_empty(), "nothing followed")
+  p.release()
+  gst_check(gst_now(p) is None, "none once released")
+  gst_check(gst_all(ps, gst_ready), "the others as they were")
+  gst_check(gst_now(Gpu3dDrawCall::default().pipeline) is None, "none for no pipeline")
+  t.dispose()
+  gst_check(gst_all(ps, None), "none once the run is over")
+}
+
+test "ui: gpu3d status: a scene drawn once is drawn as its pipeline becomes ready, and nothing asks for frames before" {
+  let mount = signals::signal(false)
+  let drawn : Array[Bool] = []
+  let hook_saw : Array[Option[Gpu3dPipelineStatus]] = []
+  let pipe_ref : signals::Ref[Option[Gpu3dPipeline]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root) {
+    root.width(100.0).height(100.0)
+    root.show(fn() { mount.get() }, fn(b) {
+      let target = ShaderTarget::new(16, 16)
+      target.bind(b)
+      let vb = gst_vb()
+      vb.bind(b)
+      let pipe = gst_pipe()
+      pipe.bind(b)
+      pipe_ref.v = Some(pipe)
+      b.reacts(fn() { pipe.status() }, fn(status) {
+        if status == gst_ready {
+          drawn.push(gst_draw(target, vb, pipe))
+        }
+      })
+      let _ = shader_view(b.width(16.0).height(16.0), target)
+    })
+  })
+  let h = gst_install()
+  mount.set(true)
+  t.frame()
+  let pipe = match pipe_ref.v {
+    Some(p) => p
+    None => panic("not mounted")
+  }
+  gst_check(pipe.is_alive() && gst_now(pipe) == gst_pending && drawn.is_empty(), "pending, not drawn")
+  t.frame()
+  t.frame()
+  t.set_frame_requested(false)
+  h.asked.clear()
+  t.frame()
+  gst_check(!t.frame_requested(), "waiting asks for no frame of its own")
+  gst_check(h.asked.length() == 1, "asked once a frame, got \{h.asked.length()}")
+  let hook = on_before_frame(fn() { hook_saw.push(pipe.status()) })
+  h.says(hostapi::gpu3d_pipeline_ready)
+  gst_check(gst_now(pipe) == gst_pending, "as the last frame had it until the next begins")
+  t.frame()
+  remove_before_frame(hook)
+  gst_check(hook_saw.length() == 1 && hook_saw[0] == gst_ready, "on_before_frame sees it in the same frame")
+  gst_check(drawn.length() == 1 && drawn[0] && h.passes == 1, "drawn once, by its status alone")
+  h.asked.clear()
+  t.frame()
+  gst_check(h.asked.is_empty() && drawn.length() == 1, "asked no more once ready")
+  mount.set(false)
+  t.frame()
+  gst_check(gst_now(pipe) is None && h.dropped.length() == 1, "unmounting releases it")
+  t.dispose()
+}
+
+test "ui: gpu3d status: a batch is ready or failed as one, however the host was given it" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  for batches in [true, false] {
+    let h = gst_install(batches=batches)
+    let target = ShaderTarget::new(16, 16)
+    let vb = gst_vb()
+    // 258: more than one frame of the batch hook
+    let ps = gst_batch(258)
+    let ids : Array[Int] = []
+    for p in ps {
+      ids.push(p.id())
+    }
+    h.says(hostapi::gpu3d_pipeline_ready)
+    h.said.set(ids[257], hostapi::gpu3d_pipeline_pending)
+    t.frame()
+    gst_check(gst_all(ps, gst_pending), "one pending keeps all pending")
+    h.said.set(ids[257], hostapi::gpu3d_pipeline_ready)
+    t.frame()
+    gst_check(gst_all(ps, gst_ready), "all ready together")
+    gst_check(gst_draw(target, vb, ps[0]), "drawn with")
+    for p in ps {
+      p.release()
+    }
+
+    h.dropped.clear()
+    let qs = gst_batch(258)
+    let qids : Array[Int] = []
+    for q in qs {
+      qids.push(q.id())
+    }
+    // the last fails while the first is still compiling
+    h.said.set(qids[257], hostapi::gpu3d_pipeline_failed)
+    t.frame()
+    gst_check(gst_all(qs, gst_failed), "all failed together")
+    gst_check(h.dropped.length() == 258, "the host lets go of all of them")
+    gst_check(qs[0].is_alive() && qs[257].is_alive(), "failed handles are not dead ones")
+    let passes = h.passes
+    let rev = target.rev()
+    gst_check(!gst_draw(target, vb, qs[0]), "a failed pipeline draws nothing")
+    gst_check(h.passes == passes && target.rev() == rev, "and the target is left as it was")
+    h.says(hostapi::gpu3d_pipeline_ready)
+    t.frame()
+    gst_check(gst_all(qs, gst_failed), "failed is final")
+    for q in qs {
+      q.release()
+    }
+    gst_check(gst_all(qs, None), "none once released")
+    gst_check(h.dropped.length() == 258, "let go of once, not again by the release")
+    vb.release()
+    target.destroy()
+    gst_check(gpu3d_live_count() == 0, "nothing left")
+  }
+  t.dispose()
+}
+
+test "ui: gpu3d status: a host that fails a pipeline as it is made, or no longer knows it, says failed" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = gst_install()
+  let first = gst_pipe()
+  h.said.set(first.id() + 1, hostapi::gpu3d_pipeline_failed)
+  let second = gst_pipe()
+  gst_check(gst_now(first) == gst_pending && gst_now(second) == gst_failed, "failed at once")
+  h.said.set(first.id(), 77)
+  t.frame()
+  gst_check(gst_now(first) == gst_failed, "what is neither pending nor ready is failed")
+  gst_check(gpu3d_pending.v.is_empty(), "nothing followed any more")
+  gst_check(h.dropped.length() == 2, "the host let go of both")
+  gpu3d_clear_window(0)
+  gst_check(gst_now(first) is None && gst_now(second) is None, "none once their window is gone")
+  gst_check(h.dropped.length() == 2, "which lets go of neither again, got \{h.dropped.length()}")
+
+  let third = gst_pipe()
+  h.said.set(third.id(), hostapi::gpu3d_pipeline_failed)
+  let fourth = gst_pipe()
+  t.frame()
+  gst_check(gst_now(third) == gst_failed && gst_now(fourth) == gst_pending, "one failed, one compiling")
+  h.dropped.clear()
+  let late = fourth.id()
+  gpu3d_clear_all()
+  gst_check(gst_now(third) is None && gst_now(fourth) is None, "none once all is cleared")
+  gst_check(h.dropped.length() == 1 && h.dropped[0] == late, "which lets go of what the host still held alone")
+  t.dispose()
+}
+
+test "ui: gpu3d status: a pipeline released while its batch compiles no longer counts for the others" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = gst_install()
+  let ps = gst_batch(3)
+  let gone = ps[1].id()
+  t.frame()
+  ps[1].release()
+  gst_check(gst_now(ps[1]) is None && h.dropped.length() == 1 && h.dropped[0] == gone, "released at once, not waited for")
+  h.said.set(ps[0].id(), hostapi::gpu3d_pipeline_ready)
+  h.said.set(ps[2].id(), hostapi::gpu3d_pipeline_ready)
+  h.said.set(gone, hostapi::gpu3d_pipeline_failed)
+  h.asked.clear()
+  t.frame()
+  gst_check(!h.asked.contains(gone), "the host is not asked about it")
+  gst_check(gst_now(ps[0]) == gst_ready && gst_now(ps[2]) == gst_ready, "the others are ready")
+  gst_check(gst_now(ps[1]) is None, "it stays released")
+
+  let qs = gst_batch(2)
+  qs[0].release()
+  qs[1].release()
+  h.asked.clear()
+  t.frame()
+  gst_check(h.asked.is_empty() && gpu3d_pending.v.is_empty(), "nothing followed for a batch all released")
+  t.dispose()
+}
+
+// Frames as a window at rest gets them: only while one is asked for.
+fn gst_rest(t : Tester) -> Int {
+  let mut n = 0
+  while t.frame_requested() && n < 8 {
+    t.set_frame_requested(false)
+    t.frame()
+    n = n + 1
+  }
+  n
+}
+
+test "ui: gpu3d status: releasing the last one a batch waited for tells the others, with no event of the host's" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = gst_install()
+  for in_hook in [false, true] {
+    let ps = gst_batch(3)
+    h.said.set(ps[0].id(), hostapi::gpu3d_pipeline_ready)
+    h.said.set(ps[2].id(), hostapi::gpu3d_pipeline_ready)
+    t.set_frame_requested(true)
+    gst_rest(t) |> ignore
+    gst_check(gst_all(ps, gst_pending) && !t.frame_requested(), "two compiled, all wait for the third, at rest")
+    if in_hook {
+      // (after that frame has looked at them)
+      let hook = on_before_frame(fn() { ps[1].release() })
+      t.frame()
+      remove_before_frame(hook)
+      gst_check(gst_now(ps[0]) == gst_pending, "released in a frame that had them pending")
+    } else {
+      ps[1].release()
+    }
+    gst_check(t.frame_requested(), "the release asks for a frame")
+    let n = gst_rest(t)
+    gst_check(n >= 1 && n < 8, "and comes to rest again, after \{n}")
+    gst_check(gst_now(ps[0]) == gst_ready && gst_now(ps[2]) == gst_ready, "the others are ready by themselves")
+    gst_check(gst_now(ps[1]) is None, "the third is released")
+    // nothing is left to tell: these ask for no frame
+    ps[0].release()
+    let alone = gst_pipe()
+    gst_rest(t) |> ignore
+    alone.release()
+    gst_check(!t.frame_requested(), "one that waited alone")
+    ps[2].release()
+  }
+  gst_check(gpu3d_live_count() == 0, "nothing left")
+  t.dispose()
+}
+
+test "ui: gpu3d status: a GPU reset ends what was compiling, and what makes it again on that survives the reset" {
+  let made : Array[Gpu3dPipeline] = []
+  let live : signals::Ref[Bool] = signals::ref_new(false)
+  let start = signals::signal(0)
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  // (an effect, run as soon as it is told: `View::reacts` waits for the frame)
+  let stop = signals::effect(fn() {
+    start.get() |> ignore
+    gpu_surface_epoch() |> ignore
+    if live.v {
+      if made.is_empty() || !made[made.length() - 1].is_alive() {
+        made.push(signals::untracked(fn() { gst_pipe() }))
+      }
+      made[made.length() - 1].status() |> ignore
+    }
+  })
+  let h = gst_install()
+  live.v = true
+  start.set(1)
+  t.frame()
+  gst_check(made.length() == 1 && gst_now(made[0]) == gst_pending, "one compiling")
+  let old = made[0]
+  let old_id = old.id()
+  on_outside(outside_gpu_reset, 0, 0)
+  t.frame()
+  gst_check(gst_now(old) is None && !old.is_alive(), "none after the reset, not failed")
+  gst_check(made.length() == 2 && made[1].is_alive() && gst_now(made[1]) == gst_pending, "made again once, alive")
+  gst_check(gpu3d_live_count() == 1 && h.resets == 1, "the reset did not take the new one with it")
+  h.said.set(old_id, hostapi::gpu3d_pipeline_ready)
+  h.asked.clear()
+  t.frame()
+  gst_check(gst_now(old) is None && !h.asked.contains(old_id), "a result that comes late revives nothing")
+  h.says(hostapi::gpu3d_pipeline_ready)
+  t.frame()
+  gst_check(gst_now(made[1]) == gst_ready, "the new one becomes ready")
+  stop()
+  t.dispose()
+}
+
+test "ui: gpu3d status: another window's frame tells a window's pipelines, and closing the window ends them" {
+  let t = Tester::tree(fn(_r : view::View) { () }, w=200.0, h=160.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { root.width(120.0).height(80.0) |> ignore }
+  })
+  let wid_b = window_open_here("secondary")
+  gst_check(wid_b > 0, "secondary window must open")
+  let h = gst_install()
+  let mine = gst_pipe()
+  let theirs : Array[Gpu3dPipeline] = []
+  as_window(wid_b, fn() {
+    theirs.push(gst_pipe())
+    theirs.push(gst_pipe())
+  })
+  t.frame()
+  let req_for : Array[Int] = []
+  let host = hostapi::host()
+  let prev_req_for = host.request_frame_for
+  host.request_frame_for = Some(fn(wid : Int) { req_for.push(wid) })
+  h.said.set(theirs[0].id(), hostapi::gpu3d_pipeline_ready)
+  t.frame()
+  host.request_frame_for = prev_req_for
+  gst_check(gst_now(theirs[0]) == gst_ready && gst_now(theirs[1]) == gst_pending, "told in the first window's frame")
+  gst_check(req_for.contains(wid_b), "and its own window owes a frame")
+  let late = theirs[1].id()
+  window_gone(wid_b)
+  gst_check(gst_all(theirs, None) && gst_now(mine) == gst_pending, "gone with their window, the first's as it was")
+  gst_check(h.dropped.contains(late), "the host lets go of the one still compiling")
+  h.says(hostapi::gpu3d_pipeline_ready)
+  t.frame()
+  gst_check(gst_all(theirs, None) && gst_now(mine) == gst_ready, "a late result reaches only the window still open")
+  t.dispose()
+}
+
+test "ui: gpu3d status hook is saved, restored and reset with the others" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let _ = gst_install()
+  gst_check(hostapi::gpu3d_pipeline_status(5) == hostapi::gpu3d_pipeline_pending, "installed")
+  gst_check(hostapi::gpu3d_pipeline_status(0) == hostapi::gpu3d_pipeline_failed, "no id is no pipeline")
+  hostapi::save_gpu3d_hooks()
+  hostapi::reset_gpu3d_hooks()
+  gst_check(hostapi::gpu3d_pipeline_status(5) == hostapi::gpu3d_pipeline_ready, "reset")
+  hostapi::restore_gpu3d_hooks()
+  gst_check(hostapi::gpu3d_pipeline_status(5) == hostapi::gpu3d_pipeline_pending, "restored")
+  t.dispose()
+}

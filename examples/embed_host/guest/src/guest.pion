@@ -265,12 +265,12 @@ fn ensure_started() -> Unit {
               ],
             },
           ]
-          let mut status = 0
+          gpu3d_status_by_wid[wid] = 0
           match (vb_tri, vb_inst) {
             (Some(vt), Some(vi)) => {
               vt.bind(root)
               vi.bind(root)
-              status = status + 1
+              gpu3d_status_add(wid, 1)
               let p1x = ui::Gpu3dPipeline::new(
                 ui::Gpu3dPipelineDesc::{
                   ..ui::Gpu3dPipelineDesc::default(),
@@ -288,32 +288,36 @@ fn ensure_started() -> Unit {
               match p1x {
                 Some(pipe) => {
                   pipe.bind(root)
-                  status = status + 2
-                  let ok1 = t1x.draw_3d(ui::Gpu3dPassDesc::{
-                    ..ui::Gpu3dPassDesc::default(),
-                    has_depth: true,
-                    sample_count: 1,
-                    clear_color: Some((0.10, 0.12, 0.16, 1.0)),
-                    clear_depth: Some(1.0),
-                    viewport: None,
-                    draws: [
-                      ui::Gpu3dDrawCall::{
-                        ..ui::Gpu3dDrawCall::default(),
-                        pipeline: pipe,
-                        vertex_buffers: [vt, vi],
-                        index_buffer: None,
-                        count: 3,
-                        first: 0,
-                        instance_count: 3,
-                        uniforms: [],
-                        textures: [],
-                        scissor: None,
-                      },
-                    ],
+                  gpu3d_status_add(wid, 2)
+                  root.reacts(fn() { pipe.status() }, fn(status) {
+                    if status == Some(ui::Gpu3dPipelineStatus::Ready) {
+                      let ok1 = t1x.draw_3d(ui::Gpu3dPassDesc::{
+                        ..ui::Gpu3dPassDesc::default(),
+                        has_depth: true,
+                        sample_count: 1,
+                        clear_color: Some((0.10, 0.12, 0.16, 1.0)),
+                        clear_depth: Some(1.0),
+                        viewport: None,
+                        draws: [
+                          ui::Gpu3dDrawCall::{
+                            ..ui::Gpu3dDrawCall::default(),
+                            pipeline: pipe,
+                            vertex_buffers: [vt, vi],
+                            index_buffer: None,
+                            count: 3,
+                            first: 0,
+                            instance_count: 3,
+                            uniforms: [],
+                            textures: [],
+                            scissor: None,
+                          },
+                        ],
+                      })
+                      if ok1 {
+                        gpu3d_status_add(wid, 4)
+                      }
+                    }
                   })
-                  if ok1 {
-                    status = status + 4
-                  }
                 }
                 Option::None => ()
               }
@@ -336,32 +340,36 @@ fn ensure_started() -> Unit {
                   match p4x {
                     Some(pipe4) => {
                       pipe4.bind(root)
-                      status = status + 8
-                      let ok4 = target4.draw_3d(ui::Gpu3dPassDesc::{
-                        ..ui::Gpu3dPassDesc::default(),
-                        has_depth: true,
-                        sample_count: 4,
-                        clear_color: Some((0.10, 0.12, 0.16, 1.0)),
-                        clear_depth: Some(1.0),
-                        viewport: None,
-                        draws: [
-                          ui::Gpu3dDrawCall::{
-                            ..ui::Gpu3dDrawCall::default(),
-                            pipeline: pipe4,
-                            vertex_buffers: [vt, vi],
-                            index_buffer: None,
-                            count: 3,
-                            first: 0,
-                            instance_count: 3,
-                            uniforms: [],
-                            textures: [],
-                            scissor: None,
-                          },
-                        ],
+                      gpu3d_status_add(wid, 8)
+                      root.reacts(fn() { pipe4.status() }, fn(status) {
+                        if status == Some(ui::Gpu3dPipelineStatus::Ready) {
+                          let ok4 = target4.draw_3d(ui::Gpu3dPassDesc::{
+                            ..ui::Gpu3dPassDesc::default(),
+                            has_depth: true,
+                            sample_count: 4,
+                            clear_color: Some((0.10, 0.12, 0.16, 1.0)),
+                            clear_depth: Some(1.0),
+                            viewport: None,
+                            draws: [
+                              ui::Gpu3dDrawCall::{
+                                ..ui::Gpu3dDrawCall::default(),
+                                pipeline: pipe4,
+                                vertex_buffers: [vt, vi],
+                                index_buffer: None,
+                                count: 3,
+                                first: 0,
+                                instance_count: 3,
+                                uniforms: [],
+                                textures: [],
+                                scissor: None,
+                              },
+                            ],
+                          })
+                          if ok4 {
+                            gpu3d_status_add(wid, 16)
+                          }
+                        }
                       })
-                      if ok4 {
-                        status = status + 16
-                      }
                     }
                     Option::None => ()
                   }
@@ -371,7 +379,6 @@ fn ensure_started() -> Unit {
             }
             _ => ()
           }
-          gpu3d_status_by_wid[wid] = status
           let _ = root.box(fn(b : view::View) -> Unit {
             let _ = ui::shader_view(b.over_xy(16.0, 16.0).width(128.0).height(128.0), t1x)
           })
@@ -946,6 +953,14 @@ pub extern "C" fn guest_embed_gpu3d_caps() -> Int {
     mask = mask + 16
   }
   mask
+}
+
+fn gpu3d_status_add(wid : Int, bit : Int) -> Unit {
+  let was = match gpu3d_status_by_wid.get(wid) {
+    Some(v) => v
+    None => 0
+  }
+  gpu3d_status_by_wid[wid] = was | bit
 }
 
 pub extern "C" fn guest_embed_gpu3d_status(wid : Int) -> Int {

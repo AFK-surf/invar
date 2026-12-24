@@ -121,6 +121,7 @@ extern "C" fn gpu3d_sampler_create(wid : Int, id : Int, ws : Int, wt : Int, mag 
 extern "C" fn gpu3d_sampler_destroy(wid : Int, id : Int) -> Unit = "ivr_gpu3d_sampler_destroy"
 extern "C" fn gpu3d_pipeline_create(wid : Int, id : Int, desc : Ptr, len : Int) -> Int = "ivr_gpu3d_pipeline_create"
 extern "C" fn gpu3d_pipeline_destroy(wid : Int, id : Int) -> Unit = "ivr_gpu3d_pipeline_destroy"
+extern "C" fn gpu3d_pipeline_status(id : Int) -> Int = "ivr_gpu3d_pipeline_status"
 extern "C" fn gpu3d_pass_run(wid : Int, layer : Int, pw : Int, ph : Int, flags : Int, pass : Ptr, len : Int) -> Int = "ivr_gpu3d_pass_run"
 extern "C" fn gpu3d_reset(wid : Int) -> Unit = "ivr_gpu3d_reset"
 extern "C" fn layer_render(wid : Int, id : Int, pw : Int, ph : Int, scale : Double, inst : Ptr, count : Int) -> Int = "ivr_layer_render"
@@ -258,6 +259,7 @@ fn sync_gpu3d_hooks(enabled : Bool) -> Unit {
         if len <= 0 { false } else { gpu3d_pass_run(ui::current_window_id(), layer, pw, ph, flags, bytes_data_ptr(pass), len) != 0 }
       },
       fn() { gpu3d_reset(ui::current_window_id()) },
+      pipeline_status=Some(gpu3d_pipeline_status),
     )
   } else {
     hostapi::reset_gpu3d_hooks()

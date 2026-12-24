@@ -1789,6 +1789,9 @@ REACTIVE_SAFE_PARTIAL_HANDLE_METHODS = {
         "merge_on",
         "recoil_on",
     },
+    "ui::Gpu3dPipeline": {
+        "status",
+    },
 }
 # Immutable Signal fields on partial-handle types that are safe to read via `.field.get()`.
 REACTIVE_SAFE_PARTIAL_HANDLE_SIGNAL_FIELDS = {

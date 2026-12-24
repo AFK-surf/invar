@@ -171,7 +171,7 @@ typedef struct {
 
   ivo_g3d_buffer_map g3d_buffers;
   ivo_u32_set g3d_samplers;
-  ivo_u32_set g3d_pipelines;
+  ivo_u64_map g3d_pipelines;  // id -> seq of its latest define op
   ivo_u32_set g3d_failed_buffers;
   ivo_u32_set g3d_failed_samplers;
   ivo_u32_set g3d_failed_pipelines;
@@ -181,6 +181,7 @@ typedef struct {
   size_t g3d_live_rt_bytes;
   size_t unacked_g3d_upload_bytes;
   uint64_t g3d_reset_seq;
+  uint64_t g3d_ending_seq;  // acknowledged as a report last asked for a reset: what is defined up to here ends with it
   uint32_t g3d_runtime_caps;
 
   ivo_op_queue unacked_ops;
@@ -232,10 +233,11 @@ extern ivo_state ivo_g;
 
 // ---- Link-time host hooks (defined once per host or test binary) ----
 //
-// now_ms, epoch, surface_state: plain queries. They must not call back into the core or the application.
+// now_ms, epoch, surface_state, next_surface (the lowest attached surface above `after`, or 0): plain queries. They must not call back into the core or the application.
 // arm_timer: schedules a later, asynchronous call of ivo_timer(which, gen). It must never call ivo_timer before
 //   returning. delay_ms is already clamped to [1.0, 86400000.0] by the core; the host only converts units.
-// schedule_any, schedule_surface: ask the host to schedule a frame. They may run the embedder's wake or diagnostic
+// schedule_any, schedule_surface: ask the host to schedule a frame. A paused surface keeps the request until it is
+//   resumed. They may run the embedder's wake or diagnostic
 //   callback before returning; those callbacks must not re-enter the remote host (see iv_remote.h).
 // outside: notifies the application, which may re-enter any entry point of the remote host before the call
 //   returns (configure and restart included). The core holds no pointer into its tables across this call.
@@ -244,6 +246,7 @@ typedef struct {
   double (*now_ms)(void);
   uint64_t (*epoch)(void);
   int (*surface_state)(int wid);
+  int (*next_surface)(int after);
   void (*arm_timer)(int which, double delay_ms, uint64_t gen);
   void (*schedule_any)(int wid);
   void (*schedule_surface)(int wid);
@@ -281,7 +284,9 @@ void ivo_timer(int which, uint64_t gen);
 void ivo_timer_cancelled(int which);
 void ivo_surface_detached(int wid);
 bool ivo_owed(int wid);
-void ivo_resume_owed(void);
+// Surface `wid` can tick again. Arms the owed timer if it slept because every surface was paused; true when the surface
+// has something to send, so the host schedules it.
+bool ivo_resume_owed(int wid);
 
 // Strict RFC 3629 UTF-8 validator for shader source bytes on hosts without Foundation's NSString.
 bool ivo_utf8_valid(const char *bytes, size_t len);
@@ -327,6 +332,10 @@ int ivo_gpu3d_sampler_create(int wid, int id, int wrap_s, int wrap_t, int mag_f,
 void ivo_gpu3d_sampler_destroy(int wid, int id);
 int ivo_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len);
 void ivo_gpu3d_pipeline_destroy(int wid, int id);
+enum { IVO_G3D_PIPELINE_FAILED = -1, IVO_G3D_PIPELINE_PENDING = 0, IVO_G3D_PIPELINE_READY = 1 };
+// What the device has said of the pipeline so far. A pending pipeline becomes ready or failed only in ivo_report,
+// which asks for a frame when it does.
+int ivo_gpu3d_pipeline_status(int id);
 int ivo_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
                        const uint8_t *pass_bytes, int pass_len);
 void ivo_gpu3d_reset(int wid);

@@ -492,6 +492,13 @@ static int host_surface_state(int wid) {
   return s->paused ? IVO_SURFACE_PAUSED : IVO_SURFACE_ACTIVE;
 }
 
+static int host_next_surface(int after) {
+  for (int i = after + 1; i <= MaxSurfaces; i++) {
+    if (surfaces[i] && surfaces[i]->host) return i;
+  }
+  return 0;
+}
+
 static Surface *pick_surface(int wid) {
   Surface *s = current ? current : (wid > 0 ? surface(wid) : NULL);
   if (!s) {
@@ -522,6 +529,7 @@ extern "C" const ivo_host_fns ivo_host = {
     ivr_now,
     host_epoch,
     host_surface_state,
+    host_next_surface,
     host_arm_timer,
     host_schedule_any,
     host_schedule_surface,
@@ -701,9 +709,8 @@ void iv_remote_set_paused(int id, int paused) {
     s->frames.starved_since_ms = s->frames.last_starved_diag_ms = 0;
     return;
   }
-  bool owed = ivo_owed(id);
+  bool owed = ivo_resume_owed(id);
   if (s->pending || s->frames.wanted || s->frames.due || owed) schedule(s);
-  if (owed) ivo_resume_owed();
 }
 
 void iv_remote_invalidate(int id) { schedule(surface(id)); }
@@ -2881,6 +2888,7 @@ int ivr_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len
   return ivo_gpu3d_pipeline_create(wid, id, desc, desc_len);
 }
 void ivr_gpu3d_pipeline_destroy(int wid, int id) { ivo_gpu3d_pipeline_destroy(wid, id); }
+int ivr_gpu3d_pipeline_status(int id) { return ivo_gpu3d_pipeline_status(id); }
 
 int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
                        const uint8_t *pass_bytes, int pass_len) {
