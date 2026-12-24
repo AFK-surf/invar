@@ -610,22 +610,31 @@ int main(int argc, const char **argv) {
 #define RC_STEP(name) \
   printf("Gate 4e %s at %.0f ms\n", name, (NSProcessInfo.processInfo.systemUptime - rc_t0) * 1000.0), fflush(stdout)
       pump_runloop_ms(150);
-      // (1)
-      RC_STEP("(1)");
-      rc_n = 0;
-      rc_in_call = 1;
-      uint64_t t1 = request_presented(widB);
-      rc_in_call = 0;
-      int fB0 = guest_frames(widB);
-      (void)rc_wait(^BOOL { return rc_n > 0; });
-      int fB1 = guest_frames(widB);
-      pump_runloop_ms(250);
-      if (t1 == 0 || request_presented(0) != 0 || request_presented(9999) != 0 || rc_n != 1 ||
-          rc_count(widB, t1) != 1 || fB1 <= fB0 || guest_frames(widB) - fB1 > 1) {
-        fprintf(stderr, "FAIL: Gate 4e(1) — at rest: ticket %llu told %d of %d, frames %d -> %d -> %d" RC_WAITED "\n",
-                (unsigned long long)t1, rc_count(widB, t1), rc_n, fB0, fB1, guest_frames(widB), rc_waited_ms,
-                RC_WAIT_MS);
-        return 1;
+      // (1) (twice: at rest, and with a frame asked before the ticket 0.3 s overdue, as a runner stalled for so long
+      // leaves one: the ask itself draws that frame (requestFrame's wedged link), begun after it and so the ticket's.
+      // The frames are counted from before the ask, then)
+      for (int overdue = 0; overdue < 2; overdue++) {
+        RC_STEP(overdue ? "(1) overdue" : "(1)");
+        if (overdue) {
+          guest_poke(widB);
+          usleep(300 * 1000);
+        }
+        rc_n = 0;
+        int fB0 = guest_frames(widB);
+        rc_in_call = 1;
+        uint64_t t1 = request_presented(widB);
+        rc_in_call = 0;
+        int in_call = guest_frames(widB) - fB0;
+        (void)rc_wait(^BOOL { return rc_n > 0; });
+        int fB1 = guest_frames(widB);
+        pump_runloop_ms(250);
+        if (t1 == 0 || request_presented(0) != 0 || request_presented(9999) != 0 || rc_n != 1 ||
+            rc_count(widB, t1) != 1 || fB1 <= fB0 || guest_frames(widB) - fB1 > 1 || (overdue && in_call != 1)) {
+          fprintf(stderr, "FAIL: Gate 4e(1) — %s: ticket %llu told %d of %d, frames %d (+%d in the ask) -> %d -> %d"
+                  RC_WAITED "\n", overdue ? "a frame overdue" : "at rest", (unsigned long long)t1, rc_count(widB, t1),
+                  rc_n, fB0, in_call, fB1, guest_frames(widB), rc_waited_ms, RC_WAIT_MS);
+          return 1;
+        }
       }
       // (2)
       RC_STEP("(2)");
