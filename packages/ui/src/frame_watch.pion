@@ -934,7 +934,9 @@ fn view_resident_read() -> Bool {
 /// writer of where they are, a frame painted or of its looks alone: written in place again where something drew the
 /// frame out since (a Tester's host, Ctx::flat_from), said among its headers again. While a column glides on by itself
 /// (a fling, a wheel's notches easing in, what shows past an end going back: its end said), a frame each frame till that
-/// end, and one woken for at it.
+/// end, and one woken for at it; none for one under a cover of the whole window (occlude_hides), as none is asked where
+/// the paint passed over it. The Tester's frame built whole holds the cover to what it drew itself: the header before a
+/// fill over the whole window among its own instances (occlude_shown_from).
 fn list_looks(c : Ctx) -> Unit {
   if list_heads.is_empty() {
     return
@@ -946,6 +948,8 @@ fn list_looks(c : Ctx) -> Unit {
   let mut offset : Option[(Double, Double)] = None
   let mut path : Option[(view::HeadPath, Bool)] = None
   let mut strip : Option[(Double, Double)] = None
+  // (where what is seen of the frame begins, worked out where asked: -1 not yet)
+  let mut shown_from = -1
   for h in list_heads {
     if h.at >= c.ninst {
       continue
@@ -960,6 +964,12 @@ fn list_looks(c : Ctx) -> Unit {
       offset = tree.scroll_off_of(h.id, c.clock)
       path = Option::None
       match tree.glide_end_of(tree.scroll_off_by(h.id)) {
+        Some(end) if c.clock < end && occlude_hides(tree, h.id) && ({
+          if looks_ref_pass.v && shown_from < 0 {
+            shown_from = occlude_shown_from(a, c.ninst, c.window_w, c.window_h, c.scale)
+          }
+          !looks_ref_pass.v || h.at < shown_from
+        }) => head_drive.pathless = true
         Some(end) if c.clock < end => {
           c.cycling = true
           looks_own.cycling = true
@@ -1633,6 +1643,8 @@ fn frame_draw_pass(
     }
   } else if occlude_hid_now() && (!frame_quiet.v || looks_base.looks || looks_own.cycling || (looks_own.wake >= 0.0 && t >= looks_own.wake) || c.motion_left || view_resident_read() || occlude_turn_changed()) {
     "the paint before it passed over what a cover hid (zz_invar_overlay_occlude.pion)"
+  } else if occlude_due(t) {
+    "a list glides under a cover drawn over all it hides"
   } else if !looks_base.settled {
     "the paint before it drew otherwise"
   } else if paint_base.wake >= 0.0 && t >= paint_base.wake {

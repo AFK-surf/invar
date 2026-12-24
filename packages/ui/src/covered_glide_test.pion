@@ -1,0 +1,376 @@
+import "collections"
+import "signals"
+import "view"
+
+// A list gliding on by itself (a fling, a wheel's notches, what shows past an end going back, View::slides) under a cover
+// of the whole window: no frame asked while it goes, one as it comes to rest, and from the frame the cover no longer
+// hides it, drawn where it is then and at each frame till its end (zz_invar_overlay_occlude.pion's glides_unseen). Every
+// Tester here holds each frame to the same one built whole.
+
+///|
+let cg_w : Double = 390.0
+
+///|
+let cg_h : Double = 844.0
+
+///|
+/// `v` over the whole of what holds it.
+fn cg_whole(v : view::View) -> Unit {
+  v.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+}
+
+///|
+/// A list of 60 rows in `v`, `extra` told each row it makes.
+fn cg_rows(v : view::View, list : view::Scroll, extra~ : (view::View, Int) -> Unit = fn(_, _) { }) -> Unit {
+  scroll_box(v, scroll=list, bar=false, fn(col) {
+    for i in 0..<60 {
+      col.box(fn(row) {
+        row.height(48.0).shrink(0.0).ground(0xDDDDDDFFL)
+        extra(row, i)
+      })
+    }
+  })
+}
+
+///|
+/// A window whose page is `page`, under what `cover` says over the whole of it.
+fn cg_tester(page : (view::View) -> Unit, cover : (view::View) -> Unit, platform~ : Int = 1, over~ : (view::View) -> Unit = fn(_) { }) -> Tester {
+  let t = Tester::tree(fn(root) {
+    root.box(fn(p) {
+      p.fill()
+      p.box(fn(v) {
+        cg_whole(v)
+        page(v)
+      })
+      p.box(fn(v) {
+        cg_whole(v)
+        cover(v)
+      })
+      over(p)
+    })
+  }, w=cg_w, h=cg_h, platform=platform)
+  t.check_looks(true)
+  t.frames(2, ms=16.0)
+  t
+}
+
+///|
+/// A finger flung `d` points up (below 0: down) from `y`, let go 192 ms after.
+fn cg_fling(t : Tester, y~ : Double = 600.0, d~ : Double = 200.0) -> Unit {
+  t.touch(0, 300.0, y)
+  for i in 1..<13 {
+    t.frame(ms=16.0)
+    t.touch(1, 300.0, y - d * i.to_double() / 12.0)
+  }
+  t.touch(2, 300.0, y - d)
+}
+
+///|
+/// The moments of the frames drawn as a host draws them, for `ms`; `each` told each.
+fn cg_host(t : Tester, ms : Double, each~ : () -> Unit = fn() { }) -> Array[Double] {
+  let end = t.time() + ms
+  let out = []
+  while t.time() < end {
+    if t.frame_as_host() {
+      out.push(t.time())
+      each()
+    }
+  }
+  out
+}
+
+///|
+fn cg_said(at : Array[Double]) -> String {
+  collections::arr_map(at, fn(x) { x.to_string() }).join(", ")
+}
+
+///|
+/// The frames after what set it going had its own (within two of the display's): one, the first at or after `rest`.
+fn cg_one_at_rest(label : String, from : Double, at : Array[Double], rest : Double) -> Unit {
+  let late = collections::arr_filter(at, fn(x) { x > from + 34.0 })
+  debug_assert(late.length() == 1 && late[0] >= rest - 0.01 && late[0] < rest + 17.0 && at.length() <= 3,
+    "\{label}: one frame, at its rest (\{rest}): \{cg_said(at)}")
+}
+
+///|
+/// Where the first row of `t`'s list is drawn on the screen, as presented (none: off it or covered).
+fn cg_tops(t : Tester) -> Array[Float] {
+  let a = t.presented_instances()
+  let out : Array[Float] = []
+  for k in 0..<(a.length() / inst_size) {
+    let b = k * inst_size
+    if a[b + 5] == 0.0f && a[b + 3] == 48.0f && a[b + 1] > -48.0f && a[b + 1] < 844.0f { out.push(a[b + 1]) }
+  }
+  out
+}
+
+test "covered glide: a fling under an opaque cover asks for one frame, at its rest" {
+  for bar in [false, true] {
+    let list = view::Scroll::list()
+    let t = cg_tester(fn(v) {
+      scroll_box(v, scroll=list, bar=bar, fn(col) {
+        for _i in 0..<60 { col.box(fn(row) { row.height(48.0).shrink(0.0).ground(0xDDDDDDFFL) }) }
+      })
+    }, fn(v) { v.ground(0xFFFFFFFFL) })
+    cg_fling(t)
+    let from = t.time()
+    let rest = list.glides_till().unwrap_or(-1.0)
+    debug_assert(rest > from + 1000.0, "flung till \{rest}")
+    cg_one_at_rest("bar \{bar}", from, cg_host(t, 3000.0), rest)
+    debug_assert(list.glides_till() is None && list.drawn_now() > 600.0, "at rest at \{list.drawn_now()}")
+    t.dispose()
+  }
+}
+
+test "covered glide: a wheel's notches, a spring back from past its top and a glide asked by code, one frame each" {
+  for way in 0..<3 {
+    let list = view::Scroll::list()
+    let t = cg_tester(fn(v) { cg_rows(v, list) }, fn(v) { v.ground(0xFFFFFFFFL) }, platform=(if way == 0 { 0 } else { 1 }))
+    if way == 0 {
+      t.wheel_with(200.0, 300.0, 0.0, 400.0, view::wheel_notch)
+    } else if way == 1 {
+      cg_fling(t, y=300.0, d=-200.0)
+    } else {
+      list.spring_to(500.0)
+    }
+    let from = t.time()
+    let rest = list.glides_till().unwrap_or(-1.0)
+    debug_assert(rest > from + 100.0, "way \{way}: goes till \{rest}")
+    cg_one_at_rest("way \{way}", from, cg_host(t, 3000.0), rest)
+    debug_assert(list.glides_till() is None, "way \{way}: at rest")
+    t.dispose()
+  }
+}
+
+test "covered glide: a column scrolled by its place (Scroll::new) and rows made as it goes, the same" {
+  for windowed in [false, true] {
+    let list = if windowed { view::Scroll::list() } else { view::Scroll::new() }
+    let made = signals::ref_new(0)
+    let t = cg_tester(fn(v) {
+      if windowed {
+        v.scrolls_window(list, fn() { collections::arr_makei(200, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, _i : Int) {
+          made.v = made.v + 1
+          row.height(48.0).ground(0xDDDDDDFFL)
+        })
+      } else {
+        cg_rows(v, list)
+      }
+    }, fn(v) { v.ground(0xFFFFFFFFL) })
+    cg_fling(t)
+    let rest = list.glides_till().unwrap_or(-1.0)
+    let at = cg_host(t, 3000.0)
+    let mid = collections::arr_filter(at, fn(x) { x > rest - 1500.0 && x < rest - 0.01 })
+    debug_assert(rest > 0.0 && mid.is_empty() && collections::arr_any(at, fn(x) { x >= rest - 0.01 && x < rest + 17.0 }),
+      "windowed \{windowed}: none on its way to \{rest}: \{cg_said(at)}")
+    debug_assert(!windowed || t.visible().1 - t.visible().0 > 10, "its rows made where it rests")
+    t.dispose()
+  }
+}
+
+///|
+/// A fling under a cover `gone` says how to take away, taken away 600 ms on: the frames after it, held to a twin's under a
+/// cover that hid nothing all along.
+fn cg_uncovered(label : String, cover : (view::View, signals::Signal[Bool]) -> Unit) -> Unit {
+  let run = fn(open : Bool) -> (Array[Double], Array[Double], Array[Float], Double) {
+    let gone = signals::signal(open)
+    let list = view::Scroll::list()
+    let t = cg_tester(fn(v) { cg_rows(v, list) }, fn(v) { cover(v, gone) })
+    cg_fling(t)
+    let hid = cg_host(t, 600.0)
+    gone.set(true)
+    t.frame_as_host() |> ignore
+    let there = cg_tops(t)
+    let after = cg_host(t, 2600.0)
+    let went = list.drawn_now()
+    t.dispose()
+    (hid, after, there, went)
+  }
+  let (hid, after, there, went) = run(false)
+  let (_, twin_after, twin_there, twin_went) = run(true)
+  debug_assert(hid.length() <= 2, "\{label}: none asked while covered: \{cg_said(hid)}")
+  debug_assert(!there.is_empty() && there == twin_there, "\{label}: at once where it is by then: \{there.length()} rows, \{twin_there.length()}")
+  debug_assert(after.length() > 60 && after == twin_after, "\{label}: each frame till its rest: \{after.length()}, \{twin_after.length()}")
+  debug_assert(went == twin_went, "\{label}: at rest at \{went}, \{twin_went}")
+}
+
+test "covered glide: the cover taken away on its way, the list is where it should be and goes on" {
+  cg_uncovered("gone", fn(v, gone) { v.show(fn() { !gone.get() }, fn(k) {
+    cg_whole(k)
+    k.ground(0xFFFFFFFFL)
+  })
+  })
+}
+test "covered glide: the cover seen through on its way, the same" {
+  cg_uncovered("seen through", fn(v, gone) { v.ground(fn() { if gone.get() { 0xFFFFFF80L } else { 0xFFFFFFFFL } }) })
+}
+test "covered glide: the cover made smaller on its way, the same" {
+  cg_uncovered("smaller", fn(v, gone) { v.ground(0xFFFFFFFFL).margin(fn() { (if gone.get() { 700.0 } else { 0.0 }, 0.0, 0.0, 0.0) }) })
+}
+
+test "covered glide: a cover come over a list on its way, none asked from the frames after it" {
+  let on = signals::signal(false)
+  let list = view::Scroll::list()
+  let t = cg_tester(fn(v) { cg_rows(v, list) }, fn(v) { v.ground(fn() { if on.get() { 0xFFFFFFFFL } else { 0xFFFFFF80L } }) })
+  cg_fling(t)
+  let before = cg_host(t, 400.0)
+  debug_assert(before.length() > 20, "seen: each frame")
+  on.set(true)
+  let from = t.time()
+  let rest = list.glides_till().unwrap_or(-1.0)
+  let at = cg_host(t, 2600.0)
+  let late = collections::arr_filter(at, fn(x) { x > from + 100.0 })
+  debug_assert(late.length() == 1 && late[0] >= rest - 0.01, "one at its rest \{rest}: \{cg_said(at)}")
+  t.dispose()
+}
+
+test "covered glide: what an app hears of a list is as it is uncovered, by the frame it rests at" {
+  let run = fn(cover : Int64) -> (String, Double, Double) {
+    let list = view::Scroll::list()
+    let said = []
+    let rested = signals::ref_new(-1.0)
+    let now = signals::ref_new(fn() { 0.0 })
+    let count = signals::signal(20)
+    let t = cg_tester(fn(v) {
+      v.reacts(fn() { list.goes_on() }, fn(on) {
+        said.push("goes \{on}")
+        if !on { rested.v = (now.v)() }
+      }, at_start=false)
+      // (more asked for as its foot is reached)
+      v.reacts(fn() { list.at_foot_now() }, fn(foot) {
+        if foot && count.untracked() == 20 {
+          said.push("more")
+          count.set(40)
+        }
+      }, at_start=false)
+      v.scrolls_window(list, fn() { collections::arr_makei(count.get(), fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, _i : Int) {
+        row.height(48.0).ground(0xDDDDDDFFL)
+      })
+    }, fn(v) { v.ground(cover) })
+    now.v = fn() { t.time() }
+    cg_fling(t, d=300.0)
+    let rest = list.glides_till().unwrap_or(-1.0)
+    cg_host(t, 4000.0) |> ignore
+    debug_assert(count.untracked() == 40 && list.glides_till() is None, "more came, at rest")
+    let out = (said.join(", ") + " at \{list.drawn_now()}", rested.v, rest)
+    t.dispose()
+    out
+  }
+  let (seen, _, _) = run(0xFFFFFF80L)
+  let (hid, rested, rest) = run(0xFFFFFFFFL)
+  debug_assert(seen == hid, "seen: \{seen}; hid: \{hid}")
+  debug_assert(rested >= rest - 17.0, "told by its rest: \{rested}, \{rest}")
+}
+
+test "covered glide: what reads where the list is (Scroll::drawn_now) is told each frame, covered or not" {
+  let run = fn(cover : Int64) -> Array[Double] {
+    let list = view::Scroll::list()
+    let at = []
+    let t = cg_tester(fn(v) { cg_rows(v, list) }, fn(v) { v.ground(cover) }, over=fn(p) {
+      p.box(fn(v) { v.over(true, edges=(Some(0.0), Some(0.0), None, None)).height(20.0).width(fn() { Some(list.drawn_now() / 10.0) }).ground(0xFF0000FFL) })
+      p.reacts(fn() { list.drawn_now() }, fn(x) { at.push(x) }, at_start=false)
+    })
+    cg_fling(t)
+    cg_host(t, 3000.0) |> ignore
+    t.dispose()
+    at
+  }
+  let seen = run(0xFFFFFF80L)
+  debug_assert(seen.length() > 100 && seen == run(0xFFFFFFFFL), "the same places told (\{seen.length()})")
+}
+
+test "covered glide: two lists under the cover, one frame at each one's rest; one over it, its own frames alone" {
+  let a = view::Scroll::list()
+  let b = view::Scroll::list()
+  let t = cg_tester(fn(v) {
+    v.box(fn(x) { cg_whole(x); cg_rows(x, a) })
+    v.box(fn(x) { cg_whole(x); cg_rows(x, b) })
+  }, fn(v) { v.ground(0xFFFFFFFFL) })
+  a.spring_to(400.0)
+  b.spring_to(1200.0)
+  let from = t.time()
+  let (ea, eb) = (a.glides_till().unwrap_or(-1.0), b.glides_till().unwrap_or(-1.0))
+  let at = collections::arr_filter(cg_host(t, 3000.0), fn(x) { x > from + 34.0 })
+  debug_assert(ea > 0.0 && eb > 0.0 && at.length() <= 2 && at.length() >= 1 && a.glides_till() is None && b.glides_till() is None,
+    "rests \{ea}, \{eb}: \{cg_said(at)}")
+  t.dispose()
+  let under = view::Scroll::list()
+  let over = view::Scroll::list()
+  let t = cg_tester(fn(v) { cg_rows(v, under) }, fn(v) { v.ground(0xFFFFFFFFL) }, over=fn(p) {
+    p.box(fn(v) {
+      v.over(true, edges=(Some(0.0), Some(0.0), None, None)).width(200.0).height(300.0)
+      cg_rows(v, over)
+    })
+  })
+  under.spring_to(1200.0)
+  over.spring_to(300.0)
+  let n = cg_host(t, 3000.0).length()
+  debug_assert(n > 15 && under.glides_till() is None && over.glides_till() is None, "the one over it drawn each frame (\{n})")
+  t.dispose()
+}
+
+test "covered glide: a row in a cycle look keeps its own frames and pace, the glide asks for none" {
+  set_reduced_motion(Some(false))
+  let run = fn(fling : Bool) -> Bool {
+    let list = view::Scroll::list()
+    let t = cg_tester(fn(v) {
+      cg_rows(v, list, extra=fn(row, i) {
+        if i == 20 { row.box(fn(m) { m.size(20.0, 20.0).ground(0xFF8800FFL); cycle_spin(m, 800.0) }) }
+      })
+    }, fn(v) { v.ground(0xFFFFFFFFL) })
+    if fling { cg_fling(t) } else { t.frames(12, ms=16.0) }
+    let mut full = false
+    cg_host(t, 1000.0, each=fn() { if looks_own.node_full { full = true } }) |> ignore
+    t.dispose()
+    full
+  }
+  debug_assert(!run(false) && !run(true), "no frame asked at the display's full rate for what is not seen")
+  set_reduced_motion(None)
+}
+
+test "covered glide: a node sliding on its own under the cover, one frame at its end" {
+  let from = signals::signal(-1.0)
+  let t = cg_tester(fn(v) {
+    v.box(fn(s) {
+      s.width(200.0).height(80.0).ground(0x2A7BE4FFL)
+      s.slides(
+        fn(t) { if from.untracked() < 0.0 { 0.0 } else { dclamp((t - from.untracked()) / 4.0, 0.0, 200.0) } },
+        fn() { if from.untracked() < 0.0 { -1.0 } else { from.untracked() + 800.0 } },
+        woke=fn() { from.get() },
+      )
+      s.box(fn(k) { k.width(50.0).height(50.0).ground(0xFF0000FFL) })
+    })
+  }, fn(v) { v.ground(0xFFFFFFFFL) })
+  t.frames(3, ms=16.0)
+  let start = t.time()
+  from.set(start)
+  cg_one_at_rest("slides", start, cg_host(t, 2000.0), start + 800.0)
+  t.dispose()
+}
+
+test "covered glide: the frame built whole asks for a list no fill of its own hides, whatever cover was kept" {
+  let list = view::Scroll::list()
+  let mid : signals::Ref[view::NodeId] = signals::ref_new(view::NodeId::{ at: -1, gen: -1 })
+  // (seen through: no cover)
+  let t = cg_tester(fn(v) { cg_rows(v, list) }, fn(v) {
+    v.ground(0xFFFFFF80L)
+    mid.v = v.id()
+  })
+  cg_fling(t)
+  t.frames(3, ms=16.0)
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  debug_assert(!list_heads.is_empty() && list.glides_till() is Some(_), "gliding by its header")
+  let asks = fn(whole : Bool) -> Bool {
+    looks_own.node_full = false
+    looks_ref_pass.v = whole
+    list_looks(g())
+    looks_ref_pass.v = false
+    looks_own.node_full
+  }
+  debug_assert(asks(false) && asks(true), "seen: asked by both")
+  // (a cover kept wrongly: the frame drawn alone would ask nothing, the one built whole still asks, so the two part)
+  occlude_seen.set(tree.phys_id(), mid.v)
+  occlude_hid.set(tree.phys_id(), true)
+  debug_assert(!asks(false) && asks(true), "a cover that hides nothing found out")
+  occlude_let_go(tree.phys_id())
+  t.dispose()
+}

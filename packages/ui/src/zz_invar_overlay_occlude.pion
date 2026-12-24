@@ -26,6 +26,13 @@ import "view"
 // it off for the frame (what they draw over everything is drawn apart from the path to them). Nor is what holds a cycle
 // look or a node look not still for good (a faded bar's is): its look asks for the frames it is drawn in as ever. Nor
 // where the window's size in pixels is not whole (its last row or column of pixels drawn in part over what is under it).
+//
+// A list that glides on by itself under a cover is seen in no frame: none is asked for it while it goes (glides_unseen:
+// the mover it told, the clock its own work follows, its header's looks), one alone as it comes to rest, where what waits
+// on that is told (its settling, on the tree's timeline). It is nothing's to keep in occlude_keeps for that. The cover
+// moved, faded or gone asks its own frame, as any change does: painted whole at that moment, the list is where it is by
+// then, and its frames are asked for again. An app reading where it is (Scroll::drawn) follows the clock itself, and
+// has its frames, covered or not.
 
 ///|
 /// Whether the paint may pass over what a full-window opaque cover hides at all (the cull's own switch,
@@ -84,6 +91,18 @@ let occlude_passed : signals::Ref[Int] = signals::ref_new(0)
 let occlude_hid : Map[Int, Bool] = Map::new()
 
 ///|
+/// Each window's tree (by Tree::phys_id) whose last paint drew a cover and passed over nothing (the one that finds it
+/// first, one that keeps the box round it as drawn), and how many such paints one after another it had while a list
+/// glided under it.
+// invar-process-global: process-wide occlusion cache keyed by tree phys_id
+let occlude_missed : Map[Int, Int] = Map::new()
+
+///|
+/// The most paints made to pass over what a cover hides while a list glides under it (occlude_due); past it, drawn as
+/// ever.
+let occlude_missed_most : Int = 3
+
+///|
 /// How many nodes occlude_passed counted as the paint now going through the tree began.
 // invar-process-global: set as `Ctx::view_paint` begins its walk
 let occlude_passed_from : signals::Ref[Int] = signals::ref_new(0)
@@ -93,6 +112,7 @@ let occlude_passed_from : signals::Ref[Int] = signals::ref_new(0)
 fn occlude_forget() -> Unit {
   occlude_seen.clear()
   occlude_hid.clear()
+  occlude_missed.clear()
   occlude_ord.v = -1
   occlude_live.v = false
   occlude_passed.v = 0
@@ -104,6 +124,7 @@ fn occlude_forget() -> Unit {
 fn occlude_let_go(phys : Int) -> Unit {
   occlude_seen.remove(phys)
   occlude_hid.remove(phys)
+  occlude_missed.remove(phys)
 }
 
 ///|
@@ -500,10 +521,18 @@ fn occlude_end(phys : Int, paint : Bool) -> Unit {
   // (this paint passing over anything: the window's next active frame painted)
   if !paint {
     ()
-  } else if occlude_passed.v != occlude_passed_from.v {
+  } else if occlude_passed.v != occlude_passed_from.v ||
+  (occlude_ord.v > 0 && occlude_seen.contains(phys) && glides_under(phys, g().clock)) {
+    // (or able to, all that glides kept drawn under it for what it holds, a spinner in a row: none of it seen either)
     occlude_hid.set(phys, true)
+    occlude_missed.remove(phys)
   } else {
     occlude_hid.remove(phys)
+    if occlude_seen.contains(phys) {
+      occlude_missed.set(phys, if glides_under(phys, g().clock) { occlude_missed.get(phys).unwrap_or(0) + 1 } else { 0 })
+    } else {
+      occlude_missed.remove(phys)
+    }
   }
   occlude_ord.v = -1
   occlude_live.v = false
@@ -643,6 +672,60 @@ fn occlude_hid_now() -> Bool {
     Some(t) => occlude_hid.contains(t.phys_id())
     None => false
   }
+}
+
+///|
+/// Whether the window's tree is to be painted at `t` to pass over what its cover hides: its last paint drew one and
+/// passed over nothing (occlude_missed), and all that glides is under it. Passed over, none of it asks for a frame
+/// (glides_unseen).
+fn occlude_due(t : Double) -> Bool {
+  if occlude_missed.length() == 0 {
+    return false
+  }
+  guard view_app.v is Some(tree) &&
+  occlude_missed.get(tree.phys_id()) is Some(n) &&
+  n < occlude_missed_most else { return false }
+  glides_under(tree.phys_id(), t)
+}
+
+///|
+/// Whether tree `phys` is the window's now, something of it glides at `t`, and every column that does is before the cover
+/// the last paint drew (occlude_under).
+fn glides_under(phys : Int, t : Double) -> Bool {
+  guard view_app.v is Some(tree) && tree.phys_id() == phys && tree_gliding(t) else { return false }
+  tree.glides_all(fn(id) { occlude_under(tree, id) })
+}
+
+///|
+/// Whether node `id` of the window's tree, with all it holds, is under the cover its last paint passed over what is
+/// before: nothing of it seen while that cover stands, and what moves or takes the cover away is painted for.
+fn occlude_hides(tree : view::Tree, id : view::NodeId) -> Bool {
+  occlude_hid_now() && occlude_under(tree, id)
+}
+
+///|
+/// Whether node `id`, with all it holds, is drawn before the cover the last paint drew. Not one that holds the focus,
+/// nor any while the focus is no node of the tree's (what they draw over everything, occlude_begin).
+fn occlude_under(tree : view::Tree, id : view::NodeId) -> Bool {
+  guard occlude_seen.get(tree.phys_id()) is Some(cid) && tree.ordered_before(id, cid) else { return false }
+  let focus = g().focus
+  if focus == 0 {
+    return true
+  }
+  match tree_said_ids.get(focus) {
+    Some(fid) if tree.lives(fid) && !tree_doc_surfaces.contains(fid) && !old_box_of.contains(fid) =>
+    !tree.holds_in_order_at(id.at, id.gen, fid.at, fid.gen)
+    _ => false
+  }
+}
+
+///|
+/// Whether something of the window's tree glides at `t` and every column that does is under a cover (occlude_hides):
+/// no frame is asked for what it moves, only the one its settling waits for on the tree's timeline (Tree::wake). What
+/// slides with it and is seen, and what reads where it is (Scroll::drawn), ask for their own as ever.
+fn glides_unseen(t : Double) -> Bool {
+  guard occlude_hid_now() && view_app.v is Some(tree) else { return false }
+  glides_under(tree.phys_id(), t)
 }
 
 ///|

@@ -604,9 +604,16 @@ pub fn Scroll::at(self : Scroll, tree : Tree) -> Double {
 /// How far it is scrolled as what is drawn is drawn, followed: where it is on by itself (a fling, a page's list's wheel's
 /// notches easing in), read again as the time goes till it is at rest; else as it stands. What works out what of what
 /// it holds to make as it scrolls (a page's list built by the rows in sight) reads it so, never its own copy of how it
-/// moves. Not what shows past an end (iOS's rubber band, Android's stretch: Scroll::past).
+/// moves. Not what shows past an end (iOS's rubber band, Android's stretch: Scroll::past). Read so, it has a frame drawn
+/// at each of the display's while the scroll goes on, seen or not; what is told only at its rest reads Scroll::goes_on.
 pub fn Scroll::drawn(self : Scroll, tree : Tree) -> Double {
   self.where_at(if self.goes_on() { tree.drawn_said() } else { 0.0 })
+}
+
+///|
+/// How far it is scrolled as Scroll::drawn says it, for what the scroll does of its own (Tree::glide_said).
+fn Scroll::drawn_own(self : Scroll, tree : Tree) -> Double {
+  self.where_at(if self.goes_on() { tree.glide_said() } else { 0.0 })
 }
 
 ///|
@@ -1868,7 +1875,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (scoped: read once outside any reader, it lets go of what it read again, as a page's list's does)
     let at_foot = signals::computed_scoped(fn(_) {
       let most = s.most_now()
-      s.x.get() == Double::from_bits(0x7ff0000000000000L) || s.drawn(self.tree) >= most - 0.5
+      s.x.get() == Double::from_bits(0x7ff0000000000000L) || s.drawn_own(self.tree) >= most - 0.5
     }, same=fn(a, b) { a == b }, loc="scroll.pion:1180:19")
     s.at_foot_said = Some(fn() { at_foot.get() })
   }
@@ -2102,7 +2109,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     let room_x : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
     self.reacts(fn() {
       guard press_room.get() > 0.0 else { return None }
-      Some(s.drawn(tree))
+      Some(s.drawn_own(tree))
     }, fn(x) {
       guard x is Some(x) else {
         room_x.v = Option::None
@@ -2292,7 +2299,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       held
       .shrink(0.0)
       .offset(Live::By(fn() {
-        let t = if s.goes_on() { held.tree.drawn_said() } else { 0.0 }
+        let t = if s.goes_on() { held.tree.glide_said() } else { 0.0 }
         if across {
           // (right to left: its start at the right (a row laid out from its end, what it holds past its left), so
           // what it holds moves right as it scrolls on: Scroll::across_sign)
@@ -2355,7 +2362,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   }
   // (stretched where Android's list is past an end, as it is drawn, one that moves as a page's list does: View::stretches)
   if s.as_list {
-    self.stretches(Live::By(fn() { s.stretch_drawn(if s.goes_on() { self.tree.drawn_said() } else { 0.0 }) })) |> ignore
+    self.stretches(Live::By(fn() { s.stretch_drawn(if s.goes_on() { self.tree.glide_said() } else { 0.0 }) })) |> ignore
   }
   // (what it holds faded out towards its top and its foot where it goes on past them, as far as it does, at most
   // scroll_soft_most: an old view's capped's fade_to; by the time while flung, as it is drawn. Every box that scrolls in
@@ -2366,7 +2373,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   if fades && !s.rows_list && !self.fades_said() {
     self.fades(Live::By(fn() {
       // (where it is as drawn, the time read while what it is on by itself has an end said: Scroll::rest_now)
-      let x = s.where_at(if s.rest_now() is Some(_) { self.tree.drawn_said() } else { 0.0 })
+      let x = s.where_at(if s.rest_now() is Some(_) { self.tree.glide_said() } else { 0.0 })
       let top = if across { 0.0 } else { s.top_now() }
       let most = s.most_now()
       let (a, b) = (dclamp(x - top, 0.0, scroll_soft_most), dclamp(most - x, 0.0, scroll_soft_most))

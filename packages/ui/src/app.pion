@@ -733,7 +733,10 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   nav_views_framed(c)
   // a motion said, not at its end; one read going (built or painted from where it is now: Ctx::shows_motion); a cycle
   // shown (motion_data.pion)
-  c.motion_left = c.motion_owed() || c.motion_read
+  // (a list gliding on under a cover of the whole window: seen in no frame, none asked for it; its settling is on the
+  // tree's timeline, woken for in view_frame_end: zz_invar_overlay_occlude.pion)
+  let unseen = glides_unseen(t)
+  c.motion_left = c.motion_owed(glides=!unseen) || c.motion_read
   c.motion_read = false
   // (who read a motion going this frame, kept as the frame ends for Ctx::rest_why)
   if !c.motion_left_by.is_empty() || !c.motion_read_by.is_empty() {
@@ -744,7 +747,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   c.motion_left_said = c.motion_read_said
   c.motion_read_said = ""
   // (what the window's tree has going: drawn as the clock goes; what ends at a moment, woken then: view_host.pion)
-  view_frame_end(c, tree_clock=tree_clock, tree_cycle=tree_cycle)
+  view_frame_end(c, tree_clock=tree_clock, tree_cycle=tree_cycle, unseen=unseen)
   frame_budget_end()
   let mut afters_passes = frame_afters_run_passes(0)
   // (what an event in this frame told after_frame as another window: by this frame's end)
