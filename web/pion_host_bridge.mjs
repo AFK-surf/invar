@@ -2181,6 +2181,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.gpu3dPipelineDestroy && (id | 0) > 0) H.gpu3dPipelineDestroy(id | 0);
     },
+    mb_web_gpu3d_pipeline_status(id) {
+      const H = host();
+      return H && H.gpu3dPipelineStatus ? H.gpu3dPipelineStatus(id | 0) | 0 : 1;
+    },
+    mb_web_gpu3d_last_error() {
+      const H = host();
+      return H && H.gpu3dLastError ? H.gpu3dLastError() | 0 : 0;
+    },
     mb_web_gpu3d_pass_run(targetLayerId, physW, physH, targetFlags, passPtr, len) {
       const H = host();
       const lid = targetLayerId | 0, w = physW | 0, h = physH | 0, flags = targetFlags | 0;
