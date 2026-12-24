@@ -1780,8 +1780,9 @@ ${makeVSBody('', '')}`;
     return mb_bare_ink_for(rgb, r.x);
   }
 `;
-  // Adaptive-ink vertex shader for kinds that resolve adaptive / bare ink (0, 7, 10, 11, -1): computes ink once on the
-  // two provoking vertices (vid == 2 || vid == 5 in WebGL2 / GLES3) instead of per-fragment.
+  // Adaptive-ink vertex shader for kinds that resolve adaptive / bare ink (0, 7, 10, 11, -1): computes ink at the first
+  // and last vertex of each triangle instead of per-fragment: a flat varying is the last one's in WebGL2 / GLES3, the
+  // first one's on ANGLE over a Vulkan without VK_EXT_provoking_vertex.
   const VS_AD_DECLS = `
   uniform highp sampler2D u_bd;
   uniform vec4 u_map;
@@ -1963,7 +1964,7 @@ ${makeVSBody('', '')}`;
     return vec2((1.0 - smoothstep(0.06, 0.34, effBgL)) * (1.0 - extra), 0.0);
   }`;
   const VS_AD_BODY = `
-    if (vid == 2 || vid == 5) {
+    if (vid % 3 != 1) {
       if (kind == 7) {
         // inked by how light what is under its glass is, looked at round the glass's middle and locally
         // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)

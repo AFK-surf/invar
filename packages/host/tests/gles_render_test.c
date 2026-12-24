@@ -1006,6 +1006,7 @@ static double now_ms(void) {
   X(scroll_density_3_1, 138) \
   X(scroll_density_3_6_1, 157) \
   X(vertex_attrib_budget, 80) \
+  X(flat_either_vertex, 5) \
   X(inst_ring, 9) \
   X(program_recovery, 5200) \
   X(frame_mail_quiet, 0) \
@@ -5112,6 +5113,123 @@ static void vertex_attrib_budget_test(GLuint fb) {
     cur_scale = was_sc;
   }
   if (failed == f0) printf("gles_render: vertex_attrib_budget ok\n");
+}
+
+// What the main vertex shader works out for an instance (adaptive glass's state, adaptive ink) reaches its pixels in
+// flat varyings: a triangle's last vertex's in GLES, its first one's on ANGLE over a Vulkan without
+// VK_EXT_provoking_vertex. So both say the same: a quad's vertices read back (transform feedback), its state's slot a
+// value no instance carries.
+static void flat_either_vertex_test(void) {
+  int f0 = failed;
+  enum { VARYINGS = 3, FLOATS = 6 * VARYINGS * 4 };
+  static const char *const names[VARYINGS] = {"v_pad", "v_packed", "v_color"};
+  static const struct {
+    const char *name;
+    int slot, kind;
+    float pad_w;
+  } cases[] = {{"liquid_plain", MB_PROG_LIQUID_PLAIN, 6, 0.0f},
+               {"liquid_single", MB_PROG_LIQUID_SINGLE, 6, 0.0f},
+               {"liquid_merged", MB_PROG_LIQUID_MERGED, 6, 2.0f},
+               {"ink fill", MB_PROG_UI_AD, 0, -24.0f},
+               {"ink glyph", MB_PROG_UI_AD, 7, 24.0f},
+               {"ink line", MB_PROG_UI_AD, 10, 24.0f},
+               {"ink shape", MB_PROG_UI_AD, 11, 24.0f},
+               {"ink quad", MB_PROG_UI_AD, 18, 24.0f}};
+  GLuint inst = 0, state = 0, buf = 0;
+  glGenTextures(1, &inst);
+  glGenTextures(1, &state);
+  glGenBuffers(1, &buf);
+  glBindVertexArray(vao);
+  glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, buf);
+  glBufferData(GL_TRANSFORM_FEEDBACK_BUFFER, FLOATS * sizeof(float), NULL, GL_STREAM_READ);
+  glEnable(GL_RASTERIZER_DISCARD);
+  for (size_t c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+    char fs_head[MB_FS_HEAD];
+    prog_src src = prog_src_of(cases[c].slot, fs_head, sizeof fs_head);
+    GLuint vs = compile2(GL_VERTEX_SHADER, src.vs_head, src.vs_body, src.tag);
+    GLuint fs = compile2(GL_FRAGMENT_SHADER, src.fs_head, src.fs_body, src.tag);
+    GLuint p = glCreateProgram();
+    glAttachShader(p, vs);
+    glAttachShader(p, fs);
+    glTransformFeedbackVaryings(p, VARYINGS, names, GL_INTERLEAVED_ATTRIBS);
+    glLinkProgram(p);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint linked = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &linked);
+    CHECK(linked == GL_TRUE);
+    if (linked != GL_TRUE) {
+      glDeleteProgram(p);
+      continue;
+    }
+    int glass = cases[c].kind == 6;
+    // a dark ink, or a light adaptive glass (slot 14 below -0.5), its state looked up round (50, 50)
+    float a[MB_INST];
+    rect_at(a, 20, 30, 60, 40, cases[c].kind, 0.1, 0.1, 0.1, 0, 150.0, 300.0);
+    a[11] = glass ? 0.4f : 0.8f;
+    if (glass) a[8] = a[9] = a[10] = 0.99f;
+    a[14] = glass ? -1.0f : a[14];
+    a[20] = -5.0f;
+    a[21] = a[22] = 50.0f;
+    a[23] = cases[c].pad_w;
+    glActiveTexture(GL_TEXTURE7);
+    glBindTexture(GL_TEXTURE_2D, inst);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 16, 1, 0, GL_RGBA, GL_FLOAT, a);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    // (the slot: 0x4000 of 0xffff for glass, light; whole for ink, of a light slot turned dark, code 255)
+    const uint8_t px[4] = {glass ? 0x40 : 0xff, glass ? 0 : 0xff, glass ? 0 : 0xff, 0};
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, state);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glUseProgram(p);
+    static const struct {
+      const char *name;
+      int unit;
+    } samplers[] = {{"u_atlas", 0}, {"u_img", 1}, {"u_bd", 2}, {"u_catlas", 4}, {"u_ad", 5}, {"u_veil", 6}, {"u_inst", 7}};
+    for (size_t i = 0; i < sizeof samplers / sizeof samplers[0]; i++)
+      glUniform1i(glGetUniformLocation(p, samplers[i].name), samplers[i].unit);
+    glUniform2f(glGetUniformLocation(p, "u_vp"), 150.0f, 300.0f);
+    glUniform1f(glGetUniformLocation(p, "u_scale"), 2.0f);
+    glUniform4f(glGetUniformLocation(p, "u_gb"), 20.0f, 30.0f, 80.0f, 70.0f);
+    glUniform4f(glGetUniformLocation(p, "u_ad_box"), 50.0f, 50.0f, 30.0f, 20.0f);
+    glUniform1i(glGetUniformLocation(p, "u_ad_n"), 1);
+    glUniform1i(glGetUniformLocation(p, "u_ad_cur"), 1);
+    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, buf);
+    glBeginTransformFeedback(GL_TRIANGLES);
+    epoxy_glDrawArraysInstanced(GL_TRIANGLES, 0, 6, 1);
+    glEndTransformFeedback();
+    const float *v = glMapBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, 0, FLOATS * sizeof(float), GL_MAP_READ_BIT);
+    CHECK(v != NULL);
+    if (v) {
+      for (int t = 0; t < 2; t++) {
+        const float *first = v + t * 3 * VARYINGS * 4, *last = first + 2 * VARYINGS * 4;
+        int same = memcmp(first, last, VARYINGS * 4 * sizeof(float)) == 0;
+        // (worked out, not as the instance has it: the slot's state, or the dark ink made light)
+        int made = glass ? fabsf(last[0] - 16384.0f / 65535.0f) < 1e-4f : last[8] > 0.5f;
+        if (!same || !made)
+          fprintf(stderr, "gles_render_test: flat %s triangle %d: first pad.x %.4f ink %.4f, last pad.x %.4f ink %.4f\n",
+                  cases[c].name, t, first[0], first[8], last[0], last[8]);
+        CHECK(same);
+        CHECK(made);
+      }
+      glUnmapBuffer(GL_TRANSFORM_FEEDBACK_BUFFER);
+    }
+    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+    glUseProgram(0);
+    glDeleteProgram(p);
+  }
+  glDisable(GL_RASTERIZER_DISCARD);
+  glBindBuffer(GL_TRANSFORM_FEEDBACK_BUFFER, 0);
+  glDeleteBuffers(1, &buf);
+  glDeleteTextures(1, &inst);
+  glDeleteTextures(1, &state);
+  gl_use(0);
+  main_bindings();
+  CHECK(epoxy_glGetError() == GL_NO_ERROR);
+  if (failed == f0) printf("gles_render: flat_either_vertex ok\n");
 }
 
 // texel (x, y) of an RGBA32F texture read back (its own framebuffer); 0 where it cannot be read
@@ -14212,6 +14330,7 @@ int main(int argc, char **argv) {
   SEG(scroll_density_3_1) scroll_density_test(3, 1);
   SEG(scroll_density_3_6_1) scroll_density_test(3.6, 1);
   SEG(vertex_attrib_budget) vertex_attrib_budget_test(test_fb);
+  SEG(flat_either_vertex) flat_either_vertex_test();
   SEG(inst_ring) inst_ring_test(test_fb);
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
