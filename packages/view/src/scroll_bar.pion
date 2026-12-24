@@ -310,24 +310,117 @@ struct BarThumb {
 ///|
 /// Measure and paint setters can run before placement. Read the final geometry once after
 /// placement and update thumbs imperatively so reactive bindings do not rerun on cold open.
+/// Each is placed in the pass that is ending (Tree::bar_part_placed), which runs again for none of them.
 fn Tree::bar_corners_told(self : Tree) -> Unit {
   let prev = signals::start_untracked()
-  self.bar_corners_due = false
-  for i in 0..<self.thumbs.slot_len() {
-    guard self.thumbs.slot_live(i) else { continue }
-    let t = self.thumbs.slot_val(i)
-    guard self.alive_id(t.id) && self.alive_id(t.column) else { continue }
-    let clear = self.handle(t.column.at).corner_clear(t.across)
-    if t.clear.v != clear {
-      let prev_clear = t.clear.v
-      if (prev_clear.0 == 0.0 && clear.0 > 0.0) || (prev_clear.1 == 0.0 && clear.1 > 0.0) {
-        t.clamp_entered_at = self.logic_said()
+  // (again only where what goes beside a thumb or a holder of one moved, which may move a track in turn)
+  let mut again = true
+  let mut rounds = 0
+  while again && rounds < 3 {
+    rounds += 1
+    self.bar_corners_due = false
+    let about : Array[Int] = []
+    let mut thumb = -1
+    for i in 0..<self.thumbs.slot_len() {
+      guard self.thumbs.slot_live(i) else { continue }
+      let t = self.thumbs.slot_val(i)
+      guard self.alive_id(t.id) && self.alive_id(t.column) else { continue }
+      let clear = self.handle(t.column.at).corner_clear(t.across)
+      if t.clear.v != clear {
+        let prev_clear = t.clear.v
+        if (prev_clear.0 == 0.0 && clear.0 > 0.0) || (prev_clear.1 == 0.0 && clear.1 > 0.0) {
+          t.clamp_entered_at = self.logic_said()
+        }
+        t.clear.v = clear
+        self.bar_scaled_holders(t.id.at, about)
+        (t.apply)()
+        thumb = t.id.at
       }
-      t.clear.v = clear
-      (t.apply)()
     }
+    again = thumb >= 0 && self.bar_followers_placed(thumb, about)
+  }
+  // (moving still: left to a pass of its own, as many of them as any layout is given)
+  if again {
+    self.bar_corners_due = true
+    self.marked()
   }
   signals::end_untracked(prev)
+}
+
+///|
+/// What holds thumb `at` and is scaled about the middle of what it draws (Tree::drawn_stale_from), put in `about`, its
+/// drawn box to be worked out again: placed by Tree::bar_followers_placed once every thumb is, not marked for a pass.
+fn Tree::bar_scaled_holders(self : Tree, at : Int, about : Array[Int]) -> Unit {
+  if !self.has_drawn_pivots() { return }
+  let mut i = self.nodes[at].parent()
+  while i >= 0 {
+    let n = self.nodes[i]
+    if n.look.pivot_drawn() && !n.draw_flag(draw_box_stale) {
+      n.set_draw_flag(draw_box_stale, true)
+      about.push(i)
+    }
+    i = n.parent()
+  }
+}
+
+///|
+/// What is placed by where the thumbs just placed are (`thumb` one of them), placed again: their holders in `about`
+/// (Tree::bar_scaled_holders), then what goes beside another or in a margin (a thumb is an anchor as any node is; a
+/// holder that goes beside another is put where it is laid out by its own placing). Whether any of those moved.
+fn Tree::bar_followers_placed(self : Tree, thumb : Int, about : Array[Int]) -> Bool {
+  for at in about {
+    self.bar_part_placed(at)
+  }
+  let (rev, outs, sizes) = (self.places_rev, self.outs_changed, self.sizes_due)
+  // (with no holder placed, only where something goes beside a thumb: the rest are where they were put)
+  if !about.is_empty() || self.bar_anchors_any() { self.besides_placed() }
+  if self.has_margin_items() { self.margins_placed() }
+  // (one shown or left out by that, on another side, or another size: told by a pass, as after any layout)
+  if (self.outs_changed && !outs) || (self.sizes_due && !sizes) {
+    self.place_marked_at(thumb)
+  }
+  self.places_rev != rev
+}
+
+///|
+/// Whether anything goes beside a bar's thumb or its ink, or has one as its outer host (View::beside).
+fn Tree::bar_anchors_any(self : Tree) -> Bool {
+  let of_bar = fn(id : NodeId) {
+    self.alive_id(id) &&
+    (collections::ordered_map_contains_mapkey(self.thumbs, id.at) ||
+      collections::ordered_map_contains_mapkey(self.thumbs, self.nodes[id.at].parent()))
+  }
+  for at in self.besides_at {
+    if self.nodes[at].is_live() && self.nodes[at].interact.input.extra.beside is Some(b) {
+      if of_bar(b.anchor) { return true }
+      if b.host is Some(h) && of_bar(h) { return true }
+    }
+  }
+  false
+}
+
+///|
+/// A bar's thumb or its ink, `at`, put where its corners now leave it, at once: nothing is laid out by either, and what is
+/// placed by them follows (Tree::bar_followers_placed), so the pass that is ending need not run again.
+fn Tree::bar_part_placed(self : Tree, at : Int) -> Unit {
+  let n = self.nodes[at]
+  if n.place_due() {
+    // (queued already: the pass it waits for places it by what was just said of it)
+    self.place_marked_at(at)
+    return
+  }
+  // (told as any node placed again is, its place in the queue taken by the one made here)
+  let hits_due = self.hits_place_due
+  n.set_place_due(true)
+  self.place_marked_at(at)
+  self.hits_place_due = hits_due || !self.places_due.is_empty()
+  self.hits_bump()
+  self.work.visited = self.work.visited + 1
+  let before = self.changed.length() + self.composed.length()
+  self.place(at)
+  self.work.changes = self.work.changes + self.changed.length() + self.composed.length() - before
+  // (what is under the pointer is worked out again as this pass ends, though it placed nothing else)
+  self.pointer_again = true
 }
 
 ///|
@@ -837,10 +930,11 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
           let (bw, bh) = box_size().unwrap_or((0.0, 0.0))
           let (start, len, _) = track_with(0.0, false)
           let t_len = len + b.grab * 2.0
+          let mut moved = false
           if last_thumb_len.v != t_len {
             last_thumb_len.v = t_len
             apply_bar_length(self.tree, me.at, across, thumb_thick, t_len)
-            self.tree.place_marked_at(me.at, hits=true, said=true)
+            moved = true
           }
           let off = thumb_off_of(bw, bh, start, len)
           if last_thumb_off.v != off {
@@ -848,12 +942,13 @@ fn View::scroll_bar(self : View, s : Scroll, b : ScrollBar, bar : BarState, bar_
             let tn = self.tree.nodes[me.at]
             tn.set_look_dx(off.0)
             tn.set_look_dy(off.1)
-            self.tree.place_marked_at(me.at, hits=true, said=true)
+            moved = true
           }
+          if moved { self.tree.bar_part_placed(me.at) }
           if last_ink_len.v != len {
             last_ink_len.v = len
             apply_bar_length(self.tree, ink_id.at, across, b.size, len)
-            self.tree.place_marked_at(ink_id.at, hits=true, said=true)
+            self.tree.bar_part_placed(ink_id.at)
           }
         }
         self.tree.set_thumb_entry(me.at, BarThumb::{ id: me, column: col_id, across, clear, apply, clamp_entered_at: -1.0 })
