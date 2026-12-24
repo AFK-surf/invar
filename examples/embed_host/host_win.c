@@ -2232,6 +2232,8 @@ int main(int argc, const char **argv) {
       return 1;
     }
     int st3d = guest_gpu3d_status(wid3d);
+    // Each pipeline is compiled on another thread and its target drawn once it is ready, the 4x one after the 1x.
+    int drawn3d = g_msaa4 ? 0x1f : 0x7;
     // Desktop readback points (box placed at (16, 16) size 128x128):
     //   near overlap (48,80) -> dip (64,96) RED (z=0.2 drawn 1st beats z=0.7 green drawn 2nd; rules out no-depth)
     //   blue_over_red (76,83) -> dip (92,99) BLUE (z=0.1 drawn 3rd beats z=0.2 red drawn 1st; rules out constant-depth)
@@ -2241,11 +2243,11 @@ int main(int argc, const char **argv) {
     int nr = -1, ng = -1, nb = -1, fr = -1, fg = -1, fb = -1;
     int mr = -1, mg = -1, mb = -1, br = -1, bg = -1, bb = -1;
     int bor_r = -1, bor_g = -1, bor_b = -1;
-    DWORD deadline = GetTickCount() + 2000;
+    DWORD deadline = GetTickCount() + 10000;
     while ((LONG)(deadline - GetTickCount()) > 0 && !g_quit_seen) {
       present_now(wid3d);
       st3d = guest_gpu3d_status(wid3d);
-      if ((st3d & 0x7) == 0x7 &&
+      if ((st3d & drawn3d) == drawn3d &&
           read_child_pixel_rgb(child3d, 64, 96, &nr, &ng, &nb) &&
           read_child_pixel_rgb(child3d, 92, 99, &bor_r, &bor_g, &bor_b) &&
           read_child_pixel_rgb(child3d, 38, 122, &fr, &fg, &fb) &&
@@ -2332,7 +2334,7 @@ int main(int argc, const char **argv) {
     int xnr = -1, xng = -1, xnb = -1, xbor_r = -1, xbor_g = -1, xbor_b = -1;
     int xfr = -1, xfg = -1, xfb = -1, xbr = -1, xbg = -1, xbb = -1;
     if (tex3d > 0 && fTex3d > 0) {
-      DWORD tdl = GetTickCount() + 2000;
+      DWORD tdl = GetTickCount() + 10000;
       while ((LONG)(tdl - GetTickCount()) > 0 && !g_quit_seen) {
         tst3d = guest_gpu3d_status(tex3d);
         xnr = guest_gpu3d_read_px(tex3d, 0, 48, 80, 0);
