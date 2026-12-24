@@ -12,6 +12,13 @@ test "drawn marks: idle boxes have no deadlines" {
   tree.dispose()
 }
 
+/// What moves nodes asked at `ms` as a frame asks it before it places anything (Tree::moves_run), nothing placed.
+fn drawn_marks_asked(tree : Tree, ms : Double) -> Unit {
+  tree.bound_at(ms)
+  tree.moves_pass += 1
+  tree.moves_run()
+}
+
 test "drawn marks: simultaneous moves look only at their own deadline" {
   for count in [8, 128] {
     let end = signals::signal_by(-1.0, same=view_eq_same)
@@ -23,9 +30,10 @@ test "drawn marks: simultaneous moves look only at their own deadline" {
         }))
       }
     })
+    tree.frame(100.0, 100.0, now=0.0) |> ignore
     tree.perf.drawn_mark_checks = 0
     end.set(10.0)
-    tree.bound_at(0.0)
+    drawn_marks_asked(tree, 0.0)
     let checks = tree.perf.drawn_mark_checks
     debug_assert(checks == 0, "\{count} starts compared \{checks} earlier marks")
     debug_assert(tree.drawn_marks.length() == count, "one per box")
@@ -47,24 +55,25 @@ test "drawn marks: changing an end retires only the old reader and follows rewin
     seen.push(t)
     (t, 0.0)
   }, fn(_, _) { end.get() }))
-  tree.bound_at(5.0)
+  tree.at(5.0)
+  tree.frame(100.0, 100.0, now=5.0) |> ignore
   end.set(10.0)
-  tree.bound_at(5.0)
-  tree.bound_at(12.0)
+  drawn_marks_asked(tree, 5.0)
+  drawn_marks_asked(tree, 12.0)
   debug_assert(tree.drawn_marks.length() == 1 && seen[seen.length() - 1] == 12.0, "past replacement")
   let n = seen.length()
-  tree.bound_at(25.0)
+  drawn_marks_asked(tree, 25.0)
   debug_assert(seen.length() == n, "no read at old end")
-  tree.bound_at(8.0)
-  tree.bound_at(10.0)
+  drawn_marks_asked(tree, 8.0)
+  drawn_marks_asked(tree, 10.0)
   debug_assert(seen.length() == n + 2 && seen[n] == 8.0 && seen[n + 1] == 10.0, "back then forward")
   end.set(-1.0)
-  tree.bound_at(10.0)
-  tree.bound_at(11.0)
+  drawn_marks_asked(tree, 10.0)
+  drawn_marks_asked(tree, 11.0)
   debug_assert(tree.drawn_marks.is_empty(), "put at rest")
   end.set(20.0)
-  tree.bound_at(11.0)
-  tree.bound_at(20.0)
+  drawn_marks_asked(tree, 11.0)
+  drawn_marks_asked(tree, 20.0)
   debug_assert(tree.drawn_marks.length() == 1 && seen[seen.length() - 1] == 20.0, "old time watched anew")
   tree.dispose()
 }

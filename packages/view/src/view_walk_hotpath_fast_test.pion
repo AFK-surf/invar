@@ -169,11 +169,11 @@ test "retained walk observes flags set from callbacks during placement and remov
   let f = views[2]
   let n = t.nodes[v.at]
   f.ground_by_placed(p)
-  n.motion_mut().moved_by = Some(fn(_, _, _) {
+  v.moved_by(fn(_, _, _) {
     n.set_draw_flag(node_look_due, true)
     n.set_draw_flag(node_spare_hidden, true)
     (0.0, 0.0)
-  })
+  }, fn(_, _) { -1.0 })
   let before = t.work.instances
   let composed = t.composed.length()
   t.place(v.at)

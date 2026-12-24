@@ -74,6 +74,15 @@ test "bench: motion_springs_50x120f FPS parity and clock" {
   debug_assert(rss_peak_kb() > 0L, "rss_peak_kb must be positive")
 }
 
+test "bench: moved_by_1k places what it says" {
+  let seen : Array[Int64] = []
+  for kind in [MovedBy::Unmoved, MovedBy::Moving, MovedBy::Standing, MovedBy::PlacedAgain, MovedBy::Resized] {
+    let r = bench_moved_by_1k("moved_by_1k", kind, warmup=0, iters=1)
+    debug_assert(!seen.contains(r.checksum), "its boxes stand where another kind's do")
+    seen.push(r.checksum)
+  }
+}
+
 test "bench: large single-line CJK O(1) grapheme stepping" {
   // Build >= 200 KiB single-line CJK string (0 newlines): 8600 * 24 bytes = 206400 bytes.
   let mut chunk = "汉字测试边界性能"

@@ -1,0 +1,315 @@
+import "signals"
+
+// When what moves a node (View::moved_by) is asked, and what is written of it: how far it is moved, the deadline its end
+// is and whether it follows the clock, all by the one asking as things are placed (Tree::move_asked). Where it stands is
+// moved_by_stands_test.pion's.
+
+test "moved_by: its end is kept over a size only measured, never placed" {
+  let h = signals::signal(100.0)
+  let trigger = signals::signal(0)
+  let box : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    box.push(root.box(fn(b : View) {
+      b.width(100.0).height(fn() { Some(h.get()) }).moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, tall) {
+        let _ = trigger.get()
+        if tall == 100.0 { 500.0 } else { -1.0 }
+      })
+    }))
+  })
+  t.frame(200.0, 1000.0, now=0.0)
+  t.frame(200.0, 1000.0, now=10.0)
+  debug_assert(t.ways_end() == 500.0, "first \{t.ways_end()}")
+  h.set(200.0)
+  debug_assert(box[0].laid_size().1 == 200.0, "measured")
+  trigger.set(1)
+  debug_assert(box[0].laid_size().1 == 200.0, "pulled")
+  h.set(100.0)
+  t.frame(200.0, 1000.0, now=30.0)
+  t.frame(200.0, 1000.0, now=40.0)
+  debug_assert(t.ways_end() == 500.0, "lost \{t.ways_end()}")
+  t.dispose()
+}
+
+test "moved_by: its end is kept while it is laid nowhere, itself or what holds it" {
+  for outer in [false, true] {
+    let nowhere = signals::signal(false)
+    let trigger = signals::signal(0)
+    let box : Array[View] = []
+    let t = Tree::new(fn(root : View) {
+      root.width(200.0).height(1000.0)
+      root.box(fn(o : View) {
+        o.width(100.0).height(120.0)
+        if outer { o.laid_nowhere(fn() { nowhere.get() }) |> ignore }
+        box.push(o.box(fn(b : View) {
+          b.width(100.0).height(100.0).moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, tall) {
+            let _ = trigger.get()
+            if tall == 100.0 { 500.0 } else { -1.0 }
+          })
+          if !outer { b.laid_nowhere(fn() { nowhere.get() }) |> ignore }
+        }))
+      })
+    })
+    t.frame(200.0, 1000.0, now=0.0)
+    t.frame(200.0, 1000.0, now=10.0)
+    nowhere.set(true)
+    t.frame(200.0, 1000.0, now=20.0)
+    trigger.set(1)
+    let _ = box[0].laid_size()
+    t.frame(200.0, 1000.0, now=25.0)
+    debug_assert(t.ways_end() == 500.0, "outer \{outer}: hidden \{t.ways_end()}")
+    nowhere.set(false)
+    t.frame(200.0, 1000.0, now=30.0)
+    t.frame(200.0, 1000.0, now=40.0)
+    debug_assert(t.ways_end() == 500.0, "outer \{outer}: lost \{t.ways_end()}")
+    t.dispose()
+  }
+}
+
+test "moved_by: how often it is asked, on its way, at rest and placed again for another, never before it is laid out" {
+  let sizes : Array[Double] = []
+  let tall = signals::signal(40.0)
+  let above = signals::signal(10.0)
+  let box = signals::ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    root.box(fn(b : View) { b.width(10.0).height(fn() { Some(above.get()) }) })
+    root.box(fn(b : View) {
+      box.v = b.at
+      b.width(100.0).height(fn() { Some(tall.get()) }).moved_by(fn(_, h, now) {
+        sizes.push(h)
+        (0.0, dmax(0.0, 100.0 - now))
+      }, fn(_, _) { 200.0 })
+    })
+  })
+  debug_assert(sizes.is_empty(), "asked as it is said")
+  let asked = fn(now : Double) -> Int {
+    sizes.clear()
+    t.at(now)
+    t.frame(200.0, 1000.0, now~) |> ignore
+    for h in sizes { debug_assert(h == t.nodes[box.v].flex.height, "asked at \{h} at \{now}") }
+    sizes.length()
+  }
+  debug_assert(asked(0.0) <= 2, "first laid out")
+  asked(10.0) |> ignore
+  debug_assert(asked(20.0) == 2, "on its way: as it is told and as it is placed")
+  asked(110.0) |> ignore
+  debug_assert(asked(120.0) == 1, "standing still before its end")
+  asked(210.0) |> ignore
+  debug_assert(asked(220.0) == 0, "past its end")
+  above.set(20.0)
+  let visited = t.work.visited
+  debug_assert(asked(230.0) == 1 && t.work.visited > visited, "placed again for the one above it")
+  tall.set(50.0)
+  debug_assert(asked(240.0) == 2, "laid out another size: as it is placed, and as that is told")
+  t.dispose()
+}
+
+test "moved_by: only measured, nothing of a move is asked" {
+  let asked = signals::ref_new(0)
+  let by = signals::signal(1.0)
+  let box : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    box.push(root.box(fn(b : View) {
+      b.width(100.0).height(40.0).moved_by(fn(_, _, _) {
+        asked.v += 1
+        (0.0, by.get())
+      }, fn(_, _) { -1.0 })
+    }))
+  })
+  t.frame(200.0, 1000.0, now=0.0)
+  t.frame(200.0, 1000.0, now=10.0)
+  asked.v = 0
+  by.set(2.0)
+  debug_assert(box[0].laid_size() == (100.0, 40.0), "measured")
+  debug_assert(asked.v == 0 && t.nodes[box[0].at].interact.motion.moved == (0.0, 1.0), "asked \{asked.v} times as it is measured")
+  t.frame(200.0, 1000.0, now=20.0)
+  debug_assert(asked.v == 2 && t.nodes[box[0].at].interact.motion.moved == (0.0, 2.0), "asked \{asked.v} times, as it is told and as it is placed")
+  t.dispose()
+}
+
+test "moved_by: moves each setting what the next reads all stand in one frame, told in the worst order" {
+  for count in [2, 5, 8] {
+    let cells : Array[signals::Signal[Double]] = []
+    for _ in 0..<count + 1 { cells.push(signals::signal(0.0)) }
+    let boxes : Array[View] = []
+    let t = Tree::new(fn(root : View) {
+      root.width(200.0).height(1000.0)
+      for k in 0..<count {
+        let i = count - 1 - k
+        boxes.push(root.box(fn(b : View) {
+          b.width(10.0).height(10.0).moved_by(fn(_, _, _) {
+            let v = cells[i].get()
+            if cells[i + 1].untracked() != v { cells[i + 1].set(v) }
+            (0.0, v)
+          }, fn(_, _) { -1.0 })
+        }))
+      }
+    })
+    t.frame(200.0, 1000.0, now=0.0)
+    cells[0].set(5.0)
+    t.frame(200.0, 1000.0, now=20.0)
+    for v in boxes { debug_assert(v.placed_now().1 == t.nodes[v.at].flex.top + 5.0, "\{count} moves: one left behind") }
+    debug_assert(!t.due, "\{count} moves: a frame still due")
+    t.dispose()
+  }
+}
+
+test "moved_by: moves that tell themselves or each other without end stop, each said by where it was said" {
+  for count in [1, 2] {
+    let cells = [signals::signal(0), signals::signal(0)]
+    let go = signals::signal(false)
+    let asked = signals::ref_new(0)
+    let t = Tree::new(fn(root : View) {
+      root.width(200.0).height(1000.0)
+      for i in 0..<count {
+        root.box(fn(b : View) {
+          b.width(10.0).height(10.0).words("card \{i}").moved_by(fn(_, _, _) {
+            if go.get() {
+              asked.v += 1
+              let v = cells[i].get()
+              if asked.v < 5000 { cells[count - 1 - i].set(v + 1) }
+            }
+            (0.0, 0.0)
+          }, fn(_, _) { -1.0 }, loc="app/src/card.pion:\{12 + i}:3-20:4")
+        })
+      }
+    })
+    t.frame(200.0, 1000.0, now=0.0)
+    let faults = faults_enter()
+    go.set(true)
+    t.frame(200.0, 1000.0, now=10.0)
+    let said = faults.exit().join("\n")
+    debug_assert(asked.v > 0 && asked.v <= 20 * count, "\{count}: asked \{asked.v} times in a frame")
+    debug_assert(t.due, "a frame asked for the rest")
+    debug_assert(said.contains("never settles") && said.contains("said at app/src/card.pion:12") && said.contains("\"card 0\""), said)
+    debug_assert(count == 1 || said.contains("said at app/src/card.pion:13"), said)
+    t.dispose()
+  }
+}
+
+test "moved_by: said again, let go and put back: only the last said moves it, its end alone kept" {
+  let on = signals::signal(true)
+  let told = signals::signal(0.0)
+  let first = signals::ref_new(0)
+  let box : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    box.push(root.box(fn(b : View) {
+      b.width(10.0).height(10.0).moved_by(fn(_, _, _) {
+        first.v += 1
+        (0.0, told.get())
+      }, fn(_, _) { 900.0 })
+    }))
+    root.show(fn() { on.get() }, fn(s : View) {
+      s.box(fn(b : View) {
+        b.width(10.0).height(10.0).moved_by(fn(_, _, _) { (0.0, told.get()) }, fn(_, _) { 700.0 })
+      })
+    })
+  })
+  t.frame(200.0, 1000.0, now=0.0)
+  debug_assert(t.ways_end() == 900.0, "both on their way")
+  box[0].moved_by(fn(_, _, _) { (0.0, told.get() * 2.0) }, fn(_, _) { -1.0 })
+  first.v = 0
+  told.set(3.0)
+  t.frame(200.0, 1000.0, now=10.0)
+  debug_assert(first.v == 0 && t.nodes[box[0].at].interact.motion.moved == (0.0, 6.0), "the one before still asked")
+  debug_assert(t.ways_end() == 700.0, "its end kept: \{t.ways_end()}")
+  on.set(false)
+  t.frame(200.0, 1000.0, now=20.0)
+  on.set(true)
+  t.frame(200.0, 1000.0, now=30.0)
+  debug_assert(t.ways_end() == 700.0 && !t.moves_left(), "put back: \{t.ways_end()}")
+  t.dispose()
+}
+
+test "moved_by: placed inside a change not told yet, it is moved by what that change set" {
+  let by = signals::signal(1.0)
+  let above = signals::signal(10.0)
+  let box : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    root.box(fn(b : View) { b.width(10.0).height(fn() { Some(above.get()) }) })
+    box.push(root.box(fn(b : View) {
+      b.width(100.0).height(40.0).moved_by(fn(_, _, _) { (0.0, by.get()) }, fn(_, _) { -1.0 })
+    }))
+  })
+  t.at(0.0)
+  t.frame(200.0, 1000.0, now=0.0)
+  signals::batch(fn() {
+    by.set(2.0)
+    t.bring_to(10.0)
+    debug_assert(box[0].placed_now().1 == 12.0, "moved alone, placed at \{box[0].placed_now().1}")
+    by.set(3.0)
+    above.set(20.0)
+    t.bring_to(10.0)
+    debug_assert(box[0].placed_now().1 == 23.0, "and what is above it grown, placed at \{box[0].placed_now().1}")
+  })
+  t.at(20.0)
+  t.frame(200.0, 1000.0, now=20.0)
+  debug_assert(box[0].placed_now().1 == 23.0 && !t.due && t.moves_due.is_empty(), "as the change is told")
+  t.dispose()
+}
+
+test "moved_by: placed again for another, it stands by what it reads that tells nothing (a plain cell), as that is then" {
+  let kept = signals::ref_new(0.0)
+  let above = signals::signal(10.0)
+  let boxes : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    root.box(fn(b : View) { b.width(10.0).height(fn() { Some(above.get()) }) })
+    boxes.push(root.box(fn(b : View) {
+      b.width(100.0).height(40.0).moved_by(fn(w, _, _) { (-kept.v * w, 0.0) }, fn(_, _) { -1.0 })
+    }))
+  })
+  t.at(0.0)
+  t.frame(200.0, 1000.0, now=0.0) |> ignore
+  // (a page taken out of the line pages stand in: those after it a page nearer, told by the line's layout alone)
+  for k in 1..<4 {
+    let ms = k.to_double() * 10.0
+    kept.v = k.to_double()
+    above.set(10.0 + ms)
+    t.at(ms)
+    t.frame(200.0, 1000.0, now=ms) |> ignore
+    let x = boxes[0].placed_now().0
+    debug_assert(x == -100.0 * kept.v, "\{kept.v} pages along, stands at \{x}")
+  }
+  t.dispose()
+}
+
+test "moved_by: placed again on frames past the end it says, it stands by the moment drawn" {
+  let boxes : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    // (a card whose end is its rise's, long over, its height still going on: placed each frame by what else follows the clock)
+    boxes.push(root.box(fn(b : View) {
+      b.width(100.0).height(40.0)
+      b.offset(fn() { (b.tree.clock_followed() * 0.0 + 1.0e-9 * b.tree.clock.untracked(), 0.0) })
+      b.moved_by(fn(_, _, now) { (0.0, now) }, fn(_, _) { 5.0 })
+    }))
+  })
+  for ms in [0.0, 10.0, 20.0, 30.0] {
+    t.at(ms)
+    t.frame(200.0, 1000.0, now=ms) |> ignore
+    let y = boxes[0].placed_now().1
+    debug_assert(y == ms, "at \{ms} it stands at \{y}")
+  }
+  t.dispose()
+}
+
+test "moved_by: frames drawn back and forth in time each place it by their own moment" {
+  // (the clock goes back in an app: an input sets it to its own moment, behind the frame last drawn, Tree::bring_to)
+  let boxes : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    boxes.push(root.box(fn(b : View) { b.width(100.0).height(40.0).moved_by(fn(_, _, now) { (0.0, now) }, fn(_, _) { 20.0 }) }))
+  })
+  for ms in [5.0, 12.0, 25.0, 8.0, 10.0, 30.0, 3.0] {
+    t.at(ms)
+    t.frame(200.0, 1000.0, now=ms) |> ignore
+    let y = boxes[0].placed_now().1
+    debug_assert(y == ms, "at \{ms} it stands at \{y}")
+  }
+  t.dispose()
+}
