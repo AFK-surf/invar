@@ -62,6 +62,47 @@ inline void mb_win_json_append_quoted(std::string &out, const std::string &s) {
   out.push_back('"');
 }
 
+// What `Network.setCookie` is given for a cookie whose SameSite is left unsaid (all UTF-8): no "sameSite", every other
+// field as the cookie manager is given it. No "url": a domain without a leading dot is then a host-only cookie's, and
+// Secure is as said. No "expires": a session's. No "partitionKey": in no partition of a top-level site's, as the
+// cookie manager's own are.
+inline std::string mb_win_cookie_devtools_params(const std::string &name, const std::string &value,
+                                                 const std::string &domain, const std::string &path, bool secure,
+                                                 bool http_only, double expires) {
+  std::string o = "{\"name\":";
+  mb_win_json_append_quoted(o, name);
+  o += ",\"value\":";
+  mb_win_json_append_quoted(o, value);
+  o += ",\"domain\":";
+  mb_win_json_append_quoted(o, domain);
+  o += ",\"path\":";
+  mb_win_json_append_quoted(o, path.empty() ? "/" : path);
+  o += std::string(",\"secure\":") + (secure ? "true" : "false") + ",\"httpOnly\":" + (http_only ? "true" : "false");
+  if (expires > 0.0) {
+    char b[64];
+    std::snprintf(b, sizeof b, "%.6f", expires);
+    o += std::string(",\"expires\":") + b;
+  }
+  o += "}";
+  return o;
+}
+
+// Which cookies the cookie manager calls Lax have their SameSite unsaid, by slot key, from what DevTools lists. Kept
+// apart where a key has both (one of them in a partition of a top-level site's): neither can be told, no guess made.
+struct MbWinCookieUnsaid {
+  std::map<std::wstring, int> seen;  // 1 unsaid, 2 Lax, 3 both
+  void add(const std::wstring &slot_key, const std::string &same_site) {
+    if (same_site.empty()) seen[slot_key] |= 1;
+    else if (same_site == "Lax") seen[slot_key] |= 2;
+  }
+  // the SameSite (MbWinCookie::same_site) of a cookie the cookie manager says is `same_site`
+  int of(const std::wstring &slot_key, int same_site) const {
+    if (same_site != 2) return same_site;
+    auto it = seen.find(slot_key);
+    return it != seen.end() && it->second == 1 ? 0 : same_site;
+  }
+};
+
 // Strict fail-closed single-cookie setter pipeline shared by win_views.cpp and unit tests:
 // if creation or ANY security/expiry/SameSite attribute setter fails, commit() is NEVER called.
 template <typename Ops>
@@ -101,7 +142,7 @@ struct MbWinCookieReadback {
   bool http_only = false;
   bool is_session = true;
   double expires = 0.0;
-  int same_site = 2;  // 1: none, 2: lax, 3: strict
+  int same_site = 2;  // 1: none, 2: lax (or unsaid, the cookie manager's word for both), 3: strict
 };
 
 // Verifies the final observed state in post-write GetCookies readback across all three modes:

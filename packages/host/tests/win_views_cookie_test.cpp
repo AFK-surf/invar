@@ -4945,6 +4945,27 @@ static void test_browser_focus_fullscreen_error_committed_url(void) {
   g_stub_dcomp = g_stub_under = NULL;
 }
 
+// A loopback server of a live test: every request on `ls` answered `said`, till `ls` is closed. Each connection on a
+// thread of its own: Chromium opens some ahead and asks nothing on them, and one waited on alone would keep the page's
+// own request, on the next, from ever being read.
+static void answer_each(SOCKET ls, const char *said) {
+  std::vector<std::thread> threads;
+  std::vector<SOCKET> open;
+  for (;;) {
+    SOCKET c = accept(ls, NULL, NULL);
+    if (c == INVALID_SOCKET) break;
+    open.push_back(c);
+    threads.emplace_back([c, said] {
+      char b[4096];
+      if (recv(c, b, (int)sizeof b, 0) > 0) send(c, said, (int)strlen(said), 0);
+      shutdown(c, SD_SEND);
+    });
+  }
+  for (SOCKET c : open) shutdown(c, SD_BOTH);  // (one still waiting for its request let go)
+  for (std::thread &t : threads) t.join();
+  for (SOCKET c : open) closesocket(c);
+}
+
 static void test_browser_background_playback_mute(void) {
   CHECK((mb_host_browser_caps() & 31) == 31);
   FakeDComp dcomp;
@@ -4989,25 +5010,9 @@ static void test_browser_background_playback_mute(void) {
   int alen = sizeof addr;
   CHECK(getsockname(ls, (sockaddr *)&addr, &alen) == 0);
   unsigned port = ntohs(addr.sin_port);
-  std::atomic<bool> stop_srv(false);
-  std::thread srv([ls, &stop_srv]() {
-    u_long nb = 1;
-    ioctlsocket(ls, FIONBIO, &nb);
-    while (!stop_srv.load()) {
-      SOCKET cs = accept(ls, NULL, NULL);
-      if (cs == INVALID_SOCKET) {
-        Sleep(10);
-        continue;
-      }
-      char buf[1024];
-      recv(cs, buf, sizeof buf, 0);
-      const char *resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
-                         "<!doctype html><title>hidden-ok</title><body>ok</body>";
-      send(cs, resp, (int)strlen(resp), 0);
-      closesocket(cs);
-    }
-    closesocket(ls);
-  });
+  static const char kHiddenOk[] = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                                  "<!doctype html><title>hidden-ok</title><body>ok</body>";
+  std::thread srv([ls] { answer_each(ls, kHiddenOk); });
 
   // Open a background_playback=true, muted=true browser while window is hidden (no visible HWND).
   std::string url = "http://127.0.0.1:" + std::to_string(port) + "/bg";
@@ -5046,7 +5051,7 @@ static void test_browser_background_playback_mute(void) {
     printf("  close mute readback hr=0x%08lx is_muted=%d\n", (unsigned long)mr, (int)is_muted);
     if (SUCCEEDED(mr)) CHECK(is_muted == TRUE);
   }
-  stop_srv.store(true);
+  closesocket(ls);
   srv.join();
   WSACleanup();
   g_stub_dcomp = g_stub_under = NULL;
@@ -5717,6 +5722,321 @@ static void test_browser_mute_order_and_parent_handoff(void) {
   g_side_under = NULL;
 }
 
+// ---- SameSite left unsaid, and a partition's browser process ended ----
+static void test_cookie_unsaid_doubles(void) {
+  CHECK(mb_win_cookie_devtools_params("n\"", "a=b\\", ".example.com", "/p", true, true, 1800000000.0) ==
+        "{\"name\":\"n\\\"\",\"value\":\"a=b\\\\\",\"domain\":\".example.com\",\"path\":\"/p\",\"secure\":true,"
+        "\"httpOnly\":true,\"expires\":1800000000.000000}");
+  // (a session's: no "expires"; a host-only one's: its domain with no dot)
+  CHECK(mb_win_cookie_devtools_params("n", "", "example.com", "", false, false, 0.0) ==
+        "{\"name\":\"n\",\"value\":\"\",\"domain\":\"example.com\",\"path\":\"/\",\"secure\":false,\"httpOnly\":false}");
+  MbWinCookieUnsaid u;
+  u.add(L"unsaid", "");
+  u.add(L"lax", "Lax");
+  u.add(L"none", "None");
+  // (one in a partition of a top-level site's beside one in none: told by theirs where they differ, else not guessed)
+  u.add(L"beside_none", "None");
+  u.add(L"beside_none", "");
+  u.add(L"both", "Lax");
+  u.add(L"both", "");
+  CHECK(u.of(L"unsaid", 2) == 0 && u.of(L"lax", 2) == 2 && u.of(L"none", 1) == 1 && u.of(L"missing", 2) == 2);
+  CHECK(u.of(L"beside_none", 2) == 0 && u.of(L"beside_none", 1) == 1 && u.of(L"both", 2) == 2);
+
+  auto make = [](bool set, int same_site) {
+    auto job = std::make_shared<WinCookieJob>();
+    job->req_id = win_cookie_alloc_req();
+    job->is_set = set;
+    job->partition = "unsaid-doubles";
+    job->req_gen = browser_gen_of(job->partition);
+    if (set) {
+      WinCookieSetItem it;
+      it.name_utf8 = "u";
+      it.domain_utf8 = "example.com";
+      it.path_utf8 = "/";
+      it.cookie = MbWinCookie{L"u", L"v", L"example.com", L"/", false, false, 0.0, same_site};
+      it.slot_key = mb_win_cookie_slot_key(L"example.com", L"/", L"u");
+      job->items.push_back(it);
+    }
+    return job;
+  };
+  ComPtr<FakeCookieManager> cm;
+  cm.Attach(new FakeCookieManager());
+  // 1. Unsaid: by DevTools, never the cookie manager; its refusal, or no DevTools, the item's failure, never a Lax.
+  int calls = 0;
+  auto job = make(true, 0);
+  job->devtools = [&](const wchar_t *m, const std::string &, WinDevToolsDone done) {
+    CHECK(!wcscmp(m, L"Network.setCookie"));
+    calls++;
+    done(E_INVALIDARG, "{\"error\":{\"message\":\"Sanitizing cookie failed\"}}");
+  };
+  g_posted_system.clear();
+  win_cookie_run_on_cm(job, cm);
+  CHECK(calls == 1 && cm->jar.empty() && g_posted_system.size() == 1 &&
+        g_posted_system[0].find("\"failed\":1") != std::string::npos);
+  g_posted_system.clear();
+  win_cookie_run_on_cm(make(true, 0), cm);
+  CHECK(cm->jar.empty() && g_posted_system.size() == 1 && g_posted_system[0].find("\"failed\":1") != std::string::npos);
+  // 2. Lax said is the cookie manager's as ever; read with DevTools not answering, told as the cookie manager has it.
+  g_posted_system.clear();
+  win_cookie_run_on_cm(make(true, 2), cm);
+  CHECK(cm->jar.size() == 1 && g_posted_system[0].find("\"written\":1") != std::string::npos);
+  auto get = make(false, 0);
+  get->devtools = [](const wchar_t *, const std::string &, WinDevToolsDone done) { done(E_FAIL, ""); };
+  g_posted_system.clear();
+  win_cookie_run_on_cm(get, cm);
+  CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"sameSite\":\"lax\"") != std::string::npos);
+  // 3. Its browser process ended while it was asked: a write told as failed, a query asked over once, then failed; what
+  // the first still says let go of.
+  auto w = make(true, 0);
+  WinDevToolsDone late;
+  w->devtools = [&](const wchar_t *, const std::string &, WinDevToolsDone done) { late = done; };
+  g_posted_system.clear();
+  win_cookie_run_on_cm(w, cm);
+  CHECK(g_posted_system.empty());
+  win_cookie_browser_ended(w);
+  CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":false") != std::string::npos &&
+        g_posted_system[0].find("browser process ended") != std::string::npos);
+  if (late) late(S_OK, "{\"success\":true}");
+  CHECK(g_posted_system.size() == 1);
+  auto q = make(false, 0);
+  g_posted_system.clear();
+  win_cookie_browser_ended(q);
+  CHECK(!q->finished && q->lost && g_posted_system.empty());
+  win_cookie_browser_ended(q);
+  CHECK(q->finished && g_posted_system.size() == 1 &&
+        g_posted_system[0].find("browser process ended") != std::string::npos);
+  drain_calls_and_messages();
+}
+
+static std::string cookie_answer(int32_t id, DWORD ms = 30000) {
+  std::string m;
+  CHECK(id > 0 && wait_for_msg("\"id\":" + std::to_string(id), ms, m));
+  return m;
+}
+// a cookie's entry in an answer
+static std::string cookie_entry(const std::string &m, const char *name) {
+  size_t a = m.find(std::string("{\"name\":\"") + name + "\"");
+  return a == std::string::npos ? std::string() : m.substr(a, m.find('}', a) - a);
+}
+static bool entry_has(const std::string &m, const char *name, const char *what) {
+  return cookie_entry(m, name).find(what) != std::string::npos;
+}
+static std::string devtools_now(ICoreWebView2 *web, const wchar_t *method, const wchar_t *params) {
+  auto got = std::make_shared<std::string>();
+  auto done = std::make_shared<bool>(false);
+  web->CallDevToolsProtocolMethod(method, params,
+                                  Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                                      [got, done](HRESULT, LPCWSTR j) -> HRESULT {
+                                        if (j) *got = utf8(j, -1);
+                                        *done = true;
+                                        return S_OK;
+                                      }).Get());
+  CHECK(download_wait([&] { return *done; }, 10000));
+  return *got;
+}
+static void end_browser_process(ICoreWebView2 *web) {
+  UINT32 pid = 0;
+  CHECK(SUCCEEDED(web->get_BrowserProcessId(&pid)) && pid);
+  HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+  CHECK(h && TerminateProcess(h, 9));
+  if (h) WaitForSingleObject(h, 5000), CloseHandle(h);
+}
+
+static void test_live_cookie_unsaid_and_ended(void) {
+  if (!env) return;
+  printf("win_views_cookie_test: running live SameSite left unsaid, browser process ended...\n");
+  ULONGLONG t0 = GetTickCount64();
+  struct Opts {
+    Opts() { win_test_env_options = make_cookie_test_env_options; }
+    ~Opts() { win_test_env_options = NULL; }
+  } opts;
+  WSADATA wsa;
+  CHECK(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+  SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  sockaddr_in la = {};
+  la.sin_family = AF_INET;
+  la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int la_len = (int)sizeof la;
+  CHECK(bind(ls, (sockaddr *)&la, sizeof la) == 0 && listen(ls, 16) == 0 &&
+        getsockname(ls, (sockaddr *)&la, &la_len) == 0);
+  static const char kSaid[] =
+      "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: site=1; Path=/; Max-Age=86400\r\n"
+      "Set-Cookie: sitelax=1; Path=/; Max-Age=86400; SameSite=Lax\r\nContent-Length: 20\r\nConnection: close\r\n\r\n"
+      "<title>ready</title>";
+  std::thread server([ls] { answer_each(ls, kSaid); });
+  // A connection opened ahead of the page's and never asked on, as Chromium's own now and then are.
+  SOCKET ahead = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  CHECK(connect(ahead, (sockaddr *)&la, sizeof la) == 0);
+  std::string url = "http://127.0.0.1:" + std::to_string(ntohs(la.sin_port)) + "/";
+  FakeDComp dcomp;
+  FakeVisual root;
+  HWND hw = win_cookie_create_hidden_hwnd();
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  g_stub_hwnds[0] = hw;
+  g_stub_wid = 0;
+  auto open = [&](const std::string &part, bool kept) -> View * {
+    U16Arg u(url + "\n{\"partition\":\"" + part + "\"" + (kept ? ",\"persistent\":true" : "") + "}");
+    View *v = find(mb_host_view_open(5, u.ptr()));
+    CHECK(v != NULL);
+    if (!v) return NULL;
+    mb_host_view_place(v->vid, 0, 0, 200, 200, 0, 0, 200, 200, 0, 0, 0, 0, 1);
+    bool ready = download_wait([&] {
+      if (!v->web) return false;
+      LPWSTR title = NULL;
+      v->web->get_DocumentTitle(&title);
+      bool y = title && !wcscmp(title, L"ready");
+      CoTaskMemFree(title);
+      return y;
+    }, 30000);
+    CHECK(ready);
+    return ready ? v : NULL;
+  };
+  std::string tag = std::to_string((unsigned)GetCurrentProcessId());
+  std::string exp = std::to_string((long long)win_cookie_now_unix_sec() + 30 * 86400);
+  std::string batch =
+      "[{\"i\":0,\"name\":\"un\",\"value\":\"V=1 \\\"q\\\"\",\"domain\":\"example.com\",\"path\":\"/p\",\"hostOnly\":false,"
+      "\"secure\":true,\"httpOnly\":true,\"expires\":" + exp + ",\"sameSite\":\"unspecified\"},"
+      "{\"i\":1,\"name\":\"unsess\",\"value\":\"s\",\"domain\":\"example.com\",\"path\":\"/\",\"hostOnly\":true,"
+      "\"secure\":false,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"unspecified\"},"
+      "{\"i\":2,\"name\":\"lax\",\"value\":\"l\",\"domain\":\"example.com\",\"path\":\"/\",\"hostOnly\":true,"
+      "\"secure\":false,\"httpOnly\":false,\"expires\":" + exp + ",\"sameSite\":\"lax\"},"
+      "{\"i\":3,\"name\":\"strict\",\"value\":\"t\",\"domain\":\"example.com\",\"path\":\"/\",\"hostOnly\":true,"
+      "\"secure\":false,\"httpOnly\":false,\"expires\":" + exp + ",\"sameSite\":\"strict\"}]";
+  for (int kept = 0; kept < 2; kept++) {
+    std::string part = (kept ? "win-unsaid-kept-" : "win-unsaid-") + tag;
+    U16Arg pu(part), bu(batch), url_u(std::string("https://example.com/p")), site_u(url);
+    // (a partition of this run alone, nothing in it: not dropped first, a kept one is refused until it is deleted)
+    // 1. With no view open: every field kept, the SameSite not said told as such, whole store and by address.
+    g_posted_system.clear();
+    std::string m = cookie_answer(mb_host_browser_set_cookies_async(pu.ptr(), kept, 0, bu.ptr()));
+    CHECK(m.find("\"written\":4") != std::string::npos);
+    printf("  written with no view open (kept=%d): %s\n", kept, m.substr(0, 200).c_str());
+    std::string all = cookie_answer(mb_host_browser_get_cookies(pu.ptr(), kept));
+    std::string at = cookie_answer(mb_host_browser_get_cookies_for_url(pu.ptr(), kept, url_u.ptr()));
+    for (const std::string *a : {&all, &at}) {
+      CHECK(entry_has(*a, "un", "\"sameSite\":\"unspecified\"") && entry_has(*a, "un", "\"domain\":\".example.com\"") &&
+            entry_has(*a, "un", "\"path\":\"/p\"") && entry_has(*a, "un", "\"hostOnly\":false") &&
+            entry_has(*a, "un", "\"secure\":true") && entry_has(*a, "un", "\"httpOnly\":true") &&
+            entry_has(*a, "un", ("\"expires\":" + exp).c_str()));
+      CHECK(entry_has(*a, "lax", "\"sameSite\":\"lax\"") && entry_has(*a, "strict", "\"sameSite\":\"strict\""));
+      if (!kept)  // (a session's goes with the browser process, which a kept partition's leaves between two asks)
+        CHECK(entry_has(*a, "unsess", "\"sameSite\":\"unspecified\"") && entry_has(*a, "unsess", "\"hostOnly\":true") &&
+              entry_has(*a, "unsess", "\"expires\":0") && entry_has(*a, "unsess", "\"secure\":false"));
+    }
+    CHECK(entry_has(at, "un", "\"value\":\"V=1 \\\"q\\\"\""));
+
+    View *v = open(part, kept != 0);
+    if (!v) continue;
+    // 2. A site's own, set with none said: told so, and as said where it was.
+    std::string site = cookie_answer(mb_host_browser_get_cookies_for_url(pu.ptr(), kept, site_u.ptr()));
+    CHECK(entry_has(site, "site", "\"sameSite\":\"unspecified\"") && entry_has(site, "sitelax", "\"sameSite\":\"lax\""));
+    // 3. The engine's own word for them, and one of each beside the other in a site's partition: not guessed at.
+    devtools_now(v->web.Get(), L"Network.setCookie",
+                 L"{\"name\":\"twin\",\"value\":\"a\",\"domain\":\"example.com\",\"path\":\"/\",\"secure\":true,"
+                 L"\"sameSite\":\"Lax\",\"partitionKey\":{\"topLevelSite\":\"https://top.example\","
+                 L"\"hasCrossSiteAncestor\":true}}");
+    devtools_now(v->web.Get(), L"Network.setCookie",
+                 L"{\"name\":\"twin\",\"value\":\"b\",\"domain\":\"example.com\",\"path\":\"/\",\"secure\":true}");
+    std::string raw = devtools_now(v->web.Get(), L"Network.getAllCookies", L"{}");
+    size_t un_at = raw.find("\"name\":\"un\"");
+    CHECK(un_at != std::string::npos &&
+          raw.substr(un_at, raw.find('}', un_at) - un_at).find("sameSite") == std::string::npos);
+    std::string twins = cookie_answer(mb_host_browser_get_cookies(pu.ptr(), kept));
+    CHECK(entry_has(twins, "twin", "\"sameSite\":\"lax\"") &&
+          twins.find("\"name\":\"twin\"") != twins.rfind("\"name\":\"twin\""));
+    // 4. One cookie written by either way in turn, in one batch and in two: the last write is what stays.
+    std::string turns = "[";
+    for (int i = 0; i < 41; i++)
+      turns += std::string(i ? "," : "") + "{\"i\":" + std::to_string(i) + ",\"name\":\"turn\",\"value\":\"" +
+               std::to_string(i) + "\",\"domain\":\"example.com\",\"path\":\"/\",\"hostOnly\":true,\"secure\":false,"
+               "\"httpOnly\":false,\"expires\":0,\"sameSite\":\"" + (i % 2 ? "lax" : "unspecified") + "\"}";
+    U16Arg turns_u(turns + "]"), last_u(std::string(
+        "[{\"i\":0,\"name\":\"turn\",\"value\":\"end\",\"domain\":\"example.com\",\"path\":\"/\",\"hostOnly\":true,"
+        "\"secure\":false,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"lax\"}]"));
+    m = cookie_answer(mb_host_browser_set_cookies_async(pu.ptr(), kept, 0, turns_u.ptr()));
+    CHECK(m.find("\"written\":41") != std::string::npos);
+    std::string t = cookie_answer(mb_host_browser_get_cookies_for_url(pu.ptr(), kept, url_u.ptr()));
+    CHECK(entry_has(t, "turn", "\"value\":\"40\"") && entry_has(t, "turn", "\"sameSite\":\"unspecified\""));
+    cookie_answer(mb_host_browser_set_cookies_async(pu.ptr(), kept, 0, turns_u.ptr()));
+    cookie_answer(mb_host_browser_set_cookies_async(pu.ptr(), kept, 0, last_u.ptr()));
+    t = cookie_answer(mb_host_browser_get_cookies_for_url(pu.ptr(), kept, url_u.ptr()));
+    CHECK(entry_has(t, "turn", "\"value\":\"end\"") && entry_has(t, "turn", "\"sameSite\":\"lax\""));
+
+    // 5. The browser process ended, its view still open: the partition is asked again, of a new one. A kept one's
+    // cookies are read back from the device; the others are gone with it.
+    if (kept) {
+      // (what it holds is put on the device as its browser process leaves: that waited for)
+      UINT32 pid = 0;
+      v->web->get_BrowserProcessId(&pid);
+      HANDLE left = OpenProcess(SYNCHRONIZE, FALSE, pid);
+      mb_host_view_close(v->vid);
+      CHECK(left && download_wait([&] { return WaitForSingleObject(left, 0) == WAIT_OBJECT_0; }, 15000));
+      if (left) CloseHandle(left);
+      v = open(part, true);
+      if (!v) continue;
+    }
+    end_browser_process(v->web.Get());
+    ULONGLONG t1 = GetTickCount64();
+    std::string over = cookie_answer(mb_host_browser_get_cookies(pu.ptr(), kept));
+    printf("  asked over after the browser process ended (kept=%d): %llu ms %s\n", kept, GetTickCount64() - t1,
+           over.substr(0, 90).c_str());
+    CHECK(over.find("\"ok\":true") != std::string::npos);
+    if (kept)
+      CHECK(entry_has(over, "un", "\"sameSite\":\"unspecified\"") && entry_has(over, "lax", "\"sameSite\":\"lax\""));
+    else
+      CHECK(over.find("\"cookies\":[]") != std::string::npos);
+    CHECK(download_wait([&] { return v->browser_ended; }, 10000));
+    // (and with it told: the same)
+    std::string told = cookie_answer(mb_host_browser_get_cookies(pu.ptr(), kept));
+    CHECK(told.find("\"ok\":true") != std::string::npos && (!kept || !cookie_entry(told, "un").empty()));
+    mb_host_view_close(v->vid);
+
+    // 6. Ended while it is asked, never answered: a query is asked over, a write told as failed, neither holding up
+    // what is asked after it.
+    v = open(part, kept != 0);
+    if (!v) continue;
+    int32_t q = mb_host_browser_get_cookies(pu.ptr(), kept);
+    win_cookie_pump_queue(MbWinCookieStore::key_of(kept != 0, part));  // (asked now)
+    end_browser_process(v->web.Get());
+    std::string again = cookie_answer(q);
+    CHECK(again.find("\"ok\":true") != std::string::npos);
+    mb_host_view_close(v->vid);
+    v = open(part, kept != 0);
+    if (!v) continue;
+    int32_t w = mb_host_browser_set_cookies_async(pu.ptr(), kept, 0, bu.ptr());
+    win_cookie_pump_queue(MbWinCookieStore::key_of(kept != 0, part));
+    end_browser_process(kept ? v->web.Get() : win_ephemeral_anchors[part].web.Get());
+    std::string failed = cookie_answer(w);
+    CHECK(failed.find("\"ok\":false") != std::string::npos && failed.find("browser process ended") != std::string::npos);
+    CHECK(cookie_answer(mb_host_browser_get_cookies(pu.ptr(), kept)).find("\"ok\":true") != std::string::npos);
+    CHECK(cookie_answer(mb_host_browser_set_cookies_async(pu.ptr(), kept, 0, bu.ptr())).find("\"written\":4") !=
+          std::string::npos);
+
+    // 7. No browser process to be had any more: an error that says what happened, never an empty list.
+    if (!kept) {
+      win_cookie_drop_ephemeral_anchor(part);
+      v->browser_ended = true;
+      int was = env_state;
+      env_state = -1;
+      std::string none = cookie_answer(mb_host_browser_get_cookies(pu.ptr(), 0));
+      env_state = was;
+      CHECK(none.find("\"ok\":false") != std::string::npos && none.find("browser process ended") != std::string::npos);
+    }
+    mb_host_view_close(v->vid);
+    mb_host_browser_drop_partition(pu.ptr());
+  }
+  pump_for(200);
+  closesocket(ahead);
+  closesocket(ls);
+  server.join();
+  WSACleanup();
+  g_stub_dcomp = g_stub_under = NULL;
+  g_stub_hwnds[0] = NULL;
+  DestroyWindow(hw);
+  printf("  SameSite left unsaid, browser process ended: %llu ms (failed=%d)\n", GetTickCount64() - t0, g_failed);
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -5732,6 +6052,7 @@ int main(int argc, char **argv) {
   test_site_unbridged_urls();
   printf("win_views_cookie_test: running Part 1 (COM doubles)...\n");
   test_com_double_invariants();
+  test_cookie_unsaid_doubles();
   printf("win_views_cookie_test: Part 1 done (failed=%d), running Part 3 (native view backing doubles)...\n", g_failed);
   test_native_view_backing();
   printf("win_views_cookie_test: Part 3 done (failed=%d), running Part 4 (site media doubles)...\n", g_failed);
@@ -5746,6 +6067,7 @@ int main(int argc, char **argv) {
   test_page_sound_out_of_sight();
   test_browser_mute_order_and_parent_handoff();
   test_live_secondary_window_webview_place();
+  test_live_cookie_unsaid_and_ended();
   test_exit_shutdown_subprocesses();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);
   // Test-only teardown before CoUninitialize() (standalone quit ends via TerminateProcess).

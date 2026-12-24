@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <climits>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>

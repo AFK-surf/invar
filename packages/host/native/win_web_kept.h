@@ -282,7 +282,6 @@ static void win_cookie_on_ephemeral_env(const char *why);
 static void win_cookie_drop_ephemeral_anchor(const std::string &partition);
 static bool win_cookie_has_ephemeral_anchor(const std::string &partition, unsigned gen);
 static View *win_cookie_find_live_view(const std::string &partition, bool persistent, unsigned cur_gen);
-static ICoreWebView2 *win_cookie_find_live_web(const std::string &partition, bool persistent, unsigned cur_gen);
 
 // The browsers of `partition` kept on the device and waiting on its environment, failed (`why`) or made.
 static void kept_env_came(const std::string &partition_arg, const char *why, HRESULT hr) {
