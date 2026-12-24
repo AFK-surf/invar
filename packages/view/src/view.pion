@@ -9023,12 +9023,12 @@ pub fn GroundShape::reshaped(self : GroundShape) -> Bool {
 
 ///|
 /// How its own ground is drawn other than as it is laid out (GroundShape: off, bigger, rounder; points, from its top
-/// left), as it changes: all of its ground (its shadow, its glass, its fill, its edge), as a shape going on its own; not
-/// what it holds, which is where its layout puts it (each said to go itself); pressed where it is laid out (a thing
-/// changing shape for its cause: @motion's Moves::reshapes). Place's: nothing of it made again. Where it clips on all
-/// four sides (View::clips, not `down`, no content lens) what it holds is cut to that shape too: a clip eased without
-/// laying anything out (a card's height eased to where it was laid out at once: `dh` from the old height less the new
-/// to 0), View::clips_past's added to it at the foot.
+/// left), as it changes: all of its ground (its shadow, its glass, its fill, its edge) and its ring round it, as a shape
+/// going on its own; not what it holds, which is where its layout puts it (each said to go itself); pressed where it is
+/// laid out (a thing changing shape for its cause: @motion's Moves::reshapes). Place's: nothing of it made again. Where
+/// it clips on all four sides (View::clips, not `down`, no content lens) what it holds is cut to that shape too: a clip
+/// eased without laying anything out (a card's height eased to where it was laid out at once: `dh` from the old height
+/// less the new to 0), View::clips_past's added to it at the foot.
 
 pub fn View::ground_drawn(self : View, into d : Live[GroundShape], loc~ : String = "") -> View {
   self.bind(loc=loc, .GroundDrawn, d, .Place, fn(tree, at, d) { tree.nodes[at].set_look_ground_drawn(d) })

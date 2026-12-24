@@ -795,14 +795,21 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     let prev_round = self.corners_round
     self.corners_round = round
     let turn = tree.turn_angle_of(c.id)
-    // (the seam of an opaque ring flush with it sealed under it, as the window's tree does:
-    // Ctx::emit_flush_outer_ring_seal)
-    self.emit_flush_outer_ring_seal(tree, c, x, y, a_eff, s, ground_drawn, turn)
+    // (its outer ring round its ground as that is drawn, ring_ground, its seam sealed under it where it is opaque and
+    // flush with it, as the window's tree does: Ctx::emit_flush_outer_ring_seal)
+    let ringed = if c.ring.0 != 0.0 { ring_ground(c, x, y, s, ground_drawn) } else { Option::None }
+    match ringed {
+      Some((c, x, y)) => self.emit_flush_outer_ring_seal(tree, c, x, y, a_eff, s, turn)
+      Option::None => ()
+    }
     let block_at = self.ninst
     let rings_drawn = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, turn, ground_drawn)
     let ring_at = view_ring_at(rings_drawn)
     let ring_count = view_ring_count(rings_drawn)
-    let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, x, y, a_eff, s, ground_drawn)
+    let (outer_ring_at, outer_ring_count) = match ringed {
+      Some((c, x, y)) => self.emit_outer_ring(tree, c, x, y, a_eff, s)
+      Option::None => (-1, 0)
+    }
     self.corners_round = prev_round
     // (as the window's tree cuts it (Ctx::view_paint): past its foot as it says, to its ground as it is drawn)
     let mut clip_simple = false

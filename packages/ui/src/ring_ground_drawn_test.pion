@@ -19,31 +19,34 @@ fn rgd_rings(inst : FixedArray[Float], n : Int) -> Array[(Double, Double, Double
   out
 }
 
-/// The rings of a capsule 100 by 40 at (24, 24), its ground drawn as `shape` says: in the window, then in a picture.
-fn rgd_seen(shape : view::GroundShape, inset~ : Bool = false) -> Array[Array[(Double, Double, Double, Double, Double)]] {
-  let t = Tester::tree(
-    fn(root : view::View) -> Unit {
-      root.pad_all(24.0)
-      root.box(fn(v : view::View) -> Unit {
-        v.width(100.0).height(40.0).radius(20.0).ground(0xEEEEEEFFL).ring((2.0, 2.0, rgd_blue)).ring_inset(inset).ground_drawn(shape)
-        |> ignore
-      })
-      |> ignore
-    },
-    w=300.0,
-    h=100.0,
-  )
+/// What a node saying `said` is drawn of: in the window, then in a picture.
+fn rgd_drawn(said : (view::View) -> Unit) -> Array[FixedArray[Float]] {
+  let t = Tester::tree(fn(root : view::View) -> Unit { root.box(said) |> ignore }, w=300.0, h=100.0)
   t.draw()
+  let taken = fn(inst : FixedArray[Float], n : Int) {
+    let out = FixedArray::make(n * inst_size, 0.0f)
+    inst.blit_to(out, len=out.length())
+    out
+  }
   let sc = t.scene()
-  let window = rgd_rings(sc.inst, sc.ninst)
+  let window = taken(sc.inst, sc.ninst)
   let ctx = g()
   ctx.ninst = 0
   push_clip(0.0, 0.0, 300.0, 100.0)
   ctx.tree_shot_paint(collections::opt_unwrap(view_tree()))
   pop_clip()
-  let picture = rgd_rings(ctx.inst, ctx.ninst)
+  let picture = taken(ctx.inst, ctx.ninst)
   t.dispose()
   [window, picture]
+}
+
+/// The rings of a capsule 100 by 40 at (24, 24), its ground drawn as `shape` says: in the window, then in a picture.
+fn rgd_seen(shape : view::GroundShape, inset~ : Bool = false) -> Array[Array[(Double, Double, Double, Double, Double)]] {
+  let drawn = rgd_drawn(fn(v) {
+    v.margin((24.0, 24.0, 0.0, 0.0)).width(100.0).height(40.0).radius(20.0).ground(0xEEEEEEFFL).ring((2.0, 2.0, rgd_blue)).ring_inset(inset).ground_drawn(shape)
+    |> ignore
+  })
+  collections::arr_map(drawn, fn(inst) { rgd_rings(inst, inst.length() / inst_size) })
 }
 
 test "a ring goes round its node's ground where that is drawn, as big and as round" {
@@ -68,5 +71,32 @@ test "a ring goes round its node's ground where that is drawn, as big and as rou
 test "no ring round a ground drawn at no size" {
   for where_, rings in rgd_seen({ ..view::ground_as_laid, dw: -100.0 }) {
     debug_assert(rings.is_empty(), "\{if where_ == 0 { "the window" } else { "a picture" }}: \{rings.length()} rings")
+  }
+}
+
+test "a flush ring meets its ground wherever that is drawn, as on a node laid out there" {
+  let laid = view::ground_as_laid
+  // (how it is drawn, and a node laid out so: its left, top, width and height, its corners)
+  let cases : Array[(String, view::GroundShape, Double, Double, Double, Double, Double)] = [
+    ("wider", { ..laid, dw: 60.0 }, 24.0, 24.0, 160.0, 40.0, 20.0),
+    ("taller, no longer a capsule", { ..laid, dh: 20.0 }, 24.0, 24.0, 100.0, 60.0, 20.0),
+    ("off, smaller, of corners of its own", { dx: 10.0, dy: 4.0, dw: -40.0, dh: -8.0, corners: Some((8.0, 8.0, 8.0, 8.0)) }, 34.0, 28.0, 60.0, 32.0, 8.0),
+    ("square", { ..laid, dw: -40.0, corners: Some((0.0, 0.0, 0.0, 0.0)) }, 24.0, 24.0, 60.0, 40.0, 0.0),
+  ]
+  // (its ground made to meet the ring, or, an edge between them, the seal under both)
+  for edge in [0.0, 2.0] {
+    for c in cases {
+      let (what, shape, x, y, w, h, r) = c
+      let look = fn(v : view::View) { v.ground(0x1C1C1EFFL).edge((edge, 0xFF3B30FFL)).ring((3.0, 0.0, rgd_blue)) }
+      let there = rgd_drawn(fn(v) { look(v).margin((x, y, 0.0, 0.0)).width(w).height(h).radius(r) |> ignore })
+      let drawn = rgd_drawn(fn(v) { look(v).margin((24.0, 24.0, 0.0, 0.0)).width(100.0).height(40.0).radius(20.0).ground_drawn(shape) |> ignore })
+      for i in 0..<2 {
+        let on = if i == 0 { "the window" } else { "a picture" }
+        debug_assert(drawn[i].length() == there[i].length(), "\{what}, edge \{edge}, in \{on}: \{drawn[i].length() / inst_size} parts, not \{there[i].length() / inst_size}")
+        for k in 0..<there[i].length() {
+          debug_assert(drawn[i][k] == there[i][k], "\{what}, edge \{edge}, in \{on}: part \{k / inst_size}, \{k % inst_size}: \{drawn[i][k]}, not \{there[i][k]}")
+        }
+      }
+    }
   }
 }
