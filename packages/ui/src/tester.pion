@@ -1413,7 +1413,8 @@ fn Tester::clock_frame(self : Tester, ms? : Double) -> Unit {
 /// The display's next frame as an idle host has it: drawn where something asks for it, else not drawn at all, the
 /// clock only passing it (Tester::frame_unasked), what shows the last frame's. A test walking a span frame by frame to
 /// look at each walks by this, paying only for the frames that do something; so does run_for on a host's run's way
-/// (set_frame_period). Whether it drew.
+/// (set_frame_period). Whether it drew: false too for a wake that only gave memory back (an atlas's page, 10 s after
+/// nothing on it was last shown), so a screen at rest reads as at rest.
 pub fn Tester::frame_as_host(self : Tester) -> Bool {
   let at = self.at_due(self.tick_after(self.fake.time))
   // (drawing its own frames (@hostapi.self_drive): one more of them where the app owes none, else the app woken)
@@ -1436,9 +1437,37 @@ pub fn Tester::frame_as_host(self : Tester) -> Bool {
     self.fake.time = at
     false
   } else {
+    // (woken for upkeep alone, an atlas page or freed memory given back, nothing asking for a frame in any window: a
+    // host's wake that shows nothing new)
+    let upkeep = (prev_frame_wake.v == wake_atlas_pages || prev_frame_wake.v == wake_runtime_trim) &&
+    self.frame_unasked_core(at, ignore_wake=true)
+    let shown = if upkeep { windows_drawn() } else { [] }
     self.frame_at(at)
-    true
+    // (what the frame itself came to change, in any window, a before-frame hook's too, is in what each drew. Not in
+    // the damage it told: a page given back tells the whole window anew, with nothing in it changed)
+    !(upkeep && windows_drawn() == shown && built_why.v == "" && painted_why.v == "" && cycle_frame.is_empty())
   }
+}
+
+///|
+/// What each window of the run drew last, to the float, the first window's first.
+fn windows_drawn() -> Array[Array[Float]] {
+  let out : Array[Array[Float]] = []
+  let keep = fn() {
+    let c = g()
+    let drawn : Array[Float] = Array::with_capacity(c.ninst * inst_size)
+    for i in 0..<(c.ninst * inst_size) {
+      drawn.push(c.inst[i])
+    }
+    out.push(drawn)
+  }
+  as_window(0, keep)
+  for wid in windows_all_beside_ids() {
+    if window_slots.contains(wid) {
+      as_window(wid, keep)
+    }
+  }
+  out
 }
 
 ///|
@@ -1538,7 +1567,15 @@ fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
   self.frame_unasked_core(at, ignore_host_rf=false)
 }
 
-fn Tester::frame_unasked_core(self : Tester, at : Double, ignore_host_rf~ : Bool = false) -> Bool {
+///|
+/// Tester::frame_unasked, the frame a host's hook asked for left out (`ignore_host_rf`), or the wake the app asked its
+/// host for (`ignore_wake`: whether anything but that wake asks; what the app itself waits for is still looked at).
+fn Tester::frame_unasked_core(
+  self : Tester,
+  at : Double,
+  ignore_host_rf~ : Bool = false,
+  ignore_wake~ : Bool = false,
+) -> Bool {
   let hair = at + due_hair
   if !(self.frames > 0 &&
     driver.v is Option::None &&
@@ -1548,7 +1585,7 @@ fn Tester::frame_unasked_core(self : Tester, at : Double, ignore_host_rf~ : Bool
     between_frames.v is Option::None &&
     !self.fake.clock_frame_wanted &&
     (ignore_host_rf || (!self.fake.wanted() && self.fake.frames_on == frames_on_seen.v)) &&
-    !(self.fake.wake > self.fake.time + due_hair && self.fake.wake <= hair) &&
+    (ignore_wake || !(self.fake.wake > self.fake.time + due_hair && self.fake.wake <= hair)) &&
     fake_posted.is_empty() &&
     fake_posted_taken_len() == 0 &&
     tester_size.v is Option::None &&

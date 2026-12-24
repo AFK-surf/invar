@@ -879,11 +879,13 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
     if !hand_down && !c.page_in_hand && trim_due >= 0.0 &&
     (c.wake_at < 0.0 || trim_due < c.wake_at) &&
     (atlas_due < 0.0 || trim_due < atlas_due) {
-      prev_frame_wake.v = "runtime trim"
+      prev_frame_wake.v = wake_runtime_trim
       woken_at = dmax(trim_due, t + 1.0)
       h_wake_after(dmax(trim_due - t, 1.0))
     } else if c.wake_at >= 0.0 {
-      prev_frame_wake.v = (if wake_at_loc.v != "" {
+      prev_frame_wake.v = (if atlas_due >= 0.0 && atlas_due < c.wake_at {
+        wake_atlas_pages
+      } else if wake_at_loc.v != "" {
         "wake at " + wake_at_loc.v
       } else {
         "wake"
@@ -892,7 +894,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
       woken_at = dmax(at, t + 1.0)
       h_wake_after(dmax(at - t, 1.0))
     } else if atlas_due >= 0.0 {
-      prev_frame_wake.v = "atlas pages"
+      prev_frame_wake.v = wake_atlas_pages
       woken_at = dmax(atlas_due, t + 1.0)
       h_wake_after(dmax(atlas_due - t, 1.0))
     } else {
@@ -4631,6 +4633,13 @@ fn probe_said(c : Ctx, t : Double, recording : Bool) -> Unit {
 /// Why the previous frame asked the host for the next frame (`wake at …`, `motion`, `wants_frame`, or `host` when the
 /// previous frame asked for none).
 // moved to 00_init_order.pion: prev_frame_wake
+
+///|
+/// The wakes that only give memory back (prev_frame_wake): nothing they draw is new.
+let wake_atlas_pages : String = "atlas pages"
+
+///|
+let wake_runtime_trim : String = "runtime trim"
 
 ///|
 /// What a frame of the looks alone was for: the cycles it drew (Ctx::cycle_look, where each was said), else why the
