@@ -11,6 +11,8 @@ extern void guest_change(int);
 extern int guest_status(int);
 
 extern void guest_ax(NSView *);
+extern NSArray<NSArray *> *guest_ax_posted(void);
+extern void guest_ax_reads(NSView *);
 static NSView *testTree;
 static NSData *packet;
 static iv_gpu_lease lease;
@@ -372,6 +374,12 @@ static id button(NSArray *children) {
   return nil;
 }
 
+static unsigned count_of(NSArray<NSArray *> *posted, NSString *name, id target) {
+  unsigned n = 0;
+  for (NSArray *p in posted) n += [p[0] isEqual:name] && p[1] == target;
+  return n;
+}
+
 static void input(NSView<NSTextInputClient> *v) {
   assert(!v.window && !v.wantsLayer && v.trackingAreas.count == 1);
   assert([v hitTest:NSMakePoint(24, 104)] == v && ![v hitTest:NSMakePoint(180, 104)]);
@@ -402,9 +410,11 @@ static void input(NSView<NSTextInputClient> *v) {
   packet = nil;
   iv_remote_retire(&lease, IV_HIDDEN);
   assert(guest_status(0) == 2);
+  guest_ax_posted();
   guest_change(2);
   iv_remote_request(1);
   draw();
+  assert(count_of(guest_ax_posted(), NSAccessibilityFocusedUIElementChangedNotification, v.accessibilityFocusedUIElement) == 1);
   packet = nil;
   iv_remote_retire(&lease, IV_HIDDEN);
   assert([[v.accessibilityFocusedUIElement accessibilityRole] isEqual:NSAccessibilityTextFieldRole]);
@@ -419,7 +429,7 @@ static void input(NSView<NSTextInputClient> *v) {
   packet = nil;
   iv_remote_retire(&lease, IV_HIDDEN);
   assert(guest_status(7));
-  assert([[field accessibilityValue] isEqual:@"\"\\文 字"]);
+  assert([[field accessibilityValue] isEqual:@"\"\\文\n字"]);
   // A board of the test's own stands in for the system clipboard, which is never touched.
   NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
   Method general = class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard));
@@ -452,6 +462,120 @@ static void input(NSView<NSTextInputClient> *v) {
   method_setImplementation(general, system);
   [pb releaseGlobally];
   puts("custom hit, click-through, hover, press, focus, key down/up, AX press, Chinese IME, paste, cut ok");
+}
+
+static void frame_now(void) {
+  iv_remote_request(1);
+  draw();
+  packet = nil;
+  iv_remote_retire(&lease, IV_HIDDEN);
+}
+// Frames until surface `id` has drawn one, every packet given back.
+static void frame_of(uint32_t id) {
+  iv_remote_request(id);
+  for (BOOL drawn = NO; !drawn || q_head != q_tail;) {
+    draw();
+    drawn |= frame.surface == id;
+    packet = nil;
+    iv_remote_retire(&lease, IV_HIDDEN);
+  }
+}
+// The surface as it is once nothing has asked it for `ms`.
+static void unasked(id element, double ms) {
+  id surface = [element valueForKey:@"surface"];
+  Ivar at = class_getInstanceVariable([surface class], "ax_last_query_ms");
+  assert(surface && at);
+  *(double *)((char *)(__bridge void *)surface + ivar_getOffset(at)) = now() - ms;
+}
+
+static void accessible(NSView *v) {
+  id action = button(v.accessibilityChildren);
+  id field = v.accessibilityFocusedUIElement;
+  assert(action && [[field accessibilityRole] isEqual:NSAccessibilityTextFieldRole]);
+  // One element has the focus only while its surface has the keyboard.
+  assert(![field isAccessibilityFocused] && [v becomeFirstResponder] && [field isAccessibilityFocused]);
+  frame_now();
+  guest_ax_posted();
+  guest_change(110);
+  frame_now();
+  NSArray *posted = guest_ax_posted();
+  assert(count_of(posted, NSAccessibilityTitleChangedNotification, action) == 1);
+  [field setAccessibilityValue:@"abcd"];
+  frame_now();
+  posted = guest_ax_posted();
+  assert(count_of(posted, NSAccessibilityValueChangedNotification, field) == 1 &&
+         count_of(posted, NSAccessibilitySelectedTextChangedNotification, field) == 1);
+  assert([field accessibilityNumberOfCharacters] == 4 && [[field accessibilitySelectedText] isEqual:@""]);
+  assert(NSEqualRanges([field accessibilitySelectedTextRange], NSMakeRange(4, 0)));
+  // Which words of a field show is not known, and not said.
+  assert(![field isAccessibilitySelectorAllowed:@selector(accessibilityVisibleCharacterRange)]);
+  assert([field isAccessibilitySelectorAllowed:@selector(accessibilitySelectedTextRange)]);
+  assert(![action isAccessibilitySelectorAllowed:@selector(accessibilitySelectedTextRange)]);
+  // The value, its length and the caret are of the same words, in UTF-16, whatever is in them; none where it is empty.
+  for (NSString *words in @[@"", @"a\\nb\\\\", @"one\ntwo\r\x1f", @"文😀e\u0301", @"abcd"]) {
+    [field setAccessibilityValue:words];
+    frame_now();
+    NSString *read = [field accessibilityValue] ?: @"";
+    if (![words containsString:@"\r"]) assert([read isEqual:words]);
+    else assert([read hasPrefix:@"one\ntwo"]);
+    assert([field accessibilityNumberOfCharacters] == (NSInteger)read.length);
+    assert(NSEqualRanges([field accessibilitySelectedTextRange], NSMakeRange(read.length, 0)));
+  }
+  // A surface not read before, first read as another tells a change: its own tree comes with its next frame.
+  NSView *parent2 = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 192, 128)];
+  assert(iv_remote_attach((__bridge void *)parent2, "cold", 0) == 2 && iv_remote_resize(2, 192, 128, 2) == IV_OK);
+  NSView *cold = (__bridge NSView *)iv_remote_view(2);
+  frame_of(2);
+  guest_ax_posted();
+  guest_ax_reads(cold);
+  guest_change(111);
+  frame_of(1);
+  guest_ax_reads(nil);
+  assert(count_of(guest_ax_posted(), NSAccessibilityTitleChangedNotification, action) == 1);
+  frame_of(2);
+  assert(button(cold.accessibilityChildren) && button(cold.accessibilityChildren) != action);
+  iv_remote_detach(2);
+  guest_change(110);
+  frame_now();
+  guest_ax_posted();
+  guest_ax_posted();
+  // Unread for 10 s, a surface with the keyboard still tells its changes.
+  unasked(action, 11000);
+  guest_change(111);
+  frame_now();
+  assert(count_of(guest_ax_posted(), NSAccessibilityTitleChangedNotification, action) == 1);
+  // Without it nothing is made, and what a client holds is brought up to date as it asks, with no frame.
+  assert([v resignFirstResponder]);
+  frame_now();
+  guest_ax_posted();
+  unasked(action, 11000);
+  guest_change(110);
+  frame_now();
+  assert(!guest_ax_posted().count);
+  int before = wakes;
+  assert([[action accessibilityLabel] isEqual:@"Renamed action"] && button(v.accessibilityChildren) == nil);
+  assert(wakes == before && q_head == q_tail);
+  assert(v.accessibilityFocusedUIElement == field && [[field accessibilityValue] isEqual:@"abcd"]);
+  guest_change(111);
+  frame_now();
+  assert(button(v.accessibilityChildren) == action);
+  // AppKit passes the view over: the window holds its children, and says so both ways.
+  NSView *parent = v.superview;
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 192, 128) styleMask:NSWindowStyleMaskBorderless
+                                              backing:NSBackingStoreBuffered defer:YES];
+  w.releasedWhenClosed = NO;
+  [w.contentView addSubview:parent];
+  id top = v.accessibilityChildren[0];
+  assert([top accessibilityParent] == NSAccessibilityUnignoredAncestor(v) && [top accessibilityParent] != v);
+  // A query never moves the keyboard. A client that asks for the focus of a widget does.
+  assert(w.firstResponder != v);
+  [field setAccessibilityFocused:YES];
+  assert(w.firstResponder == v);
+  [w makeFirstResponder:nil];
+  [parent removeFromSuperview];
+  frame_now();
+  assert([v becomeFirstResponder]);
+  puts("AX first query, notifications, selection, idle and holder ok");
 }
 
 static void region(NSView *v) {
@@ -519,11 +643,13 @@ int main(int argc, char **argv) {
     assert(iv_remote_attach((__bridge void *)parent, "test", 0) == 1 && wakes);
     NSView *v = (__bridge NSView *)iv_remote_view(1);
     assert(v.superview == parent);
-    (void)v.accessibilityChildren;
     assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
     uint64_t ticket = iv_remote_request(1);
     draw();
     assert(frame.ticket == ticket && frame.flags == 3 && updated(IV_ATLAS_MASK, IV_R8));
+    // The first query is answered at once, from the frame that was drawn before it.
+    int asked = wakes;
+    assert(button(v.accessibilityChildren) && wakes == asked && q_head == q_tail);
     render(0);
     iv_remote_retire(&lease, IV_HIDDEN);
     assert(!iv_remote_take(1));
@@ -591,6 +717,7 @@ int main(int argc, char **argv) {
     assert(guest_status(4) > 0);
     region(v);
     input((NSView<NSTextInputClient> *)v);
+    accessible(v);
     testTree = v;
     assert(iv_remote_resize_with_target(1, 192, 128, 2, NULL) == IV_OK);
     draw();

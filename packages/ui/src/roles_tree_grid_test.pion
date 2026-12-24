@@ -167,13 +167,13 @@ test "ui: a role description holding a line's end or a field separator does not 
   t.set_a11y(true)
   t.frame(ms=16.0)
   let wire = t.a11y_update()
-  rtg_check(wire.contains("\u{1F}slide N 9\n"), "cleaned into the last field, the line whole:\n" + wire)
+  rtg_check(wire.contains("\u{1F}slide\\nN\\u001f9\n"), "escaped in the last field, the line whole:\n" + wire)
   match a11y_update_read(wire) {
     Some((_, _, told)) => {
       let mut found = false
       for n in told {
         if n.label == "Deck" {
-          found = n.role_description == "slide N 9" && n.current == ""
+          found = n.role_description == "slide\nN\u{1F}9" && n.current == ""
         }
       }
       rtg_check(found, "read back as one node")

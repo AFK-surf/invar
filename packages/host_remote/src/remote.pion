@@ -44,6 +44,7 @@ extern "C" fn text(id : Int, k : Int, p : Ptr, n : Int, a : Int, b : Int) -> Uni
 }
 
 extern "C" fn outside(k : Int, id : Int, st : Int) -> Unit = "ivr_outside" { (cb.outside)(k, id, st) }
+extern "C" fn ax_now(id : Int) -> Int = "ivr_ax_now" { bit(cb.started && ui::embed_a11y_now(id)) }
 extern "C" fn state(st : Int) -> Unit = "ivr_state" { (cb.state)(st) }
 extern "C" fn shader_sync(enabled : Int) -> Unit = "ivr_shader_sync" {
   if cb.installed { sync_shader_hooks(enabled != 0) }
