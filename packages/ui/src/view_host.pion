@@ -3043,6 +3043,8 @@ struct ViewPaintScratch {
   mut raising : Option[(view::NodeId, Int, (Double, Double, Double, Double), (Double, Double), Array[(view::NodeId, Double, Double, Double, Double, Double, Double)], Array[(view::NodeId, FixedArray[Float])])]
   mut lifting : Option[(view::NodeId, Array[(Int, Int)], Option[(view::NodeId, Int)])]
   mut grouping : Option[view::NodeId]
+  mut ride_win_w : Double
+  mut ride_win_h : Double
   mut persp_local : Bool
   mut persp_ox : Double
   mut persp_oy : Double
@@ -3084,6 +3086,8 @@ fn ViewPaintScratch::new() -> ViewPaintScratch {
     raising: None,
     lifting: None,
     grouping: None,
+    ride_win_w: 0.0,
+    ride_win_h: 0.0,
     persp_local: false,
     persp_ox: 0.0,
     persp_oy: 0.0,
@@ -3218,6 +3222,8 @@ fn ViewPaintScratch::reset(self : ViewPaintScratch) -> Unit {
   self.raising = None
   self.lifting = None
   self.grouping = None
+  self.ride_win_w = 0.0
+  self.ride_win_h = 0.0
   self.persp_local = false
   self.persp_ox = 0.0
   self.persp_oy = 0.0
@@ -3913,35 +3919,40 @@ fn paint_walk_raise_holds(tree : view::Tree, raised : Array[(view::NodeId, view:
 // the walk's order, and the one being gone through now with where its instances begin. Every block of it on its way
 // whole is moved, in that order, once the walk leaves the list (design invariant, 2026-11-14: two
 // sent close together, the first still on its way))
-fn paint_walk_lift_to(self : Ctx, st : ViewPaintScratch, tree : view::Tree, raised : Array[(view::NodeId, view::NodeId)], next : Option[view::NodeId]) -> Unit {
-  paint_walk_lift_close(self, st, tree, next)
-  match next {
-    Some(n) if !raised.is_empty() && !(st.lifting is Some((_, _, Some(_)))) =>
-    match arr_find_first(raised, fn(r) { r.1 == n || tree.holds_in_order(r.1, n) }) {
-      Some((list, b)) => {
-        ride_spoil()
-        match list_riding.v {
-          // (a sliding page's list held as its picture keeps a block raised in a list of its own: moved within it,
-          // paint_walk_close_list_riding)
-          Some(l) => if !nav_page_lift_within(tree, l, list) { l.spoiled = true }
-          Option::None => ()
-        }
-        match st.lifting {
-          Some((l, ranges, None)) if l == list => st.lifting = Some((l, ranges, Some((b, self.ninst))))
-          Option::None => st.lifting = Some((list, [], Some((b, self.ninst))))
-          _ => ()
-        }
+fn paint_walk_lift_to(self : Ctx, st : ViewPaintScratch, tree : view::Tree, raised : Array[(view::NodeId, view::NodeId)], next : view::NodeId) -> Unit {
+  if st.lifting is Some((_, _, Some(_))) {
+    return
+  }
+  match arr_find_first(raised, fn(r) { r.1 == next || tree.holds_in_order(r.1, next) }) {
+    Some((list, b)) => {
+      ride_spoil()
+      match list_riding.v {
+        // (a sliding page's list held as its picture keeps a block raised in a list of its own: moved within it)
+        Some(l) => if !nav_page_lift_within(tree, l, list) { l.spoiled = true }
+        Option::None => ()
       }
-      Option::None => ()
+      match st.lifting {
+        Some((l, ranges, None)) if l == list => st.lifting = Some((l, ranges, Some((b, self.ninst))))
+        Option::None => st.lifting = Some((list, [], Some((b, self.ninst))))
+        _ => ()
+      }
     }
-    _ => ()
+    Option::None => ()
   }
 }
 
 ///|
-/// What paint_walk_lift_to closes as the walk comes to `next` (none: the walk's end): the raised block being gone through
-/// that does not hold it ended, and the list's blocks moved after all it draws once the list does not hold it either.
-fn paint_walk_lift_close(self : Ctx, st : ViewPaintScratch, tree : view::Tree, next : Option[view::NodeId]) -> Unit {
+/// What paint_walk_lift_to began ended as the walk comes to `next` (none: the walk's end): the raised block being gone
+/// through that does not hold it, and the list's blocks moved after all it draws once the list does not hold it either.
+/// Before what is open round either is closed: a fade's end, an edge put back after what it holds, is neither the
+/// block's nor under it. `close_past` closes what is open and does not hold the node it is given.
+fn paint_walk_lift_close(
+  self : Ctx,
+  st : ViewPaintScratch,
+  tree : view::Tree,
+  next : Option[view::NodeId],
+  close_past : (view::NodeId) -> Unit,
+) -> Unit {
   let held_by = fn(outer : view::NodeId) {
     match next {
       Some(n) => tree.holds_in_order(outer, n)
@@ -3952,6 +3963,16 @@ fn paint_walk_lift_close(self : Ctx, st : ViewPaintScratch, tree : view::Tree, n
     Some((list, ranges, open)) => {
       let open = match open {
         Some((b, k0)) if !held_by(b) => {
+          // (what is open in it, then its own, within what it drew)
+          close_past(b)
+          while riding_now() is Some(r) && r.id == b {
+            paint_walk_close_riding(self, st, tree, r)
+          }
+          if (st.rare_open & rm_fast_fade) != 0 {
+            paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, b)
+          }
+          paint_walk_close_effects_within(self, st, tree, b, next)
+          paint_walk_close_scopes_inside(self, st, tree, b)
           if self.ninst > k0 {
             ranges.push((k0, self.ninst))
           }
@@ -3960,6 +3981,9 @@ fn paint_walk_lift_close(self : Ctx, st : ViewPaintScratch, tree : view::Tree, n
         o => o
       }
       if open is None && !held_by(list) {
+        // (what is open in the list, then its own clips and edges: all it draws. A fade of its own holds its blocks too)
+        close_past(list)
+        paint_walk_close_scopes_inside(self, st, tree, list)
         if ranges.length() > 1 || (ranges.length() == 1 && self.ninst > ranges[0].1) {
           paint_walk_saturating_flush(self, st)
           // (the pictures of a sliding page's list it moved, where they lie now: Ctx::nav_page_bake)
@@ -4015,25 +4039,36 @@ fn alpha_zero_let_go(phys : Int) -> Unit {
 }
 
 ///|
-fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::Tree, l : ListRiding, next : Option[view::NodeId]) -> Unit {
-  // (a block raised in a list within it (a sliding page's, nav_page_lift_within) moved after all that list draws before
-  // the list's own edges and veil are put back: within what it draws, under its veil, as the walk leaving that list
-  // inside it would have)
-  let lift_inside = match st.lifting {
-    Some((list, _, _)) => list != l.id && tree.holds_in_order(l.id, list)
-    Option::None => false
-  }
-  let clipping = st.clipping
+/// What is being drawn to be kept (`r`) ended, all of it drawn. A blur, perspective or particle scope opened inside it
+/// (which spoils it) is closed first, before its clips and edges, as paint_walk_close_list_riding does: else its layer
+/// would take in the edge of what it is drawn in; the fast fades inside it before that, as at a node, and only those: one
+/// round it stays open.
+fn paint_walk_close_riding(self : Ctx, st : ViewPaintScratch, tree : view::Tree, r : Riding) -> Unit {
   let clipping_out = st.clipping_out
-  let glass_slots = st.glass_slots
-  let glass_open = st.glass_open
-  let ring_buf = st.ring_buf
+  if (st.rare_open & rm_fast_fade) != 0 {
+    paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
+  }
+  if (st.rare_open & rm_nested_effects) != 0 {
+    paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
+  }
+  while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
+    clipping_out.truncate(clipping_out.length() - 1)
+    pop_clip_out()
+  }
+  paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
+  self.ride_end(win_w=st.ride_win_w, win_h=st.ride_win_h)
+}
+
+///|
+/// The effects open in `owner`, its own among them, closed, the innermost first, and what of it is drawn over a scrim
+/// ended, as the walk comes to `next`.
+fn paint_walk_close_effects_within(self : Ctx, st : ViewPaintScratch, tree : view::Tree, owner : view::NodeId, next : Option[view::NodeId]) -> Unit {
   if (st.rare_open & rm_nested_effects) != 0 && (st.rare_open & rm_raising) != 0 {
-    paint_walk_close_nested_effects(self, st, tree, .CloseInside, l.id, true)
+    paint_walk_close_nested_effects(self, st, tree, .CloseInside, owner, true)
   }
   if (st.rare_open & rm_raising) != 0 {
     match st.raising {
-      Some((rid, _, _, _, _, _)) if tree.holds_in_order(l.id, rid) => {
+      Some((rid, _, _, _, _, _)) if tree.holds_in_order(owner, rid) => {
         paint_walk_close_scopes_inside(self, st, tree, rid)
         paint_walk_raise_close(self, st, tree, next)
       }
@@ -4041,19 +4076,20 @@ fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::
     }
   }
   if (st.rare_open & rm_nested_effects) != 0 {
-    paint_walk_close_nested_effects(self, st, tree, .CloseInside, l.id, false)
+    paint_walk_close_nested_effects(self, st, tree, .CloseInside, owner, false)
   }
+}
+
+///|
+fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::Tree, l : ListRiding, next : Option[view::NodeId]) -> Unit {
+  let clipping = st.clipping
+  let clipping_out = st.clipping_out
+  let glass_slots = st.glass_slots
+  let glass_open = st.glass_open
+  let ring_buf = st.ring_buf
+  paint_walk_close_effects_within(self, st, tree, l.id, next)
   let keep_c = if clipping.length() > l.clips0 { l.clips0 + 1 } else { l.clips0 }
   let keep_r = if ring_buf.ids.length() > l.rings0 && ring_buf.ids[l.rings0] == l.id { l.rings0 + 1 } else { l.rings0 }
-  if lift_inside {
-    // (all it holds closed first, every edge of its own (its veil among them) left to be put back after the block)
-    let mut own_r = l.rings0
-    while own_r < ring_buf.ids.length() && ring_buf.ids[own_r] == l.id {
-      own_r += 1
-    }
-    paint_walk_close_down(self, st, tree, l.id, keep_c, own_r)
-    paint_walk_lift_close(self, st, tree, next)
-  }
   paint_walk_close_down(self, st, tree, l.id, keep_c, keep_r)
   while clipping_out.length() > 0 && tree.holds_in_order(l.id, clipping_out[clipping_out.length() - 1]) {
     clipping_out.truncate(clipping_out.length() - 1)
@@ -4340,27 +4376,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // it alone, not by what was left open of a node before it; done again, nothing more is closed)
   // The uncached reference paint also checks scope ownership at every node.
   let reference_walk = !view_blocks_enabled.v
-  // (the window the cull cuts to, as found below (win_w, win_h): what is kept as drawn ends knowing it, Ctx::ride_end)
-  let ride_win : FixedArray[Double] = FixedArray::make(2, 0.0)
-  let close_before = fn(cid : view::NodeId) -> Unit {
+  let close_past = fn(cid : view::NodeId) -> Unit {
     // (what is being drawn to be kept, all of each drawn as what is next is none of it: ended, the innermost first,
     // before anything round it is closed)
     while riding_now() is Some(r) && !tree.holds_in_order(r.id, cid) {
-      // (a blur, perspective or particle scope opened inside it (which spoils it) closed first, before its clips and
-      // edges, as close_list_riding does: else its layer would take in the edge of what it is drawn in; the fast fades
-      // inside it closed before that, as at a node, and only those: one round it stays open)
-      if (st.rare_open & rm_fast_fade) != 0 {
-        paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
-      }
-      if (st.rare_open & rm_nested_effects) != 0 {
-        paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
-      }
-      while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
-        clipping_out.truncate(clipping_out.length() - 1)
-        pop_clip_out()
-      }
-      paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
-      self.ride_end(win_w=ride_win[0], win_h=ride_win[1])
+      paint_walk_close_riding(self, st, tree, r)
     }
     // (the list being drawn whole as one, all of it drawn: ended after its last row, before what is round it closes)
     if scroll_fastpath_attrib_enabled.v {
@@ -4465,6 +4485,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
       }
     }
+  }
+  // (and first a raised block left, or the list it is raised in, before what is open round it)
+  let close_before = fn(cid : view::NodeId) -> Unit {
+    if st.lifting is Some(_) {
+      paint_walk_lift_close(self, st, tree, Some(cid), close_past)
+    }
+    close_past(cid)
   }
   let offsets = fn(c : view::Content) -> Bool {
     st.close_min_end = 0
@@ -4653,8 +4680,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   self.height > 0.0
   let win_w = if win_cut { self.width } else { 0.0 }
   let win_h = if win_cut { self.height } else { 0.0 }
-  ride_win[0] = win_w
-  ride_win[1] = win_h
+  // (what is kept as drawn ends knowing it, Ctx::ride_end)
+  st.ride_win_w = win_w
+  st.ride_win_h = win_h
   // (lists left out far from what their columns show as they are walked, where the window may be cut to; what each
   // list holds asked of it alone (lc_ok), each node as it is come to; zz_invar_list_tree_cull.pion)
   let list_cull_ok = win_cut && list_tree_cull_enabled.v
@@ -4841,7 +4869,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     }
     if has_raised {
       st.close_min_end = 0
-      paint_walk_lift_to(self, st, tree, raised, Some(cid))
+      paint_walk_lift_to(self, st, tree, raised, cid)
     }
     // A transparent window can still start a fade or saturation scope for its descendants.
     if cat == 0 && !p.clips && p.ground == 0L && !p.has_words_or_runs && !p.has_picture && !p.has_glass &&
@@ -5460,18 +5488,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         // Close and spoil every open Riding/ListRiding before paint_walk_close_all shrinks clip_stack.
         while riding_now() is Some(r) {
           r.spoiled = true
-          if (st.rare_open & rm_fast_fade) != 0 {
-            paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
-          }
-          if (st.rare_open & rm_nested_effects) != 0 {
-            paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
-          }
-          while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
-            clipping_out.truncate(clipping_out.length() - 1)
-            pop_clip_out()
-          }
-          paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
-          self.ride_end(win_w=ride_win[0], win_h=ride_win[1])
+          paint_walk_close_riding(self, st, tree, r)
         }
         no_rides = true
         if list_riding.v is Some(l) {
@@ -6763,19 +6780,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
   }
+  if st.lifting is Some(_) {
+    paint_walk_lift_close(self, st, tree, None, close_past)
+  }
   while riding_now() is Some(r) {
-    if (st.rare_open & rm_fast_fade) != 0 {
-      paint_walk_close_fast_fade_if(self, st, tree, .CloseInside, r.id)
-    }
-    if (st.rare_open & rm_nested_effects) != 0 {
-      paint_walk_close_nested_effects(self, st, tree, .CloseInside, r.id, false)
-    }
-    while clipping_out.length() > 0 && tree.holds_in_order(r.id, clipping_out[clipping_out.length() - 1]) {
-      clipping_out.truncate(clipping_out.length() - 1)
-      pop_clip_out()
-    }
-    paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
-    self.ride_end(win_w~, win_h~)
+    paint_walk_close_riding(self, st, tree, r)
   }
   if scroll_fastpath_attrib_enabled.v {
     paint_walk_close_lists_all(self, st, tree)
@@ -6809,9 +6818,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     self.merge_liquid_layers(n0, glass_slots)
   }
   paint_walk_raise_close(self, st, tree, Option::None)
-  if !raised.is_empty() {
-    paint_walk_lift_to(self, st, tree, raised, None)
-  }
   if revealing is Some(_) {
     pop_clip()
   }
