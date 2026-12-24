@@ -329,38 +329,6 @@ export function attachHostBridge(rt, perfHooks = {}) {
     deliverA11yAction({ op: "press", action: "activate", id: Number(id) });
   }
 
-  function absA11yCoords(node) {
-    if (!node || node.id === "0") return { x: 0, y: 0 };
-    let x = node.x;
-    let y = node.y;
-    let pid = node.parent;
-    let steps = 0;
-    while (pid && pid !== "0") {
-      if (steps >= 64 || pid === node.id) {
-        let sx = node.x;
-        let sy = node.y;
-        const seen = new Set([node.id]);
-        let spid = node.parent;
-        while (spid && spid !== "0" && !seen.has(spid)) {
-          seen.add(spid);
-          const sp = a11yNodes.get(spid);
-          if (!sp) break;
-          sx += sp.x;
-          sy += sp.y;
-          spid = sp.parent;
-        }
-        return { x: sx, y: sy };
-      }
-      steps++;
-      const p = a11yNodes.get(pid);
-      if (!p) break;
-      x += p.x;
-      y += p.y;
-      pid = p.parent;
-    }
-    return { x, y };
-  }
-
   function cancelA11yGeomTimer() {
     if (a11yGeomTimer !== null) {
       clearTimeout(a11yGeomTimer);
@@ -370,61 +338,36 @@ export function attachHostBridge(rt, perfHooks = {}) {
     a11yGeomDueAt = 0;
   }
 
-  function applyA11yGeometry(el, node, absX, absY) {
+  function applyA11yGeometry(el, node) {
     const last = node._last;
     if (
       last &&
       last.appliedEl === el &&
-      last.absX === absX &&
-      last.absY === absY &&
+      last.x === node.x &&
+      last.y === node.y &&
       last.w === node.w &&
       last.h === node.h
     ) {
-      last.x = node.x;
-      last.y = node.y;
       return;
     }
     el.style.cssText =
-      `position:fixed;left:${absX}px;top:${absY}px;width:${node.w}px;height:${node.h}px;` +
+      `position:absolute;left:${node.x}px;top:${node.y}px;width:${node.w}px;height:${node.h}px;` +
       "margin:0;padding:0;border:0;background:transparent;pointer-events:none;";
     if (last) {
       last.x = node.x;
       last.y = node.y;
       last.w = node.w;
       last.h = node.h;
-      last.absX = absX;
-      last.absY = absY;
       last.appliedEl = el;
     }
   }
 
-  function applyA11yGeometrySubtree(rootNode, seen, clearPending) {
-    if (!rootNode || seen.has(rootNode.id)) return;
-    const rootAbs = absA11yCoords(rootNode);
-    const stack = [rootNode, rootAbs.x, rootAbs.y];
-    while (stack.length) {
-      const absY = stack.pop();
-      const absX = stack.pop();
-      const n = stack.pop();
-      if (!n || seen.has(n.id)) continue;
-      seen.add(n.id);
-      if (clearPending) pendingA11yGeom.delete(n.id);
-      if (n.el) applyA11yGeometry(n.el, n, absX, absY);
-      if (n.kids) {
-        for (let i = n.kids.length - 1; i >= 0; i--) {
-          const c = a11yNodes.get(n.kids[i]);
-          if (c && !seen.has(c.id)) {
-            stack.push(c, absX + c.x, absY + c.y);
-          }
-        }
-      }
-    }
-  }
-
-  // Place `node` and every mirrored descendant now: children are positioned
-  // relative to their parent, so moving a parent moves its whole subtree.
-  function applyA11yGeometryDeep(node) {
-    applyA11yGeometrySubtree(node, new Set(), true);
+  // Children are positioned relative to their DOM parent with position:absolute,
+  // so moving a node moves its whole subtree without rewriting descendants.
+  function applyA11yGeometryNow(node) {
+    if (!node) return;
+    pendingA11yGeom.delete(node.id);
+    if (node.el) applyA11yGeometry(node.el, node);
     if (pendingA11yGeom.size === 0) cancelA11yGeomTimer();
   }
 
@@ -433,12 +376,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
     a11yGeomFirstAt = null;
     a11yGeomDueAt = 0;
     if (!pendingA11yGeom.size) return;
-    const roots = Array.from(pendingA11yGeom);
+    const ids = Array.from(pendingA11yGeom);
     pendingA11yGeom.clear();
-    const seen = new Set();
-    for (let i = 0; i < roots.length; i++) {
-      const n = a11yNodes.get(roots[i]);
-      if (n) applyA11yGeometrySubtree(n, seen, false);
+    for (let i = 0; i < ids.length; i++) {
+      const n = a11yNodes.get(ids[i]);
+      if (n && n.el) applyA11yGeometry(n.el, n);
     }
   }
 
@@ -701,15 +643,13 @@ export function attachHostBridge(rt, perfHooks = {}) {
       semanticChanged = true;
     }
 
-    const abs = absA11yCoords(node);
     const geomChanged =
       !last ||
+      last.appliedEl !== el ||
       last.x !== node.x ||
       last.y !== node.y ||
       last.w !== node.w ||
-      last.h !== node.h ||
-      last.absX !== abs.x ||
-      last.absY !== abs.y;
+      last.h !== node.h;
 
     node._last = {
       role: spec.role,
@@ -736,14 +676,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
       y: last ? last.y : node.y,
       w: last ? last.w : node.w,
       h: last ? last.h : node.h,
-      absX: last ? last.absX : abs.x,
-      absY: last ? last.absY : abs.y,
       appliedEl: last ? last.appliedEl : null,
     };
 
     if (geomChanged) {
       if (semanticChanged) {
-        applyA11yGeometryDeep(node);
+        applyA11yGeometryNow(node);
       } else {
         scheduleA11yGeom(node.id);
       }
@@ -1008,10 +946,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
     }
 
     if (reparented.length) {
-      const seen = new Set();
       for (let i = 0; i < reparented.length; i++) {
         const c = a11yNodes.get(reparented[i]);
-        if (c) applyA11yGeometrySubtree(c, seen, true);
+        if (c) {
+          pendingA11yGeom.delete(c.id);
+          if (c.el) applyA11yGeometry(c.el, c);
+        }
       }
       if (pendingA11yGeom.size === 0) cancelA11yGeomTimer();
     }

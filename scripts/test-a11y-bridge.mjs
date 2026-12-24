@@ -137,6 +137,19 @@ const elOf = (id) => {
   };
   return walk(root());
 };
+const leftPx = (el) => /left:([-\d.]+)px/.exec(el.style.cssText)[1];
+const topPx = (el) => /top:([-\d.]+)px/.exec(el.style.cssText)[1];
+const viewportCoord = (el, pick) => {
+  const r = root();
+  assert.ok(r && el && r.contains(el), "element must be mounted inside #a11y");
+  let sum = 0;
+  for (let n = el; n && n !== r; n = n.parentNode) sum += Number(pick(n));
+  return String(sum);
+};
+const viewportLeft = (el) => viewportCoord(el, leftPx);
+const viewportTop = (el) => viewportCoord(el, topPx);
+const resetCssWrites = (...els) => { for (const el of els) el.cssTextWrites = 0; };
+
 let failures = 0;
 const check = (name, fn) => {
   try {
@@ -323,23 +336,25 @@ check("reordered kids reorder the DOM", () => {
 });
 
 check("a parent changing meaning and place at once moves its children with it", () => {
-  const left = (el) => /left:([-\d.]+)px/.exec(el.style.cssText)[1];
-  const top = (el) => /top:([-\d.]+)px/.exec(el.style.cssText)[1];
   send(tree(true, [
     node(0, "Region", { kids: [1] }),
     node(1, "Group", { label: "card", x: 10, y: 20, w: 100, h: 100, kids: [2] }),
     node(2, "Button", { label: "inner", x: 5, y: 6, w: 20, h: 20, kids: [3] }),
     node(3, "Text", { label: "deep", x: 1, y: 1, w: 5, h: 5 }),
   ]));
-  assert.equal(left(elOf(2)), "15");
-  assert.equal(top(elOf(2)), "26");
+  assert.equal(viewportLeft(elOf(2)), "15");
+  assert.equal(viewportTop(elOf(2)), "26");
+  resetCssWrites(elOf(1), elOf(2), elOf(3));
   // the parent alone is told (new label + new place): children keep their relative place
   send(tree(false, [node(1, "Group", { label: "card moved", x: 110, y: 220, w: 100, h: 100, kids: [2] })]));
-  assert.equal(left(elOf(1)), "110");
-  assert.equal(left(elOf(2)), "115", "child placed again at once");
-  assert.equal(top(elOf(2)), "226");
-  assert.equal(left(elOf(3)), "116", "grandchild placed again at once");
-  assert.equal(top(elOf(3)), "227");
+  assert.equal(elOf(1).cssTextWrites, 1, "parent updated once");
+  assert.equal(elOf(2).cssTextWrites, 0, "child not rewritten");
+  assert.equal(elOf(3).cssTextWrites, 0, "grandchild not rewritten");
+  assert.equal(viewportLeft(elOf(1)), "110");
+  assert.equal(viewportLeft(elOf(2)), "115", "child moves with parent");
+  assert.equal(viewportTop(elOf(2)), "226");
+  assert.equal(viewportLeft(elOf(3)), "116", "grandchild moves with parent");
+  assert.equal(viewportTop(elOf(3)), "227");
 });
 
 check("Link activates on Enter only (not Space), and non-empty labels expose aria-description", () => {
@@ -645,16 +660,12 @@ const withFakeClock = (fn) => {
   }
 };
 
-const leftPx = (el) => /left:([-\d.]+)px/.exec(el.style.cssText)[1];
-const topPx = (el) => /top:([-\d.]+)px/.exec(el.style.cssText)[1];
-const resetCssWrites = (...els) => { for (const el of els) el.cssTextWrites = 0; };
-
 check("#a11y root container sets contain:strict;", () => {
   send(tree(true, [node(0, "Region", { kids: [1] }), node(1, "Button", { label: "Go" })]));
   assert.match(root().style.cssText, /(?:^|;)contain:strict(?:;|$)/);
 });
 
-check("trailing debounce: 500ms of 60fps scroll performs 0 writes, then flushes subtree once at +250ms", () => {
+check("trailing debounce: 500ms of 60fps scroll performs 0 writes, then flushes parent once at +250ms", () => {
   withFakeClock(({ advanceBy, pendingCount }) => {
     send(tree(true, [
       node(0, "Region", { kids: [1] }),
@@ -677,12 +688,15 @@ check("trailing debounce: 500ms of 60fps scroll performs 0 writes, then flushes 
     advanceBy(1);
     assert.equal(pendingCount(), 0);
     assert.equal(p.cssTextWrites, 1, "parent updated once");
-    assert.equal(c.cssTextWrites, 1, "child updated once");
-    assert.equal(g.cssTextWrites, 1, "grandchild updated once");
-    assert.equal(topPx(p), String(y));
-    assert.equal(topPx(c), String(y + 20));
-    assert.equal(topPx(g), String(y + 26));
-    assert.equal(leftPx(g), "14");
+    assert.equal(c.cssTextWrites, 0, "child not rewritten");
+    assert.equal(g.cssTextWrites, 0, "grandchild not rewritten");
+    assert.match(p.style.cssText, /^position:absolute;/);
+    assert.match(c.style.cssText, /^position:absolute;/);
+    assert.match(g.style.cssText, /^position:absolute;/);
+    assert.equal(viewportTop(p), String(y));
+    assert.equal(viewportTop(c), String(y + 20));
+    assert.equal(viewportTop(g), String(y + 26));
+    assert.equal(viewportLeft(g), "14");
   });
 });
 
@@ -708,16 +722,16 @@ check("max-wait cap prevents starvation during continuous >1000ms animation", ()
     assert.equal(getNow() - start, 1000);
     assert.equal(pendingCount(), 0);
     assert.equal(p.cssTextWrites, 1, "max-wait flushed parent exactly at 1000ms");
-    assert.equal(c.cssTextWrites, 1, "max-wait flushed child exactly at 1000ms");
-    assert.equal(topPx(p), String(y));
-    assert.equal(topPx(c), String(y + 7));
+    assert.equal(c.cssTextWrites, 0, "child not rewritten on parent max-wait flush");
+    assert.equal(viewportTop(p), String(y));
+    assert.equal(viewportTop(c), String(y + 7));
     // continuing past 1000ms starts a fresh window and flushes again after trailing debounce
     y += 10;
     send(tree(false, [node(1, "Group", { label: "anim", x: 0, y, w: 200, h: 200, kids: [2] })]));
     advanceBy(250);
     assert.equal(p.cssTextWrites, 2);
-    assert.equal(c.cssTextWrites, 2);
-    assert.equal(topPx(c), String(y + 7));
+    assert.equal(c.cssTextWrites, 0);
+    assert.equal(viewportTop(c), String(y + 7));
   });
 });
 
@@ -737,13 +751,13 @@ check("scrolling away and back within debounce window performs 0 DOM writes on f
     advanceBy(250);
     assert.equal(pendingCount(), 0);
     assert.equal(p.cssTextWrites + c.cssTextWrites + g.cssTextWrites, 0, "no-op short circuit skipped all cssText writes");
-    assert.equal(topPx(p), "20");
-    assert.equal(topPx(c), "28");
-    assert.equal(topPx(g), "31");
+    assert.equal(viewportTop(p), "20");
+    assert.equal(viewportTop(c), "28");
+    assert.equal(viewportTop(g), "31");
   });
 });
 
-check("semanticChanged updates subtree synchronously and cancels idle geometry timer", () => {
+check("semanticChanged updates node synchronously and cancels idle geometry timer", () => {
   withFakeClock(({ advanceBy, pendingCount }) => {
     send(tree(true, [
       node(0, "Region", { kids: [1] }),
@@ -761,13 +775,13 @@ check("semanticChanged updates subtree synchronously and cancels idle geometry t
     send(tree(false, [node(1, "Group", { label: "card renamed", x: 110, y: 220, w: 100, h: 100, kids: [2] })]));
     assert.equal(pendingCount(), 0, "pending geometry timer cancelled once queue drained");
     assert.equal(p.cssTextWrites, 1);
-    assert.equal(c.cssTextWrites, 1);
-    assert.equal(g.cssTextWrites, 1);
-    assert.equal(leftPx(p), "110");
-    assert.equal(leftPx(c), "115");
-    assert.equal(topPx(g), "227");
+    assert.equal(c.cssTextWrites, 0, "child not rewritten");
+    assert.equal(g.cssTextWrites, 0, "grandchild not rewritten");
+    assert.equal(viewportLeft(p), "110");
+    assert.equal(viewportLeft(c), "115");
+    assert.equal(viewportTop(g), "227");
     advanceBy(1000);
-    assert.equal(p.cssTextWrites + c.cssTextWrites + g.cssTextWrites, 3, "no extra flush afterwards");
+    assert.equal(p.cssTextWrites + c.cssTextWrites + g.cssTextWrites, 1, "no extra flush afterwards");
 
     // semantic change on child leaves parent's pending timer alive and short-circuits child on flush
     resetCssWrites(p, c, g);
@@ -777,14 +791,17 @@ check("semanticChanged updates subtree synchronously and cancels idle geometry t
     assert.equal(pendingCount(), 1, "parent still pending");
     assert.equal(p.cssTextWrites, 0);
     assert.equal(c.cssTextWrites, 1);
-    assert.equal(g.cssTextWrites, 1);
-    assert.equal(leftPx(c), "137");
-    assert.equal(topPx(g), "249");
+    assert.equal(g.cssTextWrites, 0, "grandchild not rewritten");
+    assert.equal(leftPx(c), "7");
+    assert.equal(viewportLeft(c), "117", "stays aligned with parent until parent flushes");
+    assert.equal(viewportTop(g), "229", "grandchild follows child under current parent");
     advanceBy(250);
     assert.equal(pendingCount(), 0);
     assert.equal(p.cssTextWrites, 1, "parent flushed on schedule");
     assert.equal(c.cssTextWrites, 1, "child short-circuited with 0 extra writes");
-    assert.equal(g.cssTextWrites, 1, "grandchild short-circuited with 0 extra writes");
+    assert.equal(g.cssTextWrites, 0, "grandchild not rewritten on flush");
+    assert.equal(viewportLeft(c), "137");
+    assert.equal(viewportTop(g), "249");
   });
 });
 
@@ -851,7 +868,7 @@ check("full reset and node removal clear pending geometry, timer, and max-wait b
   });
 });
 
-check("reparenting updates moved subtree immediately without batching child and preserves unrelated timer", () => {
+check("reparenting moves subtree to new parent with 0 cssText writes when local coords are unchanged and preserves unrelated timer", () => {
   withFakeClock(({ advanceBy, pendingCount }) => {
     send(tree(true, [
       node(0, "Region", { kids: [1, 2, 4] }),
@@ -862,8 +879,8 @@ check("reparenting updates moved subtree immediately without batching child and 
       node(4, "Group", { label: "D", x: 50, y: 50, w: 40, h: 40 }),
     ]));
     const a = elOf(1), b = elOf(2), c = elOf(3), d = elOf(4), e = elOf(5);
-    assert.equal(leftPx(c), "15");
-    assert.equal(leftPx(e), "17");
+    assert.equal(viewportLeft(c), "15");
+    assert.equal(viewportLeft(e), "17");
     resetCssWrites(a, b, c, d, e);
 
     // Move A and unrelated node D (pure geometry, within debounce window)
@@ -881,23 +898,23 @@ check("reparenting updates moved subtree immediately without batching child and 
       node(2, "Group", { label: "B", x: 200, y: 0, w: 100, h: 100, kids: [3] }),
     ]));
     assert.equal(c.parentNode, b);
-    assert.equal(leftPx(c), "205", "reparented child placed under B immediately");
-    assert.equal(topPx(c), "6");
-    assert.equal(leftPx(e), "207", "reparented descendant placed under B immediately");
-    assert.equal(topPx(e), "9");
-    assert.equal(c.cssTextWrites, 1);
-    assert.equal(e.cssTextWrites, 1);
+    assert.equal(viewportLeft(c), "205", "reparented child placed under B immediately");
+    assert.equal(viewportTop(c), "6");
+    assert.equal(viewportLeft(e), "207", "reparented descendant placed under B immediately");
+    assert.equal(viewportTop(e), "9");
+    assert.equal(c.cssTextWrites, 0, "local coordinates unchanged on reparent");
+    assert.equal(e.cssTextWrites, 0, "descendant not rewritten on reparent");
     assert.equal(pendingCount(), 1, "unrelated dirty node D keeps its pending timer");
     assert.equal(d.cssTextWrites, 0);
-    assert.equal(leftPx(d), "50");
+    assert.equal(viewportLeft(d), "50");
 
     // Unrelated node D flushes on schedule without rewriting reparented subtree
     advanceBy(150);
     assert.equal(pendingCount(), 0);
     assert.equal(d.cssTextWrites, 1);
-    assert.equal(leftPx(d), "80");
-    assert.equal(c.cssTextWrites, 1);
-    assert.equal(e.cssTextWrites, 1);
+    assert.equal(viewportLeft(d), "80");
+    assert.equal(c.cssTextWrites, 0);
+    assert.equal(e.cssTextWrites, 0);
   });
 });
 
@@ -929,9 +946,9 @@ check("max-wait cap uses monotonic clock and is unaffected by Date.now() rollbac
     assert.equal(getNow() - start, 1000);
     assert.equal(pendingCount(), 0);
     assert.equal(p.cssTextWrites, 1, "flushed at monotonic 1000ms despite wall-clock rollback");
-    assert.equal(c.cssTextWrites, 1);
-    assert.equal(topPx(p), String(y));
-    assert.equal(topPx(c), String(y + 7));
+    assert.equal(c.cssTextWrites, 0, "child not rewritten");
+    assert.equal(viewportTop(p), String(y));
+    assert.equal(viewportTop(c), String(y + 7));
   });
 });
 
@@ -942,8 +959,8 @@ check("role tag replacement always writes cssText to the new element even at ide
   ]));
   const oldEl = elOf(1);
   assert.equal(oldEl.tagName, "DIV");
-  assert.equal(leftPx(oldEl), "12");
-  assert.equal(topPx(oldEl), "24");
+  assert.equal(viewportLeft(oldEl), "12");
+  assert.equal(viewportTop(oldEl), "24");
   send(tree(false, [
     node(1, "Button", { label: "Home", x: 12, y: 24, w: 80, h: 32, actions: "a" }),
   ]));
@@ -951,7 +968,7 @@ check("role tag replacement always writes cssText to the new element even at ide
   assert.notEqual(newEl, oldEl);
   assert.equal(newEl.tagName, "BUTTON");
   assert.equal(newEl.cssTextWrites, 1, "new element received cssText");
-  assert.match(newEl.style.cssText, /left:12px;top:24px;width:80px;height:32px;/);
+  assert.match(newEl.style.cssText, /position:absolute;left:12px;top:24px;width:80px;height:32px;/);
 });
 
 check("flush handles child queued before parent and deep >64 ancestor chains accurately", () => {
@@ -970,26 +987,26 @@ check("flush handles child queued before parent and deep >64 ancestor chains acc
     assert.equal(pendingCount(), 0);
     assert.equal(p.cssTextWrites, 1);
     assert.equal(c.cssTextWrites, 1);
-    assert.equal(leftPx(p), "100");
-    assert.equal(topPx(p), "200");
-    assert.equal(leftPx(c), "115");
-    assert.equal(topPx(c), "216");
+    assert.equal(viewportLeft(p), "100");
+    assert.equal(viewportTop(p), "200");
+    assert.equal(viewportLeft(c), "115");
+    assert.equal(viewportTop(c), "216");
 
-    // 70-deep chain exercises the >64-hop fallback in absA11yCoords
+    // 70-deep chain accumulates local offsets accurately through DOM nesting
     const deepNodes = [node(0, "Region", { kids: [1] })];
     for (let i = 1; i <= 70; i++) {
       deepNodes.push(node(i, "Group", { label: `n${i}`, x: 1, y: 2, w: 10, h: 10, kids: i < 70 ? [i + 1] : [] }));
     }
     send(tree(true, deepNodes));
     const leaf = elOf(70);
-    assert.equal(leftPx(leaf), "70");
-    assert.equal(topPx(leaf), "140");
+    assert.equal(viewportLeft(leaf), "70");
+    assert.equal(viewportTop(leaf), "140");
     resetCssWrites(leaf);
     send(tree(false, [node(70, "Group", { label: "n70", x: 11, y: 22, w: 10, h: 10 })]));
     advanceBy(250);
     assert.equal(leaf.cssTextWrites, 1);
-    assert.equal(leftPx(leaf), "80");
-    assert.equal(topPx(leaf), "160");
+    assert.equal(viewportLeft(leaf), "80");
+    assert.equal(viewportTop(leaf), "160");
   });
 });
 
@@ -1038,14 +1055,16 @@ check("virtual list scroll mounting/unmounting a card keeps siblings debounced a
     );
     assert.equal(oldCard.cssTextWrites + oldChild.cssTextWrites, 0);
 
-    // Newly mounted card and descendant immediately receive exact absolute coordinates with new container y.
+    // Newly mounted card and descendant immediately receive local coordinates aligned with the live list.
     const newCard = elOf(13), newChild = elOf(130);
     assert.equal(newCard.cssTextWrites, 1);
     assert.equal(newChild.cssTextWrites, 1);
     assert.equal(leftPx(newCard), "0");
-    assert.equal(topPx(newCard), "260");
+    assert.equal(topPx(newCard), "300");
     assert.equal(leftPx(newChild), "10");
-    assert.equal(topPx(newChild), "278");
+    assert.equal(topPx(newChild), "18");
+    assert.equal(viewportTop(newCard), "300", "stays aligned with debounced list");
+    assert.equal(viewportTop(newChild), "318");
 
     // Still debounced at +249ms.
     advanceBy(249);
@@ -1055,19 +1074,21 @@ check("virtual list scroll mounting/unmounting a card keeps siblings debounced a
       "still debounced at +249ms",
     );
 
-    // At +250ms, container and unchanged siblings flush once; new card short-circuits with 0 extra writes.
+    // At +250ms, only container flushes once; all siblings/descendants incur 0 extra writes.
     advanceBy(1);
     assert.equal(pendingCount(), 0);
     assert.equal(list.cssTextWrites, 1);
-    assert.equal(keep1.cssTextWrites, 1);
-    assert.equal(keep1Child.cssTextWrites, 1);
-    assert.equal(keep2.cssTextWrites, 1);
-    assert.equal(keep2Child.cssTextWrites, 1);
-    assert.equal(topPx(list), "-40");
-    assert.equal(topPx(keep1), "60");
-    assert.equal(topPx(keep1Child), "74");
-    assert.equal(topPx(keep2), "160");
-    assert.equal(topPx(keep2Child), "176");
+    assert.equal(keep1.cssTextWrites, 0, "sibling not rewritten");
+    assert.equal(keep1Child.cssTextWrites, 0, "sibling descendant not rewritten");
+    assert.equal(keep2.cssTextWrites, 0, "sibling not rewritten");
+    assert.equal(keep2Child.cssTextWrites, 0, "sibling descendant not rewritten");
+    assert.equal(viewportTop(list), "-40");
+    assert.equal(viewportTop(keep1), "60");
+    assert.equal(viewportTop(keep1Child), "74");
+    assert.equal(viewportTop(keep2), "160");
+    assert.equal(viewportTop(keep2Child), "176");
+    assert.equal(viewportTop(newCard), "260");
+    assert.equal(viewportTop(newChild), "278");
     assert.equal(newCard.cssTextWrites, 1, "new card short-circuits with 0 extra writes on flush");
     assert.equal(newChild.cssTextWrites, 1, "new card descendant short-circuits with 0 extra writes on flush");
     assert.equal(oldCard.cssTextWrites + oldChild.cssTextWrites, 0);
@@ -1096,7 +1117,7 @@ check("unrelated node add/remove in the same batch does not break another scroll
     assert.equal(pendingCount(), 1);
     assert.equal(scroller.cssTextWrites + row.cssTextWrites + title.cssTextWrites, 0, "add must not break scroller debounce");
     assert.equal(elOf(21).cssTextWrites, 1);
-    assert.equal(topPx(elOf(21)), "30");
+    assert.equal(viewportTop(elOf(21)), "30");
     assert.equal(root().dataset.treeLen, String(addWire.length));
 
     advanceBy(100);
@@ -1117,11 +1138,11 @@ check("unrelated node add/remove in the same batch does not break another scroll
     advanceBy(1);
     assert.equal(pendingCount(), 0);
     assert.equal(scroller.cssTextWrites, 1);
-    assert.equal(row.cssTextWrites, 1);
-    assert.equal(title.cssTextWrites, 1);
-    assert.equal(topPx(scroller), "-48");
-    assert.equal(topPx(row), "-28");
-    assert.equal(topPx(title), "-22");
+    assert.equal(row.cssTextWrites, 0, "child not rewritten");
+    assert.equal(title.cssTextWrites, 0, "grandchild not rewritten");
+    assert.equal(viewportTop(scroller), "-48");
+    assert.equal(viewportTop(row), "-28");
+    assert.equal(viewportTop(title), "-22");
     assert.equal(elOf(21).cssTextWrites, 1);
   });
 });
