@@ -381,6 +381,7 @@ pub struct Host {
   pub mut glyphs_ahead_able : () -> Bool
   pub mut has_local_fonts : () -> Bool
   pub mut face_set_ligatures : (Int, Bool) -> Unit
+  pub mut face_set_features : (Int, Int, String) -> Unit
   pub mut face_set_fallback : (Int, Int) -> Unit
   pub mut set_host_autospace : (Bool) -> Unit
   pub mut set_win_text_tuning : (Bool) -> Unit
@@ -825,6 +826,7 @@ pub fn Host::noop() -> Host {
     glyphs_ahead_able: local_false,
     has_local_fonts: local_false,
     face_set_ligatures: fn(_, _) { () },
+    face_set_features: fn(_, _, _) { () },
     face_set_fallback: fn(_, _) { () },
     set_host_autospace: local_unit_bool,
     set_win_text_tuning: local_unit_bool,
@@ -2399,6 +2401,14 @@ pub fn face_clear(face : Int) -> Unit {
 /// Whether programming / contextual ligatures (calt, liga, clig) are enabled for face `face`.
 pub fn face_set_ligatures(face : Int, on : Bool) -> Unit {
   (current.v.face_set_ligatures)(face, on)
+}
+
+///|
+/// OpenType feature settings for face `face`. `declared == 0` leaves the slot undeclared (each host keeps its default),
+/// while `declared != 0` replaces the slot's default features with the canonical comma-separated `tag=value` pairs in
+/// `spec` (`""` disables slot defaults).
+pub fn face_set_features(face : Int, declared : Int, spec : String) -> Unit {
+  (current.v.face_set_features)(face, declared, spec)
 }
 
 ///|

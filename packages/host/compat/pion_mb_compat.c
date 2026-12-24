@@ -340,6 +340,7 @@ extern moonbit_string_t mb_host_local_font_families(void);
 // (every native host's text sets a face's ligatures: Apple, Windows, Linux, Android; the local fonts' metadata is the
 // desktops' own, scanned off the main thread: Apple, Windows, Linux)
 extern void mb_host_face_set_ligatures(int32_t face, int32_t on);
+extern void mb_host_face_set_features(int32_t face, int32_t declared, moonbit_string_t spec);
 extern void mb_host_face_set_fallback(int32_t face, int32_t fallback);
 #if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
 #define INVAR_HOST_LOCAL_FONT_INFO 1
@@ -1091,6 +1092,12 @@ void *pion_host_local_font_families(void) {
 
 void pion_host_face_set_ligatures(int32_t face, int32_t on) {
   mb_host_face_set_ligatures(face, on);
+}
+
+void pion_host_face_set_features(int32_t face, int32_t declared, const char *spec, int64_t spec_len) {
+  moonbit_string_t ms = pion_mb_str_from_utf8(spec, spec_len);
+  mb_host_face_set_features(face, declared, ms);
+  moonbit_decref(ms);
 }
 
 void pion_host_face_set_fallback(int32_t face, int32_t fallback) {

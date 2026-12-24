@@ -327,10 +327,9 @@ static double ref_offset_at(CTLineRef line, NSString *s, NSUInteger len, NSUInte
   return CTLineGetOffsetForStringIndex(line, (CFIndex)i, NULL);
 }
 
-static int32_t shape_line_ref(const unichar *text, int32_t len, double size, int32_t weight, int32_t style,
-                              double *out, int32_t cap) {
+static int32_t shape_line_with_font_ref(const unichar *text, int32_t len, CTFontRef f, double size, int32_t weight,
+                                        int32_t style, double *out, int32_t cap) {
   NSString *s = [[NSString alloc] initWithCharacters:text length:(NSUInteger)len];
-  CTFontRef f = font_for(size, weight, style);
   CTLineRef line = make_line(s, f, style);
   uint8_t *from = calloc((size_t)len + 1, 1);
   int any_rtl = 0;
@@ -424,6 +423,11 @@ static int32_t shape_line_ref(const unichar *text, int32_t len, double size, int
   free(glyph_x);
   CFRelease(line);
   return k;
+}
+
+static int32_t shape_line_ref(const unichar *text, int32_t len, double size, int32_t weight, int32_t style,
+                              double *out, int32_t cap) {
+  return shape_line_with_font_ref(text, len, font_for(size, weight, style), size, weight, style, out, cap);
 }
 
 // The strings shape_line is held to its reference on: Latin with kerned pairs and ligatures, digits, code, CJK with
@@ -2864,9 +2868,10 @@ static void han_cache(void) {
   ({                                                                                                       \
     NSArray *descs_ = nil, *fb_descs_ = nil;                                                               \
     NSArray<NSNumber *> *ws_ = nil, *fb_ws_ = nil;                                                         \
-    font_snap fs_ = font_snap_of((style), &descs_, &ws_, &fb_descs_, &fb_ws_, false);                      \
-    make_font_of((ctx), (size), (weight), (style), fs_.face, descs_, ws_, fs_.no_lig, fb_descs_, fb_ws_,    \
-                 fs_.fb_no_lig);                                                                           \
+    NSArray<NSDictionary *> *feats_ = nil;                                                                 \
+    font_snap fs_ = font_snap_of((style), &descs_, &ws_, &feats_, &fb_descs_, &fb_ws_, false);             \
+    make_font_of((ctx), (size), (weight), (style), fs_.face, descs_, ws_, fs_.no_lig, fs_.feat_set,        \
+                 feats_, fb_descs_, fb_ws_, fs_.fb_no_lig);                                                \
   })
   // one descriptor for 13pt's styles and 14pt
   int made = han_descs_made;
@@ -3205,6 +3210,222 @@ static void contextual_marks(void) {
   }
 }
 
+static int arr_feat_val(NSArray<NSDictionary *> *fs, NSString *tag, bool *found) {
+  *found = false;
+  for (NSDictionary *item in fs) {
+    if ([item[(__bridge id)kCTFontOpenTypeFeatureTag] isEqualToString:tag]) {
+      *found = true;
+      return [item[(__bridge id)kCTFontOpenTypeFeatureValue] intValue];
+    }
+  }
+  return 0;
+}
+
+static void face_features(void) {
+  int ok1 = face_family(1, @"Helvetica Neue"), ok17 = face_family(17, @"Georgia");
+  CHECK(ok1 && ok17, "face_features: families not taken");
+  if (!ok1 || !ok17) return;
+  bool has = false;
+  int v = 0;
+
+  // Undeclared slots must leave style & 8 out of descriptor feature settings (main uses kCTLigatureAttributeName only),
+  // across bare style & 8 and combinations with tabular (32), proportional (64), and fractions (128).
+  for (int combo = 0; combo < 8; combo++) {
+    bool tab = (combo & 1) != 0, prop = (combo & 2) != 0, frac = (combo & 4) != 0;
+    NSArray<NSDictionary *> *fs1_u = build_face_feature_settings(1, false, true, false, nil, tab, prop, frac);
+    (void)arr_feat_val(fs1_u, @"liga", &has);
+    CHECK(!has, "undeclared slot 1 combo=%d must not emit liga in descriptor", combo);
+    (void)arr_feat_val(fs1_u, @"clig", &has);
+    CHECK(!has, "undeclared slot 1 combo=%d must not emit clig in descriptor", combo);
+    CHECK(arr_feat_val(fs1_u, @"cv11", &has) == 1 && has, "undeclared slot 1 combo=%d keeps cv11", combo);
+    CHECK(arr_feat_val(fs1_u, @"ss01", &has) == 1 && has, "undeclared slot 1 combo=%d keeps ss01", combo);
+
+    NSArray<NSDictionary *> *fs17_u = build_face_feature_settings(17, false, true, false, nil, tab, prop, frac);
+    (void)arr_feat_val(fs17_u, @"liga", &has);
+    CHECK(!has, "undeclared slot 17 combo=%d must not emit liga in descriptor", combo);
+    (void)arr_feat_val(fs17_u, @"clig", &has);
+    CHECK(!has, "undeclared slot 17 combo=%d must not emit clig in descriptor", combo);
+    if (combo == 0) CHECK(fs17_u.count == 0, "undeclared slot 17 bare style & 8 descriptor must be empty");
+
+    // Verify real shaping matches reference descriptor (without liga/clig in font descriptor) + kCTLigatureAttributeName = @0
+    // for slotted faces (1 and 17) and unslotted system face (0).
+    int st_flags = 8 | (tab ? 32 : 0) | (prop ? 64 : 0) | (frac ? 128 : 0);
+    NSString *sample = @"office fifty flaws 0123 1/2";
+    unichar sbuf[64];
+    NSUInteger sn = sample.length;
+    [sample getCharacters:sbuf range:NSMakeRange(0, sn)];
+    int test_styles[2] = {(1 << 8) | st_flags, (17 << 8) | st_flags};
+    for (int ti = 0; ti < 2; ti++) {
+      int st = test_styles[ti];
+      int fid = face_id(st);
+      NSMutableArray *rfs = [NSMutableArray new];
+      if (fid == 1 || fid == 2) {
+        [rfs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"cv11", (__bridge id)kCTFontOpenTypeFeatureValue : @1}];
+        [rfs addObject:@{(__bridge id)kCTFontOpenTypeFeatureTag : @"ss01", (__bridge id)kCTFontOpenTypeFeatureValue : @1}];
+      }
+      if (tab) [rfs addObjectsFromArray:tabular_figures()];
+      if (prop) [rfs addObjectsFromArray:proportional_widths()];
+      if (frac) [rfs addObjectsFromArray:diagonal_fractions()];
+      NSMutableDictionary *rex = [NSMutableDictionary new];
+      if (rfs.count) rex[(__bridge id)kCTFontFeatureSettingsAttribute] = rfs;
+      CTFontDescriptorRef h = ctx_han_fallback(&main_ctx, 15.0, 400, false);
+      if (h) rex[(__bridge id)kCTFontCascadeListAttribute] = @[CFBridgingRelease(h)];
+      CTFontDescriptorRef base_d = (__bridge CTFontDescriptorRef)face_descs[fid][0];
+      CTFontDescriptorRef fd = rex.count ? CTFontDescriptorCreateCopyWithAttributes(base_d, (__bridge CFDictionaryRef)rex)
+                                         : (CTFontDescriptorRef)CFRetain(base_d);
+      CTFontRef ref_f = CTFontCreateWithFontDescriptor(fd, 15.0, NULL);
+      CFRelease(fd);
+      double got_out[4 * 64], ref_out[4 * 64];
+      int32_t kg = shape_line((moonbit_string_t)sbuf, (int32_t)sn, 15.0, 400, st, got_out, 64);
+      int32_t kr = shape_line_with_font_ref(sbuf, (int32_t)sn, ref_f, 15.0, 400, st, ref_out, 64);
+      CFRelease(ref_f);
+      CHECK(kg == kr, "style & 8 parity fid=%d combo=%d clusters %d != %d", fid, combo, kg, kr);
+      for (int32_t c = 0; c < kg && c < kr; c++) {
+        CHECK(fabs(got_out[c * 4 + 2] - ref_out[c * 4 + 2]) < 1e-6, "style & 8 parity fid=%d combo=%d adv %d: %.6f != %.6f",
+              fid, combo, c, got_out[c * 4 + 2], ref_out[c * 4 + 2]);
+      }
+    }
+  }
+  // Clear slot 1 to verify unslotted system face (face_id == 0) parity across style & 8 combinations.
+  mb_host_face_clear(1);
+  {
+    NSString *sample = @"office fifty flaws 0123 1/2";
+    unichar sbuf[64];
+    NSUInteger sn = sample.length;
+    [sample getCharacters:sbuf range:NSMakeRange(0, sn)];
+    for (int combo = 0; combo < 8; combo++) {
+      bool tab = (combo & 1) != 0, prop = (combo & 2) != 0, frac = (combo & 4) != 0;
+      int st = 8 | (tab ? 32 : 0) | (prop ? 64 : 0) | (frac ? 128 : 0);
+      CTFontRef ref_f = (tab && !prop && !frac) ? mb_platform_font(15.0, 400, 2) : mb_platform_font(15.0, 400, 0);
+      if (ref_f && (prop || frac)) {
+        NSMutableArray *rfs = [NSMutableArray new];
+        if (tab) [rfs addObjectsFromArray:tabular_figures()];
+        if (prop) [rfs addObjectsFromArray:proportional_widths()];
+        if (frac) [rfs addObjectsFromArray:diagonal_fractions()];
+        CTFontDescriptorRef rd = CTFontDescriptorCreateWithAttributes(
+            (__bridge CFDictionaryRef)@{(__bridge id)kCTFontFeatureSettingsAttribute : rfs});
+        CTFontRef rt = CTFontCreateCopyWithAttributes(ref_f, 0.0, NULL, rd);
+        CFRelease(rd);
+        if (rt) {
+          CFRelease(ref_f);
+          ref_f = rt;
+        }
+      }
+      double got_out[4 * 64], ref_out[4 * 64];
+      int32_t kg = shape_line((moonbit_string_t)sbuf, (int32_t)sn, 15.0, 400, st, got_out, 64);
+      int32_t kr = shape_line_with_font_ref(sbuf, (int32_t)sn, ref_f, 15.0, 400, st, ref_out, 64);
+      CFRelease(ref_f);
+      CHECK(kg == kr, "unslotted style & 8 parity combo=%d clusters %d != %d", combo, kg, kr);
+      for (int32_t c = 0; c < kg && c < kr; c++) {
+        CHECK(fabs(got_out[c * 4 + 2] - ref_out[c * 4 + 2]) < 1e-6, "unslotted style & 8 parity combo=%d adv %d: %.6f != %.6f",
+              combo, c, got_out[c * 4 + 2], ref_out[c * 4 + 2]);
+      }
+    }
+    CHECK(face_family(1, @"Helvetica Neue"), "re-add slot 1");
+  }
+
+  // Undeclared slot 1 carries cv11=1 and ss01=1 defaults.
+  NSArray<NSDictionary *> *fs1 =
+      build_face_feature_settings(1, false, false, face_feat_set[1], face_feats[1], false, false, false);
+  v = arr_feat_val(fs1, @"cv11", &has);
+  CHECK(has && v == 1, "slot 1 undeclared cv11: has=%d v=%d", has, v);
+  v = arr_feat_val(fs1, @"ss01", &has);
+  CHECK(has && v == 1, "slot 1 undeclared ss01: has=%d v=%d", has, v);
+
+  // Declared empty clears slot 1 defaults and invalidates caches.
+  int gen = generation;
+  uint32_t *sb = NULL;
+  moonbit_string_t empty = mb_str(@"", &sb);
+  mb_host_face_set_features(1, 1, empty);
+  free(sb);
+  CHECK(generation != gen, "slot 1 face_set_features must bump generation");
+  fs1 = build_face_feature_settings(1, false, false, face_feat_set[1], face_feats[1], false, false, false);
+  (void)arr_feat_val(fs1, @"cv11", &has);
+  CHECK(!has, "slot 1 declared empty must clear cv11");
+  (void)arr_feat_val(fs1, @"ss01", &has);
+  CHECK(!has, "slot 1 declared empty must clear ss01");
+
+  // Priority: declared liga=1/calt=1/tnum=0/kern=0 overridden by face_set_ligatures(false) and run style bits (8/32/64/128), while declared kern=0 is respected.
+  int fg = face_gen[17];
+  gen = generation;
+  moonbit_string_t spec = mb_str(@"calt=1,clig=1,frac=0,kern=0,liga=1,pwid=0,tnum=0,zero=1", &sb);
+  mb_host_face_set_features(17, 1, spec);
+  free(sb);
+  CHECK(generation == gen && face_gen[17] == fg + 1, "try slot 17 features must only bump face_gen[17]");
+  NSArray<NSDictionary *> *fs17_run =
+      build_face_feature_settings(17, false, true, face_feat_set[17], face_feats[17], true, true, true);
+  CHECK(arr_feat_val(fs17_run, @"liga", &has) == 0 && has, "style & 8 overrides declared liga=1");
+  CHECK(arr_feat_val(fs17_run, @"clig", &has) == 0 && has, "style & 8 overrides declared clig=1");
+  CHECK(arr_feat_val(fs17_run, @"tnum", &has) == 1 && has, "style & 32 overrides declared tnum=0");
+  CHECK(arr_feat_val(fs17_run, @"pwid", &has) == 1 && has, "style & 64 overrides declared pwid=0");
+  CHECK(arr_feat_val(fs17_run, @"frac", &has) == 1 && has, "style & 128 overrides declared frac=0");
+  CHECK(arr_feat_val(fs17_run, @"zero", &has) == 1 && has, "declared zero=1 preserved");
+  CHECK(arr_feat_val(fs17_run, @"kern", &has) == 0 && has, "declared kern=0 preserved under pwid");
+
+  mb_host_face_set_ligatures(17, 0);
+  NSArray<NSDictionary *> *fs17_nl =
+      build_face_feature_settings(17, face_no_lig[17], false, face_feat_set[17], face_feats[17], false, false, false);
+  CHECK(arr_feat_val(fs17_nl, @"calt", &has) == 0 && has, "no_lig overrides declared calt=1");
+  CHECK(arr_feat_val(fs17_nl, @"liga", &has) == 0 && has, "no_lig overrides declared liga=1");
+  CHECK(arr_feat_val(fs17_nl, @"clig", &has) == 0 && has, "no_lig overrides declared clig=1");
+
+  // End-to-end shaping check: declared liga=0 matches style & 8 on Georgia "office fifty flaws".
+  mb_host_face_set_ligatures(17, 1);
+  moonbit_string_t liga_off = mb_str(@"liga=0,clig=0", &sb);
+  mb_host_face_set_features(17, 1, liga_off);
+  free(sb);
+  NSString *s = @"office fifty flaws";
+  unichar buf[64];
+  NSUInteger n = s.length;
+  [s getCharacters:buf range:NSMakeRange(0, n)];
+  double off[4 * 64], nolig[4 * 64];
+  int32_t k_off = shape_line((moonbit_string_t)buf, (int32_t)n, 15.0, 400, 17 << 8, off, 64);
+  int32_t k_8 = shape_line((moonbit_string_t)buf, (int32_t)n, 15.0, 400, (17 << 8) | 8, nolig, 64);
+  CHECK(k_off == k_8, "declared liga=0 clusters %d != style & 8 clusters %d", k_off, k_8);
+  for (int32_t c = 0; c < k_off && c < k_8; c++) {
+    CHECK(fabs(off[c * 4 + 2] - nolig[c * 4 + 2]) < 1e-6, "declared liga=0 adv %d: %.6f != %.6f", c, off[c * 4 + 2],
+          nolig[c * 4 + 2]);
+  }
+
+  // Declared frac=1 must bypass mono_ascii and tab_num probes just like style & 128; frac=0 must not.
+  {
+    NSString *frac_s = @"1/2";
+    unichar fbuf[8];
+    [frac_s getCharacters:fbuf range:NSMakeRange(0, frac_s.length)];
+    double fout[4 * 8];
+    moonbit_string_t frac_on_s = mb_str(@"frac=1", &sb);
+    mb_host_face_set_features(17, 1, frac_on_s);
+    free(sb);
+    CHECK(face_feat_frac[17], "frac=1 sets face_feat_frac");
+    int st_mono = (17 << 8) | 2;
+    int st_tab = (17 << 8) | 32;
+    shape_line((moonbit_string_t)fbuf, (int32_t)frac_s.length, 15.0, 400, st_mono, fout, 8);
+    CHECK(ctx_font_entry_for(&main_ctx, 15.0, 400, st_mono)->feat_frac, "font_entry records feat_frac for mono");
+    CHECK(ctx_bmp_for(&main_ctx, 15.0, 400, st_mono)->mono_ascii_state == 0,
+          "declared frac=1 must skip probe_mono_ascii");
+    shape_line((moonbit_string_t)fbuf, (int32_t)frac_s.length, 15.0, 400, st_tab, fout, 8);
+    CHECK(ctx_font_entry_for(&main_ctx, 15.0, 400, st_tab)->feat_frac, "font_entry records feat_frac for tab");
+    CHECK(ctx_bmp_for(&main_ctx, 15.0, 400, st_tab)->tab_num_state == 0,
+          "declared frac=1 must skip probe_tab_num");
+    moonbit_string_t frac_off_s = mb_str(@"frac=0", &sb);
+    mb_host_face_set_features(17, 1, frac_off_s);
+    free(sb);
+    CHECK(!face_feat_frac[17], "frac=0 clears face_feat_frac");
+    shape_line((moonbit_string_t)fbuf, (int32_t)frac_s.length, 15.0, 400, st_mono, fout, 8);
+    CHECK(ctx_bmp_for(&main_ctx, 15.0, 400, st_mono)->mono_ascii_state != 0,
+          "declared frac=0 allows probe_mono_ascii");
+    shape_line((moonbit_string_t)fbuf, (int32_t)frac_s.length, 15.0, 400, st_tab, fout, 8);
+    CHECK(ctx_bmp_for(&main_ctx, 15.0, 400, st_tab)->tab_num_state != 0,
+          "declared frac=0 allows probe_tab_num");
+  }
+
+  mb_host_face_clear(17);
+  mb_host_face_clear(1);
+  CHECK(!face_feat_set[17] && !face_feat_set[1], "face_clear resets face_feat_set");
+  CHECK(!face_feat_frac[17] && !face_feat_frac[1], "face_clear resets face_feat_frac");
+  printf("face_features: ok\n");
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -3219,6 +3440,7 @@ int main(void) {
     unit_fastpath();
     named_face_fastpath();
     face_slots();
+    face_features();
     face_fallback_chain();
     fractions();
     tabular_fastpath();

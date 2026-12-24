@@ -870,6 +870,9 @@ let face_cjk : FixedArray[CjkSlotState] = collections::fixed_array_makei(hostapi
 let faces_no_lig : FixedArray[Bool] = FixedArray::make(hostapi::faces_most, false)
 
 // invar-process-global: process-wide shared runtime state
+let faces_features : FixedArray[Option[String]] = FixedArray::make(hostapi::faces_most, Option::None)
+
+// invar-process-global: process-wide shared runtime state
 let faces_fallback : FixedArray[Int] = FixedArray::make(hostapi::faces_most, 0)
 
 // invar-process-global: scratch of mono_cell_width's probe (never text_cache's buffer: shape_made fills that)

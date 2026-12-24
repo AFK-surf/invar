@@ -382,6 +382,23 @@ class TestInvarShotPreviewUnit(unittest.TestCase):
         self.assertIn("bytes(128 B, face=2, weight=500)", msg)
         self.assertIn("fallback font", msg)
         self.assertIn("do not use this image for visual comparison", msg)
+        feat_msg = INVAR_MOD._format_font_entry({
+            "kind": "family",
+            "face": 1,
+            "name": "Inter",
+            "features_declared": True,
+            "features": "",
+        })
+        self.assertIn("features=none", feat_msg)
+        feat_msg2 = INVAR_MOD._format_font_entry({
+            "kind": "path",
+            "face": 1,
+            "name": "Inter.ttf",
+            "weight": 400,
+            "features_declared": False,
+            "features": "cv11=1,ss01=1",
+        })
+        self.assertIn("features=cv11=1,ss01=1", feat_msg2)
 
     def _write_mock_shot_bin(self, path, body):
         with open(path, "w", encoding="utf-8") as f:

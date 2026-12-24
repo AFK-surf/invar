@@ -42,6 +42,7 @@ fn es_patch_native_host(cur : hostapi::Host) -> Unit {
   cur.face_clear = native.face_clear
   cur.face_add_family = native.face_add_family
   cur.face_set_ligatures = native.face_set_ligatures
+  cur.face_set_features = native.face_set_features
   cur.face_set_fallback = native.face_set_fallback
   cur.set_host_autospace = native.set_host_autospace
   cur.word_at = native.word_at
@@ -1210,12 +1211,12 @@ test "unit_effects_showcase_scene4_failed_pipeline_does_not_retry_each_frame" {
           if desc.length() > entries_bytes + 32 {
             let entries_off = desc.length() - entries_bytes
             let vs_ok = es_bytes_read_u32_le(desc, entries_off) == vs_len &&
-              es_bytes_eq_ascii_at(desc, entries_off + 4, vs)
+            es_bytes_eq_ascii_at(desc, entries_off + 4, vs)
             let fs_off = entries_off + 4 + vs_len
             let fs_ok = es_bytes_read_u32_le(desc, fs_off) == fs_len &&
-              es_bytes_eq_ascii_at(desc, fs_off + 4, fs)
+            es_bytes_eq_ascii_at(desc, fs_off + 4, fs)
             let src_ok = es_bytes_contains_ascii(desc, "cbuffer Uniforms : register(b0)") &&
-              es_bytes_contains_ascii(desc, "float4 hair_fs(VOut v) : SV_Target")
+            es_bytes_contains_ascii(desc, "float4 hair_fs(VOut v) : SV_Target")
             if vs_ok && fs_ok && src_ok {
               saw_hlsl_tail.v = true
             }

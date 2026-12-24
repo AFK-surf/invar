@@ -1,6 +1,7 @@
 ///|
-/// What Inter (4.001, the face the hosts are given as the app's: web/inter.woff2, with its cv11 and ss01 as every host
-/// sets them, no tnum) measures each printable ASCII letter (U+0020 to U+007E, `c - 32`) at weight 400 and at 700, in
+/// What Inter (4.001, the face the hosts are given as the app's: web/inter.woff2, with cv11 and ss01 enabled on
+/// Apple, Windows, and Web hosts when no slot features are declared; Linux and Android apply none by default, no tnum)
+/// measures each printable ASCII letter (U+0020 to U+007E, `c - 32`) at weight 400 and at 700, in
 /// ems: Core Text's advances at 12pt (optical size 14, the axis's least, as at every size to 14pt; Core Text sets larger
 /// words at their own optical size, narrower: 4.5% at 24pt, 8% from 32pt, so these read them wider than drawn). Its
 /// widths between 400 and 700 are a straight line between the two (500 and 600 measured on it to 1e-4 em), so a

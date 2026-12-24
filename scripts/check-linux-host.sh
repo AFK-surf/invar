@@ -456,6 +456,7 @@ REQUIRED_SYMS=(
   # GIO launch context
   mb_linux_stream_tick
   mb_host_face_set_ligatures
+  mb_host_face_set_features
   mb_host_face_set_fallback
   mb_host_local_font_info
   mb_host_local_font_families

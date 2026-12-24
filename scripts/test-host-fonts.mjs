@@ -827,3 +827,38 @@ test('faceSetFallback after an explicit CJK companion: the face (its companion w
   assert.match(last(), /"mbface3", ui-monospace/, `face 3 then the system's: ${last()}`);
   assert.equal(cjk3().length, companions, 'face 3\'s CJK companion kept');
 });
+
+test('faceSetFeatures: defaults on slots 1/2, empty disables defaults, noLig and tab/narrow override, faceClear resets', async () => {
+  const { H, fonts } = makeHost(tabularMeasure);
+  await H.faceAddAsync(1, new ArrayBuffer(8), 400);
+  await H.faceAddAsync(3, new ArrayBuffer(8), 400);
+  const featsOf = (fam) => {
+    const f = fonts.find((x) => x.family === fam);
+    return f && f.desc.featureSettings ? f.desc.featureSettings : '';
+  };
+  assert.match(featsOf('mbface1'), /"cv11" 1/, 'slot 1 default cv11');
+  assert.match(featsOf('mbface1'), /"ss01" 1/, 'slot 1 default ss01');
+  assert.equal(featsOf('mbface3'), '', 'slot 3 has no default features');
+
+  // declared=1, spec="" disables cv11/ss01 on slot 1.
+  H.faceSetFeatures(1, 1, '');
+  await settle();
+  assert.equal(featsOf('mbface1'), '', 'empty declared disables slot 1 defaults');
+  assert.equal(featsOf('mbface1t'), '"tnum" 1', 'tab copy keeps tnum without cv11/ss01');
+
+  // declared=1 with liga=1,tnum=0; faceSetLigatures(false) overrides liga/calt/clig; tab copy overrides tnum=1.
+  H.faceSetFeatures(1, 1, 'calt=1,liga=1,tnum=0,zero=1');
+  await settle();
+  assert.equal(featsOf('mbface1'), '"calt" 1, "liga" 1, "tnum" 0, "zero" 1', 'declared applied');
+  assert.equal(featsOf('mbface1t'), '"calt" 1, "liga" 1, "tnum" 1, "zero" 1', 'tab copy overrides tnum=0');
+
+  H.faceSetLigatures(1, false);
+  await settle();
+  assert.equal(featsOf('mbface1'), '"calt" 0, "liga" 0, "tnum" 0, "zero" 1, "clig" 0', 'noLig overrides calt/liga/clig');
+
+  // Clearing slot 1 resets both features and noLig back to undeclared defaults.
+  H.faceClear(1);
+  await H.faceAddAsync(1, new ArrayBuffer(8), 400);
+  assert.match(featsOf('mbface1'), /"cv11" 1/, 'faceClear restores undeclared default cv11');
+  assert.doesNotMatch(featsOf('mbface1'), /"zero"/, 'faceClear drops declared zero');
+});

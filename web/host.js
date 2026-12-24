@@ -17451,8 +17451,8 @@ void main() {
   // `faces`: which faces are loaded so (true: drawn with; false: being loaded; null: none of its files would load so,
   // its digits kept one width by hand, tabShift). `cjk`: each face's CJK companions loaded so (tabCjkOnce).
   const TAB_COPIES = [
-    { suffix: 't', feats: '"tnum" 1', kind: 2, faces: new Map(), cjk: new Map() },
-    { suffix: 'tn', feats: '"tnum" 1, "pwid" 1', kind: 3, faces: new Map(), cjk: new Map() },
+    { suffix: 't', feats: '"tnum" 1', featsCsv: 'tnum=1', kind: 2, faces: new Map(), cjk: new Map() },
+    { suffix: 'tn', feats: '"tnum" 1, "pwid" 1', featsCsv: 'tnum=1,pwid=1', kind: 3, faces: new Map(), cjk: new Map() },
   ];
   const tabCopy = (style) => TAB_COPIES[style & 64 ? 1 : 0];
   // whether a style is set in its face's tabular copy: else its digits made one width by hand (shape's tabW,
@@ -17465,7 +17465,9 @@ void main() {
   };
   const tabDescriptors = (face, weight, tab) => {
     const d = faceDescriptors(face, weight);
-    d.featureSettings = d.featureSettings ? `${d.featureSettings}, ${tab.feats}` : tab.feats;
+    const merged = mergeFeatureSettings(faceFeatureList(face), tab.featsCsv);
+    if (merged) d.featureSettings = merged;
+    else delete d.featureSettings;
     return d;
   };
   const tabFontFace = (face, entry, tab) => {
@@ -17575,7 +17577,9 @@ void main() {
     let added = false;
     const loads = entries.map((entry) => {
       const d = faceDescriptors(face, entry.weight);
-      d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
+      const merged = mergeFeatureSettings(faceFeatureList(face), 'pwid=1');
+      if (merged) d.featureSettings = merged;
+      else delete d.featureSettings;
       const ff = madeFace(`mbface${face}n`, entry.src, d);
       return ff.load().then(() => {
         if (installEntryFace(face, entry, 1, ff, gen, ligGen)) {
@@ -17701,6 +17705,32 @@ void main() {
   const faceLigGen = new Map();
   const faceKeyGen = new Map();
   const faceNoLig = new Set();
+  const faceFeats = new Map();
+  const otFeatureUpsert = (list, tag, val) => {
+    for (let i = 0; i < list.length; i++) {
+      if (list[i][0] === tag) {
+        list[i][1] = val;
+        return;
+      }
+    }
+    list.push([tag, val]);
+  };
+  const otFeatureParseCsv = (list, spec) => {
+    if (!spec) return;
+    for (const part of String(spec).split(',')) {
+      const eq = part.indexOf('=');
+      if (eq !== 4 || eq + 1 >= part.length) continue;
+      const val = Number(part.slice(eq + 1));
+      if (!Number.isInteger(val)) continue;
+      otFeatureUpsert(list, part.slice(0, 4), val);
+    }
+  };
+  const otFeatureFormatCss = (list) => list.map(([tag, val]) => `"${tag}" ${val}`).join(', ');
+  const mergeFeatureSettings = (baseList, extraCsv) => {
+    const out = baseList.map(([tag, val]) => [tag, val]);
+    otFeatureParseCsv(out, extraCsv);
+    return otFeatureFormatCss(out);
+  };
   const nextFaceCancelGen = (face) => {
     const g = (faceCancelGen.get(face) || 0) + 1;
     faceCancelGen.set(face, g);
@@ -17751,15 +17781,28 @@ void main() {
     document.fonts.add(ff);
     return true;
   };
-  // a face's descriptors: its weight (0: variable, all of them); the words' faces (1, 2) with Inter's single-storey a and
-  // open digits, as the Mac's host sets them (apple_text.m face_font: cv11, ss01; a face without them is as it is)
+  // Priority (low -> high): host default (cv11=1, ss01=1 on slots 1/2 when undeclared) -> declared slot features ->
+  // explicit faceSetLigatures(false) (calt=0, liga=0, clig=0).
+  const faceFeatureList = (face) => {
+    const list = [];
+    if (faceFeats.has(face)) {
+      otFeatureParseCsv(list, faceFeats.get(face));
+    } else if (face === 1 || face === 2) {
+      otFeatureUpsert(list, 'cv11', 1);
+      otFeatureUpsert(list, 'ss01', 1);
+    }
+    if (faceNoLig.has(face)) {
+      otFeatureUpsert(list, 'calt', 0);
+      otFeatureUpsert(list, 'liga', 0);
+      otFeatureUpsert(list, 'clig', 0);
+    }
+    return list;
+  };
   const faceDescriptors = (face, weight) => {
-    const feats = [];
-    if (face === 1 || face === 2) feats.push('"cv11" 1, "ss01" 1');
-    if (faceNoLig.has(face)) feats.push('"calt" 0, "liga" 0, "clig" 0');
+    const feats = otFeatureFormatCss(faceFeatureList(face));
     return {
       weight: weight ? String(weight) : '1 1000',
-      ...(feats.length ? { featureSettings: feats.join(', ') } : {}),
+      ...(feats ? { featureSettings: feats } : {}),
     };
   };
   // a face's file (`src`: a CSS url() or the file's bytes), for a weight (0: variable, all of them): drawn in once the
@@ -17842,15 +17885,9 @@ void main() {
     if (!faceTaken(face)) return Promise.resolve(false);
     return faceLoad(face, typeof srcOrData === 'string' ? `url(${JSON.stringify(srcOrData)})` : srcOrData, weight);
   };
-  // Per-face ligature toggle via FontFace featureSettings ("calt" 0, "liga" 0, "clig" 0): preloads replacement primary
-  // FontFaces per registered entry (regular + narrow if active) and installs monotonically via installEntryFace
-  // (preserving registration order via repinOrder, keeping mid-flight added entries and fallback entries on rejection).
-  H.faceSetLigatures = (face, on) => {
-    if (!(face > 0 && face < 32)) return;
-    const noLig = !on;
-    if (faceNoLig.has(face) === noLig) return;
-    if (noLig) faceNoLig.add(face);
-    else faceNoLig.delete(face);
+  // Preload replacement primary/narrow/tab FontFaces for `face` after its ligature or OpenType feature settings change
+  // and install them monotonically via installEntryFace.
+  const faceReloadForFeatures = (face) => {
     const files = faceFiles.get(face);
     if (!files || !files.length || typeof FontFace !== 'function') return;
     const gen = faceCancelGen.get(face) || 0;
@@ -17893,7 +17930,9 @@ void main() {
     if (hasNarrow) {
       for (const entry of snap) {
         const d = faceDescriptors(face, entry.weight);
-        d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
+        const merged = mergeFeatureSettings(faceFeatureList(face), 'pwid=1');
+        if (merged) d.featureSettings = merged;
+        else delete d.featureSettings;
         let ff;
         try {
           ff = madeFace(`mbface${face}n`, entry.src, d);
@@ -17934,6 +17973,23 @@ void main() {
       textChanged();
       H.requestFrame();
     });
+  };
+  H.faceSetLigatures = (face, on) => {
+    if (!(face > 0 && face < 32)) return;
+    const noLig = !on;
+    if (faceNoLig.has(face) === noLig) return;
+    if (noLig) faceNoLig.add(face);
+    else faceNoLig.delete(face);
+    faceReloadForFeatures(face);
+  };
+  H.faceSetFeatures = (face, declared, spec) => {
+    if (!(face > 0 && face < 32)) return;
+    const nextSet = Boolean(declared);
+    const nextSpec = nextSet ? String(spec || '') : '';
+    if (faceFeats.has(face) === nextSet && (!nextSet || faceFeats.get(face) === nextSpec)) return;
+    if (nextSet) faceFeats.set(face, nextSpec);
+    else faceFeats.delete(face);
+    faceReloadForFeatures(face);
   };
   // What face `face` falls back to for a character it has none of (@hostapi.face_set_fallback): `fallback` another
   // face (1..31), or 0 for none; what was shaped in `face` (and what falls back to it) shaped again.
@@ -18028,6 +18084,7 @@ void main() {
     nextFaceKeyGen(face);
     const prevFiles = faceFiles.get(face);
     faceNoLig.delete(face);
+    faceFeats.delete(face);
     faceFiles.delete(face);
     if (prevFiles) {
       for (const entry of prevFiles) {

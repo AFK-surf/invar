@@ -424,6 +424,11 @@ static struct {
   WCHAR family[128];
   bool system;  // a family installed here (mb_host_face_add_family): the system's collection, no files of its own
   bool no_lig;  // programming/contextual ligatures disabled on this slot
+  bool feat_set;  // declared slot OpenType features override host defaults (cv11/ss01 on slots 1/2)
+  bool feat_frac;  // true when declared slot features set OpenType 'frac' to a non-zero value
+  char *feat_spec;  // UTF-8 canonical CSV "tag=val,..." (NULL or "" when empty)
+  uint32_t custom_typo_ready;  // bitmask of cached custom_typo[0..31] entries
+  IDWriteTypography *custom_typo[32];  // indexed by (style&8)|tnum|pwid|no_lig|frac
   // the face it falls back to for a character it has none of (mb_host_face_set_fallback), 0 none
   int fallback;
   // (its own: made where a face falls back to this one, build_face_fallback) the fallback a face falling back to this
@@ -595,10 +600,21 @@ static void face_files_free(int f) {
 
 extern "C" void mb_host_face_clear(int32_t f) {
   if (f <= 0 || f >= MB_FACES) return;
+  IDWriteTypography *old_typos[32] = {};
   AcquireSRWLockExclusive(&key_lock);
   faces[f].no_lig = false;
+  bool had_feats = faces[f].feat_set;
+  char *old_spec = faces[f].feat_spec;
+  faces[f].feat_set = false;
+  faces[f].feat_frac = false;
+  faces[f].feat_spec = NULL;
+  faces[f].custom_typo_ready = 0;
+  for (int i = 0; i < 32; i++) {
+    old_typos[i] = faces[f].custom_typo[i];
+    faces[f].custom_typo[i] = NULL;
+  }
   bool loaded = face_has(f);
-  bool had = loaded || faces[f].fallback != 0;
+  bool had = loaded || had_feats || faces[f].fallback != 0;
   IDWriteFontCollection1 *old = NULL;
   IDWriteFontFallback *old_fb = faces[f].as_fallback;
   faces[f].as_fallback = NULL;
@@ -610,6 +626,10 @@ extern "C" void mb_host_face_clear(int32_t f) {
   }
   if (had) face_changed_locked(f);
   ReleaseSRWLockExclusive(&key_lock);
+  free(old_spec);
+  for (int i = 0; i < 32; i++) {
+    if (old_typos[i]) old_typos[i]->Release();
+  }
   if (old_fb) old_fb->Release();
   if (!had) return;
   face_files_free(f);
@@ -625,6 +645,50 @@ extern "C" void mb_host_face_set_ligatures(int32_t f, int32_t on) {
   faces[f].no_lig = no_lig;
   face_changed_locked(f);
   ReleaseSRWLockExclusive(&key_lock);
+  face_changed_after();
+}
+
+static bool win_ot_spec_has_frac(const char *spec);
+
+extern "C" void mb_host_face_set_features(int32_t f, int32_t declared, moonbit_string_t spec) {
+  if (f <= 0 || f >= MB_FACES) return;
+  bool next_set = declared != 0;
+  char *next_spec = NULL;
+  if (next_set) {
+    int len = spec ? Moonbit_array_length(spec) : 0;
+    next_spec = (char *)malloc((size_t)len + 1);
+    if (!next_spec) return;
+    for (int i = 0; i < len; i++) {
+      uint16_t ch = spec[i];
+      next_spec[i] = (ch >= 0x20 && ch <= 0x7E) ? (char)ch : '?';
+    }
+    next_spec[len] = 0;
+  }
+  bool next_frac = next_set && win_ot_spec_has_frac(next_spec);
+  IDWriteTypography *old_typos[32] = {};
+  AcquireSRWLockExclusive(&key_lock);
+  bool same = faces[f].feat_set == next_set &&
+              (!next_set || strcmp(faces[f].feat_spec ? faces[f].feat_spec : "", next_spec ? next_spec : "") == 0);
+  if (same) {
+    ReleaseSRWLockExclusive(&key_lock);
+    free(next_spec);
+    return;
+  }
+  char *old_spec = faces[f].feat_spec;
+  faces[f].feat_set = next_set;
+  faces[f].feat_frac = next_frac;
+  faces[f].feat_spec = next_spec;
+  faces[f].custom_typo_ready = 0;
+  for (int i = 0; i < 32; i++) {
+    old_typos[i] = faces[f].custom_typo[i];
+    faces[f].custom_typo[i] = NULL;
+  }
+  face_changed_locked(f);
+  ReleaseSRWLockExclusive(&key_lock);
+  free(old_spec);
+  for (int i = 0; i < 32; i++) {
+    if (old_typos[i]) old_typos[i]->Release();
+  }
   face_changed_after();
 }
 
@@ -1014,9 +1078,144 @@ static IDWriteTypography *typography_locked(int k) {
   return t;
 }
 
+struct WinOtFeat {
+  DWRITE_FONT_FEATURE_TAG tag;
+  UINT32 val;
+};
+
+static void win_ot_upsert(WinOtFeat **arr, int *n, int *cap, DWRITE_FONT_FEATURE_TAG tag, UINT32 val) {
+  for (int i = 0; i < *n; i++) {
+    if ((*arr)[i].tag == tag) {
+      (*arr)[i].val = val;
+      return;
+    }
+  }
+  if (*n == *cap) {
+    int ncap = *cap ? (*cap * 2) : 16;
+    WinOtFeat *grown = (WinOtFeat *)realloc(*arr, sizeof(WinOtFeat) * (size_t)ncap);
+    if (!grown) return;
+    *arr = grown;
+    *cap = ncap;
+  }
+  (*arr)[*n].tag = tag;
+  (*arr)[*n].val = val;
+  (*n)++;
+}
+
+static bool win_ot_has_tag(const WinOtFeat *arr, int n, DWRITE_FONT_FEATURE_TAG tag) {
+  for (int i = 0; i < n; i++) {
+    if (arr[i].tag == tag) return true;
+  }
+  return false;
+}
+
+static void win_ot_parse_csv(WinOtFeat **arr, int *n, int *cap, const char *spec) {
+  if (!spec || !spec[0]) return;
+  const char *p = spec;
+  while (*p) {
+    const char *comma = strchr(p, ',');
+    size_t len = comma ? (size_t)(comma - p) : strlen(p);
+    if (len > 5 && p[4] == '=') {
+      char num[32];
+      size_t nlen = len - 5;
+      if (nlen > 0 && nlen < sizeof(num)) {
+        memcpy(num, p + 5, nlen);
+        num[nlen] = 0;
+        char *end = NULL;
+        long v = strtol(num, &end, 10);
+        if (end && *end == 0 && v >= 0) {
+          DWRITE_FONT_FEATURE_TAG tag =
+              (DWRITE_FONT_FEATURE_TAG)DWRITE_MAKE_OPENTYPE_TAG(p[0], p[1], p[2], p[3]);
+          win_ot_upsert(arr, n, cap, tag, (UINT32)v);
+        }
+      }
+    }
+    if (!comma) break;
+    p = comma + 1;
+  }
+}
+
+static bool win_ot_spec_has_frac(const char *spec) {
+  WinOtFeat *feats = NULL;
+  int n = 0, cap = 0;
+  win_ot_parse_csv(&feats, &n, &cap, spec);
+  bool has_frac = false;
+  for (int i = 0; i < n; i++) {
+    if (feats[i].tag == DWRITE_FONT_FEATURE_TAG_FRACTIONS && feats[i].val != 0) {
+      has_frac = true;
+      break;
+    }
+  }
+  free(feats);
+  return has_frac;
+}
+
+static int custom_typography_mask(int style, bool no_lig) {
+  return ((style & 8) ? 1 : 0) | ((style & 32) ? 2 : 0) | ((style & 64) ? 4 : 0) | (no_lig ? 8 : 0) |
+         ((style & 128) ? 16 : 0);
+}
+
+// (key_lock held) per-slot typography when `faces[face].feat_set` is true; `*has_typo` says whether non-NULL is needed.
+static IDWriteTypography *custom_typography_locked(int face, int style, bool no_lig, bool *has_typo) {
+  int m = custom_typography_mask(style, no_lig);
+  uint32_t bit = 1u << m;
+  if (faces[face].custom_typo_ready & bit) {
+    IDWriteTypography *have = faces[face].custom_typo[m];
+    *has_typo = have != NULL;
+    return have;
+  }
+  WinOtFeat *feats = NULL;
+  int n = 0, cap = 0;
+  win_ot_parse_csv(&feats, &n, &cap, faces[face].feat_spec);
+  bool user_kern = win_ot_has_tag(feats, n, DWRITE_FONT_FEATURE_TAG_KERNING);
+  if (m & 8) {
+    win_ot_upsert(&feats, &n, &cap, DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES, 0);
+    win_ot_upsert(&feats, &n, &cap, DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 0);
+    win_ot_upsert(&feats, &n, &cap, DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, 0);
+  } else if (m & 1) {
+    win_ot_upsert(&feats, &n, &cap, DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 0);
+    win_ot_upsert(&feats, &n, &cap, DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, 0);
+  }
+  if (m & 2) {
+    win_ot_upsert(&feats, &n, &cap, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1);
+    if (!user_kern) win_ot_upsert(&feats, &n, &cap, DWRITE_FONT_FEATURE_TAG_KERNING, 1);
+  }
+  if (m & 4) {
+    win_ot_upsert(&feats, &n, &cap, DWRITE_FONT_FEATURE_TAG_PROPORTIONAL_WIDTHS, 1);
+    if (!user_kern) win_ot_upsert(&feats, &n, &cap, DWRITE_FONT_FEATURE_TAG_KERNING, 1);
+  }
+  if (m & 16) win_ot_upsert(&feats, &n, &cap, DWRITE_FONT_FEATURE_TAG_FRACTIONS, 1);
+  if (n == 0) {
+    free(feats);
+    faces[face].custom_typo[m] = NULL;
+    faces[face].custom_typo_ready |= bit;
+    *has_typo = false;
+    return NULL;
+  }
+  IDWriteTypography *t = NULL;
+  if (!dw_made() || FAILED(dw->CreateTypography(&t)) || !t) {
+    free(feats);
+    *has_typo = true;
+    return NULL;
+  }
+  for (int i = 0; i < n; i++) t->AddFontFeature({feats[i].tag, feats[i].val});
+  free(feats);
+  faces[face].custom_typo[m] = t;
+  faces[face].custom_typo_ready |= bit;
+  *has_typo = true;
+  return t;
+}
+
 // the typography of a style's features (NULL: none, the font's own; the frames' thread's: the faces as they are now)
 static IDWriteTypography *typography_for(int style) {
   int face = face_id(style);
+  if (face > 0 && faces[face].feat_set) {
+    bool has_typo = false;
+    AcquireSRWLockExclusive(&key_lock);
+    IDWriteTypography *t = custom_typography_locked(face, style, faces[face].no_lig, &has_typo);
+    ReleaseSRWLockExclusive(&key_lock);
+    return t;
+  }
   int k = typography_kind(style, face, faces[face].no_lig);
   if (!k) return NULL;
   IDWriteTypography *t = typographies[k].load(std::memory_order_acquire);
@@ -2236,7 +2435,8 @@ extern "C" int32_t mb_host_shape(moonbit_string_t text, double size, int32_t wei
     }
   }
   bool all_ascii_nl = !has_ui_punct && !has_han && !has_cjk_punct && !has_other;
-  bool allow_mono = (style & 128) == 0;
+  int face = face_id(style);
+  bool allow_mono = (style & 128) == 0 && !(face > 0 && faces[face].feat_frac);
 
   // Delay probing until a font is genuinely warm (6 calls for mono ASCII, 16 calls for proportional) so cold startup
   // across dozens of short-lived headings/labels pays zero probe overhead.
@@ -4512,6 +4712,7 @@ extern "C" int32_t mb_host_ref_frame(moonbit_string_t name) {
 static void ctx_formats_free(ShapeCtx *c) {
   for (int i = 0; i < c->n_fmts; i++) {
     c->fmts[i].f->Release();
+    if (c->fmts[i].typo) c->fmts[i].typo->Release();
     if (c->fmts[i].fb) c->fmts[i].fb->Release();
   }
   c->n_fmts = 0;
@@ -4539,14 +4740,23 @@ static const CtxFormat *ctx_format(ShapeCtx *c, const shape_guard *g, double siz
   bool system = faces[face].system;
   IDWriteFontCollection1 *fc = faces[face].fc;
   if (fc) fc->AddRef();
-  int kind = typography_kind(style, face, faces[face].no_lig);
-  IDWriteTypography *typo = kind ? typography_locked(kind) : NULL;
+  bool need_typo = false;
+  IDWriteTypography *typo = NULL;
+  if (face > 0 && faces[face].feat_set) {
+    typo = custom_typography_locked(face, style, faces[face].no_lig, &need_typo);
+  } else {
+    int kind = typography_kind(style, face, faces[face].no_lig);
+    need_typo = kind != 0;
+    typo = kind ? typography_locked(kind) : NULL;
+  }
+  if (typo) typo->AddRef();
   int fg = face_gen[face];
   IDWriteFontFallback *fb = fallback_for_locked(style);
   ReleaseSRWLockExclusive(&key_lock);
-  IDWriteTextFormat *f = (!kind || typo) ? format_make(size, weight, style, face, family, system, fc) : NULL;
+  IDWriteTextFormat *f = (!need_typo || typo) ? format_make(size, weight, style, face, family, system, fc) : NULL;
   if (fc) fc->Release();
   if (!f) {
+    if (typo) typo->Release();
     if (fb) fb->Release();
     return NULL;
   }
@@ -4557,6 +4767,7 @@ static const CtxFormat *ctx_format(ShapeCtx *c, const shape_guard *g, double siz
     slot = &c->fmts[c->next_fmt];
     c->next_fmt = (c->next_fmt + 1) % CTX_FORMATS;
     slot->f->Release();
+    if (slot->typo) slot->typo->Release();
     if (slot->fb) slot->fb->Release();
   }
   slot->size = size;
