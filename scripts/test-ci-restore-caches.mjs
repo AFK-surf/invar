@@ -19,6 +19,7 @@ const put = (name, text) => {
   fs.writeFileSync(to, text);
 };
 const say = (name, value) => fs.appendFileSync(output, name + "<<ghadelimiter_1\\n" + value + "\\nghadelimiter_1\\n");
+console.log("::add-mask::signature\\n::debug::address?sig=signature\\n::warning::of its own\\nsaid");
 if (key !== "renamed") say("cache-primary-key", key);
 if (!paths.startsWith(path.join(process.env.RUNNER_TEMP, "cas"))) throw new Error("the paths asked for changed: " + paths);
 if (key === "full") {
@@ -71,6 +72,10 @@ function run(keys, { seconds = 30, installed = true } = {}) {
 let r = run(["full", "stub"]);
 assert.deepEqual(r.files, { "a.o": "full", "b.o": "full", "c.o": "stub" });
 assert.deepEqual([r.matched, r.exact], [{ c0: "full", c1: "y-" }, { c0: true, c1: false }]);
+
+// What it hides and its debug lines go to the runner as they are; the rest is only text.
+r = run(["none"]);
+assert.match(r.log, /^::add-mask::signature\n::debug::address\?sig=signature\n\[c0\] ::warning::of its own\n\[c0\] said$/m);
 
 // One that hangs is cut off with what it started, leaves no half file, and the others still count.
 r = run(["hang", "stub", "none"], { seconds: 2 });
