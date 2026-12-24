@@ -1595,7 +1595,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     cjk_marks: false,
     words_spaced: hostapi::words_spaced_none,
     glyph_box: (6.0, 10.0),
-    atlas_pages_most: 1,
+    atlas_pages_most: 8,
     atlas_pages_now: 1,
     atlas_pages_said: [],
     faces_wider: collections::ordered_map_new(),

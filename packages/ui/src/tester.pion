@@ -716,7 +716,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     cjk_marks: false,
     words_spaced: hostapi::words_spaced_none,
     glyph_box: (6.0, 10.0),
-    atlas_pages_most: 1,
+    atlas_pages_most: 8,
     atlas_pages_now: 1,
     atlas_pages_said: [],
     faces_wider: collections::ordered_map_new(),
@@ -4319,7 +4319,8 @@ pub fn Tester::glyph_box(self : Tester, w : Double, h : Double) -> Unit {
 }
 
 ///|
-/// The most pages the fake host's atlas may have from now on (1 till said: one page, as a host without pages).
+/// The most pages the fake host's atlas may have from now on (8 till said: 8 × 2048² = 2 × 4096², matching Web's
+/// minimum real-host ceiling under the 128 MiB budget; native monochrome atlases allow up to 8 pages of 4096²).
 pub fn Tester::atlas_pages_most(self : Tester, n : Int) -> Unit {
   self.fake.atlas_pages_most = n
 }
