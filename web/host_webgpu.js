@@ -4397,8 +4397,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let extA = extUseCov * contourStr * contourDir * extTintSuppress * in.v_c2.w;
     let visA = materialAlpha * in.v_c2.w;
     if (u.opt_f.x > 0.5) { ga = max(ga, max(result.r, max(result.g, result.b))); }
-    o = vec4<f32>(result * visA, clamp(visA * ga + extA, 0.0, 1.0));
-    return o * cover;
+    let outA = clamp(visA * ga + extA, 0.0, 1.0) * cover;
+    if (u.opt_f.x > 1.5) {
+      let covA = clamp(visA + extA, 0.0, 1.0) * cover;
+      var eraseK = 0.0;
+      if (1.0 - outA > 1e-4) {
+        eraseK = clamp((covA - outA) / (1.0 - outA), 0.0, 1.0);
+      }
+      return vec4<f32>(0.0, 0.0, 0.0, eraseK);
+    }
+    o = vec4<f32>(result * (visA * cover), outA);
+    return o;
   }
 
   if (kind == 8) {
@@ -7461,19 +7470,19 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     // The pipeline a glass shape is drawn with, or null where it is not there yet, or never will be: the frame is then
     // drawn with a plain fill in the shape's place (glassStandIn), and whole again once the pipeline has come
     // (glassCameSince). A picture that is kept, a capture's, waits for it as for any other.
-    function glassPipeline(kind, format, syncCompile, shortClip) {
+    function glassPipeline(kind, format, syncCompile, shortClip, blendMode = 'premul') {
       if (syncCompile || pictureKept()) {
-        return getPipelineFor(kind, format, 'premul', syncCompile, shortClip, true);
+        return getPipelineFor(kind, format, blendMode, syncCompile, shortClip, true);
       }
       const ask = (short) => {
-        if (st.glassFailed.has(`${kind}:${format}:premul:${short ? 1 : 0}:1`)) return;
-        ensurePipelineAsync(kind, format, 'premul', false, short, true, true);
+        if (st.glassFailed.has(`${kind}:${format}:${blendMode}:${short ? 1 : 0}:1`)) return;
+        ensurePipelineAsync(kind, format, blendMode, false, short, true, true);
       };
       if (shortClip) {
-        if (hasPipelineReady(kind, format, 'premul', true, true)) return getPipelineFor(kind, format, 'premul', false, true, true);
+        if (hasPipelineReady(kind, format, blendMode, true, true)) return getPipelineFor(kind, format, blendMode, false, true, true);
         if (B.firstFrameSubmitted) ask(true);
       }
-      if (hasPipelineReady(kind, format, 'premul', false, true)) return getPipelineFor(kind, format, 'premul', false, false, true);
+      if (hasPipelineReady(kind, format, blendMode, false, true)) return getPipelineFor(kind, format, blendMode, false, false, true);
       ask(false);
       return null;
     }
@@ -8402,7 +8411,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return 1;
     }
 
-    function encodeFramePasses(enc, state, ww, origTargetTex, origTargetView, origFormat, tw, th, sc, arr, n, r, g, b, partsTopLeft, clearAlpha = 1, syncCompile = false, hasGlass = true, mipEncodedSet = null, hasBlurLayer = false, hasLens = false, doShift = false, hasVeil = false, scanRuns = null, scanRunsMeta = null, allowBlurPyCache = true) {
+    function encodeFramePasses(enc, state, ww, origTargetTex, origTargetView, origFormat, tw, th, sc, arr, n, r, g, b, partsTopLeft, clearAlpha = 1, syncCompile = false, hasGlass = true, mipEncodedSet = null, hasBlurLayer = false, hasLens = false, doShift = false, hasVeil = false, scanRuns = null, scanRunsMeta = null, allowBlurPyCache = true, clearSurface = false) {
       const bgPipe = (B.fastRectOn ? getFastPipeline('rect', origFormat, syncCompile) : null) ||
         getPipelineFor(0, origFormat, 'premul', syncCompile);
       if (!bgPipe) return 0;
@@ -8557,15 +8566,44 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       };
 
       // Glass shapes [from, from + count) with their pipeline, or the plain fills of [from, until) in their place.
-      const drawGlass = (gk, gShort, from, count, until) => {
+      const drawGlass = (gk, gShort, from, count, until, throughTwoPass = false) => {
         const glass = WGPU_GLASS_KIND_SET.has(gk);
-        const pipe = glass ? glassPipeline(gk, curFormat, syncCompile, gShort)
+        const pipe = glass ? glassPipeline(gk, curFormat, syncCompile, gShort, 'premul')
           : getPipelineFor(gk, curFormat, 'premul', syncCompile, gShort, true);
-        if (pipe) return drawInstRange(pipe, st.standView, 1, from, count);
+        const dstOutPipe = throughTwoPass
+          ? (glass ? glassPipeline(gk, curFormat, syncCompile, gShort, 'destout')
+            : getPipelineFor(gk, curFormat, 'destout', syncCompile, gShort, true))
+          : null;
+        if (pipe && (!throughTwoPass || dstOutPipe)) {
+          if (!throughTwoPass) return drawInstRange(pipe, st.standView, 1, from, count);
+          const savedThrough = B.gthrough;
+          try {
+            for (let j = from; j < from + count; j++) {
+              B.gthrough = 2;
+              uboDirty = true;
+              if (drawInstRange(dstOutPipe, st.standView, 1, j, 1) < 0) return -1;
+              B.gthrough = savedThrough;
+              uboDirty = true;
+              if (drawInstRange(pipe, st.standView, 1, j, 1) < 0) return -1;
+            }
+          } finally {
+            if (B.gthrough !== savedThrough) {
+              B.gthrough = savedThrough;
+              uboDirty = true;
+            }
+          }
+          return 1;
+        }
         if (!glass || syncCompile || pictureKept()) return 0;
         if (!state.glassMissing) state.glassMissing = new Set();
-        state.glassMissing.add(`${gk}:${curFormat}:premul:0:1`);
-        if (gShort) state.glassMissing.add(`${gk}:${curFormat}:premul:1:1`);
+        if (!pipe) {
+          state.glassMissing.add(`${gk}:${curFormat}:premul:0:1`);
+          if (gShort) state.glassMissing.add(`${gk}:${curFormat}:premul:1:1`);
+        }
+        if (throughTwoPass && !dstOutPipe) {
+          state.glassMissing.add(`${gk}:${curFormat}:destout:0:1`);
+          if (gShort) state.glassMissing.add(`${gk}:${curFormat}:destout:1:1`);
+        }
         const first = n + 1 + state.compInsts.length;
         for (let i = from; i < until; i++) {
           const fill = glassStandIn(arr, i);
@@ -9103,7 +9141,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               continue;
             }
             if (newCapture) {
-              const m = grabOf(start, end, n, donorOf);
+              const m = grabOf(start, end, n, donorOf, false, !!(clearSurface && clearAlpha < 0.999));
               if (!m) {
                 rememberCapture(start, null);
                 shows = false;
@@ -9174,7 +9212,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                       if (!isShortClipInst(arr, gi * INST, gk, sc)) { gShort = false; break; }
                     }
                   }
-                  const res = drawGlass(gk, gShort, rs, re - rs, re);
+                  const res = drawGlass(gk, gShort, rs, re - rs, re, B.gthrough > 0.5);
                   if (res !== 1) { endPass(); return res; }
                   rs = re;
                 }
@@ -9186,7 +9224,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                     if (!isShortClipInst(arr, gi * INST, kind, sc)) { gShort = false; break; }
                   }
                 }
-                const res = drawGlass(kind, gShort, start, drawCount, end);
+                const res = drawGlass(kind, gShort, start, drawCount, end, kind === 6 && B.gthrough > 0.5);
                 if (res !== 1) { endPass(); return res; }
               }
             }
@@ -9767,8 +9805,9 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return 'fallback';
     }
 
-    function prescanFrame(arr, n, origFormat) {
+    function prescanFrame(arr, n, origFormat, clearAlpha = 1, clearSurface = false) {
       let unsupKind = -1;
+      const clearBg = !!(clearSurface && clearAlpha < 0.999);
       const minFlat = wgpuMinFlat();
       const fastRectSurf = B.fastRectOn ? getFastPipeline('rect', origFormat, false) : null;
       const fastGlyphSurf = getFastPipeline('glyph', origFormat, false);
@@ -9786,6 +9825,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       let hasGlass = false;
       let hasBlurLayer = false;
       let hasVeil = false;
+      let seenHole = false;
       const runs = [];
       let collectRuns = true;
       let blurDepth = 0;
@@ -9801,10 +9841,24 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       let checkedRgba8Short = 0;
       let checkedRgba8Core = 0;
       let checkedRgba8CoreShort = 0;
+      const checkedDestOut = [0, 0, 0, 0, 0, 0, 0, 0];
       const checkPipe = (k, isRgba8, blendMode, sc, useCore = false) => {
         if (!isBasicPipeKind(k)) useCore = true;
         const bit = 1 << (k === -1 ? 30 : k);
         const fmt = isRgba8 ? 'rgba8unorm' : origFormat;
+        if (blendMode === 'destout') {
+          const bucket = (isRgba8 ? 4 : 0) | (useCore ? 2 : 0) | (sc ? 1 : 0);
+          if ((checkedDestOut[bucket] & bit) !== 0) return;
+          checkedDestOut[bucket] |= bit;
+          if (sc) {
+            if (hasPipelineReady(k, fmt, blendMode, true, useCore)) return;
+            if (B.firstFrameSubmitted) ensurePipelineAsync(k, fmt, blendMode, false, true, useCore);
+            checkPipe(k, isRgba8, blendMode, false, useCore);
+            return;
+          }
+          if (!getPipelineFor(k, fmt, blendMode, false, false, useCore)) ready = false;
+          return;
+        }
         if (sc) {
           if (isRgba8) {
             if (useCore) { if ((checkedRgba8CoreShort & bit) !== 0) return; checkedRgba8CoreShort |= bit; }
@@ -9830,13 +9884,17 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       };
       // A frame does not wait for a glass pipeline: a plain fill takes the shape's place (glassStandIn).
       const checkGlass = (k, isRgba8, sc) => {
+        const maybeThrough = k !== 5 && (seenHole || clearBg);
         if (pictureKept()) {
           checkPipe(k, isRgba8, 'premul', sc, true);
+          if (maybeThrough) checkPipe(k, isRgba8, 'destout', sc, true);
         } else {
           const fmt = isRgba8 ? 'rgba8unorm' : origFormat;
-          glassPipeline(k, fmt, false, sc);
+          glassPipeline(k, fmt, false, sc, 'premul');
+          if (maybeThrough) glassPipeline(k, fmt, false, sc, 'destout');
           // (counted even where its short clip form is there: a run it shares with a shape of another clip has the one)
-          if (!hasPipelineReady(k, fmt, 'premul', false, true)) {
+          if (!hasPipelineReady(k, fmt, 'premul', false, true) ||
+              (maybeThrough && !hasPipelineReady(k, fmt, 'destout', false, true))) {
             glassFills++;
             checkPipe(0, isRgba8, 'premul', false);
           }
@@ -9901,6 +9959,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               break;
             }
             const ctid = arr[cb + 20] | 0;
+            if (ck === 9) seenHole = true;
             if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 14 || ck === 15 || ctid < 0) {
               prevCk = -1; prevCtid = 0; prevCCore = false;
               continue;
@@ -9917,6 +9976,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           continue;
         }
         if (kind === 5 || kind === 6) hasGlass = true;
+        if (kind === 9) seenHole = true;
         if (tid < 0) {
           if ((kind === 7 || kind === 2) && arr[b + 23] < 0 && arr[b + 6] !== 0) hasVeil = true;
           if (kind === 6 && arr[b + 23] <= 0) {
@@ -10355,7 +10415,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
     function drawWgpuFrame(fromCache, buf, n, r, g, b, forceCv, W, Hh, haveSurface, preDiff = null) {
       syncWgpuEnvFlags();
-      const scan = prescanFrame(B.f32, n, surfFmt);
+      const scan = prescanFrame(B.f32, n, surfFmt, 1, true);
       if (st.lost || B.stopped || B.deviceGen !== st.gen || B.activeBackendKind !== 'webgpu' || !B.wgpuWin) {
         return 'deferred';
       }
@@ -10553,7 +10613,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             W, Hh, B.dpr, B.f32, n, r, g, b,
             effectiveParts,
             1, false, scan.hasGlass, mipEncodedSet, scan.hasBlurLayer, scan.hasLens, !!ride, scan.hasVeil,
-            scan.runs, scan.runsMeta, true
+            scan.runs, scan.runsMeta, true, true
           );
           if (encRes !== 1) {
             slotsInvalidate();
@@ -10988,7 +11048,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           encRes = encodeFramePasses(
             enc, state, ww, L.wgpuTex, L.wgpuRenderView || L.wgpuView, 'rgba8unorm',
             physW, physH, scale, copyBuf, count, 0, 0, 0, null, 0, true, true, layerMipEncodedSet,
-            false, false, false, false, null, null, false
+            false, false, false, false, null, null, false, false
           );
           if (encRes === 1 && state.grew) {
             slotsInvalidate();

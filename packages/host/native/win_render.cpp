@@ -509,6 +509,7 @@ static void win_pass_env_of(WinD3DPassEnv *e, RenderWin *w) {
   e->fb_h = w->fb_h;
   memcpy(e->last_bg, w->last_bg, sizeof e->last_bg);
   e->clear_win = w->clear;
+  e->clear_surface = w->clear;
   e->resizing = rw_is_resizing(w);
   e->surface = w;
 }
@@ -3841,13 +3842,13 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
                             const double *key, double *bounds) {
   WinD3DGrab m;
   int pw = (int)key[0], ph = (int)key[1];
-  if (!grab_of_with_donors(win_passes(), &m, f, start, end, count, pw, ph, active_donor_of(&d3d_passes))) return 0;
+  if (!grab_of_with_donors(win_passes(), &m, f, start, end, count, pw, ph, active_donor_of(&d3d_passes), win_passes()->e->clear_surface)) return 0;
   if (bounds) {
     bounds[0] = m.px0 / vscale; bounds[1] = m.py0 / vscale;
     bounds[2] = (m.px0 + m.w) / vscale; bounds[3] = (m.py0 + m.h) / vscale;
     return 1;
   }
-  if (rw_is_resizing(rw) || !under_take(win_passes(), f, start, count, pieces, &m, pw, ph)) return 0;
+  if (rw_is_resizing(rw) || !under_take(win_passes(), f, start, count, pieces, &m, pw, ph, win_passes()->e->clear_surface)) return 0;
   return mb_damage_pin(&d3d_passes.damage_pins, start, slot_same(win_passes(), &m, key), MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
 }
 

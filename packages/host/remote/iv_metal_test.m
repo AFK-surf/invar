@@ -437,6 +437,324 @@ static void test_clear(void) {
   assert(iv_gpu_unbind(gpu, 3, 1) == IV_OK);
 }
 
+static void fill_test_liquid_glass(float *p, float x, float y, float w, float h, float cr, float cg, float cb, float ca,
+                                   float blur, float rim, float bezel, float refract, float chroma, float tid,
+                                   int adaptive) {
+  memset(p, 0, MB_INST * sizeof(float));
+  p[0] = x; p[1] = y; p[2] = w; p[3] = h;
+  p[4] = h * 0.5f;
+  p[5] = 6.0f;
+  p[6] = 1.0f;
+  p[7] = blur;
+  p[8] = cr; p[9] = cg; p[10] = cb; p[11] = ca;
+  p[12] = rim; p[13] = bezel; p[14] = adaptive ? -1.0f : 0.0f; p[15] = 1.0f;
+  p[16] = 0.0f; p[17] = 0.0f; p[18] = (float)W; p[19] = (float)H;
+  p[20] = tid;
+  p[21] = refract; p[22] = chroma; p[23] = 0.0f;
+}
+
+static void test_clear_liquid_glass(void) {
+  assert(iv_gpu_bind(gpu, 4, 1) == IV_OK);
+  id<MTLTexture> target = texture(W, H, NULL);
+  iv_gpu_lease lease;
+  uint32_t serial = 1;
+
+  // 1) Light kind==6 on opaque clear[3]==1.0 -> center alpha == 255
+  f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V1, .flags = FULL,
+      .epoch = 2, .surface = 4, .generation = 1, .serial = serial++, .atlas_generation = 1,
+      .width = W, .height = H, .logical_width = W, .logical_height = H, .scale = 1,
+      .clear = {0.2f, 0.2f, 0.2f, 1.0f}};
+  fill_test_liquid_glass(scene, 64, 64, 96, 48, 253.0f / 255.0f, 252.0f / 255.0f, 253.0f / 255.0f, 0.404f,
+                         1.2f, 0.6f, 14.0f, 18.0f, 0.06f, -602.0f, 0);
+  f.instance_count = 1;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  int cp = (88 * W + 112) * 4;
+  printf("clear_glass light opaque RGBA=(%u,%u,%u,%u)\n",
+         pixels[cp + 2], pixels[cp + 1], pixels[cp + 0], pixels[cp + 3]);
+  assert(pixels[cp + 3] == 255);
+
+  // 2) Light kind==6 on transparent clear[3]==0.0 -> center alpha < 255 && > 0, valid premul
+  f.flags = FULL; f.serial = serial++;
+  f.clear[0] = 0.0f; f.clear[1] = 0.0f; f.clear[2] = 0.0f; f.clear[3] = 0.0f;
+  fill_test_liquid_glass(scene, 64, 64, 96, 48, 253.0f / 255.0f, 252.0f / 255.0f, 253.0f / 255.0f, 0.404f,
+                         1.2f, 0.6f, 14.0f, 18.0f, 0.06f, -602.0f, 0);
+  f.instance_count = 1;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  printf("clear_glass light transparent RGBA=(%u,%u,%u,%u)\n",
+         pixels[cp + 2], pixels[cp + 1], pixels[cp + 0], pixels[cp + 3]);
+  assert(pixels[cp + 3] > 0 && pixels[cp + 3] < 255);
+  assert(pixels[cp + 2] <= pixels[cp + 3] && pixels[cp + 1] <= pixels[cp + 3] && pixels[cp + 0] <= pixels[cp + 3]);
+
+  // 3) Dark kind==6 on transparent clear[3]==0.0 -> center alpha < 255 && > 0, valid premul
+  f.flags = FULL; f.serial = serial++;
+  fill_test_liquid_glass(scene, 64, 64, 96, 48, 32.0f / 255.0f, 32.0f / 255.0f, 32.0f / 255.0f, 0.404f,
+                         1.2f, 0.6f, 14.0f, 18.0f, 0.06f, -603.0f, 0);
+  f.instance_count = 1;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  printf("clear_glass dark transparent RGBA=(%u,%u,%u,%u)\n",
+         pixels[cp + 2], pixels[cp + 1], pixels[cp + 0], pixels[cp + 3]);
+  assert(pixels[cp + 3] > 0 && pixels[cp + 3] < 255);
+  assert(pixels[cp + 2] <= pixels[cp + 3] && pixels[cp + 1] <= pixels[cp + 3] && pixels[cp + 0] <= pixels[cp + 3]);
+
+  // 4) Transparent surface with opaque rect under left half -> left half alpha == 255, right half alpha < 255
+  f.flags = FULL; f.serial = serial++;
+  f.instance_count = 0;
+  float *bg = quad(0, 48, 48, 64, 80, 0.8f, 0.2f, 0.2f);
+  bg[16] = 0.0f; bg[17] = 0.0f; bg[18] = (float)W; bg[19] = (float)H;
+  fill_test_liquid_glass(scene + MB_INST * f.instance_count++, 64, 64, 96, 48,
+                         253.0f / 255.0f, 252.0f / 255.0f, 253.0f / 255.0f, 0.404f,
+                         1.2f, 0.6f, 14.0f, 18.0f, 0.06f, -604.0f, 0);
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  int lp = (88 * W + 86) * 4;
+  int rp = (88 * W + 140) * 4;
+  printf("clear_glass split opaque_left RGBA=(%u,%u,%u,%u) clear_right RGBA=(%u,%u,%u,%u)\n",
+         pixels[lp + 2], pixels[lp + 1], pixels[lp + 0], pixels[lp + 3],
+         pixels[rp + 2], pixels[rp + 1], pixels[rp + 0], pixels[rp + 3]);
+  assert(pixels[lp + 3] == 255);
+  assert(pixels[rp + 3] > 0 && pixels[rp + 3] < 255);
+
+  // 5) Frosted kind==5 on transparent clear[3]==0.0 -> MUST stay alpha == 255 (no auto-through on kind 5)
+  f.flags = FULL; f.serial = serial++;
+  f.instance_count = 1;
+  memset(scene, 0, MB_INST * sizeof(float));
+  scene[0] = 64; scene[1] = 64; scene[2] = 96; scene[3] = 48;
+  scene[4] = 12; scene[5] = 5; scene[6] = 1; scene[7] = 6;
+  scene[8] = scene[9] = scene[10] = 1; scene[11] = 0.3f; scene[15] = 1;
+  scene[16] = 0; scene[17] = 0; scene[18] = W; scene[19] = H; scene[20] = -501;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  printf("clear_glass frosted kind5 transparent RGBA=(%u,%u,%u,%u)\n",
+         pixels[cp + 2], pixels[cp + 1], pixels[cp + 0], pixels[cp + 3]);
+  assert(pixels[cp + 3] == 255);
+
+  // 6) Threshold boundary check:
+  //    - Direct production helper assertion across 0.0 / 0.998 / 0.999 / 0.9995 / 1.0.
+  //    - Note on 8-bit BGRA8 SourceOver: clear[3]==0.998f quantizes to bgA=254/255, and compositing
+  //      ga = 1 - (1 - bgA) * holeTrans over dstA = bgA yields outA = 1 - (1 - bgA)^2 * holeTrans ~= 254.996/255
+  //      which rounds to 255 (and 0.9995f itself quantizes to 255). Pair clear[3]==0.5f as a live translucent
+  //      non-zero-alpha Metal pixel witness, and also record 0.998f vs 0.9995f directly.
+  assert(mb_clear_surface_alpha(0.0f) == 1);
+  assert(mb_clear_surface_alpha(0.998f) == 1);
+  assert(mb_clear_surface_alpha(0.999f) == 0);
+  assert(mb_clear_surface_alpha(0.9995f) == 0);
+  assert(mb_clear_surface_alpha(1.0f) == 0);
+
+  f.flags = FULL; f.serial = serial++;
+  f.clear[0] = 0.0f; f.clear[1] = 0.0f; f.clear[2] = 0.0f; f.clear[3] = 0.5f;
+  fill_test_liquid_glass(scene, 64, 64, 96, 48, 253.0f / 255.0f, 252.0f / 255.0f, 253.0f / 255.0f, 0.0f,
+                         1.2f, 0.6f, 14.0f, 18.0f, 0.06f, -609.0f, 0);
+  f.instance_count = 1;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  printf("clear_glass alpha=0.5 RGBA=(%u,%u,%u,%u)\n",
+         pixels[cp + 2], pixels[cp + 1], pixels[cp + 0], pixels[cp + 3]);
+  assert(pixels[cp + 3] > 0 && pixels[cp + 3] < 255);
+  assert(pixels[cp + 2] <= pixels[cp + 3] && pixels[cp + 1] <= pixels[cp + 3] && pixels[cp + 0] <= pixels[cp + 3]);
+
+  f.flags = FULL; f.serial = serial++;
+  f.clear[0] = 0.2f; f.clear[1] = 0.2f; f.clear[2] = 0.2f; f.clear[3] = 0.998f;
+  fill_test_liquid_glass(scene, 64, 64, 96, 48, 253.0f / 255.0f, 252.0f / 255.0f, 253.0f / 255.0f, 0.0f,
+                         1.2f, 0.6f, 14.0f, 18.0f, 0.06f, -605.0f, 0);
+  f.instance_count = 1;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  printf("clear_glass alpha=0.998 bgA=%u center_RGBA=(%u,%u,%u,%u)\n",
+         pixels[3], pixels[cp + 2], pixels[cp + 1], pixels[cp + 0], pixels[cp + 3]);
+  assert(pixels[3] == 254);
+
+  f.flags = FULL; f.serial = serial++;
+  f.clear[0] = 0.2f; f.clear[1] = 0.2f; f.clear[2] = 0.2f; f.clear[3] = 0.9995f;
+  fill_test_liquid_glass(scene, 64, 64, 96, 48, 253.0f / 255.0f, 252.0f / 255.0f, 253.0f / 255.0f, 0.0f,
+                         1.2f, 0.6f, 14.0f, 18.0f, 0.06f, -608.0f, 0);
+  f.instance_count = 1;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  printf("clear_glass alpha=0.9995 bgA=%u center_RGBA=(%u,%u,%u,%u)\n",
+         pixels[3], pixels[cp + 2], pixels[cp + 1], pixels[cp + 0], pixels[cp + 3]);
+  assert(pixels[3] == 255 && pixels[cp + 3] == 255);
+
+  // 7) Anti-ghosting and zero-seam AA edge on transparent surface (R3):
+  //    - Frame A: crisp alpha=1.0 and alpha=0.5 black bars behind regular kind==6 and arrow/tail kind==6 (pad_w=-99).
+  //    - Frame B: full-canvas opaque white backing on transparent surface behind rounded kind==6 -> every pixel
+  //      including rounded AA corners must stay alpha==255 (zero 1px dark seam).
+  f.flags = FULL; f.serial = serial++;
+  f.clear[0] = 0.0f; f.clear[1] = 0.0f; f.clear[2] = 0.0f; f.clear[3] = 0.0f;
+  f.instance_count = 0;
+  float *bar_solid = quad(0, 48, 86, 128, 2, 0.0f, 0.0f, 0.0f);
+  bar_solid[16] = 0.0f; bar_solid[17] = 0.0f; bar_solid[18] = (float)W; bar_solid[19] = (float)H;
+  float *bar_half = quad(0, 48, 102, 128, 2, 0.0f, 0.0f, 0.0f);
+  bar_half[11] = 0.5f;
+  bar_half[16] = 0.0f; bar_half[17] = 0.0f; bar_half[18] = (float)W; bar_half[19] = (float)H;
+  float *bar_arrow = quad(0, 48, 184, 128, 2, 0.0f, 0.0f, 0.0f);
+  bar_arrow[11] = 0.5f;
+  bar_arrow[16] = 0.0f; bar_arrow[17] = 0.0f; bar_arrow[18] = (float)W; bar_arrow[19] = (float)H;
+  float *g_card = scene + MB_INST * f.instance_count++;
+  fill_test_liquid_glass(g_card, 64, 64, 96, 72, 253.0f / 255.0f, 252.0f / 255.0f, 253.0f / 255.0f, 0.404f,
+                         10.0f, 0.55f, 18.0f, 16.0f, 0.06f, -610.0f, 0);
+  g_card[4] = 20.0f;
+  float *g_arrow = scene + MB_INST * f.instance_count++;
+  fill_test_liquid_glass(g_arrow, 64, 158, 96, 56, 253.0f / 255.0f, 252.0f / 255.0f, 253.0f / 255.0f, 0.404f,
+                         10.0f, 0.55f, 18.0f, 16.0f, 0.06f, -611.0f, 0);
+  g_arrow[4] = 16.0f; g_arrow[23] = -99.0f;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  int max_step_half = 0, max_step_solid = 0, max_step_arrow = 0;
+  for (int y = 98; y < 108; ++y) {
+    int p0 = (y * W + 112) * 4, p1 = ((y + 1) * W + 112) * 4;
+    int da = abs((int)pixels[p1 + 3] - (int)pixels[p0 + 3]);
+    int dr = abs((int)pixels[p1 + 2] - (int)pixels[p0 + 2]);
+    if (da > max_step_half) max_step_half = da;
+    if (dr > max_step_half) max_step_half = dr;
+  }
+  for (int y = 82; y < 92; ++y) {
+    int p0 = (y * W + 112) * 4, p1 = ((y + 1) * W + 112) * 4;
+    int da = abs((int)pixels[p1 + 3] - (int)pixels[p0 + 3]);
+    int dr = abs((int)pixels[p1 + 2] - (int)pixels[p0 + 2]);
+    if (da > max_step_solid) max_step_solid = da;
+    if (dr > max_step_solid) max_step_solid = dr;
+  }
+  for (int y = 180; y < 190; ++y) {
+    int p0 = (y * W + 112) * 4, p1 = ((y + 1) * W + 112) * 4;
+    int da = abs((int)pixels[p1 + 3] - (int)pixels[p0 + 3]);
+    int dr = abs((int)pixels[p1 + 2] - (int)pixels[p0 + 2]);
+    if (da > max_step_arrow) max_step_arrow = da;
+    if (dr > max_step_arrow) max_step_arrow = dr;
+  }
+  int empty_p = (72 * W + 112) * 4;
+  int empty_r = pixels[empty_p + 2], empty_g = pixels[empty_p + 1], empty_b = pixels[empty_p + 0], empty_a = pixels[empty_p + 3];
+
+  f.flags = FULL; f.serial = serial++;
+  f.clear[0] = 0.0f; f.clear[1] = 0.0f; f.clear[2] = 0.0f; f.clear[3] = 0.0f;
+  f.instance_count = 0;
+  float *white_bg = quad(0, 0, 0, (float)W, (float)H, 1.0f, 1.0f, 1.0f);
+  white_bg[16] = 0.0f; white_bg[17] = 0.0f; white_bg[18] = (float)W; white_bg[19] = (float)H;
+  float *g_seam = scene + MB_INST * f.instance_count++;
+  fill_test_liquid_glass(g_seam, 144, 92, 96, 72, 253.0f / 255.0f, 252.0f / 255.0f, 253.0f / 255.0f, 0.404f,
+                         10.0f, 0.55f, 18.0f, 16.0f, 0.06f, -612.0f, 0);
+  g_seam[4] = 20.0f;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  int min_white_a = 255;
+  for (int y = 88; y <= 168; ++y) {
+    for (int x = 140; x <= 244; ++x) {
+      int a = pixels[(y * W + x) * 4 + 3];
+      if (a < min_white_a) min_white_a = a;
+    }
+  }
+  printf("clear_glass no_ghost: step_half=%d step_solid=%d step_arrow=%d empty_RGBA=(%u,%u,%u,%u) min_white_a=%d\n",
+         max_step_half, max_step_solid, max_step_arrow,
+         empty_r, empty_g, empty_b, empty_a, min_white_a);
+  assert(max_step_half <= 12);
+  assert(max_step_arrow <= 12);
+  assert(empty_a > 0 && empty_a < 200);
+  assert(empty_r <= empty_a && empty_g <= empty_a && empty_b <= empty_a);
+  assert(min_white_a == 255);
+
+  assert(iv_gpu_unbind(gpu, 4, 1) == IV_OK);
+}
+
+static void test_clear_liquid_glass_layer_v2(void) {
+  // Transparent parent frame (clear alpha = 0) with both:
+  // - left half: internal offscreen layer (IV_OP_LAYER_RENDER clears alpha=0) holding kind==6, composited over pure green;
+  //   must stay opaque (alpha == 255, no green bleed).
+  // - right half: top-level kind==6 directly on the transparent parent background;
+  //   must stay translucent (0 < alpha < 255, valid premul), proving saved_clear_bg == 1 was restored after layer_render_encode.
+  iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = IV_WIRE_V2,
+                     .capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER,
+                     .backend = IV_GPU_METAL, .epoch = 109,
+                     .native.metal = {(__bridge void *)dev, (__bridge void *)injected}};
+  assert(iv_gpu_create(&d, &gpu) == IV_OK);
+  assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
+  id<MTLTexture> target = texture(W, H, NULL);
+  float layer_inst[MB_INST];
+  fill_test_liquid_glass(layer_inst, 48, 64, 96, 48, 253.0f / 255.0f, 252.0f / 255.0f, 253.0f / 255.0f, 0.404f,
+                         1.2f, 0.6f, 14.0f, 18.0f, 0.06f, -606.0f, 0);
+  layer_inst[18] = 192.0f; layer_inst[19] = (float)H;
+  iv_op lr_op = {
+      .kind = IV_OP_LAYER_RENDER,
+      .u.layer_render = {.layer = 4000199, .width = 192, .height = H, .scale = 1.0f,
+                         .atlas_generation = 1, .instance_count = 1, .instances = layer_inst},
+  };
+  f = (iv_frame){
+      .struct_size = sizeof(f), .abi_version = IV_WIRE_V2,
+      .capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER,
+      .flags = FULL, .epoch = 109, .surface = 1, .generation = 1, .serial = 1, .atlas_generation = 1,
+      .width = W, .height = H, .logical_width = W, .logical_height = H, .scale = 1,
+      .clear = {0.0f, 0.0f, 0.0f, 0.0f}, .op_count = 1, .ops_first_seq = 1, .ops = &lr_op,
+  };
+  f.instance_count = 0;
+  float *green = quad(0, 0, 0, 192.0f, (float)H, 0.0f, 1.0f, 0.0f);
+  green[16] = 0.0f; green[17] = 0.0f; green[18] = (float)W; green[19] = (float)H;
+  float *lay = quad(4, 0, 0, 192.0f, (float)H, 1.0f, 1.0f, 1.0f);
+  lay[12] = 0.0f; lay[13] = 0.0f; lay[14] = 1.0f; lay[15] = 1.0f;
+  lay[16] = 0.0f; lay[17] = 0.0f; lay[18] = (float)W; lay[19] = (float)H;
+  lay[20] = (float)MB_LAYER_TEX + 4000199.0f;
+  fill_test_liquid_glass(scene + MB_INST * f.instance_count++, 240, 64, 96, 48,
+                         253.0f / 255.0f, 252.0f / 255.0f, 253.0f / 255.0f, 0.404f,
+                         1.2f, 0.6f, 14.0f, 18.0f, 0.06f, -607.0f, 0);
+  iv_gpu_lease lease;
+  id<MTLCommandBuffer> cb = [injected commandBuffer];
+  assert(submit(cb, target, nil, &lease) == IV_OK);
+  frame_done(cb, lease);
+  read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  int lp = (88 * W + 96) * 4;
+  int rp = (88 * W + 288) * 4;
+  printf("clear_glass transparent parent: internal layer over green RGBA=(%u,%u,%u,%u), top-level clear RGBA=(%u,%u,%u,%u)\n",
+         pixels[lp + 2], pixels[lp + 1], pixels[lp + 0], pixels[lp + 3],
+         pixels[rp + 2], pixels[rp + 1], pixels[rp + 0], pixels[rp + 3]);
+  assert(pixels[lp + 3] == 255);
+  assert(abs((int)pixels[lp + 1] - (int)pixels[lp + 2]) <= 4);
+  assert(pixels[rp + 3] > 0 && pixels[rp + 3] < 255);
+  assert(pixels[rp + 2] <= pixels[rp + 3] && pixels[rp + 1] <= pixels[rp + 3] && pixels[rp + 0] <= pixels[rp + 3]);
+  assert(iv_gpu_unbind(gpu, 1, 1) == IV_OK);
+  assert(iv_gpu_destroy(gpu) == IV_OK);
+  gpu = NULL;
+}
+
 @interface IVNoEncoder : NSObject
 @end
 @implementation IVNoEncoder
@@ -5526,12 +5844,14 @@ int main(int argc, char **argv) {
       test_frames(texture(W, H, NULL));
       test_slots();
       test_clear();
+      test_clear_liquid_glass();
       test_limits();
       iv_test_budget(gpu);
       assert(iv_gpu_destroy(gpu) == IV_OK);
     }
     @autoreleasepool { test_shaders_v2(); }
     @autoreleasepool { test_layer_render_v2(); }
+    @autoreleasepool { test_clear_liquid_glass_layer_v2(); }
     @autoreleasepool { test_mesh_draw_v2(); }
     @autoreleasepool { test_report_v2_and_missing_input(); }
     @autoreleasepool { test_gpu3d_v2(); }

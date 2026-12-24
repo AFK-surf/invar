@@ -1953,10 +1953,12 @@ static iv_result render(IVSurface *s, IVSlot *slot, const iv_frame *f, id<MTLCom
     }
   }
   pass_error = IV_OK;
+  at_clear_bg = mb_clear_surface_alpha(c[3]);
   int parts = draw_parts(cb, target, slot->instances, count, c[0], c[1], c[2], c[3], kept, &d, dt, serial);
   ad_finalize_frame(w, parts < 0, serial);
   int rb = w->ad_rb_cur;
   unsigned rb_tok = w->ad_rb_cur_tok;
+  at_clear_bg = 0;
   at_win = NULL;
   at_texs = nil;
   at_layers = nil;

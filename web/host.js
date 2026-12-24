@@ -3650,6 +3650,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       float extA = extUseCov * contourStr * contourDir * extTintSuppress * v_c2.w;
       float visA = materialAlpha * v_c2.w;
       if (u_through > 0.5) ga = max(ga, max(result.r, max(result.g, result.b)));
+      float outA = clamp(visA * ga + extA, 0.0, 1.0) * cover;
+      if (u_through > 1.5) {
+        float covA = clamp(visA + extA, 0.0, 1.0) * cover;
+        float eraseK = (1.0 - outA > 1e-4 && cover > 1e-4) ? clamp((covA - outA) / (1.0 - outA), 0.0, 1.0) / cover : 0.0;
+        o = vec4(0.0, 0.0, 0.0, eraseK);
+        return;
+      }
       o = vec4(result * visA, clamp(visA * ga + extA, 0.0, 1.0));
       return;
     }
@@ -6425,7 +6432,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   let glassFrameSeq = 0;
   const gmap = new Float32Array(4), guvc = new Float32Array(4), ggb = new Float32Array(4);
   const gshape = new Float32Array(32), grad = new Float32Array(32);
-  let gn = 0, gthrough = 0;
+  let gn = 0, gthrough = 0, curClearBg = false;
   function levelTex(format, w, h) {
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
@@ -7495,7 +7502,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return true;
   }
 
-  function grabOf(start, end, count, donorOf = null, boundsOnly = false) {
+  function grabOf(start, end, count, donorOf = null, boundsOnly = false, clearBg = curClearBg) {
     const a = start * INST;
     // For frosted glass (kind 5), negative slot 7 is contained; for liquid glass (kind 6), negative slot 7 encodes clear-lens zoom.
     const kind = Math.round(f32[a + 5]);
@@ -7635,7 +7642,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (vy1 <= vy0) { vy0 = 0; vy1 = h; }
       visX = vx0; visY = vy0; visW = vx1 - vx0; visH = vy1 - vy0;
     }
-    let through = false;
+    let through = kind === 6 && clearBg;
     if (kind === 6) {
       const gx0 = capX0 - margin, gy0 = capY0 - margin, gx1 = capX1 + margin, gy1 = capY1 + margin;
       // (the holes before it: frameIndex's)
@@ -9394,7 +9401,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (wholeWindow) veilAssign(count, adFrameSerial);
           uploadedFor = -1;
           frameUpload(count);
-          drawFrame(count, 0, 0, 0, false, 0, physW, physH, scale);
+          drawFrame(count, 0, 0, 0, false, 0, physW, physH, scale, false);
         } finally {
           if (coldDraws?.turn?.pend.done && !coldDraws.fence) endColdTurn(coldDraws);
           f32 = savedF32;
@@ -11635,7 +11642,7 @@ void main() {
       target = null;
       frameUpload(n);
       glassDrawn = false;
-      drawFrame(n, r, g, b, false);
+      drawFrame(n, r, g, b, false, 1, canvas.width, canvas.height, dpr, true);
       donorPlanReady = false;
       missing = drewMissing;
       adFinalizeFrame(true, adFrameSerial);
@@ -11675,13 +11682,13 @@ void main() {
     frameUpload(n);
     glassDrawn = false;
     if (!parts || !kept) {
-      drawFrame(n, r, g, b, false);
+      drawFrame(n, r, g, b, false, 1, canvas.width, canvas.height, dpr, true);
       missing = drewMissing;
     } else if (parts.length) {
       let any = false;
       for (const p of parts) {
         for (let i = 0; i < 4; i++) cut[i] = p[i];
-        drawFrame(n, r, g, b, true);
+        drawFrame(n, r, g, b, true, 1, canvas.width, canvas.height, dpr, true);
         any = any || drewMissing;
       }
       missing = any;
@@ -12215,7 +12222,10 @@ void main() {
 
   // The frame's `n` instances (in f32, its ground after them) drawn into `target`: `part`, only into `cut` over what
   // it holds, else all of it, cleared to the ground.
-  function drawFrame(n, r, g, b, part, clearA = 1, tw = canvas.width, th = canvas.height, sc = dpr) {
+  function drawFrame(n, r, g, b, part, clearA = 1, tw = canvas.width, th = canvas.height, sc = dpr, clearSurface = false) {
+    const savedClearBg = curClearBg;
+    curClearBg = !!clearSurface && clearA < 0.999;
+    try {
     captureKeys.clear();
     const len = n * INST;
     stripsOn = H.env('INVAR_STRIPS') !== '0';
@@ -12734,6 +12744,25 @@ void main() {
           if (bstack.length === 0) adAdvanceCurMask(start, end, ggb, adFrameSerial, newCapture);
           // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid: split by specialized kind
           const mergedLiquid = kind === 6 && f32[start * INST + 23] > 0;
+          const drawGlassRun = (first, count, twoPass) => {
+            if (twoPass && progCur && progCur.u.u_through) {
+              const saved = gthrough;
+              const uThr = progCur.u.u_through;
+              for (let i = 0; i < count; i++) {
+                const j = first + i;
+                gthrough = 2;
+                gl.uniform1f(uThr, 2);
+                gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+                drawRun(j, 1);
+                gthrough = saved;
+                gl.uniform1f(uThr, saved);
+                gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                drawRun(j, 1);
+              }
+              return;
+            }
+            drawRun(first, count);
+          };
           if (kind === 6 && !mergedLiquid) {
             let rs = start;
             while (rs < end) {
@@ -12741,13 +12770,13 @@ void main() {
               let re = rs + 1;
               while (re < end && liquidKindFor(re * INST) === gk) re++;
               useProg(clipProgram(gk, SHORT_INDEX[gk], needed));
-              drawRun(rs, re - rs);
+              drawGlassRun(rs, re - rs, gthrough > 0.5);
               rs = re;
             }
           } else {
             const gkind = kind === 6 ? 6 : (hasOwnProg(kind) ? kind : MB_KINDS);
             useProg(gkind);
-            drawRun(start, mergedLiquid ? 1 : end - start);
+            drawGlassRun(start, mergedLiquid ? 1 : end - start, kind === 6 && gthrough > 0.5);
           }
         }
         start = end;
@@ -12855,6 +12884,9 @@ void main() {
     }
     if (part || bstack.length > 0) gl.disable(gl.SCISSOR_TEST);
     cutOn = false;
+    } finally {
+      curClearBg = savedClearBg;
+    }
   }
 
   // ---- native views over the canvas (packages/ui/src/native.pion) ----

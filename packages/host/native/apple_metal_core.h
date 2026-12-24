@@ -2089,7 +2089,13 @@ MB_CORNER_SL
 "    float extA = extUseCov * contourStr * contourDir * extTintSuppress * I.c2.w;\n"
 "    float visA = materialAlpha * I.c2.w;\n"
 "    if (g.misc.y > 0.5) ga = max(ga, max(result.r, max(result.g, result.b)));\n"
-"    return float4(result * visA, clamp(visA * ga + extA, 0.0, 1.0)) * cover;\n"
+"    float outA = clamp(visA * ga + extA, 0.0, 1.0) * cover;\n"
+"    if (g.misc.y > 1.5) {\n"
+"      float covA = clamp(visA + extA, 0.0, 1.0) * cover;\n"
+"      float eraseK = (1.0 - outA > 1e-4) ? clamp((covA - outA) / (1.0 - outA), 0.0, 1.0) : 0.0;\n"
+"      return float4(0.0, 0.0, 0.0, eraseK);\n"
+"    }\n"
+"    return float4(result * (visA * cover), outA);\n"
 "  }\n"
 "  if (kind == 8) {\n"
 "    // Foreground optical lens (View::content_lens): offscreen blurred child subtree refracted through spherical bevel & SDF-clipped\n"
@@ -3347,6 +3353,8 @@ static void post_pass_clear(id<MTLCommandBuffer> cb, id<MTLTexture> src, int sw,
 #define MB_HOLES 32
 // (those of the frame being drawn: its MBFrame's, or the main thread's as it draws one itself; none read back)
 static int at_through_n;
+static int at_clear_bg;
+static inline int mb_clear_surface_alpha(float a) { return a < 0.999f; }
 static float at_through_tid[MB_THROUGH];
 
 static int in_through(const float *tids, int n, float tid) {
@@ -3517,7 +3525,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
     i++;
   }
   m->g.misc[0] = (float)n;
-  m->g.misc[1] = in_through(at_through_tid, at_through_n, a[20]) ? 1.0f : 0.0f;
+  m->g.misc[1] = (in_through(at_through_tid, at_through_n, a[20]) || (kind == 6 && at_clear_bg)) ? 1.0f : 0.0f;
   m->g.gb[0] = x0 - 2; m->g.gb[1] = y0 - 2; m->g.gb[2] = x1 + 2; m->g.gb[3] = y1 + 2;
   float sc = (float)at_scale;
   int px0 = (int)floorf((cap_x0 - margin) * sc), py0 = (int)floorf((cap_y0 - margin) * sc);
@@ -6864,9 +6872,27 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         }
         int merged_liquid = kind == 6 && f[start * MB_INST + 23] > 0.0f;
         int gkind = kind == 5 ? 5 : (kind == 6 ? (merged_liquid ? 6 : liquid_single_kind(f, start, end)) : -1);
-        enc_pipe(&es, kind_pipe(p, gkind));
-        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
-                instanceCount:merged_liquid ? 1 : end - start baseInstance:start];
+        id<MTLRenderPipelineState> kp = kind_pipe(p, gkind);
+        if (kind == 6 && gu.misc[1] > 0.5f) {
+          int32_t lim = merged_liquid ? start + 1 : end;
+          float saved_through = gu.misc[1];
+          for (int32_t j = start; j < lim; j++) {
+            gu.misc[1] = 2.0f;
+            [enc setVertexBytes:&gu length:sizeof gu atIndex:2];
+            [enc setFragmentBytes:&gu length:sizeof gu atIndex:2];
+            enc_pipe(&es, hopipe);
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:1 baseInstance:j];
+            gu.misc[1] = saved_through;
+            [enc setVertexBytes:&gu length:sizeof gu atIndex:2];
+            [enc setFragmentBytes:&gu length:sizeof gu atIndex:2];
+            enc_pipe(&es, kp);
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:1 baseInstance:j];
+          }
+        } else {
+          enc_pipe(&es, kp);
+          [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
+                  instanceCount:merged_liquid ? 1 : end - start baseInstance:start];
+        }
       }
       start = end;
       continue;
@@ -7460,17 +7486,20 @@ static void layer_render_encode(id<MTLCommandBuffer> cb, id<MTLTexture> tex, id<
                                 MBRenderWin *win) {
   double saved_w = at_w, saved_h = at_h, saved_scale = at_scale;
   int saved_through_n = at_through_n;
+  int saved_clear_bg = at_clear_bg;
   MBRenderWin *saved_win = at_win;
   at_w = (double)phys_w / scale;
   at_h = (double)phys_h / scale;
   at_scale = scale;
   at_through_n = 0;
+  at_clear_bg = 0;
   at_win = win;
   encode_rects(cb, tex, rpipe_off, buf, count, 0.0, 0.0, 0.0, 0.0, NULL, -1, -1.0, 0);
   at_w = saved_w;
   at_h = saved_h;
   at_scale = saved_scale;
   at_through_n = saved_through_n;
+  at_clear_bg = saved_clear_bg;
   at_win = saved_win;
 }
 

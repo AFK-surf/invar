@@ -2045,6 +2045,13 @@ static const char *FS =
     "    float extA = extUseCov * contourStr * contourDir * extTintSuppress * v_c2.w;\n"
     "    float visA = materialAlpha * v_c2.w;\n"
     "    if (u_through > 0.5) ga = max(ga, max(result.r, max(result.g, result.b)));\n"
+    "    float outA = clamp(visA * ga + extA, 0.0, 1.0) * cover;\n"
+    "    if (u_through > 1.5) {\n"
+    "      float covA = clamp(visA + extA, 0.0, 1.0) * cover;\n"
+    "      float eraseK = (1.0 - outA > 1e-4 && cover > 1e-4) ? clamp((covA - outA) / (1.0 - outA), 0.0, 1.0) / cover : 0.0;\n"
+    "      o = vec4(0.0, 0.0, 0.0, eraseK);\n"
+    "      return;\n"
+    "    }\n"
     "    o = vec4(result * visA, clamp(visA * ga + extA, 0.0, 1.0));\n"
     "    return;\n"
     "  }\n"
@@ -3380,6 +3387,7 @@ static void offscreen_lost(void);
 // What the app does not paint left clear, what is under the surface showing (Android's over another app: OverActivity,
 // Native.overOther).
 static _Atomic int over_other;
+static int in_layer_render;
 
 // Programs: none compiled as a context is made (gl_setup), each made as it is first used, from what was linked before
 // (the binary cache on disk, a host that says where: Android's, Native.setShaderCacheDir) or compiled then; a host that
@@ -5419,6 +5427,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
   if (!px_meets_cut(px0, pb0, px1, pb1)) return 0;
   m->px0 = px0; m->pb0 = pb0; m->w = px1 - px0; m->h = pb1 - pb0; m->top = top;
+  if (kind == 6 && over_other && !in_layer_render) m->through = 1;
 #ifdef MB_VIEWS_UNDER
   if (kind == 6) {
     float gx0 = cap_x0 - margin, gy0 = cap_y0 - margin, gx1 = cap_x1 + margin, gy1 = cap_y1 + margin;
@@ -5604,6 +5613,7 @@ static int lookahead_chain_runs, lookahead_chain_more, lookahead_chain_bands;
 static float drawing_blur_layer(void);
 static int use_prog(int group);
 static void draw_run(int32_t first, int32_t n);
+static void draw_glass_run(int32_t start, int32_t count, int kind, int merged_liquid, int gs_merged);
 static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_flat_compile);
 static void main_bindings(void);
 static void ad_fill_uniforms(void);
@@ -5662,7 +5672,7 @@ static void chain_draw_part(const Grab *m, const gl_chain_draw *c, int sx0, int 
       ad_advance_cur_mask(fbuf, o->start, o->end, ggb, ad_frame_serial, 0);
       if (o->drawn) {
         if (!use_prog(glass_run_prog(fbuf, o->start, o->end))) continue;
-        draw_run(o->start, kind == 6 && a[23] > 0.0f ? 1 : o->end - o->start);
+        draw_glass_run(o->start, o->end - o->start, kind, kind == 6 && a[23] > 0.0f, 0);
         lookahead_chain_more++;
       }
       continue;
@@ -5677,7 +5687,7 @@ static void chain_draw_part(const Grab *m, const gl_chain_draw *c, int sx0, int 
       ad_advance_cur_mask(fbuf, c->start[g], c->end[g], ggb, ad_frame_serial, 1);
       if (o->type == MB_CHAIN_GLASS) {
         if (!use_prog(glass_run_prog(fbuf, c->start[g], c->end[g]))) continue;
-        draw_run(c->start[g], merged_liquid ? 1 : c->end[g] - c->start[g]);
+        draw_glass_run(c->start[g], c->end[g] - c->start[g], kind, merged_liquid, 0);
       }
       continue;
     }
@@ -10210,6 +10220,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   int kfw = fb_w, kfh = fb_h;
   double kw = cur_w, kh = cur_h, ks = cur_scale;
   int prev_over = over_other;
+  int prev_in_layer = in_layer_render;
   fbuf = lf;
   fcap = need;
   kept_count = count;
@@ -10221,6 +10232,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   cur_w = (double)pw / scale;
   cur_h = (double)ph / scale;
   over_other = 1;
+  in_layer_render = 1;
   int prev_ad_mode = ad_mode;
   // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the window's
   // state has them now, read only; any other layer stateless, a subtree's of the same size too)
@@ -10230,6 +10242,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   if (whole_window && (layer_sf & MB_SCAN_VEIL)) veil_assign(fbuf, count, ad_frame_serial);
   draw_into(L->fb, 0);
   ad_mode = prev_ad_mode;
+  in_layer_render = prev_in_layer;
   over_other = prev_over;
   fbuf = kf;
   fcap = kc;
@@ -12353,6 +12366,35 @@ static void draw_run(int32_t first, int32_t n) {
   glDrawArraysInstanced(GL_TRIANGLES, 0, 6, n);
 }
 
+static void draw_glass_run(int32_t start, int32_t count, int kind, int merged_liquid, int gs_merged) {
+  if (kind == 6 && gthrough > 0.5f && prog_cur && prog_cur->through >= 0) {
+    int32_t n = merged_liquid ? 1 : count;
+    float saved = gthrough;
+    for (int32_t i = 0; i < n; i++) {
+      int32_t j = start + i;
+      int keep_merged = merged_liquid && gs_merged;
+      gs_cover(keep_merged ? start : j, keep_merged ? count : 1, keep_merged ? 1 : 0);
+      set_base_inst(j);
+      gthrough = 2.0f;
+      glUniform1f(prog_cur->through, 2.0f);
+      glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+      glDrawArraysInstanced(GL_TRIANGLES, 0, 6, 1);
+      gthrough = saved;
+      glUniform1f(prog_cur->through, saved);
+      glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+      glDrawArraysInstanced(GL_TRIANGLES, 0, 6, 1);
+    }
+    return;
+  }
+  if (gs_merged) {
+    gs_cover(start, count, 1);
+    set_base_inst(start);
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, merged_liquid ? 1 : count);
+    return;
+  }
+  draw_run(start, merged_liquid ? 1 : count);
+}
+
 // A blur layer's composite, one instance `comp`, drawn from the next of bl_comp_ring on unit 7 (inst_tex, the frame's,
 // put back after): inst_tex never written while the frame draws from it, a composite's texture written again only
 // MB_BL_COMP_RING composites later (reuse deferred past the draws likely in flight). (gs_first: the instance its pixels
@@ -13415,8 +13457,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           // (a merged group drawn as one: its pieces' rects, what it covers; into each part drawn at once)
           for (int ri = 0; ri < parts_n; ri++) {
             if (sync) cut_to_part(ri);
-            gs_cover(start, end - start, 1);
-            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, merged_liquid ? 1 : end - start);
+            draw_glass_run(start, end - start, kind, merged_liquid, 1);
           }
         }
         start = end;
