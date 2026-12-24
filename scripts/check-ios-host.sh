@@ -84,6 +84,9 @@ fi
 
 # build_one: scripts/native-build-one.sh (scripts/test-native-incremental.sh holds it to its rebuild rules).
 source scripts/native-build-one.sh
+# A script the shell cannot read to its end leaves by the EXIT trap below, with the trap's own 0: nothing run, and green.
+# macOS' bash 3.2 counts quotes in a here-document inside $(...), its comments' apostrophes too.
+for script in scripts/*.sh; do "$BASH" -n "$script"; done
 SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-slots.XXXXXX")"
 trap 'rm -rf "$SLOT_DIR" 7<&- 8<&-' EXIT
 native_slots "$SLOT_DIR" "$CC_JOBS" "$RUN_JOBS"
@@ -703,7 +706,7 @@ m_sub = re.search(r'gpu\s*=\s*\{[^}]*subdir\s*=\s*"([^"]+)"', s)
 sub = m_sub.group(1) if m_sub else ""
 
 def try_cached_rev(rev):
-    # (where pionc has it, if there is a pionc and it has it: `rev` is the lock's, which it reads too)
+    # (where pionc has it, if there is a pionc and it has it: `rev` is from the lock, which it reads too)
     try:
         out = subprocess.run([os.environ.get("PIONC", "pionc"), "fetch", "--locked", "--offline", "--json"],
                              capture_output=True, text=True, check=True).stdout
