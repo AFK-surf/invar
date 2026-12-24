@@ -1314,3 +1314,59 @@ test "list_flip: at-foot append coalesced with off-foot revert clears stale flip
   )
   tree.dispose()
 }
+
+test "list_flip: in the middle of a page, a row grown by what it holds: those under it set out from where they stood" {
+  let clock = ref_new(0.0)
+  let grown = signals::signal(false)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.center()
+      let _ = root.box(fn(p : View) {
+        p.width(Is(Some(300.0)))
+        let _ = p.box(fn(area : View) {
+          let _ = area.min_height(Is(Some(0.0)))
+          let _ = area.scrolls_window(
+            Scroll::list(),
+            fn() { [0, 1, 2] },
+            fn(slot : View, k : Int) {
+              let _ = slot.box(fn(b : View) {
+                let _ = b.box(fn(m : View) { let _ = m.height(Is(Some(100.0))).words(Is("row-\{k}")) })
+                if k == 0 {
+                  let _ = b.show(fn() { grown.get() }, fn(c : View) { let _ = c.height(Is(Some(48.0))).words(Is("more")) })
+                  b.reacts(fn() { grown.get() }, at_start=false, fn(_g : Bool) { transition(fn() { let _ = b.resizes() }, within=b) })
+                }
+              })
+            },
+            est=100.0,
+            flips=true,
+          )
+        })
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let y = fn(s : String) -> Double {
+    let mut y = -1.0
+    for d in tree.drawn() {
+      if d.words == s { y = d.y }
+    }
+    y
+  }
+  tree.frame(600.0, 800.0, now=0.0)
+  clock.v = 100.0
+  tree.frame(600.0, 800.0, now=100.0)
+  let seen = [y("row-1")]
+  grown.set(true)
+  for _ in 0..<200 {
+    clock.v = clock.v + 1000.0 / 240.0
+    tree.frame(600.0, 800.0, now=clock.v)
+    seen.push(y("row-1"))
+  }
+  // (24 lower where it ends: the page's middle stays, half of what the row grew by over it)
+  debug_assert((seen[200] - seen[0] - 24.0).abs() < 0.01, "it ends \{seen[200] - seen[0]} lower")
+  for i in 1..<seen.length() {
+    debug_assert(seen[i] - seen[i - 1] > -0.01 && seen[i] - seen[i - 1] < 4.0, "frame \{i}: \{seen[i - 1]} -> \{seen[i]}")
+  }
+  tree.dispose()
+}

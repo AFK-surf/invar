@@ -4893,7 +4893,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       // (ListPlace::wake). Nothing of it for a list nothing puts by)
       p.rest_at = fn() {
         if self.alive() {
-          if listened.v && sight_tree.sight_owed {
+          if listened.v && !resting.v && sight_tree.sight_owed {
             p.sight_tell()
           }
           resting.v = true

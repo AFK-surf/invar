@@ -19900,9 +19900,18 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     self.again_said(2)
     self.laid_out(upto)
   }
+  // (what a room's fill marked outside it laid out first, in this same pass: what waits on all of it laid out, told as
+  // that ends, reads where things come to stand, never a list still as tall as it was before a row of it grew; one
+  // that never comes to rest holds that up no longer than `laid_spill_most` passes)
+  if self.laid_passes < laid_spill_most && self.room_spill_marked() {
+    self.laid_passes = self.laid_passes + 1
+    self.again_said(3)
+    self.laid_out(upto)
+  }
   // (what waited on all of it laid out, told once now, whether any size it follows came out otherwise or not; what that
-  // tells laid out in this same pass)
-  if (self.bar_corners_due || !self.laid_waits.is_empty()) && self.laid_passes < laid_passes_most {
+  // tells laid out in this same pass, with what rooms marked that was not laid out before it)
+  if (self.bar_corners_due || !self.laid_waits.is_empty() || !self.room_spill.is_empty()) &&
+  self.laid_passes < laid_passes_most {
     if self.bar_corners_due { self.bar_corners_told() }
     if !self.laid_waits.is_empty() {
       let waits = self.laid_waits.copy()
@@ -19910,6 +19919,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       for f in waits {
         signals::untracked(f)
       }
+    }
+    if self.laid_passes < laid_passes_most {
+      self.room_spill_marked()
     }
     if self.due && self.laid_passes < laid_passes_most {
       self.laid_passes = self.laid_passes + 1

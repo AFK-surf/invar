@@ -356,6 +356,10 @@ let told_passes_most : Int = 4
 
 let laid_passes_most : Int = 64
 
+// how many of a frame's passes what rooms marked outside them is laid out by before what waits on all of it laid out is
+// told whether it has come to rest or not (Tree::laid_out_inner): the rest left for what that tells
+let laid_spill_most : Int = 32
+
 let pointer_passes_check : Int = 32
 
 let pointer_passes_most : Int = 256

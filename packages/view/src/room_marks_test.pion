@@ -51,3 +51,62 @@ test "room marks: the inner boundary and an outside sibling stay untouched" {
   })
   t.dispose()
 }
+
+test "room marks: what one room marked outside it is laid out once however many are filled after it, kept past a frame's last pass" {
+  let t = Tree::new(fn(_) { () })
+  let outer = t.root().box(fn(_) { () })
+  let inner = outer.box(fn(_) { () })
+  let other = outer.box(fn(v) { v.width(20.0).height(10.0) })
+  t.frame(100.0, 100.0, now=0.0)
+  t.in_room(inner.at, fn() { t.room_marked_at(other.at) }) |> ignore
+  for _ in 0..<1000 {
+    t.in_room(inner.at, fn() { () }) |> ignore
+  }
+  debug_assert(t.room_spill.length() == 1 && t.laid_waits.is_empty() && t.due, "\{t.room_spill.length()} kept, \{t.laid_waits.length()} waiting")
+  let passes = t.work().passes
+  t.laid_out(0.0, passes=laid_passes_most)
+  debug_assert(t.room_spill.length() == 1 && t.due, "past the last pass, left for the next frame")
+  t.frame(100.0, 100.0, now=16.0)
+  debug_assert(t.room_spill.is_empty() && !t.due && t.work().passes == passes + 1, "then laid out, once")
+  t.dispose()
+}
+
+test "room marks: a room that marks its holder at every fill holds up nothing that waits on layout, and goes on in the next frame" {
+  let on = ref_new(false)
+  let fills = ref_new(0)
+  let node = ref_new(-1)
+  let t = Tree::new(fn(root) {
+    let _ = root.box(fn(b) {
+      node.v = b.at
+      guard b.live() is Some(n) else { return }
+      let _ = b.width(80.0)
+      n.flex.set_measure(fn(_, _, _, _) {
+        b.tree.in_room(b.at, fn() {
+          fills.v = fills.v + 1
+          if on.v {
+            b.tree.room_spill.push(b.id())
+          }
+        }) |> ignore
+        (80.0, 20.0)
+      })
+    })
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  debug_assert(fills.v > 0 && !t.due, "at rest at first")
+  on.v = true
+  for k in 1..=2 {
+    let told = ref_new(0)
+    let from = fills.v
+    t.layout_marked_at(node.v)
+    t.once_laid_out(fn() { told.v = told.v + 1 })
+    t.frame(100.0, 100.0, now=16.0 * k.to_double())
+    debug_assert(told.v == 1, "frame \{k}: told \{told.v} times")
+    debug_assert(t.laid_waits.is_empty(), "frame \{k}: \{t.laid_waits.length()} left waiting")
+    debug_assert(fills.v - from >= laid_spill_most, "frame \{k}: \{fills.v - from} fills")
+    debug_assert(t.room_spill.length() > 0 && t.room_spill.length() <= 4 && t.due, "frame \{k}: \{t.room_spill.length()} left for the next")
+  }
+  on.v = false
+  t.frame(100.0, 100.0, now=48.0)
+  debug_assert(t.room_spill.is_empty() && !t.due, "at rest again")
+  t.dispose()
+}
