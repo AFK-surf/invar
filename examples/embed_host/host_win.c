@@ -127,18 +127,27 @@ static int read_child_pixel_rgb(HWND child, int dip_x, int dip_y, int *out_r, in
   return ok ? 1 : 0;
 }
 
-// What the receipts told: each (wid, ticket) in order, how many came inside a call of the host's into the library
+static double now_ms(void) {
+  LARGE_INTEGER at, per_s;
+  QueryPerformanceCounter(&at);
+  QueryPerformanceFrequency(&per_s);
+  return (double)at.QuadPart * 1000.0 / (double)per_s.QuadPart;
+}
+
+// What the receipts told: each (wid, ticket) in order and when, how many inside a call of the host's into the library
 // (none of the calls the gate makes runs a loop, so none may: the receipt comes from the embed message window's own
 // message or timer, as the host's loop dispatches it), and a surface to detach from inside its own receipt.
 #define RC_MAX 64
 static int rc_n, rc_in_call, rc_told_in_call, rc_detach_wid;
 static int rc_wids[RC_MAX];
 static uint64_t rc_ts[RC_MAX];
+static double rc_at[RC_MAX];
 static detach_fn rc_detach;
 static void rc_told(int32_t wid, uint64_t ticket) {
   if (rc_n < RC_MAX) {
     rc_wids[rc_n] = wid;
     rc_ts[rc_n] = ticket;
+    rc_at[rc_n] = now_ms();
   }
   rc_n++;
   if (rc_in_call) rc_told_in_call++;
@@ -153,6 +162,13 @@ static int rc_count(int wid, uint64_t ticket) {
   for (int i = 0; i < rc_n && i < RC_MAX; i++)
     if (rc_wids[i] == wid && rc_ts[i] == ticket) c++;
   return c;
+}
+// Each one told since then, for a failure: its surface, its ticket, and how long after `hid` and after `freed` it came
+// (ms, negative before).
+static void rc_list(double hid, double freed) {
+  for (int i = 0; i < rc_n && i < RC_MAX; i++)
+    fprintf(stderr, "  told wid=%d ticket=%llu %+.1f ms from the minimize, %+.1f ms from the device done\n", rc_wids[i],
+            (unsigned long long)rc_ts[i], rc_at[i] - hid, rc_at[i] - freed);
 }
 
 static int g_quit_seen = 0;
@@ -236,13 +252,27 @@ static int sys_stand_in(HMODULE lib) {
   return sys_set_event_hook != NULL && sys_set_timer != NULL;
 }
 
-// The device busy for the first swap chain presented once `sys_busy` is set: each of its Presents that would not wait
-// refused (`sys_refused` of them), as DXGI does.
+// The device busy for one surface once `sys_busy` is set: each Present of its swap chain that would not wait refused
+// (`sys_refused` of them), as DXGI does. Its chain is the first presented once a frame of the surface has begun, not
+// the first of all: another surface may still be presenting again a frame that DXGI itself refused.
 static int sys_busy, sys_refused;
 static void *sys_busy_chain;
+static frames_fn sys_busy_frames;
+static int sys_busy_wid, sys_busy_from;
+static void sys_make_busy(frames_fn frames, int wid) {
+  sys_busy_frames = frames;
+  sys_busy_wid = wid;
+  sys_busy_from = frames(wid);
+  sys_busy_chain = NULL;
+  sys_refused = 0;
+  sys_busy = 1;
+}
 static int sys_refuses(void *chain, UINT flags) {
   if (!sys_busy || !(flags & DXGI_PRESENT_DO_NOT_WAIT)) return 0;
-  if (!sys_busy_chain) sys_busy_chain = chain;
+  if (!sys_busy_chain) {
+    if (sys_busy_frames(sys_busy_wid) == sys_busy_from) return 0;
+    sys_busy_chain = chain;
+  }
   if (chain != sys_busy_chain) return 0;
   sys_refused++;
   return 1;
@@ -598,13 +628,18 @@ static int run_gate9_loop(const WNDCLASSEXW *wc, attach_fn guest_attach, detach_
       // (3d) M's receipt frame drawn, its Present refused (the device said busy), then its window minimized
       if (!sys_take_presents((ID3D11Device *)get_render_device()))
         R_FAIL("FAIL: Gate 9(3d) %s — DXGI's Present not taken\n", clock);
-      sys_refused = 0;
-      sys_busy_chain = NULL;
-      sys_busy = 1;
       int fd0 = guest_frames(widM);
+      sys_make_busy(guest_frames, widM);
       uint64_t td = request_presented(widM);
-      R_UNTIL(guest_frames(widM) > fd0, 3000);
-      int refused_drawn = guest_frames(widM) - fd0, refused_told = rc_n, refused = sys_refused;
+      R_UNTIL(sys_refused > 0, 3000);
+      int refused_drawn = guest_frames(widM) - fd0;
+      double hid_at = now_ms();
+      if (td == 0 || refused_drawn < 1 || sys_refused < 1 || rc_n != 0) {
+        rc_list(hid_at, hid_at);
+        R_FAIL("FAIL: Gate 9(3d) %s — M (wid=%d ticket=%llu) before its window is minimized: %d drawn, %d refused, %d "
+               "told (want some, some, 0)\n",
+               clock, widM, (unsigned long long)td, refused_drawn, sys_refused, rc_n);
+      }
       ShowWindow(winM, SW_MINIMIZE);
       ShowWindow(winR, SW_MINIMIZE);
       ShowWindow(childB9, SW_HIDE);
@@ -628,6 +663,7 @@ static int run_gate9_loop(const WNDCLASSEXW *wc, attach_fn guest_attach, detach_
       int fd1 = guest_frames(widM);
       // (the device done with it: nothing drawn for that either)
       sys_busy = 0;
+      double free_at = now_ms();
       R_PUMP(600);
       int drawn_min = guest_frames(widR) - fm1;
       int drawn_hid = guest_frames(widB9) - fb1;
@@ -656,16 +692,21 @@ static int run_gate9_loop(const WNDCLASSEXW *wc, attach_fn guest_attach, detach_
       R_PUMP(150);
       if (tm == 0 || th == 0 || tc == 0 || tk == 0 || told_while_hidden != 0 || drawn_min != 0 || drawn_hid != 0 ||
           drawn_c != 0 || drawn_k != 0 || rc_n != 5 || rc_count(widR, tm) != 1 || rc_count(widB9, th) != 1 ||
-          rc_count(widC9, tc) != 1 || rc_count(widK, tk) != 1)
+          rc_count(widC9, tc) != 1 || rc_count(widK, tk) != 1) {
+        rc_list(hid_at, free_at);
         R_FAIL("FAIL: Gate 9(3/3b/3c) %s — told while hidden %d (want 0), drawn min=%d hid=%d cont=%d swp=%d "
-               "(want 0), after restore told %d (want 5), tickets R=%d B=%d C=%d K=%d (want 1 each)\n",
+               "(want 0), after restore told %d (want 5), tickets R=%d B=%d C=%d K=%d M=%d (want 1 each; wids %d %d %d "
+               "%d %d)\n",
                clock, told_while_hidden, drawn_min, drawn_hid, drawn_c, drawn_k, rc_n, rc_count(widR, tm),
-               rc_count(widB9, th), rc_count(widC9, tc), rc_count(widK, tk));
-      if (td == 0 || refused_drawn < 1 || refused < 1 || refused_told != 0 || fd1 != fd0 || drawn_busy != 0 ||
-          rc_count(widM, td) != 1)
-        R_FAIL("FAIL: Gate 9(3d) %s — present refused, then root minimized: %d drawn, %d refused and %d told before "
-               "(want some, some, 0), %d and %d drawn while minimized (want 0, 0), told %d once restored (want 1)\n",
-               clock, refused_drawn, refused, refused_told, fd1 - fd0, drawn_busy, rc_count(widM, td));
+               rc_count(widB9, th), rc_count(widC9, tc), rc_count(widK, tk), rc_count(widM, td), widR, widB9, widC9,
+               widK, widM);
+      }
+      if (fd1 != fd0 || drawn_busy != 0 || rc_count(widM, td) != 1) {
+        rc_list(hid_at, free_at);
+        R_FAIL("FAIL: Gate 9(3d) %s — present refused, then root minimized: %d and %d drawn while minimized (want 0, "
+               "0), told %d once restored (want 1)\n",
+               clock, fd1 - fd0, drawn_busy, rc_count(widM, td));
+      }
       guest_detach(widM);
       DestroyWindow(winM);
       guest_detach(widK);
