@@ -65,6 +65,9 @@ static WCHAR update_error[300];
 // the build asked for (its file's name), and once ready, where its installer is, its expected SHA-256, and its folder
 static WCHAR update_file[MAX_PATH], update_ready[MAX_PATH * 2], update_ready_dir[MAX_PATH];
 static char update_ready_sha256[65];
+// the one ready, open since before it was checked (update_hold): nobody can write it, take it away or put another in its
+// place till this is closed. NULL: it could not be held so, and is checked again right before it is started
+static HANDLE update_held;
 static volatile LONG update_working, update_untold;
 static volatile LONG update_app_ready, update_health_sent, update_applying_now;
 // (an installer started to run the app again as this one quits: @hostapi.relaunch's, win_life.h)
@@ -108,6 +111,10 @@ static int update_powering_off_now(void) {
 #endif
 #ifndef UPDATE_CREATE_JOB
 #define UPDATE_CREATE_JOB() CreateJobObjectW(NULL, NULL)
+#endif
+#ifndef UPDATE_HOLD_OPEN
+#define UPDATE_HOLD_OPEN(path) \
+  CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL)
 #endif
 #ifndef UPDATE_APPLY_THREAD
 #define UPDATE_APPLY_THREAD(work, arg) CreateThread(NULL, 0, work, arg, 0, NULL)
@@ -399,12 +406,9 @@ typedef struct {
   char *delta;  // the JSON the core gave for a delta, "" none
 } update_job;
 
-// the file's SHA-256 as hex, "" where it cannot be read (an apply's thread and the app's as it quits may both be at it:
-// nothing shared between two calls)
-static void file_sha256(const WCHAR *path, char out[65]) {
+// an open file's SHA-256 as hex, "" where it cannot be read
+static void handle_sha256(HANDLE f, char out[65]) {
   out[0] = 0;
-  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-  if (f == INVALID_HANDLE_VALUE) return;
   BCRYPT_ALG_HANDLE alg = NULL;
   BCRYPT_HASH_HANDLE h = NULL;
   UCHAR digest[32];
@@ -412,13 +416,59 @@ static void file_sha256(const WCHAR *path, char out[65]) {
            BCRYPT_SUCCESS(BCryptCreateHash(alg, &h, NULL, 0, NULL, 0, 0));
   unsigned char buf[1 << 16];
   DWORD n = 0;
-  while (ok && ReadFile(f, buf, sizeof buf, &n, NULL) && n > 0) ok = BCRYPT_SUCCESS(BCryptHashData(h, buf, n, 0));
+  BOOL read = TRUE;
+  while (ok && (read = ReadFile(f, buf, sizeof buf, &n, NULL)) && n > 0) ok = BCRYPT_SUCCESS(BCryptHashData(h, buf, n, 0));
+  ok = ok && read;
   ok = ok && BCRYPT_SUCCESS(BCryptFinishHash(h, digest, 32, 0));
   if (h) BCryptDestroyHash(h);
   if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-  CloseHandle(f);
   if (!ok) return;
   for (int i = 0; i < 32; i++) snprintf(out + 2 * i, 3, "%02x", digest[i]);
+}
+
+// the file's (an apply's thread and the app's as it quits may both be at it: nothing shared between two calls)
+static void file_sha256(const WCHAR *path, char out[65]) {
+  out[0] = 0;
+  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+  if (f == INVALID_HANDLE_VALUE) return;
+  handle_sha256(f, out);
+  CloseHandle(f);
+}
+
+// The package held (update_held's handle, into `held`) and then checked against `sha256` through that very handle, on
+// the download's thread: what was checked is what is started later, whenever that is, with nothing to read then. 1 also
+// where it cannot be held, `held` NULL; 0 where it is not the package any more: taken away.
+static int update_hold(const WCHAR *file, const char *sha256, HANDLE *held) {
+  HANDLE f = UPDATE_HOLD_OPEN(file);
+  // (a virus scanner may have a file just written open for a moment)
+  for (int i = 0; f == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION && i < 10; i++) {
+    Sleep(100);
+    f = UPDATE_HOLD_OPEN(file);
+  }
+  *held = NULL;
+  if (f == INVALID_HANDLE_VALUE) {
+    update_log(L"%ls can't be held (%lu): checked again as it is started", file, GetLastError());
+    return 1;
+  }
+  char sum[65];
+  handle_sha256(f, sum);
+  if (sum[0] && !_stricmp(sum, sha256)) {
+    *held = f;
+    return 1;
+  }
+  CloseHandle(f);
+  if (!sum[0]) return 1;
+  DeleteFileW(file);
+  return 0;
+}
+
+// The package let go of, before it is taken away or another takes its place.
+static void update_let_go(void) {
+  AcquireSRWLockExclusive(&update_lock);
+  HANDLE held = update_held;
+  update_held = NULL;
+  ReleaseSRWLockExclusive(&update_lock);
+  if (held) CloseHandle(held);
 }
 
 static ULONGLONG file_size(const WCHAR *path) {
@@ -818,11 +868,18 @@ static DWORD WINAPI update_thread(void *arg) {
     got = update_get(j->url, j->size, j->sha256, file, why);
     if (got) lstrcpynA(expected_sha, j->sha256, 65);
   }
+  // (still "downloading" while it is read once more, held now)
+  HANDLE held = NULL;
+  if (got && !update_hold(file, expected_sha, &held)) {
+    got = 0;
+    lstrcpynW(why, L"mismatch", 300);
+  }
   if (!got) {
     update_log(L"failed: %ls", why);
     update_say("failed", -1, why);
   } else {
     AcquireSRWLockExclusive(&update_lock);
+    update_held = held;  // (none since the fetch began: mb_host_update_fetch)
     lstrcpynW(update_ready, file, MAX_PATH * 2);
     lstrcpynW(update_ready_dir, j->dir, MAX_PATH);
     lstrcpynA(update_ready_sha256, expected_sha, 65);
@@ -1365,29 +1422,9 @@ static int update_startup_check(void) {
   return 0;
 }
 
-static void update_on_quit(void) {
-  if (update_powering_off_now() || InterlockedCompareExchange(&update_applying_now, 0, 0) != 0 || window_run()) return;
-  WCHAR file[MAX_PATH * 2], dir[MAX_PATH], root[MAX_PATH * 2], command[MAX_PATH * 5];
-  char want_sha[65] = "";
-  // (one being applied and not handed over yet is taken back: the app was closed, so its update waits for the next
-  // start, as any ready one does; the apply's thread finds the app leaving and hands nothing over)
-  AcquireSRWLockExclusive(&update_lock);
-  int ready = (!strcmp(update_phase, "ready") || !strcmp(update_phase, "installing")) && update_ready[0] &&
-              InterlockedCompareExchange(&update_applying_now, 0, 0) == 0;
-  lstrcpynW(file, update_ready, MAX_PATH * 2);
-  lstrcpynW(dir, update_ready_dir, MAX_PATH);
-  lstrcpynA(want_sha, update_ready_sha256, 65);
-  update_ready[0] = 0;
-  update_ready_sha256[0] = 0;
-  ReleaseSRWLockExclusive(&update_lock);
-  if (!ready) return;
-  char sum[65];
-  file_sha256(file, sum);
-  if (!want_sha[0] || !sum[0] || _stricmp(sum, want_sha) != 0) {
-    DeleteFileW(file);
-    update_log(L"refusing quit-time stage of %ls: SHA-256 mismatch before exec", file);
-    return;
-  }
+// The update checked: its installer started, or the next start told of it.
+static void update_quit_start(const WCHAR *file, const WCHAR *dir, const char *want_sha) {
+  WCHAR root[MAX_PATH * 2], command[MAX_PATH * 5];
   // Portable `.zip` branch: NEVER call `CreateProcessW` on quit; record `pending-apply.json` for next launch.
   if (update_is_zip_path(file)) {
     WCHAR exe_name[MAX_PATH];
@@ -1422,6 +1459,38 @@ static void update_on_quit(void) {
     CloseHandle(pi.hProcess);
     update_log(L"%ls staging immutable slot as this one quits", file);
   }
+}
+
+// The app's thread, which has 2 s to be gone in (win_quit_failsafe_thread): a package held since it was checked is not
+// read again, only one that could not be is.
+static void update_on_quit(void) {
+  if (update_powering_off_now() || InterlockedCompareExchange(&update_applying_now, 0, 0) != 0 || window_run()) return;
+  WCHAR file[MAX_PATH * 2], dir[MAX_PATH];
+  char want_sha[65] = "";
+  // (one being applied and not handed over yet is taken back: the app was closed, so its update waits for the next
+  // start, as any ready one does; the apply's thread finds the app leaving and hands nothing over)
+  AcquireSRWLockExclusive(&update_lock);
+  int ready = (!strcmp(update_phase, "ready") || !strcmp(update_phase, "installing")) && update_ready[0] &&
+              InterlockedCompareExchange(&update_applying_now, 0, 0) == 0;
+  lstrcpynW(file, update_ready, MAX_PATH * 2);
+  lstrcpynW(dir, update_ready_dir, MAX_PATH);
+  lstrcpynA(want_sha, update_ready_sha256, 65);
+  HANDLE held = update_held;
+  update_ready[0] = 0;
+  update_ready_sha256[0] = 0;
+  update_held = NULL;
+  ReleaseSRWLockExclusive(&update_lock);
+  if (ready && !held) {
+    char sum[65];
+    UPDATE_APPLY_SHA256(file, sum);
+    if (!want_sha[0] || !sum[0] || _stricmp(sum, want_sha) != 0) {
+      DeleteFileW(file);
+      update_log(L"refusing quit-time stage of %ls: SHA-256 mismatch before exec", file);
+      ready = 0;
+    }
+  }
+  if (ready) update_quit_start(file, dir, want_sha);
+  if (held) CloseHandle(held);
 }
 
 void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double size, moonbit_string_t name, int32_t now,
@@ -1481,6 +1550,7 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   lstrcpynW(update_file, j->name, MAX_PATH);
   update_ready[0] = 0;
   ReleaseSRWLockExclusive(&update_lock);
+  update_let_go();  // (the download clears it away)
   for (int i = 0; i < 64; i++) j->sha256[i] = (char)sha256[i];
   j->size = (ULONGLONG)size;
   // the delta's JSON as UTF-8 ("" none)
@@ -1514,6 +1584,7 @@ static void update_apply_failed(const WCHAR *why) {
   update_ready[0] = 0;
   update_ready_sha256[0] = 0;
   ReleaseSRWLockExclusive(&update_lock);
+  update_let_go();
   update_say("failed", -1, why);
 }
 
@@ -1524,7 +1595,8 @@ static void update_apply_back(const WCHAR *file) {
   update_say("ready", -1, NULL);
 }
 
-// The file checked, right before a program is started with it: 1, or 0 with how it goes said.
+// The file checked, right before a program is started with it: 1, or 0 with how it goes said. Where it is held
+// (update_held) it stays so till this process ends, so nothing changes it between this and the program's start.
 static int update_apply_checked(const update_apply_job *j) {
   char sum[65];
   UPDATE_APPLY_SHA256(j->file, sum);
@@ -1533,6 +1605,7 @@ static int update_apply_checked(const update_apply_job *j) {
     return 0;
   }
   if (!j->sha256[0] || !sum[0] || _stricmp(sum, j->sha256) != 0) {
+    update_let_go();
     DeleteFileW(j->file);
     update_log(L"refusing apply of %ls: SHA-256 mismatch before exec", j->file);
     update_apply_failed(L"installer changed before apply (SHA-256)");
