@@ -5951,6 +5951,13 @@ int32_t mb_host_browser_get_cookies(moonbit_string_t partition, int32_t persiste
   (void)persistent;
   return 0;
 }
+int32_t mb_host_browser_cookies_for_url_supported(void) { return 0; }
+int32_t mb_host_browser_get_cookies_for_url(moonbit_string_t partition, int32_t persistent, moonbit_string_t url) {
+  (void)partition;
+  (void)persistent;
+  (void)url;
+  return 0;
+}
 int32_t mb_host_browser_set_cookies_async(moonbit_string_t partition, int32_t persistent, int32_t skip_existing, moonbit_string_t json) {
   (void)partition;
   (void)persistent;
