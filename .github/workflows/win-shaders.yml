@@ -750,25 +750,32 @@ jobs:
           set -euo pipefail
           echo "Fetching AFK-surf/pion-native packages/gpu/native @ $GPU_REV"
           mkdir -p build_win_shaders/gpu_native
+          pids=()
           for f in pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_d3d11.c; do
             curl -fsSL --retry 3 --retry-all-errors "https://raw.githubusercontent.com/AFK-surf/pion-native/${GPU_REV}/packages/gpu/native/${f}" \
-              -o "build_win_shaders/gpu_native/${f}"
+              -o "build_win_shaders/gpu_native/${f}" &
+            pids+=($!)
           done
+          rc=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || rc=1
+          done
+          exit "$rc"
 
       - name: Build changed Windows binaries (incremental, parallel)
         id: win-build
         if: steps.bin-cache.outputs.cache-hit != 'true'
         env:
           ENV_FP: ${{ steps.win-env.outputs.env_fp }}
+          OVERLAP_TESTS: ${{ (github.ref != 'refs/heads/main' || steps.bin-cache.outputs.cache-matched-key != '') && 'true' || 'false' }}
         shell: pwsh
-        run: ./scripts/ci-win-build.ps1 -Suite shaders -EnvFp "$env:ENV_FP" -BuildDir build_win_shaders
+        run: ./scripts/ci-win-build.ps1 -Suite shaders -EnvFp "$env:ENV_FP" -BuildDir build_win_shaders -OverlapTests:($env:OVERLAP_TESTS -eq 'true')
 
       - name: Save compiled Windows test binaries cache
         # main only: the key hashes this workflow and the Windows host sources, so PRs touching them saved a
         # PR-scoped copy no other ref can restore. PRs restore main's binaries and rebuild only what changed.
-        # Right after the builds, before the test step that could run out of time: saved on a cold main run cut off in
-        # its tests too, so the next run is warm.
-        if: success() && github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.win-build.outputs.built == 'true'
+        # Right after the builds (or overlapped build+tests when warm), so a test failure on a clean build still saves warm binaries.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.win-build.outputs.built == 'true' }}
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -779,6 +786,7 @@ jobs:
           key: ${{ steps.bin-cache.outputs.cache-primary-key }}
 
       - name: Run baked WARP shader tests (parallel)
+        if: steps.win-build.outputs.tests_ran != 'true'
         shell: pwsh
         run: ./scripts/ci-win-run.ps1 -Suite shaders -BuildDir build_win_shaders
 
@@ -1073,15 +1081,15 @@ jobs:
         if: steps.bin-cache.outputs.cache-hit != 'true'
         env:
           ENV_FP: ${{ steps.win-env.outputs.env_fp }}
+          OVERLAP_TESTS: ${{ (github.ref != 'refs/heads/main' || steps.bin-cache.outputs.cache-matched-key != '') && 'true' || 'false' }}
         shell: pwsh
-        run: ./scripts/ci-win-build.ps1 -Suite host -EnvFp "$env:ENV_FP" -BuildDir build_win_host
+        run: ./scripts/ci-win-build.ps1 -Suite host -EnvFp "$env:ENV_FP" -BuildDir build_win_host -OverlapTests:($env:OVERLAP_TESTS -eq 'true')
 
       - name: Save compiled Windows test binaries cache
         # main only: the key hashes this workflow and the Windows host sources, so PRs touching them saved a
         # PR-scoped copy no other ref can restore. PRs restore main's binaries and rebuild only what changed.
-        # Right after the builds, before the test step that could run out of time: saved on a cold main run cut off in
-        # its tests too, so the next run is warm.
-        if: success() && github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.build.outputs.built == 'true'
+        # Right after the builds (or overlapped build+tests when warm), so a test failure on a clean build still saves warm binaries.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.build.outputs.built == 'true' }}
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -1092,6 +1100,7 @@ jobs:
           key: ${{ steps.bin-cache.outputs.cache-primary-key }}
 
       - name: Run Windows host tests (parallel)
+        if: steps.build.outputs.tests_ran != 'true'
         shell: pwsh
         run: ./scripts/ci-win-run.ps1 -Suite host -BuildDir build_win_host
 
