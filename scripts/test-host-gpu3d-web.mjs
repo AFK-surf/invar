@@ -110,6 +110,7 @@ const IFRAME_WRAP_HTML = `<!doctype html>
   const rejectProbe = new URLSearchParams(location.search).get('REJECT_PROBE') === '1';
   const maskF32Filter = new URLSearchParams(location.search).get('MASK_F32_FILTER') === '1';
   window.__probeIntercepted = false;
+  window.__pipes = [];
   window.__releaseProbe = null;
   window.__f32Masked = false;
   if (navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
@@ -131,6 +132,17 @@ const IFRAME_WRAP_HTML = `<!doctype html>
           });
         }
         const dev = await origReqDev(...dArgs);
+        // Each pipeline compiled off thread and how long it took: what a 'deferred' frame waits for.
+        const origAsync = dev.createRenderPipelineAsync.bind(dev);
+        dev.createRenderPipelineAsync = (desc) => {
+          const c = desc.fragment && desc.fragment.constants;
+          const job = { what: desc.label || (c ? 'kind ' + c.ONE_KIND + (c.SHORT_CLIP ? ' clip' : '') : 'pipeline'), t0: performance.now(), ms: -1 };
+          const p = origAsync(desc);
+          const end = () => { job.ms = Math.round(performance.now() - job.t0); };
+          job.done = p.then(end, end);
+          window.__pipes.push(job);
+          return p;
+        };
         if (rejectProbe || !maskF32Filter) {
           let armed = false;
           let popDelayLeft = 0;
@@ -320,6 +332,30 @@ const MAIN_HTML = `<!doctype html>
     return !!fn();
   };
 
+  // Presents until the frame is submitted. While it is 'deferred' it waits for a pipeline still compiling (iframe-wrap's
+  // list) to end, not for a fixed time. A stuck compile is the host's to end: past INVAR_WEBGPU_TIMEOUT_MS (45 s here) it
+  // goes to WebGL2, which ends this too, with nothing presented there; the limit is only for a frame deferred with nothing
+  // compiling.
+  async function presentCompiled(w, H, present) {
+    const deadline = performance.now() + 60000;
+    let status = present();
+    while (status === 'deferred') {
+      const going = w.__pipes.filter((j) => j.ms < 0);
+      await Promise.race([...going.map((j) => j.done), new Promise((r) => setTimeout(r, going.length ? 500 : 25))]);
+      if (H.backendKind() !== 'webgpu' || performance.now() >= deadline) break;
+      status = present();
+    }
+    return status;
+  }
+  const wgpuShown = (H, status) => H.backendKind() === 'webgpu' && (status === 'presented' || status === 'pending-scope');
+  // The pipelines compiled so far, slowest first, those still compiling before them.
+  const pipesSaid = (w) => {
+    const now = w.performance.now(); // (the iframe's clock, as t0)
+    const ms = (j) => (j.ms < 0 ? Math.round(now - j.t0) : j.ms);
+    const list = w.__pipes.slice().sort((a, b) => (a.ms < 0) === (b.ms < 0) ? ms(b) - ms(a) : a.ms < 0 ? -1 : 1);
+    return list.length + ' [' + list.slice(0, 8).map((j) => j.what + ' ' + ms(j) + 'ms' + (j.ms < 0 ? ' still compiling' : '')).join(', ') + ']';
+  };
+
   async function loadIframe(src) {
     const f = document.createElement('iframe');
     f.style.cssText = 'position:fixed;left:0;top:0;width:64px;height:64px;border:0;';
@@ -474,14 +510,9 @@ const MAIN_HTML = `<!doctype html>
       let full;
       if (isWgpu) {
         // Only 'deferred' (2D pipelines still compiling on first use) is submitted again; a submitted frame is read once.
-        const deadline = performance.now() + 15000;
-        let status = H.present(inst, lids.length, 0, 0, 0);
-        while (status === 'deferred' && H.backendKind() === 'webgpu' && performance.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 25));
-          status = H.present(inst, lids.length, 0, 0, 0);
-        }
-        const at = 'layers [' + lids.join(',') + '] present=' + status + ' backend=' + H.backendKind();
-        if (H.backendKind() !== 'webgpu' || (status !== 'presented' && status !== 'pending-scope')) throw new Error('not presented: ' + at);
+        const status = await presentCompiled(w, H, () => H.present(inst, lids.length, 0, 0, 0));
+        const at = 'layers [' + lids.join(',') + '] present=' + status + ' backend=' + H.backendKind() + ' ' + pipesSaid(w);
+        if (!wgpuShown(H, status)) throw new Error('not presented: ' + at);
         full = await readCanvas(H, true, CW, CH);
         if (!full) throw new Error('empty readback: ' + at);
       } else {
@@ -2633,7 +2664,7 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
     record('zero_async_gpu_errors', errors.length === 0 && scopeErrs.length === 0, { errors, scopeErrs });
 
     f.remove();
-    return { mode, actualBackend, caps, checks, capChecks, logs, errors };
+    return { mode, actualBackend, caps, checks, capChecks, logs, errors, pipes: isWgpu ? pipesSaid(w) : '' };
   }
 
   async function runWgpuRejectProbeGate() {
@@ -2699,21 +2730,19 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       setLayerImage(inst, 0, 0, 64, 64, 1);
       let out = null;
       let lastPres = '';
-      const deadline = performance.now() + 15000;
-      while (!out && performance.now() < deadline) {
-        lastPres = String(H.present(inst, 1, 0, 0, 0));
-        if (lastPres !== 'deferred') out = await readCanvas(H, true, 64, 64);
-        if (!out) await new Promise((r) => setTimeout(r, 50));
-      }
+      lastPres = String(await presentCompiled(w, H, () => H.present(inst, 1, 0, 0, 0)));
+      const shown = wgpuShown(H, lastPres);
+      const pipes = pipesSaid(w);
+      if (shown) out = await readCanvas(H, true, 64, 64);
       await new Promise((r) => setTimeout(r, 30));
       const px = pxAt(out, 64, 32, 32);
       const nf32Logs = logs.slice(nf32LogStart);
       const noScopeErr = !nf32Logs.some((l) => /scope error|unfilterable variant error/i.test(l));
       nf32Check = {
         name: 'wgpu_no_float32_filterable_rgba32f_nearest',
-        ok: !!w.__f32Masked && !devHasF32 && bname === 'webgpu' && pipeOk === 1 && texOk === 1 && linRej === 0 && runOk === 1 &&
+        ok: shown && !!w.__f32Masked && !devHasF32 && bname === 'webgpu' && pipeOk === 1 && texOk === 1 && linRej === 0 && runOk === 1 &&
             noScopeErr && px[0] >= 45 && px[0] <= 58 && px[1] >= 96 && px[1] <= 108 && px[2] >= 146 && px[2] <= 160,
-        detail: { f32Masked: !!w.__f32Masked, devHasF32, bname, pipeOk, texOk, linRej, runOk, noScopeErr, lastPres, gotOut: !!out, backendNow: H.backendKind(), capsNow: H.gpu3dCaps(), px, logs: nf32Logs },
+        detail: { f32Masked: !!w.__f32Masked, devHasF32, bname, pipeOk, texOk, linRej, runOk, noScopeErr, lastPres, shown, pipes, gotOut: !!out, backendNow: H.backendKind(), capsNow: H.gpu3dCaps(), px, logs: nf32Logs },
       };
       mark('cap-gates:wgpu_no_float32_filterable_rgba32f_nearest');
     }
@@ -2947,6 +2976,7 @@ async function main() {
     for (const r of report.results) {
       console.log(`\n[${r.mode}] actualBackend=${r.actualBackend || 'error'} caps=0x${(r.caps || 0).toString(16)}`);
       if (r.fatal) console.log(`  FATAL: ${r.fatal}`);
+      if (r.pipes) console.log(`  2D pipelines: ${r.pipes}`);
       for (const c of r.checks) {
         console.log(`  ${c.ok ? 'PASS' : 'FAIL'} ${c.name}${c.ok ? '' : ' ' + JSON.stringify(c.detail)}`);
       }
