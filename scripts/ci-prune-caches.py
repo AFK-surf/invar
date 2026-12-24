@@ -13,6 +13,9 @@ from urllib.request import Request, urlopen
 
 REPO = "AFK-surf/invar"
 MAIN = "refs/heads/main"
+MAIN_TTL = timedelta(hours=72)
+NON_MAIN_TTL = timedelta(hours=168)
+WIN_BIN_GRACE = timedelta(hours=1)
 IDLE_RECHECK_S = 5.0
 TOOLS = ("pion-v7-linux-x86_64-", "pion-v7-macos-arm64-", "invar-pion-windows-x64-rt-v2-")
 WIN_BASE = "invar-pion-windows-x64-"
@@ -33,22 +36,35 @@ RETIRED = re.compile(
     r"|v4-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache)"
     rf"|native-host-(?:v4-{LINUX}|v3-{MAC}{SDK})-{HASH}"
     rf"|pion-v6-(?:linux-x86_64|macos-arm64)-{SHA}"
+    rf"|pion-v5-(?:linux-x86_64|macos-arm64)-{SHA}"
+    rf"|win-shaders-bin-v2-{WIN}-{HASH}"
     rf"|pion-tree-v2-(?:{LINUX}|{MAC})-{HASH}"
     rf"|pion-cstub-cdylib-v1-{MAC}-mac[0-9.]+--{HASH}"
     rf"|{WIN_BASE}rt-v1-{SHA}"
 )
+MANAGED_ACTIVE = re.compile(
+    r"linux-apt-debs-v5-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache-gst"
+    r"|linux-apt-debs-webkit-v1-ubuntu26-webkit6-xvfb"
+    rf"|invar-webview2-v1-{HASH}"
+    rf"|android-compile-jars-v1-{HASH}"
+    rf"|win-shaders-baked-ok-v1-{HASH}"
+)
 MESA = re.compile(rf"mesa-shader-v4-(linux-native|linux-x86_64)-({PLATFORM})-{HASH}{RUN}")
 WEB = LINUX.replace("x86_64", "web")
-# Capture the restore namespace, excluding source hashes and run numbers.
-ROLLING = (
+WIN_BIN_ROLLING = (
     rf"(win-shaders-bake-bin-v1-{WIN})-{HASH}",
     rf"(win-shaders-bin-v5-{WIN})-(?:{SHA}-)?{HASH}",
     rf"(win-host-tests-bin-v1-{WIN})-{HASH}",
+)
+# Capture the restore namespace, excluding source hashes and run numbers.
+ROLLING = (
+    *WIN_BIN_ROLLING,
     rf"(invar-win-embed-cas-v2-{SHA})-{HASH}",
     rf"(invar-win-cstub-v1-clang-version-[0-9.]+-vc[0-9.]+-sdk[0-9.]+)-{HASH}",
     rf"(invar-win-vcvars-v1-win[0-9]+-(?:vs[0-9]+-)?[0-9]{{8}}\.[0-9]+\.[0-9]+)-{HASH}",
     rf"(native-host-v4-{MAC}{SDK}|native-host-v5-{LINUX}|ccache-v1-{LINUX})-{HASH}",
     rf"(pion-cstub-v1-{LINUX}|pion-cstub-v1-{MAC}-mac[0-9.]+-|pion-cstub-cdylib-v2-{MAC}-mac[0-9.]+-)-{HASH}",
+    rf"(pion-qbe-rt-v3-{LINUX}|pion-qbe-rt-v4-{MAC})-{HASH}",
     rf"(pion-cas-v6-(?:{LINUX}|{WEB}|{MAC})-{HASH})-{HASH}-(?:full|partial)(?:-run|-seed(?:-preseed)?)?{RUN}",
 )
 
@@ -77,16 +93,41 @@ def timestamp(value):
     return datetime.fromisoformat(value[:-1] + "+00:00")
 
 
+def is_win_bin(key):
+    return any(re.fullmatch(pattern, key) for pattern in WIN_BIN_ROLLING)
+
+
+def is_managed(key):
+    return bool(
+        RETIRED.fullmatch(key)
+        or MANAGED_ACTIVE.fullmatch(key)
+        or MESA.fullmatch(key)
+        or TOOLCHAIN_KEY.fullmatch(key)
+        or any(re.fullmatch(pattern, key) for pattern in ROLLING)
+    )
+
+
+def entry_ttl(row):
+    if row["ref"] != MAIN:
+        return NON_MAIN_TTL
+    if is_win_bin(row["key"]):
+        return WIN_BIN_GRACE
+    return MAIN_TTL
+
+
 def candidates(rows, pin, now):
     needed = {prefix + pin for prefix in TOOLS}
     protected = needed | {WIN_BASE + pin}
     groups = defaultdict(list)
+    win_bin_groups = defaultdict(list)
     ready = []
-    cutoff = now - timedelta(hours=72)
+    main_cutoff = now - MAIN_TTL
+    non_main_cutoff = now - NON_MAIN_TTL
+    win_bin_cutoff = now - WIN_BIN_GRACE
     for row in rows:
-        if row["ref"] != MAIN:
+        ref, key, version = row["ref"], row["key"], row["version"]
+        if not isinstance(ref, str) or not ref:
             continue
-        key, version = row["key"], row["version"]
         try:
             created = timestamp(row["created_at"])
             accessed = timestamp(row["last_accessed_at"])
@@ -96,25 +137,42 @@ def candidates(rows, pin, now):
         if (type(size) is not int or size <= 0 or not re.fullmatch(HASH, version)
                 or not created <= accessed <= now):
             continue
+        if ref != MAIN:
+            # Stale non-main (PR/branch) caches are strictly delete-only once unaccessed >=168h.
+            if accessed < non_main_cutoff:
+                ready.append(row)
+            continue
         needed.discard(key)
-        old = accessed < cutoff and key not in protected
+        old = accessed < main_cutoff and key not in protected
         if RETIRED.fullmatch(key):
             if old:
                 ready.append(row)
+        elif MANAGED_ACTIVE.fullmatch(key):
+            continue
         else:
             if match := MESA.fullmatch(key):
                 group = match.groups()
-            else:
-                group = next((p for p in (*TOOLS, WIN_BASE) if re.fullmatch(p + SHA, key)), None)
-                if not group:
-                    group = next((m[1] for pattern in ROLLING if (m := re.fullmatch(pattern, key))), None)
-            if group:
                 groups[group, version].append((created, row["id"], old, row))
+            elif group := next((p for p in (*TOOLS, WIN_BASE) if re.fullmatch(p + SHA, key)), None):
+                groups[group, version].append((created, row["id"], old, row))
+            elif wgroup := next((m[1] for pattern in WIN_BIN_ROLLING if (m := re.fullmatch(pattern, key))), None):
+                win_bin_groups[wgroup, version].append((created, row["id"], accessed < win_bin_cutoff, row))
+            elif rgroup := next((m[1] for pattern in ROLLING if (m := re.fullmatch(pattern, key))), None):
+                groups[rgroup, version].append((created, row["id"], old, row))
     if needed:
         raise ValueError("Missing current toolchain cache")
     for entries in groups.values():
         ready.extend(row for _, _, old, row in sorted(entries, reverse=True)[2:] if old)
-    return sorted(ready, key=lambda r: (not RETIRED.fullmatch(r["key"]), -r["size_in_bytes"], r["id"]))
+    for entries in win_bin_groups.values():
+        ready.extend(row for _, _, old, row in sorted(entries, reverse=True)[2:] if old)
+    return sorted(
+        ready,
+        key=lambda r: (
+            0 if r["ref"] != MAIN else (1 if RETIRED.fullmatch(r["key"]) else 2),
+            -r["size_in_bytes"],
+            r["id"],
+        ),
+    )
 
 
 def batch(rows):
@@ -183,7 +241,7 @@ def api(path, deadline, method="GET"):
 
 def verify_entry(row, deadline):
     # GitHub filters by key prefix. Match the original ID and all retention fields.
-    query = urlencode(dict(ref=MAIN, key=row["key"], per_page=100))
+    query = urlencode(dict(ref=row["ref"], key=row["key"], per_page=100))
     data = api("actions/caches?" + query, deadline)
     rows = data["actions_caches"]
     count = data["total_count"]
@@ -193,7 +251,7 @@ def verify_entry(row, deadline):
     if len(matches) > 1:
         raise ValueError("Duplicate cache identity")
     fields = ("key", "ref", "version", "size_in_bytes", "created_at", "last_accessed_at")
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=72)
+    cutoff = datetime.now(timezone.utc) - entry_ttl(row)
     if (count != len(rows) or len(matches) != 1
             or any(matches[0].get(field) != row[field] for field in fields)
             or timestamp(row["last_accessed_at"]) >= cutoff):
@@ -202,13 +260,15 @@ def verify_entry(row, deadline):
     return True
 
 
-def snapshot(deadline):
+def _snapshot_pages(deadline, main_only):
     rows = []
     seen = set()
     total = None
     while total is None or len(rows) < total:
-        query = urlencode(dict(ref=MAIN, sort="created_at", direction="asc",
-                               per_page=100, page=len(rows) // 100 + 1))
+        params = dict(sort="created_at", direction="asc", per_page=100, page=len(rows) // 100 + 1)
+        if main_only:
+            params["ref"] = MAIN
+        query = urlencode(params)
         data = api("actions/caches?" + query, deadline)
         count = data["total_count"]
         page = data["actions_caches"]
@@ -219,13 +279,24 @@ def snapshot(deadline):
         total = count
         for row in page:
             ident = row["id"]
-            if type(ident) is not int or ident <= 0 or row["ref"] != MAIN:
+            ref = row.get("ref")
+            if type(ident) is not int or ident <= 0 or not isinstance(ref, str) or not ref:
+                raise ValueError("Unexpected cache identity")
+            if main_only and ref != MAIN:
                 raise ValueError("Unexpected cache identity")
             if ident in seen:
                 raise ConcurrentChange("Cache list shifted during snapshot")
             seen.add(ident)
             rows.append(row)
     return rows
+
+
+def snapshot(deadline):
+    return _snapshot_pages(deadline, main_only=True)
+
+
+def snapshot_all(deadline):
+    return _snapshot_pages(deadline, main_only=False)
 
 
 def runs_idle(deadline, run_id, now=None):
@@ -295,26 +366,30 @@ def run():
     allow_toolchains = runs_idle(deadline, run_id)
     now = datetime.now(timezone.utc)
     try:
-        rows = snapshot(deadline)
+        rows = snapshot_all(deadline)
     except ConcurrentChange as exc:
         print(f"{exc}, deferring maintenance")
         return
     ready = candidates(rows, pin, now)
     if not allow_toolchains:
-        ready = [row for row in ready if not is_toolchain(row["key"])]
+        ready = [row for row in ready if row["ref"] != MAIN or not is_toolchain(row["key"])]
     selected = batch(ready)
     if not main_unchanged(deadline, head):
         return
     dry = env.get("DRY_RUN") != "false"
-    print(f"dry_run={dry} idle={allow_toolchains} main={len(rows)} eligible={len(ready)} "
-          f"batch={len(selected)} bytes={sum(r['size_in_bytes'] for r in selected)}")
+    main_count = sum(1 for r in rows if r["ref"] == MAIN)
+    non_main_count = len(rows) - main_count
+    unmanaged = sum(1 for r in rows if r["ref"] == MAIN and not is_managed(r["key"]))
+    print(f"dry_run={dry} idle={allow_toolchains} main={main_count} non_main={non_main_count} "
+          f"unmanaged={unmanaged} eligible={len(ready)} batch={len(selected)} "
+          f"bytes={sum(r['size_in_bytes'] for r in selected)}")
     # Re-check runs_idle before the first toolchain delete (after snapshot) and then at most every IDLE_RECHECK_S.
     last_idle_check = None
     for row in selected:
-        print(f"Candidate {row['id']} {row['key']}")
+        print(f"Candidate {row['id']} {row['ref']} {row['key']}")
         if dry:
             continue
-        if is_toolchain(row["key"]):
+        if row["ref"] == MAIN and is_toolchain(row["key"]):
             if not allow_toolchains:
                 print(f"Skipping toolchain {row['id']} while other runs are active")
                 continue
