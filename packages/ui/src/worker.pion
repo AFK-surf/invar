@@ -184,29 +184,48 @@ pub fn WorkerCtx::emit_with_cause[Cmd, Ev](
   self.events.emit_with_cause(cause, ev)
 }
 
+/// Where one command's events go, each under the `CauseId` the command was sent with. `Send` whenever `Ev : Send`, so a
+/// task started for the command may capture it (an `emit` closure can not cross threads).
+pub struct WorkerReply[Ev] {
+  priv events : EventQueue[Ev]
+  priv cause : causal::CauseId
+}
+
+/// Emit an event back to the render thread and wake the host frame loop (coalesced), from any thread.
+pub fn WorkerReply::emit[Ev](self : WorkerReply[Ev], ev : Ev) -> Unit {
+  self.events.emit_with_cause(self.cause, ev)
+}
+
+/// Block until the next command arrives, with where its events go, or return `None` when the worker is closed.
+fn WorkerCtx::next[Cmd, Ev](self : WorkerCtx[Cmd, Ev]) -> Option[(Cmd, WorkerReply[Ev])] {
+  match self.cmds.recv() {
+    Some(pair) => Some((pair.1, WorkerReply::{ events: self.events, cause: pair.0 }))
+    None => None
+  }
+}
+
 /// Run the command loop until the render-thread `Worker` is closed.
 /// Automatically propagates each command's captured `CauseId` to every event emitted for it.
 pub fn WorkerCtx::run_loop[Cmd, Ev](
   self : WorkerCtx[Cmd, Ev],
   handle : (Cmd, (Ev) -> Unit) -> Unit,
 ) -> Unit {
-  let plain_emit = fn(ev : Ev) -> Unit {
-    self.events.emit(ev)
+  while self.next() is Some((cmd, reply)) {
+    handle(cmd, fn(ev : Ev) -> Unit { reply.emit(ev) })
   }
-  while true {
-    match self.cmds.recv() {
-      Some(pair) => {
-        let cid = pair.0
-        if cid.is_none() {
-          handle(pair.1, plain_emit)
-        } else {
-          handle(pair.1, fn(ev : Ev) -> Unit {
-            self.events.emit_with_cause(cid, ev)
-          })
-        }
-      }
-      None => break
-    }
+}
+
+/// `run_loop` for a handler that starts tasks of its own: `s` is handed to it with each command, as a closure may not
+/// capture a `Scope`. The tasks it spawns belong to `s`: `Worker::close` only ends the loop, it neither waits for them
+/// nor cancels them, and the `scope` call returns once they have all ended. A task answers through the `WorkerReply` it is
+/// handed: its events carry the command's `CauseId`, also after the loop ended.
+pub fn WorkerCtx::run_loop_in[Cmd, Ev](
+  self : WorkerCtx[Cmd, Ev],
+  s : Scope,
+  handle : (Scope, Cmd, WorkerReply[Ev]) -> Unit,
+) -> Unit {
+  while self.next() is Some((cmd, reply)) {
+    handle(s, cmd, reply)
   }
 }
 
