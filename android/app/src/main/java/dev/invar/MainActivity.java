@@ -244,12 +244,38 @@ public class MainActivity extends Activity {
         // Android 12+ system splash handoff: keep the system splash visible until MBView has swapped its first app
         // frame (capped at 1500 ms for cold-install shader compilation) and remove the splash overlay immediately on
         // exit (0 ms, no default fade-out over an empty root or mid-flight launch intro).
+        // Tell the app when the system splash is held and when it is actually removed so hold timers start after exit.
         if (!over() && !MBView.ONE && Build.VERSION.SDK_INT >= 31) {
-            getSplashScreen().setOnExitAnimationListener(splashView -> splashView.remove());
             final long splashHoldStartNs = System.nanoTime();
             final boolean[] splashReady = {false};
+            final boolean[] splashGone = {false};
             final android.view.ViewTreeObserver.OnPreDrawListener[] preDraw = new android.view.ViewTreeObserver.OnPreDrawListener[1];
             final Runnable[] timeoutRef = new Runnable[1];
+            final Runnable[] goneFallbackRef = new Runnable[1];
+            final java.util.function.Consumer<String> emitGone = reason -> {
+                if (splashGone[0]) return;
+                splashGone[0] = true;
+                if (splashReady[0]) splashCleanup = null;
+                if (goneFallbackRef[0] != null) root.removeCallbacks(goneFallbackRef[0]);
+                long totalMs = (System.nanoTime() - splashHoldStartNs) / 1_000_000L;
+                Host.log("splash gone: " + reason + " in " + totalMs + " ms");
+                Native.post("system", "{\"splash\":false}");
+            };
+            goneFallbackRef[0] = () -> emitGone.accept("fallback");
+            splashCleanup = () -> {
+                splashCleanup = null;
+                splashReady[0] = true;
+                if (timeoutRef[0] != null) root.removeCallbacks(timeoutRef[0]);
+                if (goneFallbackRef[0] != null) root.removeCallbacks(goneFallbackRef[0]);
+                android.view.ViewTreeObserver vto = root.getViewTreeObserver();
+                if (vto.isAlive() && preDraw[0] != null) vto.removeOnPreDrawListener(preDraw[0]);
+                emitGone.accept("destroy");
+            };
+            Native.post("system", "{\"splash\":true}");
+            getSplashScreen().setOnExitAnimationListener(splashView -> {
+                splashView.remove();
+                emitGone.accept("exit_callback");
+            });
             final java.util.function.Consumer<String> release = reason -> {
                 if (splashReady[0]) return;
                 splashReady[0] = true;
@@ -258,6 +284,11 @@ public class MainActivity extends Activity {
                 if (vto.isAlive() && preDraw[0] != null) vto.removeOnPreDrawListener(preDraw[0]);
                 long heldMs = (System.nanoTime() - splashHoldStartNs) / 1_000_000L;
                 Host.log("splash handoff: " + reason + " in " + heldMs + " ms");
+                if (splashGone[0]) {
+                    splashCleanup = null;
+                } else {
+                    root.postDelayed(goneFallbackRef[0], 500L);
+                }
                 root.invalidate();
             };
             timeoutRef[0] = () -> release.accept("timeout");
@@ -517,11 +548,14 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (splashCleanup != null) splashCleanup.run();
         NativeViews.cameraActivityDestroyed(this);
         cancelWindowImeRebind();
         NetworkWatch.release();
         super.onDestroy();
     }
+
+    private Runnable splashCleanup;
 
     private boolean imeMoving;
     /** Whether the soft keyboard was shown, as the insets last said. */
