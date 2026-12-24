@@ -137,6 +137,9 @@ struct PerfAux {
   mut come_set_out_epoch : Int
   mut come_set_out_time : Double
   mut come_set_out_has_future : Bool
+  // the nodes an opacity of was bound as last looked for, and how many had been bound by then (Tree::alphas_bound)
+  alphas_at : Array[Int]
+  mut alphas_binds : Int
   come_set_out_seen : Array[Int]
   come_set_out_val : Array[Double]
   come_set_out_left : Array[Bool]
@@ -259,6 +262,8 @@ fn perf_aux_new() -> PerfAux {
     come_set_out_epoch: 1,
     come_set_out_time: 0.0,
     come_set_out_has_future: false,
+    alphas_at: [],
+    alphas_binds: -1,
     come_set_out_seen: [],
     come_set_out_val: [],
     come_set_out_left: [],

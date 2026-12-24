@@ -336,6 +336,7 @@ fn window_kept_ui_3() -> Array[WindowKept] {
       found: collections::ordered_set_new(),
       window: (-1.0, -1.0),
       words: -1.0,
+      judged: -1.0e9,
     })
     gaps_steady.held = held
     gaps_steady.file = file
@@ -713,6 +714,7 @@ fn GapsSteady::window_put(self : GapsSteady, o : GapsSteady) -> Unit {
   self.found = o.found
   self.window = o.window
   self.words = o.words
+  self.judged = o.judged
 }
 
 ///|

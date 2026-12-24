@@ -1,0 +1,46 @@
+import "signals"
+import "view"
+
+///|
+/// The faults of two lines going down, the upper by 10 a frame and the lower by what `under` says (0: both stand), with
+/// `rest` frames at rest where it is 0; each frame at rest leaves every pair with no way, judged at its moment.
+fn gaps_rest_trace(under : Array[Double], rest : Int, corners : Bool) -> Int {
+  let top = signals::signal(100.0)
+  let bottom = signals::signal(300.0)
+  let t = Tester::tree(fn(root : view::View) {
+    gsc_line(root, "Top", top, signals::signal(1.0))
+    gsc_line(root, "Bottom", bottom, signals::signal(1.0))
+  }, w=400.0, h=2000.0, transitions_only=false, corners_held=corners, theme=fn() { if corners { tck_theme() } else { Theme::light() } })
+  t.motion = MotionJudged::Count
+  t.frame(ms=16.0)
+  let mut skipped = 0
+  for dy in under {
+    if dy == 0.0 {
+      for _ in 0..<rest {
+        t.frame(ms=16.0)
+        gaps_steady.ways.each(fn(_, w) {
+          gsc_check(w.at == t.fake.time && w.way == 0.0 && w.went == 0.0 && w.back == 0.0, "a way kept at rest")
+        })
+        gsc_check(gaps_steady.ways.length() == 1 && gaps_steady.judged == t.fake.time, "a frame at rest not judged")
+      }
+      let (_, s, _) = t.sizes_steady_stats()
+      gsc_check(corners || s > skipped, "no frame passed over at rest")
+      skipped = s
+    } else {
+      top.update(fn(y) { y + 10.0 })
+      bottom.update(fn(y) { y + dy })
+      t.frame(ms=16.0)
+    }
+  }
+  let found = gaps_steady.found.length()
+  t.dispose()
+  found
+}
+
+test "gaps_steady: a room that opens, and closes after a rest, is two ways; one that turns after a rest is a fault" {
+  if test_at_a_rate() { return }
+  for corners in [false, true] {
+    gsc_check(gaps_rest_trace([16.0, 16.0, 0.0, 4.0, 4.0], 60, corners) == 0, "a way kept over a rest")
+    gsc_check(gaps_rest_trace([16.0, 16.0, 0.0, 16.0, 16.0, 4.0, 4.0], 60, corners) == 1, "a turn after a rest missed")
+  }
+}

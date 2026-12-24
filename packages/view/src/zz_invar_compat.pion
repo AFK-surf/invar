@@ -647,11 +647,30 @@ pub fn View::group_alpha(self : View, into alpha : Live[Double], loc~ : String =
 }
 
 ///|
+/// The places of the nodes an opacity of (`View::alpha` or `View::group_alpha`) is bound to what may change, in order.
+/// Every node is looked at only where an opacity was bound since the last time; one let go of since may still be here.
+fn Tree::alphas_bound(self : Tree) -> Array[Int] {
+  let aux = self.perf_aux()
+  if aux.alphas_binds != alpha_binds.v {
+    aux.alphas_binds = alpha_binds.v
+    aux.alphas_at.clear()
+    for at in 0..<self.nodes.length() {
+      let n = self.nodes[at]
+      if n.is_live() && (n.prop_is_live_bound(group_alpha_ord) || n.prop_is_live_bound(alpha_ord)) {
+        aux.alphas_at.push(at)
+      }
+    }
+  }
+  aux.alphas_at
+}
+
+///|
 /// Each live node whose `View::group_alpha` is bound to what may change (Tree::group_alpha_bound), with its group
 /// opacity now, whatever it is (0 and 1 too).
 pub fn Tree::group_alpha_bound_each(self : Tree, f : (NodeId, Double) -> Unit) -> Unit {
   let ord = Prop::GroupAlpha.ord()
-  for at in 0..<self.nodes.length() {
+  for at in self.alphas_bound() {
+    guard at < self.nodes.length() else { break }
     let n = self.nodes[at]
     if n.is_live() && n.prop_is_live_bound(ord) {
       f(NodeId::{ at: at, gen: n.gen() }, n.look.extra_part.group_alpha)
@@ -664,7 +683,8 @@ pub fn Tree::group_alpha_bound_each(self : Tree, f : (NodeId, Double) -> Unit) -
 /// opacity's), with its own opacity now, whatever it is (0 and 1 too): what of a frame's opacities goes in or out.
 pub fn Tree::alpha_bound_each(self : Tree, f : (NodeId, Double) -> Unit) -> Unit {
   let ord = Prop::Alpha.ord()
-  for at in 0..<self.nodes.length() {
+  for at in self.alphas_bound() {
+    guard at < self.nodes.length() else { break }
     let n = self.nodes[at]
     if n.is_live() && n.prop_is_live_bound(ord) {
       f(NodeId::{ at: at, gen: n.gen() }, n.look.alpha)
