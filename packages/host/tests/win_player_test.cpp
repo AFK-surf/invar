@@ -307,6 +307,10 @@ static const char *volatile g_ui_step = "";
 static volatile LONG g_ui_step_vid = 0, g_ui_step_arg = 0;
 static volatile LONG64 g_ui_step_since = 0;  // GetTickCount64() when the running step began, 0 between steps
 static volatile LONG g_ui_step_serial = 0;
+static bool g_pass_track = false;
+static ULONGLONG g_pass_step_ms = 0;
+static const char *g_pass_step = "";
+static int g_pass_step_vid = 0, g_pass_step_arg = 0;
 
 static void ui_step(const char *step, int vid = 0, int arg = 0) {
   g_ui_step = step;
@@ -319,6 +323,12 @@ static void ui_step(const char *step, int vid = 0, int arg = 0) {
 static void ui_step_done(ULONGLONG started) {
   InterlockedExchange64(&g_ui_step_since, 0);
   ULONGLONG took = GetTickCount64() - started;
+  if (g_pass_track && took >= g_pass_step_ms) {
+    g_pass_step_ms = took;
+    g_pass_step = g_ui_step;
+    g_pass_step_vid = (int)g_ui_step_vid;
+    g_pass_step_arg = (int)g_ui_step_arg;
+  }
   if (took >= 250)
     vlog("ui step %s (view %d, arg %d) took %llu ms", g_ui_step, (int)g_ui_step_vid, (int)g_ui_step_arg,
          (unsigned long long)took);
@@ -3542,6 +3552,81 @@ static void check_rebuffer() {
     win_player_io_buffering_on(&v, &engine);
     CHECK(!p.io_paused && p.io_pause_count == 1);
   }
+  // A single slow check interval (>= late_idle) defers pausing once so a frame tick can run;
+  // a fast follow-up or consecutive slow checks must still pause.
+  {
+    ReadTest t;
+    WinByteStream *s = t.player.stream.Get();
+    WinPlayer &p = t.player;
+    View &v = t.v;
+    RebufferEngine engine;
+    v.ready = v.drawn = 1;
+    v.dur = 10000.0;
+    p.video = p.visible = p.want_play = true;
+    p.timing.chunks = one_second_chunks(0, MB, 10, 900.0);
+    for (int i = 0; i < 100; ++i) p.timing.pts_ms.push_back(i * 100.0);
+    p.presented_pts = 1000000;  // 100 ms, next frame 200 ms -> late_idle = 150 ms
+    EnterCriticalSection(&t.cache->mu);
+    t.cache->total = (int64_t)(10 * MB);
+    s->pos = 600 * 1024;
+    s->last_io_blocked_ms = GetTickCount64() - 100;
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 600 * 1024);
+    engine.now_s = 0.26;
+
+    // 1. First pass after a 200 ms check gap does not pause yet; fast next pass with no new frame pauses.
+    ULONGLONG now = GetTickCount64();
+    p.last_io_check_ms = now - 200;
+    p.last_present_ms = now - 250;
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && p.io_pause_skipped && p.io_pause_count == 0);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && !p.io_pause_skipped && p.io_pause_count == 1);
+
+    // 2. Consecutive slow check intervals (>= 150 ms each) skip at most once and pause on the second.
+    p.io_paused = false;
+    p.io_pause_skipped = false;
+    p.io_pause_count = 0;
+    engine.paused = false;
+    engine.pauses = 0;
+    now = GetTickCount64();
+    p.last_io_check_ms = now - 200;
+    p.last_present_ms = now - 250;
+    EnterCriticalSection(&t.cache->mu);
+    s->last_io_blocked_ms = now - 100;
+    LeaveCriticalSection(&t.cache->mu);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && p.io_pause_skipped && p.io_pause_count == 0);
+    now = GetTickCount64();
+    p.last_io_check_ms = now - 200;
+    p.last_present_ms = now - 450;
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && !p.io_pause_skipped && p.io_pause_count == 1 && engine.pauses == 1);
+
+    // 3. A non-starved pass resets the skip flag so a later isolated slow interval skips once again.
+    p.io_paused = false;
+    p.io_pause_skipped = false;
+    p.io_pause_count = 0;
+    engine.paused = false;
+    engine.pauses = 0;
+    now = GetTickCount64();
+    p.last_io_check_ms = now - 200;
+    p.last_present_ms = now - 250;
+    EnterCriticalSection(&t.cache->mu);
+    s->last_io_blocked_ms = now - 100;
+    LeaveCriticalSection(&t.cache->mu);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && p.io_pause_skipped && p.io_pause_count == 0);
+    p.last_present_ms = GetTickCount64();
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && !p.io_pause_skipped && p.io_pause_count == 0);
+    now = GetTickCount64();
+    p.last_io_check_ms = now - 200;
+    p.last_present_ms = now - 250;
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && p.io_pause_skipped && p.io_pause_count == 0);
+    vlog("io pause single-stall guard: ok");
+  }
   // The local frame gap, not the longest one anywhere in the video, sets the starve period.
   {
     WinPlayer p;
@@ -4193,10 +4278,18 @@ static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
   StallWatch watch;
   watch.start(t0);
   ULONGLONG pass_at = t0, worst_pass = 0, worst_pass_at = 0;
+  const char *worst_step = "";
+  int worst_step_vid = 0, worst_step_arg = 0;
+  ULONGLONG worst_step_ms = 0;
   for (;;) {
     bool all = true;
     for (auto &f : feeds) all = all && f.done();
     if (all || GetTickCount64() - t0 > 40000) break;
+    g_pass_track = true;
+    g_pass_step_ms = 0;
+    g_pass_step = "";
+    g_pass_step_vid = 0;
+    g_pass_step_arg = 0;
     pump_ui(NULL, NULL, 0.0, 0);
     for (auto &f : feeds) {
       ui_step("feed note", f.v->vid);
@@ -4216,13 +4309,21 @@ static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
     if (now - pass_at > worst_pass) {
       worst_pass = now - pass_at;
       worst_pass_at = now - t0;
+      worst_step = g_pass_step;
+      worst_step_vid = g_pass_step_vid;
+      worst_step_arg = g_pass_step_arg;
+      worst_step_ms = g_pass_step_ms;
     }
     pass_at = now;
   }
+  g_pass_track = false;
   watch.finish();
   vlog("streaming stalls: the watch thread overslept at most %lld ms (at +%lld ms), the longest test loop pass took "
-       "%llu ms (at +%llu ms)", (long long)watch.worst_ms, (long long)watch.worst_at_ms,
-       (unsigned long long)worst_pass, (unsigned long long)worst_pass_at);
+       "%llu ms (at +%llu ms; slowest step: %s, view %d, arg %d, %llu ms)",
+       (long long)watch.worst_ms, (long long)watch.worst_at_ms,
+       (unsigned long long)worst_pass, (unsigned long long)worst_pass_at,
+       worst_step[0] ? worst_step : "none", worst_step_vid, worst_step_arg,
+       (unsigned long long)worst_step_ms);
   for (auto &f : feeds) {
     if (f.v->probe.max_play_gap_end_ms)
       vlog("streaming %s: longest play gap %llu ms, ended at +%llu ms", f.name,

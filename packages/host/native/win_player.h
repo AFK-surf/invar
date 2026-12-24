@@ -1818,6 +1818,7 @@ struct WinPlayer {
   ULONGLONG last_present_ms = 0;
   ULONGLONG last_read_ui_ms = 0;  // win_player_read_answer last told the view
   ULONGLONG last_io_check_ms = 0;  // win_player_check_io_buffering last ran
+  bool io_pause_skipped = false;  // deferred at most one pause check after a slow check interval
   bool video = false;
   bool frame_ready = false;  // first decode on this engine, even offscreen
   bool frame_current = false;  // reusable since the last accepted seek
@@ -2955,9 +2956,11 @@ static void win_player_io_buffering_on(View *v, Engine *engine) {
   }
   if (!p->want_play || v->ended || engine->IsEnded() || p->seeking || p->has_pending_seek) {
     p->io_paused = false;
+    p->io_pause_skipped = false;
     return;
   }
   ULONGLONG now = GetTickCount64();
+  ULONGLONG prev_check = p->last_io_check_ms;
   p->last_io_check_ms = now;
   ULONGLONG blocked_ms = 0;
   uint64_t blocked_off = 0, blocked_end = 0;
@@ -2967,30 +2970,54 @@ static void win_player_io_buffering_on(View *v, Engine *engine) {
   double clock_ms = win_player_position_ms(engine->GetCurrentTime(), v->dur);
   if (!isfinite(clock_ms) || clock_ms < 0.0) clock_ms = v->pos;
   if (!p->io_paused) {
-    if (p->all_bytes) return;
+    if (p->all_bytes) {
+      p->io_pause_skipped = false;
+      return;
+    }
     bool starved;
+    double skip_gap = 0.0;
     if (p->video && p->visible && v->drawn) {
       // Pictures, not the engine's ready state: the demuxer reading far ahead must never stop a picture that moves,
       // and a picture that is late while reads wait (now or within 500 ms: many short waits at a slightly slow
       // download) must stop the clock at once, before it runs on past frames never shown.
-      if (!io_blocked && !recent_blocked) return;
+      if (!io_blocked && !recent_blocked) {
+        p->io_pause_skipped = false;
+        return;
+      }
       ULONGLONG idle = p->last_present_ms != 0 && now >= p->last_present_ms ? now - p->last_present_ms : 0;
       double shown = p->presented_pts >= 0 ? p->presented_pts / 10000.0 : -1.0;
       double next = win_player_next_frame_ms(p->timing, shown);
       // The last frame is shown: no frame is missing, however long it stays (only a read waiting now counts).
-      if (next < 0.0 && shown >= 0.0 && (!p->timing.pts_ms.empty() || p->timing.max_gap_ms > 0.0) && !io_blocked)
+      if (next < 0.0 && shown >= 0.0 && (!p->timing.pts_ms.empty() || p->timing.max_gap_ms > 0.0) && !io_blocked) {
+        p->io_pause_skipped = false;
         return;
+      }
       if (next >= 0.0) {
         double late_idle = (std::max)(100.0, (next - shown) / (std::max)(p->rate, 0.1) + 50.0);
+        skip_gap = late_idle;
         starved = p->last_present_ms != 0 && clock_ms >= next + 50.0 && (double)idle >= late_idle;
       } else {
-        starved = p->last_present_ms != 0 && idle >= win_player_starve_ms(p);
+        ULONGLONG starve_ms = win_player_starve_ms(p);
+        skip_gap = (double)starve_ms;
+        starved = p->last_present_ms != 0 && idle >= starve_ms;
       }
     } else {
       starved = io_blocked && blocked_ms >= WinPlayer::kIoPauseDelayMs &&
                 engine->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA;
     }
-    if (!starved) return;
+    if (!starved) {
+      p->io_pause_skipped = false;
+      return;
+    }
+    // After a single slow check interval (>= late_idle / starve threshold), let one frame tick run before pausing;
+    // consecutive slow checks must still pause on the next check.
+    bool slow_check =
+        skip_gap > 0.0 && prev_check != 0 && now >= prev_check && (double)(now - prev_check) >= skip_gap;
+    if (slow_check && !p->io_pause_skipped) {
+      p->io_pause_skipped = true;
+      return;
+    }
+    p->io_pause_skipped = false;
     // Stopped, only an answer to a read in flight looks again: never stop where a restart would already go ahead
     // (the check also starts read-ahead, so there is a read to answer).
     // The check reads where this stop would wait from (the fallback without a sample table counts from it).
@@ -3029,6 +3056,7 @@ static void win_player_io_buffering_on(View *v, Engine *engine) {
   p->stream->last_io_blocked_ms = 0;  // waits before the restart say nothing about playback after it
   LeaveCriticalSection(&p->cache->mu);
   p->io_paused = false;
+  p->io_pause_skipped = false;
   ++p->io_resume_count;
   p->observations = 0;
   vlog("view %d: io resume #%d at %.0f ms after %llu ms (ahead %.0f ms)", v->vid, p->io_resume_count, clock_ms,
