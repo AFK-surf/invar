@@ -23,6 +23,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include "media_tap_page.h"
 
 enum { LIVE_PASS = 0, LIVE_FAIL = 1, LIVE_SKIP = 77 };
 
@@ -456,6 +457,53 @@ static int live_page_sound(GtkWidget *win) {
   return ok;
 }
 
+// What the page of live_page_tap (media_tap_page.h) last said of itself, waited for till it has `all` of it, 15 s at most.
+static int live_tap_until(View *v, int n, int all) {
+  for (gint64 t0 = g_get_monotonic_time(); (n & all) != all && g_get_monotonic_time() - t0 < 15 * (gint64)G_USEC_PER_SEC;) {
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    while (!g_queue_is_empty(&v->said)) {
+      char *e = g_queue_pop_head(&v->said);
+      const char *at = strstr(e, "\"tap ");
+      if (at) n = atoi(at + 5);
+      g_free(e);
+    }
+    g_usleep(5000);
+  }
+  return n;
+}
+// A page's `media_needs_tap` (NativeView::page) in a real WebKitGTK: an <audio>, a <video> with sound and Web Audio are
+// all held back before a press, with the setting and without it (WebKitGTK's own default). A press is not made here:
+// what the host runs in a page counts as one in WebKit, and its handler run so starts them (where anything can sound:
+// else said, and the holding back asked alone).
+static int live_page_tap(void) {
+  static const char *const said[] = {"no settings", "media_needs_tap true"};
+  int ok = 1;
+  for (int k = 0; k < 2; k++) {
+    void *raw = NULL;
+    char *arg = g_strconcat(k ? "{\"media_needs_tap\":true}\n" : "", MEDIA_TAP_PAGE, NULL);
+    int32_t vid = mb_host_view_open(k ? 7 : 2, make_u16_str(arg, &raw));
+    g_free(raw);
+    g_free(arg);
+    View *v = vid > 0 ? find(vid) : NULL;
+    if (!v || v->kind != 2 || v->needs_tap != k || strcmp(v->html, MEDIA_TAP_PAGE) != 0) {
+      printf("live page tap: FAIL (%s: not opened as it was asked)\n", said[k]);
+      return 0;
+    }
+    mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+    int before = live_tap_until(v, 0, TAP_REFUSED);
+    if ((before & TAP_REFUSED) != TAP_REFUSED || (before & TAP_SOUNDS)) ok = 0;
+    wk.webkit_web_view_evaluate_javascript(v->web, "on(128);go()", -1, NULL, NULL, NULL, NULL, NULL);
+    int after = live_tap_until(v, before, TAP_PRESSED | TAP_SOUNDS);
+    if (!(after & TAP_PRESSED) || (after & TAP_EARLY)) ok = 0;
+    printf("live page tap: %s: %d before a press, %d after it%s\n", said[k], before, after,
+           (after & TAP_SOUNDS) == TAP_SOUNDS ? "" : " (not all of it sounds here)");
+    mb_host_view_close(vid);
+  }
+  printf("live page tap: %s\n", ok ? "ok" : "FAIL");
+  return ok;
+}
+
 static int live_probe_run(void) {
   const char *want = getenv("INVAR_LIVE_WEBKIT_PROBE");
   int must = want && !strcmp(want, "1");
@@ -530,6 +578,7 @@ static int live_probe_run(void) {
     g_free(report);
   }
   if (!live_page_sound(win)) ok = 0;
+  if (!live_page_tap()) ok = 0;
   live_under = NULL;
   gtk_window_destroy(GTK_WINDOW(win));
   printf("live unbridged webkit probe: %s\n", ok ? "ok" : "FAILED");

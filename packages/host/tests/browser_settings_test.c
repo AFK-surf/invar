@@ -666,6 +666,20 @@ int main(void) {
     }
     CHECK(!mb_site_settings_opts(NULL, &ma, &br) && ma == 0 && br == 1);
   }
+  // a page's settings (view_open kind 7): `media_needs_tap` true or false, read whole or refused
+  {
+    int tap = -1;
+    CHECK(mb_page_settings_opts("{\"media_needs_tap\":true}", &tap) && tap == 1);
+    CHECK(mb_page_settings_opts(" {\"media_needs_tap\":false} ", &tap) && tap == 0);
+    CHECK(mb_page_settings_opts("{}", &tap) && tap == 0);
+    const char *bad[] = {"{\"media_needs_tap\":1}", "{\"media_needs_tap\":\"true\"}", "{\"media_needs_tap\":true,\"x\":1}",
+                         "{\"media_ask\":true}", "[true]", "{\"media_needs_tap\":true}x", "{bad", "", "null", NULL};
+    for (int i = 0; bad[i]; i++) {
+      tap = -1;
+      CHECK(!mb_page_settings_opts(bad[i], &tap) && tap == 0);
+    }
+    CHECK(!mb_page_settings_opts(NULL, &tap) && tap == 0);
+  }
   // a browser's opt-in bridge: `bridge` true or false, `preload_b64` standard padded base64 of at most 256 KiB of UTF-8
   // with no NUL in it (browser_bridge.h), decoded byte for byte; neither asked, nothing of the app's in its page
   {

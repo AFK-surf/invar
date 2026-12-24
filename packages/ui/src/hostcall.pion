@@ -1765,7 +1765,7 @@ fn h_image_free(id : Int) -> Unit {
 fn view_kind_name(kind : Int, arg : String) -> String {
   match kind {
     1 => if arg.starts_with("audio/") { "audio" } else { "video" }
-    2 => "web"
+    2 | 7 => "web"
     3 => "site"
     5 => "browser"
     6 => "camera"

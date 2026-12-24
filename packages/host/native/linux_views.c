@@ -58,6 +58,8 @@ enum { WK_NAV_LINK = 0, WK_NAV_FORM = 1, WK_NAV_FORM_AGAIN = 4 };
 enum { WK_NETWORK_ERROR_CANCELLED = 302, WK_POLICY_ERROR_INTERRUPTED = 102 };
 enum { WK_ALL_FRAMES = 0, WK_TOP_FRAME = 1, WK_AT_DOCUMENT_START = 0, WK_SNAPSHOT_VISIBLE = 0, WK_SNAPSHOT_NONE = 0 };
 
+enum { WK_AUTOPLAY_ALLOW = 0, WK_AUTOPLAY_ALLOW_WITHOUT_SOUND = 1 };
+
 typedef void (*wk_scheme_fn)(void *request, gpointer data);
 #define WK_FNS(X)                                                                                                    \
   X(GType, webkit_web_view_get_type, (void))                                                                         \
@@ -100,6 +102,7 @@ typedef void (*wk_scheme_fn)(void *request, gpointer data);
   X(void, webkit_web_view_set_background_color, (void *, const GdkRGBA *))                                           \
   X(void, webkit_web_view_get_snapshot, (void *, int, int, GCancellable *, GAsyncReadyCallback, gpointer))           \
   X(GdkTexture *, webkit_web_view_get_snapshot_finish, (void *, GAsyncResult *, GError **))                          \
+  X(void *, webkit_website_policies_new_with_policies, (const char *, ...))                                          \
   X(void *, webkit_web_view_get_settings, (void *))                                                                  \
   X(void, webkit_settings_set_enable_developer_extras, (void *, gboolean))                                           \
   X(void *, webkit_navigation_policy_decision_get_navigation_action, (void *))                                       \
@@ -501,6 +504,7 @@ typedef struct View {
   int stood_state, stood_told;
   char *html;  // a page's
   int html_len;
+  int needs_tap;  // a page's: nothing in it sounds before a person's tap (NativeView::page's `media_needs_tap`)
   char *start;  // a site's first path; a browser's first address
   char *error;  // a browser's (kind 5): why its last page did not load (NULL none), and its kind as told
   const char *error_kind;
@@ -715,7 +719,7 @@ static void sync_audio(View *v) {
   }
   if (v->held != held) {
     v->held = held;
-    if (v->there) eval_page_audio(v, held ? "suspend" : "resume");
+    if (v->there) eval_page_audio(v, held ? "suspend" : v->needs_tap && !v->has_input ? "unheard" : "resume");
   }
 }
 
@@ -2861,8 +2865,12 @@ static void make_web(View *v) {
     v->opts.persistent = 0;
     vlog("view %d: browser kept for the run alone (its partition being deleted)", v->vid);
   }
+  // (a page that needs a tap to sound: said to WebKitGTK, whose own default it is already, so that it holds whatever that
+  // default becomes)
+  void *policies = v->needs_tap ? wk.webkit_website_policies_new_with_policies("autoplay", WK_AUTOPLAY_ALLOW_WITHOUT_SOUND, NULL) : NULL;
   v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session_of(v->partition, v->opts.persistent) : net,
-                        "user-content-manager", ucm, NULL);
+                        "user-content-manager", ucm, policies ? "website-policies" : NULL, policies, NULL);
+  if (policies) g_object_unref(policies);
   g_object_unref(ucm);
   void *settings = wk.webkit_web_view_get_settings(v->web);
   wk.webkit_settings_set_enable_developer_extras(settings, FALSE);
@@ -2932,7 +2940,7 @@ static void make_web(View *v) {
 
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind == 1) return player_open(arg);
-  if (kind != 2 && kind != 3 && kind != 5) return 0;
+  if (kind != 2 && kind != 3 && kind != 5 && kind != 7) return 0;
   // (before the run's first frame is done (the app's first tree or first frame): taken now, WebKitGTK loaded and its
   // web view made once that frame is done, so loading it holds up no first frame; missing then, the view fails, as
   // one that could not be made: mb_views_after_first_frame)
@@ -2965,6 +2973,21 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     g_free(site_start);
     return 0;
   }
+  // (a page with settings: a line of them, read whole or refused (browser_settings.h's mb_page_settings_opts), then its
+  // HTML; a page from here on)
+  int needs_tap = 0;
+  char *page = kind == 2 || kind == 7 ? utf8(arg) : NULL;
+  if (kind == 7) {
+    char *nl = page ? strchr(page, '\n') : NULL;
+    if (nl) *nl = 0;
+    if (!nl || !mb_page_settings_opts(page, &needs_tap)) {
+      vlog("view: page refused its settings");
+      g_free(page);
+      return 0;
+    }
+    memmove(page, nl + 1, strlen(nl + 1) + 1);
+    kind = 2;
+  }
   View *v = g_new0(View, 1);
   char *first = kind == 5 ? browser_arg(v, utf8(arg)) : NULL;
   if (kind == 5 && !browser_addr_ok(first)) {
@@ -2984,7 +3007,8 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   strcpy(v->touch, "all");
   g_queue_init(&v->said);
   if (kind == 2) {
-    v->html = utf8(arg);
+    v->html = page;
+    v->needs_tap = needs_tap;
     v->html_len = v->html ? (int)strlen(v->html) : 0;
     if (!later) vlog("view %d: open web page (%d bytes)", v->vid, v->html_len);
   } else if (kind == 5) {

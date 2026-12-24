@@ -15567,7 +15567,20 @@ void main() {
     // (a browser's view of the open web, kind 5: none here. An <iframe> of another site is refused by most of them
     // (X-Frame-Options, CSP frame-ancestors) and tells the app nothing of where it is, its title or its history (another
     // origin's): no view, so the app knows it cannot show one (NativeView::here false) rather than showing a blank frame)
-    if (kind !== 1 && kind !== 2 && kind !== 6 && !(kind === 3 && H.siteFrame)) return 0;
+    if (kind !== 1 && kind !== 2 && kind !== 6 && kind !== 7 && !(kind === 3 && H.siteFrame)) return 0;
+    // (a page with settings, ui's NativeView::page: a line of them, read whole or refused as every host reads them, then
+    // its HTML; a page from here on. `media_needs_tap`: the browser's own rule for a page that sounds by itself, which
+    // its frame can only be given less of, nothing to say here)
+    if (kind === 7) {
+      const nl = arg.indexOf('\n');
+      const line = nl < 0 ? '' : arg.slice(0, nl);
+      let o = null;
+      try { o = /[\u0000-\u001f\u007f]/.test(line) ? null : JSON.parse(line); } catch (e) { o = null; }
+      if (o === null || typeof o !== 'object' || Array.isArray(o) || !Object.keys(o).every((k) => k === 'media_needs_tap') ||
+        ('media_needs_tap' in o && typeof o.media_needs_tap !== 'boolean')) return 0;
+      arg = arg.slice(nl + 1);
+      kind = 2;
+    }
     // (a camera's: the front one or the back one, anything else refused)
     if (kind === 6 && arg !== 'front' && arg !== 'back') return 0;
     // (a site's settings past its start and a line break, ui's NativeView::site: `media_ask` and `bridged` true or

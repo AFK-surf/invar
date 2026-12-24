@@ -166,6 +166,30 @@ final class BrowserSettings {
         return flags;
     }
 
+    /**
+     * A page's settings (ui's NativeView::page: the line a kind 7 view_open's arg begins with,
+     * `{"media_needs_tap":true}`), read as browser_settings.h's mb_page_settings_opts: 1 where it needs a tap to sound,
+     * 0 where not (the default), -1 where refused.
+     */
+    static int pageNeedsTap(String json) {
+        if (json == null || hasControl(json)) return -1;
+        Reader r = new Reader(json);
+        Object v;
+        try {
+            v = r.value(0);
+            r.ws();
+            if (r.at != json.length()) return -1;
+        } catch (IllegalArgumentException e) {
+            return -1;
+        }
+        if (!(v instanceof java.util.Map)) return -1;
+        java.util.Map<?, ?> o = (java.util.Map<?, ?>) v;
+        for (Object k : o.keySet()) if (!"media_needs_tap".equals(k)) return -1;
+        Object tap = o.get("media_needs_tap");
+        if (o.containsKey("media_needs_tap") && !(tap instanceof Boolean)) return -1;
+        return Boolean.TRUE.equals(tap) ? 1 : 0;
+    }
+
     static int siteMediaAsk(String json) {
         int s = siteSettings(json);
         return s < 0 ? -1 : (s & 1);
