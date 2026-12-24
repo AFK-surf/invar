@@ -725,6 +725,8 @@ pub struct Tree {
   way_turns_own : collections::OrderedMap[Int, WayTurn]
   way_turns_translate : collections::OrderedMap[Int, WayTurn]
   way_turns_owned : collections::OrderedMap[Int, Int]
+  // (what ways said they put, by node: way_placed.pion)
+  ways_placed : collections::OrderedMap[Int, Array[(WayAxis, WayPlaced)]]
   downs : Array[Int]
   mut drag_press_run : Option[(Int, Double, Double, Double)]
   mut drag_clicks : Int
@@ -1500,6 +1502,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     way_turns_own: collections::ordered_map_new(),
     way_turns_translate: collections::ordered_map_new(),
     way_turns_owned: collections::ordered_map_new(),
+    ways_placed: collections::ordered_map_new(),
     downs: [],
     drag_press_run: Some((0, -1.0e9, 0.0, 0.0)),
     drag_clicks: 0,
@@ -3070,6 +3073,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.holders_due.clear()
   self.parked_slots.clear()
   self.context_origins.clear()
+  self.ways_placed.clear()
   for i in 0..<self.words_faces.slot_len() {
     if self.words_faces.slot_live(i) { self.words_faces.slot_val(i).1.memo.dispose() }
   }
