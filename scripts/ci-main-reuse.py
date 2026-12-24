@@ -230,6 +230,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/*.mjs",
         "android/**",
         "packages/host/compat/**",
+        "packages/host/pion.toml",
         "packages/host/tests/egl_age_test.c",
         "packages/host/tests/android_*",
         "packages/host/src/*.pion",
@@ -2165,8 +2166,7 @@ def self_test() -> int:
         ("win-shaders.yml", "SCRIPTS/CI-WIN-RELEVANT.PY", all_win_jobs, True),
         ("ci.yml", "packages/host/compat/pion_mb_compat.c", ["macos-arm64", "macos-smoke", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
         ("win-shaders.yml", "packages/host/compat/pion_mb_compat.c", all_win_jobs, True),
-        ("ci.yml", "packages/host/pion.toml", ["macos-arm64", "macos-smoke", "linux-x86_64", "linux-web-android"], True),
-        ("ci.yml", "packages/host/pion.toml", ["linux-static-js-java"], False),
+        ("ci.yml", "packages/host/pion.toml", ["macos-arm64", "macos-smoke", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
         ("win-shaders.yml", "packages/host/pion.toml", all_win_jobs, True),
         # Tier 1 high-fan-out 8 core packages (non-test src/** and pion.toml) invalidate the 4 Pion CAS jobs.
         ("ci.yml", "packages/signals/src/signal.pion", ["macos-arm64", "linux-x86_64", "linux-web-android"], True),

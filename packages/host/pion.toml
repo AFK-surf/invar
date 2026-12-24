@@ -200,6 +200,8 @@ c_sources = [
   "native/film_none.c",
 ]
 cc_flags = ["-O2", "-fPIC", "-ffp-contract=off", "-Icompat", "-Inative"]
+# Android devices with 16 KB pages load only libraries whose segments are aligned to them; NDK 27 links at 4 KB unless told.
+flags = ["-Wl,-z,max-page-size=16384"]
 libs = [
   "EGL",
   "GLESv3",
