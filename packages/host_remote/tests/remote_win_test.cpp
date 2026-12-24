@@ -844,6 +844,7 @@ static void run_v2_tests(const std::vector<uint8_t> &png) {
 
   // 13b. Old gen replaced before expiry (inflight stays 1, stale unchanged) & old gen retained to expiry (stale++)
   v2_reset_section(v2, ep, s1, s2, full_caps);
+  CHECK_V2(iv_remote_owed_timer_inflight_for_test() == 0);
   s2 = ivr_attach(NULL, 0, 0);
   CHECK_V2(s2 == 2 && iv_remote_resize(s2, 32, 32, 1) == IV_OK);
   CHECK_V2(tick() >= 1);
@@ -865,12 +866,19 @@ static void run_v2_tests(const std::vector<uint8_t> &png) {
   CHECK_V2(ivo_g.owed_timer_gen == gen_before + 1);
   CHECK_V2(iv_remote_owed_timer_inflight_for_test() == 1);
   CHECK_V2(iv_remote_owed_timer_stale_fires_for_test() == stale_before);
-  // iv_remote_restart bumps owed_timer_gen without cancelling the armed slot -> fires stale
+  // iv_remote_restart bumps owed_timer_gen without cancelling the armed slot -> fires stale.
+  // Pause both surfaces while waiting so a stale or early async wake (before op_timers.owed.at_ms)
+  // cannot draw s1 and replace the retained old-gen slot before it expires.
   ep += 1;
   CHECK_V2(iv_remote_restart(ep) == IV_OK);
+  iv_remote_set_paused(s1, 1);
+  iv_remote_set_paused(s2, 1);
+  run_thread(wake_from_thread, 0);
   CHECK_V2(wait_for_async_wake_then_tick(async_base, 2000, [&] {
     return iv_remote_owed_timer_stale_fires_for_test() == stale_before + 1;
   }));
+  CHECK_V2(iv_remote_owed_timer_inflight_for_test() == 0);
+  CHECK_V2(ivo_g.sent_op_seq == 0);
   v2_retire(full_caps);
 
   // 13c. All paused while owed timer armed -> expires without scheduling or re-arming; resume wakes & restores

@@ -547,6 +547,8 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   configured = 1;
   ivo_configure(valid.sink.abi_version, IV_SHADER_LANG_HLSL, valid.caps, valid.gpu3d_caps, valid.live_bytes,
                 epoch_changed);
+  if (op_timers.owed.armed) ivo_timer_cancelled(IVO_TIMER_OWED);
+  memset(&op_timers, 0, sizeof(op_timers));
   last_frame_lost = mb_render_atlas_lost_bumps();
   last_frame_text_gen = mb_text_generation_now();
   last_frame_atlas_gen = (uint32_t)(last_frame_text_gen + last_frame_lost);
