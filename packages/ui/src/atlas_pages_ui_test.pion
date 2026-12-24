@@ -117,3 +117,33 @@ test "atlas pages: an idle app gives the page back by its own wakes, the looks a
   debug_assert(n == 10, "still 10 drawn: \{n}")
   t.dispose()
 }
+
+test "atlas pages: default Tester host draws a frame needing more than 1 and fewer than 8 pages without shorting" {
+  // No explicit t.atlas_pages_most(...): relies on the default 8 pages of 2048² (= 2 × 4096²).
+  // Twenty 300×(280..299) triangles each claim a 512×512 plot, so they need 2 pages (16 plots per 2048² page).
+  let t = Tester::tree(fn(_ : view::View) { () }, w=1200.0, h=800.0, scale=1.0)
+  t.frame()
+  let c = g()
+  c.ninst = 0
+  let saved_short = text_cache.short
+  text_cache.short = false
+  for i in 0..<20 {
+    let h = 280.0 + i.to_double()
+    let pts = [0.0, 0.0, 300.0, 0.0, 0.0, h]
+    c.emit_shape(0.0, 0.0, [(pts, true)], true, 0.0, false, 0x2266CCFFL, 1.0)
+  }
+  let drawn = c.ninst
+  let mut shape_quads = 0
+  for i in 0..<drawn {
+    if (c.inst[i * inst_size + 5] - 11.0f).abs() < 0.01f {
+      shape_quads += 1
+    }
+  }
+  let shorted = text_cache.short
+  text_cache.short = saved_short
+  let (pages, _) = t.atlas_pages()
+  t.dispose()
+  debug_assert(drawn == 20 && shape_quads == 20, "all 20 shapes drawn: drawn=\{drawn} quads=\{shape_quads}")
+  debug_assert(!shorted, "default 8-page host must not set text_cache.short")
+  debug_assert(pages > 1 && pages < 8, "expected >1 and <8 pages, got \{pages}")
+}

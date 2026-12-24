@@ -1149,6 +1149,7 @@ test "p0-1b: full glyph atlas frame keeps prod and reference encode parity with 
     scale=1.0,
   )
   let h = hostapi::host()
+  t.atlas_pages_most(1)
   h.atlas_size = fn(_) { 12 }
   reset_glyph_atlas()
   let pn = ref_new(-1)
@@ -1306,6 +1307,7 @@ test "p0-1b: full glyph atlas skips caching dropped-glyph block across frames an
     h=200.0,
     scale=1.0,
   )
+  t1.atlas_pages_most(1)
   hostapi::host().atlas_size = fn(_) { 12 }
   reset_glyph_atlas()
   let pn = ref_new(-1)
@@ -1339,6 +1341,7 @@ test "p0-1b: full glyph atlas skips caching dropped-glyph block across frames an
     h=200.0,
     scale=1.0,
   )
+  t2.atlas_pages_most(1)
   hostapi::host().atlas_size = fn(_) { 12 }
   reset_glyph_atlas()
   t2.frame()
@@ -1369,6 +1372,7 @@ test "p0-1b: cached text ViewBlock keeps mono and colour atlas shelves live on w
     h=200.0,
     scale=1.0,
   )
+  t1.atlas_pages_most(1)
   hostapi::host().atlas_size = fn(_) { 12 }
   reset_glyph_atlas()
   let prod = ref_new(-1)
@@ -1412,6 +1416,7 @@ test "p0-1b: cached text ViewBlock keeps mono and colour atlas shelves live on w
     orig_glyph(key, out)
     out[6] = 1.0
   }
+  t2.atlas_pages_most(1)
   h2.atlas_size = fn(_) { 12 }
   reset_glyph_atlas()
   let col_prod = ref_new(-1)

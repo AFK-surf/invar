@@ -583,6 +583,7 @@ test "has_nl and one_line: every line terminator found, a UTF-8 continuation byt
 
 test "text_frame_step: the frame and both atlases step on, with either or both atlases missing" {
   let t = Tester::new(fn(_) { () }, w=100.0, h=100.0)
+  t.atlas_pages_most(1)
   let atlas_was = text_cache.atlas
   let colour_was = text_cache.colour_atlas
   // a glyph as big as an atlas of 64: a second one has room only once the frame the first was drawn in is over
