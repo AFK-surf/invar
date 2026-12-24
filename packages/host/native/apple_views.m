@@ -630,6 +630,11 @@ void mb_views_forget(int wid) {
 @property(nonatomic) BOOL browserFullscreen;
 @property(nonatomic) BOOL fullscreenNeedsRestore;
 @property(nonatomic) BOOL pendingFocus;
+@property(nonatomic) BOOL backgroundPlayback;
+@property(nonatomic) BOOL userMuted;
+@property(nonatomic) BOOL effectiveMuted;
+@property(nonatomic) BOOL audioPlaying;
+@property(nonatomic) BOOL audioPlayingWatched;
 #if TARGET_OS_OSX
 @property(nonatomic, weak) NSWindow *watchedWindow;
 @property(nonatomic, strong) id winKeyObs;
@@ -722,7 +727,38 @@ void mb_host_set_site_name(moonbit_string_t name) {
 }
 static int32_t next_vid;
 static int64_t next_z;  // the z the next view opened or raised takes: over all the others
-static void *kStatus = &kStatus, *kReady = &kReady, *kBrowser = &kBrowser, *kBrowserFocus = &kBrowserFocus;
+static void *kStatus = &kStatus, *kReady = &kReady, *kBrowser = &kBrowser, *kBrowserFocus = &kBrowserFocus,
+            *kBrowserAudio = &kBrowserAudio;
+
+static BOOL wk_supports_set_page_muted(void) {
+#if TARGET_OS_OSX
+  // Matches set_page_muted()'s selector check; iOS does not touch private WebKit selectors.
+  return [WKWebView instancesRespondToSelector:NSSelectorFromString(@"_setPageMuted:")];
+#else
+  return NO;
+#endif
+}
+
+static BOOL wk_supports_is_playing_audio(void) {
+#if TARGET_OS_OSX
+  // Matches set_page_muted()'s private selector style (_isPlayingAudio KVO); iOS reports unsupported without private APIs.
+  return [WKWebView instancesRespondToSelector:NSSelectorFromString(@"_isPlayingAudio")];
+#else
+  return NO;
+#endif
+}
+
+static BOOL wk_is_playing_audio(WKWebView *wv) {
+#if TARGET_OS_OSX
+  if (!wv) return NO;
+  SEL sel = NSSelectorFromString(@"_isPlayingAudio");
+  if (![wv respondsToSelector:sel]) return NO;
+  return ((BOOL (*)(id, SEL))objc_msgSend)(wv, sel);
+#else
+  (void)wv;
+  return NO;
+#endif
+}
 
 // WebKit's selector of the committed document's address, NULL where it is not asked for (iOS: no private selector
 // there; `address_public_only`, the host test's: the public rule run on macOS too).
@@ -748,6 +784,7 @@ static NSString *browser_error_kind_str(NSInteger kind) {
 }
 
 static BOOL win_visible(int wid);
+static void set_page_muted(WKWebView *wv, BOOL muted);
 static void sync_page_media(MBNative *v);
 static void stack_in(MBNative *v, PView *root);
 static void round_layer(PView *c, double r0, double r1, double r2, double r3);
@@ -1297,6 +1334,18 @@ static void refuse_download(MBNative *v, WKDownload *d) {
                         change:(NSDictionary *)change
                        context:(void *)ctx {
   // (a browser's web view: where it is, its title, its history, whether it loads, fullscreenState changed)
+  if (ctx == kBrowserAudio) {
+#if TARGET_OS_OSX
+    if (self.kind == 5 && !self.closed) {
+      BOOL playing = wk_is_playing_audio(self.web);
+      if (playing != self.audioPlaying) {
+        self.audioPlaying = playing;
+        [self say:@{@"audio_playing" : @(playing)}];
+      }
+    }
+#endif
+    return;
+  }
   if (ctx == kBrowserFocus) {
 #if TARGET_OS_OSX
     if (self.kind == 5 && !self.closed) {
@@ -1964,6 +2013,12 @@ static void refuse_download(MBNative *v, WKDownload *d) {
     [self restoreFromFullscreen];
     [self say:@{@"fullscreen" : @NO}];
   }
+#if TARGET_OS_OSX
+  if (self.audioPlaying) {
+    self.audioPlaying = NO;
+    [self say:@{@"audio_playing" : @NO}];
+  }
+#endif
   self.pageIcon = @"";
   self.iconGen++;
   [self setBrowserError:@"the page's process ended" kind:3];
@@ -3808,7 +3863,8 @@ static BOOL browser_ua_app_ok(NSString *s) {
 
 // What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
 typedef struct {
-  BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, dialogAsk, hasBg, hasBgP3, bridge;
+  BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, dialogAsk, backgroundPlayback, muted, hasBg, hasBgP3,
+      bridge;
   uint32_t bg;
   double bgP3[4];
   char userAgentApp[257];
@@ -3837,7 +3893,7 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   // 0xFFFFFFFF, no fraction nor exponent: anything else refuses the view, as browser_settings.h has it)
   id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], dl = o[@"download"], ma = o[@"media_ask"], bg = o[@"bg"], ua = o[@"user_agent_app"];
   if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl) || !browser_flag_ok(o[@"download_ask"]) || !browser_flag_ok(ma) ||
-      !browser_flag_ok(o[@"dialog_ask"])) return nil;
+      !browser_flag_ok(o[@"dialog_ask"]) || !browser_flag_ok(o[@"background_playback"]) || !browser_flag_ok(o[@"muted"])) return nil;
   // (`bridge` true or false; `preload_b64` a string browser_bridge.h decodes: standard padded base64 of at most 256 KiB
   // of UTF-8 with no NUL in it, an empty one none)
   id br = o[@"bridge"], pb = o[@"preload_b64"];
@@ -3897,6 +3953,8 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   opts->download = [dl boolValue];
   opts->downloadAsk = [o[@"download_ask"] boolValue];
   opts->dialogAsk = [o[@"dialog_ask"] boolValue];
+  opts->backgroundPlayback = [o[@"background_playback"] boolValue];
+  opts->muted = [o[@"muted"] boolValue];
   opts->mediaAsk = [ma boolValue];
   opts->bridge = [br boolValue];
   *preload = pre;
@@ -3911,9 +3969,11 @@ static NSArray<NSString *> *browser_watched(void) {
 }
 
 int32_t mb_host_browser_caps(void) {
-  int32_t caps = 0;
+  int32_t caps = 4;  // background_playback skips in-app hide suspend/mute on Apple (OS app-backgrounding still applies on iOS)
 #if TARGET_OS_OSX
   caps |= 1;  // focus events via NSWindow firstResponder KVO + key notifications
+  if (wk_supports_set_page_muted()) caps |= 8;
+  if (wk_supports_is_playing_audio()) caps |= 16;
 #endif
   if (@available(macOS 13.0, iOS 16.0, *)) {
     caps |= 2;  // fullscreenState KVO
@@ -4060,6 +4120,8 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   if (opts.downloadAsk) v.downloads = [NSMutableDictionary new];
 #endif
   v.dialogAsk = opts.dialogAsk;
+  v.backgroundPlayback = opts.backgroundPlayback;
+  v.userMuted = opts.muted;
   v.mediaAsk = opts.mediaAsk;
   v.mediaAsks = [NSMutableDictionary new];
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
@@ -4071,11 +4133,21 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   wv.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
 #endif
   v.web = wv;
+  // Apply initial app mute before the first navigation so frame 0 cannot leak audio.
+  set_page_muted(wv, v.userMuted);
+  v.effectiveMuted = v.userMuted;
   // (its background, before its first page is drawn: the app's where it gave one, else white)
   browser_set_background_ex(v, opts.hasBg ? opts.bg : 0xFFFFFFFFu, opts.hasBgP3,
                             opts.bgP3[0], opts.bgP3[1], opts.bgP3[2], opts.bgP3[3]);
   for (NSString *k in browser_watched()) [wv addObserver:v forKeyPath:k options:0 context:kBrowser];
   v.browserWatched = YES;
+#if TARGET_OS_OSX
+  if (wk_supports_is_playing_audio()) {
+    [wv addObserver:v forKeyPath:@"_isPlayingAudio" options:0 context:kBrowserAudio];
+    v.audioPlayingWatched = YES;
+    v.audioPlaying = wk_is_playing_audio(wv);
+  }
+#endif
   v.content = wv;
   [wv loadRequest:[NSURLRequest requestWithURL:u]];
   vlog(@"view %d: open browser at %@://%@", vid, u.scheme, u.host);
@@ -4167,13 +4239,18 @@ static void set_page_ignores_mouse_move(MBNative *v, BOOL ignore) {
 
 static void sync_page_media(MBNative *v) {
   if (!v || !is_page(v) || !v.web) return;
-  BOOL suspend = v.closed || !v.shown || !v.placed || !win_visible(v.wid);
+  BOOL hidden = v.closed || !v.shown || !v.placed || !win_visible(v.wid);
+  BOOL suspend = v.closed || (!v.backgroundPlayback && hidden);
+  BOOL muted = v.closed || v.userMuted || (!v.backgroundPlayback && hidden);
+  if (v.effectiveMuted != muted) {
+    v.effectiveMuted = muted;
+    set_page_muted(v.web, muted);
+  }
   if (v.mediaSuspended == suspend) return;
   v.mediaSuspended = suspend;
   if (@available(macOS 12.0, iOS 15.0, *)) {
     [v.web setAllMediaPlaybackSuspended:suspend completionHandler:nil];
   }
-  set_page_muted(v.web, suspend);
   if (v.there) {
     eval_page_audio(v, suspend ? @"suspend" : @"resume");
   }
@@ -4674,10 +4751,19 @@ void mb_host_view_close(int32_t vid) {
     if (@available(macOS 12.0, iOS 15.0, *)) {
       [v.web setAllMediaPlaybackSuspended:YES completionHandler:nil];
     }
+    v.mediaSuspended = YES;
+    v.effectiveMuted = YES;
     set_page_muted(v.web, YES);
     [v dismissDialogs:NO];
     eval_page_audio(v, @"close");
     [v.web stopLoading];
+#if TARGET_OS_OSX
+    if (v.audioPlayingWatched) {
+      [v.web removeObserver:v forKeyPath:@"_isPlayingAudio" context:kBrowserAudio];
+      v.audioPlayingWatched = NO;
+    }
+    v.audioPlaying = NO;
+#endif
     if (v.browserWatched) {
       for (NSString *k in browser_watched()) [v.web removeObserver:v forKeyPath:k context:kBrowser];
       v.browserWatched = NO;
@@ -4764,6 +4850,12 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
             [v.web becomeFirstResponder];
           }
 #endif
+        }
+        break;
+      case 41:
+        if (v.kind == 5 && !v.closed) {
+          v.userMuted = (value != 0.0);
+          sync_page_media(v);
         }
         break;
     }

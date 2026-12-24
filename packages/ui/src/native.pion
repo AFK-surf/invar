@@ -117,10 +117,12 @@ pub struct NativeView {
   priv mut find_told : String
   priv on_focus : Option[(Bool) -> Unit]
   priv on_fullscreen : Option[(Bool) -> Unit]
+  priv on_audio_playing : Option[(Bool) -> Unit]
   priv mut focused : Bool
   // (`focus()` asked and the focus not moved to anything of the app's since: its host may have it queued still)
   priv mut focus_asked : Bool
   priv mut fullscreen : Bool
+  priv mut audio_playing : Bool
   priv zones : Array[String]
   // a camera's (kind 6): whether it shows the front camera (mirrored, as a selfie is) rather than the back one (a
   // signal: its paint reads it, so a turn draws the hole's picture mirrored or not again where nothing else reads it)
@@ -274,7 +276,7 @@ fn ensure_native_view_hooks() -> Unit {
 }
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], on_focus? : Option[(Bool) -> Unit], on_fullscreen? : Option[(Bool) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], on_focus? : Option[(Bool) -> Unit], on_fullscreen? : Option[(Bool) -> Unit], on_audio_playing? : Option[(Bool) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
   ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
@@ -314,9 +316,11 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     find_told: "",
     on_focus: on_focus.unwrap_or(None),
     on_fullscreen: on_fullscreen.unwrap_or(None),
+    on_audio_playing: on_audio_playing.unwrap_or(None),
     focused: false,
     focus_asked: false,
     fullscreen: false,
+    audio_playing: false,
     zones: [],
     front: signals::signal(kind == hostapi::view_kind_camera && arg == hostapi::view_camera_arg(true)),
     luma_asked: false,
@@ -900,6 +904,19 @@ fn site_start_ok(start : String) -> Bool {
 /// so apps do **not** need to resize it on Apple platforms. If a renderer or browser process exits while fullscreen,
 /// a single `false` exit notification is emitted while live; on explicit `close()`, no callback fires and the owner
 /// must restore its own layout.
+/// `background_playback`, when `true`, skips framework hide-muting and suspension while hidden: on Windows (WebView2)
+/// the controller stays hidden (`put_IsVisible(FALSE)`) without hide-muting or `TrySuspend`, and still
+/// creates/navigates/reports state when opened hidden; on Apple (`WKWebView`) in-app hiding skips
+/// `setAllMediaPlaybackSuspended` and hide-muting. This controls only framework-initiated pausing/muting and does not
+/// override OS or browser engine power/timer scheduling policies.
+/// `muted`, when `true`, sets the app-requested mute state before the first navigation; `NativeView::set_muted(Bool)`
+/// updates it independently from hide-muting (re-showing never clears app mute) and buffers calls before creation.
+/// `on_audio_playing`, where given, reports whether the view is playing audio on the UI thread, deduplicated, never
+/// after `close()` (Windows `ICoreWebView2_8::IsDocumentPlayingAudioChanged`; macOS `_isPlayingAudio` KVO guarded by
+/// `respondsToSelector:`; iOS reports `browser_audio_playing_supported() == false` and `browser_mute_supported() == false`
+/// without private APIs, and `set_muted` is a no-op there). On supported hosts, closing a browser view synchronously
+/// mutes it before returning. Capability bits reflect host/API support; per-view `ICoreWebView2_8` query or event
+/// registration failures degrade cleanly (no-op mute / no audio callback) without failing view creation.
 /// `page_at()`'s URL is that of the document on screen, from its commit (its other resources may load still) and through
 /// its own same-document changes (`pushState`, a hash), never that of a navigation under way or an optimistic `load()`
 /// write; one that fails, is stopped or refused changes nothing. (On iOS an address the old document gives itself while
@@ -910,12 +927,14 @@ fn site_start_ok(start : String) -> Bool {
 /// With either given, `script` runs in its main frame as in a page's (`script`, its order, waiting for the page
 /// there): where neither is, `script` still runs nothing. Nothing else of the app's is added: no audio hook, no other
 /// handler.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, on_focus? : (Bool) -> Unit, on_fullscreen? : (Bool) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit) -> NativeView {
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, on_focus? : (Bool) -> Unit, on_fullscreen? : (Bool) -> Unit, background_playback? : Bool, muted? : Bool, on_audio_playing? : (Bool) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
   let leave_zones = match leave_zones { Some(v) => v, None => [] }
   let persistent = persistent.unwrap_or(false)
+  let background_playback = background_playback.unwrap_or(false)
+  let muted = muted.unwrap_or(false)
   let background = match background { Some(c) if c >= 0L && (c <= 0xFFFFFFFFL || color::is_p3(c)) => c, _ => -1L }
   let user_agent_app = match user_agent_app { Some(v) => v, None => "" }
   let preload = preload.unwrap_or("")
@@ -936,8 +955,8 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     leave(u)
     leave_gesture(u, gesture)
   }
-  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload }
-  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path="", open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, on_focus=on_focus, on_fullscreen=on_fullscreen, background=background, bridged=bridged)
+  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload }
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path="", open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, on_focus=on_focus, on_fullscreen=on_fullscreen, on_audio_playing=on_audio_playing, background=background, bridged=bridged)
   for z in leave_zones {
     v.zones.push(z)
   }
@@ -958,6 +977,8 @@ struct BrowserOpts {
   download_ask : Bool
   dialog_ask : Bool
   media_ask : Bool
+  background_playback : Bool
+  muted : Bool
   background : Int64
   user_agent_app : String
   bridge : Bool
@@ -1090,7 +1111,7 @@ fn browser_download_dropped(c : Int) -> Bool {
 /// line break and their JSON, its zones as `browser_zone` has them (those that are none left out); `persistent`,
 /// `open_tab`, `hover` and `download` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
 fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOpts) -> String {
-  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background: -1L, user_agent_app: "", bridge: false, preload: "" } }
+  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "" } }
   let kept : Array[codec::Json] = []
   for z in zones {
     let n = browser_zone(z)
@@ -1098,7 +1119,7 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
       kept.push(codec::Json::string(n))
     }
   }
-  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.dialog_ask || opts.media_ask || opts.background >= 0L || opts.user_agent_app != "" || opts.bridge || opts.preload != ""
+  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.dialog_ask || opts.media_ask || opts.background_playback || opts.muted || opts.background >= 0L || opts.user_agent_app != "" || opts.bridge || opts.preload != ""
   if partition == "" && kept.length() == 0 && !more {
     return ""
   }
@@ -1129,6 +1150,12 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
   }
   if opts.media_ask {
     fields.push(("media_ask", codec::Json::boolean(true)))
+  }
+  if opts.background_playback {
+    fields.push(("background_playback", codec::Json::boolean(true)))
+  }
+  if opts.muted {
+    fields.push(("muted", codec::Json::boolean(true)))
   }
   if opts.background >= 0L {
     fields.push(("bg", codec::Json::number((opts.background & 0xFFFFFFFFL).to_double())))
@@ -1502,6 +1529,27 @@ pub fn browser_focus_supported() -> Bool {
 /// Whether the active host emits browser fullscreen enter/exit callbacks (`on_fullscreen`).
 pub fn browser_fullscreen_event_supported() -> Bool {
   hostapi::browser_fullscreen_event_supported()
+}
+
+///|
+/// Whether the active host skips framework hide-muting and suspension when hidden (`background_playback`).
+/// Does not guarantee OS timer scheduling beyond platform power policy.
+pub fn browser_background_playback_supported() -> Bool {
+  hostapi::browser_background_playback_supported()
+}
+
+///|
+/// Whether the active host supports per-view browser muting (`muted` / `set_muted`) and synchronous mute on `close()`.
+/// Per-view `ICoreWebView2_8` query failures on Windows degrade to a no-op without failing view creation.
+pub fn browser_mute_supported() -> Bool {
+  hostapi::browser_mute_supported()
+}
+
+///|
+/// Whether the active host reports whether a browser view is playing audio (`on_audio_playing`).
+/// Reflects host/API support; per-view `ICoreWebView2_8` query or registration failures degrade to no callbacks.
+pub fn browser_audio_playing_supported() -> Bool {
+  hostapi::browser_audio_playing_supported()
 }
 
 ///|
@@ -2097,6 +2145,16 @@ fn browser_focus_let_go() -> Unit {
       v.focus_asked = false
       h_view_control(v.id, hostapi::view_op_browser_focus, 1.0)
     }
+  }
+}
+
+///|
+/// Sets a browser view's app-requested mute state (`view_control` op `41`), kept separate from hide-muting so showing
+/// a hidden view never clears an app mute. Buffered if called before the underlying web view finishes creating, and
+/// applied before the first navigation on supported hosts (on iOS, `set_muted` is a no-op).
+pub fn NativeView::set_muted(self : NativeView, muted : Bool) -> Unit {
+  if self.kind == 5 && self.id != 0 && !self.closed {
+    h_view_control(self.id, hostapi::view_op_browser_mute, if muted { 1.0 } else { 0.0 })
   }
 }
 
@@ -3488,6 +3546,21 @@ fn NativeView::take_site(self : NativeView) -> Unit {
           Option::Some(.False) => if !v.closed && v.fullscreen {
             v.fullscreen = false
             match v.on_fullscreen { Some(f) => f(false), Option::None => () }
+          }
+          _ => ()
+        }
+        continue
+      }
+      // (a browser's audio playback state transition: deduped, UI thread, never after close)
+      .Object(m) if v.kind == 5 && m.contains("audio_playing") => {
+        match m.get("audio_playing") {
+          Option::Some(.True) => if !v.closed && !v.audio_playing {
+            v.audio_playing = true
+            match v.on_audio_playing { Some(f) => f(true), Option::None => () }
+          }
+          Option::Some(.False) => if !v.closed && v.audio_playing {
+            v.audio_playing = false
+            match v.on_audio_playing { Some(f) => f(false), Option::None => () }
           }
           _ => ()
         }

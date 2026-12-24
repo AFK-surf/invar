@@ -567,5 +567,15 @@ public class BrowserE2E extends Activity {
                 "{\"partition\":\"a\\ud800\"}"}) {
             that("settings refused: " + bad, () -> NativeViews.open(5, BASE + "/read\n" + bad) == 0);
         }
+        // its page's process ended (last: every WebView of the app shares it): said as that, not as a load that failed
+        open("gone", BASE + "/clear", "{\"partition\":\"f\"}");
+        loaded("gone", null);
+        that("no error before its process ends", () -> state("gone").contains("\"error_kind\":\"none\""));
+        run(() -> br("gone").web.loadUrl("chrome://crash"));
+        sleep(3000);
+        that("its page's process ended: told as renderer_exited", () -> br("gone").web == null
+                && state("gone").contains("\"error_kind\":\"renderer_exited\""));
+        log("gone state", () -> state("gone"));
+        close("gone");
     }
 }

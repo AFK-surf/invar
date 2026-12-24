@@ -1360,6 +1360,21 @@ pub fn browser_fullscreen_event_supported() -> Bool {
   ((browser_caps_hooks.caps)() & 2) != 0
 }
 
+/// Whether the active host keeps browser media/timers active when hidden (`background_playback`).
+pub fn browser_background_playback_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 4) != 0
+}
+
+/// Whether the active host supports per-view browser muting (`muted` / `set_muted`).
+pub fn browser_mute_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 8) != 0
+}
+
+/// Whether the active host reports whether a browser view is playing audio (`on_audio_playing`).
+pub fn browser_audio_playing_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 16) != 0
+}
+
 fn noop_embed_capture_owner(_wid : Int, _hwnd : Ptr) -> Bool {
   false
 }

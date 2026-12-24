@@ -1090,7 +1090,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   f.install_window_overlay_hooks(w, h)
   f.install_desktop_system_hooks()
   f.install_browser_cookie_hooks()
-  hostapi::set_browser_caps_hook(fn() { 3 })
+  hostapi::set_browser_caps_hook(fn() { 31 })
   f.install_display_capture_hook()
   reset_globals(keep_glyph_atlas?=keep_glyph_atlas, keep_shape_cache?=keep_shape_cache, keep_app_fonts=keep_app_fonts)
   // (each pass of a frame's build that kept rows built again keeping none and compared: tester_rows.pion)

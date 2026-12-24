@@ -4837,6 +4837,656 @@ static void test_browser_focus_fullscreen_error_committed_url(void) {
   g_stub_dcomp = g_stub_under = NULL;
 }
 
+static void test_browser_background_playback_mute(void) {
+  CHECK((mb_host_browser_caps() & 31) == 31);
+  FakeDComp dcomp;
+  FakeVisual root;
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  // 1. Initial muted=true + background_playback=true buffered before creation; invalid flags refused.
+  CHECK(mb_host_view_open(5, U16Arg(std::string("https://example.invalid/bad\n{\"background_playback\":1}")).ptr()) == 0);
+  CHECK(mb_host_view_open(5, U16Arg(std::string("https://example.invalid/bad\n{\"muted\":\"yes\"}")).ptr()) == 0);
+
+  int saved_env_state = env_state;
+  env_state = 1;
+  int32_t vid = mb_host_view_open(
+      5, U16Arg(std::string("https://example.invalid/a\n{\"background_playback\":true,\"muted\":true}")).ptr());
+  CHECK(vid > 0);
+  View *v = find(vid);
+  CHECK(v != NULL && v->opts.background_playback == 1 && v->user_muted);
+  if (v) {
+    mb_host_view_control(vid, 41, 0);
+    CHECK(!v->user_muted);
+    mb_host_view_control(vid, 41, 1);
+    CHECK(v->user_muted);
+    mb_host_view_close(vid);
+  }
+  env_state = saved_env_state;
+
+  if (!env) {
+    g_stub_dcomp = g_stub_under = NULL;
+    return;
+  }
+  printf("win_views_cookie_test: running live browser background_playback + hidden creation + sync close mute...\n");
+  // Start a tiny loopback HTTP server serving an HTML page with a timer so hidden creation/navigation/state works.
+  WSADATA wsa;
+  WSAStartup(MAKEWORD(2, 2), &wsa);
+  SOCKET ls = socket(AF_INET, SOCK_STREAM, 0);
+  CHECK(ls != INVALID_SOCKET);
+  sockaddr_in addr = {};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = 0;
+  CHECK(bind(ls, (sockaddr *)&addr, sizeof addr) == 0 && listen(ls, 4) == 0);
+  int alen = sizeof addr;
+  CHECK(getsockname(ls, (sockaddr *)&addr, &alen) == 0);
+  unsigned port = ntohs(addr.sin_port);
+  std::atomic<bool> stop_srv(false);
+  std::thread srv([ls, &stop_srv]() {
+    u_long nb = 1;
+    ioctlsocket(ls, FIONBIO, &nb);
+    while (!stop_srv.load()) {
+      SOCKET cs = accept(ls, NULL, NULL);
+      if (cs == INVALID_SOCKET) {
+        Sleep(10);
+        continue;
+      }
+      char buf[1024];
+      recv(cs, buf, sizeof buf, 0);
+      const char *resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                         "<!doctype html><title>hidden-ok</title><body>ok</body>";
+      send(cs, resp, (int)strlen(resp), 0);
+      closesocket(cs);
+    }
+    closesocket(ls);
+  });
+
+  // Open a background_playback=true, muted=true browser while window is hidden (no visible HWND).
+  std::string url = "http://127.0.0.1:" + std::to_string(port) + "/bg";
+  std::string arg = url + "\n{\"background_playback\":true,\"muted\":true}";
+  env_state = 1;
+  int32_t hvid = mb_host_view_open(5, U16Arg(arg).ptr());
+  env_state = saved_env_state;
+  CHECK(hvid > 0);
+  View *hv = find(hvid);
+  if (hv) {
+    hv->placed = true;
+    hv->shown = false;
+    make_web(hv);
+    CHECK(hv->hidden_parent_hwnd != NULL);
+    ULONGLONG t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 20000 && (!hv->loaded || hv->committed_url.empty()) && !hv->failed) {
+      drain_calls_and_messages();
+      Sleep(10);
+    }
+    CHECK(!hv->failed && hv->web != NULL && hv->loaded);
+    CHECK(!hv->is_visible);           // put_IsVisible(FALSE) while hidden
+    CHECK(!hv->suspended);            // never TrySuspend with background_playback=true
+    CHECK(hv->user_muted && hv->muted);
+    // Verify real WebView2 IsMuted == TRUE before first navigation completed.
+    ComPtr<ICoreWebView2_8> w8;
+    BOOL is_muted = FALSE;
+    CHECK(SUCCEEDED(hv->web.As(&w8)) && SUCCEEDED(w8->get_IsMuted(&is_muted)) && is_muted == TRUE);
+    // Clear user_muted while hidden -> unmuted even while hidden!
+    mb_host_view_control(hvid, 41, 0);
+    is_muted = TRUE;
+    CHECK(SUCCEEDED(w8->get_IsMuted(&is_muted)) && is_muted == FALSE);
+    HRESULT mr = S_OK;
+    // Verify close() synchronously mutes before calling Close().
+    mb_host_view_close(hvid);
+    mr = w8->get_IsMuted(&is_muted);
+    printf("  close mute readback hr=0x%08lx is_muted=%d\n", (unsigned long)mr, (int)is_muted);
+    if (SUCCEEDED(mr)) CHECK(is_muted == TRUE);
+  }
+  stop_srv.store(true);
+  srv.join();
+  WSACleanup();
+  g_stub_dcomp = g_stub_under = NULL;
+}
+
+static void test_browser_mute_order_and_parent_handoff(void) {
+  struct MuteEventLog {
+    std::vector<std::string> events;
+    bool has_before(const char *a, const char *b) const {
+      size_t ia = events.size(), ib = events.size();
+      for (size_t i = 0; i < events.size(); i++) {
+        if (ia == events.size() && events[i] == a) ia = i;
+        if (ib == events.size() && events[i] == b) ib = i;
+      }
+      return ia < ib && ib < events.size();
+    }
+  };
+  struct FakeWeb8 : public ICoreWebView2_8 {
+    FakeUnk u;
+    MuteEventLog *log = NULL;
+    bool muted = false;
+    INT64 next_tok = 1;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **p) override {
+      if (!p) return E_POINTER;
+      *p = NULL;
+      if (riid == __uuidof(IUnknown) || riid == __uuidof(ICoreWebView2) || riid == __uuidof(ICoreWebView2_2) ||
+          riid == __uuidof(ICoreWebView2_3) || riid == __uuidof(ICoreWebView2_4) ||
+          riid == __uuidof(ICoreWebView2_5) || riid == __uuidof(ICoreWebView2_6) ||
+          riid == __uuidof(ICoreWebView2_7) || riid == __uuidof(ICoreWebView2_8)) {
+        *p = static_cast<ICoreWebView2_8 *>(this);
+        AddRef();
+        return S_OK;
+      }
+      return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef(void) override { return ++u.rc; }
+    ULONG STDMETHODCALLTYPE Release(void) override { return u.rc ? --u.rc : 0; }
+    HRESULT STDMETHODCALLTYPE get_Settings(ICoreWebView2Settings **) override { return E_NOINTERFACE; }
+    HRESULT STDMETHODCALLTYPE get_Source(LPWSTR *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Navigate(LPCWSTR) override {
+      if (log) log->events.push_back("nav");
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE NavigateToString(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE add_NavigationStarting(ICoreWebView2NavigationStartingEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_NavigationStarting(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_ContentLoading(ICoreWebView2ContentLoadingEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_ContentLoading(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_SourceChanged(ICoreWebView2SourceChangedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_SourceChanged(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_HistoryChanged(ICoreWebView2HistoryChangedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_HistoryChanged(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_NavigationCompleted(ICoreWebView2NavigationCompletedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_NavigationCompleted(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_FrameNavigationStarting(ICoreWebView2NavigationStartingEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_FrameNavigationStarting(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_FrameNavigationCompleted(ICoreWebView2NavigationCompletedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_FrameNavigationCompleted(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_ScriptDialogOpening(ICoreWebView2ScriptDialogOpeningEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_ScriptDialogOpening(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_PermissionRequested(ICoreWebView2PermissionRequestedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_PermissionRequested(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_ProcessFailed(ICoreWebView2ProcessFailedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_ProcessFailed(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE AddScriptToExecuteOnDocumentCreated(LPCWSTR, ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE RemoveScriptToExecuteOnDocumentCreated(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE ExecuteScript(LPCWSTR js, ICoreWebView2ExecuteScriptCompletedHandler *) override {
+      if (log && js && wcsstr(js, L"__invarAudio('suspend'")) log->events.push_back("hold");
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT, IStream *, ICoreWebView2CapturePreviewCompletedHandler *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Reload(void) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE PostWebMessageAsJson(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE PostWebMessageAsString(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE add_WebMessageReceived(ICoreWebView2WebMessageReceivedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_WebMessageReceived(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE CallDevToolsProtocolMethod(LPCWSTR, LPCWSTR, ICoreWebView2CallDevToolsProtocolMethodCompletedHandler *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_BrowserProcessId(UINT32 *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_CanGoBack(BOOL *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_CanGoForward(BOOL *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GoBack(void) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GoForward(void) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetDevToolsProtocolEventReceiver(LPCWSTR, ICoreWebView2DevToolsProtocolEventReceiver **) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Stop(void) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_NewWindowRequested(ICoreWebView2NewWindowRequestedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_NewWindowRequested(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_DocumentTitleChanged(ICoreWebView2DocumentTitleChangedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_DocumentTitleChanged(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_DocumentTitle(LPWSTR *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE AddHostObjectToScript(LPCWSTR, VARIANT *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE RemoveHostObjectFromScript(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE OpenDevToolsWindow(void) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE add_ContainsFullScreenElementChanged(ICoreWebView2ContainsFullScreenElementChangedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_ContainsFullScreenElementChanged(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_ContainsFullScreenElement(BOOL *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE add_WebResourceRequested(ICoreWebView2WebResourceRequestedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_WebResourceRequested(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE AddWebResourceRequestedFilter(const LPCWSTR, const COREWEBVIEW2_WEB_RESOURCE_CONTEXT) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE RemoveWebResourceRequestedFilter(const LPCWSTR, const COREWEBVIEW2_WEB_RESOURCE_CONTEXT) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_WindowCloseRequested(ICoreWebView2WindowCloseRequestedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_WindowCloseRequested(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_WebResourceResponseReceived(ICoreWebView2WebResourceResponseReceivedEventHandler *, EventRegistrationToken *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE remove_WebResourceResponseReceived(EventRegistrationToken) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE NavigateWithWebResourceRequest(ICoreWebView2WebResourceRequest *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE add_DOMContentLoaded(ICoreWebView2DOMContentLoadedEventHandler *, EventRegistrationToken *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE remove_DOMContentLoaded(EventRegistrationToken) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_CookieManager(ICoreWebView2CookieManager **) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_Environment(ICoreWebView2Environment **) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE TrySuspend(ICoreWebView2TrySuspendCompletedHandler *) override {
+      if (log) log->events.push_back("suspend");
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Resume(void) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_IsSuspended(BOOL *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetVirtualHostNameToFolderMapping(LPCWSTR, LPCWSTR, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE ClearVirtualHostNameToFolderMapping(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE add_FrameCreated(ICoreWebView2FrameCreatedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_FrameCreated(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_DownloadStarting(ICoreWebView2DownloadStartingEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_DownloadStarting(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_ClientCertificateRequested(ICoreWebView2ClientCertificateRequestedEventHandler *, EventRegistrationToken *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE remove_ClientCertificateRequested(EventRegistrationToken) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE OpenTaskManagerWindow(void) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE PrintToPdf(LPCWSTR, ICoreWebView2PrintSettings *, ICoreWebView2PrintToPdfCompletedHandler *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE add_IsMutedChanged(ICoreWebView2IsMutedChangedEventHandler *, EventRegistrationToken *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE remove_IsMutedChanged(EventRegistrationToken) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_IsMuted(BOOL *value) override {
+      if (!value) return E_POINTER;
+      *value = muted ? TRUE : FALSE;
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_IsMuted(BOOL value) override {
+      muted = value != FALSE;
+      if (log) log->events.push_back(muted ? "mute:1" : "mute:0");
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE add_IsDocumentPlayingAudioChanged(ICoreWebView2IsDocumentPlayingAudioChangedEventHandler *, EventRegistrationToken *t) override { if (t) t->value = next_tok++; return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_IsDocumentPlayingAudioChanged(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_IsDocumentPlayingAudio(BOOL *value) override {
+      if (!value) return E_POINTER;
+      *value = FALSE;
+      return S_OK;
+    }
+  };
+  struct FakeCtrl : public ICoreWebView2Controller {
+    FakeUnk u;
+    MuteEventLog *log = NULL;
+    FakeWeb8 *web = NULL;
+    ICoreWebView2CompositionController *comp = NULL;
+    HWND hw0 = NULL, hw1 = NULL, last_parent = NULL;
+    int parent_calls = 0;
+    bool fail_parent = false, visible = false, closed = false;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **p) override {
+      if (!p) return E_POINTER;
+      *p = NULL;
+      if (riid == __uuidof(IUnknown) || riid == __uuidof(ICoreWebView2Controller)) {
+        *p = static_cast<ICoreWebView2Controller *>(this);
+        AddRef();
+        return S_OK;
+      }
+      if (riid == __uuidof(ICoreWebView2CompositionController) && comp) {
+        *p = comp;
+        comp->AddRef();
+        return S_OK;
+      }
+      return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef(void) override { return ++u.rc; }
+    ULONG STDMETHODCALLTYPE Release(void) override { return u.rc ? --u.rc : 0; }
+    HRESULT STDMETHODCALLTYPE get_IsVisible(BOOL *isVisible) override {
+      if (!isVisible) return E_POINTER;
+      *isVisible = visible ? TRUE : FALSE;
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_IsVisible(BOOL isVisible) override {
+      visible = isVisible != FALSE;
+      if (log) log->events.push_back(visible ? "vis:1" : "vis:0");
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_Bounds(RECT *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE put_Bounds(RECT) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_ZoomFactor(double *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE put_ZoomFactor(double) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_ZoomFactorChanged(ICoreWebView2ZoomFactorChangedEventHandler *, EventRegistrationToken *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE remove_ZoomFactorChanged(EventRegistrationToken) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetBoundsAndZoomFactor(RECT, double) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON) override {
+      if (log) log->events.push_back("focus");
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE add_MoveFocusRequested(ICoreWebView2MoveFocusRequestedEventHandler *, EventRegistrationToken *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE remove_MoveFocusRequested(EventRegistrationToken) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE add_GotFocus(ICoreWebView2FocusChangedEventHandler *, EventRegistrationToken *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_GotFocus(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_LostFocus(ICoreWebView2FocusChangedEventHandler *, EventRegistrationToken *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_LostFocus(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE add_AcceleratorKeyPressed(ICoreWebView2AcceleratorKeyPressedEventHandler *, EventRegistrationToken *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_AcceleratorKeyPressed(EventRegistrationToken) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_ParentWindow(HWND *p) override {
+      if (!p) return E_POINTER;
+      *p = last_parent;
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE put_ParentWindow(HWND p) override {
+      parent_calls++;
+      if (fail_parent) {
+        if (log) log->events.push_back("parent:fail");
+        return E_FAIL;
+      }
+      last_parent = p;
+      if (log) log->events.push_back(p == hw1 ? "parent:hw1" : (p == hw0 ? "parent:hw0" : "parent:other"));
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE NotifyParentWindowPositionChanged(void) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Close(void) override {
+      closed = true;
+      if (log) log->events.push_back("close");
+      return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_CoreWebView2(ICoreWebView2 **out) override {
+      if (!out || !web) return E_POINTER;
+      *out = static_cast<ICoreWebView2 *>(web);
+      web->AddRef();
+      return S_OK;
+    }
+  };
+  struct FakeCompCtrl : public ICoreWebView2CompositionController {
+    FakeUnk u;
+    FakeCtrl *ctl = NULL;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **p) override {
+      if (!p) return E_POINTER;
+      *p = NULL;
+      if (riid == __uuidof(IUnknown) || riid == __uuidof(ICoreWebView2CompositionController)) {
+        *p = static_cast<ICoreWebView2CompositionController *>(this);
+        AddRef();
+        return S_OK;
+      }
+      if (riid == __uuidof(ICoreWebView2Controller) && ctl) {
+        *p = static_cast<ICoreWebView2Controller *>(ctl);
+        ctl->AddRef();
+        return S_OK;
+      }
+      return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef(void) override { return ++u.rc; }
+    ULONG STDMETHODCALLTYPE Release(void) override { return u.rc ? --u.rc : 0; }
+    HRESULT STDMETHODCALLTYPE get_RootVisualTarget(IUnknown **) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE put_RootVisualTarget(IUnknown *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS, UINT32, POINT) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SendPointerInput(COREWEBVIEW2_POINTER_EVENT_KIND, ICoreWebView2PointerInfo *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_Cursor(HCURSOR *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE get_SystemCursorId(UINT32 *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE add_CursorChanged(ICoreWebView2CursorChangedEventHandler *, EventRegistrationToken *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE remove_CursorChanged(EventRegistrationToken) override { return S_OK; }
+  };
+
+  printf("win_views_cookie_test: running COM-double mute-order and hidden-parent handoff...\n");
+  FakeDComp dcomp;
+  FakeVisual root;
+  FakeVisual root_side;
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  g_side_under = static_cast<IDCompositionVisual *>(&root_side);
+  HWND hw0 = win_cookie_create_hidden_hwnd();
+  HWND hw1 = win_cookie_create_hidden_hwnd();
+  CHECK(hw0 != NULL && hw1 != NULL);
+  ShowWindow(hw1, SW_SHOWNA);
+  CHECK(!IsWindowVisible(hw0) && IsWindowVisible(hw1));
+  HWND old0 = g_stub_hwnds[0], old1 = g_stub_hwnds[1];
+  int old_wid = g_stub_wid;
+  int saved_env_state = env_state;
+  g_stub_hwnds[0] = hw0;
+  g_stub_hwnds[1] = hw1;
+  g_stub_wid = 0;
+
+  // A. Pre-creation set_muted(true) -> put_IsMuted(TRUE) strictly before Navigate; hide/show preserves user mute;
+  //    close() calls put_IsMuted(TRUE) strictly before Close().
+  {
+    MuteEventLog log;
+    FakeWeb8 web; web.log = &log;
+    FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = hw0; ctl.hw1 = hw1;
+    FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+
+    env_state = 1;
+    int32_t vid = mb_host_view_open(5, U16Arg(std::string("https://example.invalid/order")).ptr());
+    env_state = saved_env_state;
+    CHECK(vid > 0);
+    mb_host_view_control(vid, 41, 1);  // buffered pre-creation
+    View *v = find(vid);
+    CHECK(v != NULL && v->user_muted);
+    if (v) {
+      v->wid = 1;
+      v->placed = true;
+      v->shown = true;
+      made(v, &comp);
+      CHECK(log.has_before("mute:1", "nav"));
+      // The app's mute leaves the page's own audio running; hiding stops it.
+      auto logged = [&log](const char *e) { return std::find(log.events.begin(), log.events.end(), e) != log.events.end(); };
+      v->there = true;
+      if (v->audio_tok.empty()) v->audio_tok = L"tok";
+      mb_host_view_control(vid, 41, 0);
+      mb_host_view_control(vid, 41, 1);
+      CHECK(web.muted && !logged("hold"));
+      v->shown = false;
+      apply_visibility(v);
+      CHECK(logged("hold"));
+      v->shown = true;
+      apply_visibility(v);
+      // Hide then show: user_muted keeps it muted (no mute:0 emitted).
+      log.events.clear();
+      v->shown = false;
+      apply_visibility(v);
+      CHECK(web.muted);
+      v->shown = true;
+      apply_visibility(v);
+      CHECK(web.muted && std::find(log.events.begin(), log.events.end(), "mute:0") == log.events.end());
+      // Clear user mute -> unmuted; hide -> hide-muted; show -> unmuted again; close -> mute:1 strictly before close.
+      log.events.clear();
+      mb_host_view_control(vid, 41, 0);
+      CHECK(!web.muted && std::find(log.events.begin(), log.events.end(), "mute:0") != log.events.end());
+      v->shown = false;
+      apply_visibility(v);
+      CHECK(web.muted);
+      v->shown = true;
+      apply_visibility(v);
+      CHECK(!web.muted);
+      log.events.clear();
+      mb_host_view_close(vid);
+      CHECK(ctl.closed && log.has_before("mute:1", "close"));
+    }
+  }
+
+  // B. Hidden-parent handoff: secondary owner (wid=1), snapshot-only leaves parent untouched,
+  //    failed put_ParentWindow retains hidden_parent_hwnd and defers show/focus, retry succeeds.
+  {
+    MuteEventLog log;
+    FakeWeb8 web; web.log = &log;
+    FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = hw0; ctl.hw1 = hw1;
+    FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+
+    env_state = 1;
+    int32_t vid = mb_host_view_open(
+        5, U16Arg(std::string("https://example.invalid/handoff\n{\"background_playback\":true}")).ptr());
+    env_state = saved_env_state;
+    CHECK(vid > 0);
+    View *v = find(vid);
+    CHECK(v != NULL);
+    if (v) {
+      v->wid = 0;  // hw0 is hidden -> creates temporary hidden_parent_hwnd
+      HWND init_p = browser_create_parent_hwnd(v);
+      CHECK(init_p != NULL && v->hidden_parent_hwnd == init_p && IsWindow(init_p));
+      // Moving to secondary window 1 before made() must NOT discard hidden_parent_hwnd prematurely.
+      v->wid = 1;
+      v->placed = true;
+      v->shown = false;
+      made(v, &comp);
+      CHECK(v->hidden_parent_hwnd == init_p && ctl.parent_calls == 0);
+      // Snapshot-only visibility (still_state=1, shown=false) must NOT transfer or destroy hidden_parent_hwnd.
+      v->still_state = 1;
+      v->pending_focus = true;
+      apply_visibility(v);
+      CHECK(v->hidden_parent_hwnd == init_p && IsWindow(init_p) && ctl.parent_calls == 0 && v->pending_focus);
+      // Failed put_ParentWindow keeps hidden_parent_hwnd, defers show and focus.
+      v->still_state = 0;
+      v->shown = true;
+      ctl.fail_parent = true;
+      log.events.clear();
+      apply_visibility(v);
+      CHECK(v->hidden_parent_hwnd == init_p && IsWindow(init_p) && !v->is_visible && v->pending_focus);
+      CHECK(std::find(log.events.begin(), log.events.end(), "vis:1") == log.events.end());
+      CHECK(std::find(log.events.begin(), log.events.end(), "focus") == log.events.end());
+      // Retry succeeds -> moves to secondary owner hw1 (NOT hw0), destroys temp parent, shows, and focuses.
+      ctl.fail_parent = false;
+      log.events.clear();
+      apply_visibility(v);
+      CHECK(v->hidden_parent_hwnd == NULL && !IsWindow(init_p) && ctl.last_parent == hw1);
+      CHECK(v->is_visible && !v->pending_focus);
+      CHECK(log.has_before("parent:hw1", "vis:1") && log.has_before("vis:1", "focus"));
+      mb_host_view_close(vid);
+      CHECK(ctl.closed && log.has_before("mute:1", "close"));
+    }
+  }
+
+  // C. Close during failed transfer destroys hidden_parent_hwnd cleanly and mutes before Close().
+  {
+    MuteEventLog log;
+    FakeWeb8 web; web.log = &log;
+    FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = hw0; ctl.hw1 = hw1; ctl.fail_parent = true;
+    FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+
+    env_state = 1;
+    int32_t vid = mb_host_view_open(
+        5, U16Arg(std::string("https://example.invalid/closefail\n{\"background_playback\":true}")).ptr());
+    env_state = saved_env_state;
+    CHECK(vid > 0);
+    View *v = find(vid);
+    if (v) {
+      v->wid = 0;
+      HWND hp = browser_create_parent_hwnd(v);
+      CHECK(hp != NULL && IsWindow(hp));
+      v->wid = 1;
+      v->placed = true;
+      v->shown = true;
+      made(v, &comp);
+      CHECK(v->hidden_parent_hwnd == hp && IsWindow(hp));
+      log.events.clear();
+      mb_host_view_close(vid);
+      CHECK(!IsWindow(hp) && ctl.closed && log.has_before("mute:1", "close"));
+    }
+  }
+
+  // D. Made while its window is hidden, then shown as Windows has it: told shown before the window is visible, told again
+  //    after, nothing else placed or told: moved into the window, shown, and given the focus asked for meanwhile.
+  // E. The move refused for a while: tried again by itself. Refused for good: given up after its tries, and tried again
+  //    as the window is next told.
+  for (int refused = 0; refused < 2; refused++) {
+    MuteEventLog log;
+    FakeWeb8 web; web.log = &log;
+    FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = hw0; ctl.hw1 = hw1;
+    FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+    auto pump = [](DWORD ms) {
+      for (ULONGLONG t = GetTickCount64(); GetTickCount64() - t < ms; Sleep(5)) drain_calls_and_messages();
+    };
+    ShowWindow(hw0, SW_HIDE);
+    mb_views_window_visible(0, 0);
+    env_state = 1;
+    int32_t vid = mb_host_view_open(
+        5, U16Arg(std::string("https://example.invalid/shown\n{\"background_playback\":true}")).ptr());
+    env_state = saved_env_state;
+    View *v = find(vid);
+    CHECK(v != NULL);
+    if (!v) break;
+    v->placed = v->shown = true;
+    HWND hp = browser_create_parent_hwnd(v);
+    CHECK(hp != NULL && hp != hw0 && v->hidden_parent_hwnd == hp);
+    made(v, &comp);
+    CHECK(v->hidden_parent_hwnd == hp && ctl.parent_calls == 0 && !v->is_visible);
+    mb_views_window_visible(0, 1);
+    CHECK(!IsWindowVisible(hw0) && v->hidden_parent_hwnd == hp && ctl.parent_calls == 0 && !v->is_visible);
+    mb_host_view_control(vid, 40, 0);
+    CHECK(v->pending_focus);
+    ShowWindow(hw0, SW_SHOWNA);
+    CHECK(IsWindowVisible(hw0));
+    ctl.fail_parent = refused == 1;
+    log.events.clear();
+    mb_views_window_visible(0, 1);
+    if (refused) {
+      CHECK(ctl.parent_calls == 1 && v->hidden_parent_hwnd == hp && !v->is_visible && v->pending_focus);
+      ULONGLONG t = GetTickCount64();
+      while (handoff_timer && GetTickCount64() - t < 10000) pump(20);
+      int calls = ctl.parent_calls;
+      CHECK(!handoff_timer && calls > 1 && calls <= HANDOFF_TRIES && v->hidden_parent_hwnd == hp);
+      pump(HANDOFF_RETRY_MS * 3);
+      CHECK(ctl.parent_calls == calls);
+      mb_views_window_visible(0, 1);
+      CHECK(ctl.parent_calls == calls + 1 && handoff_timer);
+      ctl.fail_parent = false;
+      t = GetTickCount64();
+      while (v->hidden_parent_hwnd && GetTickCount64() - t < 10000) pump(20);
+    }
+    CHECK(v->hidden_parent_hwnd == NULL && !IsWindow(hp) && ctl.last_parent == hw0);
+    CHECK(v->is_visible && ctl.visible && !v->pending_focus);
+    CHECK(log.has_before("parent:hw0", "vis:1") && log.has_before("vis:1", "focus"));
+    mb_host_view_close(vid);
+    pump(HANDOFF_RETRY_MS * 2);
+    CHECK(!handoff_timer);
+  }
+
+  // G. The focus asked for before its web view is made, the move then refused: kept, not spent on a web view out of
+  //    sight, and given once the move is done.
+  {
+    MuteEventLog log;
+    FakeWeb8 web; web.log = &log;
+    FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = hw0; ctl.hw1 = hw1; ctl.fail_parent = true;
+    FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+    ShowWindow(hw0, SW_HIDE);
+    mb_views_window_visible(0, 0);
+    env_state = 1;
+    int32_t vid = mb_host_view_open(
+        5, U16Arg(std::string("https://example.invalid/early\n{\"background_playback\":true}")).ptr());
+    env_state = saved_env_state;
+    View *v = find(vid);
+    CHECK(v != NULL);
+    if (v) {
+      v->placed = v->shown = true;
+      HWND hp = browser_create_parent_hwnd(v);
+      ShowWindow(hw0, SW_SHOWNA);
+      mb_views_window_visible(0, 1);
+      mb_host_view_control(vid, 40, 0);
+      CHECK(v->pending_focus && !v->ctl);
+      made(v, &comp);
+      auto focused = [&log]() { return std::find(log.events.begin(), log.events.end(), "focus") != log.events.end(); };
+      CHECK(ctl.parent_calls > 0 && v->hidden_parent_hwnd == hp && v->pending_focus && !focused());
+      ctl.fail_parent = false;
+      for (ULONGLONG t = GetTickCount64(); v->hidden_parent_hwnd && GetTickCount64() - t < 10000; Sleep(5))
+        drain_calls_and_messages();
+      CHECK(!v->hidden_parent_hwnd && ctl.last_parent == hw0 && v->is_visible && !v->pending_focus);
+      CHECK(log.has_before("parent:hw0", "vis:1") && log.has_before("vis:1", "focus"));
+      mb_host_view_close(vid);
+    }
+  }
+
+  // H. Loaded, then hidden: its page suspended, once; with background_playback, never.
+  // I. Made and not placed yet: a focus asked for waits for its first place.
+  for (int bg = 0; bg < 2; bg++) {
+    MuteEventLog log;
+    FakeWeb8 web; web.log = &log;
+    FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = hw0; ctl.hw1 = hw1;
+    FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+    env_state = 1;
+    int32_t vid = mb_host_view_open(
+        5, U16Arg(std::string("https://example.invalid/hide") + (bg ? "\n{\"background_playback\":true}" : "")).ptr());
+    env_state = saved_env_state;
+    View *v = find(vid);
+    CHECK(v != NULL);
+    if (!v) break;
+    made(v, &comp);
+    CHECK(v->ctl && !v->placed && !v->hidden_parent_hwnd);
+    mb_host_view_control(vid, 40, 0);
+    CHECK(v->pending_focus && std::find(log.events.begin(), log.events.end(), "focus") == log.events.end());
+    mb_host_view_place(vid, 10, 10, 200, 150, 10, 10, 210, 160, 0, 0, 0, 0, 1);
+    CHECK(!v->pending_focus && std::count(log.events.begin(), log.events.end(), "focus") == 1);
+    v->loaded = v->told = true;
+    v->loading = false;
+    v->scripts.clear();
+    mb_host_view_place(vid, 10, 10, 200, 150, 10, 10, 210, 160, 0, 0, 0, 0, 0);
+    CHECK(!v->is_visible && std::count(log.events.begin(), log.events.end(), "suspend") == (bg ? 0 : 1));
+    mb_host_view_close(vid);
+  }
+
+  // F. Made for window 1 while it is visible: under the first window, and moved to the window it is in as it is made.
+  {
+    View f;
+    f.kind = 5;
+    f.opts.background_playback = 1;
+    f.wid = 1;
+    CHECK(browser_create_parent_hwnd(&f) == hw0 && !f.hidden_parent_hwnd);
+  }
+
+  g_stub_hwnds[0] = old0;
+  g_stub_hwnds[1] = old1;
+  g_stub_wid = old_wid;
+  DestroyWindow(hw0);
+  DestroyWindow(hw1);
+  g_stub_dcomp = g_stub_under = NULL;
+  g_side_under = NULL;
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -4862,6 +5512,8 @@ int main(int argc, char **argv) {
   test_ephemeral_comp_ctrl_and_reverse_order();
   test_live_cookies_for_url();
   test_browser_focus_fullscreen_error_committed_url();
+  test_browser_background_playback_mute();
+  test_browser_mute_order_and_parent_handoff();
   test_live_secondary_window_webview_place();
   test_exit_shutdown_subprocesses();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);

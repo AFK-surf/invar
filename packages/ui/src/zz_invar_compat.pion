@@ -1833,7 +1833,7 @@ pub fn FakeHost::install(self : FakeHost) -> hostapi::Host {
   self.install_window_overlay_hooks(ww, wh)
   self.install_desktop_system_hooks()
   self.install_browser_cookie_hooks()
-  hostapi::set_browser_caps_hook(fn() { 3 })
+  hostapi::set_browser_caps_hook(fn() { 31 })
   self.install_display_capture_hook()
   prev
 }

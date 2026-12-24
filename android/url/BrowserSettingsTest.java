@@ -28,6 +28,12 @@ public final class BrowserSettingsTest {
         expect("dialog opt in", BrowserSettings.parse("{\"dialog_ask\":true}").dialogAsk, true);
         expect("dialog default", BrowserSettings.parse("{}").dialogAsk, false);
         expect("dialog type", BrowserSettings.parse("{\"dialog_ask\":1}") == null, true);
+        o = BrowserSettings.parse("{\"background_playback\":true,\"muted\":true}");
+        expect("background_playback & muted", o != null && o.backgroundPlayback && o.muted, true);
+        o = BrowserSettings.parse("{}");
+        expect("background_playback & muted default", o != null && !o.backgroundPlayback && !o.muted, true);
+        expect("background_playback type", BrowserSettings.parse("{\"background_playback\":1}") == null, true);
+        expect("muted type", BrowserSettings.parse("{\"muted\":\"true\"}") == null, true);
         BrowserSettings.DialogAnswer answer = BrowserSettings.parseDialogAnswer(
                 "{\"ask\":2147483647,\"accept\":true,\"text\":\"雪:\\\"\\n🚀\"}");
         expect("dialog reply", answer != null && answer.ask == Integer.MAX_VALUE && answer.accept

@@ -3300,6 +3300,137 @@ static void run_browser_focus_fullscreen_error(void) {
   mb_views_use(0);
 }
 
+static void run_browser_background_playback_mute(void) {
+  mb_views_forget(9);
+  int32_t caps = mb_host_browser_caps();
+  CHECK((caps & 4) != 0);
+  if ([WKWebView instancesRespondToSelector:NSSelectorFromString(@"_setPageMuted:")]) CHECK((caps & 8) != 0);
+  if ([WKWebView instancesRespondToSelector:NSSelectorFromString(@"_isPlayingAudio")]) CHECK((caps & 16) != 0);
+
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                            styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  w.releasedWhenClosed = NO;
+  NSView *root = mb_views_root_of(9, NSMakeRect(0, 0, 400, 300));
+  [w.contentView addSubview:root];
+  mb_views_use(9);
+  [w makeKeyAndOrderFront:nil];
+
+  // 1. Initial muted=true + background_playback=true applied before navigation.
+  int32_t va = mb_host_view_open(5, u16(@"https://example.invalid/a\n{\"background_playback\":true,\"muted\":true}"));
+  CHECK(va > 0);
+  MBNative *na = views[@(va)];
+  CHECK(na != nil && na.backgroundPlayback && na.userMuted && na.effectiveMuted);
+  if ([WKWebView instancesRespondToSelector:NSSelectorFromString(@"_isPlayingAudio")]) CHECK(na.audioPlayingWatched);
+
+  // Hiding keeps background_playback unsuspended and preserves user mute.
+  mb_host_view_place(va, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 0);
+  CHECK(!na.mediaSuspended && na.userMuted && na.effectiveMuted);
+
+  // Clearing user mute while hidden leaves background_playback unmuted.
+  mb_host_view_control(va, 41, 0);
+  CHECK(!na.userMuted && !na.effectiveMuted && !na.mediaSuspended);
+
+  // Setting user mute while hidden persists after showing.
+  mb_host_view_control(va, 41, 1);
+  mb_host_view_place(va, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 1);
+  CHECK(na.userMuted && na.effectiveMuted && !na.mediaSuspended);
+
+  // 2. Default browser (background_playback=false) starts hide-muted/suspended before placement, unmutes when shown,
+  //    suspends & hide-mutes on hide, and restores unmuted on show.
+  int32_t vb = mb_host_view_open(5, u16(@"https://example.invalid/b"));
+  CHECK(vb > 0);
+  MBNative *nb = views[@(vb)];
+  CHECK(nb != nil && !nb.backgroundPlayback && !nb.userMuted && nb.effectiveMuted && nb.mediaSuspended);
+  mb_host_view_place(vb, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 1);
+  CHECK(!nb.mediaSuspended && !nb.userMuted && !nb.effectiveMuted);
+  mb_host_view_place(vb, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 0);
+  CHECK(nb.mediaSuspended && !nb.userMuted && nb.effectiveMuted);
+  mb_host_view_place(vb, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 1);
+  CHECK(!nb.mediaSuspended && !nb.userMuted && !nb.effectiveMuted);
+
+  // 3. Synchronous mute on close() and observer cleanup; audioPlaying resets on process termination (no stale latch).
+  mb_host_view_control(vb, 41, 0);
+  CHECK(!nb.effectiveMuted);
+  if ([WKWebView instancesRespondToSelector:NSSelectorFromString(@"_isPlayingAudio")]) {
+    // Exercise observeValueForKeyPath -> webViewWebContentProcessDidTerminate -> late NO -> recovery YES -> close.
+    static BOOL g_fake_audio = NO;
+    SEL audio_sel = NSSelectorFromString(@"_isPlayingAudio");
+    Method orig_m = class_getInstanceMethod([WKWebView class], audio_sel);
+    IMP orig_imp = orig_m ? method_getImplementation(orig_m) : NULL;
+    if (orig_m && orig_imp) {
+      IMP fake_imp = imp_implementationWithBlock(^BOOL(id self) {
+        (void)self;
+        return g_fake_audio;
+      });
+      method_setImplementation(orig_m, fake_imp);
+      [nb.said removeAllObjects];
+      g_fake_audio = YES;
+      [nb observeValueForKeyPath:@"_isPlayingAudio" ofObject:nb.web change:nil context:kBrowserAudio];
+      CHECK(nb.audioPlaying && nb.said.count == 1 && [nb.said[0] isEqualToString:@"{\"audio_playing\":true}"]);
+
+      [nb.said removeAllObjects];
+      [nb webViewWebContentProcessDidTerminate:nb.web];
+      CHECK(!nb.audioPlaying && nb.said.count == 1 && [nb.said[0] isEqualToString:@"{\"audio_playing\":false}"]);
+
+      // Late false KVO update after termination is deduplicated.
+      [nb.said removeAllObjects];
+      g_fake_audio = NO;
+      [nb observeValueForKeyPath:@"_isPlayingAudio" ofObject:nb.web change:nil context:kBrowserAudio];
+      CHECK(!nb.audioPlaying && nb.said.count == 0);
+
+      // Playback resuming after recovery emits true again.
+      g_fake_audio = YES;
+      [nb observeValueForKeyPath:@"_isPlayingAudio" ofObject:nb.web change:nil context:kBrowserAudio];
+      CHECK(nb.audioPlaying && nb.said.count == 1 && [nb.said[0] isEqualToString:@"{\"audio_playing\":true}"]);
+
+      method_setImplementation(orig_m, orig_imp);
+      imp_removeBlock(fake_imp);
+    }
+  }
+  [nb.said removeAllObjects];
+  mb_host_view_close(vb);
+  CHECK(nb.closed && nb.effectiveMuted && nb.mediaSuspended && !nb.audioPlayingWatched && !nb.audioPlaying);
+  CHECK(nb.said.count == 0);
+  // Late KVO/termination after close emits nothing.
+  [nb observeValueForKeyPath:@"_isPlayingAudio" ofObject:nb.web change:nil context:kBrowserAudio];
+  [nb webViewWebContentProcessDidTerminate:nb.web];
+  CHECK(nb.said.count == 0);
+  mb_host_view_close(va);
+  CHECK(na.closed && na.effectiveMuted && na.mediaSuspended && !na.audioPlayingWatched);
+
+  // 4. WebKit's own word of a page playing (muted by the app, so nothing is heard), then of its end.
+  if (wk_supports_is_playing_audio()) {
+    int port = dl_server();
+    int32_t vp = mb_host_view_open(
+        5, u16([NSString stringWithFormat:@"http://127.0.0.1:%d/one\n{\"background_playback\":true,\"muted\":true}", port]));
+    MBNative *np = views[@(vp)];
+    mb_host_view_place(vp, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 1);
+    CHECK(address_until(vp, [NSString stringWithFormat:@"http://127.0.0.1:%d/one", port], 10));
+    BOOL (^told)(NSString *) = ^BOOL(NSString *want) {
+      for (int i = 0; i < 500 && ![np.said containsObject:want]; i++)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      return [np.said containsObject:want];
+    };
+    [np.web evaluateJavaScript:@"window.c=new AudioContext();const o=c.createOscillator();o.connect(c.destination);"
+                                "o.start();c.resume();0"
+             completionHandler:nil];
+    CHECK(told(@"{\"audio_playing\":true}") && np.audioPlaying);
+    [np.web evaluateJavaScript:@"c.close();0" completionHandler:nil];
+    CHECK(told(@"{\"audio_playing\":false}") && !np.audioPlaying);
+    mb_host_view_close(vp);
+  }
+
+  // 5. Invalid flag types refused.
+  CHECK(mb_host_view_open(5, u16(@"https://example.invalid/bad\n{\"background_playback\":1}")) <= 0);
+  CHECK(mb_host_view_open(5, u16(@"https://example.invalid/bad\n{\"muted\":\"yes\"}")) <= 0);
+
+  [w close];
+  mb_views_forget(9);
+  mb_views_use(0);
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -3319,6 +3450,7 @@ int main(void) {
     run_browser_address(NO);
     run_browser_address(YES);
     run_browser_fullscreen_windows();
+    run_browser_background_playback_mute();
     run_native_view_backing();
     run_browser_dialogs();
     run_site_media_and_input();
