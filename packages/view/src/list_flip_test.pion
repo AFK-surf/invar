@@ -411,3 +411,906 @@ test "list_flip: quiet offscreen edit paired with visible height conflict downgr
   }
   tree.dispose()
 }
+
+test "list_flip: after_flush defers layout and coalesces inter-frame batches across timestamps" {
+  let clock = ref_new(0.0)
+  let base : Array[Int] = []
+  for i in 0..<40 {
+    base.push(i)
+  }
+  let keys = signals::signal_by(base, same=fn(a, b) { array_is_int(a, b) })
+  let inner_open = signals::signal(false)
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        p.width(Is(Some(390.0))).height(Is(Some(680.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              if k == 38 {
+                let _ = b.box(fn(m : View) { let _ = m.height(Is(Some(48.0))).words(Is("drow-38")) })
+                let _ = b.show(
+                  fn() { inner_open.get() },
+                  fn(c : View) {
+                    let _ = c.height(Is(Some(36.0))).words(Is("dcard-38"))
+                    let _ = b.comes(c, 0.0, 1.0)
+                  },
+                )
+              } else {
+                let h = 40.0 + (k % 3).to_double() * 14.0
+                let _ = b.height(Is(Some(h))).words(Is("drow-\{k}"))
+              }
+            })
+          },
+          est=52.0,
+          from_end=true,
+          flips=true,
+          follows=fn() { true },
+          comes=fn(k) { k >= 40 },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  tree.frame(390.0, 680.0, now=0.0)
+  let mut t_step = 0.0
+  while t_step + 16.6666667 < 60.0 - 0.001 {
+    t_step = t_step + 16.6666667
+    clock.v = t_step
+    tree.frame(390.0, 680.0, now=clock.v)
+  }
+  clock.v = 60.0
+  tree.frame(390.0, 680.0, now=60.0)
+
+  let w0 = tree.work()
+  // Batch 1 at t=100ms outside any frame: must run zero layout computes in after_flush.
+  clock.v = 100.0
+  let k1 = base.copy()
+  k1.push(40)
+  tree.event(100.0, fn() { transition(fn() { keys.set(k1) }) })
+  let w1 = tree.work()
+  debug_assert(w1.computes == w0.computes, "after_flush batch 1 must not compute layout: \{w0.computes} -> \{w1.computes}")
+  debug_assert(w1.passes == w0.passes, "after_flush batch 1 must not run laid_now pass: \{w0.passes} -> \{w1.passes}")
+
+  // Batch 2 at distinct timestamp t=108ms (append row 41 + inner growth on row 38): still zero computes.
+  clock.v = 108.0
+  let k2 = k1.copy()
+  k2.push(41)
+  tree.event(108.0, fn() {
+    transition(fn() {
+      keys.set(k2)
+      inner_open.set(true)
+    })
+  })
+  let w2 = tree.work()
+  debug_assert(w2.computes == w0.computes, "after_flush batch 2 must coalesce with zero computes: \{w0.computes} -> \{w2.computes}")
+  debug_assert(w2.passes == w0.passes, "after_flush batch 2 must not run laid_now pass: \{w0.passes} -> \{w2.passes}")
+
+  // Next frame coalesces both batches into one layout compute and starts FLIP smoothly.
+  clock.v = 116.6666667
+  tree.frame(390.0, 680.0, now=clock.v)
+  let w3 = tree.work()
+  debug_assert(w3.computes - w0.computes == 1, "coalesced frame must compute layout once (got \{w3.computes - w0.computes})")
+
+  // Newly arrived rows start growing open (not snapped whole) and inner card grows cleanly.
+  let h40_mid = flip_drawn_h(tree, "drow-40")
+  let h41_mid = flip_drawn_h(tree, "drow-41")
+  let hc_mid = flip_drawn_h(tree, "dcard-38")
+  debug_assert(h40_mid >= 0.0 && h40_mid < 50.0, "drow-40 must grow smoothly on frame 0 (got \{h40_mid})")
+  debug_assert(h41_mid >= 0.0 && h41_mid < 60.0, "drow-41 must grow smoothly on frame 0 (got \{h41_mid})")
+  debug_assert(hc_mid >= 0.0 && hc_mid < 35.0, "dcard-38 inner change must animate from t=108 snapshot (got \{hc_mid})")
+
+  while clock.v < 900.0 {
+    clock.v = clock.v + 16.6666667
+    tree.frame(390.0, 680.0, now=clock.v)
+    let ys : Array[(String, Double, Double)] = []
+    for d in tree.drawn() {
+      if d.words.length() > 5 && d.words[0] == 100 && d.words[1] == 114 {
+        ys.push((d.words, d.y, d.h))
+      }
+    }
+    let mut i = 1
+    while i < ys.length() {
+      let prev = ys[i - 1]
+      let cur = ys[i]
+      debug_assert(
+        cur.1 >= prev.1 + prev.2 - 0.75,
+        "coalesced FLIP rows must not overlap at t=\{clock.v}: \{prev.0} [\{prev.1}..\{prev.1 + prev.2}] vs \{cur.0} [\{cur.1}..\{cur.1 + cur.2}]",
+      )
+      i += 1
+    }
+  }
+  debug_assert(scroll.at_foot_now(), "must remain at foot after coalesced appends")
+  debug_assert((flip_drawn_h(tree, "drow-40") - 54.0).abs() <= 0.5, "drow-40 must settle at 54.0")
+  debug_assert((flip_drawn_h(tree, "drow-41") - 68.0).abs() <= 0.5, "drow-41 must settle at 68.0")
+  debug_assert((flip_drawn_h(tree, "dcard-38") - 36.0).abs() <= 0.5, "dcard-38 must settle at 36.0")
+  tree.dispose()
+}
+
+test "list_flip: analytical foot_room deduction and anchor-down retention preserve layout without extra laid_now" {
+  let clock = ref_new(0.0)
+  let init_keys : Array[Int] = []
+  for i in 0..<21 {
+    init_keys.push(i)
+  }
+  let keys = signals::signal_by(init_keys, same=fn(a, b) { array_is_int(a, b) })
+  let shrink_19 = signals::signal(false)
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        p.width(Is(Some(390.0))).height(Is(Some(680.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              if k == 19 {
+                let _ = b.height(By(fn() { Some(if shrink_19.get() { 60.0 } else { 80.0 }) }))
+              } else if k == 20 {
+                let _ = b.height(Is(Some(80.0)))
+              } else if k == 30 {
+                let _ = b.height(Is(Some(40.0)))
+              } else {
+                let _ = b.height(Is(Some(80.0)))
+              }
+              let _ = b.words(Is("frow-\{k}"))
+            })
+          },
+          est=80.0,
+          from_end=true,
+          flips=true,
+          follows=fn() { true },
+          leaves_room=fn(k) { k == 20 },
+          comes=fn(k) { k == 30 },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let y_of = fn(label : String) -> Double {
+    for d in tree.drawn() {
+      if d.words == label {
+        return d.y
+      }
+    }
+    -9999.0
+  }
+  let step_680 = fn(target : Double) -> Unit {
+    while clock.v + 16.6666667 < target - 0.001 {
+      clock.v = clock.v + 16.6666667
+      tree.frame(390.0, 680.0, now=clock.v)
+    }
+    if target > clock.v {
+      clock.v = target
+      let _ = tree.frame(390.0, 680.0, now=clock.v)
+    }
+  }
+  tree.frame(390.0, 680.0, now=0.0)
+  step_680(60.0)
+  let most_initial = scroll.most()
+  let y18_initial = y_of("frow-18")
+  debug_assert(y18_initial > 0.0 && y18_initial < 680.0, "frow-18 visible before: \{y18_initial}")
+
+  // Remove tail row 20 (leaves_room=true -> foot_room = 80).
+  let without_20 : Array[Int] = []
+  for i in 0..<20 {
+    without_20.push(i)
+  }
+  clock.v = 60.0
+  tree.event(60.0, fn() { transition(fn() { keys.set(without_20) }) })
+  step_680(450.0)
+  debug_assert((scroll.most() - most_initial).abs() <= 0.5, "leaves_room must preserve most: \{scroll.most()} vs \{most_initial}")
+  debug_assert((y_of("frow-18") - y18_initial).abs() <= 0.5, "frow-18 must stay put after leaves_room")
+
+  // Simultaneously append row 30 (40pt, deducts 40 from foot_room 80 -> 40) AND shrink row 19 (80 -> 60, triggers down = 20 -> foot_room = 60).
+  let w0 = tree.work()
+  let with_30 = without_20.copy()
+  with_30.push(30)
+  clock.v = 450.0
+  tree.event(450.0, fn() {
+    transition(fn() {
+      keys.set(with_30)
+      shrink_19.set(true)
+    })
+  })
+  let w1 = tree.work()
+  debug_assert(w1.computes == w0.computes, "foot_room take+down must run 0 computes in after_flush (got \{w1.computes - w0.computes})")
+  debug_assert(w1.passes == w0.passes, "foot_room take+down must run 0 laid_now passes in after_flush (got \{w1.passes - w0.passes})")
+
+  // Frame 0 and settled frames keep frow-18 anchored and scroll.most() equal to initial extent (foot_room = 60).
+  clock.v = 466.6666667
+  tree.frame(390.0, 680.0, now=clock.v)
+  debug_assert((y_of("frow-18") - y18_initial).abs() <= 0.75, "frow-18 must stay anchored on frame 0: \{y_of("frow-18")} vs \{y18_initial}")
+  debug_assert((scroll.most() - most_initial).abs() <= 0.5, "most must stay at \{most_initial} after foot_room=60 (got \{scroll.most()})")
+  step_680(1000.0)
+  debug_assert((y_of("frow-18") - y18_initial).abs() <= 0.5, "frow-18 must stay anchored at rest: \{y_of("frow-18")} vs \{y18_initial}")
+  debug_assert((scroll.most() - most_initial).abs() <= 0.5, "most must stay at \{most_initial} at rest (got \{scroll.most()})")
+  tree.dispose()
+}
+
+test "list_flip: shrinking large foot_room with slop=0 restores pushed-out surviving row" {
+  let clock = ref_new(0.0)
+  let init_keys : Array[Int] = []
+  for i in 0..<12 {
+    init_keys.push(i)
+  }
+  let keys = signals::signal_by(init_keys, same=fn(a, b) { array_is_int(a, b) })
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        p.width(Is(Some(390.0))).height(Is(Some(400.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              let h = if k == 11 || k == 12 { 220.0 } else { 80.0 }
+              let _ = b.height(Is(Some(h))).words(Is("srow-\{k}"))
+            })
+          },
+          est=80.0,
+          slop=0.0,
+          from_end=true,
+          flips=true,
+          follows=fn() { true },
+          leaves_room=fn(k) { k == 11 },
+          comes=fn(k) { k == 12 },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let y_of = fn(label : String) -> Double {
+    for d in tree.drawn() {
+      if d.words == label {
+        return d.y
+      }
+    }
+    -9999.0
+  }
+  let step_400 = fn(target : Double) -> Unit {
+    while clock.v + 16.6666667 < target - 0.001 {
+      clock.v = clock.v + 16.6666667
+      tree.frame(390.0, 400.0, now=clock.v)
+    }
+    if target > clock.v {
+      clock.v = target
+      let _ = tree.frame(390.0, 400.0, now=clock.v)
+    }
+  }
+  tree.frame(390.0, 400.0, now=0.0)
+  step_400(60.0)
+  let y8_before = y_of("srow-8")
+  debug_assert(y8_before > -80.0 && y8_before < 400.0, "srow-8 visible before: \{y8_before}")
+
+  let without_11 : Array[Int] = []
+  for i in 0..<11 {
+    without_11.push(i)
+  }
+  clock.v = 60.0
+  tree.event(60.0, fn() { transition(fn() { keys.set(without_11) }) })
+  step_400(450.0)
+
+  // Append row 12 (220pt) consuming all foot_room=220 while slop=0: Pass 1 pushes srow-8 offscreen, fallback restores it.
+  let with_12 = without_11.copy()
+  with_12.push(12)
+  clock.v = 450.0
+  tree.event(450.0, fn() { transition(fn() { keys.set(with_12) }) })
+  clock.v = 466.6666667
+  tree.frame(390.0, 400.0, now=clock.v)
+  debug_assert((y_of("srow-8") - y8_before).abs() <= 0.75, "srow-8 must be restored and steady: \{y_of("srow-8")} vs \{y8_before}")
+  step_400(1000.0)
+  debug_assert((y_of("srow-8") - y8_before).abs() <= 0.75, "srow-8 must remain steady at rest: \{y_of("srow-8")} vs \{y8_before}")
+  tree.dispose()
+}
+
+fn flip_step_wh(tree : Tree, clock : signals::Ref[Double], w : Double, h : Double, target : Double) -> Unit {
+  let period = 16.6666667
+  while clock.v + period < target - 0.001 {
+    clock.v = clock.v + period
+    tree.frame(w, h, now=clock.v)
+  }
+  if target > clock.v {
+    clock.v = target
+    let _ = tree.frame(w, h, now=clock.v)
+  }
+}
+
+test "list_flip: coalesced multi-batch pick transition keeps mid-frame fade progress" {
+  let clock = ref_new(0.0)
+  let base : Array[Int] = []
+  for i in 0..<40 {
+    base.push(i)
+  }
+  let keys = signals::signal_by(base, same=fn(a, b) { array_is_int(a, b) })
+  let pick_on = signals::signal(false)
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        p.width(Is(Some(390.0))).height(Is(Some(680.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              if k == 38 {
+                let _ = b.width(Is(Some(390.0))).height(Is(Some(48.0)))
+                b.pick(
+                  fn() { pick_on.get() },
+                  fn(pv : View, on : Bool) {
+                    let _ = pv.height(Is(Some(48.0))).words(Is(if on { "pnew-38" } else { "pold-38" }))
+                  },
+                  leave=200.0,
+                )
+              } else {
+                let _ = b.height(Is(Some(48.0))).words(Is("prow-\{k}"))
+              }
+            })
+          },
+          est=48.0,
+          from_end=true,
+          flips=true,
+          follows=fn() { true },
+          comes=fn(k) { k >= 40 },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let alpha_of = fn(label : String) -> Double {
+    for d in tree.drawn() {
+      if d.words == label {
+        return d.alpha
+      }
+    }
+    -1.0
+  }
+  tree.frame(390.0, 680.0, now=0.0)
+  flip_step_wh(tree, clock, 390.0, 680.0, 60.0)
+  debug_assert(alpha_of("pold-38") >= 0.99, "pold-38 visible at rest")
+
+  // Batch 1 at t=100ms: append row 40.
+  clock.v = 100.0
+  let k1 = base.copy()
+  k1.push(40)
+  tree.event(100.0, fn() { transition(fn() { keys.set(k1) }) })
+
+  // Batch 2 at t=108ms: switch pick inside surviving row 38.
+  clock.v = 108.0
+  tree.event(108.0, fn() { transition(fn() { pick_on.set(true) }) })
+
+  // First frame after both batches: t=108 must have a registered flip_ways entry, so pold-38 fades out
+  // and pnew-38 fades in (neither snapped to 1.0).
+  clock.v = 116.6666667
+  tree.frame(390.0, 680.0, now=clock.v)
+  let a_old = alpha_of("pold-38")
+  let a_new = alpha_of("pnew-38")
+  debug_assert(a_old > 0.05 && a_old < 0.99, "pold-38 must be mid-fade at t=116.67 (got \{a_old})")
+  debug_assert(a_new >= 0.0 && a_new < 0.95, "pnew-38 must not snap to 1.0 at t=116.67 (got \{a_new})")
+
+  flip_step_wh(tree, clock, 390.0, 680.0, 900.0)
+  debug_assert(alpha_of("pold-38") < 0.0, "pold-38 must leave at rest")
+  debug_assert(alpha_of("pnew-38") >= 0.99, "pnew-38 must settle opaque at rest")
+  tree.dispose()
+}
+
+test "list_flip: inter-frame delete and re-add of leaves_room tail leaves zero extra foot_room" {
+  let clock = ref_new(0.0)
+  let init_keys : Array[Int] = []
+  for i in 0..<21 {
+    init_keys.push(i)
+  }
+  let keys = signals::signal_by(init_keys, same=fn(a, b) { array_is_int(a, b) })
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        p.width(Is(Some(390.0))).height(Is(Some(680.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              let _ = b.height(Is(Some(80.0))).words(Is("rrow-\{k}"))
+            })
+          },
+          est=80.0,
+          from_end=true,
+          flips=true,
+          follows=fn() { true },
+          leaves_room=fn(k) { k == 20 },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let y_of = fn(label : String) -> Double {
+    for d in tree.drawn() {
+      if d.words == label {
+        return d.y
+      }
+    }
+    -9999.0
+  }
+  tree.frame(390.0, 680.0, now=0.0)
+  flip_step_wh(tree, clock, 390.0, 680.0, 60.0)
+  let most_initial = scroll.most()
+  let y18_initial = y_of("rrow-18")
+  let y20_initial = y_of("rrow-20")
+
+  // Inter-frame remove tail row 20 (leaves_room=true, +80pt), then re-add row 20 before next frame.
+  let without_20 : Array[Int] = []
+  for i in 0..<20 {
+    without_20.push(i)
+  }
+  clock.v = 100.0
+  tree.event(100.0, fn() { transition(fn() { keys.set(without_20) }) })
+  clock.v = 108.0
+  tree.event(108.0, fn() { transition(fn() { keys.set(init_keys.copy()) }) })
+
+  clock.v = 116.6666667
+  tree.frame(390.0, 680.0, now=clock.v)
+  debug_assert((scroll.most() - most_initial).abs() <= 0.5, "most must stay \{most_initial} on frame 0 (got \{scroll.most()})")
+  debug_assert((y_of("rrow-18") - y18_initial).abs() <= 0.5, "rrow-18 y must stay \{y18_initial} on frame 0 (got \{y_of("rrow-18")})")
+  debug_assert((y_of("rrow-20") - y20_initial).abs() <= 0.5, "rrow-20 y must stay \{y20_initial} on frame 0 (got \{y_of("rrow-20")})")
+
+  flip_step_wh(tree, clock, 390.0, 680.0, 600.0)
+  debug_assert((scroll.most() - most_initial).abs() <= 0.5, "most must stay \{most_initial} at rest (got \{scroll.most()})")
+  debug_assert((y_of("rrow-18") - y18_initial).abs() <= 0.5, "rrow-18 y must stay \{y18_initial} at rest (got \{y_of("rrow-18")})")
+  debug_assert((y_of("rrow-20") - y20_initial).abs() <= 0.5, "rrow-20 y must stay \{y20_initial} at rest (got \{y_of("rrow-20")})")
+  tree.dispose()
+}
+
+test "list_flip: inter-frame clear and refill updates pending_ks and restores foot_room" {
+  let clock = ref_new(0.0)
+  let init_keys : Array[Int] = []
+  for i in 0..<10 {
+    init_keys.push(i)
+  }
+  let keys = signals::signal_by(init_keys, same=fn(a, b) { array_is_int(a, b) })
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        p.width(Is(Some(390.0))).height(Is(Some(400.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              let _ = b.height(Is(Some(80.0))).words(Is("crow-\{k}"))
+            })
+          },
+          est=80.0,
+          from_end=true,
+          flips=true,
+          follows=fn() { true },
+          leaves_room=fn(k) { k == 9 },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let y_of = fn(label : String) -> Double {
+    for d in tree.drawn() {
+      if d.words == label {
+        return d.y
+      }
+    }
+    -9999.0
+  }
+  tree.frame(390.0, 400.0, now=0.0)
+  flip_step_wh(tree, clock, 390.0, 400.0, 60.0)
+  let most_initial = scroll.most()
+  let y8_initial = y_of("crow-8")
+  let y9_initial = y_of("crow-9")
+
+  // Inter-frame clear to empty, then refill before next frame.
+  let empty : Array[Int] = []
+  clock.v = 100.0
+  tree.event(100.0, fn() { transition(fn() { keys.set(empty) }) })
+  clock.v = 108.0
+  tree.event(108.0, fn() { transition(fn() { keys.set(init_keys.copy()) }) })
+
+  clock.v = 116.6666667
+  tree.frame(390.0, 400.0, now=clock.v)
+  debug_assert((scroll.most() - most_initial).abs() <= 0.5, "clear+refill must restore most on frame 0: \{scroll.most()} vs \{most_initial}")
+  debug_assert((y_of("crow-8") - y8_initial).abs() <= 0.5, "clear+refill must restore crow-8 y on frame 0: \{y_of("crow-8")} vs \{y8_initial}")
+  debug_assert((y_of("crow-9") - y9_initial).abs() <= 0.5, "clear+refill must restore crow-9 y on frame 0: \{y_of("crow-9")} vs \{y9_initial}")
+
+  flip_step_wh(tree, clock, 390.0, 400.0, 600.0)
+  debug_assert((scroll.most() - most_initial).abs() <= 0.5, "clear+refill must keep most at rest: \{scroll.most()} vs \{most_initial}")
+  debug_assert((y_of("crow-8") - y8_initial).abs() <= 0.5, "clear+refill must keep crow-8 y at rest")
+  debug_assert((y_of("crow-9") - y9_initial).abs() <= 0.5, "clear+refill must keep crow-9 y at rest")
+  tree.dispose()
+}
+
+test "list_flip: stale once_laid_out cancelled at same timestamp does not consume new batch" {
+  let clock = ref_new(0.0)
+  let reduced = ref_new(false)
+  let base : Array[Int] = []
+  for i in 0..<20 {
+    base.push(i)
+  }
+  let keys = signals::signal_by(base, same=fn(a, b) { array_is_int(a, b) })
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        p.width(Is(Some(390.0))).height(Is(Some(680.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              let h = if k == 21 { 80.0 } else if k == 22 { 60.0 } else { 48.0 }
+              let _ = b.height(Is(Some(h))).words(Is("grow-\{k}"))
+            })
+          },
+          est=48.0,
+          from_end=true,
+          flips=true,
+          follows=fn() { true },
+          comes=fn(k) { k == 20 || k == 22 },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  tree.by_host.motion_reduced = fn() { reduced.v }
+  tree.frame(390.0, 680.0, now=0.0)
+  flip_step_wh(tree, clock, 390.0, 680.0, 60.0)
+
+  // Batch A at t=100ms queues once_laid_out with gen 1.
+  clock.v = 100.0
+  let k_a = base.copy()
+  k_a.push(20)
+  tree.event(100.0, fn() { transition(fn() { keys.set(k_a) }) })
+
+  // Cancel at same t=100ms via motion_reduced=true (gen 2) and append non-animated row 21 (80pt).
+  reduced.v = true
+  let k_cancel = k_a.copy()
+  k_cancel.push(21)
+  tree.event(100.0, fn() { transition(fn() { keys.set(k_cancel) }) })
+
+  // Batch B at same t=100ms with motion_reduced=false (gen 3) appends animated row 22 (60pt).
+  reduced.v = false
+  let k_b = k_cancel.copy()
+  k_b.push(22)
+  tree.event(100.0, fn() { transition(fn() { keys.set(k_b) }) })
+
+  // Frame runs stale A callback first (must ignore due to gen mismatch), then B callback.
+  clock.v = 116.6666667
+  tree.frame(390.0, 680.0, now=clock.v)
+  let h21 = flip_drawn_h(tree, "grow-21")
+  let h22 = flip_drawn_h(tree, "grow-22")
+  debug_assert((h21 - 80.0).abs() <= 0.5, "non-animated row 21 must remain full 80pt (got \{h21})")
+  debug_assert(h22 >= 0.0 && h22 < 58.0, "batch B row 22 must grow smoothly on frame 0 (got \{h22})")
+
+  flip_step_wh(tree, clock, 390.0, 680.0, 900.0)
+  debug_assert((flip_drawn_h(tree, "grow-20") - 48.0).abs() <= 0.5, "row 20 settled at 48")
+  debug_assert((flip_drawn_h(tree, "grow-21") - 80.0).abs() <= 0.5, "row 21 settled at 80")
+  debug_assert((flip_drawn_h(tree, "grow-22") - 60.0).abs() <= 0.5, "row 22 settled at 60")
+  tree.dispose()
+}
+
+test "list_flip: unmount while foot_old waits ignores old_views_built and old_views_settled" {
+  let clock = ref_new(0.0)
+  let alive = signals::signal(true)
+  let keys = signals::signal_by([0, 1, 2, 3], same=fn(a, b) { array_is_int(a, b) })
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.show(
+        fn() { alive.get() },
+        fn(host : View) {
+          host.width(Is(Some(390.0))).height(Is(Some(400.0)))
+          let _ = host.scrolls_window(
+            scroll,
+            fn() { keys.get() },
+            fn(slot : View, k : Int) {
+              let _ = slot.box(fn(b : View) {
+                let _ = b.height(Is(Some(60.0))).words(Is("hrow-\{k}"))
+              })
+            },
+            est=60.0,
+            from_end=true,
+            flips=true,
+            follows=fn() { true },
+            foot=fn(f : View) {
+              let _ = f.hosted(make=fn(h : View) { let _ = h.height(Is(Some(44.0))) })
+            },
+          )
+        },
+      )
+    },
+    time=fn() { clock.v },
+  )
+  tree.frame(390.0, 400.0, now=0.0)
+  flip_step_wh(tree, clock, 390.0, 400.0, 60.0)
+
+  // Queue wait_old on foot_old list.
+  clock.v = 100.0
+  tree.event(100.0, fn() { transition(fn() { keys.set([0, 1, 2, 3, 4]) }) })
+  clock.v = 116.6666667
+  tree.frame(390.0, 400.0, now=clock.v)
+
+  // Unmount the list before old_views_built/settled fires.
+  clock.v = 133.3333333
+  tree.event(133.3333333, fn() { alive.set(false) })
+  tree.frame(390.0, 400.0, now=clock.v)
+
+  // Calling old_views_built and old_views_settled must be a safe no-op.
+  tree.old_views_built()
+  tree.old_views_settled()
+  tree.dispose()
+}
+
+test "list_flip: from_end=false analytical foot_room deduction and anchor-down retention" {
+  let clock = ref_new(0.0)
+  let init_keys : Array[Int] = []
+  for i in 0..<21 {
+    init_keys.push(i)
+  }
+  let keys = signals::signal_by(init_keys, same=fn(a, b) { array_is_int(a, b) })
+  let shrink_19 = signals::signal(false)
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        p.width(Is(Some(390.0))).height(Is(Some(680.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              if k == 19 {
+                let _ = b.height(By(fn() { Some(if shrink_19.get() { 60.0 } else { 80.0 }) }))
+              } else if k == 30 {
+                let _ = b.height(Is(Some(40.0)))
+              } else {
+                let _ = b.height(Is(Some(80.0)))
+              }
+              let _ = b.words(Is("trow-\{k}"))
+            })
+          },
+          est=80.0,
+          from_end=false,
+          flips=true,
+          follows=fn() { true },
+          leaves_room=fn(k) { k == 20 },
+          comes=fn(k) { k == 30 },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  let y_of = fn(label : String) -> Double {
+    for d in tree.drawn() {
+      if d.words == label {
+        return d.y
+      }
+    }
+    -9999.0
+  }
+  tree.frame(390.0, 680.0, now=0.0)
+  scroll.put(scroll.most())
+  flip_step_wh(tree, clock, 390.0, 680.0, 60.0)
+  debug_assert(scroll.at_foot_now(), "from_end=false must be at foot before test")
+  let most_initial = scroll.most()
+  let y18_initial = y_of("trow-18")
+  debug_assert(y18_initial > 0.0 && y18_initial < 680.0, "trow-18 visible before: \{y18_initial}")
+
+  // Remove tail row 20 (leaves_room=true -> foot_room = 80).
+  let without_20 : Array[Int] = []
+  for i in 0..<20 {
+    without_20.push(i)
+  }
+  clock.v = 60.0
+  tree.event(60.0, fn() { transition(fn() { keys.set(without_20) }) })
+  flip_step_wh(tree, clock, 390.0, 680.0, 450.0)
+  debug_assert((scroll.most() - most_initial).abs() <= 0.5, "leaves_room must preserve most (from_end=false): \{scroll.most()} vs \{most_initial}")
+  debug_assert((y_of("trow-18") - y18_initial).abs() <= 0.5, "trow-18 must stay put after leaves_room")
+
+  // Simultaneously append row 30 (40pt, deducts 40 from foot_room 80 -> 40) AND shrink row 19 (80 -> 60, down = 20 -> foot_room = 60).
+  let w0 = tree.work()
+  let with_30 = without_20.copy()
+  with_30.push(30)
+  clock.v = 450.0
+  tree.event(450.0, fn() {
+    transition(fn() {
+      keys.set(with_30)
+      shrink_19.set(true)
+    })
+  })
+  let w1 = tree.work()
+  debug_assert(w1.computes == w0.computes, "from_end=false foot_room take+down must run 0 computes in after_flush (got \{w1.computes - w0.computes})")
+  debug_assert(w1.passes == w0.passes, "from_end=false foot_room take+down must run 0 laid_now passes in after_flush (got \{w1.passes - w0.passes})")
+
+  clock.v = 466.6666667
+  tree.frame(390.0, 680.0, now=clock.v)
+  debug_assert((y_of("trow-18") - y18_initial).abs() <= 0.75, "trow-18 anchored on frame 0: \{y_of("trow-18")} vs \{y18_initial}")
+  debug_assert((scroll.most() - most_initial).abs() <= 0.5, "most steady on frame 0: \{scroll.most()} vs \{most_initial}")
+  flip_step_wh(tree, clock, 390.0, 680.0, 1000.0)
+  debug_assert((y_of("trow-18") - y18_initial).abs() <= 0.5, "trow-18 anchored at rest: \{y_of("trow-18")} vs \{y18_initial}")
+  debug_assert((scroll.most() - most_initial).abs() <= 0.5, "most steady at rest: \{scroll.most()} vs \{most_initial}")
+  tree.dispose()
+}
+
+test "list_flip: same-timestamp cancel via motion_reduced resets inner_at and snapshot" {
+  let clock = ref_new(0.0)
+  let reduced = ref_new(false)
+  let keys = signals::signal_by([0, 1, 2, 3], same=fn(a, b) { array_is_int(a, b) })
+  let card_a = signals::signal(false)
+  let card_b = signals::signal(false)
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        p.width(Is(Some(390.0))).height(Is(Some(680.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              if k == 2 {
+                b.box(fn(msg : View) {
+                  let _ = msg.height(Is(Some(80.0))).words(Is("irow-2"))
+                })
+                let _ = b.show(
+                  fn() { card_a.get() },
+                  fn(card : View) {
+                    card.height(Is(Some(100.0))).words(Is("icard-a"))
+                    let _ = b.comes(card, 0.0, 1.0)
+                  },
+                )
+                let _ = b.show(
+                  fn() { card_b.get() },
+                  fn(card : View) {
+                    card.height(Is(Some(120.0))).words(Is("icard-b"))
+                    let _ = b.comes(card, 0.0, 1.0)
+                  },
+                )
+              } else {
+                let _ = b.height(Is(Some(80.0))).words(Is("irow-\{k}"))
+              }
+            })
+          },
+          est=80.0,
+          from_end=true,
+          flips=true,
+          follows=fn() { true },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  tree.by_host.motion_reduced = fn() { reduced.v }
+  let y_of = fn(label : String) -> Double {
+    for d in tree.drawn() {
+      if d.words == label {
+        return d.y
+      }
+    }
+    -9999.0
+  }
+  tree.frame(390.0, 680.0, now=0.0)
+  flip_step_wh(tree, clock, 390.0, 680.0, 100.0)
+  let y1_before = y_of("irow-1")
+  debug_assert(y1_before > 0.0 && y1_before < 680.0, "irow-1 visible before: \{y1_before}")
+
+  // Batch A at t=100ms triggers inner comes on row 2 (sets inner_at=100 and captures flip_in_before[2]).
+  clock.v = 100.0
+  tree.event(100.0, fn() { transition(fn() { card_a.set(true) }) })
+  // Cancel A at the same t=100ms via motion_reduced=true + key change (must clear inner_at and flip_in_before).
+  tree.event(100.0, fn() {
+    reduced.v = true
+    transition(fn() { keys.set([0, 1, 2, 3, 4]) })
+  })
+  // Commit the cancelled state at t=100ms so row 1 rests at y1_before - 180 before B runs.
+  tree.frame(390.0, 680.0, now=100.0)
+  let y1_pre_b = y1_before - 180.0
+  debug_assert((y_of("irow-1") - y1_pre_b).abs() <= 0.5, "cancelled A + row 4 must sit at rest (got \{y_of("irow-1")} vs \{y1_pre_b})")
+  // Re-enable motion and trigger inner comes B at the exact same t=100ms; B must not be swallowed.
+  tree.event(100.0, fn() {
+    reduced.v = false
+    transition(fn() { card_b.set(true) })
+  })
+  // B expands row 2 by another 120pt; at t=116.67ms (mid-animation), row 1 must be moving
+  // strictly between its pre-B position (y1_before - 180) and its final rest (y1_before - 300).
+  let y1_rest = y1_before - 300.0
+  clock.v = 116.6666667
+  tree.frame(390.0, 680.0, now=clock.v)
+  let y1_mid = y_of("irow-1")
+  debug_assert(
+    y1_mid < y1_pre_b - 5.0 && y1_mid > y1_rest + 5.0,
+    "inner B at same t=100ms must animate mid-frame (got \{y1_mid}, pre_b=\{y1_pre_b}, rest=\{y1_rest})",
+  )
+  flip_step_wh(tree, clock, 390.0, 680.0, 700.0)
+  let y1_end = y_of("irow-1")
+  debug_assert((y1_end - y1_rest).abs() <= 0.5, "irow-1 must settle at rest (got \{y1_end} vs \{y1_rest})")
+  tree.dispose()
+}
+
+test "list_flip: at-foot append coalesced with off-foot revert clears stale flip_takes" {
+  let clock = ref_new(0.0)
+  let init_keys : Array[Int] = []
+  for i in 0..<20 {
+    init_keys.push(i)
+  }
+  let keys = signals::signal_by(init_keys, same=fn(a, b) { array_is_int(a, b) })
+  let scroll = Scroll::list()
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      let _ = root.box(fn(p : View) {
+        p.width(Is(Some(390.0))).height(Is(Some(680.0)))
+        let _ = p.scrolls_window(
+          scroll,
+          fn() { keys.get() },
+          fn(slot : View, k : Int) {
+            let _ = slot.box(fn(b : View) {
+              let _ = b.height(Is(Some(80.0))).words(Is("orow-\{k}"))
+            })
+          },
+          est=80.0,
+          from_end=true,
+          flips=true,
+          follows=fn() { true },
+          leaves_room=fn(k) { k == 19 },
+          comes=fn(k) { k == 20 },
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  tree.frame(390.0, 680.0, now=0.0)
+  flip_step_wh(tree, clock, 390.0, 680.0, 60.0)
+  debug_assert(scroll.at_foot_now(), "must start at foot")
+  let most_initial = scroll.most()
+
+  // Remove tail row 19 (leaves_room=true -> foot_room=80, scroll.most() preserved).
+  let without_19 : Array[Int] = []
+  for i in 0..<19 {
+    without_19.push(i)
+  }
+  clock.v = 60.0
+  tree.event(60.0, fn() { transition(fn() { keys.set(without_19) }) })
+  flip_step_wh(tree, clock, 390.0, 680.0, 450.0)
+  debug_assert((scroll.most() - most_initial).abs() <= 0.5, "leaves_room must preserve most: \{scroll.most()} vs \{most_initial}")
+
+  // Same frame: batch 1 appends row 20 while at foot (populates flip_takes=[20]);
+  // batch 2 scrolls 20pt off foot (drains 20pt of foot_room: 80 -> 60, leaving most=900)
+  // and reverts keys back to 0..19 (must clear stale 80pt flip_takes, not drop most to 840).
+  let with_20 = without_19.copy()
+  with_20.push(20)
+  clock.v = 450.0
+  tree.event(450.0, fn() { transition(fn() { keys.set(with_20) }) })
+  tree.event(450.0, fn() {
+    scroll.put(dmax(0.0, scroll.most() - 20.0))
+    transition(fn() { keys.set(without_19) })
+  })
+  flip_step_wh(tree, clock, 390.0, 680.0, 1000.0)
+  let expected_most = most_initial - 20.0
+  debug_assert(
+    (scroll.most() - expected_most).abs() <= 0.5,
+    "off-foot revert must not deduct stale flip_takes from foot_room (got \{scroll.most()} vs \{expected_most})",
+  )
+  tree.dispose()
+}
