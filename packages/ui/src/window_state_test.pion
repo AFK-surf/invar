@@ -665,6 +665,32 @@ test "a browser's queued focus is let go of as the app's own focus comes to a fi
   t.dispose()
 }
 
+test "a page that lost the keyboard is let go of as the app's own focus comes to a field" {
+  // (its window went out of use: its host gives it the keyboard back with it, unless told the app put it elsewhere)
+  let holder : Array[Option[NativeView]] = [Option::None]
+  let words = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/start")
+    holder[0] = Some(v)
+    root.box(fn(b : view::View) {
+      let _ = field(b, words, placeholder="Name", label="Name").width(200.0).height(30.0)
+      let _ = native(b, v, kept=true).width(320.0).height(200.0)
+    })
+  })
+  let v = collections::opt_unwrap(holder[0])
+  t.frame()
+  let let_go = "control \{v.id()} \{hostapi::view_op_browser_focus} \{(1.0).to_string()}"
+  t.browser_set_focus(v.id(), true)
+  t.browser_set_focus(v.id(), false)
+  t.frame()
+  debug_assert(!t.fake.views.contains(let_go), "the loss alone lets go of nothing")
+  t.tap_text("Name")
+  t.frame()
+  debug_assert(t.fake.views.contains(let_go), "the field pressed takes the keys: its host is told")
+  v.close()
+  t.dispose()
+}
+
 test "set_muted reaches every web view, and no closed one" {
   let made : Array[NativeView] = []
   let t = Tester::tree(fn(root : view::View) {

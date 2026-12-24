@@ -2669,6 +2669,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (ws->occluded) win_occlusion_clear_immediate(ws);
   } else if (msg == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE) {
     win_occlusion_schedule_check();
+    mb_views_window_left(win_active);
   }
   // the app's maximize button pressed (snap_held): the mouse the host's till it is let go, there or elsewhere
   if (ws->snap_held && (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP)) {
@@ -3458,6 +3459,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ime_sync();
       ws->caret_px = 0;  // (whatever caret the thread had was another window's: ime_place makes this one's)
       if (ws->ime_active) ime_place();
+      mb_views_focus_back(win_active);
       return 0;
     case WM_KILLFOCUS:
       // (the pointer it held let go of, seen again)
@@ -5033,7 +5035,7 @@ void mb_app_sync_canvas_hover(int wid) {
 
 void *mb_app_hwnd(void) { return hwnd; }
 int mb_app_wid(void) { return win_active; }
-int mb_app_may_focus(void) { return win_may_focus(ws); }
+int mb_app_may_focus(int wid) { return wid >= 0 && wid < MB_WINS && win_may_focus(&win_slots[wid]); }
 void *mb_app_hwnd_now(void) { return ws->h; }
 void *mb_app_hwnd_of(int wid) { return wid >= 0 && wid < MB_WINS ? win_slots[wid].h : NULL; }
 
