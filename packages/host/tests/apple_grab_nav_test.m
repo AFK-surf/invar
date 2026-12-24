@@ -636,29 +636,7 @@ static void test_ios_nav_state(void) {
     }
   }
 
-  // 17. Re-tap emission state sequence: programmatic choosing suppresses events; retapping the already-
-  // selected tab while active destination is out-of-bar emits once and leaves UIKit selection alone; once
-  // the app applies the tab back into `selectedPlaceId`, subsequent retaps on the same tab are suppressed.
-  CHECK(!mb_ios_nav_should_emit_retap(@"place/home", @"place/home"));
-  CHECK(mb_ios_nav_should_emit_retap(@"place/home", @""));
-  CHECK(mb_ios_nav_should_emit_retap(@"place/home", nil));
-  CHECK(mb_ios_nav_should_emit_retap(@"place/home", @"place/other"));
-  CHECK(mb_ios_nav_should_emit_retap(@"place/home", @"new"));
-  CHECK(mb_ios_nav_should_emit_retap(@"place/home", @"side/inbox"));
-  CHECK(!mb_ios_nav_should_emit_retap(@"", @""));
-  CHECK(!mb_ios_nav_should_emit_retap(nil, @""));
-  {
-    NSString *selectedPlace = @"";
-    BOOL choosing = NO;
-    CHECK(!choosing && mb_ios_nav_should_emit_retap(@"place/home", selectedPlace));
-    choosing = YES;
-    CHECK(choosing);
-    choosing = NO;
-    selectedPlace = @"place/home";
-    CHECK(!choosing && !mb_ios_nav_should_emit_retap(@"place/home", selectedPlace));
-  }
-
-  // 18. Overflow handoff lens-vs-slot predicate shared by handoffGlyphAtLens and overflowGlyphImage:.
+  // 17. Overflow handoff lens-vs-slot predicate shared by handoffGlyphAtLens and overflowGlyphImage:.
   CHECK(mb_ios_nav_use_live_overflow_glyph(1, 56.0));
   CHECK(!mb_ios_nav_use_live_overflow_glyph(0, 56.0));
   CHECK(!mb_ios_nav_use_live_overflow_glyph(2, 1.0));

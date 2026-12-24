@@ -952,6 +952,7 @@ static const CGFloat mbo_chevron_gap = 3.0;
     say_system(@{@"nav" : ident});
     return;
   }
+  BOOL again = [ident isEqualToString:self.selectedPlaceId];
   BOOL wasInMenu = [self isOverflowPlaceId:self.selectedPlaceId];
   self.selectedPlaceId = ident;
   self.overflowShownId = ident;
@@ -965,7 +966,7 @@ static const CGFloat mbo_chevron_gap = 3.0;
   self.spec = nil;
   [self selectWantedTab];
   [self syncOverflowMenu];
-  say_system(@{@"nav" : ident});
+  say_nav(ident, again);
 }
 
 // ---- the finger: nothing done on the place tabs; a tap or a drag onto the overflow slot handed to the menu ----

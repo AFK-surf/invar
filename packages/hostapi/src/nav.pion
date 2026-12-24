@@ -6,7 +6,7 @@ import "collections"
 // glass, iOS 26's UIGlassEffect, its groups merged in a UIGlassContainerEffect), laid out as the app says, upright and
 // on its side alike. What they take of the view is in the bars the system says (system.pion `bars`: their `right`): the
 // app pads for them as for the status bar. Chosen, an item comes back on the system channel as `{"nav": id}`
-// (system.pion NavTapped). Elsewhere there are none: nav_bar answers false and the app draws its own.
+// (system.pion NavTapped), with `"again": true` where it is the place the app is on (system_nav_again). Elsewhere there are none: nav_bar answers false and the app draws its own.
 
 ///|
 /// An item: a place to go or an action (`id`), its words and its icon (`icon`: an icon's shapes as the app's icon
