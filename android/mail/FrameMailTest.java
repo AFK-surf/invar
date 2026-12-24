@@ -356,8 +356,10 @@ public final class FrameMailTest {
         check(t1.motion.voteTop && t1.motion.settling, "vote and glass state kept");
         check(t1.motion.following && t1.motion.paced && !t1.motion.active && t1.motion.continuityGen == 4 && t1.motion.periodNs == 16_666_667L,
                 "its fields kept");
+        check(t1.replaced, "B took the place of A, never drawn");
+        check(a.vsyncNs == 0 && a.deadlineNs == 0, "neither said");
         FrameMail.Taken<String> t2 = m.take();
-        check(!t2.took && t2.motion == null, "nothing taken: none");
+        check(!t2.took && t2.motion == null && !t2.replaced, "nothing taken: none");
         check(m.redrawAsked(30, false), "a picture changed");
         FrameMail.Taken<String> t3 = m.take();
         check(t3.redraw && t3.motion == null, "the frame kept drawn again: none");
@@ -519,6 +521,45 @@ public final class FrameMailTest {
         check(t6.took && t6.shows == 60L, "newest pending frame 6 taken next");
         int frame6Dropped = m.takeDropped();
         check(frame6Dropped == 0, "next healthy frame sees 0 spilled drops: " + frame6Dropped);
+    }
+
+    /** Whether a frame took the place of one never drawn (PresentTracker's): said to the first taken after, once. */
+    static void replacedOwnership() {
+        List<String> log = new ArrayList<>();
+        Native n = new Native(log);
+        FrameMail<String> m = new FrameMail<>(n);
+        m.contextTold(m.contextMade());
+        FrameMail.Motion said = new FrameMail.Motion(true, true, false, false, 3, 8_333_333L, 120f, false, false, 120f, 40, 50);
+        check(said.vsyncNs == 40 && said.deadlineNs == 50, "its vsync and deadline");
+        n.present();
+        m.handOver(10, glyphs("a"), false, said);
+        check(!m.take().replaced, "none waiting before it");
+        for (int k = 0; k < 3; k++) {
+            n.present();
+            m.handOver(20 + k, glyphs("b"), false, said);
+        }
+        FrameMail.Taken<String> t = m.take();
+        check(t.replaced && t.motion == said, "two before it never drawn");
+        n.present();
+        m.handOver(30, glyphs("c"), false, said);
+        check(!m.take().replaced, "said once");
+        // (the one taken for a read back is drawn as a redraw: what it replaced is not the next's)
+        for (int k = 0; k < 2; k++) {
+            n.present();
+            m.handOver(40 + k, glyphs("d"), false, said);
+        }
+        check(m.takeForSync().took, "read back");
+        n.present();
+        m.handOver(50, glyphs("e"), false, said);
+        check(!m.take().replaced, "nothing waiting as it was handed over");
+        for (int k = 0; k < 2; k++) {
+            n.present();
+            m.handOver(60 + k, glyphs("f"), false, said);
+        }
+        m.contextTold(m.contextMade());
+        n.present();
+        m.handOver(70, glyphs("g"), false, said);
+        check(!m.take().replaced, "nor across a context made anew");
     }
 
     /** A frame the app made and handed over, its view saying it may be let go as showing nothing new. */
@@ -1114,6 +1155,7 @@ public final class FrameMailTest {
         contextAnew();
         pacedOwnership();
         motionOwnership();
+        replacedOwnership();
         glyphsAlone();
         cancelAwaitFresh();
         swapPhaseDropsAttributedToSameFrame();

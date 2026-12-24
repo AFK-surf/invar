@@ -5383,7 +5383,7 @@ static void test_low_power_effective_max_hz(CAMetalLayer *layer) {
     int64_t end = start + 2 * MS;
     int64_t shows = start + P60;
     mb_ps_submit(&t, i + 1, start, end, 2 * MS, shows, P60, (float)eff_hz, 1, 0, 0, 1, 1, i > 0, 0, end);
-    mb_ps_settle(&t, mb_ps_slot(&t, 0), shows);
+    mb_ps_settle(&t, mb_ps_slot(&t, 0), shows, end);
     mb_ps_retire(&t, 0);
   }
   CHECK(t.present_frames == 3);

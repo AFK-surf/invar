@@ -124,6 +124,96 @@ pub struct PresentSample {
   /// not say (every host but Android's).
   pub surface_part : SurfacePart
   pub rate_diag : RateDiag
+  pub jank_causes : JankCauses
+}
+
+///|
+/// Why the active frames counted as jank (active_jank) were: each given one cause, the nine summing to active_jank
+/// (Android's PresentTracker.java says how each is told; -1 each where the host does not say). Android's host alone
+/// says them, taken in one piece with active_jank: all of them from Android 13, before it what it is not told is
+/// `unknown`. Every other host, Apple's among them, has no causes to say: -1 each, never 0.
+#derive(Eq)
+pub struct JankCauses {
+  /// The display never showed it.
+  pub never_shown : Int
+  /// The display's rate changed since the frame before: the refresh missed is one of the new rate alone.
+  pub rate_change : Int
+  /// The drawing thread had not handed it over by its deadline (or a frame replaced before it), working or begun late.
+  pub cpu_late : Int
+  /// Handed over by its deadline, its GPU work completed after it.
+  pub gpu_late : Int
+  /// Shown when it was to be, but the app began it a refresh or more after the one that was next.
+  pub skipped_beat : Int
+  /// All of it ready by its deadline, shown late, or given a later time than the next refresh.
+  pub system_late : Int
+  /// Not enough said to tell.
+  pub unknown : Int
+  /// The host drew the frames between alone (self_drive): a gap in the app's frames, not on the screen.
+  pub host_drawn : Int
+  /// As cpu_late, but for the time the thread did not run (a free buffer, a lock or a CPU waited for, not told apart).
+  pub draw_blocked : Int
+}
+
+///|
+pub fn JankCauses::unsaid() -> JankCauses {
+  JankCauses::{
+    never_shown: -1,
+    rate_change: -1,
+    cpu_late: -1,
+    gpu_late: -1,
+    skipped_beat: -1,
+    system_late: -1,
+    unknown: -1,
+    host_drawn: -1,
+    draw_blocked: -1,
+  }
+}
+
+///|
+/// Whether a host said them.
+pub fn JankCauses::known(self : JankCauses) -> Bool {
+  self.never_shown >= 0
+}
+
+///|
+/// Two spans' counts summed (one not said: the other's).
+pub fn JankCauses::add(self : JankCauses, b : JankCauses) -> JankCauses {
+  if !b.known() {
+    return self
+  }
+  if !self.known() {
+    return b
+  }
+  JankCauses::{
+    never_shown: self.never_shown + b.never_shown,
+    rate_change: self.rate_change + b.rate_change,
+    cpu_late: self.cpu_late + b.cpu_late,
+    gpu_late: self.gpu_late + b.gpu_late,
+    skipped_beat: self.skipped_beat + b.skipped_beat,
+    system_late: self.system_late + b.system_late,
+    unknown: self.unknown + b.unknown,
+    host_drawn: self.host_drawn + b.host_drawn,
+    draw_blocked: self.draw_blocked + b.draw_blocked,
+  }
+}
+
+///|
+/// The causes of a host's doubles from `at` (JankCauses' order; none said where `a` is shorter or they are -1).
+fn jank_causes_of_slots(a : FixedArray[Double], at : Int) -> JankCauses {
+  if a.length() < at + 9 || a[at] < 0.0 {
+    return JankCauses::unsaid()
+  }
+  JankCauses::{
+    never_shown: a[at].to_int(),
+    rate_change: a[at + 1].to_int(),
+    cpu_late: a[at + 2].to_int(),
+    gpu_late: a[at + 3].to_int(),
+    skipped_beat: a[at + 4].to_int(),
+    system_late: a[at + 5].to_int(),
+    unknown: a[at + 6].to_int(),
+    host_drawn: a[at + 7].to_int(),
+    draw_blocked: a[at + 8].to_int(),
+  }
 }
 
 ///|
@@ -789,9 +879,10 @@ fn gpu_stages_of_slots(a : FixedArray[Double], at : Int) -> GpuStages {
 /// sixteen (PresentStages' order), then the GPU's stages' twenty-two (GpuStages' order), then the true GPU times
 /// summed (true_gpu_ms, timed_true_gpu_ms, timed_true_gpu_frames), then the surface's part's six (SurfacePart's
 /// order), ten miss reasons, seventeen precondition counts, six area counts and the A/B mask, then fifteen RateDiag
-/// slots. Older hosts may stop after 12, 28, 50, 53, 59, 69, 93, 99 or 103 slots. Missing groups and slots left at -1
+/// slots, then the active jank's nine causes (JankCauses' order, 108..116). Older hosts may stop after 12, 28, 50, 53,
+/// 59, 69, 93, 99, 103 or 108 slots. Missing groups and slots left at -1
 /// are unknown.
-pub let present_sample_slots : Int = 108
+pub let present_sample_slots : Int = 117
 
 ///|
 /// The slots a host must fill at least (the twelve before the stages).
@@ -868,6 +959,7 @@ pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] 
     } else {
       RateDiag::unknown()
     },
+    jank_causes: jank_causes_of_slots(a, 108),
   })
 }
 
