@@ -74,6 +74,8 @@ test "cold single line exact width measures without shaping and prewarms only vi
     let windows = platform == 3
     mwf_check(tree.perf.words_pending.length() == (if windows { 0 } else { 2 }), "pending exact leaves")
     let scans = paint_ahead_scans.v
+    // (what the idle window would shape held back: what is shaped is the paint's and the ask's before it)
+    tree.perf.words_idle_asked = true
     view_flush_glyphs_ahead()
     mwf_check(tree.perf.words_pending.is_empty() && paint_ahead_scans.v == scans, "list drained without tree scan")
     mwf_check(asked.is_empty() == windows, "platform prewarm")
@@ -95,6 +97,18 @@ test "cold single line exact width measures without shaping and prewarms only vi
       }
     }
     mwf_check(prefix == 1, "expected one cold prefix")
+    // (then let go: the far line is shaped once the window is idle, where the host has no scan of its own, the title
+    // never again)
+    let painted = t.fake.shape_log.length()
+    tree.perf.words_idle_asked = false
+    t.draw()
+    t.frame(ms=16.0)
+    let mut idle = 0
+    for i in painted..<t.fake.shape_log.length() {
+      mwf_check(t.fake.shape_log[i].0.contains("远"), "a title shaped again while idle")
+      idle = idle + 1
+    }
+    mwf_check((idle > 0) != windows, "platform idle ask: \{idle}")
     fake_ahead.v = None
     t.dispose()
   }

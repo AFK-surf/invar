@@ -82,12 +82,20 @@ struct PerfAux {
   // The node whose own words are now measured, plain or in pieces, however wide they may be (none where one of the
   // tree's has its words placed for it, View::words_placed): the host asks its glyphs ahead once placed.
   mut own_words : NodeId
+  // Whether the host asks for glyphs ahead, as it last said: words set are then in words_pending till they are measured,
+  // so those never measured (in a box of a size of its own) are asked for as the others are.
+  mut words_ahead : Bool
   words_pending : collections::OrderedMap[Int, NodeId]
   // Those of the others measured (own_words), shaped as they were: drained with words_pending.
   words_shaped : collections::OrderedMap[Int, NodeId]
   // Those of both found out of sight and not asked for yet, and how far out of it each still is asked for
   // (view_exact_ahead_one's `past`).
   words_far : collections::OrderedMap[Int, (NodeId, Double)]
+  // Those the idle window sees to: never shaped and further out of sight than that, asked for then (laid -1 wide); asked
+  // for out of sight already, asked again where they are no longer drawn as they were (where they start across, how wide
+  // what they are set in, how large drawn). By node: never more than the tree has. And whether what does so is asked to run.
+  words_idle : collections::OrderedMap[Int, (NodeId, Double, Double, Double)]
+  mut words_idle_asked : Bool
   mut measuring_at : Int
   mut measuring_ox_ready : Bool
   mut ox_rev : Int
@@ -209,9 +217,12 @@ fn perf_aux_new() -> PerfAux {
     capped_words: false,
     exact_words: NodeId::{ at: -1, gen: 0 },
     own_words: NodeId::{ at: -1, gen: 0 },
+    words_ahead: false,
     words_pending: collections::ordered_map_new(),
     words_shaped: collections::ordered_map_new(),
     words_far: collections::ordered_map_new(),
+    words_idle: collections::ordered_map_new(),
+    words_idle_asked: false,
     measuring_at: -1,
     measuring_ox_ready: false,
     ox_rev: 1,
@@ -300,9 +311,12 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.drawn_mark_checks = 0
   self.drawn_pivots = 0
   self.kids_seek_list = []
+  self.words_ahead = false
   self.words_pending.clear()
   self.words_shaped.clear()
   self.words_far.clear()
+  self.words_idle.clear()
+  self.words_idle_asked = false
   self.measuring_at = -1
   self.measuring_ox_ready = false
   self.ox_rev = 1

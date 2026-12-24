@@ -904,6 +904,7 @@ pub fn Tree::words_again(self : Tree) -> Unit {
     if n.is_live() && (n.words != "" || n.flex.has_measure()) {
       self.layout_marked_at(at)
       self.look_marked_at(at, words=true)
+      self.words_wait_ahead(at, n)
       // (cut short: what of them is kept, at their size now)
       self.cut_applied(at)
     }
@@ -948,6 +949,7 @@ pub fn Tree::words_again_for_face(self : Tree, face : Int) -> Unit {
     if hit {
       self.layout_marked_at(at)
       self.look_marked_at(at, words=true)
+      self.words_wait_ahead(at, n)
       self.cut_applied(at)
       if n.interact.motion.shorter.length() > 0 {
         self.give_way_applied(at)

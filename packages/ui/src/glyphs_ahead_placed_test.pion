@@ -14,7 +14,7 @@ fn gap_keys() -> collections::OrderedMap[Int, Bool] {
 }
 
 ///|
-fn gap_case(name : String, put : (view::View) -> Unit) -> Unit {
+fn gap_case(name : String, put : (view::View) -> Unit, down~ : Double = 260.0, then? : () -> Unit, waits~ : Int = 4) -> Unit {
   let t = Tester::new(fn(_c) { () }, w=351.0, h=200.0, scale=3.25)
   clear_shapes()
   glyphs_forget()
@@ -22,7 +22,7 @@ fn gap_case(name : String, put : (view::View) -> Unit) -> Unit {
   fake_ahead.v = Some(asked)
   set_view_app(fn(root) {
     scroll_box(root, fn(col) {
-      col.box(fn(v) { v.height(260.0).shrink(0.0) })
+      col.box(fn(v) { v.height(down).shrink(0.0) })
       col.box(fn(v) {
         v.as_col().pad(13.3).height(150.0).shrink(0.0)
         put(v)
@@ -31,11 +31,20 @@ fn gap_case(name : String, put : (view::View) -> Unit) -> Unit {
     })
     ()
   })
+  // (moved by the first of the idle moment, after they were asked for: seen to once laid out again)
+  if then is Some(moves) {
+    let _ = when_idle(fn(_d) {
+      moves()
+      true
+    })
+  }
   t.draw()
+  // (further than a window out of sight, those never shaped wait till it is idle)
+  for _i in 0..<waits { t.frame(ms=16.0) }
   let before = gap_keys()
   let told = asked.length()
   if told == 0 { panic("\{name}: nothing asked ahead") }
-  t.wheel(100.0, 100.0, 200.0)
+  t.wheel(100.0, 100.0, down - 60.0)
   for _i in 0..<40 { t.frame(ms=16.0) }
   let mut drawn = 0
   for k in gap_keys().keys() {
@@ -66,6 +75,102 @@ test "words made out of sight are asked ahead at the phase they are drawn at onc
   gap_case("smaller, in pieces", fn(v) { v.box(fn(w) { w.scale(0.85).words_runs([text::span("Hamburg")], look=look).words_centered(true) }) })
   gap_case("larger", fn(v) { v.box(fn(w) { w.scale(1.5).words("Hamburg", look=look).words_centered(true) }) })
   gap_case("larger, in pieces", fn(v) { v.box(fn(w) { w.scale(1.5).words_runs([text::span("Hamburg")], look=look).words_centered(true) }) })
+}
+
+///|
+test "words never measured, in a box of a size of its own, are asked ahead as those measured are" {
+  let look = view::WordsLook::of(17.0, weight=400, wrap=false)
+  let wraps = view::WordsLook::of(17.0, weight=400, wrap=true)
+  let sized = fn(v : view::View, put : (view::View) -> Unit) { v.box(fn(w) { put(w.width(120.0).height(60.0)) }) }
+  gap_case("sized", fn(v) { sized(v, fn(w) { w.words("Hamburg", look=look) }) })
+  gap_case("sized, centred", fn(v) { sized(v, fn(w) { w.words("Hamburg", look=look).words_centered(true) }) })
+  gap_case("sized, wrapped", fn(v) { sized(v, fn(w) { w.words("Hamburg to Kiel", look=wraps) }) })
+  gap_case("sized, in pieces", fn(v) { sized(v, fn(w) { w.words_runs([text::span("Ham"), text::span("burg", weight=600)], look=look) }) })
+  gap_case("over its holder, by its edges", fn(v) {
+    v.box(fn(w) { w.over(true, edges=(Some(3.0), Some(3.0), Some(3.0), Some(3.0))).words("Hamburg", look=look) })
+  })
+}
+
+///|
+test "words never shaped far out of sight are asked ahead once the window is idle" {
+  let look = view::WordsLook::of(17.0, weight=400, wrap=false)
+  gap_case("sized, far down", down=2400.0, fn(v) { v.box(fn(w) { w.width(120.0).height(60.0).words("Hamburg", look=look) }) })
+  // (after more of them than are placed in a frame)
+  gap_case("behind many more, far down", down=2400.0, waits=24, fn(v) {
+    for _i in 0..<view_ahead_most + 200 {
+      v.box(fn(w) { w.over(true).width(10.0).height(20.0).words("i", look=look) })
+    }
+    v.box(fn(w) { w.width(120.0).height(60.0).words("Hamburg", look=look) })
+  })
+  gap_case("as wide as its column, far down", down=2400.0, fn(v) { v.box(fn(w) { w.words("Hamburg", look=look) }) })
+}
+
+///|
+test "words asked ahead out of sight that then move across are asked again where they stand" {
+  let look = view::WordsLook::of(17.0, weight=400, wrap=false)
+  let left : signals::Signal[Double] = signals::signal(0.0)
+  gap_case("moved", then=fn() { left.set(20.1) }, fn(v) {
+    v.box(fn(w) { w.padding(fn() { (left.get(), 0.0, 0.0, 0.0) }).box(fn(x) { x.width(120.0).height(60.0).words("Hamburg", look=look) }) })
+  })
+  let inset : signals::Signal[Double] = signals::signal(0.0)
+  gap_case("padded otherwise, their own box where it was", then=fn() { inset.set(20.1) }, fn(v) {
+    v.box(fn(w) { w.width(120.0).height(60.0).padding(fn() { (inset.get(), 0.0, 0.0, 0.0) }).words("Hamburg", look=look) })
+  })
+  let narrow : signals::Signal[Double] = signals::signal(0.0)
+  gap_case("centred, padded otherwise at the far side", then=fn() { narrow.set(20.3) }, fn(v) {
+    v.box(fn(w) { w.width(120.0).height(60.0).padding(fn() { (0.0, 0.0, narrow.get(), 0.0) }).words("Hamburg", look=look).words_centered(true) })
+  })
+  let wide : signals::Signal[Double] = signals::signal(120.0)
+  gap_case("centred in a box made wider", then=fn() { wide.set(140.3) }, fn(v) {
+    v.box(fn(w) { w.width(fn() { Some(wide.get()) }).height(60.0).words("Hamburg", look=look).words_centered(true) })
+  })
+  let large : signals::Signal[Double] = signals::signal(1.0)
+  gap_case("held by what is drawn larger", then=fn() { large.set(2.0) }, fn(v) {
+    v.box(fn(w) { w.scale(fn() { large.get() }).box(fn(x) { x.width(120.0).height(60.0).words("Hamburg", look=look) }) })
+  })
+}
+
+///|
+test "words wait once to be asked ahead, measured or not, and not at all where the host asks for none" {
+  let look = view::WordsLook::of(17.0, weight=400, wrap=false)
+  let wraps = view::WordsLook::of(17.0, weight=400, wrap=true)
+  let said : signals::Signal[String] = signals::signal("Bremen")
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=100.0, scale=2.0)
+  let made = fn() -> view::Tree {
+    set_view_app(fn(root) {
+      root.as_col()
+      root.box(fn(v) { v.shrink(0.0).words("Hamburg", look=wraps) })
+      root.box(fn(v) { v.width(90.0).height(20.0).shrink(0.0).words(fn() { said.get() }, look=look) })
+    })
+    guard view_app.v is Some(tree) else { panic("no tree") }
+    tree
+  }
+  fake_ahead.v = Some([])
+  let tree = made()
+  let p = tree.perf
+  if p.words_pending.length() != 2 { panic("\{p.words_pending.length()} wait as they are made") }
+  tree.frame(320.0, 100.0, now=0.0)
+  if p.words_pending.length() != 1 || p.words_shaped.length() != 1 {
+    panic("\{p.words_pending.length()} wait not measured, \{p.words_shaped.length()} measured")
+  }
+  t.draw()
+  if p.words_pending.length() + p.words_shaped.length() + p.words_far.length() != 0 { panic("some wait once asked for") }
+  said.set("Kiel")
+  tree.frame(320.0, 100.0, now=h_now())
+  if p.words_pending.length() != 1 { panic("words set anew do not wait") }
+  t.draw()
+  // (a face of theirs come, the system's size of words another: all set otherwise)
+  tree.words_again()
+  tree.frame(320.0, 100.0, now=h_now())
+  if p.words_pending.length() != 1 || p.words_shaped.length() != 1 { panic("words set anew all at once do not wait") }
+  t.draw()
+  fake_ahead.v = None
+  t.draw()
+  said.set("Emden")
+  tree.frame(320.0, 100.0, now=h_now())
+  if !p.words_pending.is_empty() { panic("words wait where the host asks for none") }
+  if !made().perf.words_pending.is_empty() { panic("words made wait where the host asks for none") }
+  t.dispose()
 }
 
 ///|
