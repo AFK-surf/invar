@@ -138,6 +138,12 @@ run_common_tests() {
       -I"$host/native" -I"$host/compat" -I"$host/remote" -I"$host/wire" -I../native \
       remote_ops_test.c ../native/remote_ops.c "$out/iv_wire.o" -o "$out/remote_ops_test"
   "$out/remote_ops_test"
+  # What an embedder reads the widgets with, built as an embedder does and always sanitized: it reads what others wrote.
+  clang -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=all \
+      -I../native iv_ax_test.c -o "$out/iv_ax_test"
+  "$out/iv_ax_test"
+  # (embedders compile it with their own warnings as errors)
+  clang -std=c11 -fsyntax-only -Wall -Wextra -Wshadow -Wimplicit-fallthrough -Wconversion -Werror ../native/iv_ax.c
 }
 timed common_tests run_common_tests >"$out/common-tests.log" 2>&1 &
 pid_common_tests=$!

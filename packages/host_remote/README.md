@@ -342,6 +342,15 @@ On macOS the application owns the main loop. The UI runs on the main thread.
      - Re-entrant delivery of `iv_remote_ops_report` from inside a listener callback is queued (FIFO, at most 64 reports) and read once the outer report is done, before the outermost call returns, so order is kept; overflowing the queue with a current-epoch report settles imports not settled by then with `false` (unknown outcome; each keeps its `IV_MAX_IMPORTS` place until acknowledged or the stream restarts) and requests a throttled reset.
      - Calling `ui::texture_import_to_target` on a target that still has an import in flight from inside a GPU reset listener returns `false`; to retry after a reset, submit the retry from that request's `on_done` callback.
      - `on_done(false)` has three distinct causes: (a) nothing written on a soft failure (missing frame, size mismatch, or unusable/aliasing texture — target unchanged), (b) target removed on a hard device failure (limit/budget/allocation/internal — handled as layer loss), or (c) unknown outcome (dropped report records, `content_lost`, device restart, reconfiguration, or target destroyed before settlement). Callers must not assume `false` leaves the target pixels untouched.
+9. **Reading the widgets out on Windows** (on macOS the borrowed input view answers accessibility clients itself):
+   - Set `iv_remote_input_v1.set_ax_tree` and compile [`native/iv_ax.c`](native/iv_ax.h) into the embedder, with one
+     `iv_ax_tree` for each surface. Give each call to `iv_ax_tree_apply`, then raise the platform's events from
+     `iv_ax_tree_changes`. On any result but `IV_AX_OK` the tree is as it was: send `iv_ax_resend_json`'s words to
+     `iv_remote_input_ax_action`, and the next frame tells all of it. The reader passes over what a newer host adds.
+   - Call `iv_remote_set_ax_active(0)` while nothing reads the screen, then `1` when something does: each surface
+     that has drawn is told whole before the call returns, so the first query has an answer. An embedder that never
+     calls it is told with every frame that changes something. `iv_remote_get_ax_counts` says what it cost, and
+     whether it is active.
 
 See [the C interface](native/iv_remote.h), [Pion guest](tests/guest/src/guest.pion)
 and [offscreen host](tests/producer.m). The workspace test exercises slot

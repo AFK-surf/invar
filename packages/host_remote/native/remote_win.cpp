@@ -52,6 +52,7 @@ void ivr_wheel(int, double, double, double, double, int);
 void ivr_key(int, int, int);
 void ivr_text(int, int, const char *, int, int, int);
 void ivr_outside(int, int, int);
+int ivr_ax_now(int);
 void ivr_state(int);
 void ivr_shader_sync(int);
 void ivr_mesh_sync(int);
@@ -149,6 +150,9 @@ static void add_tick_retry_wid(int wid) {
 static double event_ms = -1;
 static std::atomic<DWORD> main_thread;  // set as the host is configured or a surface attached
 static iv_remote_input_v1 input_cb;
+static int ax_inactive;    // iv_remote_set_ax_active(0): nothing reads the widgets out
+static int ax_letting_go;  // (the app is asked as if nothing did: it lets go of what it keeps of what it told)
+static iv_remote_ax_counts ax_counts;
 static iv_remote_diag_fn diagnostic_fn;
 static void *diagnostic_context;
 
@@ -2634,11 +2638,33 @@ iv_result iv_remote_tick(double ms) {
 
 // ---- Windowless input ----
 
+// What takes the widgets now has none of them: whatever was told before let go of, and each surface told whole. From
+// within a tick or a callback the app is asked for it, and tells it with its next frame.
+static void ax_tell_whole(void) {
+  for (int id = 1; id <= MaxSurfaces; id++) {
+    Surface *s = surface(id);
+    if (!s) continue;
+    if (ticking || current) {
+      s->actions.push_back("{\"action\":\"resend\",\"wid\":" + std::to_string(id) + "}");
+      schedule(s);
+      continue;
+    }
+    Dispatch d(s, -1, -1);
+    ax_letting_go = 1;
+    ivr_ax_now(id);
+    ax_letting_go = 0;
+    if (!ivr_ax_now(id)) schedule(s);
+  }
+}
+
 iv_result iv_remote_set_input_callbacks(const iv_remote_input_v1 *callbacks) {
   iv_remote_input_v1 valid;
   iv_result rc = iv_remote_validate_input_v1(callbacks, &valid);
-  if (rc == IV_OK) input_cb = valid;
-  return rc;
+  if (rc != IV_OK) return rc;
+  bool another = valid.set_ax_tree != input_cb.set_ax_tree || valid.context != input_cb.context;
+  input_cb = valid;
+  if (another && valid.set_ax_tree && !ax_inactive) ax_tell_whole();
+  return IV_OK;
 }
 
 void iv_remote_input_pointer(int id, int kind, double x, double y, int button, int mods, double ms) {
@@ -2763,6 +2789,30 @@ void iv_remote_input_ax_action(int id, const char *utf8, size_t length) {
   schedule(s);
 }
 
+iv_result iv_remote_set_ax_active(int active) {
+  if (ticking || current) return IV_BUSY;
+  if (!active == ax_inactive) return IV_OK;
+  ax_inactive = !active;
+  if (active) {
+    if (input_cb.set_ax_tree) ax_tell_whole();
+    return IV_OK;
+  }
+  // What the app keeps of what it told is let go of, whether or not anything takes it still.
+  for (int id = 1; id <= MaxSurfaces; id++) {
+    Surface *s = surface(id);
+    if (!s) continue;
+    Dispatch d(s, -1, -1);
+    ivr_ax_now(id);
+  }
+  return IV_OK;
+}
+
+void iv_remote_get_ax_counts(iv_remote_ax_counts *out) {
+  if (!out) return;
+  *out = ax_counts;
+  out->active = !ax_inactive;
+}
+
 int iv_remote_hit_test(int id, double x, double y) {
   Surface *s = surface(id);
   if (!s || mb_embed_is_click_through(1, s->flags)) return 0;
@@ -2794,11 +2844,18 @@ int ivr_clipboard_set(const char *p, int n) {
 
 void ivr_haptic(int kind) { (void)kind; }
 
-// The tree is made for an embedder that takes it (set_ax_tree), or while actions wait.
-int ivr_ax_enabled(void) { return current && (input_cb.set_ax_tree || !current->actions.empty()); }
+// The tree is made for an embedder that takes it (set_ax_tree) while something reads it, or, for one that never says
+// what does, while actions wait. Asked once as a frame begins, and for an answer at once.
+int ivr_ax_enabled(void) {
+  int on = current && !ax_inactive && !ax_letting_go && (input_cb.set_ax_tree || !current->actions.empty());
+  if (on) ax_counts.passes++;
+  return on;
+}
 void ivr_ax_tree(const char *p, int n) {
-  if (current && input_cb.set_ax_tree && n >= 0)
-    input_cb.set_ax_tree(input_cb.context, current->wid, (const uint8_t *)p, (size_t)n);
+  if (!current || !input_cb.set_ax_tree || n < 0) return;
+  ax_counts.updates++;
+  ax_counts.bytes += (uint64_t)n;
+  input_cb.set_ax_tree(input_cb.context, current->wid, (const uint8_t *)p, (size_t)n);
 }
 int ivr_ax_count(void) { return current ? (int)current->actions.size() : 0; }
 const char *ivr_ax_next(void) {

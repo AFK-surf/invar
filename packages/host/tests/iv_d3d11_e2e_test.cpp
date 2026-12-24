@@ -239,6 +239,7 @@ extern "C" void ivr_outside(int kind, int id, int state) {
   if (kind == 27) outside_layer_lost_count++;
   if (kind == 28) outside_import_events.push_back({id, state});
 }
+extern "C" int ivr_ax_now(int) { return 0; }
 extern "C" void ivr_state(int) {}
 extern "C" void ivr_shader_sync(int) {}
 extern "C" void ivr_mesh_sync(int) {}

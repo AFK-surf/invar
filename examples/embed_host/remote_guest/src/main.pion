@@ -16,6 +16,8 @@ struct SmokeState {
   mut px_imp_last_ok : Int
   mut px_last_ok : Int
   mut px_warp_layer : Option[ui::EffectLayer]
+  reader_label : signals::Signal[String]
+  mut reader_presses : Int
 }
 
 let st : SmokeState = SmokeState::{
@@ -29,6 +31,8 @@ let st : SmokeState = SmokeState::{
   px_imp_last_ok: 0,
   px_last_ok: 0,
   px_warp_layer: None,
+  reader_label: signals::signal("Start"),
+  reader_presses: 0,
 }
 
 pub extern "C" fn remote_smoke_install() -> Unit {
@@ -36,10 +40,34 @@ pub extern "C" fn remote_smoke_install() -> Unit {
 }
 
 pub extern "C" fn remote_smoke_start() -> Unit {
-  ui::embed_start(fn(_wid, _what) {
-    fn(_root) { () }
+  ui::embed_start(fn(_wid, what) {
+    fn(root : view::View) { if what == "reader" { build_reader_scene(root) } }
   })
 }
+
+// Widgets to read out: a button whose name the host changes, and a page of rows under it.
+fn build_reader_scene(root : view::View) -> Unit {
+  let _ = root.fill().ground(ui::rgba(255, 255, 255, 255))
+  let _ = root
+  .box(fn(_) { () })
+  .over_xy(10.0, 10.0)
+  .width(80.0)
+  .height(24.0)
+  .says(fn() { Some(view::said(.Button, label=st.reader_label.get())) })
+  .on_press(fn() { st.reader_presses += 1 })
+  for i in 0..<300 {
+    let _ = root
+    .box(fn(_) { () })
+    .over_xy(10.0 + (i % 10).to_double() * 60.0, 40.0 + (i / 10).to_double() * 12.0)
+    .width(56.0)
+    .height(10.0)
+    .says(view::said(.Button, label="Row \{i}"))
+    .on_press(fn() { () })
+  }
+}
+
+pub extern "C" fn remote_smoke_reader_rename(n : Int) -> Unit { st.reader_label.set("Name \{n}") }
+pub extern "C" fn remote_smoke_reader_presses() -> Int { st.reader_presses }
 
 pub extern "C" fn remote_smoke_caps_mask() -> Int {
   let mut mask = 0

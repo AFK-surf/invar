@@ -69,6 +69,7 @@ typedef struct {
   int (*set_clipboard)(void *context, const char *utf8, size_t utf8_len);  // nonzero when written
   // Packed (x, y, w, h) in surface points; count 0 takes the whole surface.
   void (*set_hit_rects)(void *context, int id, const double *rects, int count);
+  // What is read out of the surface, or what changed of it: iv_ax.h reads it. See iv_remote_set_ax_active.
   void (*set_ax_tree)(void *context, int id, const uint8_t *bytes, size_t length);
   void (*request_drag)(void *context, int id);  // during a primary down: move the window as its title bar would
 } iv_remote_input_v1;
@@ -230,6 +231,30 @@ IV_REMOTE_API int iv_remote_input_key(int id, int down, int keycode, int mods, d
 IV_REMOTE_API void iv_remote_input_text_utf16(int id, int kind, const uint16_t *utf16, size_t length, int sel_start,
                                 int sel_count);
 IV_REMOTE_API void iv_remote_input_ax_action(int id, const char *utf8, size_t length);
+// Whether anything reads the widgets out: one answer for every surface, those attached later too.
+//   never said | as 1, wherever set_ax_tree is set: what changes is told with the frames that change it
+//   0          | no tree is made or told, and none is kept. Actions still reach the app
+//   1, after 0 | each surface that has drawn is told whole, through set_ax_tree, before this returns, and what changes
+//              | from then on with its frames; one that has not drawn is told whole with its first frame
+// It may be said before anything else, iv_remote_configure too, and is kept over configure, restart and
+// set_input_callbacks. The same answer again does nothing. set_ax_tree is not called to say that the tree is gone: an
+// embedder that says 0 drops its own (iv_ax_tree_clear).
+// A set_ax_tree that iv_remote_set_input_callbacks sets, or a context, other than the one before has none of the
+// widgets: while this is 1 it is told as at 1 after 0, before iv_remote_set_input_callbacks returns, so either may be
+// called first. Set from within a tick or a callback, it is told whole with the next frame, and may be told a part
+// before that.
+// IV_BUSY, and nothing done, from within a tick or one of the host's callbacks. A client's first question that comes
+// there is answered with an empty root; post this to the main thread, and what set_ax_tree is then told is what
+// changed under that root.
+IV_REMOTE_API iv_result iv_remote_set_ax_active(int active);
+// What the widgets being read out has cost since the process began.
+typedef struct {
+  uint64_t passes;   // frames, and answers at once, that looked for what changed
+  uint64_t updates;  // calls of set_ax_tree
+  uint64_t bytes;    // what they were handed
+  uint64_t active;   // what iv_remote_set_ax_active last took, 1 where it never did
+} iv_remote_ax_counts;
+IV_REMOTE_API void iv_remote_get_ax_counts(iv_remote_ax_counts *out);
 // Whether (x, y) takes the pointer: the hit rects and the sink's hit callback.
 IV_REMOTE_API int iv_remote_hit_test(int id, double x, double y);
 #endif
