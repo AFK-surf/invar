@@ -24,6 +24,9 @@ typedef void (*mb_text_fn)(int32_t, int32_t, moonbit_string_t, int32_t, int32_t)
 typedef void (*mb_outside_fn)(int32_t, int32_t, int32_t);
 typedef void (*mb_back_fn)(int32_t, int32_t, double, double, int32_t);
 typedef int32_t (*mb_window_key_fn)(int32_t, int32_t, int32_t);
+// A browser's page (view `opener`) asks for a window: `child` the view its popup would be, `json` what is asked
+// (@hostapi.browser_popup_ask, which says the answers), UTF-8, good for the call alone
+typedef int32_t (*mb_browser_popup_fn)(int32_t opener, int32_t child, const char *json);
 typedef int32_t (*mb_pinch_fn)(int32_t, int32_t, double, double, double, int32_t);
 // the kinds of what the host does for the app, named as packages/ui/src/hostcall.pion's outside_* (this host has no gallery
 // or update of its own yet)
@@ -65,6 +68,8 @@ extern mb_callbacks mb_cb;
 // The app asked about a key of window `wid`'s (@hostapi.set_window_key), that window in place meanwhile: a web view tells
 // its keys between frames and input, whichever window is in place. Nonzero where the app took it.
 int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods);
+// The app asked of a window a browser's page asks for (mb_browser_popup_fn).
+int32_t mb_host_browser_popup(int32_t opener, int32_t child, const char *json);
 // (with it in `mods`: a key nothing took, asked of last of all, @ui.set_window_key_left_handler)
 #define MB_KEY_LEFT_OVER (1 << 17)
 int32_t mb_host_mods_held(void);

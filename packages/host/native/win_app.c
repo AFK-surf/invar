@@ -635,6 +635,11 @@ void mb_host_set_window_zoom(double zoom) {
   if (zoom > 0) ws->window_content_zoom = zoom;
 }
 void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
+static mb_browser_popup_fn browser_popup;
+void mb_host_set_browser_popup(mb_browser_popup_fn f) { browser_popup = f; }
+int32_t mb_host_browser_popup(int32_t opener, int32_t child, const char *json) {
+  return browser_popup ? browser_popup(opener, child, json) : 0;
+}
 void mb_host_set_key_physical(mb_key_physical_fn f) { key_physical = f; }
 void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
 int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods) {

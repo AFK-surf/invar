@@ -1348,7 +1348,7 @@ fn noop_browser_caps() -> Int {
 
 let browser_caps_hooks : BrowserCapsHooks = BrowserCapsHooks::{ caps: noop_browser_caps }
 
-/// Installs native browser capability bitmask hook (`1` = focus events, `2` = fullscreen events).
+/// Installs native browser capability bitmask hook (`1` = focus events, `2` = fullscreen events, `32` = popups).
 pub fn set_browser_caps_hook(caps : () -> Int) -> Unit {
   browser_caps_hooks.caps = caps
 }
@@ -1393,6 +1393,31 @@ pub fn browser_mute_supported() -> Bool {
 /// Whether the active host reports whether a browser view is playing audio (`on_audio_playing`).
 pub fn browser_audio_playing_supported() -> Bool {
   ((browser_caps_hooks.caps)() & 16) != 0
+}
+
+/// Whether the active host opens a browser's popups (`window_open`), their `window.opener` kept.
+pub fn browser_popup_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 32) != 0
+}
+
+struct BrowserPopupAsk {
+  mut ask : (Int, Int, String) -> Int
+}
+
+let browser_popup_asked : BrowserPopupAsk = BrowserPopupAsk::{ ask: fn(_, _, _) { 0 } }
+
+/// Installs what a host asks as a browser's page asks for a window (`browser_popup_ask`): `ui`'s.
+pub fn set_browser_popup_ask(ask : (Int, Int, String) -> Int) -> Unit {
+  browser_popup_asked.ask = ask
+}
+
+/// A browser's page (view `opener`) asks for a window, on its window's thread: `child` the view id its popup would have,
+/// `request` a JSON object (`url`, `gesture`, and where known `name`, `x`, `y`, `w`, `h`, `form`: a form sent to it).
+/// Answers at once what the host is to do: `1` open the popup as `child`, `{"popup_made":true}` the first of its events,
+/// said once its view can be asked by that id; `2` as a browser with no `window_open` does
+/// (`open_tab`, or in the view); `3` none, said as a form not followed; `0` or less none.
+pub fn browser_popup_ask(opener : Int, child : Int, request : String) -> Int {
+  (browser_popup_asked.ask)(opener, child, request)
 }
 
 fn noop_embed_capture_owner(_wid : Int, _hwnd : NativeHandle) -> Bool {
@@ -3329,9 +3354,9 @@ pub fn BrowserCookieId::new(
   partition_key? : BrowserCookiePartitionKey,
 ) -> BrowserCookieId {
   BrowserCookieId::{ name: name, domain: domain, path: match path {
-      Some(p) if p != "" => p
-      _ => "/"
-    }, partition_key: partition_key }
+    Some(p) if p != "" => p
+    _ => "/"
+  }, partition_key: partition_key }
 }
 
 /// A single HTTP cookie injected into a native browser partition (`browser_set_cookies`).

@@ -88,6 +88,10 @@ static View *find(int vid) {
 static void run_scripts(View *v);
 static void resume_view(View *v);
 static void maybe_suspend(View *v);
+static HRESULT popup_settle(View *v, bool give);
+static void destroy_hidden_parent(View *v);
+static void popup_given(View *v);
+static bool popup_asked(View *v, ICoreWebView2NewWindowRequestedEventArgs *a, const wchar_t *uri, bool user);
 
 // Another document in it: what was drawn of the one before is no frame of its (mb_views_prepared).
 static void page_undrawn(View *v) {
@@ -418,6 +422,19 @@ static void browser_try_apply_pending_focus(View *v) {
 }
 
 static void fail(View *v, const char *why, HRESULT hr) {
+  // (a popup not given to its page yet, and now none to come: its page told there is no window, the app why)
+  if (v->popup_args && !v->closed) {
+    popup_settle(v, false);
+    // (its web view, made already, let go of: no page ever comes in it, and it would keep its partition's data open)
+    if (v->ctl) v->ctl->Close();
+    destroy_hidden_parent(v);
+    v->ctl.Reset();
+    v->comp.Reset();
+    v->web.Reset();
+    std::wstring e = L"{\"popup_failed\":";
+    jstr(e, std::wstring(why, why + strlen(why)).c_str());
+    said_push(v, e + L"}");
+  }
   // (a browser's: why, said in its state, its load over: not a page left loading)
   if (v->kind == 5 && !v->closed) {
     if (v->error.empty()) {
@@ -471,6 +488,10 @@ static bool can_suspend(const View *v) {
   if (!page_held(v)) return false;
   if (!v->loaded || !v->told || v->loading || v->failed || v->snapping || v->still_state == 1) return false;
   if (!v->scripts.empty() || !v->reqs.empty()) return false;
+  // (a popup and the page that opened it talk to each other: one suspended would hear nothing till it is shown again)
+  if (v->popup_of) return false;
+  for (auto &kv : views)
+    if (kv.second->popup_of == v->vid) return false;
   // Do not suspend a view that has not been placed yet while its window is still visible (it is about to appear).
   if (!v->placed && win_is_visible(v->wid)) return false;
   return true;
@@ -787,7 +808,7 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
       gesture = user != FALSE;
       if (have_nav) v->nav_gestures[nav] = gesture;
     }
-    ok = rule == 'g';
+    ok = rule == 'g' || (!v->popup_blob.empty() && u == v->popup_blob);
     if (rule == 'l') leave_by(v, u.c_str(), gesture);
     if (have_nav) v->nav_urls[nav] = u;
     if (!ok && have_nav) v->nav_gestures.erase(nav), v->nav_urls.erase(nav);
@@ -1378,6 +1399,11 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
       v->ctl.Reset();
       v->comp.Reset();
       v->web.Reset();
+      // (a popup is of its opener's browser process or of none: never opened again as a page of its own)
+      if (v->popup_of) {
+        fail(v, "the browser process of the browser that opened it ended", E_ABORT);
+        return;
+      }
       if (kept_late(v)) kept_say_late(v);
       return;
     }
@@ -1533,11 +1559,15 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             View *v = find(vid);
             LPWSTR uri = NULL;
             a->get_Uri(&uri);
-            if (v && v->kind == 5 && uri && v->web) {
+            BOOL asked_user = FALSE;
+            a->get_IsUserInitiated(&asked_user);
+            if (v && v->kind == 5 && v->web && v->opts.window_open &&
+                popup_asked(v, a, uri && *uri ? uri : L"about:blank", asked_user != FALSE)) {
+              // (answered: its web view given it, or on its way, or none)
+            } else if (v && v->kind == 5 && uri && v->web) {
               char rule = browser_rule(uri);
               if (rule == 'g' && in_zones(v, uri)) rule = 'l';
-              BOOL user = FALSE;
-              a->get_IsUserInitiated(&user);
+              BOOL user = asked_user;
               if (rule == 'g' && v->opts.open_tab) {
                 // (the app asked to be told of new windows: an http(s) address told as a tab to open, nothing
                 // loaded here; about:blank and the rest never)
@@ -1560,8 +1590,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               // its followed (as Android's WebView, with no window of another, Apple's and Linux's do; WebView2 says
               // no method, as a browser's above); a page's own and about: nothing; any other said to the app (leave),
               // page_left_by's)
-              BOOL user = FALSE;
-              a->get_IsUserInitiated(&user);
+              BOOL user = asked_user;
               bool own = !path_of(uri, v->kind == 3 ? kSite : kPage).empty();
               if (own && v->kind == 3) {
                 resume_view(v);
@@ -1844,6 +1873,10 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
 // kept as its start).
 static void first_navigate(View *v) {
   if (!v || v->closed || v->failed || !v->web) return;
+  if (v->popup_args) {
+    popup_given(v);
+    return;
+  }
   std::wstring url = v->kind == 5   ? v->start
                     : v->kind == 3 ? std::wstring(kSite) + (v->start.empty() ? L"/" : v->start)
                                    : std::wstring(kPage) + L"/";
@@ -1882,6 +1915,175 @@ static ComPtr<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandl
 }
 
 static void make_kept_web(View *v);
+
+// ---- a browser's popups (`window_open`) ----
+// The app is asked as the page asks; a popup let open is a view of its own, its web view made for it (WebView2 makes
+// one by a callback), configured whole, and only then given to the page, which waits meanwhile, as its new window. The
+// page's window must still be there as it is given: given to one closed, WebView2 crashes. So whatever closes a view
+// first settles what its page still waits for (popups_drop), and nothing of an ask is touched after.
+
+// What a popup's page waits for settled: this web view its window (`give`), or none.
+static HRESULT popup_settle(View *v, bool give) {
+  ComPtr<ICoreWebView2NewWindowRequestedEventArgs> args = std::move(v->popup_args);
+  ComPtr<ICoreWebView2Deferral> deferral = std::move(v->popup_deferral);
+  v->popup_args.Reset();
+  v->popup_deferral.Reset();
+  if (!args) return S_FALSE;
+  HRESULT hr = give ? args->put_NewWindow(v->web.Get()) : S_OK;
+  if (deferral) deferral->Complete();
+  return hr;
+}
+
+// The popups view `vid`'s page still waits for: none of them to come (it closes).
+static void popups_drop(int vid) {
+  std::vector<int> waiting;
+  for (auto &kv : views)
+    if (kv.second->popup_of == vid && kv.second->popup_args) waiting.push_back(kv.first);
+  for (int id : waiting)
+    if (View *v = find(id)) fail(v, "the browser that opened it closed", E_ABORT);
+}
+
+// A popup's web view, its scripts in and its events watched, given to its page; WebView2 loads its address itself.
+static void popup_given(View *v) {
+  View *opener = find(v->popup_of);
+  if (!opener || opener->closed || !opener->web || opener->browser_ended) {
+    fail(v, "the browser that opened it is gone", E_ABORT);
+    return;
+  }
+  int vid = v->vid;
+  EventRegistrationToken tok;
+  v->web->add_WindowCloseRequested(Callback<ICoreWebView2WindowCloseRequestedEventHandler>(
+                                       [vid](ICoreWebView2 *, IUnknown *) -> HRESULT {
+                                         View *v = find(vid);
+                                         if (v && !v->closed) {
+                                           said_push(v, L"{\"popup_close\":true}");
+                                           mb_host_request_frame();
+                                         }
+                                         return S_OK;
+                                       }).Get(),
+                                   &tok);
+  HRESULT hr = popup_settle(v, true);
+  if (FAILED(hr)) {
+    said_push(v, L"{\"popup_failed\":\"WebView2 refused its web view\"}");
+    drop_web(v, "WebView2 refused its web view", hr);
+    return;
+  }
+  vlog("view %d: popup given to view %d's page", vid, v->popup_of);
+  // (an address the app gave it meanwhile)
+  if (!v->start.empty()) v->web->Navigate(v->start.c_str());
+}
+
+// Popup `v`'s web view asked for: in its opener's environment and profile (WebView2 takes no other).
+static void popup_make(View *v, View *opener) {
+  ComPtr<ICoreWebView2_2> w2;
+  ComPtr<ICoreWebView2_13> w13;
+  ComPtr<ICoreWebView2Environment> its_env;
+  ComPtr<ICoreWebView2Environment10> e10;
+  ComPtr<ICoreWebView2Profile> profile;
+  ComPtr<ICoreWebView2ControllerOptions> opts;
+  LPWSTR name = NULL;
+  BOOL in_private = FALSE;
+  HRESULT hr = opener->browser_ended ? E_ABORT : opener->web.As(&w2);
+  if (SUCCEEDED(hr)) hr = opener->web.As(&w13);
+  if (SUCCEEDED(hr)) hr = w2->get_Environment(&its_env);
+  if (SUCCEEDED(hr)) hr = its_env.As(&e10);
+  if (SUCCEEDED(hr)) hr = w13->get_Profile(&profile);
+  if (SUCCEEDED(hr)) hr = profile->get_ProfileName(&name);
+  if (SUCCEEDED(hr)) hr = profile->get_IsInPrivateModeEnabled(&in_private);
+  if (SUCCEEDED(hr)) hr = e10->CreateCoreWebView2ControllerOptions(&opts);
+  if (SUCCEEDED(hr)) hr = opts->put_ProfileName(name);
+  if (SUCCEEDED(hr)) hr = opts->put_IsInPrivateModeEnabled(in_private);
+  CoTaskMemFree(name);
+  if (FAILED(hr)) {
+    fail(v, "its opener's profile could not be had", hr);
+    return;
+  }
+  int vid = v->vid;
+  v->creating = true;
+  if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
+  hr = e10->CreateCoreWebView2CompositionControllerWithOptions(browser_create_parent_hwnd(v), opts.Get(),
+                                                               made_when(vid).Get());
+  if (FAILED(hr)) {
+    View *cur = find(vid);
+    if (cur && cur->creating && !cur->comp && !cur->closed && !cur->failed) {
+      cur->creating = false;
+      fail(cur, "its web view could not be asked for", hr);
+    }
+  }
+}
+
+// The app asked of a window view `v`'s page asks for at `uri`: whether that is answered (true), or left to what a
+// browser with no `window_open` does (the app's answer, or an address its rules keep out).
+static bool popup_asked(View *v, ICoreWebView2NewWindowRequestedEventArgs *a, const wchar_t *uri, bool user) {
+  std::wstring u = uri;
+  bool blob = _wcsnicmp(uri, L"blob:http://", 12) == 0 || _wcsnicmp(uri, L"blob:https://", 13) == 0;
+  if (!blob && (browser_rule(u) != 'g' || in_zones(v, u))) return false;
+  std::wstring q = L"{\"url\":";
+  jstr(q, uri);
+  q += user ? L",\"gesture\":true" : L",\"gesture\":false";
+  ComPtr<ICoreWebView2NewWindowRequestedEventArgs2> a2;
+  LPWSTR name = NULL;
+  if (SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2))) && SUCCEEDED(a2->get_Name(&name))) {
+    q += L",\"name\":";
+    jstr(q, name ? name : L"");
+  }
+  CoTaskMemFree(name);
+  ComPtr<ICoreWebView2WindowFeatures> f;
+  BOOL has = FALSE;
+  UINT32 n = 0;
+  if (SUCCEEDED(a->get_WindowFeatures(&f)) && f) {
+    if (SUCCEEDED(f->get_HasSize(&has)) && has) {
+      if (SUCCEEDED(f->get_Width(&n)) && n) q += L",\"w\":" + std::to_wstring(n);
+      if (SUCCEEDED(f->get_Height(&n)) && n) q += L",\"h\":" + std::to_wstring(n);
+    }
+    if (SUCCEEDED(f->get_HasPosition(&has)) && has) {
+      // (left of or above the first screen: a negative number, given as an unsigned one)
+      if (SUCCEEDED(f->get_Left(&n))) q += L",\"x\":" + std::to_wstring((INT32)n);
+      if (SUCCEEDED(f->get_Top(&n))) q += L",\"y\":" + std::to_wstring((INT32)n);
+    }
+  }
+  q += L"}";
+  int opener = v->vid, child = ++next_vid;
+  int32_t answer = mb_host_browser_popup(opener, child, utf8(q.c_str()).c_str());
+  v = find(opener);
+  if (!v || v->closed) return true;  // (closed by the app as it was asked)
+  if (answer == 2) return false;
+  if (answer != 1) {
+    vlog("view %d: browser new window not opened%s", opener, answer < 0 ? ": the app could not be asked" : "");
+    return true;
+  }
+  View *c = new (std::nothrow) View;
+  if (!c) return true;
+  c->vid = child;
+  c->kind = 5;
+  c->wid = v->wid;
+  c->z = ++next_z;
+  c->popup_of = opener;
+  if (blob) c->popup_blob = u;
+  // (what the app gave its opener its own too, but for the opener's own state: hover, mute)
+  c->partition = v->partition;
+  c->zones = v->zones;
+  c->opts = v->opts;
+  c->opts.hover = 0;
+  c->opts.muted = 0;
+  c->preload = v->preload;
+  c->gen = v->gen;
+  c->profile = v->profile;
+  views[child] = c;
+  // (heard as a frame begins, before whatever else is said of it)
+  said_push(c, L"{\"popup_made\":true}");
+  mb_host_request_frame();
+  c->popup_args = a;
+  HRESULT hr = a->GetDeferral(&c->popup_deferral);
+  vlog("view %d: browser popup of view %d", child, opener);
+  if (FAILED(hr)) {
+    fail(c, "its page could not be made to wait for it", hr);
+    return true;
+  }
+  ensure_web_visuals(c);
+  popup_make(c, v);
+  return true;
+}
 
 // A web view's background (0xRRGGBBAA): WebView2's default background, which takes no alpha but none or all (one with
 // any drawn opaque, one with none clear).
@@ -2224,7 +2426,7 @@ static void grab_page(View *v) {
 }
 
 extern "C" int32_t mb_host_browser_caps(void) {
-  return 31;  // bits: 1 focus, 2 fullscreen, 4 background_playback, 8 mute, 16 audio_playing
+  return 63;  // bits: 1 focus, 2 fullscreen, 4 background_playback, 8 mute, 16 audio_playing, 32 popups
 }
 
 #include "win_web_cookies.h"

@@ -1,10 +1,10 @@
 // A browser's settings (@hostapi.view_open kind 5: what its `arg` holds past its address and a line break, ui's
 // browser_settings: `partition`, `leave_zones`, `persistent`, `open_tab`, `hover`, `download`, `download_ask`, `media_ask`, `dialog_ask`, `background_playback`, `muted`, `bg`,
-// `user_agent_app`, `bridge`, `preload_b64`),
+// `user_agent_app`, `bridge`, `preload_b64`, `window_open`),
 // read as Linux's and Windows' hosts read them (C; Apple's host reads them with NSJSONSerialization, Android's with
 // BrowserSettings.java, the same rules). Read whole or refused: one JSON object and nothing after it, `partition` (if there) a
 // string with no control character in it, `leave_zones` (if there) an array of strings, `persistent`, `open_tab`,
-// `hover`, `download` and `media_ask` (if there) true or false, `bg` (if there) a whole number from 0 to 0xFFFFFFFF
+// `hover`, `download`, `media_ask` and `window_open` (if there) true or false, `bg` (if there) a whole number from 0 to 0xFFFFFFFF
 // written in digits alone (0xRRGGBBAA), `user_agent_app` (if there) printable ASCII (0x20..0x7E) at most 256 bytes,
 // `bridge` (if there) true or false, `preload_b64` (if there) a string browser_bridge.h decodes (standard padded base64
 // of at most 256 KiB of UTF-8 with no NUL in it); anything else refuses the view, never opened with what was not asked (a
@@ -41,7 +41,8 @@ static inline void mb_browser_settings_free(char *partition, char **zones, size_
 // preload script runs at each document's start (`preload`: the script itself is mb_browser_settings_ex's, kept apart
 // so that this struct holds nothing to free and is copied freely). Neither asked: nothing of the app's in its page.
 typedef struct {
-  int persistent, open_tab, hover, download, download_ask, media_ask, dialog_ask, background_playback, muted, has_bg, bridge, preload;
+  int persistent, open_tab, hover, download, download_ask, media_ask, dialog_ask, background_playback, muted, has_bg, bridge, preload,
+      window_open;
   unsigned long bg;
   char user_agent_app[MB_BROWSER_UA_APP_MAX + 1];
 } mb_browser_opts;
@@ -119,6 +120,7 @@ static inline int mb_browser_settings_ex(const char *json, char **partition, cha
          mb_bs_flag(jget(&o, "background_playback"), &opts->background_playback) &&
          mb_bs_flag(jget(&o, "muted"), &opts->muted) &&
          mb_bs_flag(jget(&o, "bridge"), &opts->bridge) &&
+         mb_bs_flag(jget(&o, "window_open"), &opts->window_open) &&
          (!bg || mb_bs_colour(bg, &opts->bg)) && (!ua || (ua->kind == 's' && mb_bs_ua_app_ok(ua->s))) &&
          (!pb || (pb->kind == 's' && mb_browser_preload_decode(pb->s, &pre, &pre_len)));
     opts->has_bg = ok && bg;

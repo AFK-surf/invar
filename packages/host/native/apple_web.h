@@ -79,6 +79,28 @@ static NSString *browser_error_kind_str(NSInteger kind) {
 static void set_page_muted(WKWebView *wv, BOOL muted);
 static void sync_page_media(MBNative *v);
 static NSString *mb_browser_rule(NSURL *u);
+static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSString *blob);
+
+// Whether `u` is a page another made itself (`blob:` of an http(s) origin).
+static BOOL mb_popup_blob(NSURL *u) {
+  NSString *s = u.absoluteString.lowercaseString;
+  return [s hasPrefix:@"blob:http://"] || [s hasPrefix:@"blob:https://"];
+}
+
+// WebKit's selector saying a person set off a navigation, NULL where it is not asked for (as wk_committed_url_sel's).
+static SEL wk_by_person_sel(void) {
+#if TARGET_OS_OSX
+  for (NSString *s in @[ @"_isUserInitiated", @"_userInitiated" ])
+    if ([WKNavigationAction instancesRespondToSelector:NSSelectorFromString(s)]) return NSSelectorFromString(s);
+#endif
+  return NULL;
+}
+// Whether a person set off the window asked for by `a`. Where WebKit does not say, windows no person set off are not
+// let through to be asked of (open_browser), so any that comes is a person's.
+static BOOL action_by_person(WKNavigationAction *a) {
+  SEL s = wk_by_person_sel();
+  return s ? ((BOOL(*)(id, SEL))objc_msgSend)(a, s) : YES;
+}
 
 // A download without an opted-in handler: its destination refused, and it cancelled.
 API_AVAILABLE(macos(11.3), ios(14.5))
@@ -202,6 +224,10 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
     BOOL main = a.targetFrame == nil || a.targetFrame.isMainFrame;
     NSString *rule = [self browserRule:a.request.URL];
     BOOL ok = [rule isEqualToString:@"go"] || (!main && ![rule isEqualToString:@"file"]);
+    // (a page its opener made itself, a popup's first; one a link would open in a window, asked of the app next)
+    if (!ok && mb_popup_blob(a.request.URL) &&
+        (a.targetFrame ? [a.request.URL.absoluteString isEqualToString:self.popupBlob] : self.windowOpen))
+      ok = YES;
     if (main && [rule isEqualToString:@"leave"]) [self leave:a.request.URL gesture:[self gestureOf:a]];
     if (!ok) vlog(@"view %d: browser navigation to %@ %@", self.vid, a.request.URL.scheme, main ? rule : @"stopped");
     decide(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
@@ -460,6 +486,10 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
     createWebViewWithConfiguration:(WKWebViewConfiguration *)c
                forNavigationAction:(WKNavigationAction *)a
                     windowFeatures:(WKWindowFeatures *)f {
+  if (self.kind == 5 && !self.closed && self.windowOpen) {
+    WKWebView *popup = nil;
+    if ([self popup:&popup configuration:c action:a features:f]) return popup;
+  }
   if (self.kind == 5 && !self.closed && a.request.URL) {
     NSString *rule = [self browserRule:a.request.URL];
     NSString *method = a.request.HTTPMethod.uppercaseString ?: @"GET";
@@ -504,6 +534,54 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
     }
   }
   return nil;
+}
+
+// The app asked of a window its page asks for (`window_open`); YES: answered, `*out` the popup's web view (nil: none
+// opened). NO: as a browser with no `window_open` has it (the app's own answer, or an address its rules keep out).
+- (BOOL)popup:(WKWebView **)out
+    configuration:(WKWebViewConfiguration *)c
+           action:(WKNavigationAction *)a
+         features:(WKWindowFeatures *)f {
+  NSString *u = a.request.URL.absoluteString;
+  if (!u.length) u = @"about:blank";  // (`window.open()` and `window.open('')`)
+  BOOL blob = mb_popup_blob(a.request.URL);
+  if (!blob && ![[self browserRule:[NSURL URLWithString:u]] isEqualToString:@"go"]) return NO;
+  NSMutableDictionary *q = [@{@"url" : u, @"gesture" : @(action_by_person(a))} mutableCopy];
+  // (a number that is none has no JSON: left out, as one not said)
+  if (f.width && isfinite(f.width.doubleValue)) q[@"w"] = f.width;
+  if (f.height && isfinite(f.height.doubleValue)) q[@"h"] = f.height;
+  if (f.x && isfinite(f.x.doubleValue)) q[@"x"] = f.x;
+  if (f.y && isfinite(f.y.doubleValue)) q[@"y"] = f.y;
+  if (![(a.request.HTTPMethod.uppercaseString ?: @"GET") isEqualToString:@"GET"]) q[@"form"] = @YES;
+  int32_t child = popup_vid();
+  int32_t answer = popup_ask(self.vid, child, q);
+  // (closed by the app as it was asked: nothing is opened from it)
+  if (self.closed) return YES;
+  if (answer == 2) return NO;
+  if (answer == 3) {
+    [self setBrowserError:@"a form sent to a new window was not followed (its data would have been lost)"
+                     kind:1
+                      url:a.request.URL.absoluteString];
+    mb_host_request_frame();
+  }
+  if (answer != 1) {
+    vlog(@"view %d: browser new window %@", self.vid, answer < 0 ? @"not opened: the app could not be asked" : @"not opened");
+    return YES;
+  }
+  MBNative *v = popup_browser(self, c, blob ? u : @"");
+  *out = v.web;
+  popup_made(v, child);
+  // (heard as a frame begins, its page's window given by then)
+  [v say:@{@"popup_made" : @YES}];
+  vlog(@"view %d: browser popup of view %d", child, self.vid);
+  return YES;
+}
+
+// A popup's page called `window.close()`: told, its view the app's to close.
+- (void)webViewDidClose:(WKWebView *)wv {
+  (void)wv;
+  if (self.kind != 5 || self.closed || !self.isPopup) return;
+  [self say:@{@"popup_close" : @YES}];
 }
 
 // What a browser's main frame does going to `u`: mb_browser_rule's, but "leave" for an http(s) address in one of its
@@ -1184,7 +1262,7 @@ static BOOL browser_ua_app_ok(NSString *s) {
 // What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
 typedef struct {
   BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, dialogAsk, backgroundPlayback, muted, hasBg, hasBgP3,
-      bridge;
+      bridge, windowOpen;
   uint32_t bg;
   double bgP3[4];
   char userAgentApp[257];
@@ -1213,7 +1291,7 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   // 0xFFFFFFFF, no fraction nor exponent: anything else refuses the view, as browser_settings.h has it)
   id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], dl = o[@"download"], ma = o[@"media_ask"], bg = o[@"bg"], ua = o[@"user_agent_app"];
   if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl) || !browser_flag_ok(o[@"download_ask"]) || !browser_flag_ok(ma) ||
-      !browser_flag_ok(o[@"dialog_ask"]) || !browser_flag_ok(o[@"background_playback"]) || !browser_flag_ok(o[@"muted"])) return nil;
+      !browser_flag_ok(o[@"dialog_ask"]) || !browser_flag_ok(o[@"background_playback"]) || !browser_flag_ok(o[@"muted"]) || !browser_flag_ok(o[@"window_open"])) return nil;
   // (`bridge` true or false; `preload_b64` a string browser_bridge.h decodes: standard padded base64 of at most 256 KiB
   // of UTF-8 with no NUL in it, an empty one none)
   id br = o[@"bridge"], pb = o[@"preload_b64"];
@@ -1277,6 +1355,7 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   opts->muted = [o[@"muted"] boolValue];
   opts->mediaAsk = [ma boolValue];
   opts->bridge = [br boolValue];
+  opts->windowOpen = [o[@"window_open"] boolValue];
   *preload = pre;
   return [arg substringToIndex:nl.location];
 }
@@ -1294,6 +1373,7 @@ int32_t mb_host_browser_caps(void) {
   caps |= 1;  // focus events via NSWindow firstResponder KVO + key notifications
   if (wk_supports_set_page_muted()) caps |= 8;
   if (wk_supports_is_playing_audio()) caps |= 16;
+  caps |= 32;  // popups (`window_open`)
 #endif
   if (@available(macOS 13.0, iOS 16.0, *)) {
     caps |= 2;  // fullscreenState KVO
@@ -1355,6 +1435,7 @@ static void wire_browser(MBNative *v, WKWebView *wv, MBBrowserOpts opts, BOOL br
   v.zones = zones;
   v.persistent = keep;
   v.openTab = opts.openTab;
+  v.windowOpen = opts.windowOpen;
   v.downloadTold = opts.download;
 #if TARGET_OS_OSX
   if (opts.downloadAsk) v.downloads = [NSMutableDictionary new];
@@ -1390,6 +1471,60 @@ static void wire_browser(MBNative *v, WKWebView *wv, MBBrowserOpts opts, BOOL br
   v.content = wv;
 }
 
+// What the app has in a browser's page, in every document of it: the bridge where it asked for one, and its preload
+// after it, before any of its page's own (it may keep invarHost.post for itself and take window.invarHost away).
+static void browser_scripts(MBNative *v, WKUserContentController *uc, BOOL bridge, NSString *preload) {
+  if (bridge) {
+    MBPageSays *h = [MBPageSays new];
+    h.view = v;
+    [uc addScriptMessageHandler:h name:@"invar"];
+    [uc addUserScript:[[WKUserScript alloc] initWithSource:kHostScript
+                                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                          forMainFrameOnly:NO]];
+  }
+  if (preload.length) {
+    [uc addUserScript:[[WKUserScript alloc] initWithSource:preload
+                                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                          forMainFrameOnly:NO]];
+  }
+  v.preload = preload ?: @"";
+}
+
+// A popup of `opener`'s page, its web view made with the configuration WebKit gives (another would cut its
+// `window.opener`): what the app gave its opener its own too, but for the opener's own state (hover, mute). Its first
+// address WebKit's to load; `blob` where that is one its opener made.
+static MBNative *popup_browser(MBNative *opener, WKWebViewConfiguration *c, NSString *blob) {
+  MBNative *v = [MBNative new];
+  MBBrowserOpts opts;
+  memset(&opts, 0, sizeof opts);
+  opts.openTab = opener.openTab;
+  opts.windowOpen = YES;
+  opts.download = opener.downloadTold;
+#if TARGET_OS_OSX
+  opts.downloadAsk = opener.downloads != nil;
+#endif
+  opts.dialogAsk = opener.dialogAsk;
+  opts.mediaAsk = opener.mediaAsk;
+  opts.backgroundPlayback = opener.backgroundPlayback;
+  opts.bridge = opener.browserBridge;
+  opts.hasBg = YES;
+  opts.bg = opener.bgRgba;
+  opts.hasBgP3 = opener.hasBgP3;
+  opts.bgP3[0] = opener.bgP3R;
+  opts.bgP3[1] = opener.bgP3G;
+  opts.bgP3[2] = opener.bgP3B;
+  opts.bgP3[3] = opener.bgP3A;
+  // (WebKit's configuration has the opener's own controller in it: the popup's words would be heard as the opener's)
+  c.userContentController = [WKUserContentController new];
+  browser_scripts(v, c.userContentController, opts.bridge, opener.preload);
+  WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
+  wire_browser(v, wv, opts, opener.browserBridged, opener.partition, opener.zones, opener.persistent);
+  v.isPopup = YES;
+  v.popupBlob = blob;
+  v.loadAsked = NO;  // (nothing the app asked for)
+  return v;
+}
+
 // The first: the engine asked for the web view.
 static MBNative *open_browser(int32_t vid, NSString *arg) {
   NSString *partition = nil;
@@ -1410,28 +1545,14 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   // (no page_config: nothing of the app's in its page by default: no message handler, no script of the host's, no
   // audio hook; a bridge only where the app asked for one, and no audio hook even then)
   WKWebViewConfiguration *c = [WKWebViewConfiguration new];
-  if (opts.bridge) {
-    MBPageSays *h = [MBPageSays new];
-    h.view = v;
-    [c.userContentController addScriptMessageHandler:h name:@"invar"];
-    [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kHostScript
-                                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                                               forMainFrameOnly:NO]];
-  }
-  // (its preload after the host's script, before any of its page's own, in every frame: it may keep invarHost.post
-  // for itself and take window.invarHost away)
-  if (preload.length) {
-    [c.userContentController addUserScript:[[WKUserScript alloc]
-                                                 initWithSource:preload
-                                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                                                               forMainFrameOnly:NO]];
-  }
+  browser_scripts(v, c.userContentController, opts.bridge, preload);
   // (a partition being deleted from the device: the run's store of it, never the one being deleted)
   BOOL keep = opts.persistent && partition.length && !browser_being_deleted(partition);
   if (opts.persistent && !keep) vlog(@"view %d: browser kept for the run alone (its partition being deleted)", vid);
   c.websiteDataStore = browser_store(partition, keep);
   c.defaultWebpagePreferences.allowsContentJavaScript = YES;
-  c.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+  // (windows no person set off: asked of the app too, where it asked to be and WebKit says which they are)
+  c.preferences.javaScriptCanOpenWindowsAutomatically = opts.windowOpen && wk_by_person_sel();
   if (@available(macOS 12.3, iOS 15.4, *)) {
     c.preferences.elementFullscreenEnabled = YES;
   }

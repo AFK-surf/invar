@@ -1,3 +1,4 @@
+import "hostapi"
 import "codec"
 import "collections"
 import "utf16"
@@ -804,4 +805,88 @@ pub fn Tester::browser_page_says(self : Tester, id : Int, text : String, origin?
   let age = match input_age_ms { Some(a) if a >= 0.0 => a, _ => -1.0 }
   fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("said", codec::Json::string(text)), ("origin", codec::Json::string(origin)), ("main_frame", codec::Json::boolean(main_frame.unwrap_or(true))), ("input_age_ms", codec::Json::number(age))])).stringify())
   g().wants_frame = true
+}
+
+///|
+/// Browser view `id`'s page asks for a window at `url` (`window.open`, `target="_blank"`), "" a blank one: `window_open`
+/// asked of it as its host asks. The id of the popup let open, for Tester::browser_follows and the rest (its `opened` told
+/// as the next frame begins, as by a host); None where none was. An address told to `leave` or stopped is as Tester::browser_follows has it, and so is every new window of a
+/// browser with no `window_open`, of one answered `Link`, and on a host with no popups.
+pub fn Tester::browser_opens_window(self : Tester, id : Int, url : String, gesture? : Bool, name? : String, size? : (Double, Double)) -> Option[Int] {
+  let gesture = gesture.unwrap_or(false)
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return None }
+  let at = if url == "" { "about:blank" } else { url }
+  let lower = utf16::to_lower(at)
+  let rule = if lower.starts_with("blob:http://") || lower.starts_with("blob:https://") { "go" } else { fake_browser_rule(at) }
+  if !b.window_open || rule != "go" || browser_in_zones(at, b.zones) {
+    self.browser_follows(id, at, new_window=true, user_gesture=gesture)
+    return None
+  }
+  f.view_ids += 1
+  let child = f.view_ids
+  let asked : Array[(String, codec::Json)] = [("url", codec::Json::string(url)), ("gesture", codec::Json::boolean(gesture))]
+  match name {
+    Some(n) => asked.push(("name", codec::Json::string(n)))
+    None => ()
+  }
+  match size {
+    Some((w, h)) => {
+      asked.push(("w", codec::Json::number(w)))
+      asked.push(("h", codec::Json::number(h)))
+    }
+    None => ()
+  }
+  let answer = hostapi::browser_popup_ask(id, child, codec::Json::object(collections::ordered_map_from_array(asked)).stringify())
+  f.wants = true
+  g().wants_frame = true
+  if answer == 2 {
+    self.browser_follows(id, at, new_window=true, user_gesture=gesture)
+    return None
+  }
+  if answer != 1 {
+    f.views.push("browser \{id} window none")
+    return None
+  }
+  f.views.push("browser \{id} window \{child} \{at}")
+  f.view_kinds.set(child, 5)
+  // (the same store and what its opener's page was given; what is the opener's own state not)
+  let set = FakeBrowserSettings::{ partition: b.partition, zones: b.zones, persistent: b.persistent, open_tab: b.open_tab, hover: false, download: b.download, download_ask: b.download_ask, dialog_ask: b.dialog_ask, media_ask: b.media_ask, background_playback: b.background_playback, muted: false, background: b.background, user_agent_app: b.user_agent_app, bridge: b.bridge, preload: b.preload, window_open: true }
+  f.browsers.set(child, fake_browser_new(at, set, b.persistent))
+  fake_site_push(f, child, "{\"popup_made\":true}")
+  Some(child)
+}
+
+///|
+/// Popup `id`'s page calls `window.close()`: heard as the next frame begins.
+pub fn Tester::browser_window_closes(self : Tester, id : Int) -> Unit {
+  fake_site_push(self.fake, id, "{\"popup_close\":true}")
+  g().wants_frame = true
+}
+
+///|
+/// Popup `id`'s host could not make its view, `why`: heard as the next frame begins.
+pub fn Tester::browser_window_fails(self : Tester, id : Int, why : String) -> Unit {
+  fake_site_push(self.fake, id, codec::Json::object(collections::ordered_map_from_array([("popup_failed", codec::Json::string(why))])).stringify())
+  g().wants_frame = true
+}
+
+///|
+/// The popups open from browser view `id` itself, oldest first.
+pub fn Tester::browser_popups(self : Tester, id : Int) -> Array[Int] {
+  let _ = self
+  for v in open_views {
+    if v.id == id {
+      return collections::arr_map(v.popups, fn(p) { p.id })
+    }
+  }
+  []
+}
+
+///|
+/// Whether the host opens browsers' popups (`browser_popup_supported`; it does unless said), for the browsers opened from
+/// now on.
+pub fn Tester::set_browser_popup_supported(self : Tester, on : Bool) -> Unit {
+  let _ = self
+  hostapi::set_browser_caps_hook(fn() { if on { 63 } else { 31 } })
 }

@@ -1,0 +1,406 @@
+import "collections"
+import "hostapi"
+import "signals"
+import "view"
+
+// The windows a browser's page opens (browser_popup.pion): asked of the app at once, a popup's `window.opener` flow from
+// a blank window to its closing itself, what closes with what and is told once, and what a popup takes from its opener.
+
+///|
+fn popup_why(why : PopupClosed) -> String {
+  match why {
+    ByPage => "page"
+    ByPerson => "person"
+    ByApp => "app"
+    WithOpener => "opener"
+    Failed(s) => "failed \{s}"
+    Unsupported => "unsupported"
+  }
+}
+
+///|
+/// A browser made by `make`, shown.
+fn popup_opener(make : () -> NativeView) -> (Tester, NativeView) {
+  let made : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v = make()
+    made.push(v)
+    native(root, v).width(200.0).height(120.0)
+  })
+  t.set_windows_in_process(true)
+  t.frame()
+  (t, made[0])
+}
+
+///|
+/// An app that lets every window open as a popup and notes each closed.
+fn popup_all(told : Array[String], views? : Array[NativeView]) -> (WindowRequest) -> WindowAnswer {
+  fn(r) {
+    let url = r.url
+    Popup(PopupSpec::new(
+      opened=fn(v) {
+        match views {
+          Some(all) => all.push(v)
+          None => ()
+        }
+      },
+      closed=fn(why) { told.push("\{url} \{popup_why(why)}") },
+    ))
+  }
+}
+
+test "browser popup: a sign-in opens blank, goes on to its address, says its word and closes itself" {
+  let told : Array[String] = []
+  let said : Array[String] = []
+  let left : Array[String] = []
+  let views : Array[NativeView] = []
+  let (t, v) = popup_opener(fn() { NativeView::browser("https://app.example/", partition="alice", leave_zones=["links.example"], leave=fn(u) { left.push(u) }, leave_gesture=fn(u, g) { left.push("\{u} \{g}") }, said=fn(w, o, _) { said.push("\{o} \{w}") }, window_open=popup_all(told, views=views)) })
+  guard t.browser_opens_window(v.id(), "", gesture=true) is Some(p) else { debug_assert(false, "opened"); return }
+  debug_assert(t.browser_popups(v.id()) == [p] && views.is_empty(), "one popup, the app given it once its host has it")
+  t.frame()
+  debug_assert(views.length() == 1 && views[0].id() == p, "given to the app")
+  debug_assert(t.browser_partition(p) == Some("alice") && t.browser_zones(p) == ["links.example"], "its opener's partition and zones")
+  // each navigation after goes by the same rule: an app's scheme and a zone are told to `leave`, the popup stays
+  t.browser_follows(p, "myapp://x")
+  t.browser_follows(p, "https://links.example/a", user_gesture=true)
+  t.browser_follows(p, "https://idp.example/authorize")
+  t.browser_page_says(p, "code")
+  t.frame()
+  debug_assert(left == ["myapp://x", "myapp://x false", "https://links.example/a", "https://links.example/a true"] && v.page_at().0 == "https://app.example/", "left: \{left.join(" ")}")
+  debug_assert(views[0].page_at().0 == "https://idp.example/authorize", "where it is: \{views[0].page_at().0}")
+  debug_assert(said == ["https://idp.example code"], "said: \{said.join(" ")}")
+  debug_assert(told.is_empty(), "still open")
+  t.browser_window_closes(p)
+  t.browser_window_closes(p)
+  t.frame()
+  t.frame()
+  debug_assert(told == ["about:blank page"], "told once: \{told.join(" ")}")
+  debug_assert(t.browser_popups(v.id()).is_empty() && t.browser_partition(p) is None, "gone")
+  views[0].close()
+  v.close()
+  t.frame()
+  debug_assert(told.length() == 1, "never again")
+  t.dispose()
+}
+
+test "browser popup: what is asked, and each answer" {
+  let asked : Array[String] = []
+  let tabs : Array[String] = []
+  let answer = signals::ref_new(0)
+  let (t, v) = popup_opener(fn() {
+    NativeView::browser("https://app.example/", open_tab=fn(u, g) { tabs.push("\{u} \{g}") }, window_open=fn(r) {
+      asked.push("\{r.url} \{r.gesture} \{r.name.unwrap_or("-")} \{r.w.unwrap_or(-1.0).to_int()}x\{r.h.unwrap_or(-1.0).to_int()} from \{r.from.id()}")
+      match answer.v {
+        0 => Deny
+        1 => WindowAnswer::Link
+        _ => System
+      }
+    })
+  })
+  let id = v.id()
+  debug_assert(t.browser_opens_window(id, "https://idp.example/", gesture=true, name="signin", size=(500.0, 600.0)) is None, "denied")
+  answer.v = 1
+  debug_assert(t.browser_opens_window(id, "https://docs.example/") is None, "a link")
+  answer.v = 2
+  debug_assert(t.browser_opens_window(id, "https://out.example/") is None && t.browser_opens_window(id, "") is None, "the system's")
+  t.frame()
+  debug_assert(asked == ["https://idp.example/ true signin 500x600 from \{id}", "https://docs.example/ false - -1x-1 from \{id}", "https://out.example/ false - -1x-1 from \{id}", "about:blank false - -1x-1 from \{id}"], "asked: \{asked.join(" | ")}")
+  debug_assert(tabs == ["https://docs.example/ false"], "a link as with no window_open: \{tabs.join(" ")}")
+  debug_assert(t.opened() == ["https://out.example/"], "the web address alone handed over: \{t.opened().join(" ")}")
+  // an app's scheme and what no page may open are never asked
+  t.browser_opens_window(id, "myapp://x")
+  t.browser_opens_window(id, "javascript:1")
+  debug_assert(asked.length() == 4, "not asked")
+  t.dispose()
+}
+
+test "browser popup: closing a browser closes its popups, the deepest first, each told once" {
+  let told : Array[String] = []
+  let views : Array[NativeView] = []
+  let (t, v) = popup_opener(fn() { NativeView::browser("https://app.example/", window_open=popup_all(told, views=views)) })
+  guard t.browser_opens_window(v.id(), "https://a.example/") is Some(a) else { debug_assert(false, "a"); return }
+  guard t.browser_opens_window(a, "https://b.example/") is Some(b) else { debug_assert(false, "b"); return }
+  guard t.browser_opens_window(v.id(), "https://c.example/") is Some(c) else { debug_assert(false, "c"); return }
+  debug_assert(t.browser_popups(v.id()) == [a, c] && t.browser_popups(a) == [b], "whose they are")
+  // the opener's page going on closes none
+  t.browser_follows(v.id(), "https://app.example/next")
+  t.frame()
+  debug_assert(told.is_empty(), "still open")
+  // a page closing its window as the app closes the browser: whichever is first, once
+  t.browser_window_closes(b)
+  v.close()
+  t.frame()
+  t.frame()
+  debug_assert(told == ["https://b.example/ opener", "https://a.example/ opener", "https://c.example/ opener"], "told: \{told.join(" | ")}")
+  let closes = collections::arr_filter(t.views(), fn(l) { l.starts_with("close ") })
+  debug_assert(closes == ["close \{b}", "close \{a}", "close \{c}", "close \{v.id()}"], "in order: \{closes.join(" | ")}")
+  t.dispose()
+}
+
+test "browser popup: close_popups closes all under a browser, not the browser" {
+  let told : Array[String] = []
+  let views : Array[NativeView] = []
+  let (t, v) = popup_opener(fn() { NativeView::browser("https://app.example/", window_open=popup_all(told, views=views)) })
+  v.close_popups()
+  t.frame()
+  debug_assert(told.is_empty(), "none open, nothing done")
+  guard t.browser_opens_window(v.id(), "https://a.example/") is Some(a) else { debug_assert(false, "a"); return }
+  guard t.browser_opens_window(a, "https://b.example/") is Some(b) else { debug_assert(false, "b"); return }
+  // (one its host is still making: what it says of it after is heard by no one)
+  guard t.browser_opens_window(v.id(), "https://c.example/") is Some(c) else { debug_assert(false, "c"); return }
+  v.close_popups()
+  t.browser_window_fails(c, "late")
+  t.browser_window_closes(a)
+  v.close_popups()
+  t.frame()
+  t.frame()
+  debug_assert(told == ["https://b.example/ app", "https://a.example/ app", "https://c.example/ app"], "told: \{told.join(" | ")}")
+  let closes = collections::arr_filter(t.views(), fn(l) { l.starts_with("close ") })
+  debug_assert(closes == ["close \{b}", "close \{a}", "close \{c}"], "in order, the browser open: \{closes.join(" | ")}")
+  // the browser goes on, and may open another
+  t.browser_follows(v.id(), "https://app.example/next")
+  t.frame()
+  debug_assert(v.page_at().0 == "https://app.example/next" && t.browser_opens_window(v.id(), "https://d.example/") is Some(_), "it goes on")
+  t.frame()
+  // a popup's own: those under it alone
+  t.browser_opens_window(views[0].id(), "https://e.example/")
+  views[0].close_popups()
+  t.frame()
+  debug_assert(told.length() == 4 && told[3] == "https://e.example/ app" && t.browser_popups(v.id()) == [views[0].id()], "those under it alone")
+  t.dispose()
+}
+
+test "browser popup: closed by the app, not made, and closed as the app is asked" {
+  let told : Array[String] = []
+  let views : Array[NativeView] = []
+  let (t, v) = popup_opener(fn() { NativeView::browser("https://app.example/", window_open=popup_all(told, views=views)) })
+  t.browser_opens_window(v.id(), "https://a.example/")
+  t.frame()
+  views[0].close()
+  views[0].close()
+  guard t.browser_opens_window(v.id(), "https://b.example/") is Some(b) else { debug_assert(false, "b"); return }
+  t.browser_window_fails(b, "no controller")
+  t.frame()
+  debug_assert(told == ["https://a.example/ app", "https://b.example/ failed no controller"], "told: \{told.join(" | ")}")
+  t.dispose()
+  // the browser closed in `window_open`: no popup, whatever the answer
+  let told2 : Array[String] = []
+  let (t2, v2) = popup_opener(fn() {
+    NativeView::browser("https://app.example/", window_open=fn(r) {
+      r.from.close()
+      Popup(PopupSpec::new(closed=fn(why) { told2.push(popup_why(why)) }))
+    })
+  })
+  debug_assert(t2.browser_opens_window(v2.id(), "https://a.example/") is None && told2.is_empty(), "none opened, none told closed")
+  t2.dispose()
+}
+
+test "browser popup: what the app sets in `opened` holds, before its window opens" {
+  let told : Array[String] = []
+  let windows : Array[Int] = []
+  let tester : Array[Tester] = []
+  let (t, v) = popup_opener(fn() {
+    NativeView::browser("https://app.example/", muted=true, window_open=fn(_) {
+      Popup(PopupSpec::new(
+        opened=fn(p) {
+          windows.push(tester[0].windows_framework().length())
+          p.set_muted(true)
+          p.set_background(0x102030FFL)
+          p.load("https://app.example/instead")
+        },
+        closed=fn(why) { told.push(popup_why(why)) },
+      ))
+    })
+  })
+  tester.push(t)
+  guard t.browser_opens_window(v.id(), "https://a.example/") is Some(p) else { debug_assert(false, "p"); return }
+  let muted = fn() { collections::arr_filter(t.views(), fn(l) { l == "mute \{p} 1" }).length() }
+  debug_assert(windows.is_empty() && muted() == 0, "not told as its page waits; its opener's mute not its own")
+  t.frame()
+  debug_assert(windows == [0], "told once, no window yet")
+  debug_assert(muted() == 1 && t.browser_background(p) == 0x102030FFL, "muted, its background as set")
+  debug_assert(collections::arr_any(t.views(), fn(l) { l == "site load \{p} https://app.example/instead" }), "sent on: \{t.views().join(" | ")}")
+  t.frame()
+  debug_assert(t.windows_framework().length() == 1 && windows.length() == 1 && told.is_empty(), "its window open")
+  t.dispose()
+}
+
+test "browser popup: closed in `opened`, no window opens, and its host's view goes" {
+  let told : Array[String] = []
+  let (t, v) = popup_opener(fn() {
+    NativeView::browser("https://app.example/", window_open=fn(_) { Popup(PopupSpec::new(opened=fn(p) { p.close() }, closed=fn(why) { told.push(popup_why(why)) })) })
+  })
+  guard t.browser_opens_window(v.id(), "https://a.example/") is Some(p) else { debug_assert(false, "p"); return }
+  t.frame()
+  t.frame()
+  debug_assert(told == ["app"] && t.browser_popups(v.id()).is_empty() && t.browser_partition(p) is None, "told: \{told.join(" ")}")
+  debug_assert(t.windows_framework().is_empty() && collections::arr_filter(t.views(), fn(l) { l == "close \{p}" }).length() == 1, "no window, its view closed once")
+  t.dispose()
+}
+
+test "browser popup: closed as its ask ends, its host makes no view" {
+  let told : Array[String] = []
+  let opened = signals::ref_new(0)
+  let (t, v) = popup_opener(fn() {
+    NativeView::browser("https://app.example/", window_open=fn(r) {
+      // (left for the end of what the app is in: after the answer, before its host has it)
+      after_frame_app(fn() { r.from.close_popups() })
+      Popup(PopupSpec::new(opened=fn(_) { opened.v += 1 }, closed=fn(why) { told.push(popup_why(why)) }))
+    })
+  })
+  debug_assert(t.browser_opens_window(v.id(), "https://a.example/") is None, "none for its page")
+  t.frame()
+  debug_assert(told == ["app"] && opened.v == 0 && t.browser_popups(v.id()).is_empty() && t.windows_framework().is_empty(), "told closed alone: \{told.join(" ")}")
+  t.dispose()
+}
+
+test "browser popup: its asks are answered through its opener, never another's" {
+  let asks : Array[Int] = []
+  let gone : Array[Int] = []
+  let dialogs : Array[Int] = []
+  let (t, v) = popup_opener(fn() {
+    NativeView::browser("https://app.example/", media_ask=fn(id, _, _, _) { asks.push(id) }, media_gone=fn(id) { gone.push(id) }, dialog_ask=fn(id, _, _, _, _, _) { dialogs.push(id) }, window_open=popup_all([]))
+  })
+  let id = v.id()
+  guard t.browser_opens_window(id, "https://idp.example/") is Some(p) else { debug_assert(false, "p"); return }
+  t.browser_asks_media(id, "https://app.example/", ["audio"])
+  t.browser_asks_media(p, "https://idp.example/", ["video"])
+  t.browser_asks_dialog(p, "confirm", "https://idp.example/", "ok?")
+  t.frame()
+  debug_assert(asks.length() == 2 && asks[0] != asks[1] && dialogs.length() == 1, "told apart")
+  let own = collections::arr_filter(asks, fn(a) { a < 0x40000000 })[0]
+  let other = collections::arr_filter(asks, fn(a) { a >= 0x40000000 })[0]
+  debug_assert(own == 1 && other != 0, "the opener's as its host has it: \{own} \{other}")
+  v.media_answer(other, true)
+  debug_assert(t.browser_media_answers(p) == [(1, true)] && t.browser_media_answers(id).is_empty(), "the popup's")
+  v.media_answer(other, false)
+  v.media_answer(own, false)
+  debug_assert(t.browser_media_answers(p).length() == 1 && t.browser_media_answers(id) == [(1, false)], "each once")
+  // an id of another kind answers nothing
+  v.media_answer(dialogs[0], true)
+  debug_assert(t.browser_media_answers(p).length() == 1 && t.browser_dialog_answers(p).is_empty(), "of its kind alone")
+  v.dialog_answer(dialogs[0], true)
+  debug_assert(t.browser_dialog_answers(p) == [(1, true, "")], "its dialog")
+  t.browser_asks_media(p, "https://idp.example/", ["video"])
+  t.frame()
+  t.browser_cancels_media(p)
+  t.frame()
+  debug_assert(gone == [asks[2]], "withdrawn under the id it was told")
+  t.dispose()
+}
+
+test "browser popup: a host with none says so, and asks of links all the same" {
+  let told : Array[String] = []
+  let asked : Array[String] = []
+  let link = signals::ref_new(false)
+  let t = Tester::tree(fn(_ : view::View) { })
+  t.set_browser_popup_supported(false)
+  debug_assert(!browser_popup_supported(), "none here")
+  let v = NativeView::browser("https://app.example/", window_open=fn(r) {
+    asked.push(r.url)
+    if link.v { WindowAnswer::Link } else { Popup(PopupSpec::new(closed=fn(why) { told.push(popup_why(why)) })) }
+  })
+  let id = v.id()
+  debug_assert(t.browser_opens_window(id, "https://a.example/") is None, "none")
+  t.frame()
+  debug_assert(told == ["unsupported"] && v.page_at().0 == "https://app.example/", "told, and nothing else opened")
+  link.v = true
+  t.browser_opens_window(id, "https://b.example/")
+  t.frame()
+  t.frame()
+  debug_assert(asked == ["https://a.example/", "https://b.example/"] && v.page_at().0 == "https://b.example/", "a link goes on in its view: \{v.page_at().0}")
+  v.close()
+  t.dispose()
+}
+
+test "browser popup: the app at work is not asked, and says so on its log" {
+  let asked : Array[String] = []
+  let (t, v) = popup_opener(fn() { NativeView::browser("https://app.example/", window_open=fn(r) {
+    asked.push(r.url)
+    Deny
+  }) })
+  let got = signals::ref_new(0)
+  view_event(fn() { got.v = hostapi::browser_popup_ask(v.id(), 99, "{\"url\":\"https://a.example/\",\"gesture\":true}") })
+  debug_assert(got.v == popup_unasked && asked.is_empty(), "not asked")
+  debug_assert(collections::arr_any(t.logs(), fn(l) { l.contains("while the app was at work") && !l.contains("a.example") }), "said, its address not")
+  debug_assert(hostapi::browser_popup_ask(v.id(), 99, "{\"url\":\"https://a.example/\"}") == popup_none && asked.length() == 1, "a Deny is another answer")
+  t.dispose()
+}
+
+test "browser popup: a browser with no window_open is as before" {
+  let (t, v) = popup_opener(fn() { NativeView::browser("https://app.example/") })
+  debug_assert(collections::arr_all(t.views(), fn(l) { !l.starts_with("browser \{v.id()} settings") }), "no settings told")
+  debug_assert(t.browser_opens_window(v.id(), "https://a.example/") is None, "no popup")
+  t.frame()
+  debug_assert(v.page_at().0 == "https://a.example/", "in its view: \{v.page_at().0}")
+  debug_assert(hostapi::browser_popup_ask(v.id(), 99, "{\"url\":\"https://a.example/\"}") == popup_none, "a host's ask opens none")
+  t.dispose()
+}
+
+test "browser popup: its window says whose page it is, and is the size asked, in reason" {
+  debug_assert(popup_address("https://accounts.example/signin?a=1#b") == ("https://", "accounts.example", "/signin?a=1#b"), "in three")
+  debug_assert(popup_address("http://127.0.0.1:8080/") == ("http://", "127.0.0.1:8080", ""), "a bare host and port")
+  debug_assert(popup_address("https://accounts.example@evil.example/x") == ("https://", "evil.example", "/x"), "a name before an @ is not where it is")
+  debug_assert(popup_address("https://a.example?to=https://b.example/@c") == ("https://", "a.example", "?to=https://b.example/@c"), "nor what follows")
+  debug_assert(popup_address("about:blank") == ("", "about:blank", ""), "blank")
+  let from = NativeView::browser("https://app.example/")
+  let asked = fn(w : Option[Double], h : Option[Double]) { WindowRequest::{ url: "https://a.example/", gesture: true, name: None, w: w, h: h, x: None, y: None, from: from } }
+  debug_assert(popup_size(PopupSpec::new(), asked(None, None), (0.0, 0.0)) == (popup_w, popup_h), "a sign-in page's")
+  debug_assert(popup_size(PopupSpec::new(), asked(Some(600.0), Some(700.0)), (1440.0, 900.0)) == (600.0, 700.0), "its page's")
+  debug_assert(popup_size(PopupSpec::new(w=400.0, h=500.0), asked(Some(600.0), Some(700.0)), (1440.0, 900.0)) == (400.0, 500.0), "the app's first")
+  debug_assert(popup_size(PopupSpec::new(), asked(Some(1.0), Some(99999.0)), (1440.0, 900.0)) == (popup_least_w, 900.0), "read, and on the screen")
+  from.close()
+}
+
+test "browser popup: its window opens beside its opener's, follows where it is, and closed by a person closes it" {
+  let told : Array[String] = []
+  let views : Array[NativeView] = []
+  let (t, v) = popup_opener(fn() { NativeView::browser("https://app.example/", window_open=popup_all(told, views=views)) })
+  guard t.browser_opens_window(v.id(), "", gesture=true, size=(480.0, 600.0)) is Some(p) else { debug_assert(false, "p"); return }
+  t.frame()
+  t.frame()
+  let open = t.windows_framework()
+  debug_assert(open.length() == 1 && open[0].1 == "browser_popup" && t.windows_beside().is_empty(), "the framework's window, not the app's")
+  let wid = open[0].0
+  debug_assert(t.window_title(wid=wid) == "about:blank", "blank: \{t.window_title(wid=wid)}")
+  t.browser_follows(p, "https://accounts.example/signin")
+  t.frame()
+  t.frame()
+  debug_assert(t.window_title(wid=wid) == "accounts.example", "whose page: \{t.window_title(wid=wid)}")
+  // the person closes it: its page's view too, told once, its opener as it was
+  t.close_window_beside(wid)
+  t.frame()
+  t.frame()
+  debug_assert(told == ["about:blank person"] && views[0].closed, "told: \{told.join(" | ")}")
+  debug_assert(t.windows_framework().is_empty() && t.browser_popups(v.id()).is_empty() && !v.closed, "gone, its opener open")
+  // closed by its page, by the app, with its opener: its window goes with it
+  t.browser_opens_window(v.id(), "https://a.example/")
+  t.browser_opens_window(v.id(), "https://b.example/")
+  guard t.browser_opens_window(v.id(), "https://c.example/") is Some(_) else { debug_assert(false, "c"); return }
+  t.frame()
+  t.frame()
+  debug_assert(t.windows_framework().length() == 3, "one each: \{t.windows_framework().length()}")
+  t.browser_window_closes(views[1].id())
+  views[2].close()
+  t.frame()
+  t.frame()
+  debug_assert(t.windows_framework().length() == 1, "two gone: \{t.windows_framework().length()}")
+  v.close()
+  t.frame()
+  t.frame()
+  debug_assert(t.windows_framework().is_empty(), "all gone")
+  debug_assert(told == ["about:blank person", "https://b.example/ app", "https://a.example/ page", "https://c.example/ opener"], "told: \{told.join(" | ")}")
+  t.dispose()
+}
+
+test "browser popup: closed before its window opened, none opens" {
+  let told : Array[String] = []
+  let views : Array[NativeView] = []
+  let (t, v) = popup_opener(fn() { NativeView::browser("https://app.example/", window_open=popup_all(told, views=views)) })
+  t.browser_opens_window(v.id(), "https://a.example/")
+  v.close_popups()
+  t.frame()
+  t.frame()
+  debug_assert(t.windows_framework().is_empty() && t.windows_beside().is_empty() && told == ["https://a.example/ app"], "none: \{told.join(" ")}")
+  t.dispose()
+}
