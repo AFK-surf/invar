@@ -354,6 +354,10 @@ struct BrowserCookieHooks {
   mut get_cookies_for_url : (String, Bool, String) -> Int
 }
 
+struct BrowserCapsHooks {
+  mut caps : () -> Int
+}
+
 struct DisplayCaptureHooks {
   mut supported : () -> Bool
   mut start : (Int, Int, Int, Int, Int) -> Int
@@ -506,6 +510,7 @@ struct SavedExtHooks {
   mut window_overlay_hooks : Option[WindowOverlayHooks]
   mut desktop_system_hooks : Option[DesktopSystemHooks]
   mut browser_cookie_hooks : Option[BrowserCookieHooks]
+  mut browser_caps_hooks : Option[BrowserCapsHooks]
   mut display_capture_hook : Option[DisplayCaptureHooks]
   mut midi_hooks : Option[MidiHooks]
   mut tilt_hooks : Option[TiltHooks]
@@ -523,6 +528,7 @@ let saved_ext : SavedExtHooks = SavedExtHooks::{
   window_overlay_hooks: None,
   desktop_system_hooks: None,
   browser_cookie_hooks: None,
+  browser_caps_hooks: None,
   display_capture_hook: None,
   midi_hooks: None,
   tilt_hooks: None,
@@ -1314,6 +1320,44 @@ pub fn restore_browser_cookie_hooks() -> Unit {
   browser_cookie_hooks.set_cookies_async = saved_browser_cookie_hooks.set_cookies_async
   browser_cookie_hooks.cookies_for_url_supported = saved_browser_cookie_hooks.cookies_for_url_supported
   browser_cookie_hooks.get_cookies_for_url = saved_browser_cookie_hooks.get_cookies_for_url
+}
+
+fn noop_browser_caps() -> Int {
+  0
+}
+
+let browser_caps_hooks : BrowserCapsHooks = BrowserCapsHooks::{ caps: noop_browser_caps }
+
+/// Installs native browser capability bitmask hook (`1` = focus events, `2` = fullscreen events).
+pub fn set_browser_caps_hook(caps : () -> Int) -> Unit {
+  browser_caps_hooks.caps = caps
+}
+
+/// Resets browser capability hook to no-op (called automatically by `set_host_ext`).
+pub fn reset_browser_caps_hook() -> Unit {
+  browser_caps_hooks.caps = noop_browser_caps
+}
+
+/// Saves the currently installed browser capability hook so a test harness can restore it after `set_host_ext`.
+pub fn save_browser_caps_hook() -> Unit {
+  saved_ext.browser_caps_hooks = Some(BrowserCapsHooks::{ caps: browser_caps_hooks.caps })
+}
+
+/// Restores the browser capability hook previously captured by `save_browser_caps_hook` (if any).
+pub fn restore_browser_caps_hook() -> Unit {
+  guard saved_ext.browser_caps_hooks is Some(saved) else { return }
+  saved_ext.browser_caps_hooks = None
+  browser_caps_hooks.caps = saved.caps
+}
+
+/// Whether the active host emits browser focus/blur callbacks (`on_focus`).
+pub fn browser_focus_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 1) != 0
+}
+
+/// Whether the active host emits browser fullscreen enter/exit callbacks (`on_fullscreen`).
+pub fn browser_fullscreen_event_supported() -> Bool {
+  ((browser_caps_hooks.caps)() & 2) != 0
 }
 
 fn noop_embed_capture_owner(_wid : Int, _hwnd : Ptr) -> Bool {
@@ -2384,6 +2428,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_window_overlay_hooks()
   reset_desktop_system_hooks()
   reset_browser_cookie_hooks()
+  reset_browser_caps_hook()
   reset_display_capture_hook()
   reset_render_log_hook()
   reset_backdrop_warp_hooks()
@@ -3913,6 +3958,40 @@ pub fn system_browser_cookies_set(json : String) -> Option[BrowserCookieSetResul
       })
     }
     _ => None
+  }
+}
+
+/// Classified failure kind for a browser view (`NativeView::page_error_kind`).
+#derive(Eq)
+pub enum BrowserErrorKind {
+  None
+  LoadFailed
+  RendererUnresponsive
+  RendererExited
+  BrowserExited
+}
+
+/// Wire string for a `BrowserErrorKind` (matching native host `"error_kind"` payloads).
+pub fn browser_error_kind_wire(kind : BrowserErrorKind) -> String {
+  match kind {
+    BrowserErrorKind::None => "none"
+    BrowserErrorKind::LoadFailed => "load_failed"
+    BrowserErrorKind::RendererUnresponsive => "renderer_unresponsive"
+    BrowserErrorKind::RendererExited => "renderer_exited"
+    BrowserErrorKind::BrowserExited => "browser_exited"
+  }
+}
+
+/// Parses a native host `"error_kind"` string alongside the companion `error` message so
+/// `page_error()` and `page_error_kind()` stay coherent across new and older hosts.
+pub fn browser_error_kind_from_wire(wire : String, error : String) -> BrowserErrorKind {
+  match wire {
+    "none" => if error == "" { BrowserErrorKind::None } else { BrowserErrorKind::LoadFailed }
+    "load_failed" => BrowserErrorKind::LoadFailed
+    "renderer_unresponsive" => BrowserErrorKind::RendererUnresponsive
+    "renderer_exited" => BrowserErrorKind::RendererExited
+    "browser_exited" => BrowserErrorKind::BrowserExited
+    _ => if error == "" { BrowserErrorKind::None } else { BrowserErrorKind::LoadFailed }
   }
 }
 

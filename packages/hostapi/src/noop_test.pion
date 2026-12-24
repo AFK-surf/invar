@@ -44,6 +44,7 @@ fn check_saved_callbacks(installed : Bool) -> Unit {
   debug_assert((browser_cookie_hooks.get_cookies)("", false) == code, "cookie")
   debug_assert((browser_cookie_hooks.cookies_for_url_supported)() == installed, "cookie_for_url_supported")
   debug_assert((browser_cookie_hooks.get_cookies_for_url)("", false, "") == code, "cookie_for_url")
+  debug_assert((browser_caps_hooks.caps)() == code, "browser_caps")
   debug_assert((display_capture_hooks.start)(0, 0, 0, 0, 0) == code, "capture")
   debug_assert((display_capture_hooks.supported)() == installed, "capture_supported")
   debug_assert((tilt_hooks.start)() == installed, "tilt")
@@ -70,6 +71,7 @@ test "all hook snapshots survive reset and can only be restored once" {
   browser_cookie_hooks.get_cookies = fn(_, _) { 7 }
   browser_cookie_hooks.cookies_for_url_supported = fn() { true }
   browser_cookie_hooks.get_cookies_for_url = fn(_, _, _) { 7 }
+  browser_caps_hooks.caps = fn() { 7 }
   display_capture_hooks.start = fn(_, _, _, _, _) { 7 }
   display_capture_hooks.supported = fn() { true }
   tilt_hooks.start = fn() { true }
@@ -83,6 +85,7 @@ test "all hook snapshots survive reset and can only be restored once" {
   save_window_overlay_hooks()
   save_desktop_system_hooks()
   save_browser_cookie_hooks()
+  save_browser_caps_hook()
   save_display_capture_hook()
   save_tilt_hooks()
   save_midi_hooks()
@@ -96,6 +99,7 @@ test "all hook snapshots survive reset and can only be restored once" {
     reset_window_overlay_hooks()
     reset_desktop_system_hooks()
     reset_browser_cookie_hooks()
+    reset_browser_caps_hook()
     reset_display_capture_hook()
     reset_tilt_hooks()
     reset_midi_hooks()
@@ -110,6 +114,7 @@ test "all hook snapshots survive reset and can only be restored once" {
     restore_window_overlay_hooks()
     restore_desktop_system_hooks()
     restore_browser_cookie_hooks()
+    restore_browser_caps_hook()
     restore_display_capture_hook()
     restore_tilt_hooks()
     restore_midi_hooks()

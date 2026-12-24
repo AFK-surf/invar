@@ -502,7 +502,8 @@ typedef struct View {
   char *html;  // a page's
   int html_len;
   char *start;  // a site's first path; a browser's first address
-  char *error;  // a browser's (kind 5): why its last page did not load (NULL none)
+  char *error;  // a browser's (kind 5): why its last page did not load (NULL none), and its kind as told
+  const char *error_kind;
   char *icon;   // a browser's (kind 5): validated http(s) favicon URL (NULL none)
   unsigned int icon_gen;
   // a browser's partition (its network session's: browser_session_of) and the zones it leaves by (leave_zones)
@@ -996,11 +997,14 @@ static int browser_addr_ok(const char *u) {
   return u && browser_rule_of(u, 0) == 'g' && g_ascii_strncasecmp(u, "about:", 6);
 }
 
-static void set_error(View *v, const char *why) {
+static void set_error_of(View *v, const char *why, const char *kind) {
   g_free(v->error);
   v->error = why && *why ? g_strdup(why) : NULL;
+  v->error_kind = v->error ? kind : NULL;
   mb_host_request_frame();
 }
+
+static void set_error(View *v, const char *why) { set_error_of(v, why, "load_failed"); }
 
 // whether a site's page may be at `u`: its own scheme's, or about:
 static int site_own(const char *u) {
@@ -1537,7 +1541,7 @@ static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
   if (v->kind == 5) {
     v->icon_gen++;
     set_icon(v, NULL);
-    set_error(v, "the page's process ended");
+    set_error_of(v, "the page's process ended", "renderer_exited");
     dismiss_dialogs(v, 1);
   }
 }
@@ -2558,6 +2562,8 @@ static void linux_cookie_enqueue(LinuxCookieOp *op) {
   }
 }
 
+int32_t mb_host_browser_caps(void) { return 0; }
+
 int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent) {
   for (int32_t i = 0; part_s && i < Moonbit_array_length(part_s); i++)
     if (part_s[i] < 0x20 || part_s[i] == 0x7f) return 0;
@@ -3460,6 +3466,7 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
     jquote(e, v->icon ? v->icon : "");
     g_string_append(e, ",\"error\":");
     jquote(e, v->error ? v->error : "");
+    g_string_append_printf(e, ",\"error_kind\":\"%s\"", v->error_kind ? v->error_kind : "none");
     // (in 0..1, none that is no number; written as JSON has it whatever the locale: GTK sets LC_NUMERIC, and a
     // decimal comma would make the whole state no JSON)
     double p = v->web && wk_progress ? wk_progress(v->web) : (v->loading ? 0.0 : 1.0);

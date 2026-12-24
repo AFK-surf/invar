@@ -2295,6 +2295,15 @@ static int touch_at(UINT32 id) {
 }
 // Whether a press on window `s` gives it the focus (SetFocus): not a non-activating embedded one (embed_flags.h).
 static int win_may_focus(const WinSlot *s) { return mb_embed_should_focus(s->is_embedded_child, s->embed_flags); }
+// The canvas of the window in place pressed at (x, y): the keys its own again, from a page or one about to take them.
+static void win_canvas_pressed(HWND h, double x, double y) {
+  if (!win_may_focus(ws)) return;
+  SetFocus(h);
+  mb_views_canvas_pressed(x, y);
+}
+static void win_canvas_pressed_at(HWND h, LPARAM lp) {
+  win_canvas_pressed(h, GET_X_LPARAM(lp) / ws->scale, (GET_Y_LPARAM(lp) - ws->top_inset_px) / ws->scale);
+}
 
 // 1: taken (the system makes no mouse of it)
 static int touch(HWND h, UINT msg, WPARAM wp) {
@@ -2329,7 +2338,7 @@ static int touch(HWND h, UINT msg, WPARAM wp) {
     }
     if (!ws->touch_first) {
       ws->touch_first = id;
-      if (win_may_focus(ws)) SetFocus(h);
+      win_canvas_pressed(h, x, y);
     }
     kind = 10;
   } else {
@@ -3305,7 +3314,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->canvas_hovered = 1;
       ws->mouse_captured_mask |= 1;
       SetCapture(h);
-      if (win_may_focus(ws)) SetFocus(h);
+      win_canvas_pressed_at(h, lp);
       pointer(0, lp);
       ws->has_drag_down_at = 0;
       return 0;
@@ -3343,7 +3352,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_RBUTTONDOWN:
       ws->canvas_hovered = 1;
-      if (win_may_focus(ws)) SetFocus(h);
+      win_canvas_pressed_at(h, lp);
       ws->right_down = 1;
       pointer_button(0, lp, 2);
       return 0;
@@ -3358,7 +3367,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->canvas_hovered = 1;
       ws->mouse_captured_mask |= 2;
       SetCapture(h);
-      if (win_may_focus(ws)) SetFocus(h);
+      win_canvas_pressed_at(h, lp);
       pointer_button(0, lp, 3);
       return 0;
     case WM_MBUTTONUP: {

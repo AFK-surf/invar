@@ -40,8 +40,12 @@ NSString *mb_ns_from_string(moonbit_string_t s) {
   return [NSString stringWithCharacters:s length:n];
 }
 moonbit_string_t mb_string_from_ns(NSString *s) {
-  (void)s;
-  return NULL;
+  static uint16_t *buf;
+  NSUInteger n = s ? s.length : 0;
+  buf = realloc(buf, (n + 1) * sizeof(uint16_t));
+  if (n) [s getCharacters:buf range:NSMakeRange(0, n)];
+  buf[n] = 0;
+  return (moonbit_string_t)buf;
 }
 moonbit_string_t moonbit_make_string_raw(int32_t n) {
   (void)n;
@@ -1134,6 +1138,17 @@ static void *dl_serve(void *arg) {
       (void)!write(c, nc, sizeof nc - 1);
     } else if (!strncmp(path, "/bin", 4)) {
       dl_reply(c, "application/x-invar-test-unknown", "", "secret");
+    } else if (!strncmp(path, "/held", 5)) {
+      // (never answered, its connection left open: a page asking for it goes on loading)
+      continue;
+    } else if (!strcmp(path, "/slow") || !strcmp(path, "/slow-app")) {
+      // (a page drawn and at work while one of its pictures never comes; the second gives itself another address)
+      snprintf(body, sizeof body, "<html><body><img src='/held.png'>%s</body></html>",
+               path[5] ? "<script>history.replaceState({},'','/app')</script>" : "");
+      dl_reply(c, "text/html", "", body);
+    } else if (!strcmp(path, "/redir")) {
+      static const char to[] = "HTTP/1.1 302 Found\r\nLocation: /two\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+      (void)!write(c, to, sizeof to - 1);
     } else if (!strcmp(path, "/bridge")) {
       // (a bridged browser's page: what it saw of the preload and of invarHost before any script of its own, said by
       // the preload's kept post; a frame of another origin (localhost, not 127.0.0.1) in it)
@@ -3046,6 +3061,245 @@ static void run_camera_races(void) {
   method_setImplementation(permit, was);
 }
 
+static NSDictionary *json_of(moonbit_string_t ms) {
+  NSString *s = mb_ns_from_string(ms);
+  return s ? [NSJSONSerialization JSONObjectWithData:[s dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+}
+
+// A port of this machine nothing listens on (one just let go of): a connection to it is refused at once. (One taken and
+// not listened on would do no such thing: macOS leaves the connection waiting.)
+static int refusing_port(void) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  socklen_t al = sizeof a;
+  if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) || getsockname(fd, (struct sockaddr *)&a, &al)) return 0;
+  close(fd);
+  return ntohs(a.sin_port);
+}
+
+static NSString *address_of(int32_t vid) { return json_of(mb_host_view_site_state(vid))[@"path"]; }
+
+// Browser `vid` told at `want` within `secs`, its state read all along as frames read it.
+static BOOL address_until(int32_t vid, NSString *want, double secs) {
+  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t < secs;) {
+    if ([address_of(vid) isEqualToString:want]) return YES;
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  fprintf(stderr, "  wanted %s, told %s\n", want.UTF8String, json_of(mb_host_view_site_state(vid)).description.UTF8String);
+  return NO;
+}
+
+// `secs` gone by with browser `vid` told at `want` at every frame of them.
+static BOOL address_stays(int32_t vid, NSString *want, double secs) {
+  for (CFAbsoluteTime t = CFAbsoluteTimeGetCurrent(); CFAbsoluteTimeGetCurrent() - t < secs;) {
+    if (![address_of(vid) isEqualToString:want]) {
+      fprintf(stderr, "  wanted %s kept, told %s\n", want.UTF8String,
+              json_of(mb_host_view_site_state(vid)).description.UTF8String);
+      return NO;
+    }
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  return YES;
+}
+
+// The address told is that of the document on screen, whatever its load or another navigation is at: with WebKit's own
+// committed address (macOS), and by the public rule every other system follows (`public_only`).
+static void run_browser_address(BOOL public_only) {
+  address_public_only = public_only;
+  int port = dl_server();
+  NSString *(^at)(NSString *) = ^(NSString *p) { return [NSString stringWithFormat:@"http://127.0.0.1:%d%@", port, p]; };
+  int32_t vid = mb_host_view_open(
+      5, u16([at(@"/one") stringByAppendingString:@"\n{\"partition\":\"\",\"leave_zones\":[\"zone.example\"]}"]));
+  MBNative *v = views[@(vid)];
+  CHECK(v != nil);
+  void (^js)(NSString *) = ^(NSString *code) { [v.web evaluateJavaScript:code completionHandler:nil]; };
+  void (^load)(NSString *) = ^(NSString *u) { mb_host_view_site_load(vid, u16(u)); };
+  CHECK([address_of(vid) isEqualToString:@""]);
+  CHECK(address_until(vid, at(@"/one"), 10));
+  js(@"history.pushState({},'','/pushed')");
+  CHECK(address_until(vid, at(@"/pushed"), 5));
+
+  // Committed and drawn, still loading: its address at once, not the page's before; its own changes too, then as its
+  // load is stopped.
+  load(at(@"/slow-app"));
+  CHECK([address_of(vid) isEqualToString:at(@"/pushed")]);
+  CHECK(address_until(vid, at(@"/app"), 5) && v.web.isLoading);
+  mb_host_view_control(vid, 12, 0);
+  CHECK(address_stays(vid, at(@"/app"), 0.2) && !v.web.isLoading);
+
+  // A load refused by policy (one of its zones, which WebKit tells the delegate nothing more of): the page stays, and
+  // its next changes are seen, whether it had loaded whole or loads still.
+  load(@"https://zone.example/x");
+  CHECK(address_stays(vid, at(@"/app"), 0.3));
+  js(@"location.hash='h'");
+  CHECK(address_until(vid, at(@"/app#h"), 5));
+  load(at(@"/slow"));
+  CHECK(address_until(vid, at(@"/slow"), 5) && v.web.isLoading);
+  load(@"https://zone.example/y");
+  CHECK(address_stays(vid, at(@"/slow"), 0.3) && v.web.isLoading);
+  js(@"history.replaceState({},'','/slow-2')");
+  CHECK(address_until(vid, at(@"/slow-2"), 5) && v.web.isLoading);
+
+  // Away from a page still loading by its own script, to one that never answers: never told before it commits; what the
+  // page calls itself meanwhile known once that is stopped (at once with WebKit's own word).
+  js(@"location.href='/held-page'");
+  CHECK(address_stays(vid, at(@"/slow-2"), 0.4));
+  js(@"history.pushState({},'','/slow-3')");
+  if (!public_only) CHECK(address_until(vid, at(@"/slow-3"), 5));
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
+  mb_host_view_control(vid, 12, 0);
+  CHECK(address_until(vid, at(@"/slow-3"), 5));
+
+  // A redirect: only where it ends. A load that fails: nothing. The history walked: as it commits.
+  load(at(@"/redir"));
+  for (int i = 0; i < 500 && ![address_of(vid) isEqualToString:at(@"/two")]; i++) {
+    CHECK([address_of(vid) isEqualToString:at(@"/slow-3")]);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+  }
+  CHECK([address_of(vid) isEqualToString:at(@"/two")]);
+  // (a refused connection, not a port WebKit itself lets nobody load, as 1: macOS 15 shows about:blank in its place, a
+  // document of its own and no error)
+  load([NSString stringWithFormat:@"http://127.0.0.1:%d/fail", refusing_port()]);
+  for (int i = 0; i < 250 && v.pageErrorKind != 1; i++) {
+    if (![address_of(vid) isEqualToString:at(@"/two")]) break;
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  }
+  CHECK(v.pageErrorKind == 1 && address_stays(vid, at(@"/two"), 0.3));
+  js(@"history.pushState({},'','/three')");
+  CHECK(address_until(vid, at(@"/three"), 5));
+  mb_host_view_control(vid, 5, 0);
+  CHECK(address_until(vid, at(@"/two"), 5));
+  // Its process gone: still where it was.
+  [v webViewWebContentProcessDidTerminate:v.web];
+  CHECK([address_of(vid) isEqualToString:at(@"/two")]);
+  mb_host_view_close(vid);
+  address_public_only = NO;
+}
+
+// Fullscreen left while another window draws: back in its own window's root, not in the one in place; its window closed
+// meanwhile: in none.
+static void run_browser_fullscreen_windows(void) {
+  PView *mine = mb_views_root_of(7, NSMakeRect(0, 0, 400, 300)), *other = mb_views_root_of(8, NSMakeRect(0, 0, 400, 300));
+  mb_views_use(7);
+  int32_t vid = mb_host_view_open(5, u16(@"https://example.invalid/start"));
+  MBNative *v = views[@(vid)];
+  mb_host_view_place(vid, 10, 10, 200, 150, 10, 10, 210, 160, 0, 0, 0, 0, 1);
+  CHECK(v.wid == 7 && v.box.superview == mine);
+  v.browserFullscreen = YES;
+  mb_views_use(8);
+  [v webViewWebContentProcessDidTerminate:v.web];
+  CHECK(!v.browserFullscreen && v.wid == 7 && v.box.superview == mine && !v.box.hidden);
+
+  v.browserFullscreen = YES;
+  mb_views_forget(7);
+  mb_views_use(8);
+  [v webViewWebContentProcessDidTerminate:v.web];
+  CHECK(!v.browserFullscreen && v.wid == -1 && v.box.superview == nil && v.box.hidden && other.subviews.count == 0);
+  // (placed again by the app, in the window it says: shown there)
+  mb_host_view_place(vid, 10, 10, 200, 150, 10, 10, 210, 160, 0, 0, 0, 0, 1);
+  CHECK(v.wid == 8 && v.box.superview == other && !v.box.hidden);
+  mb_host_view_close(vid);
+  mb_views_forget(8);
+  mb_views_use(0);
+}
+
+static void run_browser_focus_fullscreen_error(void) {
+  mb_views_forget(8);
+  CHECK((mb_host_browser_caps() & 1) != 0);
+  if (@available(macOS 13.0, *)) CHECK((mb_host_browser_caps() & 2) != 0);
+
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                            styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  w.releasedWhenClosed = NO;
+  NSView *root = mb_views_root_of(8, NSMakeRect(0, 0, 400, 300));
+  [w.contentView addSubview:root];
+  mb_views_use(8);
+  [w makeKeyAndOrderFront:nil];
+
+  int32_t vid = mb_host_view_open(5, u16(@"https://example.invalid/start"));
+  CHECK(vid > 0);
+  MBNative *v = views[@(vid)];
+  CHECK(v != nil);
+  // Before first commit: error_kind is "none" and committed path is empty (not provisional URL).
+  NSDictionary *st0 = json_of(mb_host_view_site_state(vid));
+  CHECK([st0[@"error"] isEqualToString:@""] && [st0[@"error_kind"] isEqualToString:@"none"]);
+  CHECK([st0[@"path"] isEqualToString:@""]);
+
+  // Call focus() before placement: queued as pendingFocus, applied once placed visible.
+  mb_host_view_control(vid, 40, 0);
+  CHECK(v.pendingFocus);
+  mb_host_view_place(vid, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 1);
+  CHECK(!v.pendingFocus);
+  CHECK(v.box.window == w);
+
+  // A press on the window's canvas lets go of a focus still queued; so does the app's own focus come to a field.
+  NSEvent *press = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(390, 5) modifierFlags:0
+                                     timestamp:0 windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1
+                                      pressure:1];
+  v.pendingFocus = YES;
+  mb_views_note_input(8, press);
+  CHECK(!v.pendingFocus);
+  v.pendingFocus = YES;
+  mb_host_view_control(vid, 40, 1);
+  CHECK(!v.pendingFocus);
+
+  // Simulate committed load and verify provisional bad load does NOT overwrite committedURL.
+  [v.web loadHTMLString:@"<title>one</title>" baseURL:[NSURL URLWithString:@"https://example.invalid/one"]];
+  CHECK(address_until(vid, @"https://example.invalid/one", 3));
+  // Same-document pushState updates committedURL once finished/not provisional.
+  __block BOOL pushed = NO;
+  [v.web evaluateJavaScript:@"history.pushState({}, '', '/two');" completionHandler:^(id r, NSError *e) {
+    (void)r; (void)e; pushed = YES;
+  }];
+  for (int i = 0; i < 100 && !pushed; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+  NSDictionary *st1 = json_of(mb_host_view_site_state(vid));
+  CHECK([st1[@"path"] isEqualToString:@"https://example.invalid/two"]);
+
+  // Provisional navigation start does NOT change committedURL.
+  mb_host_view_site_load(vid, u16(@"http://127.0.0.1:1/fail"));
+  NSDictionary *st_prov = json_of(mb_host_view_site_state(vid));
+  CHECK([st_prov[@"path"] isEqualToString:@"https://example.invalid/two"]);
+  // Error + error_kind update atomically (LoadFailed and RendererExited).
+  [v setBrowserError:@"offline" kind:1];
+  NSDictionary *st_lf = json_of(mb_host_view_site_state(vid));
+  CHECK([st_lf[@"error"] isEqualToString:@"offline"] && [st_lf[@"error_kind"] isEqualToString:@"load_failed"]);
+  [v webViewWebContentProcessDidTerminate:v.web];
+  NSDictionary *st_re = json_of(mb_host_view_site_state(vid));
+  CHECK([st_re[@"error"] isEqualToString:@"the page's process ended"] &&
+        [st_re[@"error_kind"] isEqualToString:@"renderer_exited"]);
+
+  // Fullscreen defer/restore: placement updates during fullscreen are cached and applied only on exit.
+  mb_host_view_place(vid, 10, 12, 200, 150, 0, 0, 200, 150, 12, 12, 12, 12, 1);
+  CGRect pre_fs = v.content.frame;
+  v.browserFullscreen = YES;
+  mb_host_view_place(vid, 20, 24, 300, 220, 5, 6, 305, 226, 8, 8, 8, 8, 1);
+  CHECK(NSEqualRects(v.content.frame, pre_fs) && v.fullscreenNeedsRestore);
+  // Renderer termination while fullscreen clears the latch, restores cached geometry, and emits fullscreen:false.
+  [v.said removeAllObjects];
+  [v webViewWebContentProcessDidTerminate:v.web];
+  CHECK(!v.browserFullscreen && !v.fullscreenNeedsRestore);
+  CHECK(fabs(v.content.frame.size.width - 300.0) < 0.5 && fabs(v.content.frame.size.height - 220.0) < 0.5);
+  CHECK(fabs(v.box.frame.origin.x - 5.0) < 0.5 && fabs(v.box.frame.origin.y - 6.0) < 0.5);
+  CHECK(v.said.count == 1 && [v.said[0] containsString:@"\"fullscreen\":false"]);
+  CHECK(v.box.window == w);
+
+  // Hidden focus() is a no-op and emits no focus:true callback.
+  mb_host_view_place(vid, 0, 0, 320, 240, 0, 0, 320, 240, 0, 0, 0, 0, 0);
+  [v.said removeAllObjects];
+  mb_host_view_control(vid, 40, 0);
+  CHECK(!v.pendingFocus && v.said.count == 0);
+
+  // Close removes focus observers and emits no callback afterwards.
+  mb_host_view_close(vid);
+  CHECK(v.closed && v.watchedWindow == nil);
+  [w close];
+  mb_views_forget(8);
+  mb_views_use(0);
+}
+
 int main(void) {
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
@@ -3061,6 +3315,10 @@ int main(void) {
     run_browser_downloads();
     run_browser_bridge();
     run_browser_set_cookies();
+    run_browser_focus_fullscreen_error();
+    run_browser_address(NO);
+    run_browser_address(YES);
+    run_browser_fullscreen_windows();
     run_native_view_backing();
     run_browser_dialogs();
     run_site_media_and_input();

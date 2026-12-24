@@ -260,7 +260,16 @@ struct View {
   bool loaded = false, failed = false, closed = false, told = false, loading = true;
   std::string html;    // a page's
   std::wstring start;  // a site's first path; a browser's first address
-  std::wstring error;  // a browser's (kind 5): why its last page did not load (empty: none)
+  std::wstring error;          // a browser's (kind 5): why its last page did not load (empty: none)
+  int error_kind = 0;          // 0 none, 1 load_failed, 2 renderer_unresponsive, 3 renderer_exited, 4 browser_exited
+  std::wstring committed_url;  // a browser's (kind 5): the address of the document on screen (browser_settle_url)
+  UINT64 content_nav = 0;      // the navigation whose document is on screen, and whether that is an error page of the
+  bool content_error = false;  // browser's own (its address one that did not load: ContentLoading)
+  bool browser_focused = false;
+  bool browser_fullscreen = false;
+  bool pending_focus = false;
+  EventRegistrationToken got_focus_tok = {}, lost_focus_tok = {}, fs_tok = {}, src_tok = {};
+  bool got_focus_watched = false, lost_focus_watched = false, fs_watched = false, src_watched = false;
   std::wstring icon;   // a browser's (kind 5): validated http(s) favicon URL from ICoreWebView2_15 (empty: none)
   // a browser's partition and the zones it leaves by (leave_zones); the profile it was given as it was opened and the
   // generation of its partition then (browser_gen_of: a partition dropped before its web view is made, it is made
@@ -752,10 +761,88 @@ static void tell(View *v, int state) {
 static void release_view_visuals(View *v);
 static bool create_view_visuals(View *v);
 
+static const wchar_t *browser_error_kind_name(int kind) {
+  switch (kind) {
+    case 1: return L"load_failed";
+    case 2: return L"renderer_unresponsive";
+    case 3: return L"renderer_exited";
+    case 4: return L"browser_exited";
+    default: return L"none";
+  }
+}
+
+static void set_browser_error(View *v, const std::wstring &msg, int kind) {
+  v->error = msg;
+  v->error_kind = msg.empty() ? 0 : kind;
+}
+
+// The address of the document on screen (page_at), the one place it is taken: `Source` at the moments it is that
+// document's: its content begins to load (it has committed), it changes its own address, its load is over. An error page
+// of the browser's own keeps the address before it, as the blank page a web view starts on has none.
+static void browser_settle_url(View *v) {
+  if (!v || v->kind != 5 || v->closed || !v->web || v->content_error) return;
+  LPWSTR uri = NULL;
+  if (SUCCEEDED(v->web->get_Source(&uri)) && uri && *uri && _wcsnicmp(uri, L"chrome-error://", 15) != 0 &&
+      (!v->committed_url.empty() || _wcsicmp(uri, L"about:blank") != 0)) {
+    v->committed_url = uri;
+  }
+  CoTaskMemFree(uri);
+  mb_host_request_frame();
+}
+
+// What a browser had going as its page's process ended, told over: its fullscreen, and with the browser's own process
+// (no controller left to say it) its focus.
+static void browser_page_gone(View *v, bool browser_process) {
+  if (v->browser_fullscreen) {
+    v->browser_fullscreen = false;
+    said_push(v, L"{\"fullscreen\":false}");
+  }
+  if (browser_process && v->browser_focused) {
+    v->browser_focused = false;
+    said_push(v, L"{\"focus\":false}");
+  }
+}
+
+// The keys go to `to` (NULL: the app's canvas): a focus still queued for any other browser is let go of.
+static void browser_focus_elsewhere(const View *to) {
+  for (auto &kv : views)
+    if (kv.second != to) kv.second->pending_focus = false;
+}
+
+static bool win_is_visible(int wid);
+
+static bool browser_is_visible_now(const View *v) {
+  return v && !v->closed && v->wid >= 0 && v->shown && v->placed && win_is_visible(v->wid);
+}
+
+static void browser_clear_unresponsive(View *v) {
+  if (v && v->kind == 5 && !v->closed && v->error_kind == 2) {
+    set_browser_error(v, L"", 0);
+    mb_host_request_frame();
+  }
+}
+
+static void browser_try_apply_pending_focus(View *v) {
+  if (!v || v->kind != 5 || v->closed || !v->pending_focus) return;
+  if (v->placed && !browser_is_visible_now(v)) {
+    v->pending_focus = false;
+    return;
+  }
+  if (v->ctl && browser_is_visible_now(v)) {
+    v->pending_focus = false;
+    if (mb_app_may_focus()) v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+  }
+}
+
 static void fail(View *v, const char *why, HRESULT hr) {
   // (a browser's: why, said in its state, its load over: not a page left loading)
   if (v->kind == 5 && !v->closed) {
-    if (v->error.empty()) v->error.assign(why, why + strlen(why));
+    if (v->error.empty()) {
+      std::wstring w(why, why + strlen(why));
+      set_browser_error(v, w, 1);
+    } else if (v->error_kind == 0) {
+      v->error_kind = 1;
+    }
     v->loading = false;
     mb_host_request_frame();
   }
@@ -1019,8 +1106,10 @@ static void apply_visibility(View *v) {
       v->ctl->put_IsVisible(TRUE);
       v->is_visible = true;
     }
+    browser_try_apply_pending_focus(v);
     return;
   }
+  if (v->placed && v->pending_focus) v->pending_focus = false;
   clear_hover_view(v);
   if (captured == v->vid) {
     captured = 0;
@@ -1438,7 +1527,7 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
     if (rule == 'l') leave_by(v, u.c_str(), gesture);
     if (!ok && have_nav) v->nav_gestures.erase(nav);
     if (!ok) vlog("view %d: browser navigation to a %s address stopped", v->vid, rule == 'f' ? "file" : "refused");
-    else v->error.clear();
+    else set_browser_error(v, L"", 0);
   } else if (v->kind == 3) {
     // (an unbridged site's: about: only about:blank and about:srcdoc, and blob:)
     ok = v->unbridged ? site_unbridged_url_ok(u.c_str()) : about || !path_of(u.c_str(), kSite).empty();
@@ -1554,7 +1643,14 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
       tell(v, 1);
     }
     if (v->kind == 5) {
-      v->error.clear();
+      set_browser_error(v, L"", 0);
+      // (as a rule settled since its content began; a document shown again whole from the history begins none, and an
+      // empty answer with an error status is drawn as the browser's own page at the address asked for)
+      UINT64 nav = 0;
+      if (ok || (SUCCEEDED(a->get_NavigationId(&nav)) && nav == v->content_nav)) {
+        v->content_error = false;
+        browser_settle_url(v);
+      }
       sync_win_icon(v);
     }
     if (v->loaded) {
@@ -1574,7 +1670,7 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   // a browser's: said (offline, a certificate refused, a host not found), the view kept for the next
   if (v->kind == 5) {
     v->icon.clear();
-    v->error = web_error_words(st);
+    set_browser_error(v, web_error_words(st), 1);
     vlog("view %d: browser page failed: %s", v->vid, utf8(v->error.c_str()).c_str());
     tell(v, 1);
     apply_visibility(v);
@@ -2184,11 +2280,88 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                                &tok);
   }
   if (v->kind == 5) {
+    // (a document's own change of its address: pushState, a hash. A new document's comes here before it is known to be
+    // an error page: ContentLoading's to say)
+    if (SUCCEEDED(v->web->add_SourceChanged(
+            Callback<ICoreWebView2SourceChangedEventHandler>(
+                [vid](ICoreWebView2 *, ICoreWebView2SourceChangedEventArgs *args) -> HRESULT {
+                  View *v = find(vid);
+                  if (!v || v->closed) return S_OK;
+                  BOOL is_new = TRUE;
+                  if (args) args->get_IsNewDocument(&is_new);
+                  if (!is_new) browser_settle_url(v);
+                  browser_clear_unresponsive(v);
+                  mb_host_request_frame();
+                  return S_OK;
+                })
+                .Get(),
+            &v->src_tok))) {
+      v->src_watched = true;
+    }
+    if (SUCCEEDED(v->ctl->add_GotFocus(
+            Callback<ICoreWebView2FocusChangedEventHandler>(
+                [vid](ICoreWebView2Controller *, IUnknown *) -> HRESULT {
+                  View *v = find(vid);
+                  if (!v || v->closed) return S_OK;
+                  browser_focus_elsewhere(v);
+                  if (!v->browser_focused) {
+                    v->browser_focused = true;
+                    said_push(v, L"{\"focus\":true}");
+                    mb_host_request_frame();
+                  }
+                  return S_OK;
+                })
+                .Get(),
+            &v->got_focus_tok))) {
+      v->got_focus_watched = true;
+    }
+    if (SUCCEEDED(v->ctl->add_LostFocus(
+            Callback<ICoreWebView2FocusChangedEventHandler>(
+                [vid](ICoreWebView2Controller *, IUnknown *) -> HRESULT {
+                  View *v = find(vid);
+                  if (!v || v->closed) return S_OK;
+                  if (v->browser_focused) {
+                    v->browser_focused = false;
+                    said_push(v, L"{\"focus\":false}");
+                    mb_host_request_frame();
+                  }
+                  return S_OK;
+                })
+                .Get(),
+            &v->lost_focus_tok))) {
+      v->lost_focus_watched = true;
+    }
+    // HTML element fullscreen transitions stay in-place; the app resizes the view.
+    if (SUCCEEDED(v->web->add_ContainsFullScreenElementChanged(
+            Callback<ICoreWebView2ContainsFullScreenElementChangedEventHandler>(
+                [vid](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
+                  View *v = find(vid);
+                  if (!v || v->closed || !sender) return S_OK;
+                  BOOL fs = FALSE;
+                  if (SUCCEEDED(sender->get_ContainsFullScreenElement(&fs))) {
+                    bool on = fs != FALSE;
+                    if (on != v->browser_fullscreen) {
+                      v->browser_fullscreen = on;
+                      said_push(v, on ? L"{\"fullscreen\":true}" : L"{\"fullscreen\":false}");
+                      mb_host_request_frame();
+                    }
+                  }
+                  return S_OK;
+                })
+                .Get(),
+            &v->fs_tok))) {
+      v->fs_watched = true;
+    }
     // (a browser's load's steps: its content coming, its document read; a new document cancels pending media prompts)
     v->web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
-                                   [vid](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *) -> HRESULT {
+                                   [vid](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *a) -> HRESULT {
                                      View *v = find(vid);
                                      if (v && !v->closed) {
+                                       BOOL error_page = FALSE;
+                                       if (a) a->get_IsErrorPage(&error_page), a->get_NavigationId(&v->content_nav);
+                                       v->content_error = error_page != FALSE;
+                                       browser_settle_url(v);
+                                       browser_clear_unresponsive(v);
                                        dismiss_dialogs(v, true);
                                        deny_pending_media(v, true);
                                        if (!v->icon.empty()) {
@@ -2205,6 +2378,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
       w2->add_DOMContentLoaded(Callback<ICoreWebView2DOMContentLoadedEventHandler>(
                                    [vid](ICoreWebView2 *, ICoreWebView2DOMContentLoadedEventArgs *) -> HRESULT {
                                      View *v = find(vid);
+                                     browser_clear_unresponsive(v);
                                      if (v && v->loading && v->progress < 0.8) v->progress = 0.8, mb_host_request_frame();
                                      return S_OK;
                                    }).Get(),
@@ -2242,7 +2416,8 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                              }).Get(),
                              &tok);
   v->web->add_DocumentTitleChanged(
-      Callback<ICoreWebView2DocumentTitleChangedEventHandler>([](ICoreWebView2 *, IUnknown *) -> HRESULT {
+      Callback<ICoreWebView2DocumentTitleChangedEventHandler>([vid](ICoreWebView2 *, IUnknown *) -> HRESULT {
+        browser_clear_unresponsive(find(vid));
         mb_host_request_frame();
         return S_OK;
       }).Get(),
@@ -2276,13 +2451,18 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ||
                   kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
                 bv->icon.clear();
-                bv->error = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED ? L"the page's process ended"
-                                                                                          : L"the page stopped answering";
+                if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
+                  browser_page_gone(bv, false);
+                  set_browser_error(bv, L"the page's process ended", 3);
+                } else {
+                  set_browser_error(bv, L"the page stopped answering", 2);
+                }
                 bv->loading = false;
                 mb_host_request_frame();
               } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
                 bv->icon.clear();
-                bv->error = L"the browser's process ended: close the view and open it again";
+                browser_page_gone(bv, true);
+                set_browser_error(bv, L"the browser's process ended: close the view and open it again", 4);
                 bv->loaded = false;
                 fail(bv, "the browser's process ended", E_FAIL);
               }
@@ -2314,6 +2494,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   }
   vlog("view %d: web view made", vid);
   if (win_test_on_made) win_test_on_made(vid);
+  browser_try_apply_pending_focus(v);
   // (its first page asked for once its document-start scripts are in: at once where it asked for none)
   gate_act(v, mb_bridge_gate_arm(&v->gate));
 }
@@ -3272,6 +3453,23 @@ extern "C" void mb_host_view_close(int32_t vid) {
     ComPtr<ICoreWebView2_15> w15;
     if (SUCCEEDED(v->web.As(&w15)) && w15) w15->remove_FaviconChanged(v->fav_tok);
     v->fav_watched = false;
+  }
+  v->pending_focus = false;
+  if (v->src_watched && v->web) {
+    v->web->remove_SourceChanged(v->src_tok);
+    v->src_watched = false;
+  }
+  if (v->fs_watched && v->web) {
+    v->web->remove_ContainsFullScreenElementChanged(v->fs_tok);
+    v->fs_watched = false;
+  }
+  if (v->got_focus_watched && v->ctl) {
+    v->ctl->remove_GotFocus(v->got_focus_tok);
+    v->got_focus_watched = false;
+  }
+  if (v->lost_focus_watched && v->ctl) {
+    v->ctl->remove_LostFocus(v->lost_focus_tok);
+    v->lost_focus_watched = false;
   }
   deny_pending_media(v, false);
   if (v->kind == 5 && v->opts.persistent && v->ctl) {
@@ -5003,6 +5201,10 @@ static void grab_page(View *v) {
   }
 }
 
+extern "C" int32_t mb_host_browser_caps(void) {
+  return 3;  // bit 1: focus events (GotFocus/LostFocus); bit 2: fullscreen events (ContainsFullScreenElementChanged)
+}
+
 extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
   View *v = find(vid);
   if (v && v->kind == 1) {
@@ -5027,6 +5229,26 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
     if (value > 0) {
       v->zoom = value;
       if (v->ctl) v->ctl->put_ZoomFactor(value);
+    }
+    return;
+  }
+  if (v->kind == 5 && op == 40) {
+    if (v->closed) return;
+    // (the app's own focus moved to something it draws: a request still queued is let go of)
+    if (value != 0.0) {
+      v->pending_focus = false;
+      return;
+    }
+    browser_focus_elsewhere(v);
+    if (v->placed && !browser_is_visible_now(v)) {
+      v->pending_focus = false;
+      return;
+    }
+    if (!v->ctl) {
+      v->pending_focus = true;
+    } else if (browser_is_visible_now(v)) {
+      v->pending_focus = false;
+      if (mb_app_may_focus()) v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
     return;
   }
@@ -5310,12 +5532,12 @@ extern "C" void mb_host_view_site_end(int32_t vid, int32_t req, moonbit_string_t
 extern "C" moonbit_string_t mb_host_view_site_state(int32_t vid) {
   View *v = find(vid);
   if (!v || (v->kind != 3 && v->kind != 5)) return moonbit_make_string_raw(0);
-  std::wstring path = v->start, title;
+  std::wstring path = v->kind == 5 ? v->committed_url : v->start, title;
   BOOL back = FALSE, fwd = FALSE;
   if (v->web) {
     LPWSTR uri = NULL, t = NULL;
-    if (SUCCEEDED(v->web->get_Source(&uri)) && uri && *uri) {
-      std::wstring p = v->kind == 5 ? std::wstring() : path_of(uri, kSite);
+    if (v->kind == 3 && SUCCEEDED(v->web->get_Source(&uri)) && uri && *uri) {
+      std::wstring p = path_of(uri, kSite);
       path = p.empty() ? std::wstring(uri) : p;
     }
     if (SUCCEEDED(v->web->get_DocumentTitle(&t)) && t) title = t;
@@ -5339,6 +5561,8 @@ extern "C" moonbit_string_t mb_host_view_site_state(int32_t vid) {
     jstr(e, v->icon.c_str());
     e += L",\"error\":";
     jstr(e, v->error.c_str());
+    e += L",\"error_kind\":";
+    jstr(e, browser_error_kind_name(v->error_kind));
     // (in 0..1, none that is no number, in ten-thousandths: written as JSON has it whatever the locale's decimal
     // point)
     double pr = v->loading ? v->progress : 1.0;
@@ -5364,7 +5588,7 @@ extern "C" void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
       vlog("view %d: browser refused a load", vid);
       return;
     }
-    v->error.clear();
+    set_browser_error(v, L"", 0);
     // (none made yet, or its first page held for its document-start scripts: asked for as its first)
     if (!v->web || !v->gate.fired) {
       v->start = u;
@@ -5530,7 +5754,10 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
     captured = v->vid;
     captured_buttons |= mb_views_button_of(msg, wp);
     // (not on a non-activating embedded surface: the press the page's, the keys left where the host has them)
-    if (mb_app_may_focus()) v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    if (mb_app_may_focus()) {
+      browser_focus_elsewhere(v);
+      v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    }
   } else if (captured && (msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP || msg == WM_XBUTTONUP)) {
     captured_buttons &= ~mb_views_button_of(msg, wp);
     if (!(GET_KEYSTATE_WPARAM(wp) & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2))) {
@@ -5540,6 +5767,21 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
     }
   }
   return 1;
+}
+
+// The canvas pressed at (x, y) of the window in place, and given the keys: a focus still queued for a browser is let go
+// of, unless the press is where that browser is about to show (none there yet to take it).
+extern "C" void mb_views_canvas_pressed(double x, double y) {
+  const View *on = NULL;
+  for (auto &kv : views) {
+    const View *v = kv.second;
+    if (!v->pending_focus || v->comp || v->wid != mb_app_wid() || !v->shown || !v->placed || covered_at(kv.second, x, y))
+      continue;
+    if (x >= fmax(v->cx0, v->x) && x < fmin(v->cx1, v->x + v->w) && y >= fmax(v->cy0, v->y) &&
+        y < fmin(v->cy1, v->y + v->h))
+      on = v;
+  }
+  browser_focus_elsewhere(on);
 }
 
 extern "C" void mb_views_capture_lost(void) {

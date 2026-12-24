@@ -73,6 +73,7 @@ pub struct NativeView {
   priv mut title : String
   priv mut icon : String
   priv mut error : String
+  priv mut error_kind : hostapi::BrowserErrorKind
   priv mut refused : String
   priv mut scale : Double
   priv mut told_zoom : Double
@@ -114,6 +115,12 @@ pub struct NativeView {
   priv mut told_background : Int64
   priv mut told_bg_p3 : Bool
   priv mut find_told : String
+  priv on_focus : Option[(Bool) -> Unit]
+  priv on_fullscreen : Option[(Bool) -> Unit]
+  priv mut focused : Bool
+  // (`focus()` asked and the focus not moved to anything of the app's since: its host may have it queued still)
+  priv mut focus_asked : Bool
+  priv mut fullscreen : Bool
   priv zones : Array[String]
   // a camera's (kind 6): whether it shows the front camera (mirrored, as a selfie is) rather than the back one (a
   // signal: its paint reads it, so a turn draws the hole's picture mirrored or not again where nothing else reads it)
@@ -267,7 +274,7 @@ fn ensure_native_view_hooks() -> Unit {
 }
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], on_focus? : Option[(Bool) -> Unit], on_fullscreen? : Option[(Bool) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
   ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
@@ -305,6 +312,11 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     told_background: background,
     told_bg_p3: color::is_p3(background) && hostapi::color_gamut_requested(),
     find_told: "",
+    on_focus: on_focus.unwrap_or(None),
+    on_fullscreen: on_fullscreen.unwrap_or(None),
+    focused: false,
+    focus_asked: false,
+    fullscreen: false,
     zones: [],
     front: signals::signal(kind == hostapi::view_kind_camera && arg == hostapi::view_camera_arg(true)),
     luma_asked: false,
@@ -334,6 +346,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     title: "",
     icon: "",
     error: "",
+    error_kind: hostapi::BrowserErrorKind::None,
     refused: refused,
     scale: 1.0,
     told_zoom: 1.0,
@@ -873,10 +886,31 @@ fn site_start_ok(start : String) -> Bool {
 ///   so that no iframe's words are told as its main frame's: an iframe's dropped), its origin always `"null"`:
 ///   WebKitGTK 6.0's script messages say neither the frame nor the origin of the document that sent them.
 /// Any script in a frame of that origin can post as well (a frame's origin is the line of trust, not its scripts).
+/// `on_focus`, where given, reports keyboard focus transitions (`true` gained, `false` lost) on the UI thread with
+/// duplicate states suppressed and no callbacks after `close()`. Calling `NativeView::focus()` while hidden or closed
+/// is a no-op and emits no callback; calling it while visible before the underlying web view finishes creating queues
+/// the focus request until ready (cancelled if focus moves elsewhere, another browser, a press on the app's canvas or a
+/// field of the app's taking the focus, or the view hides/closes). Supported on Windows
+/// (WebView2) and macOS (`WKWebView`); on iOS `focus()` invokes `becomeFirstResponder` best-effort while `on_focus`
+/// callbacks are unsupported (`browser_focus_supported()` is `false`).
+/// `on_fullscreen`, where given, reports HTML element fullscreen enter/exit transitions on the UI thread with
+/// duplicate states suppressed and no callbacks after `close()`. On Windows (WebView2), the view remains in-place and
+/// the app resizes it itself; on macOS 13+ / iOS 16+ (`WKWebView`, `elementFullscreenEnabled = YES` by default),
+/// WebKit moves the view into its own system fullscreen window (replacing it with a placeholder in the app hierarchy),
+/// so apps do **not** need to resize it on Apple platforms. If a renderer or browser process exits while fullscreen,
+/// a single `false` exit notification is emitted while live; on explicit `close()`, no callback fires and the owner
+/// must restore its own layout.
+/// `page_at()`'s URL is that of the document on screen, from its commit (its other resources may load still) and through
+/// its own same-document changes (`pushState`, a hash), never that of a navigation under way or an optimistic `load()`
+/// write; one that fails, is stopped or refused changes nothing. (On iOS an address the old document gives itself while
+/// another navigation is under way shows once that navigation is over.) It starts as `""` until the first commit
+/// (callers using `page_at()` as an address bar should keep the requested URL separately if they want to display it
+/// pre-commit). Initial implicit `about:blank` before the first real commit is ignored on Windows; Linux and Android
+/// navigation reporting is unchanged.
 /// With either given, `script` runs in its main frame as in a page's (`script`, its order, waiting for the page
 /// there): where neither is, `script` still runs nothing. Nothing else of the app's is added: no audio hook, no other
 /// handler.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit) -> NativeView {
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, on_focus? : (Bool) -> Unit, on_fullscreen? : (Bool) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -903,7 +937,7 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     leave_gesture(u, gesture)
   }
   let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload }
-  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path=url, open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, background=background, bridged=bridged)
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path="", open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, on_focus=on_focus, on_fullscreen=on_fullscreen, background=background, bridged=bridged)
   for z in leave_zones {
     v.zones.push(z)
   }
@@ -1456,6 +1490,19 @@ pub use hostapi::BrowserCookieForUrlResult
 pub use hostapi::BrowserCookieItemStatus
 pub use hostapi::BrowserCookieItemResult
 pub use hostapi::BrowserCookieSetResult
+pub use hostapi::BrowserErrorKind
+
+///|
+/// Whether the active host emits browser focus/blur callbacks (`on_focus`).
+pub fn browser_focus_supported() -> Bool {
+  hostapi::browser_focus_supported()
+}
+
+///|
+/// Whether the active host emits browser fullscreen enter/exit callbacks (`on_fullscreen`).
+pub fn browser_fullscreen_event_supported() -> Bool {
+  hostapi::browser_fullscreen_event_supported()
+}
 
 ///|
 /// Injects HTTP cookies into the native browser (`NativeView::browser`) partition store for
@@ -1979,8 +2026,10 @@ pub fn NativeView::load(self : NativeView, path : String) -> Unit {
   }
   if self.id != 0 && !self.closed {
     self.navigates()
-    self.path = path
-    self.page_told.set(self.page_told.untracked() + 1)
+    if self.kind != 5 {
+      self.path = path
+      self.page_told.set(self.page_told.untracked() + 1)
+    }
     h_view_site_load(self.id, path)
   }
 }
@@ -2024,6 +2073,47 @@ pub fn NativeView::page_at(self : NativeView) -> (String, Bool, Bool, Bool, Stri
 pub fn NativeView::page_icon(self : NativeView) -> String {
   self.page_told.get()
   self.icon
+}
+
+///|
+/// Moves keyboard focus into a browser view when visible (`view_control` op `40`). No-op (with no `on_focus` callback)
+/// while hidden or closed; if called while visible before WebView2 creation completes, the request is queued and run
+/// once created unless cancelled by hide, close, or the focus moving elsewhere meanwhile: another browser, a press on
+/// the app's canvas, a field or control of the app's taking the focus.
+pub fn NativeView::focus(self : NativeView) -> Unit {
+  if self.kind == 5 && self.id != 0 && !self.closed {
+    self.focus_asked = true
+    h_view_control(self.id, hostapi::view_op_browser_focus, 0.0)
+  }
+}
+
+///|
+/// The app's focus came to something it draws (Ctx::focus_moved: a field pressed, Tab, the app's own word): a
+/// `NativeView::focus` still queued by its host (its web view not made yet) is let go of, so that it does not take the
+/// keys from there once it could be done.
+fn browser_focus_let_go() -> Unit {
+  for v in open_views {
+    if v.focus_asked {
+      v.focus_asked = false
+      h_view_control(v.id, hostapi::view_op_browser_focus, 1.0)
+    }
+  }
+}
+
+///|
+/// Classified failure kind for a browser's last error, updated atomically with `page_error()` on `page_told`.
+/// Client-side URL refusals (`browser_url_allowed`) report `LoadFailed`. Every host with browsers tells `LoadFailed`
+/// and `RendererExited`; `RendererUnresponsive` and `BrowserExited` come from Windows (WebView2) alone: on macOS, iOS,
+/// Linux and Android a page that hangs is not reported, and a browser process of its own that ends is no event of
+/// theirs. `RendererUnresponsive` is cleared by the page's next sign of life (a navigation, a new address or title, its
+/// document read): WebView2 does not say that a page answers again, so one that recovers without any of these keeps it.
+pub fn NativeView::page_error_kind(self : NativeView) -> hostapi::BrowserErrorKind {
+  self.page_told.get()
+  if self.refused != "" {
+    hostapi::BrowserErrorKind::LoadFailed
+  } else {
+    self.error_kind
+  }
 }
 
 ///|
@@ -3373,6 +3463,36 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         }
         continue
       }
+      // (a browser's keyboard focus transition: deduped, UI thread, never after close)
+      .Object(m) if v.kind == 5 && m.contains("focus") => {
+        match m.get("focus") {
+          Option::Some(.True) => if !v.closed && !v.focused {
+            v.focused = true
+            match v.on_focus { Some(f) => f(true), Option::None => () }
+          }
+          Option::Some(.False) => if !v.closed && v.focused {
+            v.focused = false
+            match v.on_focus { Some(f) => f(false), Option::None => () }
+          }
+          _ => ()
+        }
+        continue
+      }
+      // (a browser's HTML element fullscreen transition: deduped, UI thread, never after close)
+      .Object(m) if v.kind == 5 && m.contains("fullscreen") => {
+        match m.get("fullscreen") {
+          Option::Some(.True) => if !v.closed && !v.fullscreen {
+            v.fullscreen = true
+            match v.on_fullscreen { Some(f) => f(true), Option::None => () }
+          }
+          Option::Some(.False) => if !v.closed && v.fullscreen {
+            v.fullscreen = false
+            match v.on_fullscreen { Some(f) => f(false), Option::None => () }
+          }
+          _ => ()
+        }
+        continue
+      }
       // (the link the pointer is over, told as it changes: "" none)
       .Object(m) if v.kind == 5 && m.contains("hover") => {
         let u = str("hover")
@@ -3444,9 +3564,9 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     match (match codec::parse_json(st) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) => {
         let flag = fn(k : String) { m.get(k) is Option::Some(.True) }
-        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.progress)
+        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.progress)
         match m.get("path") {
-          Option::Some(String(p)) if p != "" => v.path = p
+          Option::Some(String(p)) if v.kind == 5 || p != "" => v.path = p
           _ => ()
         }
         v.keeps_cookies = flag("cookies")
@@ -3467,17 +3587,26 @@ fn NativeView::take_site(self : NativeView) -> Unit {
           v.icon = if ic == "" || (utf16::len(ic) <= 2048 && browser_url_allowed(ic)) { ic } else { "" }
           _ => ()
         }
-        // (a browser's: why its last page did not load, as its host says it; an address refused here (`refused`) is
-        // the app's own, kept apart till it asks to go elsewhere)
-        match m.get("error") {
-          Option::Some(String(e)) if v.kind == 5 => v.error = e
-          _ => ()
+        // (a browser's error message and classified error kind updated together so page_error() and
+        // page_error_kind() never expose an intermediate mismatch; refused client-side errors stay apart)
+        if v.kind == 5 {
+          match (m.get("error"), m.get("error_kind")) {
+            (Option::Some(String(e)), Option::Some(String(ek))) => {
+              v.error = e
+              v.error_kind = hostapi::browser_error_kind_from_wire(ek, e)
+            }
+            (Option::Some(String(e)), _) => {
+              v.error = e
+              v.error_kind = if e == "" { hostapi::BrowserErrorKind::None } else { hostapi::BrowserErrorKind::LoadFailed }
+            }
+            _ => ()
+          }
         }
         if v.kind == 5 && v.refused != "" && was.0 != v.path {
           v.refused = ""
           v.page_told.set(v.page_told.untracked() + 1)
         }
-        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.progress) {
+        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.progress) {
           g().read_changed("view \{v.id}'s page (where it is, its title, whether it loads)")
           v.page_told.set(v.page_told.untracked() + 1)
         }

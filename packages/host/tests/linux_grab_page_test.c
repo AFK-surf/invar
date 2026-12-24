@@ -247,6 +247,8 @@ static const char *fake_get_uri(void *web) {
   return "https://example.com/";
 }
 static void fake_web_noop(void *web) { (void)web; }
+static const char *fake_get_title(void *web) { (void)web; return ""; }
+static gboolean fake_no(void *web) { (void)web; return FALSE; }
 
 // A browser's (kind 5) rule for where its page may go, the app's addresses (http(s) only), and no script of the app's
 // run in its page.
@@ -303,6 +305,22 @@ static void test_browser(void) {
   assert(v->error && !strcmp(v->error, "Connection refused"));
   on_load(NULL, WK_LOAD_FINISHED, GINT_TO_POINTER(8500));
   assert(v->error == NULL);
+  // its kind told with it, in the one state: a load that failed, a page's process that ended, none once cleared
+  wk.webkit_web_view_get_title = fake_get_title;
+  wk.webkit_web_view_can_go_back = wk.webkit_web_view_can_go_forward = fake_no;
+  struct { int gone; const char *kind; } told[] = {{0, "load_failed"}, {1, "renderer_exited"}, {-1, "none"}};
+  for (int i = 0; i < 3; i++) {
+    if (told[i].gone == 0) on_load_failed(NULL, 0, "https://example.com/", refused, GINT_TO_POINTER(8500));
+    else if (told[i].gone == 1) on_web_gone(NULL, 0, GINT_TO_POINTER(8500));
+    else set_error(v, NULL);
+    char want[64];
+    snprintf(want, sizeof want, "\"error_kind\":\"%s\"", told[i].kind);
+    moonbit_string_t st = mb_host_view_site_state(8500);
+    char *json = g_utf16_to_utf8((const gunichar2 *)st, Moonbit_array_length(st), NULL, NULL, NULL);
+    assert(json && strstr(json, want));
+    g_free(json);
+    g_free((uint32_t *)st - 2);
+  }
   g_error_free(refused);
   // the app asking it to go again: what failed is past
   set_error(v, "x");

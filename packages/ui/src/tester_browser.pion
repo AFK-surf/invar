@@ -148,15 +148,72 @@ pub fn Tester::browser_user_agent_app(self : Tester, id : Int) -> String {
 }
 
 ///|
-/// Browser view `id`'s page did not load, its host says why (offline, a certificate refused, …).
-pub fn Tester::browser_fails(self : Tester, id : Int, error : String) -> Unit {
+/// Browser view `id`'s page did not load (or its renderer/browser exited), its host says why and its classified kind.
+pub fn Tester::browser_fails(self : Tester, id : Int, error : String, kind? : hostapi::BrowserErrorKind) -> Unit {
   let f = self.fake
   guard f.browsers.get(id) is Some(b) else { return }
   b.loading = false
   b.icon = ""
   b.error = error
+  b.error_kind = match kind {
+    Some(k) => hostapi::browser_error_kind_wire(k)
+    Option::None => if error == "" { "none" } else { "load_failed" }
+  }
   f.wants = true
   g().wants_frame = true
+}
+
+///|
+/// Clears browser view `id`'s error and error kind (e.g. when an unresponsive renderer recovers).
+pub fn Tester::browser_recovers(self : Tester, id : Int) -> Unit {
+  self.browser_fails(id, "", kind=hostapi::BrowserErrorKind::None)
+}
+
+///|
+/// Simulates a focus transition callback from browser view `id`'s host.
+pub fn Tester::browser_set_focus(self : Tester, id : Int, focused : Bool) -> Unit {
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return }
+  b.focused = focused
+  let q = match f.site_of.get(id) {
+    Some(xs) => xs
+    Option::None => {
+      let xs : Array[String] = []
+      f.site_of.set(id, xs)
+      xs
+    }
+  }
+  q.push(if focused { "{\"focus\":true}" } else { "{\"focus\":false}" })
+  f.wants = true
+  g().wants_frame = true
+}
+
+///|
+/// Simulates an HTML element fullscreen transition callback from browser view `id`'s host.
+pub fn Tester::browser_set_fullscreen(self : Tester, id : Int, active : Bool) -> Unit {
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return }
+  b.fullscreen = active
+  let q = match f.site_of.get(id) {
+    Some(xs) => xs
+    Option::None => {
+      let xs : Array[String] = []
+      f.site_of.set(id, xs)
+      xs
+    }
+  }
+  q.push(if active { "{\"fullscreen\":true}" } else { "{\"fullscreen\":false}" })
+  f.wants = true
+  g().wants_frame = true
+}
+
+///|
+/// How many times browser view `id` actually received `focus()` while shown (excluding hidden no-ops).
+pub fn Tester::browser_focus_calls(self : Tester, id : Int) -> Int {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.focus_calls
+    Option::None => 0
+  }
 }
 
 ///|
