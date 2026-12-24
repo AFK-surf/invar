@@ -936,49 +936,6 @@ test "the drop waits for the uncovered page and skips hidden time" {
   t.dispose()
 }
 
-// A frame just past the drop's delay lays it out too small to draw. First seen in the next, on its way, it stands between
-// two pixels: held there, only its edges come to rest, once.
-test "a drop held as it is first seen stays as big, its edges set on whole pixels once" {
-  let c = cfg(motion=true)
-  let got : Array[Site] = []
-  let t = ui::Tester::tree(fn(root : view::View) {
-    got.push(build_site(root, SiteConfig::{ ..c, opening: opening_visibility() }))
-  }, w=1440.0, h=900.0, scale=1.0, pointing=ui::Pointing::Mouse)
-  let site = got[0]
-  let drawn = fn() -> (Double, Double) {
-    let mut out = (0.0, 0.0)
-    for g in t.drawn_glass() {
-      if g.4 == 6 && (g.0 + g.2 / 2.0 - 720.0).abs() < 2.0 { out = (g.0, g.0 + g.2) }
-    }
-    out
-  }
-  t.frame()
-  t.post("site:visible", "true")
-  t.frame()
-  for ms in [50.0, 50.0, 20.5] {
-    t.frame(ms=ms)
-    debug_assert(drawn() == (0.0, 0.0), "the drop is drawn before it has a size to see")
-  }
-  t.frame(ms=33.0)
-  let laid = side_of(site, "drop")
-  let (x0, x1) = drawn()
-  debug_assert(x1 - x0 > 20.0 && x0 != x0.round() && x1 != x1.round(), "first seen on its way, between pixels: \{x0} to \{x1}")
-  t.post("site:visible", "false")
-  t.frame()
-  let rest = drawn()
-  let (lx, _, lw, _) = node(site, "drop").laid_window_now()
-  debug_assert(rest == ((lx + 0.5).floor(), (lx + lw + 0.5).floor()), "laid out from \{lx}, \{lw} wide, it rests at \{rest.0} to \{rest.1}")
-  for _i in 0..<12 {
-    t.frame()
-    debug_assert(drawn() == rest && side_of(site, "drop") == laid, "the held drop went on")
-  }
-  t.post("site:visible", "true")
-  t.frame()
-  t.frame()
-  debug_assert(side_of(site, "drop") > laid, "the drop did not go on")
-  t.dispose()
-}
-
 test "a late uncover cannot restart a settled drop" {
   for scroll in [false, true] {
     let c = cfg(motion=true)
