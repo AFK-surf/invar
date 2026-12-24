@@ -9,6 +9,9 @@
                                               linux_native=true|false
                                                                   whether an input of the Linux native host check
                                                                   (scripts/check-linux-host.sh) is touched
+                                              linux_update_kill=true|false
+                                                                  whether an input of linux-update-kill
+                                                                  (scripts/check-linux-update-kill.sh) is touched
                                               gles_render=true|false
                                                                   whether an input of gles_render_test is touched
                                               static_wire=true|false
@@ -47,7 +50,7 @@
                                             invoked by linux-static-js-java and linux_grab_page_test, and
                                             cross-checks ci-main-reuse.py
 
-linux-gate gates linux-x86_64, linux-native, linux-web-android, and linux-static-js-java on pull requests.
+linux-gate gates linux-x86_64, linux-native, linux-update-kill, linux-web-android, and linux-static-js-java on pull requests.
 linux-native is skipped on a pull request only when linux_native is false AND main's native host cache holds this
 exact NATIVE_HASH (main built all the test binaries); when linux-native runs it passes --skip-gles if gles_render
 is false. native_incremental gates scripts/test-native-incremental.sh inside linux-web-android (on pull requests
@@ -105,6 +108,38 @@ LINUX_NATIVE_EXTRA = (
     "scripts/ci-linux-relevant.py",
     ".github/workflows/ci.yml",
 )
+# The inputs of linux-update-kill (scripts/check-linux-update-kill.sh): the test program and the headers it reads, the
+# slot updater it builds with its path dependencies (the self-test walks both) and the toolchain that builds them.
+LINUX_UPDATE_KILL = (
+    ".github/workflows/ci.yml",
+    "scripts/ci-linux-relevant.py",
+    "scripts/ci-main-reuse.py",
+    "pion.lock",
+    "scripts/check-linux-update-kill.sh",
+    "scripts/ci-install-linux-deps.sh",
+    "scripts/ci-fetch-pion-prebuilt.sh",
+    "scripts/ci-bootstrap-pion-linux.sh",
+    "packages/host/tests/linux_updater_test.c",
+    "packages/host/tests/linux_kill_step.c",
+    "packages/host/compat/**",
+    "packages/host/native/invar_env.h",
+    "packages/host/native/linux_closing.h",
+    "packages/host/native/linux_slot_path.h",
+    "packages/host/native/linux_soup.h",
+    "packages/host/native/linux_spawn_env.h",
+    "packages/host/native/linux_update.h",
+    "packages/host/native/mini_json.h",
+    "packages/host/native/relaunch_argv.h",
+    "packages/host/native/update_delta.h",
+    "packages/updater_cli/**",
+    "packages/updater_sys/pion.toml",
+    "packages/updater_sys/src/**",
+    "packages/updater_sys/native/updater_sys.*",
+    "packages/updater_sys/native/updater_sys_posix.c",
+    "packages/codec/**",
+    "packages/collections/**",
+)
+LINUX_UPDATE_KILL_ROOTS = ("packages/host/tests/linux_updater_test.c", "packages/host/tests/linux_kill_step.c")
 # The inputs of gles_render_test (a standalone C program: it links no libinvar_host_linux.a): its source, the GLES
 # renderer and every local header they include (the self-test proves the closure is covered), linux_render.c (which
 # drives the same renderer and shares MESA_SHADER_HASH with it), corner.sl (corner_sl.h is made from it), the compat
@@ -421,6 +456,10 @@ def needs_linux_native(path):
     return (hashed(path, LINUX_NATIVE_HASH) or match(path, LINUX_NATIVE_EXTRA)) and not match(path, ("**/*.md",))
 
 
+def needs_linux_update_kill(path):
+    return match(path, LINUX_UPDATE_KILL) and not match(path, ("**/*.md",))
+
+
 def needs_gles_render(path):
     return match(path, GLES_RENDER) and not match(path, ("**/*.md",))
 
@@ -496,6 +535,7 @@ def decide(paths):
     static_android_java = any(needs_static_android_java(p) for p in paths)
     return {
         "linux_native": bool(hits),
+        "linux_update_kill": any(needs_linux_update_kill(p) for p in paths),
         "gles_render": any(needs_gles_render(p) for p in paths),
         "static_wire": static_wire,
         "static_web_js": static_web_js,
@@ -536,6 +576,7 @@ def _decision(count, paths, failopen):
             "count": count,
             "failopen": " ".join(failopen.split()),
             "linux_native": True,
+            "linux_update_kill": True,
             "gles_render": True,
             "static_wire": True,
             "static_web_js": True,
@@ -557,6 +598,7 @@ def format_decision(d):
         f"count={d['count']}",
         f"failopen={d['failopen']}",
         f"linux_native={b(d['linux_native'])}",
+        f"linux_update_kill={b(d['linux_update_kill'])}",
         f"gles_render={b(d['gles_render'])}",
         f"static_wire={b(d['static_wire'])}",
         f"static_web_js={b(d['static_web_js'])}",
@@ -937,6 +979,10 @@ SELF_TEST = {
     "packages/host/compat/moonbit.h": (True, True, False, False, True, True, True),
     "packages/host/compat/pion_mb_compat.c": (True, True, False, False, True, True, True),
     "scripts/check-linux-host.sh": (True, True, False, False, False, True, False),
+    "scripts/check-linux-update-kill.sh": (False, False, False, False, False, True, True),
+    "packages/updater_cli/src/commands.pion": (False, False, False, False, False, True, True),
+    "packages/updater_sys/native/updater_sys_posix.c": (False, False, False, False, False, True, True),
+    "packages/updater_sys/native/updater_sys_win.c": (False, False, False, False, False, True, True),
     "scripts/ci-linux-mesa-env.sh": (True, True, False, False, False, True, False),
     "scripts/ci-linux-relevant.py": (True, True, True, True, True, True, True),
     ".github/workflows/ci.yml": (True, True, True, True, True, True, True),
@@ -1366,6 +1412,25 @@ def self_test(root):
             if needs_static_wire(p) or needs_static_web_js(p) or needs_static_android_java(p):
                 if not mod.path_invalidates_job("linux-static-js-java", "ci.yml", p):
                     bad.append(f"ci-main-reuse drift: {p} triggers linux-static-js-java PR scope but not main reuse")
+        for p in LINUX_UPDATE_KILL:
+            p = p.replace("**", "src/a.pion").replace("*", "c")
+            if not mod.path_invalidates_job("linux-update-kill", "ci.yml", p):
+                bad.append(f"ci-main-reuse drift: {p} triggers linux-update-kill PR scope but not main reuse")
+    # linux-update-kill: every header its test program reads and every path dependency of the updater it builds.
+    kill_files, unresolved = include_closure(root, LINUX_UPDATE_KILL_ROOTS, ("packages/host/compat", "packages/host/native"))
+    for rel, name in unresolved:
+        bad.append(f"update-kill include closure: {rel} includes \"{name}\", which resolves to no file")
+    kill_deps, kill_missing = pion_dep_closure(root, ["packages/updater_cli"])
+    if kill_missing or len(kill_deps) < 4 or len(kill_files) < 8:
+        bad.append(f"update-kill closure: {kill_deps}, missing {kill_missing}; {kill_files}")
+    for p in [*kill_files, *(d + f for d in kill_deps for f in ("/pion.toml", "/src/a.pion"))]:
+        if not decide([p])["linux_update_kill"]:
+            bad.append(f"update-kill closure: {p} does not trigger linux_update_kill")
+    for p in ("packages/host/native/gles_render.h", "packages/ui/src/app.pion", "packages/updater_sys/native/updater_sys_win.c"):
+        if decide([p])["linux_update_kill"]:
+            bad.append(f"{p} triggers linux_update_kill")
+    if not pr_files_decision("[]")["linux_update_kill"]:
+        bad.append("an empty file list fails open without linux_update_kill")
     # Automated dependency closure guard: none of the 8 linux-web-android roots (nor the web-app
     # scaffold template generated by `scripts/invar` for `test-invar-cli.sh --only-web`; E012/E013
     # are additionally covered by `ci.yml`'s `linux-x86_64` `invar audit --json --require-reactive`)

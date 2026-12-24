@@ -356,6 +356,86 @@ fn slot_exe_path(root : String, build : Int64, rel_exe : String) -> String {
   join_path(join_path(join_path(root, "releases"), build.to_string()), rel_exe)
 }
 
+/// A slot whose program is there to be run.
+fn slot_usable(root : String, build : Int64, rel_exe : String) -> Bool {
+  build > 0L && updater_sys::is_exec(slot_exe_path(root, build, rel_exe))
+}
+
+/// `stage-slot` puts a build in the place of the same build with two renames. Ended between them, the slot is not
+/// there and the copy it had is, as `<build>.replaced-<pid>`: that one put back. Under the updater's lock only: no
+/// `stage-slot` is between the two then.
+fn restore_replaced_slot(root : String, build : Int64, rel_exe : String) -> Bool {
+  let releases = join_path(root, "releases")
+  let slot = join_path(releases, build.to_string())
+  if build <= 0L || updater_sys::exists(slot) {
+    return false
+  }
+  let names = updater_sys::list_dir(releases)
+  for i in 0..<names.length() {
+    let kept = join_path(releases, names[i])
+    if names[i].starts_with(build.to_string() + ".replaced-") && updater_sys::is_exec(join_path(kept, rel_exe)) {
+      return updater_sys::rename_retry(kept, slot, 3000L)
+    }
+  }
+  false
+}
+
+/// The copies replaced slots left (`<build>.replaced-<pid>`), once a slot is in its place. Under the updater's lock.
+fn drop_replaced_slots(root : String) -> Unit {
+  let releases = join_path(root, "releases")
+  let names = updater_sys::list_dir(releases)
+  for i in 0..<names.length() {
+    if names[i].contains(".replaced-") {
+      let _ = updater_sys::rm_rf(join_path(releases, names[i]))
+    }
+  }
+}
+
+/// The build to open where `tried` could not be: the current one, the one before it, the last known good, else the
+/// newest installed; never one quarantined. 0: none.
+fn last_usable_build(
+  root : String,
+  state_dir : String,
+  st : updater_pkg::UpdateMachine,
+  rel_exe : String,
+  tried : Array[Int64],
+) -> Int64 {
+  let candidates : Array[Int64] = [st.current_build, st.previous_build, load_lkg(state_dir).unwrap_or(0L)]
+  let names = updater_sys::list_dir(join_path(root, "releases"))
+  let mut newest = 0L
+  for i in 0..<names.length() {
+    let b = parse_nonneg_i64(names[i]).unwrap_or(0L)
+    if b > newest && !tried.contains(b) && !updater_pkg::is_bad_build(st, b) && slot_usable(root, b, rel_exe) {
+      newest = b
+    }
+  }
+  candidates.push(newest)
+  for i in 0..<candidates.length() {
+    let b = candidates[i]
+    if !tried.contains(b) && !updater_pkg::is_bad_build(st, b) && slot_usable(root, b, rel_exe) {
+      return b
+    }
+  }
+  0L
+}
+
+/// The state once `build` was opened because the one meant could not be: `build` is the current one, so that the next
+/// update (the same build again too) is newer than it and taken, and why is kept in `lastError`.
+fn fell_back_to(
+  st : updater_pkg::UpdateMachine,
+  build : Int64,
+  why : String,
+  now : Int64,
+) -> updater_pkg::UpdateMachine {
+  updater_pkg::UpdateMachine::{
+    ..updater_pkg::clear_stage(st, why, now),
+    current_version: "0.1." + build.to_string(),
+    current_build: build,
+    previous_version: "",
+    previous_build: 0L,
+  }
+}
+
 pub fn cmd_stage_slot(args : Array[String]) -> Int {
   let root = match parse_flag(args, "--root") {
     Some(p) => p
@@ -501,6 +581,8 @@ pub fn cmd_stage_slot(args : Array[String]) -> Int {
     updater_sys::write_stderr("stage-slot: failed to promote staged slot\n")
     return 1
   }
+
+  drop_replaced_slots(root)
 
   if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
     let _ = updater_sys::lock_release(lock_h)
@@ -967,6 +1049,20 @@ pub fn cmd_apply_mac(args : Array[String]) -> Int {
 
 // ---- Command: launch-slot ----
 
+/// The program of `build`'s slot started, with the app's own arguments.
+fn open_slot(root : String, build : Int64, rel_exe : String, app_args : Array[String]) -> Result[Int64, String] {
+  if !slot_usable(root, build, rel_exe) {
+    return Err("no program in its slot")
+  }
+  let exe_path = slot_exe_path(root, build, rel_exe)
+  let argv : Array[String] = [exe_path]
+  for i in 0..<app_args.length() {
+    argv.push(app_args[i])
+  }
+  let _ = updater_sys::setenv(ENV_BUILD, build.to_string())
+  updater_sys::spawn_detached(exe_path, argv, root)
+}
+
 pub fn cmd_launch_slot(args : Array[String]) -> Int {
   let root = match parse_flag(args, "--root") {
     Some(p) => p
@@ -990,6 +1086,12 @@ pub fn cmd_launch_slot(args : Array[String]) -> Int {
   let app_args = passthrough_args(args)
   let _ = updater_sys::mkdir_p(state_dir)
 
+  // (opened beside the run that asked, the new one would hand itself to it, the app's one run, and end: a failed trial)
+  let wait_pid = parse_i64_flag(args, "--wait-pid", 0L)
+  if wait_pid > 0L && !updater_sys::wait_pid_gone(wait_pid, 15000L) {
+    log_msg(state_dir, "launch-slot: pid " + wait_pid.to_string() + " still there after 15s; opened beside it")
+  }
+
   let lock_h = match acquire_lock_wait(state_dir, 3000L) {
     updater_sys::LockResult::Acquired(h) => h
     _ => {
@@ -1001,49 +1103,115 @@ pub fn cmd_launch_slot(args : Array[String]) -> Int {
     StateLoad::Loaded(s) => s
     _ => {
       let lkg = load_lkg(state_dir).unwrap_or(0L)
-      if lkg <= 0L {
+      let base = if lkg > 0L { lkg } else { last_usable_build(root, state_dir, fresh_machine(0L), rel_exe, []) }
+      if base <= 0L {
         let _ = updater_sys::lock_release(lock_h)
         updater_sys::write_stderr("launch-slot: no installed build in state.json or lkg.json\n")
         return 1
       }
-      fresh_machine(lkg, now_unix=updater_sys::wall_unix())
+      fresh_machine(base, now_unix=updater_sys::wall_unix())
+    }
+  }
+
+  let wanted : Array[Int64] = [st.pending_build, st.trial_build, st.current_build]
+  for i in 0..<wanted.length() {
+    if restore_replaced_slot(root, wanted[i], rel_exe) {
+      log_msg(state_dir, "launch-slot: put back build=" + wanted[i].to_string() + ", its replacement was interrupted")
     }
   }
 
   let mut in_trial = false
-  let mut run_build = updater_pkg::active_build(st)
   let mut trial_nonce = ""
 
-  if st.phase == updater_pkg::UpdatePhase::Staged && st.pending_build > 0L && !updater_pkg::is_bad_build(st, st.pending_build) {
-    let nonce = updater_sys::random_hex(16)
-    match updater_pkg::enter_trial(st, nonce, updater_sys::wall_unix()) {
-      Ok(ts) => {
-        st = ts
-        in_trial = true
-        run_build = st.trial_build
-        trial_nonce = nonce
-        let _ = updater_sys::rm_rf(health_path(state_dir))
-        let _ = save_state(state_dir, st)
+  // A trial whose watcher was ended with it (the machine turned off, the session killed): committed where the app had
+  // said it is well, else tried once more, then rolled back. Left as it is, nothing could be staged ever again.
+  if st.phase == updater_pkg::UpdatePhase::Trial && (st.trial_pid <= 0L || !updater_sys::pid_alive(st.trial_pid)) {
+    let now = updater_sys::wall_unix()
+    let healthy = match read_exited_trial_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid) {
+      Some(rec) => match updater_pkg::confirm_health(st, rec, now) {
+        Ok(c) => Some(c)
+        Err(_) => None
       }
-      Err(_) => ()
+      None => None
+    }
+    match healthy {
+      Some(committed) => {
+        st = committed
+        let _ = save_lkg(state_dir, st.current_build)
+      }
+      None => {
+        let why = "trial interrupted before health commit"
+        let nonce = updater_sys::random_hex(16)
+        match updater_pkg::next_trial_attempt(st, nonce, why, now) {
+          updater_pkg::TrialDecision::Retry(ts) => {
+            st = ts
+            in_trial = true
+            trial_nonce = nonce
+            let _ = updater_sys::rm_rf(health_path(state_dir))
+          }
+          updater_pkg::TrialDecision::Rollback(rb) => {
+            st = updater_pkg::finish_rollback(rb, why, now)
+          }
+        }
+        log_msg(state_dir, "launch-slot: " + why + (if in_trial { ", tried again" } else { ", rolled back" }))
+      }
+    }
+    let _ = save_state(state_dir, st)
+  }
+
+  if st.phase == updater_pkg::UpdatePhase::Staged && st.pending_build > 0L && !updater_pkg::is_bad_build(st, st.pending_build) {
+    if slot_usable(root, st.pending_build, rel_exe) {
+      let nonce = updater_sys::random_hex(16)
+      match updater_pkg::enter_trial(st, nonce, updater_sys::wall_unix()) {
+        Ok(ts) => {
+          st = ts
+          in_trial = true
+          trial_nonce = nonce
+          let _ = updater_sys::rm_rf(health_path(state_dir))
+          let _ = save_state(state_dir, st)
+        }
+        Err(_) => ()
+      }
+    } else {
+      // (not quarantined: nothing says the build is bad, and the next update may put it in place again)
+      let why = "staged build " + st.pending_build.to_string() + " is not in its slot"
+      st = updater_pkg::clear_stage(st, why, updater_sys::wall_unix())
+      let _ = save_state(state_dir, st)
+      log_msg(state_dir, "launch-slot: " + why)
     }
   }
 
-  let exe_path = slot_exe_path(root, run_build, rel_exe)
-  let spawn_argv : Array[String] = [exe_path]
-  for i in 0..<app_args.length() {
-    spawn_argv.push(app_args[i])
-  }
-  let _ = updater_sys::setenv(ENV_NONCE, if in_trial { trial_nonce } else { "" })
-  let _ = updater_sys::setenv(ENV_BUILD, run_build.to_string())
+  let mut run_build = updater_pkg::active_build(st)
   let _ = updater_sys::setenv(ENV_STATE_DIR, state_dir)
-
-  let child_pid = match updater_sys::spawn_detached(exe_path, spawn_argv, root) {
-    Ok(p) => p
-    Err(e) => {
-      let _ = updater_sys::lock_release(lock_h)
-      updater_sys::write_stderr("launch-slot: spawn failed: " + e + "\n")
-      return 1
+  let tried : Array[Int64] = []
+  let mut child_pid = 0L
+  while child_pid <= 0L {
+    let _ = updater_sys::setenv(ENV_NONCE, if in_trial { trial_nonce } else { "" })
+    match open_slot(root, run_build, rel_exe, app_args) {
+      Ok(p) => child_pid = p
+      Err(e) => {
+        let why = "build " + run_build.to_string() + " could not be opened: " + e
+        let now = updater_sys::wall_unix()
+        tried.push(run_build)
+        updater_sys::write_stderr("launch-slot: " + why + "\n")
+        log_msg(state_dir, "launch-slot: " + why)
+        if in_trial {
+          st = updater_pkg::finish_rollback(updater_pkg::begin_rollback(st, why, now), why, now)
+          in_trial = false
+        }
+        run_build = last_usable_build(root, state_dir, st, rel_exe, tried)
+        if run_build <= 0L {
+          let _ = save_state(state_dir, st)
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("launch-slot: no usable build is installed\n")
+          return 1
+        }
+        if run_build != st.current_build {
+          st = fell_back_to(st, run_build, why, now)
+        }
+        let _ = save_state(state_dir, st)
+        log_msg(state_dir, "launch-slot: fell back to build=" + run_build.to_string())
+      }
     }
   }
   if in_trial {
@@ -1106,15 +1274,16 @@ pub fn cmd_launch_slot(args : Array[String]) -> Int {
         let _ = updater_sys::terminate_pid(child_pid, 1500L)
       }
       let rb0 = updater_pkg::begin_rollback(fresh, fail_why, updater_sys::wall_unix())
-      let rb1 = updater_pkg::finish_rollback(rb0, fail_why, updater_sys::wall_unix())
-      let _ = save_state(state_dir, rb1)
+      let mut rb1 = updater_pkg::finish_rollback(rb0, fail_why, updater_sys::wall_unix())
       let _ = updater_sys::setenv(ENV_NONCE, "")
-      let prev_exe = slot_exe_path(root, rb1.current_build, rel_exe)
-      let prev_argv : Array[String] = [prev_exe]
-      for i in 0..<app_args.length() {
-        prev_argv.push(app_args[i])
+      let _ = restore_replaced_slot(root, rb1.current_build, rel_exe)
+      let prev = last_usable_build(root, state_dir, rb1, rel_exe, [])
+      if prev > 0L && prev != rb1.current_build {
+        rb1 = fell_back_to(rb1, prev, fail_why, updater_sys::wall_unix())
+        log_msg(state_dir, "launch-slot: fell back to build=" + prev.to_string())
       }
-      let _ = updater_sys::spawn_detached(prev_exe, prev_argv, root)
+      let _ = save_state(state_dir, rb1)
+      let _ = open_slot(root, rb1.current_build, rel_exe, app_args)
       let _ = updater_sys::lock_release(commit_h)
       1
     }

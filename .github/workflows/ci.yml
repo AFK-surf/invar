@@ -2700,6 +2700,7 @@ jobs:
       linux_native: ${{ steps.decide.outputs.linux_native }}
       linux_web_android: ${{ steps.decide.outputs.linux_web_android }}
       linux_static_js_java: ${{ steps.decide.outputs.linux_static_js_java }}
+      linux_update_kill: ${{ steps.decide.outputs.linux_update_kill }}
     steps:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -2728,14 +2729,16 @@ jobs:
           linux_native=true
           linux_web_android=true
           linux_static_js_java=true
+          linux_update_kill=true
           if out=$(python3 scripts/ci-main-reuse.py --workflow ci.yml --before "$BEFORE" --head "$HEAD" \
-            --jobs linux-x86_64=linux_x86_64 linux-native=linux_native linux-web-android=linux_web_android linux-static-js-java=linux_static_js_java); then
+            --jobs linux-x86_64=linux_x86_64 linux-native=linux_native linux-web-android=linux_web_android linux-static-js-java=linux_static_js_java linux-update-kill=linux_update_kill); then
             while IFS='=' read -r k v; do
               case "$k" in
                 linux_x86_64) [ "$v" = false ] && linux_x86_64=false ;;
                 linux_native) [ "$v" = false ] && linux_native=false ;;
                 linux_web_android) [ "$v" = false ] && linux_web_android=false ;;
                 linux_static_js_java) [ "$v" = false ] && linux_static_js_java=false ;;
+                linux_update_kill) [ "$v" = false ] && linux_update_kill=false ;;
               esac
             done <<< "$out"
           fi
@@ -2744,6 +2747,7 @@ jobs:
             echo "linux_native=$linux_native"
             echo "linux_web_android=$linux_web_android"
             echo "linux_static_js_java=$linux_static_js_java"
+            echo "linux_update_kill=$linux_update_kill"
           } | tee -a "$GITHUB_OUTPUT"
 
       # Platform sources still participate in repository-wide static audits.
@@ -2761,7 +2765,7 @@ jobs:
           fi
 
   linux-gate:
-    # Pull-request scope gate for linux-x86_64, linux-native, linux-web-android, and linux-static-js-java.
+    # Pull-request scope gate for linux-x86_64, linux-native, linux-update-kill, linux-web-android, and linux-static-js-java.
     # Runs fast repo-wide structural guards on every PR (even when downstream Linux jobs are skipped)
     # and fails open to running everything on any API or parsing error.
     if: github.event_name == 'pull_request'
@@ -2775,6 +2779,7 @@ jobs:
       run_web_android: ${{ steps.decide.outputs.run_web_android }}
       run_static: ${{ steps.decide.outputs.run_static }}
       run_native: ${{ steps.native-decide.outputs.run_native }}
+      run_update_kill: ${{ steps.decide.outputs.run_update_kill }}
       run_native_incremental: ${{ steps.decide.outputs.run_native_incremental }}
       static_wire: ${{ steps.decide.outputs.static_wire }}
       static_web_js: ${{ steps.decide.outputs.static_web_js }}
@@ -2816,9 +2821,9 @@ jobs:
           PID_FWIN=$!
 
           emit() {
-            printf 'run_x86_64=%s\nrun_web_android=%s\nrun_static=%s\nstatic_wire=%s\nstatic_web_js=%s\nstatic_android_java=%s\nlinux_native=%s\nrun_native_incremental=%s\n' \
-              "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" >> "$GITHUB_OUTPUT"
-            echo "linux-x86_64=$1, linux-web-android=$2, linux-static-js-java=$3, linux_native=$7, native-incremental=$8 (wire=$4 web_js=$5 android_java=$6; $9)"
+            printf 'run_x86_64=%s\nrun_web_android=%s\nrun_static=%s\nstatic_wire=%s\nstatic_web_js=%s\nstatic_android_java=%s\nlinux_native=%s\nrun_native_incremental=%s\nrun_update_kill=%s\n' \
+              "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" >> "$GITHUB_OUTPUT"
+            echo "linux-x86_64=$1, linux-web-android=$2, linux-static-js-java=$3, linux_native=$7, native-incremental=$8, linux-update-kill=$9 (wire=$4 web_js=$5 android_java=$6; ${10})"
           }
           field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
 
@@ -2826,25 +2831,25 @@ jobs:
           DECIDED=0
           if ! raw=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100") \
             || ! res=$(printf '%s' "$raw" | python3 scripts/ci-linux-relevant.py --pr-files); then
-            emit true true true true true true true true "changed files unreadable"
+            emit true true true true true true true true true "changed files unreadable"
             DECIDED=1
           fi
           if [ "$DECIDED" -eq 0 ]; then
             failopen=$(field failopen)
             if [ -n "$failopen" ]; then
-              emit true true true true true true true true "$failopen"
+              emit true true true true true true true true true "$failopen"
               DECIDED=1
             fi
           fi
           if [ "$DECIDED" -eq 0 ]; then
             if ! now=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.head.sha) \(.changed_files)"'); then
-              emit true true true true true true true true "pull request unreadable"
+              emit true true true true true true true true true "pull request unreadable"
               DECIDED=1
             elif [ "${now% *}" != "$PR_HEAD" ]; then
-              emit true true true true true true true true "pull request head moved"
+              emit true true true true true true true true true "pull request head moved"
               DECIDED=1
             elif [ "${now#* }" != "$(field count)" ]; then
-              emit true true true true true true true true "changed_files=${now#* } but $(field count) records listed"
+              emit true true true true true true true true true "changed_files=${now#* } but $(field count) records listed"
               DECIDED=1
             fi
           fi
@@ -2857,17 +2862,18 @@ jobs:
             android_java=$(field static_android_java)
             native=$(field linux_native)
             native_incr=$(field native_incremental)
+            update_kill=$(field linux_update_kill)
             valid=1
-            for v in "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$native" "$native_incr"; do
+            for v in "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$native" "$native_incr" "$update_kill"; do
               case "$v" in
                 true|false) ;;
                 *) valid=0 ;;
               esac
             done
             if [ "$valid" -eq 1 ]; then
-              emit "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$native" "$native_incr" "$(field count) changed files"
+              emit "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$native" "$native_incr" "$update_kill" "$(field count) changed files"
             else
-              emit true true true true true true true true "invalid scope output"
+              emit true true true true true true true true true "invalid scope output"
             fi
           fi
 
@@ -4629,6 +4635,99 @@ jobs:
           fi
           if [ "$ELAPSED" -ge 165 ]; then
             echo "::warning title=CI near 180s hard timeout::linux-native script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
+          fi
+
+  linux-update-kill:
+    # Its own job: beside linux-native's host checks its time followed that job's, which varies twofold by runner.
+    needs: [main-gate, linux-gate]
+    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_update_kill == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_update_kill == 'true')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - name: Record job start
+        id: job-meta
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          echo "os_fp=${ImageOS:-ubuntu}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout invar
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # The toolchain linux-x86_64 caches, else the official prebuilt, else a bootstrap below (as in linux-web-android).
+      - name: Restore pion toolchain cache
+        id: pion-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with: *linux-pion-cache
+
+      - name: Fetch official prebuilt on toolchain cache miss
+        if: steps.pion-cache.outputs.cache-hit != 'true'
+        id: pion-prebuilt
+        run: bash scripts/ci-fetch-pion-prebuilt.sh linux-x86_64
+
+      - name: Checkout pion
+        if: steps.pion-cache.outputs.cache-hit != 'true' && steps.pion-prebuilt.outputs.hit != 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: AFK-surf/pion
+          ref: ${{ env.PION_SHA }}
+          path: .pion
+          persist-credentials: false
+
+      - name: Restore Linux apt .deb cache
+        id: apt-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/apt-debs-glib
+          key: linux-apt-debs-glib-v1-${{ steps.job-meta.outputs.os_fp }}-glib2-zlib
+          # No restore-keys, as for linux-x86_64's set.
+
+      - name: Build the slot updater beside the apt install
+        env:
+          # All the test program links (none of GTK), kept in a cache of its own.
+          INVAR_CI_APT_PKGS: libglib2.0-dev zlib1g-dev pkg-config
+          APT_HIT: ${{ steps.apt-cache.outputs.cache-hit || 'false' }}
+          PION_NO_FAST_LD: "1" # apt may be putting lld in place meanwhile
+          PION_STRICT_STUB: "1"
+        run: |
+          set -euo pipefail
+          SECONDS=0
+          bash scripts/ci-install-linux-deps.sh --cache-hit "$APT_HIT" --debs-dir /tmp/apt-debs-glib > "$RUNNER_TEMP/apt.log" 2>&1 &
+          APT=$!
+          if [ ! -f .pion/out/pionc2 ]; then bash scripts/ci-bootstrap-pion-linux.sh false; fi
+          PION_QBE="$PWD/.pion/out/qbe" PION_RT_LIB="$PWD/.pion/out/libpionrt.a" \
+            PION_RT_SIMD_LIB="$PWD/.pion/out/libpionrt_simd.a" PION_CACHE_DIR="$RUNNER_TEMP/updater-cas" \
+            "$PWD/.pion/out/pionc2" build packages/updater_cli -o "$RUNNER_TEMP/updater"
+          echo "updater-build ${SECONDS}s rc=0" >> "$RUNNER_TEMP/timings.txt"
+          wait "$APT" || { cat "$RUNNER_TEMP/apt.log"; echo "::error::Linux apt dependency install failed"; exit 1; }
+          echo "apt+updater-build ${SECONDS}s rc=0" >> "$RUNNER_TEMP/timings.txt"
+
+      - name: Kill a Linux update at each step of its install
+        # With the real slot updater; the app must open after every one.
+        run: UPDATER_BIN="$RUNNER_TEMP/updater" bash scripts/check-linux-update-kill.sh
+
+      - name: Save Linux apt .deb cache
+        # main only (pull requests restore main's).
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.apt-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/apt-debs-glib
+          key: linux-apt-debs-glib-v1-${{ steps.job-meta.outputs.os_fp }}-glib2-zlib
+
+      - name: Timing report
+        if: always()
+        run: python3 scripts/ci-timing-report.py
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job linux-update-kill duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::linux-update-kill took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
           fi
 
   linux-web-android:

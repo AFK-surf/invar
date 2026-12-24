@@ -868,7 +868,7 @@ linux_single_instance_test() {
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046
     cc_link "$CC" packages/host/tests/linux_single_instance_test.c "$OUT_DIR/linux_single_instance_test" \
-      -O2 -Wall -Wextra -Werror -Wno-unused-function \
+      -D_GNU_SOURCE -O2 -Wall -Wextra -Werror -Wno-unused-function \
       -Ipackages/host/compat -Ipackages/host/native $(pkg-config --cflags gtk4) \
       -- $(pkg-config --libs gtk4) -lm -ldl
   fi
@@ -950,7 +950,7 @@ pace_launch_test() {
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
     # shellcheck disable=SC2046
     cc_link "$CC" packages/host/tests/linux_updater_test.c "$OUT_DIR/linux_updater_test" \
-      -O2 -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
+      -D_GNU_SOURCE -O2 -Wall -Wextra -Werror -Wno-unused-function -Ipackages/host/compat -Ipackages/host/native \
       $(pkg-config --cflags glib-2.0 gio-2.0 gobject-2.0 zlib) \
       -- $(pkg-config --libs glib-2.0 gio-2.0 gobject-2.0 zlib) -ldl
     cc_link "$CC" packages/host/tests/update_delta_test.c "$OUT_DIR/update_delta_test" \
