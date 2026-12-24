@@ -45,8 +45,9 @@ static HWND hwnd = NULL;
 static WCHAR test_app_id[128] = L"dev.invar.win_updater_test";
 static WCHAR test_updater_bin[MAX_PATH * 2] = L"";
 static int test_is_child_window = 0;
-static int test_wake_calls = 0;
-static int test_quit_posts = 0;
+static volatile LONG test_wake_calls = 0;
+static volatile LONG test_quit_posts = 0;
+static volatile LONG test_leaving = 0;
 
 static const WCHAR *app_id(void) { return test_app_id; }
 static const WCHAR *app_name(const WCHAR *fallback) { return (fallback && *fallback) ? fallback : L"InvarTest"; }
@@ -71,10 +72,12 @@ static const WCHAR *data_root(void) {
   CoTaskMemFree(local);
   return root;
 }
-static void mb_app_wake(void) { test_wake_calls++; }
+static void mb_app_wake(void) { InterlockedIncrement(&test_wake_calls); }
+// (the app quitting, or its quit put off: win_life.h win_leaving)
+static int win_leaving(void) { return InterlockedCompareExchange(&test_leaving, 0, 0) != 0; }
 // (what win_update.h posts to the app: win_app.c post_app, posted to the window as it is here)
 static int post_app(UINT msg, WPARAM wp, LPARAM lp) {
-  if (msg == WM_MB_QUIT) test_quit_posts++;
+  if (msg == WM_MB_QUIT) InterlockedIncrement(&test_quit_posts);
   return hwnd ? (PostMessageW(hwnd, msg, wp, lp) != 0) : 1;
 }
 static size_t json_put(char *b, size_t o, size_t cap, const WCHAR *s, int n) {
@@ -87,7 +90,79 @@ static volatile LONG said_retrying = 0;
 static void write_utf8_file(const WCHAR *path, const char *text);
 #define UPDATE_SAID(phase) (strcmp((phase), "retrying") ? (void)0 : (void)InterlockedIncrement(&said_retrying))
 
+// An apply's slow parts, each held here for `ms` or till `gate` is set (`at` set as it is come to), and its thread.
+typedef struct {
+  volatile LONG calls;
+  DWORD ms;
+  HANDLE at, gate;
+} test_hold;
+static test_hold hold_hash, hold_start;
+static int test_no_thread = 0, test_die_started = 0;
+static int test_no_job = 0, test_job_refused = 0;  // (no job made; a start in one refused)
+static volatile LONG test_threads = 0;
+static HANDLE test_worker = NULL;
+static void test_held(test_hold *h) {
+  InterlockedIncrement(&h->calls);
+  if (h->at) SetEvent(h->at);
+  if (h->ms) Sleep(h->ms);
+  if (h->gate) WaitForSingleObject(h->gate, 20000);
+}
+static void file_sha256(const WCHAR *path, char out[65]);
+static void test_apply_sha256(const WCHAR *path, char out[65]) {
+  test_held(&hold_hash);
+  file_sha256(path, out);
+}
+static BOOL test_create_process(const WCHAR *exe, WCHAR *cmd, SECURITY_ATTRIBUTES *pa, SECURITY_ATTRIBUTES *ta, BOOL inherit,
+                                DWORD flags, void *env, const WCHAR *cwd, STARTUPINFOW *si, PROCESS_INFORMATION *pi) {
+  test_held(&hold_start);
+  if (test_job_refused && (flags & EXTENDED_STARTUPINFO_PRESENT)) {
+    SetLastError(ERROR_ACCESS_DENIED);
+    return FALSE;
+  }
+  BOOL ok = CreateProcessW(exe, cmd, pa, ta, inherit, flags, env, cwd, si, pi);
+  // (this process gone the moment the other is made, before the apply hears of it)
+  if (test_die_started) TerminateProcess(GetCurrentProcess(), ok ? 77 : 78);
+  return ok;
+}
+static HANDLE test_create_job(void) { return test_no_job ? NULL : CreateJobObjectW(NULL, NULL); }
+static HANDLE test_apply_thread(LPTHREAD_START_ROUTINE work, void *arg) {
+  if (test_no_thread) return NULL;
+  InterlockedIncrement(&test_threads);
+  HANDLE t = CreateThread(NULL, 0, work, arg, 0, NULL);
+  if (t) DuplicateHandle(GetCurrentProcess(), t, GetCurrentProcess(), &test_worker, 0, FALSE, DUPLICATE_SAME_ACCESS);
+  return t;
+}
+#define UPDATE_APPLY_SHA256 test_apply_sha256
+#define UPDATE_CREATE_PROCESS test_create_process
+#define UPDATE_CREATE_JOB test_create_job
+#define UPDATE_APPLY_THREAD test_apply_thread
+
 #include "win_update.h"
+
+static void test_apply_join(void) {
+  if (!test_worker) return;
+  assert(WaitForSingleObject(test_worker, 30000) == WAIT_OBJECT_0);
+  CloseHandle(test_worker);
+  test_worker = NULL;
+}
+static void test_apply(void) {
+  mb_host_update_apply(NULL);
+  test_apply_join();
+}
+static int phase_is(const char *phase) {
+  AcquireSRWLockShared(&update_lock);
+  int is = !strcmp(update_phase, phase);
+  ReleaseSRWLockShared(&update_lock);
+  return is;
+}
+// (what went wrong begins so: the system's own number of an error may end it)
+static int error_is(const WCHAR *error) {
+  AcquireSRWLockShared(&update_lock);
+  int is = !wcsncmp(update_error, error, wcslen(error));
+  ReleaseSRWLockShared(&update_lock);
+  return is;
+}
+static int applying(void) { return InterlockedCompareExchange(&update_applying_now, 0, 0) != 0; }
 
 // A server on 127.0.0.1 answering each request in turn with one of `answers` (status line and headers, then the body),
 // each request's head kept: what the updater asks and how (Range, no-cache).
@@ -274,6 +349,7 @@ static int run_mock_helper(int argc, wchar_t **argv) {
   if (accept_file) {
     const WCHAR *reject = _wgetenv(L"TEST_HELPER_REJECT");
     if (reject && wcscmp(reject, L"1") == 0) return 7;
+    if (_wgetenv(L"TEST_HELPER_SLOW")) Sleep(5000);
     FILE *af = _wfopen(accept_file, L"wb");
     if (!af) return 5;
     fprintf(af, "accepted\n");
@@ -292,6 +368,38 @@ static int run_mock_exe_installer(int argc, wchar_t **argv) {
       fclose(f);
     }
   }
+  // (as the real one: the app waited for till it is gone, then opened again, this one gone right after)
+  if (_wgetenv(L"TEST_REOPEN")) {
+    for (int i = 1; i + 1 < argc; i++) {
+      if (wcscmp(argv[i], L"--wait-pid") != 0) continue;
+      HANDLE app = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)_wtoi(argv[i + 1]));
+      if (app) {
+        WaitForSingleObject(app, 10000);
+        CloseHandle(app);
+      }
+    }
+    WCHAR cmd[MAX_PATH * 3];
+    _snwprintf(cmd, MAX_PATH * 3, L"\"%ls\" reopened", argv[0]);
+    cmd[MAX_PATH * 3 - 1] = 0;
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(argv[0], cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 1;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+  return 0;
+}
+
+// The app opened again: says it lives on a while after the app before it and the installer are both gone.
+static int run_mock_reopened(void) {
+  Sleep(1500);
+  const WCHAR *log_path = _wgetenv(L"TEST_EXE_INSTALLER_LOG");
+  FILE *f = log_path ? _wfopen(log_path, L"ab") : NULL;
+  if (!f) return 1;
+  fprintf(f, "reopened, alive\n");
+  fclose(f);
   return 0;
 }
 
@@ -440,6 +548,269 @@ cleanup:
   assert(!failed);
 }
 
+// A file made ready to apply, as update_thread leaves one, and what the applies before it left cleared.
+static void make_ready(const WCHAR *file, const WCHAR *dir, const char *sha) {
+  AcquireSRWLockExclusive(&update_lock);
+  lstrcpynA(update_phase, "ready", sizeof update_phase);
+  update_error[0] = 0;
+  lstrcpynW(update_ready, file, MAX_PATH * 2);
+  lstrcpynW(update_ready_dir, dir, MAX_PATH);
+  lstrcpynA(update_ready_sha256, sha, 65);
+  ReleaseSRWLockExclusive(&update_lock);
+  InterlockedExchange(&update_working, 0);
+  InterlockedExchange(&update_applying_now, 0);
+  InterlockedExchange(&test_quit_posts, 0);
+  InterlockedExchange(&test_threads, 0);
+  InterlockedExchange(&hold_hash.calls, 0);
+  InterlockedExchange(&hold_start.calls, 0);
+}
+
+// Whether the installer (this program's copy) was run, and with `word` among its arguments, within `ms`.
+static int installer_ran(const WCHAR *log, const char *word, DWORD ms) {
+  for (ULONGLONG end = GetTickCount64() + ms;; Sleep(20)) {
+    char buf[2048] = "";
+    FILE *f = _wfopen(log, L"rb");
+    if (f) {
+      buf[fread(buf, 1, sizeof buf - 1, f)] = 0;
+      fclose(f);
+      if (strchr(buf, '\n') && strstr(buf, word)) return 1;
+    }
+    if (GetTickCount64() >= end) return 0;
+  }
+}
+
+// No program runs from `exe` any more (one that does, held or not, keeps its file from being opened to write).
+static int none_runs(const WCHAR *exe, DWORD ms) {
+  for (ULONGLONG end = GetTickCount64() + ms;; Sleep(20)) {
+    HANDLE f = CreateFileW(exe, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+      CloseHandle(f);
+      return 1;
+    }
+    if (GetTickCount64() >= end) return 0;
+  }
+}
+
+static void hold_gate(test_hold *h) {
+  h->at = CreateEventW(NULL, TRUE, FALSE, NULL);
+  h->gate = CreateEventW(NULL, TRUE, FALSE, NULL);
+  assert(h->at && h->gate);
+}
+static void hold_free(test_hold *h) {
+  CloseHandle(h->at);
+  CloseHandle(h->gate);
+  h->at = h->gate = NULL;
+}
+
+// The update applied by an app of its own (wmain's `how`): the code it ended with.
+static DWORD applied_by_another(const WCHAR *how, const WCHAR *exe, const char *sha, const WCHAR *dir) {
+  WCHAR cmd[MAX_PATH * 6];
+  assert(update_fmt_path(cmd, MAX_PATH * 6, L"\"%ls\" %ls \"%ls\" %hs \"%ls\"", test_updater_bin, how, exe, sha, dir));
+  STARTUPINFOW si;
+  memset(&si, 0, sizeof si);
+  si.cb = sizeof si;
+  PROCESS_INFORMATION pi;
+  assert(CreateProcessW(test_updater_bin, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi));
+  assert(WaitForSingleObject(pi.hProcess, 20000) == WAIT_OBJECT_0);
+  DWORD code = 0;
+  assert(GetExitCodeProcess(pi.hProcess, &code));
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return code;
+}
+
+// The apply off the app's thread: `exe` this program's copy, `zip` an archive with a newer build's name, in `dir`.
+static void test_apply_off_the_app_thread(const WCHAR *exe, const char *exe_sha, const WCHAR *zip, const char *zip_sha,
+                                          const WCHAR *dir, const WCHAR *log) {
+  WCHAR why[300] = L"", pending[MAX_PATH * 2];
+  assert(update_pending_apply_path(pending, MAX_PATH * 2));
+
+  // 1. the file's check and the installer's start 3 s each: the call back at once, `installing` from then on, and the
+  //    app's messages taken all the while, WM_MB_QUIT the last of them.
+  DeleteFileW(log);
+  make_ready(exe, dir, exe_sha);
+  hold_hash.ms = hold_start.ms = 3000;
+  hwnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+  assert(hwnd != NULL && SetTimer(hwnd, 1, 10, NULL));
+  ULONGLONG began = GetTickCount64();
+  mb_host_update_apply(NULL);
+  ULONGLONG took = GetTickCount64() - began, last = GetTickCount64(), gap = 0;
+  printf("win_updater_test: apply returned after %llu ms\n", took);
+  fflush(stdout);
+  assert(took < 1000);
+  assert(phase_is("installing") && !applying());
+  int handled = 0;
+  for (MSG m; GetMessageW(&m, NULL, 0, 0) > 0; handled++) {
+    ULONGLONG now = GetTickCount64();
+    if (now - last > gap) gap = now - last;
+    last = now;
+    assert(phase_is("installing"));
+    if (m.message == WM_MB_QUIT) break;
+    assert(now - began < 30000);
+    DispatchMessageW(&m);
+  }
+  ULONGLONG whole = GetTickCount64() - began;
+  printf("win_updater_test: %d messages in %llu ms, at most %llu ms apart\n", handled, whole, gap);
+  assert(whole >= 5900 && gap < 1000 && handled > 50);
+  assert(applying() && test_quit_posts == 1);
+  test_apply_join();
+  KillTimer(hwnd, 1);
+  DestroyWindow(hwnd);
+  hwnd = NULL;
+  hold_hash.ms = hold_start.ms = 0;
+  assert(installer_ran(log, "--force-run", 5000));
+  assert(none_runs(exe, 5000));
+
+  // 2. pressed twice, and a fetch of another build meanwhile: one thread, one start, the fetch not begun.
+  make_ready(exe, dir, exe_sha);
+  hold_gate(&hold_hash);
+  mb_host_update_apply(NULL);
+  assert(WaitForSingleObject(hold_hash.at, 10000) == WAIT_OBJECT_0);
+  mb_host_update_apply(NULL);
+  static uint16_t url[] = L"http://127.0.0.1:1/a.exe", name[] = L"invar-app-0.1.70099-x64-win.exe", none[] = L"";
+  static uint16_t sha16[65];
+  for (int i = 0; i < 64; i++) sha16[i] = '0';
+  mb_host_update_fetch(url, sha16, 16, name, 1, none);
+  assert(phase_is("installing") && wcscmp(update_file, (const WCHAR *)name) != 0);
+  SetEvent(hold_hash.gate);
+  test_apply_join();
+  assert(test_threads == 1 && hold_hash.calls == 1 && hold_start.calls == 1);
+  assert(applying() && test_quit_posts == 1);
+  hold_free(&hold_hash);
+  assert(none_runs(exe, 5000));
+
+  // 3. closed while the file is checked: staged as at any quit, never told to open the app again.
+  DeleteFileW(log);
+  make_ready(exe, dir, exe_sha);
+  hold_gate(&hold_hash);
+  mb_host_update_apply(NULL);
+  assert(WaitForSingleObject(hold_hash.at, 10000) == WAIT_OBJECT_0);
+  InterlockedExchange(&test_leaving, 1);
+  update_on_quit();
+  SetEvent(hold_hash.gate);
+  test_apply_join();
+  assert(hold_start.calls == 0 && !applying() && test_quit_posts == 0 && !phase_is("installing"));
+  assert(installer_ran(log, "--updated|/S", 5000) && !installer_ran(log, "--force-run", 0));
+  hold_free(&hold_hash);
+  InterlockedExchange(&test_leaving, 0);
+  assert(none_runs(exe, 5000));
+  // (the next start's fetch finds the file whole: nothing asked of the server, which is not there)
+  assert(update_get(L"http://127.0.0.1:1/a.exe", file_size(exe), exe_sha, exe, why) == 1);
+
+  // 4. closed while CreateProcessW is at it: the installer made is ended before it runs.
+  DeleteFileW(log);
+  make_ready(exe, dir, exe_sha);
+  hold_gate(&hold_start);
+  mb_host_update_apply(NULL);
+  assert(WaitForSingleObject(hold_start.at, 10000) == WAIT_OBJECT_0);
+  InterlockedExchange(&test_leaving, 1);
+  SetEvent(hold_start.gate);
+  test_apply_join();
+  assert(hold_start.calls == 1 && !applying() && test_quit_posts == 0);
+  assert(phase_is("ready") && update_ready[0]);  // (update_on_quit's, or the person's where the quit is called off)
+  assert(none_runs(exe, 5000) && !installer_ran(log, "", 0));
+  hold_free(&hold_start);
+  InterlockedExchange(&test_leaving, 0);
+
+  // 5. the app gone the moment the installer is made: it goes too, and never runs.
+  assert(applied_by_another(L"die-started", exe, exe_sha, dir) == 77);
+  assert(none_runs(exe, 5000) && !installer_ran(log, "", 0));
+
+  // 6. the machine shut down while the file is checked: nothing started, ready again; called off, applied when asked.
+  make_ready(exe, dir, exe_sha);
+  hold_gate(&hold_hash);
+  mb_host_update_apply(NULL);
+  assert(WaitForSingleObject(hold_hash.at, 10000) == WAIT_OBJECT_0);
+  update_mark_powering_off();
+  SetEvent(hold_hash.gate);
+  test_apply_join();
+  assert(hold_start.calls == 0 && !applying() && test_quit_posts == 0);
+  assert(phase_is("ready") && update_ready[0]);
+  InterlockedExchange(&system_powering_off, 0);
+  hold_free(&hold_hash);
+  test_apply();
+  assert(applying() && test_quit_posts == 1);
+  assert(installer_ran(log, "--force-run", 5000) && none_runs(exe, 5000));
+
+  // 7. the helper of a `.zip` still at its preflight as the app is closed: ended, the archive left for the next start.
+  assert(SetEnvironmentVariableW(L"TEST_HELPER_SLOW", L"1"));
+  DeleteFileW(pending);
+  make_ready(zip, dir, zip_sha);
+  hold_start.at = CreateEventW(NULL, TRUE, FALSE, NULL);
+  mb_host_update_apply(NULL);
+  assert(WaitForSingleObject(hold_start.at, 10000) == WAIT_OBJECT_0);
+  Sleep(300);
+  assert(phase_is("installing"));
+  InterlockedExchange(&test_leaving, 1);
+  update_on_quit();
+  test_apply_join();
+  assert(!applying() && test_quit_posts == 0);
+  assert(GetFileAttributesW(pending) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(zip) != INVALID_FILE_ATTRIBUTES);
+  WCHAR helper[MAX_PATH * 2];
+  assert(update_fmt_path(helper, MAX_PATH * 2, L"%ls\\bin\\updater-70000.exe", dir));
+  assert(none_runs(helper, 2000));
+  InterlockedExchange(&test_leaving, 0);
+  CloseHandle(hold_start.at);
+  hold_start.at = NULL;
+  DeleteFileW(pending);
+  assert(SetEnvironmentVariableW(L"TEST_HELPER_SLOW", NULL));
+
+  // 8. what fails says so: no thread; a file changed since it was downloaded; one that is no program.
+  make_ready(exe, dir, exe_sha);
+  test_no_thread = 1;
+  mb_host_update_apply(NULL);
+  test_no_thread = 0;
+  assert(phase_is("failed") && error_is(L"no thread") && !update_ready[0] && !applying());
+  WCHAR bad[MAX_PATH * 2];
+  char bad_sha[65];
+  assert(update_fmt_path(bad, MAX_PATH * 2, L"%ls\\invar-app-0.1.70013-x64-win.exe", dir));
+  write_utf8_file(bad, "not a program");
+  file_sha256(bad, bad_sha);
+  make_ready(bad, dir, bad_sha);
+  test_apply();
+  assert(phase_is("failed") && error_is(L"the installer did not start (") && !applying() && test_quit_posts == 0);
+  make_ready(bad, dir, exe_sha);
+  test_apply();
+  assert(phase_is("failed") && error_is(L"installer changed before apply (SHA-256)") && hold_start.calls == 0);
+  assert(!applying() && test_quit_posts == 0 && GetFileAttributesW(bad) == INVALID_FILE_ATTRIBUTES);
+  assert(InterlockedCompareExchange(&update_working, 0, 0) == 0);
+
+  // 9. handed over and the app gone: the installer goes on, and the app it opens again outlives them both.
+  DeleteFileW(log);
+  assert(SetEnvironmentVariableW(L"TEST_REOPEN", L"1"));
+  assert(applied_by_another(L"hand-over", exe, exe_sha, dir) == 76);
+  assert(installer_ran(log, "--force-run", 5000) && installer_ran(log, "reopened, alive", 10000));
+  assert(SetEnvironmentVariableW(L"TEST_REOPEN", NULL));
+  assert(none_runs(exe, 5000));
+  printf("win_updater_test: the app opened again outlived the one before it and the installer\n");
+
+  // 10. no job to be had (none made; or a start in one refused): applied without one, and closed while CreateProcessW is
+  //     at it, the installer made is still ended before it runs.
+  for (int refused = 0; refused < 2; refused++) {
+    test_no_job = !refused;
+    test_job_refused = refused;
+    DeleteFileW(log);
+    make_ready(exe, dir, exe_sha);
+    test_apply();
+    assert(hold_start.calls == 1 + refused && applying() && test_quit_posts == 1);
+    assert(installer_ran(log, "--force-run", 5000) && none_runs(exe, 5000));
+    DeleteFileW(log);
+    make_ready(exe, dir, exe_sha);
+    hold_gate(&hold_start);
+    mb_host_update_apply(NULL);
+    assert(WaitForSingleObject(hold_start.at, 10000) == WAIT_OBJECT_0);
+    InterlockedExchange(&test_leaving, 1);
+    SetEvent(hold_start.gate);
+    test_apply_join();
+    assert(!applying() && test_quit_posts == 0 && phase_is("ready") && update_ready[0]);
+    assert(none_runs(exe, 5000) && !installer_ran(log, "", 0));
+    hold_free(&hold_start);
+    InterlockedExchange(&test_leaving, 0);
+    printf("win_updater_test: no job (%s): applied, and ended where the app was closed\n", refused ? "refused" : "none made");
+  }
+  test_no_job = test_job_refused = 0;
+}
+
 int wmain(int argc, wchar_t **argv) {
   if (argc >= 2 && (wcscmp(argv[1], L"commit-health") == 0 || wcscmp(argv[1], L"apply-win") == 0 ||
                     wcscmp(argv[1], L"recover") == 0)) {
@@ -447,6 +818,17 @@ int wmain(int argc, wchar_t **argv) {
   }
   if (argc >= 2 && wcscmp(argv[1], L"--updated") == 0) {
     return run_mock_exe_installer(argc, argv);
+  }
+  if (argc == 2 && wcscmp(argv[1], L"reopened") == 0) return run_mock_reopened();
+  // (an app of its own that applies the update: gone as the installer is made, or once it is handed over)
+  if (argc == 5 && (wcscmp(argv[1], L"die-started") == 0 || wcscmp(argv[1], L"hand-over") == 0)) {
+    char sha[65];
+    _snprintf(sha, sizeof sha, "%ls", argv[3]);
+    sha[64] = 0;
+    test_die_started = wcscmp(argv[1], L"die-started") == 0;
+    make_ready(argv[2], argv[4], sha);
+    test_apply();
+    return applying() && test_quit_posts == 1 ? 76 : 1;
   }
   test_auto_launch_repair();
   test_auto_launch_heal_registry();
@@ -592,7 +974,7 @@ int wmain(int argc, wchar_t **argv) {
   ReleaseSRWLockExclusive(&update_lock);
   test_quit_posts = 0;
   InterlockedExchange(&update_applying_now, 0);
-  mb_host_update_apply(NULL);
+  test_apply();
   assert(GetFileAttributesW(zip_path) == INVALID_FILE_ATTRIBUTES);
   assert(strcmp(update_phase, "failed") == 0);
   assert(test_quit_posts == 0);
@@ -612,7 +994,7 @@ int wmain(int argc, wchar_t **argv) {
   ReleaseSRWLockExclusive(&update_lock);
   test_quit_posts = 0;
   InterlockedExchange(&update_applying_now, 0);
-  mb_host_update_apply(NULL);
+  test_apply();
   assert(InterlockedCompareExchange(&update_applying_now, 0, 0) == 1);
   assert(test_quit_posts == 1);
   {
@@ -639,7 +1021,7 @@ int wmain(int argc, wchar_t **argv) {
   ReleaseSRWLockExclusive(&update_lock);
   test_quit_posts = 0;
   InterlockedExchange(&update_applying_now, 0);
-  mb_host_update_apply(NULL);
+  test_apply();
   assert(SetEnvironmentVariableW(L"TEST_HELPER_REJECT", NULL));
   assert(strcmp(update_phase, "failed") == 0);
   assert(test_quit_posts == 0);
@@ -725,7 +1107,7 @@ int wmain(int argc, wchar_t **argv) {
   ReleaseSRWLockExclusive(&update_lock);
   test_quit_posts = 0;
   InterlockedExchange(&update_applying_now, 0);
-  mb_host_update_apply(NULL);
+  test_apply();
   assert(strcmp(update_phase, "failed") == 0);
   assert(test_quit_posts == 0);
   assert(InterlockedCompareExchange(&update_applying_now, 0, 0) == 0);
@@ -755,8 +1137,7 @@ int wmain(int argc, wchar_t **argv) {
   ReleaseSRWLockExclusive(&update_lock);
   test_quit_posts = 0;
   InterlockedExchange(&update_applying_now, 0);
-  mb_host_update_apply(NULL);
-  assert(SetEnvironmentVariableW(L"TEST_EXE_INSTALLER_LOG", NULL));
+  test_apply();
   assert(InterlockedCompareExchange(&update_applying_now, 0, 0) == 1);
   assert(test_quit_posts == 1);
   buf[0] = 0;
@@ -771,6 +1152,11 @@ int wmain(int argc, wchar_t **argv) {
     Sleep(50);
   }
   assert(strstr(buf, "--updated|/S|--force-run|--wait-pid|") != NULL);
+
+  // 10. All of it off the app's thread, and what may happen while it runs.
+  assert(none_runs(self_copy_exe, 5000));
+  test_apply_off_the_app_thread(self_copy_exe, exe_sha, zip_path, zip_sha, sdir, exe_log);
+  assert(SetEnvironmentVariableW(L"TEST_EXE_INSTALLER_LOG", NULL));
 
   // Clean up `%LOCALAPPDATA%\<test_app_id>`.
   WCHAR *tail = wcsrchr(sdir, L'\\');

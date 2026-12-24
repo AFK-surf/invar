@@ -1637,6 +1637,13 @@ static void quit(void) {
 // starts meanwhile takes it); then this one quits as an update's installer has it quit (WM_MB_QUIT: whatever its
 // windows' close does, put away to the tray or not). 1: under way (or the installer does it); 0: nothing done.
 static volatile LONG relaunch_asked;
+// Whether this run is on its way out (from any thread): quitting, its quit put off while the app saves, or run again by
+// `relaunch`. An update not handed over yet is not then (win_update.h).
+static int win_leaving(void) {
+  return InterlockedCompareExchange(&win_quitting_flag, 0, 0) != 0 ||
+         InterlockedCompareExchange(&relaunch_asked, 0, 0) != 0 ||
+         *(volatile int *)&win_before_quit_state.deferred || *(volatile int *)&win_before_quit_state.in_callback;
+}
 static int update_runs_again(void);  // win_update.h: an installer started to run the app again as this one quits
 static int relaunch(void) {
   WCHAR exe[MAX_PATH * 2];
@@ -1647,6 +1654,8 @@ static int relaunch(void) {
                               en && en < MAX_PATH * 2 && hwnd);
   if (plan == MB_RELAUNCH_BY_UPDATE) InterlockedExchange(&relaunch_asked, 1);
   if (plan != MB_RELAUNCH_SPAWN) return plan == MB_RELAUNCH_BY_UPDATE;
+  // (said before the new process is started, not after: no update is handed over meanwhile to open the app too)
+  InterlockedExchange(&relaunch_asked, 1);
   // (the link's place among the arguments, as started_with found it: the first of the app's schemes)
   int drop = 0, argc = 0;
   WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -1658,12 +1667,14 @@ static int relaunch(void) {
   WCHAR *cmd = (WCHAR *)malloc(cap * sizeof(WCHAR));
   if (!cmd || mb_win_cmdline_drop(line, drop, cmd, cap) == (size_t)-1) {
     free(cmd);
+    InterlockedExchange(&relaunch_asked, 0);
     return 0;
   }
   HANDLE self = NULL;
   if (!DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &self,
                        SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, TRUE, 0)) {
     free(cmd);
+    InterlockedExchange(&relaunch_asked, 0);
     return 0;
   }
   // (this one's environment, with the handle's number said in it for that process alone)
@@ -1744,11 +1755,11 @@ static int relaunch(void) {
   if (!ok) {
     fprintf(stdout, "win: relaunch: not started (%lu)\n", (unsigned long)err);
     fflush(stdout);
+    InterlockedExchange(&relaunch_asked, 0);
     return 0;
   }
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
-  InterlockedExchange(&relaunch_asked, 1);
   fprintf(stdout, "win: relaunch: %lu started, this one quits\n", (unsigned long)pi.dwProcessId);
   fflush(stdout);
   post_app(WM_MB_QUIT, 0, 0);

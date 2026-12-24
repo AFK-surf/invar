@@ -218,7 +218,7 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
       @{ Name = 'iv_win_text_remote_test'; Deps = @('iv_win_text_remote_test'); EstSec = 0.5; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'remote_win_test'; Deps = @('remote_win_test'); EstSec = 4.9; Exe = "$binDir\remote_win_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_image_test'; Deps = @('win_image_test'); EstSec = 3.2; Exe = "$binDir\win_image_test.exe"; Args = @(); Env = @{} }
-      @{ Name = 'win_updater_test'; Deps = @('win_updater_test'); EstSec = 1.0; Exe = "$binDir\win_updater_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_updater_test'; Deps = @('win_updater_test'); EstSec = 13.0; Exe = "$binDir\win_updater_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'updater_sys_test'; Deps = @('updater_sys_test'); EstSec = 1.9; Exe = "$binDir\updater_sys_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_a11y_test'; Deps = @('win_a11y_test'); EstSec = 0.8; Exe = "$binDir\win_a11y_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_files_test'; Deps = @('win_files_test'); EstSec = 0.2; Exe = "$binDir\win_files_test.exe"; Args = @(); Env = @{} }
