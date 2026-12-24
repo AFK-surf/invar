@@ -146,6 +146,7 @@ typedef void (*mb_stream_grabbed_fn)(void *arg, const unsigned char *rows, int w
 int mb_stream_grab(int sid, mb_stream_grabbed_fn done, void *arg);
 // offscreen physical-pixel tile layers (apple_render.m): an instance's image MB_LAYER_TEX + id is layer `id`
 #define MB_LAYER_TEX 12582912
+#define MB_LAYER_DEPTH_TEX 16777216
 int32_t mb_host_layer_supported(void);
 int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, double scale, const float *inst, int32_t count);
 void mb_host_layer_destroy(int32_t layer_id);
@@ -175,6 +176,8 @@ int32_t mb_host_gpu3d_sampler_create(int32_t id, int32_t wrap_s, int32_t wrap_t,
                                      int32_t cmp_f);
 void mb_host_gpu3d_sampler_destroy(int32_t id);
 int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len);
+int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
+                                       int64_t frame_len);
 void mb_host_gpu3d_pipeline_destroy(int32_t id);
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len);

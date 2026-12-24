@@ -1158,7 +1158,8 @@ static id<MTLTexture> layer_tex_of(int lid) {
 }
 
 static id<MTLTexture> live_tex(int tid) {
-  return tid > MB_LAYER_TEX ? layer_tex_of(tid - MB_LAYER_TEX)
+  return tid >= MB_LAYER_DEPTH_TEX ? nil
+       : tid > MB_LAYER_TEX ? layer_tex_of(tid - MB_LAYER_TEX)
        : tid > MB_STREAM_TEX ? mb_stream_texture(tid - MB_STREAM_TEX)
        : mb_image_texture(tid);
 }
@@ -1166,7 +1167,7 @@ static id<MTLTexture> live_tex(int tid) {
 // Tri-state texture gamut: 1 = Display P3 ("invar.p3"), 0 = sRGB ("invar.srgb", or nil for non-layer external
 // textures), -1 = untagged passthrough (nil on offscreen layers written by custom shaders / 3D meshes, or nil tex).
 static int8_t tex_gamut_state(int tid, id<MTLTexture> tex) {
-  if (!tex) return -1;
+  if (!tex || tid >= MB_LAYER_DEPTH_TEX) return -1;
   NSString *lbl = [tex respondsToSelector:@selector(label)] ? tex.label : nil;
   if ([lbl isEqualToString:@"invar.p3"]) return 1;
   if (tid > MB_LAYER_TEX) return [lbl isEqualToString:@"invar.srgb"] ? 0 : -1;
@@ -3649,7 +3650,10 @@ static id<MTLTexture> layer_bgra(int32_t layer, int w, int h, BOOL mips) {
   td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
   td.storageMode = MTLStorageModePrivate;
   tex = mb_new_tex(td);
-  if (tex && !tex_set(&layer_texs, layer, tex)) return nil;
+  if (tex) {
+    mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer);
+    if (!tex_set(&layer_texs, layer, tex)) return nil;
+  }
   return tex;
 }
 
@@ -3677,6 +3681,7 @@ BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h
   [blit endEncoding];
   dst.label = @"invar.srgb";
   [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) { done(buffer.status == MTLCommandBufferStatusCompleted); }];
+  mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer);
   [cb commit];
   slots_invalidate_layer(layer);
   if (rw) shown_ok = 0;
@@ -3726,6 +3731,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     }
     layer_render_encode(cb, tex, buf, count, phys_w, phys_h, scale, whole_window ? rw : NULL);
     tex.label = at_gamut_p3 ? @"invar.p3" : @"invar.srgb";
+    mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
     [cb commit];
 
     at_gamut_p3 = saved_gamut_p3;
@@ -3938,6 +3944,7 @@ static int32_t layer_upload_px(int32_t layer_id, int32_t phys_w, int32_t phys_h,
     if (tex.mipmapLevelCount > 1) [bl generateMipmapsForTexture:tex];
     [bl endEncoding];
     tex.label = label;
+    mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
     [cb commit];
     slots_invalidate_layer(layer_id);
     if (rw) shown_ok = 0;
@@ -4090,7 +4097,7 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
   int32_t nt = n_tex > 4 ? 4 : n_tex;
   int32_t target_tid = MB_LAYER_TEX + target_layer_id;
   for (int32_t i = 0; i < nt; i++) {
-    if (tex_ids[i] == target_tid) return 0;
+    if (tex_ids[i] == target_tid || tex_ids[i] >= MB_LAYER_DEPTH_TEX) return 0;
   }
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
   if (!dev || !queue || !custom_shaders.n) return 0;
@@ -4124,6 +4131,7 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
       dst = mb_new_tex(td);
       if (!dst) return 0;
       if (!tex_set(&layer_texs, target_layer_id, dst)) return 0;
+      mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
     }
 
     float ubuf[64];
@@ -4134,7 +4142,8 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     for (int32_t i = 0; i < nt; i++) {
       int32_t tid = tex_ids[i];
       if (tid <= 0) continue;
-      id<MTLTexture> t = tid > MB_LAYER_TEX ? layer_tex_of(tid - MB_LAYER_TEX)
+      id<MTLTexture> t = tid >= MB_LAYER_DEPTH_TEX ? nil
+                       : tid > MB_LAYER_TEX ? layer_tex_of(tid - MB_LAYER_TEX)
                        : tid > MB_STREAM_TEX ? mb_stream_texture(tid - MB_STREAM_TEX)
                        : mb_image_texture(tid);
       if (t) in_tex[i] = t;
@@ -4144,6 +4153,7 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     if (!cb) return 0;
     if (!custom_shader_encode(cb, sh, dst, phys_w, phys_h, ubuf, nu, in_tex, want_f16, mips)) return 0;
     dst.label = nil;
+    mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
     [cb commit];
     slots_invalidate_layer(target_layer_id);
     if (rw) shown_ok = 0;
@@ -4181,6 +4191,7 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t
       dst = mb_new_tex(td);
       if (!dst) return 0;
       if (!tex_set(&layer_texs, target_layer_id, dst)) return 0;
+      mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
     }
 
     id<MTLBuffer> vbuf = nil;
@@ -4217,14 +4228,16 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t
         int32_t t1 = (int32_t)c[4];
         id<MTLTexture> tex0 = stand_tex;
         if (t0 > 0) {
-          id<MTLTexture> t = t0 > MB_LAYER_TEX ? layer_tex_of(t0 - MB_LAYER_TEX)
+          id<MTLTexture> t = t0 >= MB_LAYER_DEPTH_TEX ? nil
+                           : t0 > MB_LAYER_TEX ? layer_tex_of(t0 - MB_LAYER_TEX)
                            : t0 > MB_STREAM_TEX ? mb_stream_texture(t0 - MB_STREAM_TEX)
                            : mb_image_texture(t0);
           if (t) tex0 = t;
         }
         id<MTLTexture> tex1 = stand_tex;
         if (t1 > 0) {
-          id<MTLTexture> t = t1 > MB_LAYER_TEX ? layer_tex_of(t1 - MB_LAYER_TEX)
+          id<MTLTexture> t = t1 >= MB_LAYER_DEPTH_TEX ? nil
+                           : t1 > MB_LAYER_TEX ? layer_tex_of(t1 - MB_LAYER_TEX)
                            : t1 > MB_STREAM_TEX ? mb_stream_texture(t1 - MB_STREAM_TEX)
                            : mb_image_texture(t1);
           if (t) tex1 = t;
@@ -4253,6 +4266,7 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t
     free(raw_t1);
     if (!ok) return 0;
     dst.label = nil;
+    mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
     [cb commit];
     slots_invalidate_layer(target_layer_id);
     if (rw) shown_ok = 0;
@@ -4367,7 +4381,7 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
 
 static int apple_gpu3d_lookup_tex(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
   (void)ctx;
-  if (tid <= 0 || !out) return 0;
+  if (tid <= 0 || tid >= MB_LAYER_DEPTH_TEX || !out) return 0;
   id<MTLTexture> t = live_tex(tid);
   return apple_gpu3d_fill_host_tex(t, out);
 }
@@ -4441,6 +4455,12 @@ int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t l
   return mb_gpu3d_exec_pipeline_create(&gpu3d_exec, id, desc, len);
 }
 
+int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
+                                       int64_t frame_len) {
+  if (!apple_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_pipelines_create_batch(&gpu3d_exec, ids, count, descs_frame, frame_len);
+}
+
 void mb_host_gpu3d_pipeline_destroy(int32_t id) {
   if (gpu3d_exec.dev <= 0) return;
   mb_gpu3d_exec_pipeline_destroy(&gpu3d_exec, id);
@@ -4448,7 +4468,9 @@ void mb_host_gpu3d_pipeline_destroy(int32_t id) {
 
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len) {
-  if (target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || !pass_bytes || pass_len <= 0) return 0;
+  if (target_layer_id <= 0 || target_layer_id >= (MB_LAYER_DEPTH_TEX - MB_LAYER_TEX) ||
+      phys_w <= 0 || phys_h <= 0 || !pass_bytes || pass_len <= 0)
+    return 0;
   if (!apple_gpu3d_ensure_ready() || !queue) return 0;
   int32_t ok = 0;
   @autoreleasepool {
@@ -4483,7 +4505,10 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
     ok = apple_gpu3d_pass_encode(&gpu3d_exec, target_layer_id, dst, allocated_new, depth_fmt, samples, mips,
                                  pass_bytes, pass_len, apple_gpu3d_lookup_tex, NULL, cb);
     CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
-    if (!ok) return 0;
+    if (!ok) {
+      mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
+      return 0;
+    }
 
     if (allocated_new) {
       layer_table_used = 1;

@@ -2932,6 +2932,9 @@ static inline int tex_is_p3(int tid) {
   if (!tex) return -1;
   NSString *lbl = [tex respondsToSelector:@selector(label)] ? tex.label : nil;
   if ([lbl isEqualToString:@"invar.p3"]) return 1;
+#ifdef MB_LAYER_DEPTH_TEX
+  if (tid >= MB_LAYER_DEPTH_TEX) return -1;
+#endif
   if (tid > MB_LAYER_TEX) return [lbl isEqualToString:@"invar.srgb"] ? 0 : -1;
   return 0;
 }
@@ -7542,7 +7545,10 @@ static int32_t apple_gpu3d_pass_encode(mb_gpu3d_exec *ex, int32_t target_layer_i
                                   pass_bytes, pass_len, lookup, lookup_ctx, (__bridge void *)cb);
   if (ok && mips) {
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    if (!blit) return 0;
+    if (!blit) {
+      mb_gpu3d_exec_invalidate_layer(ex, target_layer_id);
+      return 0;
+    }
     [blit generateMipmapsForTexture:dst];
     [blit endEncoding];
   }

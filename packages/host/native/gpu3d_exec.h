@@ -44,6 +44,16 @@ extern "C" {
 #define MB_GPU3D_MAX_VERTEX_BUFFERS 8
 #define MB_GPU3D_MAX_INSTANCES (1 << 24)
 #define MB_GPU3D_MAX_BINDINGS 16
+#define MB_GPU3D_MAX_BATCH_PIPELINES 256
+#define MB_GPU3D_MAX_BATCH_BYTES (256u * 1024u * 1024u)
+
+#ifndef MB_LAYER_DEPTH_TEX
+#define MB_LAYER_DEPTH_TEX 16777216
+#endif
+
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(MB_LAYER_DEPTH_TEX == 16777216, "MB_LAYER_DEPTH_TEX must equal 4 << 22");
+#endif
 
 // Capability bits mirrored in `packages/hostapi/src/invar_ext.pion`.
 #define MB_GPU3D_CAP_SUPPORTED 1
@@ -177,6 +187,7 @@ typedef struct mb_gpu3d_exec {
   int caps_valid;
   int target_8bit_fmt;
   int32_t layer_tex_base;
+  int32_t layer_depth_tex_base;
 
   mb_gpu3d_id_map buffers;
   mb_gpu3d_id_map samplers;
@@ -439,6 +450,9 @@ static inline int mb_gpu3d_exec_init(mb_gpu3d_exec *ex, const mb_gpu3d_host_api 
   ex->api = api;
   ex->target_8bit_fmt = target_8bit_fmt;
   ex->layer_tex_base = layer_tex_base;
+  ex->layer_depth_tex_base = (layer_tex_base >= 0 && layer_tex_base <= INT32_MAX - 4194304)
+                                 ? (layer_tex_base + 4194304)
+                                 : 0;
 
   mb_gpu3d_host_device hdev;
   memset(&hdev, 0, sizeof(hdev));
@@ -470,11 +484,14 @@ static inline int mb_gpu3d_exec_init(mb_gpu3d_exec *ex, const mb_gpu3d_host_api 
 
 static inline int32_t mb_gpu3d_exec_caps_bits(const mb_gpu3d_exec *ex) {
   if (!ex || !ex->api || ex->dev <= 0 || !ex->caps_valid) return 0;
-  int32_t bits = MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_DEPTH_SAMPLE;
+  int32_t bits = MB_GPU3D_CAP_SUPPORTED;
+  if (ex->api->rt_depth_texture != NULL) {
+    bits |= MB_GPU3D_CAP_DEPTH_SAMPLE;
+    if (ex->caps.depth_resolve_4x) bits |= MB_GPU3D_CAP_DEPTH_RESOLVE_4X;
+  }
   if (ex->caps.msaa_4x) bits |= MB_GPU3D_CAP_MSAA_4X;
   if (ex->caps.float_targets) bits |= MB_GPU3D_CAP_FLOAT_TARGETS;
   if (ex->caps.float_msaa) bits |= MB_GPU3D_CAP_FLOAT_MSAA;
-  if (ex->caps.depth_resolve_4x) bits |= MB_GPU3D_CAP_DEPTH_RESOLVE_4X;
   if (ex->caps.bgra8_targets) bits |= MB_GPU3D_CAP_BGRA8_TARGETS;
   return bits;
 }
@@ -620,6 +637,130 @@ static inline int mb_gpu3d_exec_pipeline_create(mb_gpu3d_exec *ex, int32_t id, c
     return 0;
   }
   if (old > 0) ex->api->pipeline_destroy(ex->dev, old);
+  return 1;
+}
+
+static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const int32_t *ids, int32_t count,
+                                                       const void *descs_frame, int64_t frame_len) {
+  if (!ex || !ex->api || ex->dev <= 0) return 0;
+  if (count < 0 || count > MB_GPU3D_MAX_BATCH_PIPELINES) return 0;
+  if (!descs_frame || frame_len < 4 || (uint64_t)frame_len > (uint64_t)MB_GPU3D_MAX_BATCH_BYTES) return 0;
+
+  const uint8_t *in = (const uint8_t *)descs_frame;
+  size_t flen = (size_t)frame_len;
+  size_t pos = 0;
+  int32_t frame_count = 0;
+  if (!mb_gpu3d_read_i32(in, flen, &pos, &frame_count) || frame_count != count) return 0;
+  if (count == 0) return pos == flen ? 1 : 0;
+  if (!ids) return 0;
+
+  for (int32_t i = 0; i < count; i++) {
+    if (ids[i] <= 0) return 0;
+    for (int32_t j = 0; j < i; j++) {
+      if (ids[i] == ids[j]) return 0;
+    }
+  }
+
+  size_t offs[MB_GPU3D_MAX_BATCH_PIPELINES];
+  size_t dlens[MB_GPU3D_MAX_BATCH_PIPELINES];
+  for (int32_t i = 0; i < count; i++) {
+    int32_t dlen = 0;
+    if (!mb_gpu3d_read_i32(in, flen, &pos, &dlen) || dlen <= 0 || (size_t)dlen > flen - pos) return 0;
+    offs[i] = pos;
+    dlens[i] = (size_t)dlen;
+    pos += (size_t)dlen;
+  }
+  if (pos != flen) return 0;
+
+  uint8_t *patched = NULL;
+  const void *to_pass = descs_frame;
+  if (ex->target_8bit_fmt == MB_GPU3D_FMT_BGRA8_UNORM) {
+    for (int32_t i = 0; i < count; i++) {
+      size_t off = 0;
+      if (mb_gpu3d_find_pipeline_color_fmt_offset(in + offs[i], dlens[i], &off)) {
+        size_t tmp_pos = off;
+        int32_t fmt = -1;
+        if (mb_gpu3d_read_i32(in + offs[i], dlens[i], &tmp_pos, &fmt) && fmt == MB_GPU3D_FMT_RGBA8_UNORM) {
+          if (!patched) {
+            patched = (uint8_t *)malloc(flen);
+            if (!patched) return 0;
+            memcpy(patched, in, flen);
+          }
+          uint32_t bgra = (uint32_t)MB_GPU3D_FMT_BGRA8_UNORM;
+          size_t abs_off = offs[i] + off;
+          patched[abs_off + 0u] = (uint8_t)(bgra & 0xFFu);
+          patched[abs_off + 1u] = (uint8_t)((bgra >> 8) & 0xFFu);
+          patched[abs_off + 2u] = (uint8_t)((bgra >> 16) & 0xFFu);
+          patched[abs_off + 3u] = (uint8_t)((bgra >> 24) & 0xFFu);
+        }
+      }
+    }
+    if (patched) to_pass = patched;
+  }
+
+  int64_t out_handles[MB_GPU3D_MAX_BATCH_PIPELINES];
+  memset(out_handles, 0, (size_t)count * sizeof(out_handles[0]));
+
+  if (ex->api->pipelines_new != NULL) {
+    int32_t failed_idx = -1;
+    char *err = NULL;
+    int rc = ex->api->pipelines_new(ex->dev, to_pass, frame_len, out_handles, (int64_t)count, &failed_idx, &err);
+    free(patched);
+    patched = NULL;
+    if (err && ex->api->free_fn) ex->api->free_fn(err);
+    if (rc != count) return 0;
+    for (int32_t i = 0; i < count; i++) {
+      if (out_handles[i] <= 0) {
+        for (int32_t j = 0; j < count; j++) {
+          if (out_handles[j] > 0) ex->api->pipeline_destroy(ex->dev, out_handles[j]);
+        }
+        return 0;
+      }
+    }
+  } else {
+    const uint8_t *base = (const uint8_t *)to_pass;
+    for (int32_t i = 0; i < count; i++) {
+      char *err = NULL;
+      int64_t h = ex->api->pipeline_new(ex->dev, base + offs[i], (int64_t)dlens[i], &err);
+      if (err && ex->api->free_fn) ex->api->free_fn(err);
+      if (h <= 0) {
+        for (int32_t j = 0; j < i; j++) ex->api->pipeline_destroy(ex->dev, out_handles[j]);
+        free(patched);
+        return 0;
+      }
+      out_handles[i] = h;
+    }
+    free(patched);
+    patched = NULL;
+  }
+
+  // Reserve enough room in `ex->pipelines` up front so inserting all `count` handles cannot fail
+  // mid-way (leaves existing entries untouched on OOM and destroys overwritten old handles only
+  // after every new handle has been installed).
+  if (!ex->pipelines.slots || (ex->pipelines.used + (size_t)count) * 10u >= ex->pipelines.cap * 7u) {
+    size_t nc = ex->pipelines.cap ? ex->pipelines.cap : 32u;
+    size_t need = ex->pipelines.count + (size_t)count;
+    while (need * 10u >= nc * 7u) {
+      if (nc > SIZE_MAX / 2u) {
+        for (int32_t i = 0; i < count; i++) ex->api->pipeline_destroy(ex->dev, out_handles[i]);
+        return 0;
+      }
+      nc *= 2u;
+    }
+    if (!mb_gpu3d_map_grow(&ex->pipelines, nc)) {
+      for (int32_t i = 0; i < count; i++) ex->api->pipeline_destroy(ex->dev, out_handles[i]);
+      return 0;
+    }
+  }
+
+  int64_t old_handles[MB_GPU3D_MAX_BATCH_PIPELINES];
+  for (int32_t i = 0; i < count; i++) {
+    old_handles[i] = 0;
+    (void)mb_gpu3d_map_set(&ex->pipelines, ids[i], out_handles[i], &old_handles[i]);
+  }
+  for (int32_t i = 0; i < count; i++) {
+    if (old_handles[i] > 0) ex->api->pipeline_destroy(ex->dev, old_handles[i]);
+  }
   return 1;
 }
 
@@ -871,18 +1012,54 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
       int64_t sh = mb_gpu3d_map_get(&ex->samplers, sid);
       if (sh <= 0) goto done;
       if (!lookup_tex) goto done;
-      mb_gpu3d_host_texture htex;
-      memset(&htex, 0, sizeof(htex));
-      htex.struct_size = (uint32_t)sizeof(htex);
-      if (!lookup_tex(lookup_ctx, tid, &htex) || !htex.texture) goto done;
-      if (htex.texture == target->texture) goto done;
-      char *werr = NULL;
-      int64_t th = ex->api->texture_wrap(ex->dev, &htex, &werr);
-      if (werr && ex->api->free_fn) ex->api->free_fn(werr);
-      if (th <= 0) goto done;
-      if (!mb_gpu3d_tmp_tex_push(ex, &tmp_tex_n, th)) {
-        ex->api->texture_destroy(ex->dev, th);
-        goto done;
+      int64_t th = 0;
+      if (ex->layer_depth_tex_base > 0 && tid >= ex->layer_depth_tex_base) {
+        if (tid == ex->layer_depth_tex_base) goto done;
+        int32_t src_lid = tid - ex->layer_depth_tex_base;
+        if (src_lid <= 0 || src_lid == target_layer_id) goto done;
+        if (!ex->api->rt_depth_texture) goto done;
+        if (src_lid > INT32_MAX - ex->layer_tex_base) goto done;
+        mb_gpu3d_rt_entry *e = NULL;
+        for (size_t ri = 0; ri < ex->rt_len; ri++) {
+          if (ex->rts[ri].layer_id == src_lid) {
+            e = &ex->rts[ri];
+            break;
+          }
+        }
+        if (!e || e->rt_handle <= 0 || e->depth_fmt == MB_GPU3D_FMT_NONE) goto done;
+        if (e->samples == 4 && !ex->caps.depth_resolve_4x) goto done;
+        void *exp_tex = e->native_tex;
+        int exp_w = e->w, exp_h = e->h, exp_fmt = e->fmt, exp_levels = e->levels;
+        int64_t src_rt = e->rt_handle;
+        mb_gpu3d_host_texture src_color;
+        memset(&src_color, 0, sizeof(src_color));
+        src_color.struct_size = (uint32_t)sizeof(src_color);
+        if (!lookup_tex(lookup_ctx, ex->layer_tex_base + src_lid, &src_color) || !src_color.texture ||
+            src_color.texture != exp_tex || src_color.w != exp_w || src_color.h != exp_h ||
+            src_color.fmt != exp_fmt || src_color.levels != exp_levels) {
+          mb_gpu3d_exec_invalidate_layer(ex, src_lid);
+          goto done;
+        }
+        if (src_color.texture == target->texture) goto done;
+        char *derr = NULL;
+        th = ex->api->rt_depth_texture(ex->dev, src_rt, &derr);
+        if (derr && ex->api->free_fn) ex->api->free_fn(derr);
+        if (th <= 0) goto done;
+        // Borrowed from `rt`: must NOT be pushed into `tmp_texs` (lifecycle tied to `rt_destroy`).
+      } else {
+        mb_gpu3d_host_texture htex;
+        memset(&htex, 0, sizeof(htex));
+        htex.struct_size = (uint32_t)sizeof(htex);
+        if (!lookup_tex(lookup_ctx, tid, &htex) || !htex.texture) goto done;
+        if (htex.texture == target->texture) goto done;
+        char *werr = NULL;
+        th = ex->api->texture_wrap(ex->dev, &htex, &werr);
+        if (werr && ex->api->free_fn) ex->api->free_fn(werr);
+        if (th <= 0) goto done;
+        if (!mb_gpu3d_tmp_tex_push(ex, &tmp_tex_n, th)) {
+          ex->api->texture_destroy(ex->dev, th);
+          goto done;
+        }
       }
       if (!mb_gpu3d_put_i32(ex, &wpos, tslot) || !mb_gpu3d_put_i32(ex, &wpos, sslot) ||
           !mb_gpu3d_put_i64(ex, &wpos, th) || !mb_gpu3d_put_i64(ex, &wpos, sh)) {
@@ -921,7 +1098,11 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
   err = NULL;
   rc = ex->api->render_pass_host(ex->dev, rt, ex->pass_buf, (int64_t)wpos, host_cmd, &err);
   if (err && ex->api->free_fn) ex->api->free_fn(err);
-  ok = (rc == MB_GPU3D_OK) ? 1 : 0;
+  if (rc == MB_GPU3D_OK) {
+    ok = 1;
+  } else {
+    mb_gpu3d_exec_invalidate_layer(ex, target_layer_id);
+  }
 
 done:
   mb_gpu3d_tmp_tex_destroy_all(ex, tmp_tex_n);
@@ -1141,7 +1322,11 @@ static inline int mb_gpu3d_pass_scan(const void *pass_bytes, int64_t pass_len,
       if (tslot < 0 || tslot >= MB_GPU3D_MAX_BINDINGS || sslot < 0 || sslot >= MB_GPU3D_MAX_BINDINGS) return 0;
       if (t_seen & (1u << tslot)) return 0;
       t_seen |= (1u << tslot);
-      if (tid <= 0 || tid == target_tid || sid <= 0) return 0;
+      if (tid <= 0 || tid == target_tid ||
+          (target_tid > 0 && target_tid <= INT32_MAX - 4194304 && tid == target_tid + 4194304) ||
+          sid <= 0) {
+        return 0;
+      }
       if (cb && !cb(cb_ctx, MB_GPU3D_SCAN_SAMPLER, sid)) return 0;
       if (cb && !cb(cb_ctx, MB_GPU3D_SCAN_TEXTURE, tid)) return 0;
     }

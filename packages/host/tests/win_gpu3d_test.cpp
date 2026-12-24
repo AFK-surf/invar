@@ -96,6 +96,7 @@ int invar_win_offscreen_read_rgba(uint8_t *out, int max_bytes);
 void mb_host_layer_destroy(int32_t id);
 int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len);
 int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const uint8_t *rgba, int32_t len);
+int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count);
 
 int32_t mb_host_gpu3d_set_api(const void *api_ptr);
 int32_t mb_host_gpu3d_caps(void);
@@ -106,6 +107,8 @@ int32_t mb_host_gpu3d_sampler_create(int32_t id, int32_t wrap_s, int32_t wrap_t,
                                      int32_t cmp_f);
 void mb_host_gpu3d_sampler_destroy(int32_t id);
 int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len);
+int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
+                                       int64_t frame_len);
 void mb_host_gpu3d_pipeline_destroy(int32_t id);
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len);
@@ -724,6 +727,142 @@ static int run_tests(void) {
     const uint8_t *c = &px16[(8 * 16 + 8) * 4];
     CHECK(c[0] == 0 && c[1] == 255 && c[2] == 255 && c[3] == 255);
     mb_host_gpu3d_pipeline_destroy(99);
+  }
+
+  // 11. Depth texture sampling (1x + 4x MSAA resolve), invalidation, and batch pipelines.
+  {
+    static const char *HLSL_DEPTH_WRITE =
+        "float4 vs_main(float3 pos : ATTR0) : SV_Position { return float4(pos, 1.0); }\n"
+        "float4 ps_main() : SV_Target { return float4(1.0, 0.0, 0.0, 1.0); }\n";
+    static const char *HLSL_DEPTH_READ =
+        "Texture2D<float> u_tex : register(t0);\n"
+        "SamplerState u_s : register(s0);\n"
+        "struct VIn { float2 pos : ATTR0; float2 uv : ATTR1; };\n"
+        "struct VOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+        "VOut vs_main(VIn v) { VOut o; o.pos = float4(v.pos, 0.5, 1.0); o.uv = v.uv; return o; }\n"
+        "float4 ps_main(VOut v) : SV_Target { float d = u_tex.Sample(u_s, v.uv); return float4(d, d, d, 1.0); }\n";
+
+    auto encode_depth_write_pipe = [](const char *hlsl, int samples) -> WBuf {
+      WBuf b = {NULL, 0, 0};
+      wstr(&b, ""); wstr(&b, ""); wstr(&b, ""); wstr(&b, ""); wstr(&b, "");
+      w32(&b, 0); w32(&b, 0);
+      w32(&b, 12); w32(&b, 1); w32(&b, 0); w32(&b, PION_GPU_VF_FLOAT32X3); w32(&b, 0);
+      w32(&b, MB_GPU3D_FMT_RGBA8_UNORM);
+      w32(&b, 1); w32(&b, samples);
+      w32(&b, PION_GPU_TOPO_TRIANGLES); w32(&b, PION_GPU_CULL_NONE); w32(&b, PION_GPU_FRONT_CCW);
+      w32(&b, 1); w32(&b, 1); w32(&b, PION_GPU_CMP_LESS);
+      w32(&b, 0); w32(&b, PION_GPU_BLEND_ONE); w32(&b, PION_GPU_BLEND_ZERO); w32(&b, PION_GPU_OP_ADD);
+      w32(&b, PION_GPU_BLEND_ONE); w32(&b, PION_GPU_BLEND_ZERO); w32(&b, PION_GPU_OP_ADD);
+      w32(&b, 0); wf32(&b, 0.0f); wf32(&b, 0.0f);
+      w32(&b, 1); w32(&b, 12); w32(&b, 0); w32(&b, 0);
+      wstr(&b, hlsl); wstr(&b, "vs_main"); wstr(&b, "ps_main");
+      return b;
+    };
+
+    WBuf pdw1 = encode_depth_write_pipe(HLSL_DEPTH_WRITE, 1);
+    WBuf pdw4 = encode_depth_write_pipe(HLSL_DEPTH_WRITE, 4);
+    WBuf pdr = encode_pipe_tex(HLSL_DEPTH_READ, MB_GPU3D_FMT_RGBA8_UNORM);
+
+    // Batch compile all 3 pipelines in one framed call.
+    WBuf batch = {NULL, 0, 0};
+    w32(&batch, 3);
+    w32(&batch, (int32_t)pdw1.n); wb_put(&batch, pdw1.p, pdw1.n);
+    w32(&batch, (int32_t)pdw4.n); wb_put(&batch, pdw4.p, pdw4.n);
+    w32(&batch, (int32_t)pdr.n); wb_put(&batch, pdr.p, pdr.n);
+    int32_t bids[3] = {50, 51, 52};
+    CHECK_EQ(mb_host_gpu3d_pipelines_create(bids, 3, batch.p, (int64_t)batch.n), 1);
+    free(batch.p);
+
+    // Batch with a broken HLSL shader must fail cleanly without leaking pipelines.
+    int32_t lc0[5] = {0}, lc1[5] = {0};
+    mb_host_gpu3d_live_counts(lc0);
+    WBuf pbad = encode_depth_write_pipe("float4 vs_main( { broken", 1);
+    WBuf bad_batch = {NULL, 0, 0};
+    w32(&bad_batch, 2);
+    w32(&bad_batch, (int32_t)pdw1.n); wb_put(&bad_batch, pdw1.p, pdw1.n);
+    w32(&bad_batch, (int32_t)pbad.n); wb_put(&bad_batch, pbad.p, pbad.n);
+    int32_t bad_ids[2] = {60, 61};
+    CHECK_EQ(mb_host_gpu3d_pipelines_create(bad_ids, 2, bad_batch.p, (int64_t)bad_batch.n), 0);
+    mb_host_gpu3d_live_counts(lc1);
+    CHECK_EQ(lc1[2], lc0[2]);
+    free(bad_batch.p); free(pbad.p); free(pdw1.p); free(pdw4.p); free(pdr.p);
+
+    // Left half depth=0.25, right half depth=0.75.
+    const float verts_d[36] = {
+        -1.0f, -1.0f, 0.25f, 0.0f, -1.0f, 0.25f, 0.0f, 1.0f, 0.25f,
+        -1.0f, -1.0f, 0.25f, 0.0f, 1.0f, 0.25f, -1.0f, 1.0f, 0.25f,
+         0.0f, -1.0f, 0.75f, 1.0f, -1.0f, 0.75f, 1.0f, 1.0f, 0.75f,
+         0.0f, -1.0f, 0.75f, 1.0f, 1.0f, 0.75f, 0.0f, 1.0f, 0.75f,
+    };
+    CHECK_EQ(mb_host_gpu3d_buffer_create(50, PION_GPU_BUF_VERTEX, (const uint8_t *)verts_d, sizeof verts_d), 1);
+    CHECK_EQ(mb_host_gpu3d_buffer_create(51, PION_GPU_BUF_VERTEX, (const uint8_t *)FULL_QUAD_UV, sizeof FULL_QUAD_UV), 1);
+    CHECK_EQ(mb_host_gpu3d_sampler_create(50, PION_GPU_ADDR_CLAMP, PION_GPU_ADDR_CLAMP, PION_GPU_FILTER_NEAREST,
+                                          PION_GPU_FILTER_NEAREST, 0),
+             1);
+
+    int32_t vb_dw[1] = {50}, vb_dr[1] = {51};
+    // 1x depth pass into layer 30, sample into layer 31.
+    WBuf pw1 = encode_pass_1draw(32, 32, 1, bg0, 1, 1.0f, 50, 1, vb_dw, 12, 1, 0, 0, 0);
+    CHECK_EQ(mb_host_gpu3d_pass_run(30, 32, 32, MB_GPU3D_TARGET_DEPTH, pw1.p, (int64_t)pw1.n), 1);
+    free(pw1.p);
+    WBuf pr1 = encode_pass_1draw(32, 32, 1, bg0, 0, 1.0f, 52, 1, vb_dr, 6, 1, 0, MB_LAYER_DEPTH_TEX + 30, 50);
+    CHECK_EQ(mb_host_gpu3d_pass_run(31, 32, 32, 0, pr1.p, (int64_t)pr1.n), 1);
+    CHECK_EQ(mb_host_layer_read_rgba(31, px32, (int32_t)sizeof px32), (int32_t)sizeof px32);
+    uint8_t left1 = px32[(16 * 32 + 8) * 4];
+    uint8_t right1 = px32[(16 * 32 + 24) * 4];
+    CHECK(left1 >= 58 && left1 <= 70 && right1 >= 185 && right1 <= 198 && left1 < right1);
+
+    // Self-depth-sampling rejected.
+    CHECK_EQ(mb_host_gpu3d_pass_run(30, 32, 32, MB_GPU3D_TARGET_DEPTH, pr1.p, (int64_t)pr1.n), 0);
+
+    // Switching layer 30 from has_depth=true to has_depth=false rejects depth sampling.
+    WBuf p_nd = encode_pass_1draw(32, 32, 1, bg0, 0, 1.0f, 0, 0, NULL, 0, 0, 0, 0, 0);
+    CHECK_EQ(mb_host_gpu3d_pass_run(30, 32, 32, 0, p_nd.p, (int64_t)p_nd.n), 1);
+    free(p_nd.p);
+    CHECK_EQ(mb_host_gpu3d_pass_run(31, 32, 32, 0, pr1.p, (int64_t)pr1.n), 0);
+
+    // Re-enable depth on layer 30, verify sampling recovers, then check upload_rgba invalidates it.
+    WBuf pw1_again = encode_pass_1draw(32, 32, 1, bg0, 1, 1.0f, 50, 1, vb_dw, 12, 1, 0, 0, 0);
+    CHECK_EQ(mb_host_gpu3d_pass_run(30, 32, 32, MB_GPU3D_TARGET_DEPTH, pw1_again.p, (int64_t)pw1_again.n), 1);
+    CHECK_EQ(mb_host_gpu3d_pass_run(31, 32, 32, 0, pr1.p, (int64_t)pr1.n), 1);
+
+    // In-place upload_rgba invalidates layer 30's depth RT.
+    uint8_t zero32[32 * 32 * 4];
+    memset(zero32, 0, sizeof zero32);
+    CHECK_EQ(mb_host_layer_upload_rgba(30, 32, 32, zero32, (int32_t)sizeof zero32), 1);
+    CHECK_EQ(mb_host_gpu3d_pass_run(31, 32, 32, 0, pr1.p, (int64_t)pr1.n), 0);
+    free(pr1.p);
+
+    // Non-3D overwrite via mb_host_layer_render invalidates layer 34's depth RT.
+    CHECK_EQ(mb_host_gpu3d_pass_run(34, 32, 32, MB_GPU3D_TARGET_DEPTH, pw1_again.p, (int64_t)pw1_again.n), 1);
+    free(pw1_again.p);
+    WBuf pr34 = encode_pass_1draw(32, 32, 1, bg0, 0, 1.0f, 52, 1, vb_dr, 6, 1, 0, MB_LAYER_DEPTH_TEX + 34, 50);
+    CHECK_EQ(mb_host_gpu3d_pass_run(31, 32, 32, 0, pr34.p, (int64_t)pr34.n), 1);
+    CHECK_EQ(mb_host_layer_render(34, 32, 32, 1.0, NULL, 0), 1);
+    CHECK_EQ(mb_host_gpu3d_pass_run(31, 32, 32, 0, pr34.p, (int64_t)pr34.n), 0);
+    mb_host_layer_destroy(34);
+    free(pr34.p);
+
+    // 4x MSAA depth resolve path (branched on runtime caps).
+    int32_t cur_caps = mb_host_gpu3d_caps();
+    WBuf pw4 = encode_pass_1draw(32, 32, 1, bg0, 1, 1.0f, 51, 1, vb_dw, 12, 1, 0, 0, 0);
+    CHECK_EQ(mb_host_gpu3d_pass_run(32, 32, 32, MB_GPU3D_TARGET_MSAA_4X | MB_GPU3D_TARGET_DEPTH, pw4.p,
+                                    (int64_t)pw4.n),
+             1);
+    free(pw4.p);
+    WBuf pr4 = encode_pass_1draw(32, 32, 1, bg0, 0, 1.0f, 52, 1, vb_dr, 6, 1, 0, MB_LAYER_DEPTH_TEX + 32, 50);
+    if ((cur_caps & MB_GPU3D_CAP_DEPTH_RESOLVE_4X) != 0) {
+      CHECK_EQ(mb_host_gpu3d_pass_run(33, 32, 32, 0, pr4.p, (int64_t)pr4.n), 1);
+      CHECK_EQ(mb_host_layer_read_rgba(33, px32, (int32_t)sizeof px32), (int32_t)sizeof px32);
+      uint8_t left4 = px32[(16 * 32 + 8) * 4];
+      uint8_t right4 = px32[(16 * 32 + 24) * 4];
+      CHECK(left4 >= 58 && left4 <= 70 && right4 >= 185 && right4 <= 198 && left4 < right4);
+    } else {
+      CHECK_EQ(mb_host_gpu3d_pass_run(33, 32, 32, 0, pr4.p, (int64_t)pr4.n), 0);
+    }
+    mb_host_layer_destroy(32);
+    CHECK_EQ(mb_host_gpu3d_pass_run(33, 32, 32, 0, pr4.p, (int64_t)pr4.n), 0);
+    free(pr4.p);
   }
 
   mb_host_gpu3d_reset();

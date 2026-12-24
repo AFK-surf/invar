@@ -578,3 +578,320 @@ test "ui: gpu3d pipeline golden bytes match D3D11 host test" {
     g3d_check(got[i].to_int() == want, "golden byte mismatch at \{i}")
   }
 }
+
+test "ui: gpu3d depth caps, depth_texture_id, self-depth rejection, and capability gate" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let caps_val = signals::ref_new(0)
+  let pass_calls = signals::ref_new(0)
+  hostapi::set_gpu3d_hooks(
+    fn() { caps_val.v },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _) {
+      pass_calls.v = pass_calls.v + 1
+      true
+    },
+    fn() { () },
+  )
+  let c0 = gpu3d_caps()
+  g3d_check(!c0.depth_sample && !c0.depth_resolve_4x, "unsupported caps must clear depth bits")
+  caps_val.v = hostapi::gpu3d_cap_depth_sample | hostapi::gpu3d_cap_depth_resolve_4x
+  let c_nosup = gpu3d_caps()
+  g3d_check(!c_nosup.depth_sample && !c_nosup.depth_resolve_4x, "depth bits require gpu3d_cap_supported")
+  caps_val.v = hostapi::gpu3d_cap_supported
+  let c_nodepth = gpu3d_caps()
+  g3d_check(c_nodepth.supported && !c_nodepth.depth_sample && !c_nodepth.depth_resolve_4x, "supported without depth bits")
+
+  let vb = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(16)) { Some(x) => x; None => panic("vb") }
+  let samp = match Gpu3dSampler::new(Gpu3dSamplerDesc::{
+    wrap_s: Gpu3dAddressMode::ClampToEdge,
+    wrap_t: Gpu3dAddressMode::ClampToEdge,
+    mag_filter: Gpu3dFilterMode::Nearest,
+    min_filter: Gpu3dFilterMode::Nearest,
+    compare: Gpu3dCompareFunc::None,
+  }) { Some(x) => x; None => panic("samp") }
+  let pipe = match Gpu3dPipeline::new(Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(msl="vertex void v() {}"),
+  }) { Some(x) => x; None => panic("pipe") }
+
+  let a = ShaderTarget::new(16, 16)
+  let b = ShaderTarget::new(16, 16)
+  g3d_check(a.depth_texture_id() == hostapi::layer_depth_tex_base + a.layer_id(), "depth_texture_id alive")
+  let pass_sample_a_depth = Gpu3dPassDesc::{
+    ..Gpu3dPassDesc::default(),
+    clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+    draws: [Gpu3dDrawCall::{
+      ..Gpu3dDrawCall::default(),
+      pipeline: pipe,
+      vertex_buffers: [vb],
+      count: 3,
+      textures: [(0, 0, a.depth_texture_id(), samp)],
+    }],
+  }
+  // Missing depth_sample cap must reject before calling host.
+  g3d_check(!b.draw_3d(pass_sample_a_depth), "depth sampling without depth_sample cap must fail")
+  g3d_check(pass_calls.v == 0, "cap-rejected pass must not call host")
+
+  caps_val.v = hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_depth_sample | hostapi::gpu3d_cap_depth_resolve_4x
+  let c_full = gpu3d_caps()
+  g3d_check(c_full.depth_sample && c_full.depth_resolve_4x, "depth caps reported when set")
+
+  // Self-depth-sampling must be rejected before calling host.
+  g3d_check(!a.draw_3d(pass_sample_a_depth), "self depth sampling must fail")
+  g3d_check(pass_calls.v == 0, "self depth sample must not call host")
+
+  // Base sentinel (layer id 0) must be rejected before calling host.
+  let pass_base = Gpu3dPassDesc::{
+    ..Gpu3dPassDesc::default(),
+    clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+    draws: [Gpu3dDrawCall::{
+      ..Gpu3dDrawCall::default(),
+      pipeline: pipe,
+      vertex_buffers: [vb],
+      count: 3,
+      textures: [(0, 0, hostapi::layer_depth_tex_base, samp)],
+    }],
+  }
+  g3d_check(!b.draw_3d(pass_base), "layer_depth_tex_base (lid 0) must fail")
+  g3d_check(pass_calls.v == 0, "lid 0 depth sample must not call host")
+
+  // Cross-target depth sampling succeeds when depth_sample cap is set.
+  g3d_check(b.draw_3d(pass_sample_a_depth), "sampling another target depth must succeed")
+  g3d_check(pass_calls.v == 1, "host pass called once")
+
+  a.destroy()
+  g3d_check(a.depth_texture_id() == 0, "destroyed target depth_texture_id must be 0")
+  b.destroy()
+  vb.release()
+  samp.release()
+  pipe.release()
+  t.dispose()
+}
+
+test "ui: gpu3d Gpu3dPipeline::new_batch framing, fallback, rollback, and chunking" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let pdesc = Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(msl="vertex void v() {}"),
+  }
+  hostapi::reset_gpu3d_hooks()
+  g3d_check(Gpu3dPipeline::new_batch([pdesc]) is None, "unsupported new_batch returns None")
+
+  let batch_sizes : Array[Int] = []
+  let single_creates = signals::ref_new(0)
+  let destroyed : Array[Int] = []
+  let fail_batch_at = signals::ref_new(-1)
+  let fail_single_at = signals::ref_new(-1)
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) {
+      single_creates.v = single_creates.v + 1
+      single_creates.v != fail_single_at.v
+    },
+    fn(id) { destroyed.push(id) },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+    pipelines_create=Some(fn(ids, frame) {
+      batch_sizes.push(ids.length())
+      // Verify framed header and exact byte consumption.
+      let mut pos = 0
+      let cnt = frame.read_i32_le(pos)
+      pos = pos + 4
+      if cnt != ids.length() {
+        return false
+      }
+      for _i in 0..<cnt {
+        let dl = frame.read_i32_le(pos)
+        pos = pos + 4 + dl
+      }
+      if pos != frame.length() {
+        return false
+      }
+      batch_sizes.length() != fail_batch_at.v
+    }),
+  )
+
+  g3d_check(Gpu3dPipeline::new_batch([pdesc], options=[None, None]) is None, "mismatched options length rejected")
+  match Gpu3dPipeline::new_batch([]) {
+    Some(arr) => g3d_check(arr.is_empty(), "empty batch returns Some([])")
+    None => panic("empty batch should return Some([])")
+  }
+  g3d_check(batch_sizes.is_empty(), "empty batch does not invoke hook")
+
+  // Native batch hook failure must NOT fall back to single pipeline_create.
+  fail_batch_at.v = 1
+  g3d_check(Gpu3dPipeline::new_batch([pdesc, pdesc]) is None, "batch failure returns None")
+  g3d_check(single_creates.v == 0, "batch failure must not fall back to single create")
+  g3d_check(gpu3d_live_count() == 0, "failed batch leaves 0 live")
+
+  // Valid batch registers all handles in gpu3d_live and window_gone frees them.
+  batch_sizes.clear()
+  fail_batch_at.v = -1
+  let batch = match Gpu3dPipeline::new_batch([pdesc, pdesc, pdesc], options=[None, Some(Gpu3dPipelineOptions::default()), None]) {
+    Some(xs) => xs
+    None => panic("valid batch failed")
+  }
+  g3d_check(batch.length() == 3 && batch_sizes.length() == 1 && batch_sizes[0] == 3, "single native batch call")
+  g3d_check(gpu3d_live_count() == 3, "3 live pipelines registered")
+  for p in batch {
+    p.release()
+  }
+  g3d_check(gpu3d_live_count() == 0 && destroyed.length() == 3, "all batch handles released")
+
+  // > 256 chunking: 258 pipelines split into 256 + 2; chunk 2 failure rolls back chunk 1.
+  let many : Array[Gpu3dPipelineDesc] = []
+  for _i in 0..<258 {
+    many.push(pdesc)
+  }
+  batch_sizes.clear()
+  destroyed.clear()
+  fail_batch_at.v = 2
+  g3d_check(Gpu3dPipeline::new_batch(many) is None, "chunk 2 failure returns None")
+  g3d_check(batch_sizes.length() == 2 && batch_sizes[0] == 256 && batch_sizes[1] == 2, "chunked 256 + 2")
+  g3d_check(destroyed.length() == 256 && gpu3d_live_count() == 0, "chunk 1 rolled back cleanly")
+
+  // Chunked success (> 256)
+  batch_sizes.clear()
+  destroyed.clear()
+  fail_batch_at.v = -1
+  let big = match Gpu3dPipeline::new_batch(many) {
+    Some(xs) => xs
+    None => panic("chunked batch failed")
+  }
+  g3d_check(big.length() == 258 && gpu3d_live_count() == 258, "258 live pipelines")
+  for p in big {
+    p.release()
+  }
+  g3d_check(gpu3d_live_count() == 0 && destroyed.length() == 258, "all 258 released")
+
+  // Missing batch hook transparently falls back to single pipeline_create and rolls back on failure.
+  single_creates.v = 0
+  destroyed.clear()
+  fail_single_at.v = 3
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) {
+      single_creates.v = single_creates.v + 1
+      single_creates.v != fail_single_at.v
+    },
+    fn(id) { destroyed.push(id) },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+  )
+  g3d_check(Gpu3dPipeline::new_batch([pdesc, pdesc, pdesc, pdesc]) is None, "fallback partial failure returns None")
+  g3d_check(single_creates.v == 3 && destroyed.length() == 2 && gpu3d_live_count() == 0, "fallback destroyed prior 2 pipelines")
+
+  single_creates.v = 0
+  destroyed.clear()
+  fail_single_at.v = -1
+  let fb = match Gpu3dPipeline::new_batch([pdesc, pdesc]) {
+    Some(xs) => xs
+    None => panic("fallback batch failed")
+  }
+  g3d_check(fb.length() == 2 && single_creates.v == 2 && gpu3d_live_count() == 2, "fallback success registers 2 handles")
+  t.dispose()
+  g3d_check(gpu3d_live_count() == 0 && destroyed.length() == 2, "dispose cleans batch handles")
+}
+
+test "ui: gpu3d Gpu3dPipeline::new_batch byte budget splitting and rollback" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let pdesc = Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(msl="vertex void v() {}"),
+  }
+  let pdesc_big = Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(msl="vertex void v() { /* oversized entry payload */ }"),
+  }
+  let desc_len = encode_gpu3d_pipeline(pdesc, Option::None).length()
+  let batch_sizes : Array[Int] = []
+  let destroyed : Array[Int] = []
+  let fail_batch_at = signals::ref_new(-1)
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) { true },
+    fn(id) { destroyed.push(id) },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+    pipelines_create=Some(fn(ids, frame) {
+      batch_sizes.push(ids.length())
+      let mut pos = 0
+      let cnt = frame.read_i32_le(pos)
+      pos = pos + 4
+      if cnt != ids.length() {
+        return false
+      }
+      for _i in 0..<cnt {
+        let dl = frame.read_i32_le(pos)
+        pos = pos + 4 + dl
+      }
+      if pos != frame.length() {
+        return false
+      }
+      batch_sizes.length() != fail_batch_at.v
+    }),
+  )
+
+  // Budget fits exactly 2 entries: 3 entries split into 2 + 1.
+  let two_limit = 4 + 2 * (4 + desc_len)
+  let split_ok = match gpu3d_new_batch_with_limits([pdesc, pdesc, pdesc], [], 256, two_limit) {
+    Some(xs) => xs
+    None => panic("byte-budget split failed")
+  }
+  g3d_check(batch_sizes.length() == 2 && batch_sizes[0] == 2 && batch_sizes[1] == 1, "byte budget splits 2 + 1")
+  g3d_check(split_ok.length() == 3 && gpu3d_live_count() == 3, "split batch registers 3 handles")
+  for p in split_ok {
+    p.release()
+  }
+  g3d_check(gpu3d_live_count() == 0 && destroyed.length() == 3, "split batch handles released")
+
+  // Chunk 2 failure under byte-budget split rolls back chunk 1.
+  batch_sizes.clear()
+  destroyed.clear()
+  fail_batch_at.v = 2
+  g3d_check(gpu3d_new_batch_with_limits([pdesc, pdesc, pdesc], [], 256, two_limit) is None, "chunk 2 failure rolls back")
+  g3d_check(batch_sizes.length() == 2 && destroyed.length() == 2 && gpu3d_live_count() == 0, "rolled back chunk 1 under byte budget")
+
+  // Single oversized entry rejected with zero hook calls.
+  batch_sizes.clear()
+  destroyed.clear()
+  fail_batch_at.v = -1
+  let one_limit = 4 + 4 + desc_len
+  g3d_check(gpu3d_new_batch_with_limits([pdesc], [], 256, one_limit - 1) is None, "oversized single entry rejected")
+  g3d_check(batch_sizes.is_empty() && destroyed.is_empty() && gpu3d_live_count() == 0, "oversized entry made 0 hook calls")
+
+  // Oversized second entry in same chunk is rejected before flushing chunk 1.
+  batch_sizes.clear()
+  destroyed.clear()
+  g3d_check(gpu3d_new_batch_with_limits([pdesc, pdesc_big], [], 256, one_limit) is None, "oversized second entry rejected")
+  g3d_check(batch_sizes.is_empty() && destroyed.is_empty() && gpu3d_live_count() == 0, "same-chunk oversized entry made 0 hook calls")
+
+  // Oversized second entry after chunk 1 already flushed rolls back chunk 1.
+  batch_sizes.clear()
+  destroyed.clear()
+  g3d_check(gpu3d_new_batch_with_limits([pdesc, pdesc_big], [], 1, one_limit) is None, "oversized chunk 2 entry rejected")
+  g3d_check(batch_sizes.length() == 1 && batch_sizes[0] == 1 && destroyed.length() == 1 && gpu3d_live_count() == 0, "oversized chunk 2 entry rolled back chunk 1")
+
+  t.dispose()
+}

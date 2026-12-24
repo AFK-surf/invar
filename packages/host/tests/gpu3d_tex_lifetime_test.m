@@ -96,6 +96,50 @@ static void put_str(uint8_t *buf, size_t *off, const char *s) {
   }
 }
 
+static size_t build_msl_pipe_desc(uint8_t *out, const char *msl, int32_t has_depth, int32_t samples,
+                                  int32_t stride, int32_t vf, int32_t has_tex) {
+  size_t o = 0;
+  put_str(out, &o, "");
+  put_str(out, &o, "");
+  put_str(out, &o, msl);
+  put_str(out, &o, "vs");
+  put_str(out, &o, "fs");
+  put_i32(out, &o, 0); // n_ub
+  put_i32(out, &o, has_tex ? 1 : 0);
+  if (has_tex) { put_i32(out, &o, 0); put_i32(out, &o, 0); put_str(out, &o, "d"); }
+  put_i32(out, &o, stride);
+  put_i32(out, &o, 1);
+  put_i32(out, &o, 0); put_i32(out, &o, vf); put_i32(out, &o, 0);
+  put_i32(out, &o, MB_GPU3D_FMT_RGBA8_UNORM);
+  put_i32(out, &o, has_depth);
+  put_i32(out, &o, samples);
+  put_i32(out, &o, 0); put_i32(out, &o, 0); put_i32(out, &o, 0);
+  put_i32(out, &o, has_depth ? 1 : 0);
+  put_i32(out, &o, has_depth ? 1 : 0);
+  put_i32(out, &o, has_depth ? 2 : 0); // LESS / NONE
+  put_i32(out, &o, 0); put_i32(out, &o, 1); put_i32(out, &o, 0); put_i32(out, &o, 0);
+  put_i32(out, &o, 1); put_i32(out, &o, 0); put_i32(out, &o, 0);
+  return o;
+}
+
+typedef struct {
+  __unsafe_unretained id<MTLTexture> a;
+  __unsafe_unretained id<MTLTexture> a4;
+} DsLookupCtx;
+
+static int lookup_ds_tex(void *c, int32_t tid, mb_gpu3d_host_texture *out) {
+  DsLookupCtx *sc = (DsLookupCtx *)c;
+  id<MTLTexture> t = (tid == 12582912 + 1) ? sc->a : (tid == 12582912 + 2) ? sc->a4 : nil;
+  if (!t) return 0;
+  out->struct_size = (uint32_t)sizeof(*out);
+  out->texture = (__bridge void *)t;
+  out->w = (int)t.width;
+  out->h = (int)t.height;
+  out->fmt = MB_GPU3D_FMT_BGRA8_UNORM;
+  out->levels = (int)t.mipmapLevelCount;
+  return 1;
+}
+
 int main(void) {
   @autoreleasepool {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
@@ -209,6 +253,223 @@ int main(void) {
     assert(weak_in == nil);
 
     mb_gpu3d_exec_reset(&ex);
+
+    // ---- End-to-end Metal depth sampling (1x + 4x MSAA), invalidation, and batch pipelines ----
+    {
+      memset(&ex, 0, sizeof(ex));
+      assert(mb_gpu3d_exec_init(&ex, api, MB_GPU3D_HOST_METAL, (__bridge void *)dev, NULL,
+                                MB_GPU3D_FMT_BGRA8_UNORM, 12582912) == 1);
+      int32_t caps = mb_gpu3d_exec_caps_bits(&ex);
+      assert((caps & MB_GPU3D_CAP_DEPTH_SAMPLE) != 0);
+
+      static const char *kDepthWriteMsl =
+          "#include <metal_stdlib>\n"
+          "using namespace metal;\n"
+          "struct VIn { float3 p [[attribute(0)]]; };\n"
+          "struct VOut { float4 pos [[position]]; };\n"
+          "vertex VOut vs(VIn in [[stage_in]]) { VOut o; o.pos = float4(in.p, 1.0); return o; }\n"
+          "fragment float4 fs(VOut in [[stage_in]]) { return float4(1.0, 0.0, 0.0, 1.0); }\n";
+      static const char *kDepthReadMsl =
+          "#include <metal_stdlib>\n"
+          "using namespace metal;\n"
+          "struct VIn { float2 p [[attribute(0)]]; };\n"
+          "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+          "vertex VOut vs(VIn in [[stage_in]]) {\n"
+          "  VOut o; o.pos = float4(in.p, 0.0, 1.0); o.uv = float2(in.p.x * 0.5 + 0.5, 0.5 - in.p.y * 0.5); return o;\n"
+          "}\n"
+          "fragment float4 fs(VOut in [[stage_in]], depth2d<float> d [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+          "  float v = d.sample(s, in.uv);\n"
+          "  return float4(v, v, v, 1.0);\n"
+          "}\n";
+
+      uint8_t d1[2048], d2[2048], d3[2048];
+      size_t n1 = build_msl_pipe_desc(d1, kDepthWriteMsl, 1, 1, 12, 2 /* Float32x3 */, 0);
+      size_t n2 = build_msl_pipe_desc(d2, kDepthWriteMsl, 1, 4, 12, 2 /* Float32x3 */, 0);
+      size_t n3 = build_msl_pipe_desc(d3, kDepthReadMsl, 0, 1, 8, 1 /* Float32x2 */, 1);
+
+      // Batch compile all 3 pipelines at once.
+      uint8_t bframe[8192];
+      size_t bf = 0;
+      put_i32(bframe, &bf, 3);
+      put_i32(bframe, &bf, (int32_t)n1); memcpy(bframe + bf, d1, n1); bf += n1;
+      put_i32(bframe, &bf, (int32_t)n2); memcpy(bframe + bf, d2, n2); bf += n2;
+      put_i32(bframe, &bf, (int32_t)n3); memcpy(bframe + bf, d3, n3); bf += n3;
+      int32_t bids[3] = {10, 11, 12};
+      assert(mb_gpu3d_exec_pipelines_create_batch(&ex, bids, 3, bframe, (int64_t)bf) == 1);
+      assert(ex.pipelines.count == 3);
+
+      // Batch with a broken shader must fail cleanly with zero leaked pipelines.
+      uint8_t dbad[2048];
+      size_t nbad = build_msl_pipe_desc(dbad, "vertex void nope( { broken", 0, 1, 8, 1, 0);
+      uint8_t bad_frame[8192];
+      size_t bff = 0;
+      put_i32(bad_frame, &bff, 2);
+      put_i32(bad_frame, &bff, (int32_t)n1); memcpy(bad_frame + bff, d1, n1); bff += n1;
+      put_i32(bad_frame, &bff, (int32_t)nbad); memcpy(bad_frame + bff, dbad, nbad); bff += nbad;
+      int32_t bad_ids[2] = {20, 21};
+      assert(mb_gpu3d_exec_pipelines_create_batch(&ex, bad_ids, 2, bad_frame, (int64_t)bff) == 0);
+      assert(ex.pipelines.count == 3);
+
+      // Left half at z=0.25 (near), right half at z=0.75 (far).
+      float verts_depth[36] = {
+          -1.0f, -1.0f, 0.25f,  0.0f, -1.0f, 0.25f,  0.0f,  1.0f, 0.25f,
+          -1.0f, -1.0f, 0.25f,  0.0f,  1.0f, 0.25f, -1.0f,  1.0f, 0.25f,
+           0.0f, -1.0f, 0.75f,  1.0f, -1.0f, 0.75f,  1.0f,  1.0f, 0.75f,
+           0.0f, -1.0f, 0.75f,  1.0f,  1.0f, 0.75f,  0.0f,  1.0f, 0.75f,
+      };
+      float quad_2d[12] = {-1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f};
+      assert(mb_gpu3d_exec_buffer_create(&ex, 1, 0, verts_depth, sizeof(verts_depth)) == 1);
+      assert(mb_gpu3d_exec_buffer_create(&ex, 2, 0, quad_2d, sizeof(quad_2d)) == 1);
+      assert(mb_gpu3d_exec_sampler_create(&ex, 1, 0, 0, 0, 0, 0) == 1);
+
+      const int W = 32, H = 32;
+      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                    width:W
+                                                                                   height:H
+                                                                                mipmapped:NO];
+      td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+      td.storageMode = MTLStorageModePrivate;
+      id<MTLTexture> tex_a = [dev newTextureWithDescriptor:td];
+      id<MTLTexture> tex_a4 = [dev newTextureWithDescriptor:td];
+      id<MTLTexture> tex_out = [dev newTextureWithDescriptor:td];
+      id<MTLTexture> tex_out4 = [dev newTextureWithDescriptor:td];
+
+      __block DsLookupCtx ds_ctx = { tex_a, tex_a4 };
+      mb_gpu3d_exec *exp = &ex;
+      void (^run_readback_check)(id<MTLTexture>, int32_t, int32_t, int, id<MTLTexture>, int32_t, const char *) =
+          ^(id<MTLTexture> src_t, int32_t src_lid, int32_t pipe_w, int samples,
+            id<MTLTexture> dst_t, int32_t dst_lid, const char *label) {
+        uint8_t p1[128], p2[128];
+        memset(p1, 0, sizeof(p1));
+        memset(p2, 0, sizeof(p2));
+        size_t o1 = 0;
+        put_i32(p1, &o1, 1); o1 += 16; // clear color 0
+        put_i32(p1, &o1, 1); { float z = 1.0f; memcpy(p1 + o1, &z, 4); o1 += 4; }
+        put_i32(p1, &o1, 0); put_i32(p1, &o1, 0); put_i32(p1, &o1, W); put_i32(p1, &o1, H);
+        put_i32(p1, &o1, 1);
+        put_i32(p1, &o1, pipe_w);
+        put_i32(p1, &o1, 1); put_i32(p1, &o1, 1);
+        put_i32(p1, &o1, 0); put_i32(p1, &o1, 0);
+        put_i32(p1, &o1, 12); put_i32(p1, &o1, 0); put_i32(p1, &o1, 1);
+        put_i32(p1, &o1, 0); put_i32(p1, &o1, 0);
+        put_i32(p1, &o1, 0); o1 += 16;
+
+        size_t o2 = 0;
+        put_i32(p2, &o2, 1); o2 += 16;
+        put_i32(p2, &o2, 0); o2 += 4;
+        put_i32(p2, &o2, 0); put_i32(p2, &o2, 0); put_i32(p2, &o2, W); put_i32(p2, &o2, H);
+        put_i32(p2, &o2, 1);
+        put_i32(p2, &o2, 12);
+        put_i32(p2, &o2, 1); put_i32(p2, &o2, 2);
+        put_i32(p2, &o2, 0); put_i32(p2, &o2, 0);
+        put_i32(p2, &o2, 6); put_i32(p2, &o2, 0); put_i32(p2, &o2, 1);
+        put_i32(p2, &o2, 0);
+        put_i32(p2, &o2, 1);
+        put_i32(p2, &o2, 0); put_i32(p2, &o2, 0); put_i32(p2, &o2, 16777216 + src_lid); put_i32(p2, &o2, 1);
+        put_i32(p2, &o2, 0); o2 += 16;
+
+        mb_gpu3d_host_texture hs = {sizeof(hs), (__bridge void *)src_t, W, H, MB_GPU3D_FMT_BGRA8_UNORM, 1};
+        mb_gpu3d_host_texture hd = {sizeof(hd), (__bridge void *)dst_t, W, H, MB_GPU3D_FMT_BGRA8_UNORM, 1};
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        assert(mb_gpu3d_exec_pass(exp, src_lid, &hs, 1, MB_GPU3D_FMT_DEPTH32_FLOAT, samples,
+                                  p1, (int64_t)o1, lookup_ds_tex, &ds_ctx, (__bridge void *)cb) == 1);
+        assert(mb_gpu3d_exec_pass(exp, dst_lid, &hd, 1, MB_GPU3D_FMT_NONE, 1,
+                                  p2, (int64_t)o2, lookup_ds_tex, &ds_ctx, (__bridge void *)cb) == 1);
+        id<MTLBuffer> rb = [dev newBufferWithLength:(NSUInteger)(W * H * 4) options:MTLResourceStorageModeShared];
+        id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+        [bl copyFromTexture:dst_t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                 sourceSize:MTLSizeMake(W, H, 1) toBuffer:rb destinationOffset:0
+           destinationBytesPerRow:(NSUInteger)(W * 4) destinationBytesPerImage:(NSUInteger)(W * H * 4)];
+        [bl endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.status != MTLCommandBufferStatusCompleted) {
+          fprintf(stderr, "gpu3d_tex_lifetime_test: %s cb failed: status=%ld err=%s\n",
+                  label, (long)cb.status, cb.error ? cb.error.localizedDescription.UTF8String : "none");
+          abort();
+        }
+        const uint8_t *px = (const uint8_t *)rb.contents;
+        uint8_t left_v = px[(16 * W + 8) * 4];
+        uint8_t right_v = px[(16 * W + 24) * 4];
+        printf("gpu3d_tex_lifetime_test: %s left=%u right=%u\n", label, left_v, right_v);
+        assert(left_v >= 58 && left_v <= 70);
+        assert(right_v >= 185 && right_v <= 198);
+        assert(left_v < right_v);
+      };
+
+      run_readback_check(tex_a, 1, 10, 1, tex_out, 3, "depth_sample_1x");
+      if ((caps & MB_GPU3D_CAP_DEPTH_RESOLVE_4X) != 0) {
+        run_readback_check(tex_a4, 2, 11, 4, tex_out4, 4, "depth_sample_4x_resolve");
+      } else {
+        printf("gpu3d_tex_lifetime_test: depth_sample_4x_resolve skipped (no cap)\n");
+      }
+
+      // Verify resize / overwrite / destroy invalidate depth sampling.
+      uint8_t p_sample[128];
+      memset(p_sample, 0, sizeof(p_sample));
+      size_t os = 0;
+      put_i32(p_sample, &os, 1); os += 16;
+      put_i32(p_sample, &os, 0); os += 4;
+      put_i32(p_sample, &os, 0); put_i32(p_sample, &os, 0); put_i32(p_sample, &os, W); put_i32(p_sample, &os, H);
+      put_i32(p_sample, &os, 1);
+      put_i32(p_sample, &os, 12);
+      put_i32(p_sample, &os, 1); put_i32(p_sample, &os, 2);
+      put_i32(p_sample, &os, 0); put_i32(p_sample, &os, 0);
+      put_i32(p_sample, &os, 6); put_i32(p_sample, &os, 0); put_i32(p_sample, &os, 1);
+      put_i32(p_sample, &os, 0);
+      put_i32(p_sample, &os, 1);
+      put_i32(p_sample, &os, 0); put_i32(p_sample, &os, 0); put_i32(p_sample, &os, 16777216 + 1); put_i32(p_sample, &os, 1);
+      put_i32(p_sample, &os, 0); os += 16;
+      mb_gpu3d_host_texture hdst3 = {sizeof(hdst3), (__bridge void *)tex_out, W, H, MB_GPU3D_FMT_BGRA8_UNORM, 1};
+
+      // Switching layer 1 (same MTLTexture) from has_depth=true to has_depth=false rejects depth sampling.
+      {
+        uint8_t p_clear[64];
+        memset(p_clear, 0, sizeof(p_clear));
+        size_t oc = 0;
+        put_i32(p_clear, &oc, 1); oc += 16; // clear_color
+        put_i32(p_clear, &oc, 0); oc += 4;  // clear_depth
+        put_i32(p_clear, &oc, 0); put_i32(p_clear, &oc, 0); put_i32(p_clear, &oc, W); put_i32(p_clear, &oc, H);
+        put_i32(p_clear, &oc, 0); // n_draws = 0
+        mb_gpu3d_host_texture ha = {sizeof(ha), (__bridge void *)tex_a, W, H, MB_GPU3D_FMT_BGRA8_UNORM, 1};
+        id<MTLCommandBuffer> cb_nd = [q commandBuffer];
+        assert(mb_gpu3d_exec_pass(&ex, 1, &ha, 0, MB_GPU3D_FMT_NONE, 1,
+                                  p_clear, (int64_t)oc, lookup_ds_tex, &ds_ctx, (__bridge void *)cb_nd) == 1);
+        [cb_nd commit];
+        [cb_nd waitUntilCompleted];
+        assert(cb_nd.status == MTLCommandBufferStatusCompleted);
+        id<MTLCommandBuffer> cb_nd_rej = [q commandBuffer];
+        assert(mb_gpu3d_exec_pass(&ex, 3, &hdst3, 0, MB_GPU3D_FMT_NONE, 1,
+                                  p_sample, (int64_t)os, lookup_ds_tex, &ds_ctx, (__bridge void *)cb_nd_rej) == 0);
+      }
+
+      // Restore a live depth RT on layer 1 so the resize check below exercises metadata-mismatch eviction.
+      run_readback_check(tex_a, 1, 10, 1, tex_out, 3, "depth_sample_1x_restored");
+
+      // Simulate resize of layer 1 behind executor's back -> rejected & evicted.
+      MTLTextureDescriptor *td_small = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                          width:16 height:16 mipmapped:NO];
+      td_small.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+      td_small.storageMode = MTLStorageModePrivate;
+      id<MTLTexture> tex_small = [dev newTextureWithDescriptor:td_small];
+      ds_ctx.a = tex_small;
+      id<MTLCommandBuffer> cb_rej = [q commandBuffer];
+      assert(mb_gpu3d_exec_pass(&ex, 3, &hdst3, 0, MB_GPU3D_FMT_NONE, 1,
+                                p_sample, (int64_t)os, lookup_ds_tex, &ds_ctx, (__bridge void *)cb_rej) == 0);
+
+      // Simulate upload_rgba / destroy invalidation of layer 2 -> rejected.
+      if ((caps & MB_GPU3D_CAP_DEPTH_RESOLVE_4X) != 0) {
+        mb_gpu3d_exec_invalidate_layer(&ex, 2);
+        uint8_t p_s2[128];
+        memcpy(p_s2, p_sample, os);
+        int32_t d2 = 16777216 + 2;
+        memcpy(p_s2 + os - 28, &d2, 4);
+        assert(mb_gpu3d_exec_pass(&ex, 4, &hdst3, 0, MB_GPU3D_FMT_NONE, 1,
+                                  p_s2, (int64_t)os, lookup_ds_tex, &ds_ctx, (__bridge void *)cb_rej) == 0);
+      }
+      mb_gpu3d_exec_reset(&ex);
+    }
+
     printf("gpu3d_tex_lifetime_test: OK\n");
     return 0;
   }

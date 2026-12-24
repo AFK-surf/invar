@@ -368,6 +368,7 @@ int mb_clipboard_image_prepare(const void *data, size_t n, HGLOBAL *out_png, HGL
 #define MB_VIEW_TEX 8388608
 // offscreen retained layer textures
 #define MB_LAYER_TEX 12582912
+#define MB_LAYER_DEPTH_TEX 16777216
 int32_t mb_host_layer_supported(void);
 int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count);
 void mb_host_layer_destroy(int32_t id);

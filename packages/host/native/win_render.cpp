@@ -3034,6 +3034,7 @@ static inline void win_layer_tex_dropped(int32_t id) {
 }
 
 static ID3D11ShaderResourceView *mb_layer_srv(int id) {
+  if (id <= 0 || id >= (MB_LAYER_DEPTH_TEX - MB_LAYER_TEX)) return NULL;
   for (int i = 0; i < win_layers_n; i++)
     if (win_layers[i].id == id) return win_layers[i].srv;
   return NULL;
@@ -3344,7 +3345,8 @@ extern "C" void invar_win_set_liquid_ps_override(int mode) {
 // (the tests fail them on purpose: MB_WIN_CREATE_LEVEL_TEX), a donor bound (MB_WIN_DONOR_BOUND), parts to draw again,
 // a device lost and every window's glass let go of.
 static ID3D11ShaderResourceView *win_pass_srv(void *, int tid) {
-  return tid > MB_LAYER_TEX ? mb_layer_srv(tid - MB_LAYER_TEX)
+  return tid >= MB_LAYER_DEPTH_TEX ? NULL
+       : tid > MB_LAYER_TEX ? mb_layer_srv(tid - MB_LAYER_TEX)
        : tid > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(tid - MB_STREAM_TEX)
        : tid ? (ID3D11ShaderResourceView *)mb_image_srv(tid) : NULL;
 }
@@ -6529,6 +6531,7 @@ extern "C" int32_t mb_render_layer_upload_bgra(int32_t id, int32_t pw, int32_t p
   MBWinLayer *L = win_layer_ensure_bgra(id, pw, ph);
   if (!L || !L->t) return 0;
   ctx->UpdateSubresource(L->t, 0, NULL, bgra, (UINT)row_bytes, 0);
+  win_layer_tex_dropped(id);
   win_d3d_passes_slots_invalidate_layer(&d3d_passes, id);
   for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
   off_ok = 0;
@@ -6564,6 +6567,7 @@ extern "C" int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph,
     ctx->UpdateSubresource(L->t, 0, NULL, bgra, (UINT)row_bytes, 0);
     free(bgra);
     if (L->mipmaps) ctx->GenerateMips(L->srv);
+    win_layer_tex_dropped(id);
   } else {
     // (the new texture and its views are made, filled from the pixels, before the layer's entry changes: a refused
     // one leaves the layer as it was)
@@ -7131,6 +7135,7 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
     else ctx->OMSetRenderTargets(0, NULL, NULL);
   }
   if (ok) {
+    win_layer_tex_dropped(id);
     win_d3d_passes_slots_invalidate_layer(&d3d_passes, id);
     for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
     off_ok = 0;
@@ -7315,7 +7320,8 @@ static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32
   for (int32_t i = 0; i < nt; i++) {
     int32_t tid = tex_ids[i];
     if (tid <= 0) continue;
-    ID3D11ShaderResourceView *s = tid > MB_LAYER_TEX ? mb_layer_srv(tid - MB_LAYER_TEX)
+    ID3D11ShaderResourceView *s = tid >= MB_LAYER_DEPTH_TEX ? NULL
+                                : tid > MB_LAYER_TEX ? mb_layer_srv(tid - MB_LAYER_TEX)
                                 : tid > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(tid - MB_STREAM_TEX)
                                 : (ID3D11ShaderResourceView *)mb_image_srv(tid);
     if (s) in_srv[i] = s;
@@ -7326,6 +7332,7 @@ static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32
   if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
   else ctx->OMSetRenderTargets(0, NULL, NULL);
   if (mips) ctx->GenerateMips(L->srv);
+  win_layer_tex_dropped(target_layer_id);
   win_d3d_passes_slots_invalidate_layer(&d3d_passes, target_layer_id);
   for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
   off_ok = 0;
@@ -7341,7 +7348,7 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
   int32_t nt = n_tex > 4 ? 4 : n_tex;
   int32_t target_tid = MB_LAYER_TEX + target_layer_id;
   for (int32_t i = 0; i < nt; i++) {
-    if (tex_ids[i] == target_tid) return 0;
+    if (tex_ids[i] == target_tid || tex_ids[i] >= MB_LAYER_DEPTH_TEX) return 0;
   }
   MBWinCustomShader *sh = NULL;
   for (int i = 0; i < win_shaders_n; i++) {
@@ -7380,13 +7387,15 @@ static void win_mesh_resolve_srv(void *user, int32_t cmd, int32_t t0, int32_t t1
   (void)user;
   (void)cmd;
   if (t0 > 0) {
-    ID3D11ShaderResourceView *s = t0 > MB_LAYER_TEX ? mb_layer_srv(t0 - MB_LAYER_TEX)
+    ID3D11ShaderResourceView *s = t0 >= MB_LAYER_DEPTH_TEX ? NULL
+                                : t0 > MB_LAYER_TEX ? mb_layer_srv(t0 - MB_LAYER_TEX)
                                 : t0 > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(t0 - MB_STREAM_TEX)
                                 : (ID3D11ShaderResourceView *)mb_image_srv(t0);
     if (s) srvs[0] = s;
   }
   if (t1 > 0) {
-    ID3D11ShaderResourceView *s = t1 > MB_LAYER_TEX ? mb_layer_srv(t1 - MB_LAYER_TEX)
+    ID3D11ShaderResourceView *s = t1 >= MB_LAYER_DEPTH_TEX ? NULL
+                                : t1 > MB_LAYER_TEX ? mb_layer_srv(t1 - MB_LAYER_TEX)
                                 : t1 > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(t1 - MB_STREAM_TEX)
                                 : (ID3D11ShaderResourceView *)mb_image_srv(t1);
     if (s) srvs[1] = s;
@@ -7495,6 +7504,7 @@ extern "C" int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, 
   ctx->RSSetState(d3d_core.raster);
   if (rtv) ctx->OMSetRenderTargets(1, &rtv, NULL);
   else ctx->OMSetRenderTargets(0, NULL, NULL);
+  win_layer_tex_dropped(target_layer_id);
   win_d3d_passes_slots_invalidate_layer(&d3d_passes, target_layer_id);
   for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
   off_ok = 0;
@@ -7682,7 +7692,7 @@ static int win_gpu3d_fmt_from_dxgi(DXGI_FORMAT fmt) {
 // on `ctx`, so this lookup callback has side effects and must only run on the render thread.
 static int win_gpu3d_lookup_tex(void *u, int32_t tid, mb_gpu3d_host_texture *out) {
   (void)u;
-  if (tid <= 0 || !out) return 0;
+  if (tid <= 0 || tid >= MB_LAYER_DEPTH_TEX || !out) return 0;
   ID3D11ShaderResourceView *srv =
       tid > MB_LAYER_TEX    ? mb_layer_srv(tid - MB_LAYER_TEX)
       : tid > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(tid - MB_STREAM_TEX)
@@ -7847,7 +7857,7 @@ int32_t mb_host_gpu3d_caps(void) {
   if ((caps & MB_GPU3D_CAP_MSAA_4X) != 0) {
     UINT q = 0;
     HRESULT hr = dev->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &q);
-    if (FAILED(hr) || q == 0) caps &= ~MB_GPU3D_CAP_MSAA_4X;
+    if (FAILED(hr) || q == 0) caps &= ~(MB_GPU3D_CAP_MSAA_4X | MB_GPU3D_CAP_DEPTH_RESOLVE_4X);
   }
   win_gpu3d_caps_cached = caps;
   win_gpu3d_caps_gen = cur_gen;
@@ -7885,6 +7895,12 @@ int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t l
   return mb_gpu3d_exec_pipeline_create(&win_gpu3d_exec, id, desc, len);
 }
 
+int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
+                                       int64_t frame_len) {
+  if (!win_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_pipelines_create_batch(&win_gpu3d_exec, ids, count, descs_frame, frame_len);
+}
+
 void mb_host_gpu3d_pipeline_destroy(int32_t id) {
   if (win_gpu3d_exec.dev <= 0) return;
   mb_gpu3d_exec_pipeline_destroy(&win_gpu3d_exec, id);
@@ -7892,7 +7908,9 @@ void mb_host_gpu3d_pipeline_destroy(int32_t id) {
 
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len) {
-  if (target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || !pass_bytes || pass_len <= 0) return 0;
+  if (target_layer_id <= 0 || target_layer_id >= (MB_LAYER_DEPTH_TEX - MB_LAYER_TEX) ||
+      phys_w <= 0 || phys_h <= 0 || !pass_bytes || pass_len <= 0)
+    return 0;
   if (!win_gpu3d_ensure_ready()) return 0;
 
   int want_f16 = (target_flags & MB_GPU3D_TARGET_FLOAT16) != 0 ? 1 : 0;
