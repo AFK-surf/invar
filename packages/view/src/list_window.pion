@@ -3636,7 +3636,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   }
   // The window anchors rows in content coordinates. A negative offset is
   // space held open above the first row, not growth for the fill to undo.
-  let at = fn() { dmax(0.0, s.drawn(self.tree)) }
+  let at = fn() { dmax(0.0, s.drawn_own(self.tree)) }
   // (made at its foot where it follows it: Scroll::to_foot, there however far that comes to be)
   if signals::untracked(follows) {
     s.to_foot()

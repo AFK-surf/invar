@@ -400,6 +400,8 @@ pub struct Tree {
   room : signals::Signal[(Double, Double)]
   priv mut room_opt : Option[signals::Signal[(Double, Double)]]
   clock : signals::Signal[Double]
+  // the clock again, set with it, followed by a scroll's own work alone while it moves by itself (Tree::glide_said)
+  glide_clock : signals::Signal[Double]
   mut frame_ms : Double
   // the latest moment a frame was drawn for (Tree::frame, the clock as its host set it for the frame): Tree::shown_by
   mut shown_ms : Double
@@ -611,6 +613,8 @@ pub struct Tree {
   mut key_point : (Double, Double)
   mut points_hover : Option[NodeId]
   scrolls_at : collections::OrderedMap[Int, Scroll]
+  // the nodes that slide by themselves till an end of their own (View::slides), by where they are
+  slides_at : collections::OrderedMap[Int, () -> Double]
   priv reused_slots : collections::OrderedMap[Int, ReusedSlot]
   bar_cols : Array[(Int, Int)]
   drawn_marks : Array[DrawnMark]
@@ -1209,6 +1213,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     room: room,
     room_opt: Some(room),
     clock: signals::signal_by(start, same=view_eq_same),
+    glide_clock: signals::signal_by(start, same=view_eq_same),
     frame_ms: start,
     shown_ms: start,
     beat: signals::signal_by(start, same=view_eq_same),
@@ -1415,6 +1420,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     key_point: (-1.0, -1.0),
     points_hover: Option::None,
     scrolls_at: collections::ordered_map_new(),
+    slides_at: collections::ordered_map_new(),
     reused_slots: collections::ordered_map_new(),
     bar_cols: [],
     drawn_marks: [],
@@ -2134,7 +2140,23 @@ fn Tree::drawn_said(self : Tree) -> Double {
 /// The clock read followed (what reads it worked out again as it goes), and who read it kept for Tree::clock_readers:
 /// the node whose binding is being worked out (-1: none, the tree's own), the first few at each moment.
 fn Tree::clock_followed(self : Tree) -> Double {
-  let now = self.clock.get()
+  self.clock_followed_by(self.clock.get())
+}
+
+///|
+/// The moment what is drawn is drawn at, as Tree::drawn_said says it, for what a scroll does of its own while it moves
+/// by itself (where what it holds is placed, the rows it makes, its fades): followed apart from every other read of the
+/// clock, so that what hosts the tree can tell a clock followed for scrolls alone, none of them seen, from one that
+/// moves something (Tree::clock_read_but_glides). Never for what is told where a scroll is (Scroll::drawn): that may be
+/// drawn anywhere.
+fn Tree::glide_said(self : Tree) -> Double {
+  self.clock_read_now = true
+  self.clock_followed_by(self.glide_clock.get())
+}
+
+///|
+/// Who read the clock, at `now`, kept (Tree::clock_followed).
+fn Tree::clock_followed_by(self : Tree, now : Double) -> Double {
   if self.clock_readers_at != now {
     self.clock_readers_at = now
     self.clock_readers.clear()
@@ -2824,6 +2846,7 @@ fn Tree::clock_to(self : Tree, ms : Double, beat~ : Bool = false) -> Unit {
     self.clock_from = self.clock.untracked()
   }
   self.clock.set(ms)
+  self.glide_clock.set(ms)
   if beat {
     self.beat.set(ms)
   }
@@ -2975,6 +2998,7 @@ pub fn Tree::alive(self : Tree) -> Int {
 // (`invar audit`, INVAR_E015, reads this list and Tree::dispose).
 //   kept: room — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
 //   kept: clock — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
+//   kept: glide_clock — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
 //   kept: beat — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
 //   kept: resident — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
 //   kept: places — a signal of the tree's own: held by what reads it, the tree's nodes' bindings let go of with them
@@ -3169,6 +3193,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.free = []
   self.retired_slots = 0
   self.scrolls_at.clear()
+  self.slides_at.clear()
   self.reused_slots.clear()
   self.shows_due.clear()
   self.focus_holds.clear()
@@ -18268,6 +18293,12 @@ fn Tree::leave_ends(self : Tree, at : Int) -> Double {
 pub fn Tree::clock_read(self : Tree) -> Bool {
   // (what goes by steps asks for no frames of its own: its next step is a moment woken for, Tree::wake; what it
   // changes that shows asks as any change does)
+  self.clock.watched_awake() || self.glide_clock.watched_awake()
+}
+
+///|
+/// Whether anything read the clock but scrolls' own work while they move by themselves (Tree::glide_said).
+pub fn Tree::clock_read_but_glides(self : Tree) -> Bool {
   self.clock.watched_awake()
 }
 
@@ -26009,6 +26040,43 @@ pub fn Tree::glide_end_of(self : Tree, at : Int) -> Option[Double] {
 }
 
 ///|
+/// Whether every scroll of the tree moving by itself now is one `f` holds of, at each node that shows it; true where
+/// none moves.
+pub fn Tree::glides_all(self : Tree, f : (NodeId) -> Bool) -> Bool {
+  let mut all = true
+  self.scrolls_at.each(fn(at, s) {
+    if all && signals::untracked(fn() { s.goes_on() }) &&
+    (at >= self.nodes.length() || !f(NodeId::{ at: at, gen: self.nodes[at].gen() })) {
+      all = false
+    }
+  })
+  all
+}
+
+///|
+/// The soonest end after `now` of what slides by itself (View::slides) at a node `f` holds of; none where none does.
+pub fn Tree::slides_end(self : Tree, now : Double, f : (NodeId) -> Bool) -> Option[Double] {
+  let mut soonest : Option[Double] = Option::None
+  self.slides_at.each(fn(at, till) {
+    let end = signals::untracked(till)
+    if end > now && at < self.nodes.length() && f(NodeId::{ at: at, gen: self.nodes[at].gen() }) &&
+    !(soonest is Some(s) && s <= end) {
+      soonest = Some(end)
+    }
+  })
+  soonest
+}
+
+///|
+/// Whether `a` and all it holds come before `b` in the order drawn; false where that is not known now (the order to be
+/// worked out again, either not drawn).
+pub fn Tree::ordered_before(self : Tree, a : NodeId, b : NodeId) -> Bool {
+  guard self.alive_id(b) && b.at < self.order_of.length() else { return false }
+  let end = self.order_end_of_id(a)
+  end >= 0 && end <= self.order_of[b.at]
+}
+
+///|
 /// Drawn off along its way by `by` at the moment drawn (across: points to the right; else down), what it holds with it,
 /// as a column scrolled by its offset alone is (Node's scroll_off): nothing of it laid out or painted again as it goes,
 /// drawn by what hosts the tree moved as one (its group's header, @hostapi.group_set) where the host keeps groups, else
@@ -26042,7 +26110,9 @@ pub fn View::slides(
     if on {
       m.set_scroll_by(self.at)
       m.set_scroll_off(Some(ScrollOff::{ by, across, till: Some(till), path, alpha, alpha_path }))
+      self.tree.slides_at.set(self.at, till)
     } else {
+      self.tree.slides_at.remove(self.at)
       m.set_scroll_off(Option::None)
       m.set_scroll_by(-1)
     }
@@ -26082,6 +26152,7 @@ pub fn View::slides(
       if !self.tree.thumbs.is_empty() { self.tree.bar_corners_due = true }
       m.set_scroll_off(Option::None)
       m.set_scroll_by(-1)
+      self.tree.slides_at.remove(self.at)
     }
   })
   self

@@ -13433,7 +13433,7 @@ fn view_tapped_old() -> Unit {
 ///|
 /// As the frame ends: what reads the window's tree's clock keeps the frames coming as the clock goes (a look by the
 /// time, a node fading as it leaves); what only ends at a moment (a leaving nothing draws by) is woken for then.
-fn view_frame_end(c : Ctx, tree_clock~ : Bool, tree_cycle~ : Bool) -> Unit {
+fn view_frame_end(c : Ctx, tree_clock~ : Bool, tree_cycle~ : Bool, unseen~ : Bool = false) -> Unit {
   let tree = match view_app.v {
     Some(t) => t
     Option::None => return
@@ -13445,7 +13445,8 @@ fn view_frame_end(c : Ctx, tree_clock~ : Bool, tree_cycle~ : Bool) -> Unit {
   for l in layer_focus_open {
     l.fresh = false
   }
-  if tree_clock {
+  // (`unseen`, glides_unseen: not for what scrolls none of which is seen follow it for alone)
+  if tree_clock && (!unseen || tree.clock_read_but_glides()) {
     c.motion_left = true
   }
   // (a wait drawn by the clock: its frames as an old view's cycle has them, Ctx::cycle)
@@ -13462,6 +13463,12 @@ fn view_frame_end(c : Ctx, tree_clock~ : Bool, tree_cycle~ : Bool) -> Unit {
       wake_at_loc.v = (if by != "" { "tree: " + by } else { "tree" })
     }
     None => ()
+  }
+  // (what slides under a cover: no frame asked while it goes (list_looks), one at its end)
+  if occlude_hid_now() && tree.slides_end(c.clock, fn(id) { occlude_hides(tree, id) }) is Some(end) &&
+  (c.wake_at <= 0.0 || end < c.wake_at) {
+    c.wake_at = end
+    wake_at_loc.v = "a slide under a cover"
   }
 }
 
@@ -17798,6 +17805,15 @@ fn tree_gliding(t : Double) -> Bool {
       }
   })
 
+}
+
+///|
+/// Whether `who` tells the glide of a column of the window's tree (tree_glide_movers).
+fn tree_glide_told(who : Mover) -> Bool {
+  for g in tree_glide_movers.values() {
+    if physical_equal(g.0, who) { return true }
+  }
+  false
 }
 
 ///|
