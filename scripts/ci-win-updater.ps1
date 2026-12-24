@@ -20,7 +20,15 @@ $trialSrc = "$work\trial_app.c"
 #include <stdio.h>
 #include <stdlib.h>
 int main(void) {
-  const char *mode = TRIAL_MODE_STR;
+#if defined(TRIAL_MODE_OLD)
+  const char *mode = "old";
+#elif defined(TRIAL_MODE_GOOD)
+  const char *mode = "good";
+#elif defined(TRIAL_MODE_CRASH)
+  const char *mode = "crash";
+#else
+#error "TRIAL_MODE_OLD, TRIAL_MODE_GOOD, or TRIAL_MODE_CRASH must be defined"
+#endif
   const char *sdir = getenv("INVAR_UPDATER_STATE_DIR");
   const char *build = getenv("INVAR_UPDATER_BUILD");
   const char *nonce = getenv("INVAR_UPDATER_NONCE");
@@ -62,12 +70,74 @@ int main(void) {
 }
 "@ | Set-Content -Encoding utf8 $trialSrc
 
-cl.exe /nologo /Od /W3 /WX /D_CRT_SECURE_NO_WARNINGS /DTRIAL_MODE_STR='"old"' $trialSrc /Fo:"$work\old.obj" /Fe:"$work\app_old.exe" | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "compile app_old.exe failed" }
-cl.exe /nologo /Od /W3 /WX /D_CRT_SECURE_NO_WARNINGS /DTRIAL_MODE_STR='"good"' $trialSrc /Fo:"$work\good.obj" /Fe:"$work\app_good.exe" | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "compile app_good.exe failed" }
-cl.exe /nologo /Od /W3 /WX /D_CRT_SECURE_NO_WARNINGS /DTRIAL_MODE_STR='"crash"' $trialSrc /Fo:"$work\crash.obj" /Fe:"$work\app_crash.exe" | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "compile app_crash.exe failed" }
+$trialSpecs = @(
+  @{ Name = 'app_old.exe';   Macro = 'TRIAL_MODE_OLD';   Obj = "$work\old.obj";   Exe = "$work\app_old.exe";   Out = "$work\cl_old.out";   Err = "$work\cl_old.err" },
+  @{ Name = 'app_good.exe';  Macro = 'TRIAL_MODE_GOOD';  Obj = "$work\good.obj";  Exe = "$work\app_good.exe";  Out = "$work\cl_good.out";  Err = "$work\cl_good.err" },
+  @{ Name = 'app_crash.exe'; Macro = 'TRIAL_MODE_CRASH'; Obj = "$work\crash.obj"; Exe = "$work\app_crash.exe"; Out = "$work\cl_crash.out"; Err = "$work\cl_crash.err" }
+)
+$trialProcs = @()
+$trialFailures = @()
+$trialLaunchErr = $null
+$trialCapMs = 60000
+try {
+  foreach ($spec in $trialSpecs) {
+    $clArgs = @(
+      '/nologo', '/Od', '/W3', '/WX', '/D_CRT_SECURE_NO_WARNINGS',
+      "/D$($spec.Macro)",
+      "`"$trialSrc`"", "/Fo:`"$($spec.Obj)`"", "/Fe:`"$($spec.Exe)`""
+    )
+    $startedUtc = [DateTimeOffset]::UtcNow
+    $p = Start-Process -FilePath 'cl.exe' -NoNewWindow -PassThru -ArgumentList $clArgs `
+      -RedirectStandardOutput $spec.Out -RedirectStandardError $spec.Err
+    $null = $p.Handle
+    try { $startedUtc = $p.StartTime.ToUniversalTime() } catch {}
+    $trialProcs += @{ Spec = $spec; Proc = $p; StartedUtc = $startedUtc }
+  }
+} catch {
+  $trialLaunchErr = $_
+  foreach ($item in $trialProcs) {
+    try { if (-not $item.Proc.HasExited) { $item.Proc.Kill($true) } } catch {}
+  }
+} finally {
+  foreach ($item in $trialProcs) {
+    $spec = $item.Spec
+    $proc = $item.Proc
+    $startUtc = $item.StartedUtc
+    $failedThis = $false
+    if (-not $proc.HasExited) {
+      $remMs = [int][Math]::Max(0, $trialCapMs - ([DateTimeOffset]::UtcNow - $startUtc).TotalMilliseconds)
+      if (-not $proc.WaitForExit($remMs)) {
+        try { $proc.Kill($true) } catch {}
+        try { $proc.WaitForExit(5000) | Out-Null } catch {}
+        $elapsedMs = [int]([DateTimeOffset]::UtcNow - $startUtc).TotalMilliseconds
+        $trialFailures += "$($spec.Name) (timeout after ${elapsedMs}ms, cap ${trialCapMs}ms)"
+        $failedThis = $true
+      }
+    }
+    if (-not $failedThis) {
+      try { $proc.WaitForExit(5000) | Out-Null } catch {}
+      $endUtc = [DateTimeOffset]::UtcNow
+      try { $endUtc = $proc.ExitTime.ToUniversalTime() } catch {}
+      $runMs = [int]($endUtc - $startUtc).TotalMilliseconds
+      $ec = $proc.ExitCode
+      if ($runMs -gt $trialCapMs) {
+        $trialFailures += "$($spec.Name) (exceeded cap: ${runMs}ms > ${trialCapMs}ms, exit $ec)"
+        $failedThis = $true
+      } elseif ($null -eq $ec -or $ec -ne 0) {
+        $trialFailures += "$($spec.Name) (exit $ec)"
+        $failedThis = $true
+      }
+    }
+    if ($failedThis) {
+      if (Test-Path $spec.Out) { Get-Content $spec.Out }
+      if (Test-Path $spec.Err) { Get-Content $spec.Err }
+    }
+  }
+}
+$allTrialErrs = @()
+if ($null -ne $trialLaunchErr) { $allTrialErrs += "compile trial fixture launch failed: $($trialLaunchErr.Exception.Message)" }
+if ($trialFailures.Count -gt 0) { $allTrialErrs += "compile trial fixture(s) failed: $($trialFailures -join ', ')" }
+if ($allTrialErrs.Count -gt 0) { throw ($allTrialErrs -join '; ') }
 
 # Chain A: happy path (commit-health + preserve unrelated user file + clean backup)
 $installDir = "$work\install"
