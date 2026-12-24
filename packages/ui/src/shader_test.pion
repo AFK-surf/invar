@@ -570,7 +570,7 @@ test "shader_view_inside_perspective_3d_propagates_scoped_damage_and_skips_idle_
   t.dispose()
 }
 
-test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_windows" {
+test "shader_run_marks_dirty_tex_in_every_window_that_shows_it" {
   shader_clear_all()
   let sh_ref : Array[Option[CustomShader]] = [None]
   let t = Tester::tree(
@@ -626,9 +626,17 @@ test "shader_run_routes_dirty_tex_to_owning_window_without_leaking_to_other_wind
   sh_check(presented.next(w0_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0).length() == 0, "window 0 steady frame must be 0")
 
   sh_check(sh.run(tgt2), "cross-window shader run succeeds")
-  // Window 0 must NOT receive window 2's dirty tid even if it checks presented.next.
+  // Window 0 shows window 2's target too: its own rect of it, once.
   let w0_after = presented.next(w0_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
-  sh_check(w0_after.length() == 0, "running window 2's shader target must not dirty window 0 (got \{w0_after.length()})")
+  sh_check(
+    w0_after.length() == 1 && w0_after[0].2 > 0.0 && w0_after[0].2 < 120.0 && w0_after[0].3 > 0.0 && w0_after[0].3 < 100.0,
+    "window 0 redraws where it shows window 2's target (got len=\{w0_after.length()})",
+  )
+  sh_check(presented.next(w0_frame, 2, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0).length() == 0, "window 0 settles after it")
+  // Without the target in its frame it has nothing to draw again.
+  presented.next(w0_frame, 1, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0)
+  sh_check(sh.run(tgt2), "a second write succeeds")
+  sh_check(presented.next(w0_frame, 1, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0).length() == 0, "a window not showing the target stays as it is")
 
   // Switch back to window 2 -> queued dirty tid must drain and produce ONLY tgt2's scoped rect.
   window_put_in(2)

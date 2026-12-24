@@ -81,7 +81,7 @@ fn ShaderTarget::mark_updated_and_notify(self : ShaderTarget) -> Int {
     Some(w) => w
     Option::None => window_now.now
   }
-  mark_window_tex_dirty(owner_wid, tid)
+  mark_all_windows_tex_dirty(owner_wid, tid)
   self.rev_sig.set(self.rev_n)
   shader_target_notify_changed(key)
   owner_wid
@@ -583,6 +583,7 @@ fn retire_shader_target(id : Int) -> Unit {
     }
     None => ()
   }
+  forget_pending_tex_dirty(hostapi::layer_tex_base + id)
   snapshot_cancel_layer_reads_for(id)
   shader_cancel_layer_imports_for(id)
 }
