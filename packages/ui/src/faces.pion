@@ -21,6 +21,20 @@ pub enum CjkSlotState {
 }
 
 ///|
+/// Outcome of a `face_add` / `face_add_bytes` / `face_add_family` call (always recorded so calls made before
+/// `host::install()` are never dropped; successes and failures are each bounded by `face_load_log_max`, and a
+/// later success removes earlier failures on the same slot that it covers).
+pub struct FaceLoadEvent {
+  pub kind : String
+  pub face : Int
+  pub name : String
+  pub weight : Int
+  pub bytes : Int
+  pub ok : Bool
+  pub seq : Int
+}
+
+///|
 /// Which faces are given, 1 to faces_most - 1 (index 0 unused): only a face given changes a style (style_words is set
 /// only with a face or text CJK override for it, so what people wrote stays in the app's words' style until one is).
 // kept across runs: put back as a run begins (faces_reset)
@@ -151,6 +165,114 @@ pub fn faces_batch(f : () -> Unit) -> Unit {
   }
 }
 
+let face_load_log_max : Int = 256
+
+///|
+/// Clear recorded font-load outcomes and reset the sequence counter. Deliberately not called by `faces_reset()`,
+/// so fonts registered in `main()` before `ui::Tester::tree` or `film::preview` stay recorded.
+pub fn face_load_events_reset() -> Unit {
+  face_load_log.clear()
+  face_load_seq.v = 0
+}
+
+///|
+/// Return recorded font-load outcomes deduplicated by `(kind, face, name, weight)` keeping each latest result,
+/// ordered by monotonically increasing `seq`. Remaining `ok == false` entries are unresolved missing fonts, because
+/// successful loads immediately remove covered failures on the same slot.
+pub fn face_load_events() -> Array[FaceLoadEvent] {
+  let out = face_load_log.copy()
+  let mut i = 1
+  while i < out.length() {
+    let key = out[i]
+    let mut j = i - 1
+    while j >= 0 && out[j].seq > key.seq {
+      out[j + 1] = out[j]
+      j -= 1
+    }
+    out[j + 1] = key
+    i += 1
+  }
+  out
+}
+
+fn face_load_covered(fail : FaceLoadEvent, ok_kind : String, ok_face : Int, ok_weight : Int) -> Bool {
+  fail.face == ok_face &&
+  (fail.kind == "family" || ok_kind == "family" || ok_weight == 0 || fail.weight == ok_weight)
+}
+
+fn record_face_load(kind : String, face : Int, name : String, weight : Int, byte_len : Int, ok : Bool) -> Unit {
+  face_load_seq.v += 1
+  let ev = FaceLoadEvent::{ kind, face, name, weight, bytes: byte_len, ok, seq: face_load_seq.v }
+  if ok {
+    let mut write = 0
+    let mut ok_count = 0
+    let mut oldest_ok_idx = -1
+    let mut oldest_ok_seq = 0
+    let mut i = 0
+    while i < face_load_log.length() {
+      let cur = face_load_log[i]
+      let same = cur.kind == kind && cur.face == face && cur.name == name && cur.weight == weight
+      let covered = !cur.ok && face_load_covered(cur, kind, face, weight)
+      if !same && !covered {
+        if cur.ok {
+          if oldest_ok_idx < 0 || cur.seq < oldest_ok_seq {
+            oldest_ok_idx = write
+            oldest_ok_seq = cur.seq
+          }
+          ok_count += 1
+        }
+        face_load_log[write] = cur
+        write += 1
+      }
+      i += 1
+    }
+    face_load_log.truncate(write)
+    if ok_count >= face_load_log_max && oldest_ok_idx >= 0 {
+      face_load_log[oldest_ok_idx] = ev
+    } else {
+      face_load_log.push(ev)
+    }
+    return
+  }
+  let mut match_idx = -1
+  let mut fail_count = 0
+  let mut i = 0
+  while i < face_load_log.length() {
+    let cur = face_load_log[i]
+    if !cur.ok {
+      fail_count += 1
+    }
+    if cur.kind == kind && cur.face == face && cur.name == name && cur.weight == weight {
+      match_idx = i
+    }
+    i += 1
+  }
+  if match_idx >= 0 {
+    let prev = face_load_log[match_idx]
+    if !prev.ok {
+      face_load_log[match_idx] = ev
+    } else if fail_count >= face_load_log_max {
+      // Failure bucket is full: drop the stale success without exceeding the failure cap.
+      let mut write = 0
+      let mut j = 0
+      while j < face_load_log.length() {
+        if j != match_idx {
+          face_load_log[write] = face_load_log[j]
+          write += 1
+        }
+        j += 1
+      }
+      face_load_log.truncate(write)
+    } else {
+      face_load_log[match_idx] = ev
+    }
+    return
+  }
+  if fail_count < face_load_log_max {
+    face_load_log.push(ev)
+  }
+}
+
 ///|
 /// A font file (at `path`) made part of face `face` (@hostapi.face_ui, face_text, face_code, or 4 to 30 for words that
 /// name it: Ctx::rich's `face`), for `weight` (0: a variable file, every weight from it). False when the host could not
@@ -159,9 +281,11 @@ pub fn face_add(face : Int, path : String, weight? : Int) -> Bool {
   let weight = weight.unwrap_or(0)
 
   if face <= 0 || face >= hostapi::faces_most {
+    record_face_load("path", face, path, weight, 0, false)
     return false
   }
   let ok = h_face_add(face, path, weight)
+  record_face_load("path", face, path, weight, 0, ok)
   if ok {
     faces_given[face] = true
     face_changed_notify(face)
@@ -175,9 +299,11 @@ pub fn face_add_bytes(face : Int, data : Bytes, weight? : Int) -> Bool {
   let weight = weight.unwrap_or(0)
 
   if face <= 0 || face >= hostapi::faces_most {
+    record_face_load("bytes", face, "", weight, data.length(), false)
     return false
   }
   let ok = h_face_add_bytes(face, data, weight)
+  record_face_load("bytes", face, "", weight, data.length(), ok)
   if ok {
     faces_given[face] = true
     face_changed_notify(face)
@@ -190,9 +316,11 @@ pub fn face_add_bytes(face : Int, data : Bytes, weight? : Int) -> Bool {
 /// system's. False where the host has none of it (the face as it was). Every word shaped before is shaped again.
 pub fn face_add_family(face : Int, family : String) -> Bool {
   if face <= 0 || face >= hostapi::faces_most || family == "" {
+    record_face_load("family", face, family, 0, 0, false)
     return false
   }
   let ok = h_face_add_family(face, family)
+  record_face_load("family", face, family, 0, 0, ok)
   if ok {
     faces_given[face] = true
     face_changed_notify(face)

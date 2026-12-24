@@ -652,6 +652,7 @@ pub fn picture(
       ui::set_glass_solid(None)
     }
     say("picture: offscreen renderer initialization failed")
+    emit_shot_font_report()
     return false
   }
   // (drawn as the app runs: a fault is told, not stopped at, as in ui::run; isolated and restored once the Tester is gone)
@@ -740,14 +741,17 @@ pub fn picture(
     ui::set_glass_solid(None)
   }
   if !gates_ok || !ok_faults {
+    emit_shot_font_report()
     return false
   }
   if !saved {
     say("picture: could not write \{path}")
+    emit_shot_font_report()
     return false
   }
   let pic_asked = if pic_frames > 0 { pic_frames } else { 1 }
   record_film_perf("picture", path, w, h, scale, pic_asked, 1, pic_elapsed, pic_counts, pic_sp, perf_sidecar)
+  emit_shot_font_report()
   true
 }
 
@@ -929,6 +933,7 @@ pub fn film(
   hostapi::set_host(prev_init)
   if !ok_init {
     say("film: offscreen renderer initialization failed")
+    emit_shot_font_report()
     return false
   }
   // (drawn as the app runs, as picture's)
@@ -945,6 +950,7 @@ pub fn film(
       host::set_offscreen_gamut(None)
       dispose_keeping_atlas(t, scale)
       let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
+      emit_shot_font_report()
       return false
     }
   }
@@ -954,6 +960,7 @@ pub fn film(
     host::set_offscreen_gamut(None)
     dispose_keeping_atlas(t, scale)
     let _ = view_faults_ok(fault_scope.exit(), "film", faults_held)
+    emit_shot_font_report()
     return false
   }
   let written = ui::ref_new(0)
@@ -1077,6 +1084,7 @@ pub fn film(
       perf_sidecar,
     )
   }
+  emit_shot_font_report()
   ok_media && published
 }
 

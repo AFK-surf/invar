@@ -844,6 +844,7 @@ fn preview_run_viewport(
     preview_emit_viewport_json(
       cfg.name, vp.w, vp.h, vp.scale, theme_str, false, true, "", "", [], cfg.frames, 0, 0, [], [], err,
     )
+    emit_shot_font_report()
     return false
   }
 
@@ -856,6 +857,7 @@ fn preview_run_viewport(
     preview_emit_viewport_json(
       cfg.name, vp.w, vp.h, vp.scale, theme_str, false, true, "", "", [], cfg.frames, 0, 0, [], [], err,
     )
+    emit_shot_font_report()
     return false
   }
 
@@ -1029,6 +1031,7 @@ fn preview_run_viewport(
             file: frame_path,
             drawn_count: last_drawn_count.v,
           })
+          emit_shot_font_report()
         }
         true
       }
@@ -1176,7 +1179,46 @@ fn preview_run_viewport(
     fault_boxes,
     vp_error,
   )
+  emit_shot_font_report()
   ok
+}
+
+// invar-process-global: cache INVAR_SHOT_FONT_REPORT lookup once per process
+let shot_font_report_cached : signals::Ref[Option[Bool]] = ui::ref_new(None)
+
+fn emit_shot_font_report() -> Unit {
+  let want = match shot_font_report_cached.v {
+    Some(v) => v
+    None => {
+      let v = host::native_host().env("INVAR_SHOT_FONT_REPORT").trim() == "1"
+      shot_font_report_cached.v = Some(v)
+      v
+    }
+  }
+  if !want {
+    return
+  }
+  let events = ui::face_load_events()
+  let mut out = "INVAR_FONT_JSON:["
+  let mut i = 0
+  while i < events.length() {
+    if i > 0 {
+      out = out + ","
+    }
+    let ev = events[i]
+    let ok_str = if ev.ok { "true" } else { "false" }
+    out = out +
+    "{\"kind\":" + preview_json_str(ev.kind) +
+    ",\"face\":" + ev.face.to_string() +
+    ",\"name\":" + preview_json_str(ev.name) +
+    ",\"weight\":" + ev.weight.to_string() +
+    ",\"bytes\":" + ev.bytes.to_string() +
+    ",\"ok\":" + ok_str +
+    ",\"seq\":" + ev.seq.to_string() + "}"
+    i += 1
+  }
+  out = out + "]"
+  say(out)
 }
 
 fn preview_with_env(
@@ -1194,10 +1236,12 @@ fn preview_with_env(
 ) -> Int {
   if !is_supported() {
     say("INVAR_PREVIEW_ERROR:offscreen rendering is not supported on this host")
+    emit_shot_font_report()
     return 1
   }
   if fps <= 0 || max <= 0 {
     say("INVAR_PREVIEW_ERROR:fps and max must be positive")
+    emit_shot_font_report()
     return 1
   }
   let (cfg_opt, err) = preview_parse_config(env, name)
@@ -1205,6 +1249,7 @@ fn preview_with_env(
     Some(c) => c
     None => {
       say("INVAR_PREVIEW_ERROR:" + err)
+      emit_shot_font_report()
       return 1
     }
   }
