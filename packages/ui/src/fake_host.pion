@@ -2597,6 +2597,11 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
       icon: "",
       loading: false,
       error: "",
+      error_kind: "none",
+      focused: false,
+      fullscreen: false,
+      focus_calls: 0,
+      pending_focus: false,
       reloads: 0,
       partition: set.partition,
       zones: set.zones,
@@ -2646,6 +2651,11 @@ struct FakeBrowser {
   mut icon : String
   mut loading : Bool
   mut error : String
+  mut error_kind : String
+  mut focused : Bool
+  mut fullscreen : Bool
+  mut focus_calls : Int
+  mut pending_focus : Bool
   mut reloads : Int
   partition : String
   zones : Array[String]
@@ -2997,6 +3007,7 @@ fn FakeBrowser::go(self : FakeBrowser, url : String) -> Unit {
   self.title = ""
   self.icon = ""
   self.error = ""
+  self.error_kind = "none"
 }
 
 ///|
@@ -3010,6 +3021,7 @@ fn FakeBrowser::state(self : FakeBrowser) -> String {
     ("title", codec::Json::string(self.title)),
     ("icon", codec::Json::string(self.icon)),
     ("error", codec::Json::string(self.error)),
+    ("error_kind", codec::Json::string(self.error_kind)),
     ("progress", codec::Json::number(self.progress)),
   ])).stringify()
 }
@@ -3038,6 +3050,16 @@ fn FakeHost::view_place(self : FakeHost, id : Int, px : Double, py : Double, pw 
   // (the window it is placed in: a finger in another window at the same point is never its, as each window's own
   // views are a host's)
   self.view_wids.set(id, self.window_at)
+  match self.browsers.get(id) {
+    Some(b) if b.pending_focus => {
+      b.pending_focus = false
+      if shown {
+        b.focus_calls += 1
+        self.views.push("focus \{id}")
+      }
+    }
+    _ => ()
+  }
 }
 
 ///|
@@ -3126,19 +3148,38 @@ fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -
       b.at -= 1
       b.icon = ""
       b.error = ""
+      b.error_kind = "none"
     } else if op == 6 && b.at + 1 < b.hist.length() {
       fake_dialog_gone(self, id, 0)
       b.at += 1
       b.icon = ""
       b.error = ""
+      b.error_kind = "none"
     } else if op == 7 {
       fake_dialog_gone(self, id, 0)
       b.reloads += 1
       b.icon = ""
       b.error = ""
+      b.error_kind = "none"
     } else if op == 12 {
       b.stops += 1
       b.loading = false
+    } else if op == hostapi::view_op_browser_focus && value != 0.0 {
+      b.pending_focus = false
+    } else if op == hostapi::view_op_browser_focus {
+      match self.view_at.get(id) {
+        Some((_, _, _, _, true)) => {
+          b.pending_focus = false
+          b.focus_calls += 1
+          self.views.push("focus \{id}")
+        }
+        Some((_, _, _, _, false)) => {
+          b.pending_focus = false
+        }
+        Option::None => {
+          b.pending_focus = true
+        }
+      }
     }
     Option::None => ()
   }

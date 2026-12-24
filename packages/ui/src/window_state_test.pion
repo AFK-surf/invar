@@ -540,6 +540,131 @@ test "browser_cookies_for_url matching, unspecified SameSite round-trip, and def
   t.dispose()
 }
 
+test "browser focus, fullscreen, error_kind (incl RendererUnresponsive recovery), and committed URL through Tester" {
+  let focus_events : Array[Bool] = []
+  let fs_events : Array[Bool] = []
+  let show_view = signals::signal(true)
+  let holder : Array[Option[NativeView]] = [Option::None]
+  // First load failing before commit keeps page_at().0 empty (never reports requested URL).
+  let first_fail : Array[Option[NativeView]] = [Option::None]
+  let t0 = Tester::tree(fn(root : view::View) {
+    let fv = NativeView::browser("https://example.com/never-committed")
+    debug_assert(fv.page_at().0 == "", "before first commit page_at().0 is empty")
+    first_fail[0] = Some(fv)
+    let _ = native(root, fv, kept=true).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+  })
+  let fv = collections::opt_unwrap(first_fail[0])
+  t0.fake.site_states.set(fv.id(), "{\"path\":\"\",\"back\":false,\"forward\":false,\"loading\":false,\"title\":\"\",\"error\":\"offline\",\"error_kind\":\"load_failed\"}")
+  t0.frame()
+  debug_assert(fv.page_at().0 == "" && fv.page_error() == "offline" && fv.page_error_kind() == hostapi::BrowserErrorKind::LoadFailed, "first provisional failure keeps page_at().0 empty")
+  fv.close()
+
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser(
+      "https://example.com/start",
+      on_focus=fn(on) { focus_events.push(on) },
+      on_fullscreen=fn(on) { fs_events.push(on) },
+    )
+    debug_assert(v.page_at().0 == "", "before first commit page_at().0 is empty")
+    holder[0] = Some(v)
+    // Calling focus() before placement queues pending focus until shown on first draw.
+    v.focus()
+    let _ = root.box(fn(b : view::View) {
+      b.show(fn() { show_view.get() }, fn(inner : view::View) {
+        let _ = native(inner, v, kept=true).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      }, at_once=true)
+    })
+  })
+  debug_assert(browser_focus_supported() && browser_fullscreen_event_supported(), "Tester caps true")
+  let v = collections::opt_unwrap(holder[0])
+  t.frame()
+  debug_assert(t.browser_focus_calls(v.id()) == 1, "pending focus ran once placed visible")
+  debug_assert(v.page_at().0 == "https://example.com/start", "first committed URL arrives via host state")
+  debug_assert(v.page_error() == "" && v.page_error_kind() == hostapi::BrowserErrorKind::None, "starts error-free")
+
+  // load() does not optimistically overwrite page_at().0 before host state arrives.
+  v.load("https://example.com/next")
+  debug_assert(v.page_at().0 == "https://example.com/start", "URL stays at committed page until host reports")
+  t.frame()
+  debug_assert(v.page_at().0 == "https://example.com/next", "URL updates after host commits")
+  // Provisional failure on a subsequent load leaves the committed URL intact.
+  t.browser_fails(v.id(), "offline", kind=hostapi::BrowserErrorKind::LoadFailed)
+  t.frame()
+  debug_assert(v.page_at().0 == "https://example.com/next" && v.page_error_kind() == hostapi::BrowserErrorKind::LoadFailed, "failed second load preserves committed URL")
+  t.browser_recovers(v.id())
+  t.frame()
+
+  // Duplicate focus/fullscreen notifications are suppressed.
+  t.browser_set_focus(v.id(), true)
+  t.browser_set_focus(v.id(), true)
+  t.browser_set_focus(v.id(), false)
+  t.browser_set_fullscreen(v.id(), true)
+  t.browser_set_fullscreen(v.id(), true)
+  t.browser_set_fullscreen(v.id(), false)
+  t.frame()
+  debug_assert(focus_events == [true, false], "focus transitions deduped")
+  debug_assert(fs_events == [true, false], "fullscreen transitions deduped")
+
+  // Error message and kind update atomically; RendererUnresponsive recovers back to None.
+  t.browser_fails(v.id(), "hung", kind=hostapi::BrowserErrorKind::RendererUnresponsive)
+  t.frame()
+  debug_assert(v.page_error() == "hung" && v.page_error_kind() == hostapi::BrowserErrorKind::RendererUnresponsive, "unresponsive classified")
+  t.browser_recovers(v.id())
+  t.frame()
+  debug_assert(v.page_error() == "" && v.page_error_kind() == hostapi::BrowserErrorKind::None, "recovered back to None")
+  t.browser_fails(v.id(), "gone", kind=hostapi::BrowserErrorKind::RendererExited)
+  t.frame()
+  debug_assert(v.page_error_kind() == hostapi::BrowserErrorKind::RendererExited, "renderer exited classified")
+  t.browser_fails(v.id(), "dead", kind=hostapi::BrowserErrorKind::BrowserExited)
+  t.frame()
+  debug_assert(v.page_error_kind() == hostapi::BrowserErrorKind::BrowserExited, "browser exited classified")
+
+  // Hidden focus() is a no-op with no callback.
+  show_view.set(false)
+  t.frame()
+  v.focus()
+  t.frame()
+  debug_assert(t.browser_focus_calls(v.id()) == 1, "hidden focus ignored")
+  debug_assert(focus_events == [true, false], "hidden focus emits no callback")
+
+  // Closing suppresses further callbacks.
+  let vid = v.id()
+  v.close()
+  t.browser_set_focus(vid, true)
+  t.browser_set_fullscreen(vid, true)
+  t.frame()
+  debug_assert(focus_events == [true, false] && fs_events == [true, false], "no callbacks after close")
+  t.dispose()
+}
+
+test "a browser's queued focus is let go of as the app's own focus comes to a field" {
+  let holder : Array[Option[NativeView]] = [Option::None]
+  let words = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://example.com/start")
+    holder[0] = Some(v)
+    root.box(fn(b : view::View) {
+      let _ = field(b, words, placeholder="Name", label="Name").width(200.0).height(30.0)
+      let _ = native(b, v, kept=true).width(320.0).height(200.0)
+    })
+  })
+  let v = collections::opt_unwrap(holder[0])
+  t.frame()
+  v.focus()
+  debug_assert(t.browser_focus_calls(v.id()) == 1, "focus() reaches the browser on screen")
+  // (its host still making its web view: the request waits there)
+  let b = collections::opt_unwrap(t.fake.browsers.get(v.id()))
+  b.pending_focus = true
+  t.frame()
+  debug_assert(b.pending_focus, "a frame alone keeps it")
+  t.tap_text("Name")
+  t.frame()
+  debug_assert(!b.pending_focus, "the field pressed takes the keys: the queued request is let go of")
+  debug_assert(t.browser_focus_calls(v.id()) == 1, "and never done")
+  v.close()
+  t.dispose()
+}
+
 test "display_capture_to_target reactive update and orphan cleanup through Tester" {
   let holder : Array[Option[ShaderTarget]] = [Option::None]
   let t = Tester::tree(fn(root : view::View) {

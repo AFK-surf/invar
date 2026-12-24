@@ -21,6 +21,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <cassert>
 
 // ---- Minimal host stubs matching win.h / moonbit.h ----
@@ -4599,6 +4600,243 @@ static void test_live_cookies_for_url(void) {
   mb_host_browser_drop_partition(empty_p.ptr());
 }
 
+static void test_browser_focus_fullscreen_error_committed_url(void) {
+  CHECK((mb_host_browser_caps() & 3) == 3);
+  FakeDComp dcomp;
+  FakeVisual root;
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  int saved_env_state = env_state;
+  env_state = 1;  // hold make_web() during unit checks and until live view state is configured
+  int32_t vid = mb_host_view_open(5, U16Arg(std::string("https://example.invalid/start")).ptr());
+  CHECK(vid > 0);
+  View *v = find(vid);
+  CHECK(v != NULL);
+  if (v) {
+    // Before first commit: committed path is empty and error_kind is "none".
+    CHECK(v->committed_url.empty() && v->error_kind == 0);
+    // focus() called before controller exists queues pending_focus; hidden view cancels it with no callback.
+    mb_host_view_control(vid, 40, 0);
+    CHECK(v->pending_focus);
+    v->placed = true;
+    v->shown = false;
+    mb_host_view_control(vid, 40, 0);
+    CHECK(!v->pending_focus && v->said.empty());
+    // Queued while its page is made, it is let go of as the person presses the app's canvas, in any window, or as the
+    // app's own focus comes to something it draws: never taken from them later. A press where it is about to show keeps
+    // it.
+    int was_wid = g_stub_wid;
+    g_stub_wid = 0;
+    mb_host_view_place(vid, 10, 10, 200, 150, 10, 10, 210, 160, 0, 0, 0, 0, 1);
+    mb_host_view_control(vid, 40, 0);
+    CHECK(v->pending_focus);
+    mb_views_canvas_pressed(50, 50);
+    CHECK(v->pending_focus);
+    mb_views_canvas_pressed(300, 5);
+    CHECK(!v->pending_focus);
+    mb_host_view_control(vid, 40, 0);
+    CHECK(v->pending_focus);
+    g_stub_wid = 1;
+    mb_views_canvas_pressed(50, 50);
+    CHECK(!v->pending_focus);
+    g_stub_wid = 0;
+    mb_host_view_control(vid, 40, 0);
+    CHECK(v->pending_focus);
+    mb_host_view_control(vid, 40, 1);
+    CHECK(!v->pending_focus && v->said.empty());
+    g_stub_wid = was_wid;
+    // The browser's process gone: its fullscreen and its focus told over, once. The page's alone: its controller is
+    // there still to tell its focus.
+    v->browser_fullscreen = v->browser_focused = true;
+    browser_page_gone(v, false);
+    CHECK(!v->browser_fullscreen && v->browser_focused && v->said.size() == 1 && said_has(v, L"\"fullscreen\":false"));
+    browser_page_gone(v, true);
+    browser_page_gone(v, true);
+    CHECK(!v->browser_focused && v->said.size() == 2 && said_has(v, L"\"focus\":false"));
+    v->said.clear();
+    // Atomic error + error_kind transitions including RendererUnresponsive recovery.
+    set_browser_error(v, L"hung", 2);
+    CHECK(v->error == L"hung" && v->error_kind == 2);
+    browser_clear_unresponsive(v);
+    CHECK(v->error.empty() && v->error_kind == 0);
+    set_browser_error(v, L"browser gone", 4);
+    fail(v, "fallback", E_FAIL);
+    CHECK(v->error == L"browser gone" && v->error_kind == 4);
+    mb_host_view_close(vid);
+  }
+
+  env_state = saved_env_state;
+  if (env) {
+    ComPtr<ICoreWebView2Environment3> e3;
+    HWND hw = SUCCEEDED(env.As(&e3)) && e3 ? win_cookie_create_hidden_hwnd() : NULL;
+    if (hw) {
+      printf("win_views_cookie_test: running live browser focus/fullscreen/committed-URL...\n");
+      // Loopback HTTP server: any page, /redir -> 302 /two, /slow drawn and at work while a picture of it (/held)
+      // never comes.
+      WSADATA wsa;
+      WSAStartup(MAKEWORD(2, 2), &wsa);
+      SOCKET ls = socket(AF_INET, SOCK_STREAM, 0);
+      CHECK(ls != INVALID_SOCKET);
+      sockaddr_in addr = {};
+      addr.sin_family = AF_INET;
+      addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      addr.sin_port = 0;
+      CHECK(bind(ls, (sockaddr *)&addr, sizeof addr) == 0 && listen(ls, 4) == 0);
+      int alen = sizeof addr;
+      CHECK(getsockname(ls, (sockaddr *)&addr, &alen) == 0);
+      unsigned port = ntohs(addr.sin_port);
+      std::atomic<bool> stop_srv(false);
+      std::thread srv([ls, &stop_srv, port]() {
+        u_long nb = 1;
+        ioctlsocket(ls, FIONBIO, &nb);
+        std::vector<SOCKET> held;
+        while (!stop_srv.load()) {
+          SOCKET cs = accept(ls, NULL, NULL);
+          if (cs == INVALID_SOCKET) {
+            Sleep(10);
+            continue;
+          }
+          u_long blk = 0;
+          ioctlsocket(cs, FIONBIO, &blk);
+          DWORD wait_ms = 1000;  // (a connection opened ahead and never asked on holds up none after it)
+          setsockopt(cs, SOL_SOCKET, SO_RCVTIMEO, (const char *)&wait_ms, sizeof wait_ms);
+          char buf[1024];
+          int rn = recv(cs, buf, sizeof buf - 1, 0);
+          if (rn > 0) buf[rn] = 0;
+          else buf[0] = 0;
+          if (strstr(buf, "GET /held ")) {
+            held.push_back(cs);
+            continue;
+          }
+          std::string resp;
+          if (strstr(buf, "GET /slow ")) {
+            resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                   "<!doctype html><title>slow</title><body><img src='/held'>slow</body>";
+          } else if (strstr(buf, "GET /redir ")) {
+            resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:" + std::to_string(port) +
+                   "/two\r\nConnection: close\r\n\r\n";
+          } else {
+            resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                   "<!doctype html><title>ok</title><body>ok</body>";
+          }
+          send(cs, resp.data(), (int)resp.size(), 0);
+          closesocket(cs);
+        }
+        for (SOCKET h : held) closesocket(h);
+        closesocket(ls);
+      });
+
+      int old_wid = g_stub_wid;
+      g_stub_wid = 0;
+      g_stub_hwnds[0] = hw;
+      CHECK(mb_host_view_open(5, U16Arg(std::string("about:blank")).ptr()) == 0);
+      std::string url_one = "http://127.0.0.1:" + std::to_string(port) + "/one";
+      std::string url_redir = "http://127.0.0.1:" + std::to_string(port) + "/redir";
+      std::string url_two = "http://127.0.0.1:" + std::to_string(port) + "/two";
+      env_state = 1;
+      int32_t lvid = mb_host_view_open(5, U16Arg(url_one).ptr());
+      env_state = saved_env_state;
+      CHECK(lvid > 0);
+      View *lv = find(lvid);
+      if (lv) {
+        CHECK(lv->committed_url.empty());
+        lv->wid = 0;
+        lv->placed = true;
+        lv->shown = true;
+        lv->pending_focus = true;
+        make_web(lv);
+        ULONGLONG t0 = GetTickCount64();
+        while (GetTickCount64() - t0 < 15000 && (!lv->loaded || lv->committed_url.empty()) && !lv->failed) {
+          drain_calls_and_messages();
+          Sleep(10);
+        }
+        if (lv->web) {
+          CHECK(!lv->pending_focus);
+          CHECK(lv->committed_url == uri_wide(url_one));
+          // Redirect /redir -> /two updates committed_url to the final committed target.
+          mb_host_view_site_load(lvid, U16Arg(url_redir).ptr());
+          ULONGLONG t1 = GetTickCount64();
+          while (GetTickCount64() - t1 < 10000 && lv->committed_url != uri_wide(url_two)) {
+            drain_calls_and_messages();
+            Sleep(10);
+          }
+          CHECK(lv->committed_url == uri_wide(url_two));
+          // Failed provisional load leaves committed_url intact at /two.
+          mb_host_view_site_load(lvid, U16Arg(std::string("http://127.0.0.1:1/fail")).ptr());
+          ULONGLONG t2 = GetTickCount64();
+          while (GetTickCount64() - t2 < 5000 && lv->error_kind == 0) {
+            drain_calls_and_messages();
+            Sleep(10);
+          }
+          if (!(lv->committed_url == uri_wide(url_two) && lv->error_kind == 1)) {
+            printf("  committed_url=%s expected=%s error_kind=%d\n", utf8(lv->committed_url.c_str()).c_str(),
+                   url_two.c_str(), lv->error_kind);
+          }
+          CHECK(lv->committed_url == uri_wide(url_two) && lv->error_kind == 1);
+
+          // The address told is the document's on screen, whatever its load is at. `until`: it is `path` within 10 s,
+          // and the load still going on (`busy`) or not looked at.
+          std::string base = "http://127.0.0.1:" + std::to_string(port);
+          auto until = [&](const char *path, bool busy) {
+            std::wstring want = uri_wide(base + path);
+            ULONGLONG t = GetTickCount64();
+            while (GetTickCount64() - t < 10000 && lv->committed_url != want) {
+              drain_calls_and_messages();
+              Sleep(10);
+            }
+            bool ok = lv->committed_url == want && (!busy || lv->loading);
+            if (!ok)
+              printf("  committed_url=%s expected=%s loading=%d\n", utf8(lv->committed_url.c_str()).c_str(),
+                     (base + path).c_str(), lv->loading ? 1 : 0);
+            return ok;
+          };
+          auto settle = [&](DWORD ms) {
+            for (ULONGLONG t = GetTickCount64(); GetTickCount64() - t < ms; Sleep(10)) drain_calls_and_messages();
+          };
+          // Its error page left on screen settles nothing later either.
+          settle(300);
+          CHECK(lv->committed_url == uri_wide(url_two));
+          // Drawn and still loading: its own address at once, as are the ones it gives itself; then its load stopped.
+          mb_host_view_site_load(lvid, U16Arg(base + "/slow").ptr());
+          CHECK(until("/slow", true));
+          lv->web->ExecuteScript(L"history.replaceState({},'','/app')", NULL);
+          CHECK(until("/app", true));
+          mb_host_view_control(lvid, 12, 0);
+          for (ULONGLONG t = GetTickCount64(); GetTickCount64() - t < 5000 && lv->loading; Sleep(10))
+            drain_calls_and_messages();
+          CHECK(!lv->loading && until("/app", false));
+          // Stopped before it changed its address: its own still.
+          mb_host_view_site_load(lvid, U16Arg(base + "/slow").ptr());
+          CHECK(until("/slow", true));
+          mb_host_view_control(lvid, 12, 0);
+          settle(300);
+          CHECK(until("/slow", false));
+          // Away to one that never answers: not told before it commits, nor once given up.
+          mb_host_view_site_load(lvid, U16Arg(base + "/held").ptr());
+          settle(300);
+          CHECK(until("/slow", false));
+          mb_host_view_control(lvid, 12, 0);
+          settle(300);
+          CHECK(until("/slow", false));
+          // The history walked: the address of the page come back to.
+          mb_host_view_site_load(lvid, U16Arg(url_one).ptr());
+          CHECK(until("/one", false));
+          mb_host_view_control(lvid, 5, 0);
+          CHECK(until("/slow", false));
+        }
+        mb_host_view_close(lvid);
+      }
+      stop_srv.store(true);
+      srv.join();
+      WSACleanup();
+      g_stub_hwnds[0] = NULL;
+      g_stub_wid = old_wid;
+      DestroyWindow(hw);
+    }
+  }
+  g_stub_dcomp = g_stub_under = NULL;
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -4623,6 +4861,7 @@ int main(int argc, char **argv) {
   test_live_webview2_e2e();
   test_ephemeral_comp_ctrl_and_reverse_order();
   test_live_cookies_for_url();
+  test_browser_focus_fullscreen_error_committed_url();
   test_live_secondary_window_webview_place();
   test_exit_shutdown_subprocesses();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);

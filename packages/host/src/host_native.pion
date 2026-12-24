@@ -676,6 +676,7 @@ extern "C" fn c_browser_set_cookies(partition : Ptr, partition_len : Int64, pers
 extern "C" fn c_browser_get_cookies(partition : Ptr, partition_len : Int64, persistent : Int) -> Int = "pion_host_browser_get_cookies"
 extern "C" fn c_browser_cookies_for_url_supported() -> Int = "mb_host_browser_cookies_for_url_supported"
 extern "C" fn c_browser_get_cookies_for_url(partition : Ptr, partition_len : Int64, persistent : Int, url : Ptr, url_len : Int64) -> Int = "pion_host_browser_get_cookies_for_url"
+extern "C" fn c_browser_caps() -> Int = "mb_host_browser_caps"
 extern "C" fn c_browser_set_cookies_async(partition : Ptr, partition_len : Int64, persistent : Int, skip_existing : Int, json : Ptr, json_len : Int64) -> Int = "pion_host_browser_set_cookies_async"
 
 extern "C" fn c_pdf_open(data : Ptr, data_len : Int64) -> Int = "pion_host_pdf_open"
@@ -2039,6 +2040,9 @@ fn browser_set_cookies(partition : String, persistent : Bool, json : String) -> 
     str_data_ptr(json),
     json.length().to_int64(),
   ) != 0
+}
+fn browser_caps() -> Int {
+  c_browser_caps()
 }
 fn browser_get_cookies(partition : String, persistent : Bool) -> Int {
   c_browser_get_cookies(

@@ -760,6 +760,10 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool, lay
   }
   // (come to a field or document surface of the tree's: its caret blinking from this moment)
   if self.focus != was {
+    // (given back by a layer that closed: not a move the person or the app made after it)
+    if self.focus != 0 && !returned {
+      browser_focus_let_go()
+    }
     tree_field_focus_went(was)
     doc_surface_hook_focus_went(was)
     catcher_focus_went(self, was)

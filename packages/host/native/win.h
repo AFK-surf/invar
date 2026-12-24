@@ -507,6 +507,8 @@ void mb_views_window_visible(int wid, int visible);
 int mb_views_pass_through(double x, double y);
 // a mouse message (WM_*) handed to the web view under it: 1 when it took it
 int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp);
+// the canvas of the window in place pressed at (x, y) and given the keys: a browser's focus still queued let go of
+void mb_views_canvas_pressed(double x, double y);
 // window capture lost externally (WM_CAPTURECHANGED): clear any native view drag capture
 void mb_views_capture_lost(void);
 // window `wid`'s web views given up the pointer (an embedded surface turned click-through): the hovered one and the one

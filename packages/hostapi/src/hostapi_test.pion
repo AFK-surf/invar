@@ -1866,6 +1866,28 @@ test "browser_get_cookies & browser_set_cookies_async: per-item validation, pars
   set_host_ext(prev)
 }
 
+test "browser caps & BrowserErrorKind wire helpers" {
+  let prev = host_ext()
+  set_host_ext(HostExt::noop())
+  debug_assert(view_op_browser_focus == 40, "focus op clear of camera ops")
+  debug_assert(!browser_focus_supported() && !browser_fullscreen_event_supported(), "noop caps false")
+  set_browser_caps_hook(fn() { 3 })
+  debug_assert(browser_focus_supported() && browser_fullscreen_event_supported(), "bitmask caps true")
+  save_browser_caps_hook()
+  set_host_ext(HostExt::noop())
+  debug_assert(!browser_focus_supported() && !browser_fullscreen_event_supported(), "set_host_ext resets caps")
+  restore_browser_caps_hook()
+  debug_assert(browser_focus_supported() && browser_fullscreen_event_supported(), "restore restores caps")
+  debug_assert(browser_error_kind_from_wire(browser_error_kind_wire(.None), "") == .None, "none")
+  debug_assert(browser_error_kind_from_wire(browser_error_kind_wire(.LoadFailed), "err") == .LoadFailed, "load_failed")
+  debug_assert(browser_error_kind_from_wire(browser_error_kind_wire(.RendererUnresponsive), "hung") == .RendererUnresponsive, "renderer_unresponsive")
+  debug_assert(browser_error_kind_from_wire(browser_error_kind_wire(.RendererExited), "gone") == .RendererExited, "renderer_exited")
+  debug_assert(browser_error_kind_from_wire(browser_error_kind_wire(.BrowserExited), "dead") == .BrowserExited, "browser_exited")
+  debug_assert(browser_error_kind_from_wire("none", "stale") == .LoadFailed, "non-empty error never maps to None")
+  debug_assert(browser_error_kind_from_wire("", "") == .None && browser_error_kind_from_wire("", "x") == .LoadFailed, "missing wire falls back coherently")
+  set_host_ext(prev)
+}
+
 test "pick: parse_pick_info preserves tabs in POSIX paths and hold/by_path bitflags dispatch cleanly" {
   debug_assert(parse_pick_info("") is None, "empty info returns None")
   debug_assert(parse_pick_info("0\t123") is None, "missing second tab returns None")

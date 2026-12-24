@@ -615,8 +615,26 @@ void mb_views_forget(int wid) {
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, MBSiteReq *> *reqs;
 @property(nonatomic) int32_t nextReq;
 @property(nonatomic) double scale;
-// a browser's (kind 5): why its last page did not load ("" none), its favicon URL ("" none), and whether its web view is watched (KVO)
+// a browser's (kind 5): why its last page did not load ("" none), its classified error kind (0 none, 1 load_failed,
+// 2 renderer_unresponsive, 3 renderer_exited, 4 browser_exited), the address of the document on screen (settleAddress,
+// its only writer; "" before the first commit), favicon URL ("" none), and whether its web view is watched (KVO)
 @property(nonatomic, copy) NSString *pageError;
+@property(nonatomic) NSInteger pageErrorKind;
+@property(nonatomic, copy) NSString *committedURL;
+// where WebKit does not say the document's address itself (settleAddress): whether `web.URL` is the committed document's
+// while it still loads (from its commit till another navigation starts), and whether a load the app asked for has not
+// started yet (`web.URL` is that load's address meanwhile)
+@property(nonatomic) BOOL documentOwnsURL;
+@property(nonatomic) BOOL loadAsked;
+@property(nonatomic) BOOL browserFocused;
+@property(nonatomic) BOOL browserFullscreen;
+@property(nonatomic) BOOL fullscreenNeedsRestore;
+@property(nonatomic) BOOL pendingFocus;
+#if TARGET_OS_OSX
+@property(nonatomic, weak) NSWindow *watchedWindow;
+@property(nonatomic, strong) id winKeyObs;
+@property(nonatomic, strong) id winResignObs;
+#endif
 @property(nonatomic, copy) NSString *pageIcon;
 @property(nonatomic) int iconGen;
 @property(nonatomic) BOOL browserWatched;
@@ -704,7 +722,35 @@ void mb_host_set_site_name(moonbit_string_t name) {
 }
 static int32_t next_vid;
 static int64_t next_z;  // the z the next view opened or raised takes: over all the others
-static void *kStatus = &kStatus, *kReady = &kReady, *kBrowser = &kBrowser;
+static void *kStatus = &kStatus, *kReady = &kReady, *kBrowser = &kBrowser, *kBrowserFocus = &kBrowserFocus;
+
+// WebKit's selector of the committed document's address, NULL where it is not asked for (iOS: no private selector
+// there; `address_public_only`, the host test's: the public rule run on macOS too).
+static BOOL address_public_only;
+static SEL wk_committed_url_sel(void) {
+#if TARGET_OS_OSX
+  SEL sel = NSSelectorFromString(@"_committedURL");
+  if (!address_public_only && [WKWebView instancesRespondToSelector:sel]) return sel;
+#else
+  (void)address_public_only;
+#endif
+  return NULL;
+}
+
+static NSString *browser_error_kind_str(NSInteger kind) {
+  switch (kind) {
+    case 1: return @"load_failed";
+    case 2: return @"renderer_unresponsive";
+    case 3: return @"renderer_exited";
+    case 4: return @"browser_exited";
+    default: return @"none";
+  }
+}
+
+static BOOL win_visible(int wid);
+static void sync_page_media(MBNative *v);
+static void stack_in(MBNative *v, PView *root);
+static void round_layer(PView *c, double r0, double r1, double r2, double r3);
 static NSString *mb_browser_rule(NSURL *u);
 
 static void fill_info(AVAssetResourceLoadingRequest *req, NSString *uti, long long total) {
@@ -1250,8 +1296,42 @@ static void refuse_download(MBNative *v, WKDownload *d) {
                       ofObject:(id)o
                         change:(NSDictionary *)change
                        context:(void *)ctx {
-  // (a browser's web view: where it is, its title, its history, whether it loads changed: the app reads it next frame)
+  // (a browser's web view: where it is, its title, its history, whether it loads, fullscreenState changed)
+  if (ctx == kBrowserFocus) {
+#if TARGET_OS_OSX
+    if (self.kind == 5 && !self.closed) {
+      NSWindow *w = self.box.window;
+      BOOL isDesc = w && [w.firstResponder isKindOfClass:NSView.class] &&
+                    [(NSView *)w.firstResponder isDescendantOf:self.web];
+      if (!isDesc && self.pendingFocus) self.pendingFocus = NO;
+      [self syncBrowserFocus];
+    }
+#endif
+    return;
+  }
   if (ctx == kBrowser) {
+    if (self.kind == 5 && !self.closed) {
+      if ([path isEqualToString:@"fullscreenState"]) {
+        if (@available(macOS 13.0, iOS 16.0, *)) {
+          WKFullscreenState st = self.web.fullscreenState;
+          if (st == WKFullscreenStateEnteringFullscreen || st == WKFullscreenStateInFullscreen) {
+            if (!self.browserFullscreen) {
+              self.browserFullscreen = YES;
+              [self say:@{@"fullscreen" : @YES}];
+            }
+          } else if (st == WKFullscreenStateNotInFullscreen) {
+            if (self.browserFullscreen) {
+              self.browserFullscreen = NO;
+              [self restoreFromFullscreen];
+              [self say:@{@"fullscreen" : @NO}];
+            }
+          }
+        }
+        return;
+      }
+      // (`URL` changed says nothing of a commit: it is a navigation's as it is asked for, before it is told started.
+      // The document's own is read as the app asks: settleAddress)
+    }
     mb_host_request_frame();
     return;
   }
@@ -1354,6 +1434,17 @@ static void refuse_download(MBNative *v, WKDownload *d) {
 - (void)webView:(WKWebView *)wv
     decidePolicyForNavigationAction:(WKNavigationAction *)a
                     decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
+  if (self.kind == 5 && (a.targetFrame == nil || a.targetFrame.isMainFrame)) {
+    [self settleAddress];
+    // (the load the app asked for, if this is it: not let go anywhere, WebKit tells its delegate nothing more of it)
+    if (self.loadAsked && [a.request.URL isEqual:self.web.URL]) {
+      void (^answer)(WKNavigationActionPolicy) = decide;
+      decide = ^(WKNavigationActionPolicy p) {
+        if (p != WKNavigationActionPolicyAllow) self.loadAsked = NO;
+        answer(p);
+      };
+    }
+  }
 #if TARGET_OS_OSX
   if (@available(macOS 11.3, *)) {
     if (self.downloads && a.shouldPerformDownload && mb_dl_scheme(a.request.URL.absoluteString.UTF8String)) {
@@ -1637,8 +1728,7 @@ static void refuse_download(MBNative *v, WKDownload *d) {
     NSString *method = a.request.HTTPMethod.uppercaseString ?: @"GET";
     BOOL bodyless = !a.request.HTTPBody && !a.request.HTTPBodyStream;
     if ([rule isEqualToString:@"go"] && ![method isEqualToString:@"GET"] && bodyless) {
-      // (a form sent to a new window whose data WebKit does not hand over: not sent again as a GET, said)
-      self.pageError = @"a form sent to a new window was not followed (its data would have been lost)";
+      [self setBrowserError:@"a form sent to a new window was not followed (its data would have been lost)" kind:1];
       vlog(@"view %d: browser new window %@ not followed", self.vid, method);
       mb_host_request_frame();
     } else if ([rule isEqualToString:@"go"] && self.openTab && [method isEqualToString:@"GET"]) {
@@ -1654,6 +1744,7 @@ static void refuse_download(MBNative *v, WKDownload *d) {
       }
     } else if ([rule isEqualToString:@"go"]) {
       // (the request as asked: its method and its body, a form's sent as it was)
+      [self asksLoad];
       [wv loadRequest:a.request];
     } else if ([rule isEqualToString:@"leave"]) {
       [self leave:a.request.URL gesture:[self gestureOf:a]];
@@ -1716,15 +1807,166 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   if (notify && !self.closed) [self say:@{@"media_gone" : @(0)}];
 }
 
+- (void)setBrowserError:(NSString *)msg kind:(NSInteger)kind {
+  NSString *m = msg ?: @"";
+  self.pageError = m;
+  self.pageErrorKind = m.length ? kind : 0;
+}
+
+// The address of the document a browser shows: the one place it is taken (`page_at`), whenever the app reads the state,
+// a document commits or its process ends. `web.URL` alone is no such thing: it is the address asked for from the moment
+// a load is asked for or starts, and the document's again once that load has failed, was stopped or was refused.
+// macOS: WebKit's own committed address (`_committedURL`, guarded as `_setPageMuted:` is), exact at any moment.
+// Elsewhere, from public state: `web.URL` is the document's where nothing loads (however the last load ended), and
+// while the document itself still loads (from its commit till another navigation is asked for or starts). An address
+// the old document gives itself while another load is under way is then seen once that load has ended.
+// (none said, a process gone: the last one kept)
+- (void)settleAddress {
+  if (self.kind != 5 || self.closed || !self.web) return;
+  NSURL *u = nil;
+  SEL committed = wk_committed_url_sel();
+  if (committed) {
+    u = ((NSURL * (*)(id, SEL)) objc_msgSend)(self.web, committed);
+  } else if (!self.web.isLoading || (self.documentOwnsURL && !self.loadAsked)) {
+    u = self.web.URL;
+  }
+  NSString *s = u.absoluteString;
+  if (s.length) self.committedURL = s;
+}
+
+// The app is about to have the web view load, reload or walk its history: `web.URL` is that load's from here on.
+- (void)asksLoad {
+  if (self.kind != 5) return;
+  [self settleAddress];
+  self.loadAsked = YES;
+}
+
+- (BOOL)browserIsVisibleNow {
+  return !self.closed && self.shown && self.placed && win_visible(self.wid);
+}
+
+#if TARGET_OS_OSX
+- (void)unwatchFocusWindow {
+  if (self.watchedWindow) {
+    [self.watchedWindow removeObserver:self forKeyPath:@"firstResponder" context:kBrowserFocus];
+    self.watchedWindow = nil;
+  }
+  NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+  if (self.winKeyObs) {
+    [nc removeObserver:self.winKeyObs];
+    self.winKeyObs = nil;
+  }
+  if (self.winResignObs) {
+    [nc removeObserver:self.winResignObs];
+    self.winResignObs = nil;
+  }
+}
+
+- (void)syncBrowserFocus {
+  if (self.kind != 5 || self.closed) return;
+  NSWindow *w = self.box.window;
+  BOOL isVis = [self browserIsVisibleNow];
+  BOOL isDesc = w && self.web && [w.firstResponder isKindOfClass:NSView.class] &&
+                [(NSView *)w.firstResponder isDescendantOf:self.web];
+  if (self.pendingFocus && !isVis) self.pendingFocus = NO;
+  BOOL nowFocused = isVis && w && w.isKeyWindow && isDesc;
+  if (nowFocused != self.browserFocused) {
+    self.browserFocused = nowFocused;
+    [self say:@{@"focus" : @(nowFocused)}];
+  }
+}
+
+- (void)syncFocusWindow {
+  if (self.kind != 5 || self.closed) {
+    [self unwatchFocusWindow];
+    return;
+  }
+  NSWindow *w = self.box.window;
+  if (w != self.watchedWindow) {
+    [self unwatchFocusWindow];
+    if (w) {
+      self.watchedWindow = w;
+      [w addObserver:self forKeyPath:@"firstResponder" options:0 context:kBrowserFocus];
+      NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+      __weak MBNative *me = self;
+      self.winKeyObs = [nc addObserverForName:NSWindowDidBecomeKeyNotification
+                                       object:w
+                                        queue:nil
+                                   usingBlock:^(NSNotification *n) {
+                                     (void)n;
+                                     [me syncBrowserFocus];
+                                   }];
+      self.winResignObs = [nc addObserverForName:NSWindowDidResignKeyNotification
+                                          object:w
+                                           queue:nil
+                                      usingBlock:^(NSNotification *n) {
+                                        (void)n;
+                                        [me syncBrowserFocus];
+                                      }];
+    }
+  }
+  if (self.pendingFocus && w && self.web && [self browserIsVisibleNow]) {
+    self.pendingFocus = NO;
+    [w makeFirstResponder:self.web];
+  }
+  [self syncBrowserFocus];
+}
+#endif
+
+// Back from WebKit's fullscreen window: put in its own window's root as last placed, whichever window draws or takes
+// input now (no frame of its window's is under way); one whose window closed meanwhile (`wid` -1) goes in none, out of
+// sight till the app places it again.
+- (void)restoreFromFullscreen {
+  self.fullscreenNeedsRestore = NO;
+  PView *root = self.wid >= 0 && self.wid < MB_WINS ? views_roots[self.wid] : nil;
+  BOOL seen = self.shown && root;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+#if TARGET_OS_OSX
+  BOOL attach = seen;
+#else
+  BOOL attach = root != nil;
+#endif
+  if (!attach) [self.box removeFromSuperview];
+  else if (self.box.superview != root) stack_in(self, root);
+  self.box.hidden = !seen;
+  mark_views_moved(self.wid);
+  self.box.frame = CGRectMake(self.cx0, self.cy0, fmax(0, self.cx1 - self.cx0), fmax(0, self.cy1 - self.cy0));
+  self.content.frame = CGRectMake(self.x - self.cx0, self.y - self.cy0, fmax(0, self.w), fmax(0, self.h));
+  if (self.bg) self.bg.frame = self.content.frame;
+  if (self.r0 != 0 || self.r1 != 0 || self.r2 != 0 || self.r3 != 0) {
+#if TARGET_OS_OSX
+    self.content.wantsLayer = YES;
+#endif
+    round_layer(self.content, self.r0, self.r1, self.r2, self.r3);
+    if (self.bg) round_layer(self.bg, self.r0, self.r1, self.r2, self.r3);
+  } else {
+    round_layer(self.content, 0, 0, 0, 0);
+    if (self.bg) round_layer(self.bg, 0, 0, 0, 0);
+  }
+  [CATransaction commit];
+  sync_page_media(self);
+#if TARGET_OS_OSX
+  [self syncFocusWindow];
+#endif
+}
+
 // A browser's page's process ended (a crash, the system took its memory): said, not a blank page.
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
   if (self.kind == 3 && !self.closed) [self denyPendingMediaNotify:YES];
   if (self.kind != 5 || self.closed) return;
+  // (before WebKit forgets it: the address of the page that is gone, still where the browser is)
+  [self settleAddress];
   [self dismissDialogs:YES];
   [self denyPendingMediaNotify:YES];
+  if (self.browserFullscreen) {
+    self.browserFullscreen = NO;
+    [self restoreFromFullscreen];
+    [self say:@{@"fullscreen" : @NO}];
+  }
   self.pageIcon = @"";
   self.iconGen++;
-  self.pageError = @"the page's process ended";
+  [self setBrowserError:@"the page's process ended" kind:3];
   vlog(@"view %d: browser page's process ended", self.vid);
   mb_host_request_frame();
 }
@@ -1738,7 +1980,11 @@ static void refuse_download(MBNative *v, WKDownload *d) {
 }
 
 - (void)webView:(WKWebView *)wv didStartProvisionalNavigation:(WKNavigation *)n {
-  if (self.kind == 5) self.pageError = @"";
+  if (self.kind == 5) {
+    self.documentOwnsURL = NO;
+    self.loadAsked = NO;
+    [self setBrowserError:@"" kind:0];
+  }
   mb_host_request_frame();
 }
 
@@ -1759,10 +2005,13 @@ static NSString *const kBrowserIconJS =
 - (void)webView:(WKWebView *)wv didCommitNavigation:(WKNavigation *)n {
   self.there = NO;
   if (self.kind == 5 && !self.closed) {
+    self.documentOwnsURL = YES;
+    [self settleAddress];
     self.pageIcon = @"";
     self.iconGen++;
     [self dismissDialogs:YES];
     [self denyPendingMediaNotify:YES];
+    mb_host_request_frame();
   } else if (self.kind == 3 && !self.closed) {
     [self denyPendingMediaNotify:YES];
   }
@@ -1861,7 +2110,7 @@ static NSString *new_audio_token(void) {
   [self runScripts];
   if (self.kind == 3 || self.kind == 5) {
     if (self.kind == 5) {
-      self.pageError = @"";
+      [self setBrowserError:@"" kind:0];
       [self fetchPageIcon];
     }
     [self refreshSnap];
@@ -1920,7 +2169,7 @@ static NSString *new_audio_token(void) {
       return;
     self.pageIcon = @"";
     self.iconGen++;
-    self.pageError = e.localizedDescription ?: @"the page could not be loaded";
+    [self setBrowserError:(e.localizedDescription ?: @"the page could not be loaded") kind:1];
     // (its domain and code on the log: the system's words, the app's to show, may carry the address)
     vlog(@"view %d: browser page failed: %@ %ld", self.vid, e.domain, (long)e.code);
     [self tell:1];
@@ -3655,7 +3904,21 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
 }
 
 static NSArray<NSString *> *browser_watched(void) {
+  if (@available(macOS 13.0, iOS 16.0, *)) {
+    return @[ @"title", @"URL", @"canGoBack", @"canGoForward", @"loading", @"estimatedProgress", @"fullscreenState" ];
+  }
   return @[ @"title", @"URL", @"canGoBack", @"canGoForward", @"loading", @"estimatedProgress" ];
+}
+
+int32_t mb_host_browser_caps(void) {
+  int32_t caps = 0;
+#if TARGET_OS_OSX
+  caps |= 1;  // focus events via NSWindow firstResponder KVO + key notifications
+#endif
+  if (@available(macOS 13.0, iOS 16.0, *)) {
+    caps |= 2;  // fullscreenState KVO
+  }
+  return caps;
 }
 
 
@@ -3769,6 +4032,9 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   c.websiteDataStore = browser_store(partition, keep);
   c.defaultWebpagePreferences.allowsContentJavaScript = YES;
   c.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+  if (@available(macOS 12.3, iOS 15.4, *)) {
+    c.preferences.elementFullscreenEnabled = YES;
+  }
   if (opts.userAgentApp[0]) {
     c.applicationNameForUserAgent = [NSString stringWithUTF8String:opts.userAgentApp];
   }
@@ -3781,6 +4047,9 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   v.headWaitMs = 60000;
   v.scale = 1;
   v.pageError = @"";
+  v.pageErrorKind = 0;
+  v.committedURL = @"";
+  v.loadAsked = YES;
   v.pageIcon = @"";
   v.partition = partition;
   v.zones = zones;
@@ -3968,6 +4237,10 @@ static void detach_views_of_window(int wid) {
       v.box.hidden = YES;
       if (v.box.superview) [v.box removeFromSuperview];
       v.wid = -1;
+#if TARGET_OS_OSX
+      v.pendingFocus = NO;
+      [v syncFocusWindow];
+#endif
       sync_page_media(v);
     } else {
       // (a player's or a stream's box, too, not left behind in the root let go of)
@@ -4214,6 +4487,12 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   v.wid = wid;
   v.x = x; v.y = y; v.w = w; v.h = h;
   v.cx0 = cx0; v.cy0 = cy0; v.cx1 = cx1; v.cy1 = cy1;
+  // Defer embedded frame, clip, and corner-mask writes while WebKit owns its system fullscreen window.
+  if (v.kind == 5 && v.browserFullscreen) {
+    v.r0 = r0; v.r1 = r1; v.r2 = r2; v.r3 = r3;
+    v.fullscreenNeedsRestore = YES;
+    return;
+  }
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   if (is_page(v) && !s) {
@@ -4258,6 +4537,7 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   if (is_page(v)) {
     sync_page_media(v);
 #if TARGET_OS_OSX
+    [v syncFocusWindow];
     if (s) sync_hover_for_window(v.wid);
     if (movedWin && oldWid >= 0) sync_hover_for_window(oldWid);
 #endif
@@ -4385,6 +4665,8 @@ void mb_host_view_close(int32_t vid) {
 #endif
   } else {
 #if TARGET_OS_OSX
+    v.pendingFocus = NO;
+    [v unwatchFocusWindow];
     leave_page_hover(v, nil);
     resign_page_focus(v);
     set_page_ignores_mouse_move(v, YES);
@@ -4449,10 +4731,41 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
   }
   if (v && (v.kind == 3 || v.kind == 5)) {
     switch (op) {
-      case 5: if (v.web.canGoBack) [v.web goBack]; break;
-      case 6: if (v.web.canGoForward) [v.web goForward]; break;
-      case 7: [v.web reload]; break;
+      case 5: if (v.web.canGoBack) [v asksLoad], [v.web goBack]; break;
+      case 6: if (v.web.canGoForward) [v asksLoad], [v.web goForward]; break;
+      case 7: [v asksLoad], [v.web reload]; break;
       case 12: [v.web stopLoading]; break;  // (its load stopped: what came of it stays)
+      case 40:
+        if (v.kind == 5 && !v.closed) {
+          // (the app's own focus moved to something it draws: a request still queued is let go of)
+          if (value != 0) {
+            v.pendingFocus = NO;
+            break;
+          }
+#if TARGET_OS_OSX
+          for (MBNative *o in views.allValues) {
+            if (o != v && o.kind == 5) o.pendingFocus = NO;
+          }
+#endif
+          if (v.placed && (!v.shown || !win_visible(v.wid))) {
+            v.pendingFocus = NO;
+            break;
+          }
+#if TARGET_OS_OSX
+          if (!v.placed || !v.box.window || !v.web) {
+            v.pendingFocus = YES;
+          } else if ([v browserIsVisibleNow]) {
+            v.pendingFocus = NO;
+            [v.box.window makeFirstResponder:v.web];
+            [v syncBrowserFocus];
+          }
+#else
+          if (v.placed && v.web && v.shown && win_visible(v.wid)) {
+            [v.web becomeFirstResponder];
+          }
+#endif
+        }
+        break;
     }
     return;
   }
@@ -4773,14 +5086,16 @@ void mb_host_view_site_end(int32_t vid, int32_t req, moonbit_string_t error) {
 moonbit_string_t mb_host_view_site_state(int32_t vid) {
   MBNative *v = views[@(vid)];
   if (v && v.kind == 5) {
+    [v settleAddress];
     NSDictionary *st = @{
-      @"path" : v.web.URL.absoluteString ?: @"",
+      @"path" : v.committedURL ?: @"",
       @"back" : @(v.web.canGoBack),
       @"forward" : @(v.web.canGoForward),
       @"loading" : @(v.web.isLoading),
       @"title" : v.web.title ?: @"",
       @"icon" : v.pageIcon ?: @"",
       @"error" : v.pageError ?: @"",
+      @"error_kind" : browser_error_kind_str(v.pageErrorKind),
       @"progress" : @(v.web.estimatedProgress)
     };
     NSData *d = [NSJSONSerialization dataWithJSONObject:st options:0 error:nil];
@@ -4814,7 +5129,8 @@ void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
     NSString *s = mb_ns_from_string(path);
     NSURL *u = [NSURL URLWithString:s];
     if (browser_addr_ok(s)) {
-      v.pageError = @"";
+      [v asksLoad];
+      [v setBrowserError:@"" kind:0];
       [v.web loadRequest:[NSURLRequest requestWithURL:u]];
     } else {
       vlog(@"view %d: browser refused a load (%@)", vid, u.scheme ?: @"none");
@@ -5074,6 +5390,10 @@ void mb_views_note_input(int wid, id event) {
       }
     }
   }
+  // (a press anywhere but on it takes the keys elsewhere: a focus still queued for a browser is let go of)
+  if (t != NSEventTypeKeyDown)
+    for (MBNative *v in views.allValues)
+      if (v != hit) v.pendingFocus = NO;
   if (!hit || hit.closed) return;
   hit.lastInputMs = CACurrentMediaTime() * 1000.0;
   hit.hasInput = YES;

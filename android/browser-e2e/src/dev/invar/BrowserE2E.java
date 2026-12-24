@@ -431,7 +431,7 @@ public class BrowserE2E extends Activity {
                 sleep(2000);
                 that("dropped before its first load: refused", () -> {
                     NativeViews.Browser b = br("d");
-                    return b != null && b.error.contains("dropped") && (b.web == null || b.web.getUrl() == null);
+                    return b != null && b.error.why.contains("dropped") && (b.web == null || b.web.getUrl() == null);
                 });
                 log("d state", () -> state("d"));
                 // an address asked of it after, and a reload: shown, its refusal said still, nothing loaded
@@ -441,7 +441,7 @@ public class BrowserE2E extends Activity {
                 sleep(500);
                 that("refused still after an address and a reload", () -> {
                     NativeViews.Browser b = br("d");
-                    return b != null && b.error.contains("dropped") && b.url.endsWith("/read?again") && b.pending == null
+                    return b != null && b.error.why.contains("dropped") && b.url.endsWith("/read?again") && b.pending == null
                             && (b.web == null || b.web.getUrl() == null);
                 });
                 log("d state after", () -> state("d"));

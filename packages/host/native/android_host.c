@@ -5949,6 +5949,7 @@ int32_t mb_host_browser_set_cookies(moonbit_string_t partition, int32_t persiste
   (void)json;
   return 0;
 }
+int32_t mb_host_browser_caps(void) { return 0; }
 int32_t mb_host_browser_get_cookies(moonbit_string_t partition, int32_t persistent) {
   (void)partition;
   (void)persistent;
