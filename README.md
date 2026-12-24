@@ -90,6 +90,8 @@ invar diff                      # 单图或目录批量离屏 PNG 像素差分�
 invar host-check
 ```
 
+`invar audit <app_dir>` 还会检查应用打包配置中已于 2026-12-24 移除兜底读取的旧框架前缀键名，不扫描源码（`INVAR_E026_RETIRED_APP_KEY`：`*.plist` 顶层已知键改为 `Invar<Name>`，`*.rc` 资源名改为 `INVAR_ENV`，其引用的文本文件、内联块及 Android `AndroidManifest.xml` 中 `application` 直接子级 `dev.invar.env` 改为 `INVAR_<NAME>=`）。钉的 Invar 若早于 2026-12-16，它只认旧名，改名必须和升钉放在同一个 PR。
+
 可选的原生像素对比核心可提前构建。 `invar diff` 会自动使用 `target/invar-pixel-compare`，也可用 `INVAR_PIXEL_COMPARE_BIN` 指定预编译文件。缺少可用预编译文件时，命令使用 Python 标准库路径。
 
 ```sh
