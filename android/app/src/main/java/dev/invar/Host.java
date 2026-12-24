@@ -1183,9 +1183,12 @@ public final class Host {
         }
     });
 
-    /** Reports an async external URL / Custom Tab launch failure back to the app without putting URLs in system events. */
-    static void notifyUrlOpenFailed() {
-        Native.post("system", "{\"url_failed\":true}");
+    /**
+     * Reports an async external URL / Custom Tab launch failure back to the app, and which one it was as the log says it
+     * (UrlParts.said): never the whole URL, which system events must not hold.
+     */
+    static void notifyUrlOpenFailed(String url) {
+        Native.post("system", UrlParts.failed(url));
         requestFrame();
     }
 
@@ -1194,7 +1197,7 @@ public final class Host {
      * false when invalid, no activity is present, or the async launch queue is full.
      */
     static boolean openUrl(String url) {
-        return openUrlAsync(url, Host::notifyUrlOpenFailed, null);
+        return openUrlAsync(url, () -> notifyUrlOpenFailed(url), null);
     }
 
     static boolean openUrlAsync(String url, Runnable onFailed, java.util.function.BooleanSupplier stillWanted) {

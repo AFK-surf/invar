@@ -44,6 +44,11 @@ public final class UrlPartsTest {
         expect("said bad host", UrlParts.said("https://ex%41mple.com/x"), "https://-");
         expect("said bad port", UrlParts.said("https://a.example:80x/"), "https://-");
         expect("said v6", UrlParts.said("https://[0:0::1]:8080/p?q"), "https://[0:0:0:0:0:0:0:1]:8080");
+        // the system event for a link nothing took: which one, and nothing secret or that JSON would escape
+        expect("failed app", UrlParts.failed("myapp://back"), "{\"url_failed\":true,\"url_said\":\"myapp://back\"}");
+        expect("failed https", UrlParts.failed("https://u:p@Example.com/cb?code=secret#f"), "{\"url_failed\":true,\"url_said\":\"https://example.com\"}");
+        expect("failed quote", UrlParts.failed("https://a\"b\\c/x"), "{\"url_failed\":true,\"url_said\":\"https://-\"}");
+        expect("failed no scheme", UrlParts.failed("a \"b\""), "{\"url_failed\":true,\"url_said\":\"-\"}");
         // partitions
         expect("partition ok", UrlParts.partitionOk("alice@example.com"), true);
         expect("partition NUL", UrlParts.partitionOk("a\u0000b"), false);
