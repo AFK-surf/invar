@@ -740,7 +740,7 @@ static void v2_ops(void) {
     for (int iter = 0; iter < 1000; ++iter) {
       rng = rng * 1664525U + 1013904223U;
       iv_op rop = {0};
-      uint32_t kind = rng % 17;
+      uint32_t kind = rng % 18;
       rop.kind = kind;
       if (kind == IV_OP_PROGRAM) {
         rop.u.program.id = (rng >> 4) % 5;
@@ -820,7 +820,7 @@ static void v2_ops(void) {
         rop.u.g3d_sampler.cmp_f = (rng >> 16) % 10;
       } else if (kind == IV_OP_G3D_SAMPLER_DROP) {
         rop.u.g3d_sampler_drop.id = (rng >> 4) % 4;
-      } else if (kind == IV_OP_G3D_PIPELINE) {
+      } else if (kind == IV_OP_G3D_PIPELINE || kind == IV_OP_G3D_PIPELINE_LATE) {
         rop.u.g3d_pipeline.id = (rng >> 4) % 4;
         rop.u.g3d_pipeline.length = ((rng >> 7) % 7) == 0 ? IV_G3D_PIPELINE_MAX + 1 : ((rng >> 10) % 32);
         rop.u.g3d_pipeline.data = ((rng >> 16) & 7) == 0 ? NULL : rg3d;
@@ -1319,7 +1319,8 @@ static void v2_ops(void) {
   }
 }
 
-static void v2_gpu3d_ops(void) {
+// `pipe_kind`: which of the two ops that define a pipeline is op 4.
+static void v2_gpu3d_ops(uint32_t pipe_kind) {
   static uint8_t pkt[4096], copy[4096];
   float inst[IV_INSTANCE_FLOATS] = {0};
   float out_inst[IV_INSTANCE_FLOATS] = {0};
@@ -1356,7 +1357,7 @@ static void v2_gpu3d_ops(void) {
   ops[3].kind = IV_OP_G3D_SAMPLER_DROP;
   ops[3].u.g3d_sampler_drop.id = 22;
 
-  ops[4].kind = IV_OP_G3D_PIPELINE;
+  ops[4].kind = pipe_kind;
   ops[4].u.g3d_pipeline.id = 33;
   ops[4].u.g3d_pipeline.length = sizeof(pipe_bytes);
   ops[4].u.g3d_pipeline.data = pipe_bytes;
@@ -1442,7 +1443,7 @@ static void v2_gpu3d_ops(void) {
              dec.u.g3d_sampler.min_f == 4 && dec.u.g3d_sampler.cmp_f == 8);
     } else if (dec.kind == IV_OP_G3D_SAMPLER_DROP) {
       assert(dec.u.g3d_sampler_drop.id == 22);
-    } else if (dec.kind == IV_OP_G3D_PIPELINE) {
+    } else if (dec.kind == pipe_kind) {
       assert(dec.u.g3d_pipeline.id == 33 && dec.u.g3d_pipeline.length == sizeof(pipe_bytes));
       assert(memcmp(dec.u.g3d_pipeline.data_wire, pipe_bytes, sizeof(pipe_bytes)) == 0);
     } else if (dec.kind == IV_OP_G3D_PIPELINE_DROP) {
@@ -2009,7 +2010,8 @@ int main(void) {
   replay();
   limits();
   v2_ops();
-  v2_gpu3d_ops();
+  v2_gpu3d_ops(IV_OP_G3D_PIPELINE);
+  v2_gpu3d_ops(IV_OP_G3D_PIPELINE_LATE);
   v2_import_ops();
   test_inspect();
   puts("iv_wire_test: ok");

@@ -300,6 +300,7 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
       *payload_out = 4U;
       return IV_OK;
     case IV_OP_G3D_PIPELINE:
+    case IV_OP_G3D_PIPELINE_LATE:
       if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
       if (op->u.g3d_pipeline.length > IV_G3D_PIPELINE_MAX) return IV_LIMIT;
       if (!op->u.g3d_pipeline.id || !op->u.g3d_pipeline.length || !op->u.g3d_pipeline.data)
@@ -429,6 +430,7 @@ static iv_result write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
       put32(p, op->u.g3d_sampler_drop.id);
       return IV_OK;
     case IV_OP_G3D_PIPELINE:
+    case IV_OP_G3D_PIPELINE_LATE:
       put32(p, op->u.g3d_pipeline.id);
       put32(p + 4, op->u.g3d_pipeline.length);
       memcpy(p + 8, op->u.g3d_pipeline.data, op->u.g3d_pipeline.length);
@@ -472,7 +474,7 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
       if (!(caps & IV_CAP_LAYER)) return IV_UNSUPPORTED;
     } else if (kind == IV_OP_MESH_DRAW) {
       if (!(caps & IV_CAP_MESH)) return IV_UNSUPPORTED;
-    } else if (kind >= IV_OP_G3D_BUFFER && kind <= IV_OP_G3D_RESET) {
+    } else if (iv_op_is_g3d(kind)) {
       if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
     } else if (kind == IV_OP_LAYER_IMPORT) {
       if (!(caps & IV_CAP_IMPORT)) return IV_UNSUPPORTED;
@@ -542,7 +544,7 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
       uint32_t id = get32(p), ws = get32(p + 4), wt = get32(p + 8);
       uint32_t mag = get32(p + 12), min = get32(p + 16), cmp = get32(p + 20);
       if (!id || ws > 2U || wt > 2U || mag > 5U || min > 5U || cmp > 8U) return IV_INVALID;
-    } else if (kind == IV_OP_G3D_PIPELINE) {
+    } else if (kind == IV_OP_G3D_PIPELINE || kind == IV_OP_G3D_PIPELINE_LATE) {
       if (payload < 8U) return IV_INVALID;
       uint32_t id = get32(p), len = get32(p + 4);
       if (len > IV_G3D_PIPELINE_MAX) return IV_LIMIT;
@@ -666,7 +668,7 @@ int iv_wire_op_read(const uint8_t *ops_wire, size_t ops_bytes, size_t *offset, i
   } else if (kind == IV_OP_G3D_SAMPLER_DROP) {
     if (payload != 4U) return 0;
     out->u.g3d_sampler_drop.id = get32(p);
-  } else if (kind == IV_OP_G3D_PIPELINE) {
+  } else if (kind == IV_OP_G3D_PIPELINE || kind == IV_OP_G3D_PIPELINE_LATE) {
     if (payload < 8U) return 0;
     uint32_t len = get32(p + 4);
     if (len > IV_G3D_PIPELINE_MAX || payload - 8U != len) return 0;

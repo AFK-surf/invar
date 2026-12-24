@@ -116,7 +116,9 @@ int main(int argc, char **argv) {
       assert(iv_gpu_retire(gpu, &lease) == IV_OK);
       uint32_t rep_len = (uint32_t)iv_gpu_take_report(gpu, report_buf, sizeof(report_buf));
       if (rep_len >= IV_REPORT_HEADER_BYTES) {
-        uint32_t emit = rd32(report_buf + 4);
+        uint32_t emit = 0;
+        for (uint32_t i = 0, count = rd32(report_buf + 4); i < count; ++i)
+          emit += rd32(report_buf + IV_REPORT_HEADER_BYTES + i * IV_REPORT_RECORD_BYTES) != IV_OP_G3D_PIPELINE_READY;
         if (emit != 0) {
           fprintf(stderr, "device_bench: unexpected %u op failures in report!\n", emit);
           return 2;

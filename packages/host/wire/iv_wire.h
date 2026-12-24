@@ -86,6 +86,8 @@ enum {
   IV_G3D_CAP_DEPTH_RESOLVE_4X = 32,
   IV_G3D_CAP_BGRA8_TARGETS = 64
 };
+// Beside the bits above in the device's gpu3d_caps, and of no use to the app: it takes IV_OP_G3D_PIPELINE_LATE.
+enum { IV_G3D_CAP_LATE_PIPELINES = 1 << 16 };
 enum {
   IV_G3D_TARGET_FLOAT16 = 1,
   IV_G3D_TARGET_DEPTH = 2,
@@ -129,8 +131,16 @@ enum {
   IV_OP_G3D_PIPELINE_DROP = 12,
   IV_OP_G3D_PASS = 13,
   IV_OP_G3D_RESET = 14,
-  IV_OP_LAYER_IMPORT = 15
+  IV_OP_LAYER_IMPORT = 15,
+  // As IV_OP_G3D_PIPELINE, but not done once it is acknowledged: the device compiles it on another thread, and a later
+  // report has one record of this op: IV_OP_G3D_PIPELINE_READY or an IV_OP_FAIL_G3D_OBJECT_*. (None if the pipeline was
+  // dropped, defined again or reset meanwhile.) Until then a pass must not use it. Only for a device whose report has
+  // IV_G3D_CAP_LATE_PIPELINES: another refuses the whole packet.
+  IV_OP_G3D_PIPELINE_LATE = 16
 };
+static inline int iv_op_is_g3d(uint32_t kind) {
+  return (kind >= IV_OP_G3D_BUFFER && kind <= IV_OP_G3D_RESET) || kind == IV_OP_G3D_PIPELINE_LATE;
+}
 // Shader languages carried by IV_OP_PROGRAM. Accepting IV_SHADER_LANG_HLSL widens the set of valid
 // wire v2 packets; older decoders that do not recognize 2 reject the whole packet (iv_wire_inspect
 // also rejects it and iv_wire_import_frames returns 0). IV_CAP_SHADER alone does not indicate which
@@ -149,7 +159,8 @@ enum { IV_G3D_OBJ_BUFFER = 1, IV_G3D_OBJ_SAMPLER = 2, IV_G3D_OBJ_PIPELINE = 3 };
 // Program-class records put program_id in aux; layer-write records put target layer_id in layer_id
 // and 0 in aux (except IV_OP_FAIL_LAYER_IMPORT, which puts the requested frame id in aux); 3D
 // resource records put IV_G3D_OBJ_* in layer_id and object id in aux.
-// All records carry the low 32 bits of the op's sequence number in seq_lo.
+// All records carry the low 32 bits of the op's sequence number in seq_lo. fail_total counts every record ever made,
+// IV_OP_G3D_PIPELINE_READY too: so the guest finds out that one was lost, whichever it was.
 typedef enum {
   IV_OP_FAIL_COMPILE = 1,               // invalid UTF-8 or shader compile failed; old program removed
   IV_OP_FAIL_PROGRAM_LIMIT = 2,         // service reached IV_MAX_PROGRAMS
@@ -163,6 +174,7 @@ typedef enum {
   IV_OP_FAIL_G3D_OBJECT_CONTENT = 10,   // deterministic 3D resource failure (compile, descriptor, chunk order); old object removed, no reset
   IV_OP_FAIL_G3D_OBJECT_INTERNAL = 11,  // transient 3D resource failure (OOM, device lost, limit/budget mismatch); old object removed, throttled reset
   IV_OP_FAIL_LAYER_IMPORT = 12,         // soft; the frame was not lent in the carrying pass, its size differs from the op, or the texture cannot be used; target NOT removed; layer_id = target, aux = frame
+  IV_OP_G3D_PIPELINE_READY = 13,        // no failure: the pipeline of an IV_OP_G3D_PIPELINE_LATE can be drawn with
 } iv_op_fail_reason;
 
 // Values are fixed: new results are appended. IV_DEVICE_LOST is returned only by a device service (iv_gpu.h).

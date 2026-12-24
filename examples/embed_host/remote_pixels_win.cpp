@@ -4,7 +4,8 @@
 //   1. CustomShader (HLSL) -> ShaderTarget -> ui::shader_view
 //   2. Effect::warp (mesh deformation + blur + dim) on a Pion red/blue stage with crisp outer border
 //   3. ui::texture_import_to_target -> CustomShader (R<->B swap) -> ui::shader_view + on_done(true)
-//   4. host_gpu3d 3D render pass (depth + clear + triangle) -> ShaderTarget -> ui::shader_view
+//   4. host_gpu3d 3D render pass (depth + clear + triangle) -> ShaderTarget -> ui::shader_view: its pipeline is compiled
+//      on another thread, and the pass drawn by itself once that is reported
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -81,6 +82,10 @@ static int on_packet(void *ctx, const iv_gpu_lease *lease, const uint8_t *bytes,
   g_total_packets++;
   return 1;
 }
+
+// The device service's wake: a 3D pipeline it compiled on another thread has ended, there is a report to take.
+static HANDLE g_late_ended;
+static void on_late_ended(void *) { SetEvent(g_late_ended); }
 
 static double now_ms(void) {
   static LARGE_INTEGER hz;
@@ -200,6 +205,7 @@ struct HostState {
   iv_gpu *gpu;
   uint64_t epoch;
   uint64_t max_applied;
+  uint64_t ready;  // 3D pipelines reported compiled
   uint32_t bound_surface;
   uint64_t bound_gen;
   int wid;
@@ -238,18 +244,24 @@ static int consume_report(HostState *hs) {
   uint64_t content_lost = rd64_le(rep + 40);
   uint64_t fail_total = rd64_le(rep + 48);
   size_t expected_len = (size_t)IV_REPORT_HEADER_BYTES + (size_t)rec_count * (size_t)IV_REPORT_RECORD_BYTES;
-  if (version != IV_REPORT_V3 || rec_count != 0 || flags != 0 || epoch != hs->epoch || content_lost != 0 ||
-      fail_total != 0 || rlen != expected_len) {
+  // The only records there may be say that a 3D pipeline is ready; fail_total counts them too.
+  uint32_t ready = 0;
+  if (rlen == expected_len)
+    for (uint32_t i = 0; i < rec_count; i++)
+      ready += rd32_le(rep + IV_REPORT_HEADER_BYTES + (size_t)i * IV_REPORT_RECORD_BYTES) == IV_OP_G3D_PIPELINE_READY;
+  hs->ready += ready;
+  if (version != IV_REPORT_V3 || rec_count != ready || flags != 0 || epoch != hs->epoch || content_lost != 0 ||
+      fail_total != hs->ready || rlen != expected_len) {
     printf("FAIL: ops report ver=%u rec=%u flags=0x%x epoch=%llu lost=%llu fail=%llu len=%zu\n", (unsigned)version,
            (unsigned)rec_count, (unsigned)flags, (unsigned long long)epoch, (unsigned long long)content_lost,
            (unsigned long long)fail_total, rlen);
   }
   CHECK(version == IV_REPORT_V3);
-  CHECK(rec_count == 0);
+  CHECK(rec_count == ready);
   CHECK(flags == 0);
   CHECK(epoch == hs->epoch);
   CHECK(content_lost == 0);
-  CHECK(fail_total == 0);
+  CHECK(fail_total == hs->ready);
   CHECK(rlen == expected_len);
   if (applied > hs->max_applied) hs->max_applied = applied;
   hs->ops_report(rep, rlen);
@@ -429,6 +441,8 @@ int main(int argc, char **argv) {
   gdev.native.d3d11.device = dev;
   gdev.native.d3d11.context = ctx;
   gdev.gpu3d_api = pion_gpu_host_api_v1();
+  g_late_ended = CreateEventA(NULL, FALSE, FALSE, NULL);
+  gdev.wake = on_late_ended;
 
   iv_gpu *gpu = NULL;
   CHECK(iv_gpu_create(&gdev, &gpu) == IV_OK && gpu != NULL);
@@ -620,7 +634,16 @@ int main(int argc, char **argv) {
   prev_applied = hs.max_applied;
   pixels_select(4, 0);
   if (pump_and_replay(&hs, 0, NULL)) {
-    CHECK(pixels_last_ok() == 1);
+    CHECK(pixels_last_ok() == 1);  // accepted, though its pipeline is still to be compiled
+    CHECK((g3d_caps & IV_G3D_CAP_LATE_PIPELINES) != 0);
+    ULONGLONG until = GetTickCount64() + 60000;
+    while (consume_report(&hs), hs.ready == 0) {
+      ULONGLONG now = GetTickCount64();
+      if (now >= until || WaitForSingleObject(g_late_ended, (DWORD)(until - now)) != WAIT_OBJECT_0) break;
+    }
+    CHECK(hs.ready == 1);
+    prev_applied = hs.max_applied;
+    CHECK(pump_and_replay(&hs, 0, NULL));  // drawn in the next frame, the app calling nothing
     CHECK(hs.max_applied > prev_applied);
     std::vector<uint8_t> px;
     if (readback_bgra(dev, ctx, target, &px)) {

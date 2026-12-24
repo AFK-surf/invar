@@ -175,6 +175,8 @@ typedef struct {
   ivo_u32_set g3d_failed_buffers;
   ivo_u32_set g3d_failed_samplers;
   ivo_u32_set g3d_failed_pipelines;
+  ivo_u32_set g3d_late;  // pipelines whose result comes in a report after the one that acknowledges them
+  int g3d_error;         // why the last 3D call was refused (MB_GPU3D_ERR_*)
   size_t g3d_live_buffer_bytes;
   ivo_u64_map g3d_layer_rt_bytes;
   ivo_u32_set g3d_layer_special_target;
@@ -336,9 +338,16 @@ enum { IVO_G3D_PIPELINE_FAILED = -1, IVO_G3D_PIPELINE_PENDING = 0, IVO_G3D_PIPEL
 // What the device has said of the pipeline so far. A pending pipeline becomes ready or failed only in ivo_report,
 // which asks for a frame when it does.
 int ivo_gpu3d_pipeline_status(int id);
+// With a device that compiles pipelines late, a pass whose pipeline is still compiling is refused for no error
+// (MB_GPU3D_ERR_NONE): ui keeps it and draws it later.
 int ivo_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
                        const uint8_t *pass_bytes, int pass_len);
 void ivo_gpu3d_reset(int wid);
+// Why the last ivo_gpu3d_* call was refused (MB_GPU3D_ERR_*). Always MB_GPU3D_ERR_NONE with a device that compiles
+// pipelines as it takes them in.
+int ivo_gpu3d_last_error(void);
+// The app asked for a 3D object no device takes yet.
+void ivo_gpu3d_refused(void);
 
 // ---- Present handoffs ----
 

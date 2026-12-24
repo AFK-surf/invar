@@ -19,12 +19,16 @@
 #ifndef IVO_TEST_FAULT_INJECT
 #define IVO_TEST_FAULT_INJECT 1
 #endif
+#include "../../host/native/gpu3d_exec.h"
 #include "../native/remote_ops.h"
 
 // ---- Fake host harness ----
 
 static double fake_now_ms = 1000.0;
+static void trace_int(uint64_t v);
 static uint64_t fake_epoch = 1;
+// What the device says it can do in 3D, from the start and in every report.
+static uint32_t fake_g3d_caps = IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_BGRA8_TARGETS;
 
 enum { MAX_SURFACES = 8, MAX_TIMERS = 64, MAX_OUTSIDE = 64, MAX_SCHED = 64 };
 static int fake_surface_states[MAX_SURFACES];
@@ -62,6 +66,7 @@ static int host_surface_state(int wid) {
 }
 static void host_arm_timer(int which, double delay_ms, uint64_t gen) {
   assert(timer_count < MAX_TIMERS);
+  trace_int((uint64_t)which << 32 | (uint32_t)delay_ms);
   timers[timer_count].which = which;
   timers[timer_count].delay_ms = delay_ms;
   timers[timer_count].gen = gen;
@@ -77,6 +82,7 @@ static int host_next_surface(int after) {
 // A frame asked for, as the hosts keep it: until the surface ticks, however long it is paused before that.
 static bool fake_pending[MAX_SURFACES];
 static void host_schedule_any(int wid) {
+  trace_int(1000U + (uint64_t)wid);
   if (sched_any_count < MAX_SCHED) sched_any_log[sched_any_count++] = wid;
   // (any one, rather one that can tick)
   for (int i = 1; wid <= 0 && i < MAX_SURFACES; ++i) {
@@ -85,10 +91,12 @@ static void host_schedule_any(int wid) {
   if (wid > 0 && wid < MAX_SURFACES) fake_pending[wid] = true;
 }
 static void host_schedule_surface(int wid) {
+  trace_int(2000U + (uint64_t)wid);
   if (sched_surf_count < MAX_SCHED) sched_surf_log[sched_surf_count++] = wid;
   if (wid > 0 && wid < MAX_SURFACES) fake_pending[wid] = true;
 }
 static void host_outside(int kind, int a, int b) {
+  trace_int((uint64_t)kind << 40 | (uint64_t)(uint32_t)a << 20 | (uint32_t)b);
   if (outside_count < MAX_OUTSIDE) {
     outside_log[outside_count].kind = kind;
     outside_log[outside_count].a = a;
@@ -123,8 +131,7 @@ static void reset_harness(uint32_t caps, uint64_t epoch_val) {
   ivo_g.layer_cooldown_base_ms = 2000.0;
   ivo_g.layer_cooldown_max_ms = 64000.0;
   ivo_g.clock_override_ms = 0.0;
-  ivo_configure(IV_WIRE_V2, IV_SHADER_LANG_MSL, caps, IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_BGRA8_TARGETS,
-                IV_GPU_LIVE_BYTES, true);
+  ivo_configure(IV_WIRE_V2, IV_SHADER_LANG_MSL, caps, fake_g3d_caps, IV_GPU_LIVE_BYTES, true);
   ivo_settle_imports();
   outside_count = 0;
   sched_any_count = 0;
@@ -151,7 +158,7 @@ static size_t build_report(uint8_t *buf, uint64_t ep, uint64_t inst, uint64_t op
   wr32_le(buf + 0, IV_REPORT_V3);
   wr32_le(buf + 4, count);
   wr32_le(buf + 8, flags);
-  wr32_le(buf + 12, IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_BGRA8_TARGETS);
+  wr32_le(buf + 12, fake_g3d_caps);
   wr64_le(buf + 16, ep);
   wr64_le(buf + 24, inst);
   wr64_le(buf + 32, ops);
@@ -798,7 +805,7 @@ static void test_g3d_multichunk_second_chunk_alloc_failure(void) {
   assert(ivo_gpu3d_pipeline_create(1, 5, pipe_desc, (int)sizeof(pipe_desc)) == 1);
 }
 
-// Reads items and cap of all 16 core tables after ivo_configure switches back to IV_WIRE_V1.
+// Reads items and cap of all 17 core tables after ivo_configure switches back to IV_WIRE_V1.
 static void test_configure_frees_table_storage(void) {
   reset_harness(ALL_CAPS, 1);
   const char *src = "fragment float4 f() { return float4(1); }";
@@ -809,6 +816,7 @@ static void test_configure_frees_table_storage(void) {
   assert(ivo_gpu3d_sampler_create(1, 3, 0, 0, 0, 0, 0) == 1);
   uint8_t pdesc[8] = {1, 2, 3, 4, 5, 6, 7, 8};
   assert(ivo_gpu3d_pipeline_create(1, 4, pdesc, 8) == 1);
+  ivo_u32_set_add(&ivo_g.g3d_late, 99U);
   uint8_t pass_bytes[108];
   memset(pass_bytes, 0, sizeof(pass_bytes));
   wr32_le(pass_bytes + 0, 1U);            // has_clear_color
@@ -838,13 +846,14 @@ static void test_configure_frees_table_storage(void) {
   assert(ivo_g.shader_programs.cap > 0 && ivo_g.enqueued_programs.cap > 0 && ivo_g.failed_programs.cap > 0 &&
          ivo_g.layers_sent.cap > 0 && ivo_g.blocked_layers.cap > 0 && ivo_g.g3d_buffers.cap > 0 &&
          ivo_g.g3d_samplers.cap > 0 && ivo_g.g3d_pipelines.cap > 0 && ivo_g.g3d_failed_buffers.cap > 0 &&
-         ivo_g.g3d_failed_samplers.cap > 0 && ivo_g.g3d_failed_pipelines.cap > 0 &&
+         ivo_g.g3d_failed_samplers.cap > 0 && ivo_g.g3d_failed_pipelines.cap > 0 && ivo_g.g3d_late.cap > 0 &&
          ivo_g.g3d_layer_rt_bytes.cap > 0 && ivo_g.g3d_layer_special_target.cap > 0 &&
          ivo_g.unacked_ops.cap > 0 && ivo_g.imports_pending.cap > 0 && ivo_g.owed_surfaces.cap > 0);
 
   ivo_configure(IV_WIRE_V1, IV_SHADER_LANG_MSL, 0U, 0U, IV_GPU_LIVE_BYTES, true);
   assert(ivo_g.shader_programs.cap == 0 && ivo_g.shader_programs.items == NULL);
   assert(ivo_g.enqueued_programs.cap == 0 && ivo_g.enqueued_programs.items == NULL);
+  assert(ivo_g.g3d_late.cap == 0 && ivo_g.g3d_late.items == NULL);
   assert(ivo_g.failed_programs.cap == 0 && ivo_g.failed_programs.items == NULL);
   assert(ivo_g.layers_sent.cap == 0 && ivo_g.layers_sent.items == NULL);
   assert(ivo_g.blocked_layers.cap == 0 && ivo_g.blocked_layers.items == NULL);
@@ -1783,31 +1792,43 @@ static void test_pipeline_report_handoff(void) {
 // path, since the core's state is not copied). From each, once nothing more is lost, paused or closed, and with no frame
 // asked for by the app, both pipelines must be heard of: by any surface that can tick, or if none can, by whichever is
 // resumed or opened first. And then all is still: no frame owed to one that can tick, no timer running.
+//
+// Three times over: with a device that compiles as it takes in, and with one that compiles late, whose embedder is told
+// when to take a report (iv_gpu_device.wake) or takes one only with a frame. There, the two compiles end whenever they
+// like after their op came, and no report is lost: one that had a result would end in a reset (test_late_pipeline_status).
 
 enum { PM_SURFACES = 3, PM_STATES = 1 << 18 };
 enum { PM_PAUSE, PM_RESUME, PM_CLOSE, PM_OPEN, PM_TICK, PM_TICK_LOST, PM_PER_SURFACE };
-enum { PM_FIRE = PM_PER_SURFACE * PM_SURFACES, PM_REPORT_1, PM_REPORT_2, PM_DROP_1, PM_DROP_2, PM_DEFINE, PM_ACTIONS };
+enum { PM_FIRE = PM_PER_SURFACE * PM_SURFACES, PM_REPORT_1, PM_REPORT_2, PM_DROP_1, PM_DROP_2, PM_DEFINE, PM_DONE_1, PM_DONE_2, PM_ACTIONS };
+enum { PM_AT_ONCE, PM_LATE, PM_LATE_WAKE, PM_DEVICES };
 
 typedef struct {
   unsigned heard;    // pipelines the app has seen an end of, as bits
   unsigned told;     // ops acknowledged by the reports that came
   unsigned reports;  // on their way: 1 << how many ops they acknowledge
   uint64_t applied;  // by the device
+  // of a device that compiles late, pipelines as bits:
+  unsigned done;     // compiled
+  unsigned said;     // in a report since
+  unsigned results;  // told by the reports that came
 } pm_world;
 
 typedef struct {
-  uint32_t key;
+  uint64_t key;
   int32_t parent;
   int32_t action;
 } pm_state;
 
 static pm_world pm;
+static int pm_device;
 static pm_state pm_states[PM_STATES];
 static int32_t pm_index[PM_STATES * 2];
 static int pm_count;
 
 static void pm_start(void) {
   const uint8_t desc[16] = {1};
+  fake_g3d_caps &= ~(uint32_t)IV_G3D_CAP_LATE_PIPELINES;
+  if (pm_device != PM_AT_ONCE) fake_g3d_caps |= IV_G3D_CAP_LATE_PIPELINES;
   reset_harness(ALL_CAPS, 1);
   for (int wid = 1; wid <= PM_SURFACES; ++wid) fake_surface_states[wid] = IVO_SURFACE_ACTIVE;
   send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
@@ -1817,11 +1838,17 @@ static void pm_start(void) {
 
 static bool pm_timer(void) { return ivo_g.owed_timer_armed; }
 
+// The device's report, taken by its embedder: on its way until PM_REPORT_1 (they come in order, so one stands for all).
+static void pm_take(void) {
+  pm.said = pm.done;
+  pm.reports |= 2U;
+}
+
 static void pm_tick(int wid, bool arrives) {
   fake_pending[wid] = false;
   for (int id = 1; id <= (int)ivo_g.next_op_seq; ++id) {  // (as ui's frame begins)
     bool pending = ivo_gpu3d_pipeline_status(id) == IVO_G3D_PIPELINE_PENDING;
-    assert(pending == ((unsigned)id > pm.told));
+    assert(pending == (pm_device == PM_AT_ONCE ? (unsigned)id > pm.told : !(pm.results & 1U << id)));
     if (!pending) pm.heard |= 1U << id;
   }
   ivo_present_batch batch;
@@ -1829,7 +1856,10 @@ static void pm_tick(int wid, bool arrives) {
   if (arrives && batch.op_count > 0U) {
     uint64_t last = batch.ops_first_seq + batch.op_count - 1U;
     if (last > pm.applied) pm.applied = last;
-    pm.reports |= 1U << pm.applied;
+    if (pm_device == PM_AT_ONCE) pm.reports |= 1U << pm.applied;
+    else pm_take();
+  } else if (arrives && pm.done != pm.said) {
+    pm_take();
   }
   ivo_sent(&batch, batch.op_count, wid);
 }
@@ -1847,6 +1877,11 @@ static bool pm_can(int action) {
   }
   if (action == PM_FIRE) return pm_timer();
   if (action == PM_DEFINE) return ivo_g.next_op_seq < 2U;
+  if (action >= PM_DONE_1) {
+    unsigned id = 1U + (unsigned)(action - PM_DONE_1);
+    return pm_device != PM_AT_ONCE && pm.applied >= id && !(pm.done & 1U << id);
+  }
+  if (pm_device != PM_AT_ONCE) return action == PM_REPORT_1 && pm.reports != 0U;
   return (pm.reports & (1U << (1 + (action - PM_REPORT_1) % 2))) != 0U;
 }
 
@@ -1877,6 +1912,25 @@ static void pm_do(int action) {
     assert(ivo_gpu3d_pipeline_create(3, 2, desc, 16) == 1);
     return;
   }
+  if (action >= PM_DONE_1) {
+    pm.done |= 2U << (action - PM_DONE_1);
+    if (pm_device == PM_LATE_WAKE) pm_take();
+    return;
+  }
+  if (pm_device != PM_AT_ONCE) {
+    uint32_t reasons[2], seqs[2], kinds[2], ids[2], n = 0;
+    for (uint32_t id = 1; id <= 2; ++id) {
+      if (!((pm.said & ~pm.results) & 1U << id)) continue;
+      reasons[n] = id == 1U ? IV_OP_G3D_PIPELINE_READY : IV_OP_FAIL_G3D_OBJECT_CONTENT;
+      seqs[n] = ids[n] = id;
+      kinds[n++] = IV_G3D_OBJ_PIPELINE;
+    }
+    pm.results = pm.said;
+    pm.reports = 0U;
+    pm.told = (unsigned)pm.applied;
+    send_report(1, 10, pm.applied, 0, 0, (pm.results >> 1 & 1U) + (pm.results >> 2 & 1U), n, reasons, seqs, kinds, ids);
+    return;
+  }
   unsigned ops = 1U + (unsigned)(action - PM_REPORT_1) % 2U;
   pm.reports &= ~(1U << ops);
   if (action >= PM_DROP_1) return;
@@ -1884,8 +1938,8 @@ static void pm_do(int action) {
   send_report(1, 10, ops, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
 }
 
-static uint32_t pm_key(void) {
-  uint32_t key = 0;
+static uint64_t pm_key(void) {
+  uint64_t key = 0;
   for (int wid = 1; wid <= PM_SURFACES; ++wid) {
     key = key << 4 | (uint32_t)fake_surface_states[wid] << 2 | (uint32_t)fake_pending[wid] << 1 | (uint32_t)ivo_owed(wid);
   }
@@ -1895,12 +1949,15 @@ static uint32_t pm_key(void) {
   key = key << 2 | (uint32_t)ivo_g.acked_op_seq;
   key = key << 2 | (uint32_t)pm.applied;
   key = key << 2 | pm.reports >> 1;
+  key = key << 2 | pm.done >> 1;
+  key = key << 2 | pm.said >> 1;
+  key = key << 2 | pm.results >> 1;
   return key << 2 | pm.heard >> 1;
 }
 
 static void pm_add(int parent, int action) {
-  uint32_t key = pm_key();
-  size_t at = (size_t)(key * 2654435761U) % (PM_STATES * 2);
+  uint64_t key = pm_key();
+  size_t at = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> 32) % (PM_STATES * 2);
   for (; pm_index[at]; at = (at + 1U) % (PM_STATES * 2)) {
     if (pm_states[pm_index[at] - 1].key == key) return;
   }
@@ -1931,7 +1988,8 @@ static bool pm_any(int state) {
 static bool pm_settles(void) {
   for (int step = 0; step < 32; ++step) {
     bool ran = false;
-    for (int action = 0; action < PM_DROP_1; ++action) {
+    for (int action = 0; action < PM_ACTIONS; ++action) {
+      if (action >= PM_DROP_1 && action < PM_DONE_1) continue;
       bool goes_on = action < PM_FIRE ? action % PM_PER_SURFACE == PM_TICK : action != PM_FIRE;
       if (goes_on && pm_can(action)) pm_do(action), ran = true;
     }
@@ -1946,10 +2004,11 @@ static bool pm_heard(void) { return pm.heard == (ivo_g.next_op_seq == 1U ? 2U : 
 
 static void pm_fail(int state, const char *what) {
   static const char *names[] = {"pause", "resume", "close", "open", "tick", "tick, packet lost"};
-  static const char *others[] = {"timer", "report of 1", "report of 2", "report of 1 lost", "report of 2 lost", "define 2"};
+  static const char *others[] = {"timer", "report of 1", "report of 2", "report of 1 lost", "report of 2 lost", "define 2",
+                                 "1 compiled", "2 compiled"};
   int path[128], n = 0;
   for (int at = state; pm_states[at].parent >= 0; at = pm_states[at].parent) path[n++] = pm_states[at].action;
-  fprintf(stderr, "pipelines: %s, after: surface 1 defines 1", what);
+  fprintf(stderr, "pipelines, device %d: %s, after: surface 1 defines 1", pm_device, what);
   while (n-- > 0) {
     if (path[n] < PM_FIRE) fprintf(stderr, "; %d %s", path[n] / PM_PER_SURFACE + 1, names[path[n] % PM_PER_SURFACE]);
     else fprintf(stderr, "; %s", others[path[n] - PM_FIRE]);
@@ -1958,8 +2017,9 @@ static void pm_fail(int state, const char *what) {
   assert(!"a pipeline is not heard of");
 }
 
-static void test_pipeline_every_case(void) {
+static void test_pipeline_every_case(int device) {
   int slept = 0;
+  pm_device = device;
   pm_count = 0;
   memset(pm_index, 0, sizeof(pm_index));
   pm_start();
@@ -1988,7 +2048,8 @@ static void test_pipeline_every_case(void) {
       pm_add(state, action);
     }
   }
-  printf("pipelines: %d states, %d with no surface that can tick\n", pm_count, slept);
+  printf("pipelines, device %d: %d states, %d with no surface that can tick\n", device, pm_count, slept);
+  fake_g3d_caps &= ~(uint32_t)IV_G3D_CAP_LATE_PIPELINES;
 }
 
 // Reads sched_surf_log, sched_any_count, ivo_owed and timers where the report that covers a pipeline never comes.
@@ -2078,6 +2139,415 @@ static void test_pipeline_report_lost(void) {
   assert(!ivo_owed(1) && timer_count == armed);
 }
 
+
+// ---- Pipelines the device compiles late (IV_OP_G3D_PIPELINE_LATE) ----
+
+// A pass that draws one triangle of buffer 2 with `pipe`.
+static size_t pass_with(uint8_t bytes[108], uint32_t pipe) {
+  memset(bytes, 0, 108);
+  wr32_le(bytes + 0, 1U);            // has_clear_color
+  wr32_le(bytes + 16, 0x3f800000U);  // clear_a = 1.0f
+  wr32_le(bytes + 20, 1U);           // has_clear_depth
+  wr32_le(bytes + 24, 0x3f800000U);  // clear_depth = 1.0f
+  wr32_le(bytes + 36, 16U);          // vp_w
+  wr32_le(bytes + 40, 16U);          // vp_h
+  wr32_le(bytes + 44, 1U);           // n_draws
+  wr32_le(bytes + 48, pipe);
+  wr32_le(bytes + 52, 1U);           // n_vb
+  wr32_le(bytes + 56, 2U);           // vb_id
+  wr32_le(bytes + 68, 3U);           // vertex_count
+  wr32_le(bytes + 76, 1U);           // instance_count
+  return 108;
+}
+static int run_pass(uint32_t pipe) {
+  uint8_t bytes[108];
+  size_t n = pass_with(bytes, pipe);
+  return ivo_gpu3d_pass_run(1, 11, 16, 16, IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MIPMAPS, bytes, (int)n);
+}
+
+// The guest of a device that compiles late, which has taken what came so far.
+static void late_start(void) {
+  fake_g3d_caps |= IV_G3D_CAP_LATE_PIPELINES;
+  reset_harness(ALL_CAPS, 1);
+  send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+}
+static void late_end(void) { fake_g3d_caps &= ~(uint32_t)IV_G3D_CAP_LATE_PIPELINES; }
+
+// A report with one record of the pipeline that op `seq` defined.
+static void send_late(uint64_t ops, uint64_t fail_total, uint32_t reason, uint32_t seq, uint32_t id) {
+  const uint32_t kind = IV_G3D_OBJ_PIPELINE;
+  send_report(1, 10, ops, 0, 0, fail_total, 1, &reason, &seq, &kind, &id);
+}
+static void fire_reset_timers(void) {
+  for (int i = 0, n = timer_count; i < n; ++i) {
+    if (!timers[i].fired && timers[i].which == IVO_TIMER_RESET) fire_timer_at(i);
+  }
+}
+
+static void test_late_pipeline_status(void) {
+  const uint8_t desc[16] = {1};
+  ivo_present_batch batch;
+
+  // The bit is no news to the app: nothing it made is ended where the first report brings it.
+  reset_harness(ALL_CAPS, 1);
+  fake_g3d_caps |= IV_G3D_CAP_LATE_PIPELINES;
+  send_report(1, 10, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(outside_count == 0);
+  assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+  assert(ivo_g.unacked_ops.items[0].op.kind == IV_OP_G3D_PIPELINE_LATE);
+
+  // Acknowledged is not ready: each is when its own record says so, and a frame is asked for then.
+  late_start();
+  assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+  assert(ivo_gpu3d_pipeline_create(1, 8, desc, 16) == 1);
+  ivo_fill(&batch);
+  assert(batch.op_count == 2 && batch.ops[0].kind == IV_OP_G3D_PIPELINE_LATE);
+  ivo_sent(&batch, 2, 1);
+  send_report(1, 10, 2, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+  assert(ivo_gpu3d_pipeline_status(8) == IVO_G3D_PIPELINE_PENDING);
+  fake_pending[1] = false;
+  send_late(2, 1, IV_OP_G3D_PIPELINE_READY, 2, 8);
+  assert(fake_pending[1]);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+  assert(ivo_gpu3d_pipeline_status(8) == IVO_G3D_PIPELINE_READY);
+  fake_pending[1] = false;
+  send_late(2, 2, IV_OP_FAIL_G3D_OBJECT_CONTENT, 1, 7);
+  assert(fake_pending[1]);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_FAILED);
+  assert(ivo_gpu3d_pipeline_status(8) == IVO_G3D_PIPELINE_READY);
+  assert(outside_count == 0);
+
+  // Refused at once, or known already: in the report that acknowledges it.
+  assert(ivo_gpu3d_pipeline_create(1, 9, desc, 16) == 1);
+  send_late(3, 3, IV_OP_FAIL_G3D_OBJECT_CONTENT, 3, 9);
+  assert(ivo_gpu3d_pipeline_status(9) == IVO_G3D_PIPELINE_FAILED);
+  assert(ivo_gpu3d_pipeline_create(1, 8, desc, 16) == 1);
+  assert(ivo_gpu3d_pipeline_status(8) == IVO_G3D_PIPELINE_PENDING);
+  send_late(4, 4, IV_OP_G3D_PIPELINE_READY, 4, 8);
+  assert(ivo_gpu3d_pipeline_status(8) == IVO_G3D_PIPELINE_READY);
+
+  // Only the record of the op that defined it last counts, also where the id was dropped in between.
+  for (int dropped = 0; dropped < 2; ++dropped) {
+    late_start();
+    assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+    if (dropped) ivo_gpu3d_pipeline_destroy(1, 7);
+    assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+    uint32_t last = (uint32_t)ivo_g.next_op_seq;
+    send_late(last, 1, IV_OP_FAIL_G3D_OBJECT_CONTENT, 1, 7);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+    send_late(last, 2, IV_OP_G3D_PIPELINE_READY, 1, 7);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+    send_late(last, 3, IV_OP_G3D_PIPELINE_READY, last, 7);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY);
+    assert(outside_count == 0);
+  }
+  // One dropped is nobody's, whatever still comes for it.
+  assert(ivo_gpu3d_pipeline_create(1, 5, desc, 16) == 1);
+  uint32_t seq5 = (uint32_t)ivo_g.next_op_seq;
+  ivo_gpu3d_pipeline_destroy(1, 5);
+  send_late(ivo_g.next_op_seq, 4, IV_OP_FAIL_G3D_OBJECT_INTERNAL, seq5, 5);
+  assert(ivo_gpu3d_pipeline_status(5) == IVO_G3D_PIPELINE_FAILED && outside_count == 0);
+  // A record of an op the device has not acknowledged is no result, nor is one of another object or of an older epoch.
+  assert(ivo_gpu3d_pipeline_create(1, 6, desc, 16) == 1);
+  uint32_t seq6 = (uint32_t)ivo_g.next_op_seq, six = 6, ready = IV_OP_G3D_PIPELINE_READY, sampler = IV_G3D_OBJ_SAMPLER,
+           pipe = IV_G3D_OBJ_PIPELINE;
+  send_late(seq6 - 1U, 5, IV_OP_G3D_PIPELINE_READY, seq6, 6);
+  send_report(1, 10, seq6, 0, 0, 6, 1, &ready, &seq6, &sampler, &six);
+  send_report(999, 10, seq6, 0, 0, 7, 1, &ready, &seq6, &pipe, &six);
+  assert(ivo_gpu3d_pipeline_status(6) == IVO_G3D_PIPELINE_PENDING);
+  send_late(seq6, 7, IV_OP_G3D_PIPELINE_READY, seq6, 6);
+  assert(ivo_gpu3d_pipeline_status(6) == IVO_G3D_PIPELINE_READY && outside_count == 0);
+
+  // Reports that end in a reset, throttled by one just before: the device fails for another reason than the shader (0),
+  // or a report was lost that may have been the one with the result (1). Pending until the reset is told, then unknown.
+  for (int how = 0; how < 2; ++how) {
+    late_start();
+    ivo_request_reset(0.0);
+    assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+    uint32_t one = (uint32_t)ivo_g.next_op_seq;
+    send_report(1, 10, one, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+    outside_count = 0;
+    if (how == 0) send_late(one, 1, IV_OP_FAIL_G3D_OBJECT_INTERNAL, one, 7);
+    if (how == 1) send_report(1, 10, one, 0, 0, 1, 0, NULL, NULL, NULL, NULL);
+    assert(outside_count == 0);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+    fake_now_ms += 2.0 * ivo_g.layer_cooldown_base_ms;
+    fire_reset_timers();
+    assert(outside_count == 1 && outside_log[0].kind == 22);
+    // What still comes of it before the app has reset is no reason to tell it to again.
+    send_late(one, 2, IV_OP_FAIL_G3D_OBJECT_INTERNAL, one, 7);
+    assert(outside_count == 1 && !ivo_g.reset_pending_tail);
+    ivo_gpu3d_reset(1);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_FAILED && ivo_g.g3d_late.count == 0);
+    // Made again under the same id: what is still said of the old one is not taken for it.
+    assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+    uint32_t again = (uint32_t)ivo_g.next_op_seq;
+    send_late(again, 3, IV_OP_G3D_PIPELINE_READY, one, 7);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_PENDING);
+    send_late(again, 4, IV_OP_G3D_PIPELINE_READY, again, 7);
+    assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY);
+  }
+
+  // The device starts again: nothing more is awaited from the one before.
+  late_start();
+  assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+  send_report(1, 10, 1, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  send_report(1, 11, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(outside_count == 1 && outside_log[0].kind == 22);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_FAILED && ivo_g.g3d_late.count == 0);
+  // And so if the connection does, to a device without the bit: that one is sent the op it knows.
+  late_end();
+  fake_epoch = 2;
+  ivo_restart();
+  send_report(2, 12, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+  assert(ivo_g.unacked_ops.items[ivo_g.unacked_ops.count - 1U].op.kind == IV_OP_G3D_PIPELINE);
+  send_report(2, 12, ivo_g.next_op_seq, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY);
+}
+
+// Reads ivo_gpu3d_last_error after each way a call is refused: ui draws a pass again only if it was refused for no error.
+static void test_late_pipeline_pass(void) {
+  const uint8_t desc[16] = {1}, vertices[16] = {0};
+  late_start();
+  assert(ivo_gpu3d_buffer_create(1, 2, 0, vertices, 16) == 1);  // op 1
+  assert(ivo_gpu3d_pipeline_create(1, 4, desc, 16) == 1);       // op 2
+  size_t queued = ivo_g.unacked_ops.count;
+  assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_NONE);  // not sent yet
+  send_report(1, 10, 2, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_NONE);  // compiling
+  assert(queued == 2 && ivo_g.unacked_ops.count == 0);                      // nothing of it is sent
+
+  // Whatever else is wrong with the pass comes first: waiting would not mend it.
+  uint8_t bytes[108];
+  int n = (int)pass_with(bytes, 4);
+  assert(ivo_gpu3d_pass_run(1, 11, 0, 16, 0, bytes, n) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_INVALID);
+  assert(ivo_gpu3d_pass_run(1, 11, 16, 16, IV_G3D_TARGET_DEPTH, bytes, n - 4) == 0);
+  assert(ivo_gpu3d_last_error() == MB_GPU3D_ERR_INVALID);
+  wr32_le(bytes + 56, 77U);  // no such buffer
+  assert(ivo_gpu3d_pass_run(1, 11, 16, 16, IV_G3D_TARGET_DEPTH, bytes, n) == 0);
+  assert(ivo_gpu3d_last_error() == MB_GPU3D_ERR_INVALID);
+  assert(run_pass(5) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_INVALID);  // no such pipeline
+
+  // The other calls: refused for good, or for now.
+  assert(ivo_gpu3d_buffer_create(1, 3, 9, vertices, 16) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_INVALID);
+  assert(ivo_gpu3d_buffer_update(1, 3, 0, vertices, 16) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_INVALID);
+  assert(ivo_gpu3d_sampler_create(1, 3, 9, 0, 0, 0, 0) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_INVALID);
+  assert(ivo_gpu3d_pipeline_create(1, 3, desc, 0) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_INVALID);
+
+  send_late(2, 1, IV_OP_G3D_PIPELINE_READY, 2, 4);
+  assert(run_pass(4) == 1 && ivo_g.unacked_ops.count == 1);
+  assert(ivo_g.unacked_ops.items[0].op.kind == IV_OP_G3D_PASS);
+  while (ivo_gpu3d_sampler_create(1, 1, 0, 0, 0, 0, 0) == 1) {}
+  assert(ivo_gpu3d_last_error() == MB_GPU3D_ERR_FULL);
+  assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_FULL);
+  assert(ivo_gpu3d_buffer_create(1, 3, 0, vertices, 16) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_FULL);
+  assert(ivo_gpu3d_buffer_update(1, 2, 0, vertices, 16) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_FULL);
+  assert(ivo_gpu3d_pipeline_create(1, 3, desc, 16) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_FULL);
+  send_report(1, 10, ivo_g.next_op_seq, 0, 0, 1, 0, NULL, NULL, NULL, NULL);
+
+  // Defined again: compiling again, and what it was before is no longer drawn with.
+  assert(ivo_gpu3d_pipeline_create(1, 4, desc, 16) == 1);
+  assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_NONE);
+  uint32_t seq = (uint32_t)ivo_g.next_op_seq;
+  send_late(seq, 2, IV_OP_FAIL_G3D_OBJECT_CONTENT, seq, 4);
+  assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_INVALID);
+  assert(outside_count == 0);
+  late_end();
+}
+
+// They count as uploads, of which only so much may wait to be sent.
+static void test_late_pipeline_uploads(void) {
+  static uint8_t desc[IV_G3D_PIPELINE_MAX] = {1};
+  late_start();
+  size_t each = 0U;
+  int id = 1;
+  while (ivo_gpu3d_pipeline_create(1, id, desc, (int)sizeof(desc)) == 1) {
+    ++id;
+    if (!each) each = ivo_g.unacked_op_bytes;
+    assert(ivo_g.unacked_g3d_upload_bytes == ivo_g.unacked_op_bytes);
+  }
+  assert(ivo_gpu3d_last_error() == MB_GPU3D_ERR_FULL && ivo_g.unacked_g3d_upload_bytes <= IVO_MAX_QUEUED_G3D_UPLOAD_BYTES);
+  assert(ivo_g.unacked_g3d_upload_bytes + each > IVO_MAX_QUEUED_G3D_UPLOAD_BYTES);
+  send_report(1, 10, ivo_g.next_op_seq, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  assert(ivo_g.unacked_g3d_upload_bytes == 0U);
+  late_end();
+}
+
+// The device was given all, and its answer can only come with a frame: one is asked for at 100, 200 and then every
+// 400 ms, without any surface owing it (which would have it drawn whole), until there is one.
+static void test_late_pipeline_timer(void) {
+  const uint8_t desc[16] = {1};
+  ivo_present_batch batch;
+  late_start();
+  fake_surface_states[2] = IVO_SURFACE_ACTIVE;
+  assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+  ivo_fill(&batch);
+  ivo_sent(&batch, batch.op_count, 1);
+  send_report(1, 10, 1, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+  const uint32_t delays[] = {100, 100, 200, 400, 400, 400, 400};  // (the first was armed before the device answered)
+  for (int i = 0; i < 7; ++i) {
+    assert(ivo_g.owed_timer_armed && ivo_owed_timer_delay_ms() == delays[i]);
+    fake_pending[1] = fake_pending[2] = false;
+    fire_timer_at(timer_count - 1);
+    assert(fake_pending[1] && fake_pending[2]);
+    assert(ivo_g.owed_timer_armed);  // already, for the frame asked for may never come
+    assert(tick_surfaces() == 0U && !ivo_owed(1) && !ivo_owed(2));
+  }
+
+  // All paused: it sleeps, and whichever is resumed asks again.
+  pause_surface(1), pause_surface(2);
+  fire_timer_at(timer_count - 1);
+  assert(!ivo_g.owed_timer_armed);
+  resume_surface(2);
+  assert(ivo_g.owed_timer_armed && fake_pending[2]);
+  (void)tick_surfaces();
+
+  // Heard: nothing more is asked for.
+  send_late(1, 1, IV_OP_G3D_PIPELINE_READY, 1, 7);
+  assert(fake_pending[2]);
+  (void)tick_surfaces();
+  fire_timer_at(timer_count - 1);
+  assert(!ivo_g.owed_timer_armed && !fake_pending[2]);
+  // Nor is a dropped one waited for.
+  assert(ivo_gpu3d_pipeline_create(1, 7, desc, 16) == 1);
+  ivo_gpu3d_pipeline_destroy(1, 7);
+  (void)tick_surfaces();
+  send_report(1, 10, ivo_g.next_op_seq, 0, 0, 1, 0, NULL, NULL, NULL, NULL);
+  (void)tick_surfaces();
+  if (ivo_g.owed_timer_armed) fire_timer_at(timer_count - 1);
+  assert(!ivo_g.owed_timer_armed);
+  late_end();
+}
+
+
+// ---- A device that does not compile late: everything as before there was such a thing ----
+//
+// 200,000 calls in an order drawn from a fixed seed, and all that comes of them (every op as it goes on the wire, every
+// timer, frame asked for, event and return value) in one sum. It was taken from remote_ops.c before it knew
+// IV_G3D_CAP_LATE_PIPELINES. A change meant for these devices too changes it: take it anew then.
+static const uint64_t TRACE_SUM = 0xf1d60b277b615bb1ULL;
+
+static uint64_t trace_sum;
+static bool tracing;
+static void trace_bytes(const void *bytes, size_t n) {
+  const uint8_t *p = (const uint8_t *)bytes;
+  for (size_t i = 0; i < n; ++i) trace_sum = (trace_sum ^ p[i]) * 0x100000001b3ULL;
+}
+static void trace_int(uint64_t v) {
+  if (!tracing) return;
+  uint8_t b[8];
+  wr64_le(b, v);
+  trace_bytes(b, 8);
+}
+static uint32_t trace_random(uint32_t below) {
+  static uint32_t x = 0;
+  if (x == 0U) x = 0x2545f491U;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  return x % below;
+}
+static void trace_op(const iv_op *op) {
+  static uint8_t wire[1 << 16];
+  const float quad[IV_INSTANCE_FLOATS] = {[2] = 10, [3] = 10, [11] = 1};
+  iv_frame f = {.struct_size = sizeof(f), .abi_version = IV_WIRE_V2, .capabilities = ALL_CAPS, .epoch = 1,
+                .generation = 1, .serial = 2, .base_serial = 1, .surface = 1, .atlas_generation = 1, .width = 16, .height = 16, .scale = 1,
+                .logical_width = 16, .logical_height = 16, .instance_count = 1, .op_count = 1, .ops_first_seq = 1,
+                .ops = op};
+  size_t n = 0;
+  assert(iv_wire_encode(&f, quad, IV_INSTANCE_FLOATS, wire, sizeof(wire), &n) == IV_OK);
+  trace_bytes(wire, n);
+}
+
+static void test_early_device_as_before(void) {
+  uint8_t data[64];
+  for (size_t i = 0; i < sizeof(data); ++i) data[i] = (uint8_t)(i * 7U);
+  reset_harness(ALL_CAPS, 1);
+  fake_surface_states[2] = fake_surface_states[3] = IVO_SURFACE_ACTIVE;
+  ivo_g.layer_cooldown_base_ms = 20.0;
+  trace_sum = 0xcbf29ce484222325ULL;
+  tracing = true;
+  uint64_t instance = 10, applied = 0, fails = 0;
+  uint32_t ops_seen = 0, passes = 0;
+  for (int step = 0; step < 200000; ++step) {
+    uint32_t what = trace_random(20), id = 1U + trace_random(4);
+    int wid = 1 + (int)trace_random(3);
+    if (what < 2) {
+      trace_int((uint64_t)ivo_gpu3d_buffer_create(wid, (int)id, 0, data, 16 + 4 * (int)trace_random(12)));
+    } else if (what == 2) {
+      int offset = 4 * (int)trace_random(6), len = 4 + (int)trace_random(9);
+      trace_int((uint64_t)ivo_gpu3d_buffer_update(wid, (int)id, offset, data, len));
+    } else if (what == 3) {
+      if (trace_random(3) == 0U) ivo_gpu3d_buffer_destroy(wid, (int)id);
+      else trace_int((uint64_t)ivo_gpu3d_sampler_create(wid, (int)id, (int)trace_random(4), 0, 0, 0, 0));
+    } else if (what < 7) {
+      data[0] = (uint8_t)trace_random(4);
+      trace_int((uint64_t)ivo_gpu3d_pipeline_create(wid, (int)id, data, 1 + (int)trace_random(32)));
+    } else if (what == 7) {
+      ivo_gpu3d_pipeline_destroy(wid, (int)id);
+    } else if (what < 10) {
+      uint8_t bytes[108];
+      size_t n = pass_with(bytes, id);
+      wr32_le(bytes + 56, 1U + trace_random(4));
+      int ran = ivo_gpu3d_pass_run(wid, 11, 16, 16 * (int)trace_random(9), IV_G3D_TARGET_DEPTH, bytes, (int)n);
+      trace_int((uint64_t)ran);
+      passes += (uint32_t)ran;
+    } else if (what < 13) {
+      if (fake_surface_states[wid] != IVO_SURFACE_ACTIVE) continue;
+      fake_pending[wid] = false;
+      ivo_present_batch batch;
+      ivo_fill(&batch);
+      trace_int(batch.ops_first_seq);
+      for (uint32_t i = 0; i < batch.op_count; ++i) trace_op(&batch.ops[i]);
+      ops_seen += batch.op_count;
+      bool arrives = trace_random(4) != 0U;
+      if (arrives && batch.op_count > 0U) applied = batch.ops_first_seq + batch.op_count - 1U;
+      ivo_sent(&batch, batch.op_count, wid);
+    } else if (what < 16) {
+      uint32_t reasons[2], seqs[2], kinds[2], ids[2], n = trace_random(4) == 0U ? 1U + trace_random(2) : 0U;
+      for (uint32_t i = 0; i < n; ++i) {
+        reasons[i] = trace_random(6) == 0U ? IV_OP_FAIL_G3D_OBJECT_INTERNAL : IV_OP_FAIL_G3D_OBJECT_CONTENT;
+        seqs[i] = (uint32_t)applied - trace_random(3);
+        kinds[i] = 1U + trace_random(3);
+        ids[i] = 1U + trace_random(4);
+      }
+      fails += n + (trace_random(50) == 0U ? 1U : 0U);
+      if (trace_random(300) == 0U) ++instance, applied = 0, fails = 0, n = 0;
+      send_report(1, instance, applied, 0, 0, fails, n, reasons, seqs, kinds, ids);
+    } else if (what == 16) {
+      for (int i = 0; i < timer_count; ++i) {
+        if (!timers[i].fired) {
+          fire_timer_at(i);
+          break;
+        }
+      }
+      int kept = 0;
+      for (int i = 0; i < timer_count; ++i) {
+        if (!timers[i].fired) timers[kept++] = timers[i];
+      }
+      timer_count = kept;
+    } else if (what == 17) {
+      if (fake_surface_states[wid] == IVO_SURFACE_ACTIVE) pause_surface(wid);
+      else resume_surface(wid);
+      trace_int(ivo_owed(wid));
+    } else if (what == 18) {
+      fake_now_ms += (double)trace_random(40);
+      if (trace_random(8) == 0U) ivo_gpu3d_reset(wid);
+    } else {
+      for (int i = 1; i <= 4; ++i) trace_int((uint64_t)ivo_gpu3d_pipeline_status(i));
+      trace_int((uint64_t)ivo_gpu3d_caps());
+      assert(ivo_gpu3d_last_error() == MB_GPU3D_ERR_NONE);  // (as ui took it: no host told it more)
+    }
+  }
+  tracing = false;
+  ivo_g.layer_cooldown_base_ms = 2000.0;
+  assert(ops_seen > 10000U && passes > 1000U);
+  if (trace_sum != TRACE_SUM) fprintf(stderr, "sum 0x%016llx, %u ops, %u passes\n", (unsigned long long)trace_sum, ops_seen, passes);
+  assert(trace_sum == TRACE_SUM);
+}
+
 int main(void) {
   test_pre_configure_reports();
   assert_no_leaked_blobs();
@@ -2131,7 +2601,16 @@ int main(void) {
   assert_no_leaked_blobs();
   test_pipeline_retry_handoff();
   test_pipeline_report_handoff();
-  test_pipeline_every_case();
+  for (int device = 0; device < PM_DEVICES; ++device) test_pipeline_every_case(device);
+  assert_no_leaked_blobs();
+  test_early_device_as_before();
+  assert_no_leaked_blobs();
+  test_late_pipeline_status();
+  assert_no_leaked_blobs();
+  test_late_pipeline_pass();
+  test_late_pipeline_uploads();
+  assert_no_leaked_blobs();
+  test_late_pipeline_timer();
   assert_no_leaked_blobs();
   puts("remote_ops_test ok");
   return 0;

@@ -7558,6 +7558,22 @@ static void layer_render_encode(id<MTLCommandBuffer> cb, id<MTLTexture> tex, id<
 }
 
 #include "gpu3d_exec.h"
+
+// As many pipeline jobs at once as there are cores: each waits on the system's compiler, and one apiece on a global
+// queue would take the threads other work of the app waits for.
+static int apple_gpu3d_spawn(void (*fn)(void *arg), void *arg) {
+  static NSOperationQueue *jobs;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    jobs = [NSOperationQueue new];
+    jobs.name = @"invar.gpu3d.pipelines";
+    jobs.qualityOfService = NSQualityOfServiceUserInitiated;
+    jobs.maxConcurrentOperationCount = MAX(2, (NSInteger)NSProcessInfo.processInfo.activeProcessorCount);
+  });
+  [jobs addOperationWithBlock:^{ fn(arg); }];
+  return 1;
+}
+
 static int apple_gpu3d_fmt_from_mtl(MTLPixelFormat fmt) {
   switch (fmt) {
     case MTLPixelFormatRGBA8Unorm: return MB_GPU3D_FMT_RGBA8_UNORM;

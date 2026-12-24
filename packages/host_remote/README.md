@@ -270,7 +270,8 @@ On macOS the application owns the main loop. The UI runs on the main thread.
 7. **3D passes (`IV_CAP_GPU3D`, requires `IV_WIRE_V2 | IV_CAP_SHADER | IV_CAP_LAYER`)**:
    - Pass `pion_gpu_host_api_v1()` in `iv_gpu_device.gpu3d_api` (older embedders passing
      `struct_size == offsetof(iv_gpu_device, gpu3d_api)` are accepted with runtime 3D
-     capability 0) and seed `iv_remote_sink.gpu3d_caps` from `iv_gpu_gpu3d_caps()`.
+     capability 0) and seed `iv_remote_sink.gpu3d_caps` from `iv_gpu_gpu3d_caps()`. Set
+     `iv_gpu_device.wake` too: it says when a pipeline has compiled (below).
    - Device-side 3D objects are immutable (updates are full replacements). On Metal,
      destroys are deferred until slot commit/retire and uncommitted (`NotEnqueued`)
      slots roll back id tables, staging buffers, and pipeline side-tables cleanly. On
@@ -282,7 +283,8 @@ On macOS the application owns the main loop. The UI runs on the main thread.
      bits proven end-to-end over the remote channel: `IV_G3D_CAP_SUPPORTED`,
      `IV_G3D_CAP_MSAA_4X`, `IV_G3D_CAP_FLOAT_TARGETS`, `IV_G3D_CAP_FLOAT_MSAA`, and
      `IV_G3D_CAP_BGRA8_TARGETS`; `IV_G3D_CAP_DEPTH_SAMPLE` and
-     `IV_G3D_CAP_DEPTH_RESOLVE_4X` stay masked because depth attachments are internal).
+     `IV_G3D_CAP_DEPTH_RESOLVE_4X` stay masked because depth attachments are internal), and
+     `IV_G3D_CAP_LATE_PIPELINES` where the device compiles pipelines on other threads.
    - `IV_OP_G3D_PASS.flags` accepts any valid combination of `IV_G3D_TARGET_FLOAT16`,
      `IV_G3D_TARGET_DEPTH`, `IV_G3D_TARGET_MSAA_4X`, and `IV_G3D_TARGET_MIPMAPS`,
      admitted on both guest and device by the shared `iv_gpu3d_target_flags_allowed()`
@@ -316,11 +318,20 @@ On macOS the application owns the main loop. The UI runs on the main thread.
      which marks all `ui::gpu3d` handles dead so the app recreates its buffers, samplers,
      and pipelines on its reset / `gpu_surface_epoch()` handler).
    - **Pipeline status**: the guest reads `ui::Gpu3dPipeline::status()` as `Pending` until the device's report
-     acknowledges the op that defines the pipeline, then as `Ready`, or as `Failed` after an
+     says the pipeline is compiled, then as `Ready`, or as `Failed` after an
      `IV_OP_FAIL_G3D_OBJECT_CONTENT`; a report that does either asks every surface for a
      frame, paused ones for when they are resumed. A reset is no failure: the handle
-     dies and its status is `None`. The device still compiles inside `iv_gpu_encode`, so the embedder's encoding
-     thread is held for as long as that takes; only the guest does not wait.
+     dies and its status is `None`.
+   - **Where it compiles**: on threads of its own, `iv_gpu_encode` waiting for none of it. The guest keeps a pass whose
+     pipeline is still compiling to itself (`ShaderTarget::draw_3d` has accepted it) and sends it once the report has
+     come, so everything else goes on being drawn. `iv_gpu_device.wake` says that there is a report to take: from then
+     on, on the thread that calls the service, `iv_gpu_take_report` and `iv_remote_ops_report` as after a frame (Metal:
+     with the last command buffer committed). It may be called on any thread and must not call the service itself.
+     Without it the guest asks every surface that is not paused for a frame, after 100, 200 and then every 400 ms, and
+     the report taken with one of those brings the result.
+   - Older guests with a new device, and new guests with an older device or a `gpu3d_api` without job functions, compile
+     inside `iv_gpu_encode` as before, at most 2 pipelines a packet: the thread that encodes is held meanwhile. 2D
+     shaders and the mesh pipelines are always compiled there.
    - Manual 125k-strand instanced hair benchmarks (not run in CI):
      - macOS / Metal: `bash packages/host_remote/tests/bench_hair/run.sh [width height]`
        (defaults to `1280 720`; also tested at `2560 1440` and `3456 2234`).

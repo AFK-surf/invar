@@ -18,6 +18,7 @@ enum { IV_GPU_METAL = 1, IV_GPU_D3D11 = 2 };
 // Passing struct_size == offsetof(iv_gpu_device, live_bytes) or live_bytes == 0 defaults
 // to IV_GPU_LIVE_BYTES (128 MiB). Non-zero live_bytes must be in
 // [IV_GPU_LIVE_BYTES, IV_GPU_LIVE_BYTES_MAX] (128 MiB .. 1 GiB) or iv_gpu_create returns IV_INVALID.
+// Passing struct_size == offsetof(iv_gpu_device, wake) or wake == NULL: no such call, all else the same.
 typedef struct {
   uint32_t struct_size, abi_version, capabilities, backend;
   uint64_t epoch;
@@ -27,6 +28,17 @@ typedef struct {
   } native;
   const void *gpu3d_api;  // optional const mb_gpu3d_host_api *; checked via struct_size
   uint64_t live_bytes;    // optional (checked via struct_size); 0 = IV_GPU_LIVE_BYTES, else [IV_GPU_LIVE_BYTES, IV_GPU_LIVE_BYTES_MAX]
+  // Optional (read only when struct_size covers both): called with wake_ctx when a 3D pipeline of
+  // IV_OP_G3D_PIPELINE_LATE has compiled, or failed to: iv_gpu_take_report has something to say then.
+  //  - It comes on any thread, one call at a time, and also on the calling thread within a call of this service.
+  //  - It may not call the service: every function here refuses that (IV_BUSY, or 0), doing nothing (iv_gpu_gpu3d_caps
+  //    alone answers). It may not wait for the thread that calls the service either. So it only has that thread, later,
+  //    take a report (once the frame encoded last is committed) and forward it.
+  //  - iv_gpu_destroy waits for a call under way; none comes after it.
+  // Without it, the report with the result is the one taken with the next frame: the guest asks for one every 100 to
+  // 400 ms while a pipeline compiles.
+  void (*wake)(void *ctx);
+  void *wake_ctx;
 } iv_gpu_device;
 
 typedef struct {
@@ -82,7 +94,9 @@ iv_result iv_gpu_create(const iv_gpu_device *device, iv_gpu **out);
 // granted, gpu3d_api was NULL, or 3D executor initialization failed). Reports the
 // subset of IV_G3D_CAP_* proven end-to-end over the remote channel (SUPPORTED,
 // MSAA_4X, FLOAT_TARGETS, FLOAT_MSAA, BGRA8_TARGETS; DEPTH_SAMPLE and DEPTH_RESOLVE_4X
-// stay masked because depth attachments are internal). Use this to populate
+// stay masked because depth attachments are internal), and IV_G3D_CAP_LATE_PIPELINES, a
+// fact about the device rather than of drawing: gpu3d_api compiles on other threads (its
+// pipelines_job functions), so the guest may send IV_OP_G3D_PIPELINE_LATE. Use this to populate
 // iv_remote_sink.gpu3d_caps before the first report arrives.
 uint32_t iv_gpu_gpu3d_caps(const iv_gpu *gpu);
 iv_result iv_gpu_bind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
@@ -263,6 +277,11 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // additionally requires BGRA8 4x MSAA quality levels > 0; (7) pipeline shaders are
 // compiled by the host-supplied gpu3d_api under the same per-packet compile quota as
 // Metal.
+// On both, that quota (2) and the wait are IV_OP_G3D_PIPELINE's alone. IV_OP_G3D_PIPELINE_LATE is applied by handing
+// the pipeline to another thread, up to 256 at once (one more is IV_OP_FAIL_G3D_OBJECT_INTERNAL), and iv_gpu_encode goes
+// on: packets are applied as ever while it compiles, 3D passes with other pipelines too. Dropping it, resetting 3D or
+// destroying the service waits for no compiler. A device lost meanwhile is no failure of the pipeline: the next
+// iv_gpu_encode returns IV_DEVICE_LOST.
 iv_result iv_gpu_encode(iv_gpu *gpu, const iv_gpu_pass *pass, const uint8_t *packet,
                         size_t length, iv_gpu_lease *out);
 
@@ -276,6 +295,9 @@ iv_result iv_gpu_encode(iv_gpu *gpu, const iv_gpu_pass *pass, const uint8_t *pac
 // writes as many records as fit, sets IV_REPORT_FLAG_OVERFLOW, clears the
 // pending backlog, and still advances ops_applied acknowledgment. Returns 0
 // when nothing new is pending or capacity < IV_REPORT_HEADER_BYTES (without consuming).
+// This is also where a pipeline compiled on another thread gets into use, so call it as well when iv_gpu_device.wake
+// asks for it. On Metal nothing is taken in while a command buffer of iv_gpu_encode is neither committed nor given back:
+// the result comes with the report after that.
 size_t iv_gpu_take_report(iv_gpu *gpu, uint8_t *dst, size_t capacity);
 
 // Retire after GPU and consumer release, including hidden frames. Never a receipt.
