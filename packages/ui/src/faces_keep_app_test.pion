@@ -1,0 +1,216 @@
+// Tests for `Tester::tree(keep_app_fonts=...)`:
+// default `false` preserves full isolation across tests; `true` preserves pre-existing
+// `faces_given`, `faces_no_lig`, `faces_fallback`, and `face_cjk`, clears only slots that were
+// empty before entry on dispose, and restores pre-existing slot metadata.
+
+import "hostapi"
+import "view"
+
+///|
+fn fka_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+test "keep_app_fonts: default Tester::tree resets and clears all face state" {
+  let t0 = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words("seed") |> ignore }) |> ignore
+  }, w=160.0, h=80.0)
+  fka_check(face_add(hostapi::face_ui, "/fonts/ui.ttf", weight=400), "seed slot 1")
+  fka_check(face_add(4, "/fonts/custom.ttf", weight=400), "seed slot 4")
+  face_set_ligatures(hostapi::face_ui, false)
+  face_set_fallback(hostapi::face_ui, hostapi::face_code)
+  face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.5, weight_off=100)
+  t0.dispose()
+
+  let t1 = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words("fresh") |> ignore }) |> ignore
+  }, w=160.0, h=80.0)
+  fka_check(!face_given(hostapi::face_ui), "default resets slot 1")
+  fka_check(!face_given(4), "default resets slot 4")
+  fka_check(!faces_no_lig[hostapi::face_ui], "default resets no_lig")
+  fka_check(face_fallback(hostapi::face_ui) == 0, "default resets fallback")
+  fka_check(face_cjk[hostapi::face_ui] == CjkSlotState::ExplicitNone, "default resets cjk")
+  t1.dispose()
+}
+
+///|
+test "keep_app_fonts: preserves pre-existing slots, clears only tree-added slots, and restores metadata" {
+  faces_reset()
+  let cleared : Array[Int] = []
+  let lig_calls : Array[(Int, Bool)] = []
+  let fb_calls : Array[(Int, Int)] = []
+  let prev_host = hostapi::host()
+  let spy = hostapi::Host::noop()
+  spy.face_add = fn(_face : Int, _path : String, _weight : Int) -> Bool { true }
+  spy.face_clear = fn(face : Int) -> Unit { cleared.push(face) }
+  spy.face_set_ligatures = fn(face : Int, on : Bool) -> Unit { lig_calls.push((face, on)) }
+  spy.face_set_fallback = fn(face : Int, fb : Int) -> Unit { fb_calls.push((face, fb)) }
+  hostapi::set_host(spy)
+
+  // Register app fonts before entering Tester::tree(keep_app_fonts=true).
+  fka_check(face_add(hostapi::face_ui, "/fonts/app-ui.ttf", weight=400), "app slot 1")
+  fka_check(face_add(4, "/fonts/app-4.ttf", weight=400), "app slot 4")
+  face_set_ligatures(hostapi::face_ui, false)
+  face_set_fallback(hostapi::face_ui, hostapi::face_code)
+  face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.5, weight_off=100)
+  lig_calls.clear()
+  fb_calls.clear()
+
+  let t1 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words("shot1") |> ignore }) |> ignore
+    },
+    w=160.0,
+    h=80.0,
+    keep_app_fonts=true,
+    begun=fn() {
+      let cur = hostapi::host()
+      cur.face_add = spy.face_add
+      cur.face_clear = spy.face_clear
+      cur.face_set_ligatures = spy.face_set_ligatures
+      cur.face_set_fallback = spy.face_set_fallback
+      hostapi::set_host(cur)
+    },
+  )
+  // Pre-existing tables survived entry.
+  fka_check(face_given(hostapi::face_ui), "keep slot 1 on entry")
+  fka_check(face_given(4), "keep slot 4 on entry")
+  fka_check(faces_no_lig[hostapi::face_ui], "keep no_lig on entry")
+  fka_check(face_fallback(hostapi::face_ui) == hostapi::face_code, "keep fallback on entry")
+  fka_check(face_cjk[hostapi::face_ui] == CjkSlotState::Companion(hostapi::face_ui_cjk, 1.5, 100), "keep cjk on entry")
+
+  // Mutate pre-existing slot metadata, populate an empty slot (5), and mutate an empty slot's fallback (6).
+  fka_check(face_add(5, "/fonts/tree-5.ttf", weight=400), "tree slot 5")
+  face_set_ligatures(hostapi::face_ui, true)
+  face_set_fallback(hostapi::face_ui, 7)
+  face_set_cjk(hostapi::face_ui, hostapi::face_text_cjk, scale=1.2, weight_off=0)
+  face_set_fallback(6, 4)
+  lig_calls.clear()
+  fb_calls.clear()
+  t1.dispose()
+
+  // Only slot 5 (empty before entry and populated in tree) was cleared.
+  fka_check(cleared.length() == 1 && cleared[0] == 5, "only empty-before-entry slot 5 cleared, got \{cleared.length()}")
+  fka_check(lig_calls.length() == 1 && lig_calls[0].0 == hostapi::face_ui && !lig_calls[0].1, "restore slot 1 ligatures=false")
+  fka_check(fb_calls.length() == 2, "restore fallback on slot 1 and slot 6")
+  fka_check(face_given(hostapi::face_ui) && face_given(4) && !face_given(5), "tables restored after dispose")
+  fka_check(faces_no_lig[hostapi::face_ui], "no_lig restored after dispose")
+  fka_check(face_fallback(hostapi::face_ui) == hostapi::face_code && face_fallback(6) == 0, "fallback restored after dispose")
+  fka_check(face_cjk[hostapi::face_ui] == CjkSlotState::Companion(hostapi::face_ui_cjk, 1.5, 100), "cjk restored after dispose")
+
+  // Second run sees app slots intact and slot 5 clean; re-registering slot 5 works and clears again.
+  cleared.clear()
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words("shot2") |> ignore }) |> ignore
+    },
+    w=160.0,
+    h=80.0,
+    keep_app_fonts=true,
+    begun=fn() {
+      let cur = hostapi::host()
+      cur.face_add = spy.face_add
+      cur.face_clear = spy.face_clear
+      cur.face_set_ligatures = spy.face_set_ligatures
+      cur.face_set_fallback = spy.face_set_fallback
+      hostapi::set_host(cur)
+    },
+  )
+  fka_check(face_given(hostapi::face_ui) && face_given(4) && !face_given(5), "second run starts with app state")
+  fka_check(face_add(5, "/fonts/tree-5-again.ttf", weight=400), "re-register slot 5 in second run")
+  t2.dispose()
+  fka_check(cleared.length() == 1 && cleared[0] == 5, "slot 5 cleared on second dispose")
+  fka_check(!face_given(5) && face_given(hostapi::face_ui) && face_given(4), "app state intact after second dispose")
+
+  hostapi::set_host(prev_host)
+  faces_reset()
+}
+
+///|
+test "keep_app_fonts: undisposed prior Tester and host_let_go finalize fonts once without leaking" {
+  faces_reset()
+  let cleared : Array[Int] = []
+  let prev_host = hostapi::host()
+  let spy = hostapi::Host::noop()
+  spy.face_add = fn(_face : Int, _path : String, _weight : Int) -> Bool { true }
+  spy.face_clear = fn(face : Int) -> Unit { cleared.push(face) }
+  let patch_spy = fn() {
+    let cur = hostapi::host()
+    cur.face_add = spy.face_add
+    cur.face_clear = spy.face_clear
+    hostapi::set_host(cur)
+  }
+
+  // 1) Normal Tester registers slot 4, no_lig, fallback, and CJK without dispose(), then keep_app_fonts takes over.
+  let t_old = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words("old") |> ignore }) |> ignore
+    },
+    w=160.0,
+    h=80.0,
+    begun=patch_spy,
+  )
+  fka_check(face_add(4, "/fonts/old-4.ttf", weight=400), "old slot 4")
+  face_set_ligatures(hostapi::face_ui, false)
+  face_set_fallback(hostapi::face_ui, hostapi::face_code)
+  face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.6, weight_off=0)
+  cleared.clear()
+
+  let t_next = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words("next") |> ignore }) |> ignore
+    },
+    w=160.0,
+    h=80.0,
+    keep_app_fonts=true,
+    begun=patch_spy,
+  )
+  fka_check(!face_given(4), "undisposed normal slot 4 must not leak into keep_app_fonts")
+  fka_check(!faces_no_lig[hostapi::face_ui], "undisposed normal no_lig must not leak")
+  fka_check(face_fallback(hostapi::face_ui) == 0, "undisposed normal fallback must not leak")
+  fka_check(face_cjk[hostapi::face_ui] == CjkSlotState::ExplicitNone, "undisposed normal cjk must not leak")
+  fka_check(cleared.contains(4) && cleared.contains(hostapi::face_ui), "prior normal host slots cleared before takeover")
+  fka_check(face_add(5, "/fonts/new-5.ttf", weight=400), "new slot 5 on t_next")
+  cleared.clear()
+  // Late dispose() of the replaced Tester must not close t_next's faces.
+  t_old.dispose()
+  fka_check(face_given(5) && cleared.is_empty(), "late dispose of replaced Tester must not clear new Tester fonts")
+  t_next.dispose()
+
+  // 2) Normal Tester draws, calls host_let_go(), and later dispose() must remain a no-op on fonts.
+  let t_let = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words("letgo") |> ignore }) |> ignore
+    },
+    w=160.0,
+    h=80.0,
+    begun=patch_spy,
+  )
+  fka_check(face_add(4, "/fonts/letgo-4.ttf", weight=400), "letgo slot 4")
+  face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.6, weight_off=0)
+  cleared.clear()
+  host_let_go()
+  fka_check(!face_given(4), "host_let_go must clear slot 4")
+  fka_check(face_cjk[hostapi::face_ui] == CjkSlotState::ExplicitNone, "host_let_go must reset cjk")
+  fka_check(cleared.length() == 1 && cleared[0] == 4, "host_let_go cleared slot 4 once, got \{cleared.length()}")
+  cleared.clear()
+  let t_after = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words("after") |> ignore }) |> ignore
+    },
+    w=160.0,
+    h=80.0,
+    keep_app_fonts=true,
+    begun=patch_spy,
+  )
+  fka_check(face_add(5, "/fonts/after-5.ttf", weight=400), "after slot 5")
+  t_let.dispose()
+  fka_check(face_given(5) && cleared.is_empty(), "late dispose after host_let_go must not clear new Tester fonts")
+  t_after.dispose()
+
+  hostapi::set_host(prev_host)
+  faces_reset()
+}

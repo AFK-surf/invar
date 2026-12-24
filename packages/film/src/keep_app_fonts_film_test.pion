@@ -1,0 +1,544 @@
+// Offscreen pixel regression tests for `keep_app_fonts`:
+// verifies fonts registered before `film::picture` / `film::preview` (slot 1, slot 4,
+// CJK companion slot, and disabled ligatures) match tree-registered renders pixel-for-pixel,
+// persist across repeated `film::picture` calls and multi-viewport/multi-theme `film::preview`,
+// and clear initially-empty slots added inside a tree on dispose.
+
+import "host"
+import "hostapi"
+import "ui"
+import "view"
+
+fn kaf_pick_family(fams_json : String, candidates : Array[String], exclude~ : String = "") -> String {
+  for cand in candidates {
+    if cand != exclude && fams_json.contains("\"" + cand + "\"") {
+      return cand
+    }
+  }
+  ""
+}
+
+fn kaf_with_native_host(body : () -> Unit) -> Unit {
+  let prev = hostapi::host()
+  hostapi::set_host(host::native_host())
+  body()
+  ui::face_set_cjk_none(hostapi::face_ui)
+  ui::face_clear(hostapi::face_ui)
+  ui::face_clear(4)
+  ui::face_clear(5)
+  hostapi::set_host(prev)
+}
+
+fn kaf_text_tree(msg : String, size : Double, setup : () -> Unit) -> (view::View) -> Unit {
+  let ink = ui::rgba(15, 23, 42, 255)
+  fn(root : view::View) {
+    setup()
+    <ui::Box in={root} fill pad={12.0} bg={ui::rgba(255, 255, 255, 255)}>
+      <ui::Text text={msg} size={size} color={ink} />
+    </ui::Box>
+  }
+}
+
+fn kaf_slot_tree(msg : String, slot : Int, size : Double, setup : () -> Unit) -> (view::View) -> Unit {
+  let ink = ui::rgba(15, 23, 42, 255)
+  fn(root : view::View) {
+    setup()
+    let _ = root.fill().pad(12.0).bg(ui::rgba(255, 255, 255, 255)).box(fn(b) {
+      let _ = b.words_face(Some(slot)).words(msg, ink=ink, look=view::WordsLook::of(size, weight=400))
+    })
+  }
+}
+
+fn kaf_pick_distinct(fams_json : String, exclude~ : String = "") -> String {
+  kaf_pick_family(
+    fams_json,
+    [
+      "Chalkduster",
+      "Marker Felt",
+      "Courier New",
+      "Georgia",
+      "DejaVu Serif",
+      "Liberation Serif",
+      "FreeSerif",
+      "DejaVu Sans Mono",
+      "Liberation Mono",
+    ],
+    exclude=exclude,
+  )
+}
+
+fn kaf_pick_cjk_or_fallback(fams_json : String, distinct : String) -> String {
+  let cjk = kaf_pick_family(fams_json, [
+    "Hiragino Sans GB",
+    "STSong",
+    "Songti SC",
+    "Noto Serif CJK SC",
+    "Noto Sans CJK SC",
+    "Droid Sans Fallback",
+  ])
+  if cjk != "" { cjk } else { distinct }
+}
+
+fn kaf_find_ligature_family(out_dir : String, fams_json : String) -> Option[String] {
+  let cands : Array[String] = [
+    "",
+    "Georgia",
+    "Palatino",
+    "Times New Roman",
+    "Helvetica Neue",
+    "DejaVu Serif",
+    "Liberation Serif",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "FreeSerif",
+    "Noto Serif",
+    "Noto Sans",
+  ]
+  for cand in cands {
+    if cand != "" && !fams_json.contains("\"" + cand + "\"") {
+      continue
+    }
+    let on_path = out_dir + "/probe_lig_on.png"
+    let off_path = out_dir + "/probe_lig_off.png"
+    let ok_on = picture(
+      kaf_text_tree("fi fl ffl", 32.0, fn() {
+        if cand != "" {
+          let _ = ui::face_add_family(hostapi::face_ui, cand)
+        }
+        ui::face_set_ligatures(hostapi::face_ui, true)
+      }),
+      path=on_path,
+      w=240.0,
+      h=80.0,
+      scale=1.0,
+      scrolls_held=false,
+      faults_held=false,
+      perf_sidecar=false,
+    )
+    let ok_off = picture(
+      kaf_text_tree("fi fl ffl", 32.0, fn() {
+        if cand != "" {
+          let _ = ui::face_add_family(hostapi::face_ui, cand)
+        }
+        ui::face_set_ligatures(hostapi::face_ui, false)
+      }),
+      path=off_path,
+      w=240.0,
+      h=80.0,
+      scale=1.0,
+      scrolls_held=false,
+      faults_held=false,
+      perf_sidecar=false,
+    )
+    if ok_on && ok_off && png_diff(on_path, off_path).0 > 0 {
+      return Some(cand)
+    }
+  }
+  Option::None
+}
+
+fn kaf_assert_pair(label : String, base_path : String, tree_path : String, main_path : String) -> Unit {
+  let (base_diff, _) = png_diff(base_path, tree_path)
+  debug_assert(base_diff > 0, "\{label}: tree render must differ from baseline (got \{base_diff} px)")
+  let (main_diff, main_max) = png_diff(main_path, tree_path)
+  debug_assert(
+    main_diff == 0 && main_max == 0,
+    "\{label}: main-registered render must match tree-registered pixel-for-pixel (diff=\{main_diff} px, max=\{main_max})",
+  )
+}
+
+test "keep_app_fonts: slot 1 (face_ui) registered before picture matches tree-registered" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let out = film_test_tmp("keep_app_fonts_slot1")
+  let distinct = kaf_pick_distinct(host::native_host().local_font_families())
+  debug_assert(distinct != "", "no distinct Latin font family installed")
+  let sample = "Hello 0123456789 AaGgQq"
+  let s1_base = out + "/s1_base.png"
+  let s1_tree = out + "/s1_tree.png"
+  let s1_main = out + "/s1_main.png"
+  debug_assert(picture(kaf_text_tree(sample, 24.0, fn() { () }), path=s1_base, w=360.0, h=80.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "s1 base")
+  debug_assert(picture(kaf_text_tree(sample, 24.0, fn() { debug_assert(ui::face_add_family(hostapi::face_ui, distinct), "s1 tree add") }), path=s1_tree, w=360.0, h=80.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "s1 tree")
+  kaf_with_native_host(fn() {
+    debug_assert(ui::face_add_family(hostapi::face_ui, distinct), "s1 main add")
+    debug_assert(picture(kaf_text_tree(sample, 24.0, fn() {
+      debug_assert(ui::face_given(hostapi::face_ui), "slot 1 (face_ui) must stay given across picture")
+    }), path=s1_main, w=360.0, h=80.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "s1 main")
+  })
+  kaf_assert_pair("slot 1 (face_ui)", s1_base, s1_tree, s1_main)
+}
+
+test "keep_app_fonts: slot 4 (words_face) registered before picture matches tree-registered" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let out = film_test_tmp("keep_app_fonts_slot4")
+  let distinct = kaf_pick_distinct(host::native_host().local_font_families())
+  debug_assert(distinct != "", "no distinct Latin font family installed")
+  let sample = "Hello 0123456789 AaGgQq"
+  let s4_base = out + "/s4_base.png"
+  let s4_tree = out + "/s4_tree.png"
+  let s4_main = out + "/s4_main.png"
+  debug_assert(picture(kaf_slot_tree(sample, 4, 24.0, fn() { () }), path=s4_base, w=360.0, h=80.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "s4 base")
+  debug_assert(picture(kaf_slot_tree(sample, 4, 24.0, fn() { debug_assert(ui::face_add_family(4, distinct), "s4 tree add") }), path=s4_tree, w=360.0, h=80.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "s4 tree")
+  kaf_with_native_host(fn() {
+    debug_assert(ui::face_add_family(4, distinct), "s4 main add")
+    debug_assert(picture(kaf_slot_tree(sample, 4, 24.0, fn() {
+      debug_assert(ui::face_given(4), "slot 4 (words_face) must stay given across picture")
+    }), path=s4_main, w=360.0, h=80.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "s4 main")
+  })
+  kaf_assert_pair("slot 4 (words_face)", s4_base, s4_tree, s4_main)
+}
+
+test "keep_app_fonts: CJK companion registered before picture matches tree-registered" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let out = film_test_tmp("keep_app_fonts_cjk")
+  let fams = host::native_host().local_font_families()
+  let distinct = kaf_pick_distinct(fams)
+  debug_assert(distinct != "", "no distinct Latin font family installed")
+  let cjk_fam = kaf_pick_cjk_or_fallback(fams, distinct)
+  debug_assert(cjk_fam != "", "no font family available for CJK companion slot")
+  let cjk_base = out + "/cjk_base.png"
+  let cjk_tree = out + "/cjk_tree.png"
+  let cjk_main = out + "/cjk_main.png"
+  let cjk_sample = "你好世界 ABC"
+  let setup_cjk = fn() {
+    debug_assert(ui::face_add_family(hostapi::face_ui_cjk, cjk_fam), "cjk add")
+    ui::face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.6, weight_off=0)
+  }
+  debug_assert(picture(kaf_text_tree(cjk_sample, 24.0, fn() { () }), path=cjk_base, w=360.0, h=90.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "cjk base")
+  debug_assert(picture(kaf_text_tree(cjk_sample, 24.0, setup_cjk), path=cjk_tree, w=360.0, h=90.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "cjk tree")
+  kaf_with_native_host(fn() {
+    setup_cjk()
+    debug_assert(picture(kaf_text_tree(cjk_sample, 24.0, fn() {
+      debug_assert(ui::face_given(hostapi::face_ui_cjk), "CJK companion slot must stay given across picture")
+    }), path=cjk_main, w=360.0, h=90.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "cjk main")
+  })
+  kaf_assert_pair("CJK companion", cjk_base, cjk_tree, cjk_main)
+}
+
+test "keep_app_fonts: disabled ligatures before picture match tree-registered" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let out = film_test_tmp("keep_app_fonts_ligatures")
+  let fams = host::native_host().local_font_families()
+  let lig_fam = match kaf_find_ligature_family(out, fams) {
+    Some(fam) => fam
+    Option::None => {
+      debug_assert(false, "no installed font family distinguishes fi/fl/ffl ligatures")
+      ""
+    }
+  }
+  let lig_base = out + "/lig_base.png"
+  let lig_tree = out + "/lig_tree.png"
+  let lig_main = out + "/lig_main.png"
+  let lig_reenable = out + "/lig_reenable.png"
+  let setup_lig_on = fn() {
+    if lig_fam != "" {
+      debug_assert(ui::face_add_family(hostapi::face_ui, lig_fam), "lig on add")
+    }
+    ui::face_set_ligatures(hostapi::face_ui, true)
+  }
+  let setup_lig_off = fn() {
+    if lig_fam != "" {
+      debug_assert(ui::face_add_family(hostapi::face_ui, lig_fam), "lig off add")
+    }
+    ui::face_set_ligatures(hostapi::face_ui, false)
+  }
+  debug_assert(picture(kaf_text_tree("fi fl ffl", 32.0, setup_lig_on), path=lig_base, w=240.0, h=80.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "lig on")
+  debug_assert(picture(kaf_text_tree("fi fl ffl", 32.0, setup_lig_off), path=lig_tree, w=240.0, h=80.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "lig off tree")
+  kaf_with_native_host(fn() {
+    setup_lig_off()
+    debug_assert(picture(kaf_text_tree("fi fl ffl", 32.0, fn() { () }), path=lig_main, w=240.0, h=80.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "lig off main")
+    // Re-enabling ligatures inside a capture only reaches the host if `faces_no_lig[face_ui]` was kept as true.
+    debug_assert(picture(kaf_text_tree("fi fl ffl", 32.0, fn() {
+      ui::face_set_ligatures(hostapi::face_ui, true)
+    }), path=lig_reenable, w=240.0, h=80.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "lig reenable")
+  })
+  kaf_assert_pair("ligatures disabled", lig_base, lig_tree, lig_main)
+  let (re_diff, re_max) = png_diff(lig_reenable, lig_base)
+  debug_assert(
+    re_diff == 0 && re_max == 0,
+    "ligatures re-enabled inside picture must match ligatures-on baseline (diff=\{re_diff} px, max=\{re_max})",
+  )
+}
+
+test "keep_app_fonts: repeated picture and multi-viewport preview keep app fonts and clear tree-only slots" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let out = film_test_tmp("keep_app_fonts_multi")
+  let fams = host::native_host().local_font_families()
+  let distinct = kaf_pick_distinct(fams)
+  let distinct2 = kaf_pick_family(fams, [
+    "Courier New",
+    "Marker Felt",
+    "Georgia",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "DejaVu Serif",
+    "Liberation Serif",
+    "FreeSerif",
+    "Chalkduster",
+  ], exclude=distinct)
+  debug_assert(distinct != "" && distinct2 != "", "need two distinct Latin font families installed")
+
+  let build_pair = fn(add_slot5 : Bool, check_entry : Bool) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      if check_entry {
+        debug_assert(ui::face_given(hostapi::face_ui), "app slot 1 must stay given")
+        debug_assert(!ui::face_given(5), "tree-only slot 5 must be cleared between captures")
+      }
+      if add_slot5 {
+        debug_assert(ui::face_add_family(5, distinct2), "register slot 5 inside tree")
+      }
+      let dark = hostapi::system_dark()
+      let bg = if dark { ui::rgba(20, 24, 32, 255) } else { ui::rgba(255, 255, 255, 255) }
+      let ink = if dark { ui::rgba(241, 245, 249, 255) } else { ui::rgba(15, 23, 42, 255) }
+      let _ = root.fill().pad(10.0).bg(bg).gap(6.0).box(fn(col) {
+        <ui::Text in={col} text="AppSlot1 0123" size={18.0} color={ink} />
+        let _ = col.box(fn(w) {
+          let _ = w.words_face(Some(5)).words("TreeSlot5 AaGg", ink=ink, look=view::WordsLook::of(18.0, weight=400))
+        })
+      })
+    }
+  }
+
+  let ref_with_5 = out + "/ref_with_5.png"
+  let ref_no_5 = out + "/ref_no_5.png"
+  debug_assert(picture(fn(root : view::View) {
+    debug_assert(ui::face_add_family(hostapi::face_ui, distinct), "ref slot 1")
+    debug_assert(ui::face_add_family(5, distinct2), "ref slot 5")
+    let ink = ui::rgba(15, 23, 42, 255)
+    let _ = root.fill().pad(10.0).bg(ui::rgba(255, 255, 255, 255)).gap(6.0).box(fn(col) {
+      <ui::Text in={col} text="AppSlot1 0123" size={18.0} color={ink} />
+      let _ = col.box(fn(w) {
+        let _ = w.words_face(Some(5)).words("TreeSlot5 AaGg", ink=ink, look=view::WordsLook::of(18.0, weight=400))
+      })
+    })
+  }, path=ref_with_5, w=240.0, h=120.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "ref with 5")
+  debug_assert(picture(fn(root : view::View) {
+    debug_assert(ui::face_add_family(hostapi::face_ui, distinct), "ref2 slot 1")
+    let ink = ui::rgba(15, 23, 42, 255)
+    let _ = root.fill().pad(10.0).bg(ui::rgba(255, 255, 255, 255)).gap(6.0).box(fn(col) {
+      <ui::Text in={col} text="AppSlot1 0123" size={18.0} color={ink} />
+      let _ = col.box(fn(w) {
+        let _ = w.words_face(Some(5)).words("TreeSlot5 AaGg", ink=ink, look=view::WordsLook::of(18.0, weight=400))
+      })
+    })
+  }, path=ref_no_5, w=240.0, h=120.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "ref no 5")
+  debug_assert(png_diff(ref_with_5, ref_no_5).0 > 0, "slot 5 must visibly change pixels")
+
+  kaf_with_native_host(fn() {
+    debug_assert(ui::face_add_family(hostapi::face_ui, distinct), "main slot 1")
+
+    // picture #1: uses app slot 1 and registers empty-before-entry slot 5 inside tree.
+    let pic1 = out + "/pic1.png"
+    debug_assert(picture(build_pair(true, true), path=pic1, w=240.0, h=120.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "pic1")
+    debug_assert(png_diff(pic1, ref_with_5) == (0, 0), "pic1 matches ref_with_5")
+
+    // picture #2: omits slot 5; app slot 1 persists and shot 1's slot 5 did not leak.
+    let pic2 = out + "/pic2.png"
+    debug_assert(picture(build_pair(false, true), path=pic2, w=240.0, h=120.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "pic2")
+    debug_assert(png_diff(pic2, ref_no_5) == (0, 0), "pic2 matches ref_no_5")
+
+    // picture #3: re-registers slot 5 after dispose cleared it.
+    let pic3 = out + "/pic3.png"
+    debug_assert(picture(build_pair(true, true), path=pic3, w=240.0, h=120.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "pic3")
+    debug_assert(png_diff(pic3, ref_with_5) == (0, 0), "pic3 matches ref_with_5")
+
+    // preview across 2 viewports x 2 themes (4 captures): slot 1 persists, slot 5 cleared every time and re-added cleanly.
+    let pv_out = out + "/preview"
+    let pv_entries = ui::ref_new(0)
+    let env = preview_map_env([
+      ("INVAR_SHOT_OUT", pv_out),
+      ("INVAR_SHOT_NAME", "fonts"),
+      ("INVAR_SHOT_SIZES", "240x120,300x140"),
+      ("INVAR_SHOT_THEMES", "light,dark"),
+      ("INVAR_SHOT_SCALE", "1"),
+      ("INVAR_SHOT_AUDIT", "0"),
+    ])
+    let rc = preview_with_env(
+      fn(root : view::View) {
+        pv_entries.v += 1
+        debug_assert(ui::face_given(hostapi::face_ui), "preview capture must keep app slot 1")
+        debug_assert(!ui::face_given(5), "preview capture must clear tree-only slot 5")
+        debug_assert(ui::face_add_family(5, distinct2), "preview re-registers slot 5")
+        let dark = hostapi::system_dark()
+        let bg = if dark { ui::rgba(20, 24, 32, 255) } else { ui::rgba(255, 255, 255, 255) }
+        let ink = if dark { ui::rgba(241, 245, 249, 255) } else { ui::rgba(15, 23, 42, 255) }
+        let _ = root.fill().pad(10.0).bg(bg).gap(6.0).box(fn(col) {
+          <ui::Text in={col} text="AppSlot1 0123" size={18.0} color={ink} />
+          let _ = col.box(fn(w) {
+            let _ = w.words_face(Some(5)).words("TreeSlot5 AaGg", ink=ink, look=view::WordsLook::of(18.0, weight=400))
+          })
+        })
+      },
+      env,
+    )
+    debug_assert(rc == 0, "preview must succeed, got \{rc}")
+    debug_assert(pv_entries.v == 4, "preview must enter tree 4 times, got \{pv_entries.v}")
+    debug_assert(png_diff(pv_out + "/fonts_240x120_light.png", ref_with_5) == (0, 0), "preview 240x120 light matches ref_with_5")
+  })
+}
+
+test "keep_app_fonts: undisposed normal Tester fonts do not leak into picture" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let out = film_test_tmp("keep_app_fonts_undisposed_normal")
+  let fams = host::native_host().local_font_families()
+  let distinct = kaf_pick_distinct(fams)
+  debug_assert(distinct != "", "no distinct Latin font family installed")
+  let cjk_fam = kaf_pick_cjk_or_fallback(fams, distinct)
+  debug_assert(cjk_fam != "", "no font family available for CJK companion slot")
+  let sample = "你好世界 Hello"
+  let clean_path = out + "/clean.png"
+  let after1_path = out + "/after1.png"
+  let after2_path = out + "/after2.png"
+  let leak_tree = fn(root : view::View) {
+    debug_assert(ui::face_add_family(4, distinct), "normal slot 4 add")
+    debug_assert(ui::face_add_family(hostapi::face_ui_cjk, cjk_fam), "normal cjk add")
+    ui::face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.6, weight_off=0)
+    let ink = ui::rgba(15, 23, 42, 255)
+    let _ = root.fill().pad(12.0).bg(ui::rgba(255, 255, 255, 255)).box(fn(col) {
+      <ui::Text in={col} text={sample} size={24.0} color={ink} />
+      let _ = col.box(fn(w) {
+        let _ = w.words_face(Some(4)).words("Slot4 AaGg", ink=ink, look=view::WordsLook::of(20.0, weight=400))
+      })
+    })
+  }
+  let clean_tree = fn(root : view::View) {
+    let ink = ui::rgba(15, 23, 42, 255)
+    let _ = root.fill().pad(12.0).bg(ui::rgba(255, 255, 255, 255)).box(fn(col) {
+      <ui::Text in={col} text={sample} size={24.0} color={ink} />
+      let _ = col.box(fn(w) {
+        let _ = w.words_face(Some(4)).words("Slot4 AaGg", ink=ink, look=view::WordsLook::of(20.0, weight=400))
+      })
+    })
+  }
+  debug_assert(picture(clean_tree, path=clean_path, w=360.0, h=110.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "clean")
+  let t_leak = ui::Tester::tree(leak_tree, w=360.0, h=110.0, corners_held=false, unnamed_press_held=false, unseen_press_held=false, effect_in_view_held=false, untracked_read_held=false, fanout_limit=0)
+  // Deliberately omit t_leak.dispose().
+  debug_assert(picture(clean_tree, path=after1_path, w=360.0, h=110.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "after1")
+  debug_assert(picture(clean_tree, path=after2_path, w=360.0, h=110.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "after2")
+  t_leak.dispose()
+  let (d1, m1) = png_diff(after1_path, clean_path)
+  let (d2, m2) = png_diff(after2_path, clean_path)
+  debug_assert(d1 == 0 && m1 == 0, "undisposed normal Tester leaked into shot 1 (diff=\{d1} px, max=\{m1})")
+  debug_assert(d2 == 0 && m2 == 0, "undisposed normal Tester leaked into shot 2 (diff=\{d2} px, max=\{m2})")
+}
+
+test "keep_app_fonts: undisposed film Tester clears tree-only slot while keeping main fonts" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let out = film_test_tmp("keep_app_fonts_undisposed_film")
+  let fams = host::native_host().local_font_families()
+  let distinct = kaf_pick_distinct(fams)
+  let distinct2 = kaf_pick_family(fams, [
+    "Courier New",
+    "Marker Felt",
+    "Georgia",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "DejaVu Serif",
+    "Liberation Serif",
+    "FreeSerif",
+    "Chalkduster",
+  ], exclude=distinct)
+  debug_assert(distinct != "" && distinct2 != "", "need two distinct Latin font families installed")
+  let ref_tree = fn(root : view::View) {
+    let ink = ui::rgba(15, 23, 42, 255)
+    let _ = root.fill().pad(10.0).bg(ui::rgba(255, 255, 255, 255)).gap(6.0).box(fn(col) {
+      <ui::Text in={col} text="AppSlot1 0123" size={18.0} color={ink} />
+      let _ = col.box(fn(w) {
+        let _ = w.words_face(Some(5)).words("TreeSlot5 AaGg", ink=ink, look=view::WordsLook::of(18.0, weight=400))
+      })
+    })
+  }
+  let ref_no_5 = out + "/ref_no_5.png"
+  let ref_with_5 = out + "/ref_with_5.png"
+  let after1 = out + "/after1.png"
+  let after2 = out + "/after2.png"
+  debug_assert(picture(fn(root : view::View) {
+    debug_assert(ui::face_add_family(hostapi::face_ui, distinct), "ref1 slot 1")
+    ref_tree(root)
+  }, path=ref_no_5, w=240.0, h=120.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "ref no 5")
+  debug_assert(picture(fn(root : view::View) {
+    debug_assert(ui::face_add_family(hostapi::face_ui, distinct), "ref2 slot 1")
+    debug_assert(ui::face_add_family(5, distinct2), "ref2 slot 5")
+    ref_tree(root)
+  }, path=ref_with_5, w=240.0, h=120.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "ref with 5")
+  debug_assert(png_diff(ref_no_5, ref_with_5).0 > 0, "slot 5 must visibly change pixels")
+  kaf_with_native_host(fn() {
+    debug_assert(ui::face_add_family(hostapi::face_ui, distinct), "main slot 1")
+    let t_film_leak = native_tester(
+      fn(root : view::View) {
+        debug_assert(ui::face_add_family(5, distinct2), "film leak slot 5")
+        ref_tree(root)
+      },
+      240.0,
+      120.0,
+      1.0,
+      Option::None,
+      false,
+      0,
+      false,
+      false,
+      0.0,
+    )
+    // Deliberately omit t_film_leak.dispose().
+    debug_assert(picture(fn(root : view::View) {
+      debug_assert(ui::face_given(hostapi::face_ui), "main slot 1 must stay given after undisposed film Tester")
+      debug_assert(!ui::face_given(5), "tree-only slot 5 from undisposed film Tester must be cleared")
+      ref_tree(root)
+    }, path=after1, w=240.0, h=120.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "after1")
+    debug_assert(picture(ref_tree, path=after2, w=240.0, h=120.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "after2")
+    t_film_leak.dispose()
+  })
+  let (d1, m1) = png_diff(after1, ref_no_5)
+  let (d2, m2) = png_diff(after2, ref_no_5)
+  debug_assert(d1 == 0 && m1 == 0, "undisposed film Tester leaked into shot 1 (diff=\{d1} px, max=\{m1})")
+  debug_assert(d2 == 0 && m2 == 0, "undisposed film Tester leaked into shot 2 (diff=\{d2} px, max=\{m2})")
+}
+
+test "keep_app_fonts: host_let_go clears prior Tester fonts before picture" {
+  debug_assert(is_supported(), "offscreen rendering must be supported")
+  let out = film_test_tmp("keep_app_fonts_host_let_go")
+  let fams = host::native_host().local_font_families()
+  let distinct = kaf_pick_distinct(fams)
+  debug_assert(distinct != "", "no distinct Latin font family installed")
+  let cjk_fam = kaf_pick_cjk_or_fallback(fams, distinct)
+  debug_assert(cjk_fam != "", "no font family available for CJK companion slot")
+  let sample = "你好世界 Hello"
+  let clean_path = out + "/clean.png"
+  let after_path = out + "/after.png"
+  let clean_tree = fn(root : view::View) {
+    let ink = ui::rgba(15, 23, 42, 255)
+    let _ = root.fill().pad(12.0).bg(ui::rgba(255, 255, 255, 255)).box(fn(col) {
+      <ui::Text in={col} text={sample} size={24.0} color={ink} />
+      let _ = col.box(fn(w) {
+        let _ = w.words_face(Some(4)).words("Slot4 AaGg", ink=ink, look=view::WordsLook::of(20.0, weight=400))
+      })
+    })
+  }
+  debug_assert(picture(clean_tree, path=clean_path, w=360.0, h=110.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "clean")
+  let t_let_go = ui::Tester::tree(
+    fn(root : view::View) {
+      debug_assert(ui::face_add_family(4, distinct), "let_go slot 4 add")
+      debug_assert(ui::face_add_family(hostapi::face_ui_cjk, cjk_fam), "let_go cjk add")
+      ui::face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.6, weight_off=0)
+      let ink = ui::rgba(15, 23, 42, 255)
+      let _ = root.fill().pad(12.0).bg(ui::rgba(255, 255, 255, 255)).box(fn(col) {
+        <ui::Text in={col} text={sample} size={24.0} color={ink} />
+        let _ = col.box(fn(w) {
+          let _ = w.words_face(Some(4)).words("Slot4 AaGg", ink=ink, look=view::WordsLook::of(20.0, weight=400))
+        })
+      })
+    },
+    w=360.0,
+    h=110.0,
+    corners_held=false,
+    unnamed_press_held=false,
+    unseen_press_held=false,
+    effect_in_view_held=false,
+    untracked_read_held=false,
+    fanout_limit=0,
+  )
+  ui::host_let_go()
+  debug_assert(picture(clean_tree, path=after_path, w=360.0, h=110.0, scale=1.0, scrolls_held=false, faults_held=false, perf_sidecar=false), "after host_let_go")
+  t_let_go.dispose()
+  let (d, m) = png_diff(after_path, clean_path)
+  debug_assert(d == 0 && m == 0, "host_let_go leaked prior Tester fonts into picture (diff=\{d} px, max=\{m})")
+}

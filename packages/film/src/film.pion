@@ -297,6 +297,7 @@ fn native_tester(
       fanout_limit=0,
       keeps_sources=keeps_sources,
       keep_glyph_atlas=keep,
+      keep_app_fonts=true,
       color_gamut_supported=p3,
       begun=run_begun,
     )
@@ -320,6 +321,7 @@ fn native_tester(
       fanout_limit=0,
       keeps_sources=keeps_sources,
       keep_glyph_atlas=keep,
+      keep_app_fonts=true,
       color_gamut_supported=p3,
       begun=run_begun,
     )
