@@ -799,6 +799,9 @@ static pthread_mutex_t layer_op_mu = PTHREAD_MUTEX_INITIALIZER;
 static MBLayerOpQueue layer_ops;
 static MBGpu3dFailTable gpu3d_fails;
 static MBGpu3dPipeTable gpu3d_pipes;
+// Layers whose last queued shader or mesh failed on the GL thread. The next write to one waits for its answer
+// (gl_sync), so the app hears "no" and takes its fallback instead of queueing it again for ever.
+static MBGpu3dFailTable layer_write_fails;
 static uint64_t fm_published_layer_seq, gl_taken_layer_seq;
 static uint64_t app_ctx_gen = 1;
 static int app_in_frame;
@@ -919,7 +922,7 @@ static int32_t gl3d_async_submit(const void *req_ptr, int32_t *err_out) {
     mb_gpu3d_pipe_clear(&gpu3d_pipes);
   } else {
     int is_work = mb_layer_op_is_3d_work(kind);
-    int was_has_3d = is_work ? mb_layer_op_has_3d_after(&layer_ops, fm_published_layer_seq) : 1;
+    int was_has_work = is_work ? mb_layer_op_has_work_after(&layer_ops, fm_published_layer_seq) : 1;
     uint64_t expect_gen = mb_layer_op_is_g3d_drop_or_reset(kind) ? 0 : app_ctx_gen;
     st = mb_layer_op_push_g3d(&layer_ops, kind, a->id, &meta, ids, data, reads_layers, expect_gen,
                               fm_published_layer_seq);
@@ -932,7 +935,7 @@ static int32_t gl3d_async_submit(const void *req_ptr, int32_t *err_out) {
         }
       }
     }
-    if (is_work && !was_has_3d && !app_in_frame && st == MB_LAYER_OP_OK) need_wake = 1;
+    if (is_work && !was_has_work && !app_in_frame && st == MB_LAYER_OP_OK) need_wake = 1;
   }
   pthread_mutex_unlock(&layer_op_mu);
   // Wake the loop both when new 3D work arrives on an idle queue and when QueueFull asks to retry.
@@ -990,8 +993,9 @@ static void gl3d_async_mark_pipes_ready(const void *req_ptr) {
 
 static void discard_context_layer_ops_keep_gen(void) {
   pthread_mutex_lock(&layer_op_mu);
-  mb_layer_op_discard_all(&layer_ops);
+  mb_layer_op_discard_stale(&layer_ops);
   mb_gpu3d_fail_clear(&gpu3d_fails);
+  mb_gpu3d_fail_clear(&layer_write_fails);
   gl_taken_layer_seq = fm_published_layer_seq = layer_ops.next_seq;
   pthread_mutex_unlock(&layer_op_mu);
 }
@@ -1000,6 +1004,7 @@ static void discard_context_layer_ops(void) {
   pthread_mutex_lock(&layer_op_mu);
   mb_layer_op_advance_ctx_gen(&layer_ops);
   mb_gpu3d_fail_clear(&gpu3d_fails);
+  mb_gpu3d_fail_clear(&layer_write_fails);
   gl_taken_layer_seq = fm_published_layer_seq = layer_ops.next_seq;
   pthread_mutex_unlock(&layer_op_mu);
 }
@@ -1019,6 +1024,33 @@ typedef struct {
   uint64_t ctx_gen;
 } MBG3dFailEvt;
 
+// (GL thread) a queued 2D shader or mesh into its layer. No Images.pump first, as gl_sync's: only an offscreen
+// render's images wait for it, and that has one thread.
+static int32_t run_layer_2d_write(const MBLayerOp *op) {
+  const MBLayer2dMeta *d = &op->d2;
+  const uint8_t *p = op->payload;
+  if (op->kind == MB_LAYER_OP_SHADER_RUN) {
+    const double *uniforms = (const double *)p;
+    const int32_t *tex_ids = d->n_tex ? (const int32_t *)(p + (size_t)d->n_uniforms * sizeof(double)) : NULL;
+    return gl_shader_run(d->shader_id, op->id, op->pw, op->ph, uniforms, d->n_uniforms, tex_ids, d->n_tex, d->flags);
+  }
+  size_t vb = (size_t)d->n_verts * 4u * sizeof(float), ib = (size_t)d->n_indices * sizeof(int32_t);
+  return gl_mesh_draw_batch(op->id, op->pw, op->ph, d->clear, (const float *)p, d->n_verts,
+                            d->n_indices ? (const int32_t *)(p + vb) : NULL, d->n_indices,
+                            d->n_cmds ? (const float *)(p + vb + ib) : NULL, d->n_cmds);
+}
+
+static void push_lost_layer(int32_t **ids, size_t *n, size_t *cap, int32_t id) {
+  if (*n == *cap) {
+    size_t nc = *cap ? *cap * 2 : 8;
+    int32_t *g = (int32_t *)realloc(*ids, nc * sizeof *g);
+    if (!g) return;
+    *ids = g;
+    *cap = nc;
+  }
+  (*ids)[(*n)++] = id;
+}
+
 static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_on_render) {
   MBLayerOp *ops;
   size_t n = 0, batch_cap = 0;
@@ -1035,6 +1067,18 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
     MBLayerOp *op = &ops[i];
     if (op->kind == MB_LAYER_OP_DESTROY) {
       gl_layer_destroy(op->id);
+      continue;
+    }
+    if (op->kind == MB_LAYER_OP_SHADER_DROP) {
+      gl_shader_destroy(op->id);
+      continue;
+    }
+    if (mb_layer_op_is_2d_write(op->kind)) {
+      if (!run_layer_2d_write(op)) {
+        op->failed = 1;
+        ok = 0;
+        push_lost_layer(&lost_layers, &lost_n, &lost_cap, op->id);
+      }
       continue;
     }
     if (mb_layer_op_is_3d(op->kind)) {
@@ -1121,12 +1165,7 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
       } else if (!r) {
         if (op->kind == MB_LAYER_OP_G3_PASS) {
           ok = 0;
-          if (lost_n == lost_cap) {
-            size_t nc = lost_cap ? lost_cap * 2 : 8;
-            int32_t *g = (int32_t *)realloc(lost_layers, nc * sizeof *g);
-            if (g) { lost_layers = g; lost_cap = nc; }
-          }
-          if (lost_n < lost_cap) lost_layers[lost_n++] = op->id;
+          push_lost_layer(&lost_layers, &lost_n, &lost_cap, op->id);
         } else {
           uint8_t rk = (op->kind == MB_LAYER_OP_G3_BUFFER || op->kind == MB_LAYER_OP_G3_UPDATE)
                            ? MB_GPU3D_RES_BUFFER
@@ -1172,6 +1211,12 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
         }
       }
     }
+  }
+  for (size_t i = 0; i < n; ++i) {
+    // (one of a context gone since: its failure says nothing of the one now)
+    if (ops[i].failed && ops[i].ctx_gen == cur_gen) mb_gpu3d_fail_record(&layer_write_fails, 0, ops[i].id, cur_gen);
+    else if (mb_layer_op_is_2d_write(ops[i].kind) || ops[i].kind == MB_LAYER_OP_DESTROY)
+      mb_gpu3d_fail_remove(&layer_write_fails, 0, ops[i].id);
   }
   mb_layer_op_free_batch_q(&layer_ops, ops, n, batch_cap);
   pthread_mutex_unlock(&layer_op_mu);
@@ -5535,24 +5580,73 @@ int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, con
 
 void mb_host_shader_destroy(int32_t id) {
   if (id <= 0) return;
+  if (!one_thread) {
+    pthread_mutex_lock(&layer_op_mu);
+    int st = mb_layer_op_push_shader_drop(&layer_ops, id, fm_published_layer_seq);
+    pthread_mutex_unlock(&layer_op_mu);
+    if (st == MB_LAYER_OP_OK) return;
+  }
   (void)gl_sync(7, id, NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+}
+
+static int layer_write_fits(int32_t pw, int32_t ph) {
+  int max_tex = atomic_load(&gl_max_tex_cached);
+  if (max_tex <= 0) max_tex = 16384;
+  return pw > 0 && ph > 0 && pw <= max_tex && ph <= max_tex;
+}
+
+// (the app's thread) A 2D shader's or mesh's write goes with the frame, between these two: `begin` takes the queue's
+// lock and says whether the write may be queued; `end` lets it go and says whether it was. One that was not (the queue
+// full, too large, or its layer's last write failed) is waited for by gl_sync, which does the queue's work first.
+static int layer_write_begin(int32_t layer_id, int *was_work) {
+  pthread_mutex_lock(&layer_op_mu);
+  *was_work = mb_layer_op_has_work_after(&layer_ops, fm_published_layer_seq);
+  return !mb_gpu3d_fail_has(&layer_write_fails, 0, layer_id);
+}
+
+static int layer_write_end(int st, int was_work) {
+  pthread_mutex_unlock(&layer_op_mu);
+  if (st != MB_LAYER_OP_OK) return 0;
+  if (!was_work && !app_in_frame) mb_host_request_frame();
+  return 1;
+}
+
+static int32_t layer_write_waited(int32_t layer_id, int32_t ok) {
+  if (ok) {
+    pthread_mutex_lock(&layer_op_mu);
+    mb_gpu3d_fail_remove(&layer_write_fails, 0, layer_id);
+    pthread_mutex_unlock(&layer_op_mu);
+  }
+  return ok;
 }
 
 int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
                            const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
                            int32_t flags) {
-  if (shader_id <= 0 || target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
+  if (shader_id <= 0 || target_layer_id <= 0 || !layer_write_fits(pw, ph)) return 0;
   MBShaderRunArgs args = {target_layer_id, pw, ph, n_uniforms, n_tex, flags, uniforms, tex_ids};
-  return gl_sync(8, shader_id, &args, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+  if (one_thread) return gl_sync(8, shader_id, &args, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+  int was_work, st = MB_LAYER_OP_FULL;
+  if (layer_write_begin(target_layer_id, &was_work))
+    st = mb_layer_op_push_shader_run(&layer_ops, shader_id, target_layer_id, pw, ph, uniforms, n_uniforms, tex_ids,
+                                     n_tex, flags, fm_published_layer_seq);
+  if (layer_write_end(st, was_work)) return 1;
+  return layer_write_waited(target_layer_id, gl_sync(8, shader_id, &args, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL));
 }
 
 int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t ph, int32_t clear,
                                 const float *verts, int32_t n_verts,
                                 const int32_t *indices, int32_t n_indices,
                                 const float *cmds, int32_t n_cmds) {
-  if (target_layer_id <= 0 || pw <= 0 || ph <= 0) return 0;
+  if (target_layer_id <= 0 || !layer_write_fits(pw, ph)) return 0;
   MBMeshDrawArgs args = {pw, ph, clear, n_verts, n_indices, n_cmds, verts, indices, cmds};
-  return gl_sync(10, target_layer_id, &args, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+  if (one_thread) return gl_sync(10, target_layer_id, &args, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+  int was_work, st = MB_LAYER_OP_FULL;
+  if (layer_write_begin(target_layer_id, &was_work))
+    st = mb_layer_op_push_mesh(&layer_ops, target_layer_id, pw, ph, clear, verts, n_verts, indices, n_indices, cmds,
+                               n_cmds, fm_published_layer_seq);
+  if (layer_write_end(st, was_work)) return 1;
+  return layer_write_waited(target_layer_id, gl_sync(10, target_layer_id, &args, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL));
 }
 
 static double android_mic_now_ms(void) {

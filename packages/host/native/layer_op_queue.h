@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Limits for the Android two-thread async layer & 3D command queue.
+// Limits for the Android two-thread async layer, 2D shader/mesh & 3D command queue.
 #define MB_LAYER_OP_MAX_SINGLE_BYTES (16u * 1024u * 1024u)
 #define MB_LAYER_OP_MAX_QUEUE_BYTES  (32u * 1024u * 1024u)
 #define MB_LAYER_OP_MAX_QUEUE_OPS    4096u
@@ -46,6 +46,9 @@ enum {
   MB_LAYER_OP_G3_DROP_SAMPLER = 11,
   MB_LAYER_OP_G3_DROP_PIPE = 12,
   MB_LAYER_OP_G3_RESET = 13,
+  MB_LAYER_OP_SHADER_RUN = 14,   // a custom shader into layer `id`
+  MB_LAYER_OP_MESH = 15,         // a mesh batch into layer `id`
+  MB_LAYER_OP_SHADER_DROP = 16,  // shader `id` let go
 };
 
 static inline int mb_layer_op_is_3d_work(int kind) {
@@ -55,6 +58,19 @@ static inline int mb_layer_op_is_3d_work(int kind) {
 static inline int mb_layer_op_is_3d(int kind) {
   return kind >= MB_LAYER_OP_G3_BUFFER && kind <= MB_LAYER_OP_G3_RESET;
 }
+
+// A 2D shader's or mesh's write into a layer, sampling others.
+static inline int mb_layer_op_is_2d_write(int kind) {
+  return kind == MB_LAYER_OP_SHADER_RUN || kind == MB_LAYER_OP_MESH;
+}
+
+// What is handed over even with no new frame of the app's.
+static inline int mb_layer_op_is_work(int kind) {
+  return mb_layer_op_is_3d_work(kind) || mb_layer_op_is_2d_write(kind);
+}
+
+// All but RENDER and DESTROY: done in order, and no RENDER before one is dropped for a RENDER after it.
+static inline int mb_layer_op_is_barrier(int kind) { return kind > MB_LAYER_OP_DESTROY; }
 
 static inline int mb_layer_op_is_g3d_drop_or_reset(int kind) {
   return kind >= MB_LAYER_OP_G3_DROP_BUFFER && kind <= MB_LAYER_OP_G3_RESET;
@@ -67,6 +83,17 @@ typedef struct {
   size_t ids_bytes;
   size_t data_bytes;
 } MBG3dOpMeta;
+
+// Payload: SHADER_RUN's uniforms then texture ids; MESH's vertices, indices, commands.
+typedef struct {
+  int32_t shader_id, flags, n_uniforms, n_tex;
+  int32_t clear, n_verts, n_indices, n_cmds;
+} MBLayer2dMeta;
+
+typedef struct {
+  const void *data;
+  size_t bytes;
+} MBLayerPart;
 
 typedef struct MBLayerArena {
   uint8_t *buf;
@@ -85,9 +112,11 @@ typedef struct {
   size_t payload_len;
   MBLayerArena *arena;
   MBG3dOpMeta g3;
+  MBLayer2dMeta d2;
   uint64_t seq;
   uint64_t ctx_gen;
   uint8_t reads_layers;
+  uint8_t failed;  // set by the GL thread as it drains
 } MBLayerOp;
 
 typedef struct {
@@ -221,6 +250,26 @@ static inline void mb_layer_op_discard_all(MBLayerOpQueue *q) {
   }
 }
 
+// As discard_all, for a GL context gone or a frame let go, but keeps SHADER_DROPs: a shader's source outlives its
+// context, so one never let go would be kept for good.
+static inline void mb_layer_op_discard_stale(MBLayerOpQueue *q) {
+  size_t kept = 0;
+  for (size_t i = 0; i < q->n; ++i) {
+    if (q->ops[i].kind == MB_LAYER_OP_SHADER_DROP) q->ops[kept++] = q->ops[i];
+    else mb_layer_op_release_payload(q, &q->ops[i]);
+  }
+  q->n = kept;
+  if (!kept) {
+    mb_layer_op_discard_all(q);
+    return;
+  }
+  q->queued_bytes = 0;
+  if (q->active_arena) {
+    mb_layer_arena_put(q, q->active_arena);
+    q->active_arena = NULL;
+  }
+}
+
 static inline void mb_layer_op_destroy_pools(MBLayerOpQueue *q) {
   mb_layer_op_discard_all(q);
   for (int i = 0; i < q->arena_pool_n; ++i) {
@@ -246,8 +295,9 @@ static inline void mb_layer_op_seal_frame(MBLayerOpQueue *q) {
 
 static inline uint64_t mb_layer_op_advance_ctx_gen(MBLayerOpQueue *q) {
   mb_layer_op_ensure_ctx_gen(q);
-  mb_layer_op_discard_all(q);
+  mb_layer_op_discard_stale(q);
   if (q->ctx_gen < UINT64_MAX) q->ctx_gen++;
+  for (size_t i = 0; i < q->n; ++i) q->ops[i].ctx_gen = q->ctx_gen;
   return q->ctx_gen;
 }
 
@@ -261,20 +311,20 @@ static inline int mb_layer_op_has_render_after(const MBLayerOpQueue *q, uint64_t
   return 0;
 }
 
-static inline int mb_layer_op_has_3d_after(const MBLayerOpQueue *q, uint64_t seq) {
+static inline int mb_layer_op_has_work_after(const MBLayerOpQueue *q, uint64_t seq) {
   for (size_t i = q->n; i && q->ops[i - 1].seq > seq; --i)
-    if (mb_layer_op_is_3d_work(q->ops[i - 1].kind)) return 1;
+    if (mb_layer_op_is_work(q->ops[i - 1].kind)) return 1;
   return 0;
 }
 
 static inline int mb_layer_op_append(MBLayerOpQueue *q, MBLayerOp op, uint64_t published_seq) {
   mb_layer_op_ensure_ctx_gen(q);
   if (q->next_seq == UINT64_MAX) return 0;
-  // Only legacy 2D full-overwrite RENDER ops coalesce. Any 3D op or reader is a strict barrier.
+  // Only legacy 2D full-overwrite RENDER ops coalesce. Any later kind or reader is a strict barrier.
   if (op.kind == MB_LAYER_OP_RENDER || op.kind == MB_LAYER_OP_DESTROY) {
     for (size_t i = q->n; i && q->ops[i - 1].seq > published_seq; --i) {
       MBLayerOp *prev = &q->ops[i - 1];
-      if (mb_layer_op_is_3d(prev->kind) || prev->reads_layers) break;
+      if (mb_layer_op_is_barrier(prev->kind) || prev->reads_layers) break;
       if (prev->kind != MB_LAYER_OP_RENDER) continue;
       if (prev->id != op.id) continue;
       if (q->queued_bytes >= prev->payload_len) q->queued_bytes -= prev->payload_len;
@@ -386,22 +436,17 @@ static inline int mb_layer_op_push_destroy(MBLayerOpQueue *q, int32_t id, uint64
   return mb_layer_op_append(q, op, published_seq);
 }
 
-static inline int mb_layer_op_push_g3d(MBLayerOpQueue *q, int kind, int32_t id, const MBG3dOpMeta *meta,
-                                       const int32_t *ids, const uint8_t *data,
-                                       uint8_t reads_layers, uint64_t expected_ctx_gen,
-                                       uint64_t published_seq) {
-  mb_layer_op_ensure_ctx_gen(q);
-  if (!mb_layer_op_is_3d(kind)) return MB_LAYER_OP_INVALID;
-  if (expected_ctx_gen && expected_ctx_gen != q->ctx_gen) return MB_LAYER_OP_LOST;
-
-  size_t ids_bytes = meta ? meta->ids_bytes : 0;
-  size_t data_bytes = meta ? meta->data_bytes : 0;
-  if ((ids_bytes > 0 && !ids) || (data_bytes > 0 && !data)) return MB_LAYER_OP_INVALID;
-  if (ids_bytes > SIZE_MAX - data_bytes) return MB_LAYER_OP_INVALID;
-  size_t total = ids_bytes + data_bytes;
+// `op` queued with its payload copied, `parts` one after another. `capped`: refused once the queue is full.
+static inline int mb_layer_op_push_parts(MBLayerOpQueue *q, MBLayerOp op, const MBLayerPart *parts, int n_parts,
+                                         int capped, uint64_t published_seq) {
+  size_t total = 0;
+  for (int i = 0; i < n_parts; ++i) {
+    if (parts[i].bytes > 0 && !parts[i].data) return MB_LAYER_OP_INVALID;
+    if (parts[i].bytes > SIZE_MAX - total) return MB_LAYER_OP_INVALID;
+    total += parts[i].bytes;
+  }
   if (total > MB_LAYER_OP_MAX_SINGLE_BYTES) return MB_LAYER_OP_TOO_LARGE;
-
-  if (!mb_layer_op_is_g3d_drop_or_reset(kind)) {
+  if (capped) {
     if (q->n >= MB_LAYER_OP_MAX_QUEUE_OPS) return MB_LAYER_OP_FULL;
     if (total > MB_LAYER_OP_MAX_QUEUE_BYTES - (q->queued_bytes < MB_LAYER_OP_MAX_QUEUE_BYTES
                                                    ? q->queued_bytes
@@ -409,24 +454,92 @@ static inline int mb_layer_op_push_g3d(MBLayerOpQueue *q, int kind, int32_t id, 
       return MB_LAYER_OP_FULL;
     }
   }
-
-  MBLayerOp op = {0};
-  op.kind = kind;
-  op.id = id;
   op.ctx_gen = q->ctx_gen;
-  op.reads_layers = reads_layers;
-  if (meta) op.g3 = *meta;
   if (total > 0) {
     uint8_t *p = mb_layer_queue_alloc_bytes(q, total, &op.arena);
     if (!p) return MB_LAYER_OP_FULL;
-    if (ids_bytes > 0 && ids) memcpy(p, ids, ids_bytes);
-    if (data_bytes > 0 && data) memcpy(p + ids_bytes, data, data_bytes);
     op.payload = p;
     op.payload_len = total;
+    for (int i = 0; i < n_parts; ++i) {
+      if (parts[i].bytes > 0) memcpy(p, parts[i].data, parts[i].bytes);
+      p += parts[i].bytes;
+    }
   }
   if (mb_layer_op_append(q, op, published_seq)) return MB_LAYER_OP_OK;
   mb_layer_op_release_payload(q, &op);
   return MB_LAYER_OP_FULL;
+}
+
+static inline int mb_layer_op_push_g3d(MBLayerOpQueue *q, int kind, int32_t id, const MBG3dOpMeta *meta,
+                                       const int32_t *ids, const uint8_t *data,
+                                       uint8_t reads_layers, uint64_t expected_ctx_gen,
+                                       uint64_t published_seq) {
+  mb_layer_op_ensure_ctx_gen(q);
+  if (!mb_layer_op_is_3d(kind)) return MB_LAYER_OP_INVALID;
+  if (expected_ctx_gen && expected_ctx_gen != q->ctx_gen) return MB_LAYER_OP_LOST;
+  MBLayerOp op = {0};
+  op.kind = kind;
+  op.id = id;
+  op.reads_layers = reads_layers;
+  if (meta) op.g3 = *meta;
+  const MBLayerPart parts[2] = {{ids, op.g3.ids_bytes}, {data, op.g3.data_bytes}};
+  return mb_layer_op_push_parts(q, op, parts, 2, !mb_layer_op_is_g3d_drop_or_reset(kind), published_seq);
+}
+
+// At most 64 uniforms and 4 textures are taken, as gl_shader_run does.
+static inline int mb_layer_op_push_shader_run(MBLayerOpQueue *q, int32_t shader_id, int32_t target_layer_id,
+                                              int32_t pw, int32_t ph, const double *uniforms, int32_t n_uniforms,
+                                              const int32_t *tex_ids, int32_t n_tex, int32_t flags,
+                                              uint64_t published_seq) {
+  mb_layer_op_ensure_ctx_gen(q);
+  if (n_uniforms < 0 || n_tex < 0) return MB_LAYER_OP_INVALID;
+  MBLayerOp op = {0};
+  op.kind = MB_LAYER_OP_SHADER_RUN;
+  op.id = target_layer_id;
+  op.pw = pw;
+  op.ph = ph;
+  op.reads_layers = 1;
+  op.d2.shader_id = shader_id;
+  op.d2.flags = flags;
+  op.d2.n_uniforms = n_uniforms > 64 ? 64 : n_uniforms;
+  op.d2.n_tex = n_tex > 4 ? 4 : n_tex;
+  const MBLayerPart parts[2] = {{uniforms, (size_t)op.d2.n_uniforms * sizeof(double)},
+                                {tex_ids, (size_t)op.d2.n_tex * sizeof(int32_t)}};
+  return mb_layer_op_push_parts(q, op, parts, 2, 1, published_seq);
+}
+
+// 4 floats a vertex, 24 a command (gl_mesh_draw_batch).
+static inline int mb_layer_op_push_mesh(MBLayerOpQueue *q, int32_t target_layer_id, int32_t pw, int32_t ph,
+                                        int32_t clear, const float *verts, int32_t n_verts, const int32_t *indices,
+                                        int32_t n_indices, const float *cmds, int32_t n_cmds,
+                                        uint64_t published_seq) {
+  mb_layer_op_ensure_ctx_gen(q);
+  if (n_verts < 0 || n_indices < 0 || n_cmds < 0) return MB_LAYER_OP_INVALID;
+  if ((size_t)n_verts > MB_LAYER_OP_MAX_SINGLE_BYTES / (4u * sizeof(float)) ||
+      (size_t)n_indices > MB_LAYER_OP_MAX_SINGLE_BYTES / sizeof(int32_t) ||
+      (size_t)n_cmds > MB_LAYER_OP_MAX_SINGLE_BYTES / (24u * sizeof(float))) return MB_LAYER_OP_TOO_LARGE;
+  MBLayerOp op = {0};
+  op.kind = MB_LAYER_OP_MESH;
+  op.id = target_layer_id;
+  op.pw = pw;
+  op.ph = ph;
+  op.reads_layers = 1;
+  op.d2.clear = clear;
+  op.d2.n_verts = n_verts;
+  op.d2.n_indices = n_indices;
+  op.d2.n_cmds = n_cmds;
+  const MBLayerPart parts[3] = {{verts, (size_t)n_verts * 4u * sizeof(float)},
+                                {indices, (size_t)n_indices * sizeof(int32_t)},
+                                {cmds, (size_t)n_cmds * 24u * sizeof(float)}};
+  return mb_layer_op_push_parts(q, op, parts, 3, 1, published_seq);
+}
+
+static inline int mb_layer_op_push_shader_drop(MBLayerOpQueue *q, int32_t shader_id, uint64_t published_seq) {
+  mb_layer_op_ensure_ctx_gen(q);
+  MBLayerOp op = {0};
+  op.kind = MB_LAYER_OP_SHADER_DROP;
+  op.id = shader_id;
+  return mb_layer_op_push_parts(q, op, NULL, 0, 0, published_seq);
 }
 
 // Atomically adopts the current context generation (after old handles were marked dead and before
@@ -442,16 +555,16 @@ static inline int mb_layer_op_reset_adopt_gen(MBLayerOpQueue *q, uint64_t *app_c
 // when has_frame == 0 (e.g. idle resource preloading where fm_publish() returns 0).
 static inline int mb_layer_op_publish_step(MBLayerOpQueue *q, int has_frame,
                                            uint64_t *published_seq, int *last_pub_had_3d) {
-  int has_3d = mb_layer_op_has_3d_after(q, *published_seq);
-  if (!has_frame && !has_3d) return 0;
-  if (last_pub_had_3d) *last_pub_had_3d = has_3d;
+  int has_work = mb_layer_op_has_work_after(q, *published_seq);
+  if (!has_frame && !has_work) return 0;
+  if (last_pub_had_3d) *last_pub_had_3d = has_work;  // (2D shaders and meshes count too)
   mb_layer_op_seal_frame(q);
   *published_seq = q->next_seq;
   return 1;
 }
 
 // Frame-take boundary shared by Native_take and unit tests: advances taken_seq for an ops-only
-// handoff when shown == 1 so Native.draw drains queued 3D ops even with no new 2D frame.
+// handoff when shown == 1 so Native.draw drains queued work even with no new 2D frame.
 static inline int mb_layer_op_take_step(int has_frame, int shown, uint64_t *taken_seq,
                                         uint64_t published_seq, int *out_ops_only) {
   int has_ops = (*taken_seq < published_seq);
@@ -488,7 +601,7 @@ static inline MBLayerOp *mb_layer_batch_take(MBLayerOpQueue *q, size_t need, siz
 }
 
 // The GL thread may skip published frames. Coalesce only legacy 2D RENDER ops within the prefix
-// whose glyphs have been uploaded; 3D ops are strict FIFO barriers and never dropped.
+// whose glyphs have been uploaded; every later kind is a strict FIFO barrier and never dropped.
 static inline int mb_layer_op_take_up_to_cap(MBLayerOpQueue *q, uint64_t max_seq,
                                              MBLayerOp **out_ops, size_t *out_n, size_t *out_cap) {
   *out_ops = NULL;
@@ -527,7 +640,7 @@ static inline int mb_layer_op_take_up_to_cap(MBLayerOpQueue *q, uint64_t max_seq
     }
     if (op.kind == MB_LAYER_OP_RENDER) {
       size_t j = first;
-      while (j < n && batch[j].id != op.id && !batch[j].reads_layers && !mb_layer_op_is_3d(batch[j].kind)) ++j;
+      while (j < n && batch[j].id != op.id && !batch[j].reads_layers && !mb_layer_op_is_barrier(batch[j].kind)) ++j;
       if (j < n && batch[j].kind <= MB_LAYER_OP_DESTROY && batch[j].id == op.id) {
         mb_layer_op_release_payload(q, &op);
         continue;
@@ -636,6 +749,16 @@ static inline void mb_gpu3d_fail_remove(MBGpu3dFailTable *t, uint8_t kind, int32
     }
     idx = (idx + 1u) & mask;
   }
+}
+
+static inline int mb_gpu3d_fail_has(const MBGpu3dFailTable *t, uint8_t kind, int32_t id) {
+  if (!t->slots || !t->count || id <= 0) return 0;
+  size_t mask = t->cap - 1u;
+  size_t idx = (size_t)mb_gpu3d_fail_hash(kind, id) & mask;
+  for (; t->slots[idx].state != 0; idx = (idx + 1u) & mask) {
+    if (t->slots[idx].state == 1 && t->slots[idx].kind == kind && t->slots[idx].id == id) return 1;
+  }
+  return 0;
 }
 
 static inline void mb_gpu3d_fail_clear(MBGpu3dFailTable *t) {

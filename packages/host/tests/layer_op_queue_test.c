@@ -148,9 +148,9 @@ static void test_g3d_fifo_deep_copy_and_barrier(void) {
   MBG3dOpMeta meta = {.usage = 0, .data_bytes = sizeof buf_data};
   // 2D render followed by 3D ops and another 2D render on same layer: 3D ops act as strict barriers.
   render(&q, 1, 10, 0);
-  assert(!mb_layer_op_has_3d_after(&q, 0));
+  assert(!mb_layer_op_has_work_after(&q, 0));
   assert(mb_layer_op_push_g3d(&q, MB_LAYER_OP_G3_BUFFER, 10, &meta, NULL, buf_data, 0, 1, 0) == MB_LAYER_OP_OK);
-  assert(mb_layer_op_has_3d_after(&q, 0));
+  assert(mb_layer_op_has_work_after(&q, 0));
   memset(buf_data, 0x00, sizeof buf_data);  // mutate caller memory immediately after push
   uint8_t upd_data[16];
   memset(upd_data, 0xCD, sizeof upd_data);
@@ -166,7 +166,7 @@ static void test_g3d_fifo_deep_copy_and_barrier(void) {
   uint64_t pub = q.next_seq;
   assert(mb_layer_op_push_g3d(&q, MB_LAYER_OP_G3_DROP_BUFFER, 10, NULL, NULL, NULL, 0, 0, pub) == MB_LAYER_OP_OK);
   // Destroy-only frames do NOT count as 3D work for backlog throttling.
-  assert(!mb_layer_op_has_3d_after(&q, pub));
+  assert(!mb_layer_op_has_work_after(&q, pub));
 
   MBLayerOp *batch = NULL;
   size_t n = 0, cap = 0;
@@ -482,9 +482,9 @@ static void test_g3d_ops_only_publish_and_take(void) {
   assert(!mb_layer_op_publish_step(&q, 0, &pub, &last_had_3d));
 
   // First 3D work op flips unpublished 3D state 0 -> 1 (single wake); second stays 1 (no extra wake).
-  int was1 = mb_layer_op_has_3d_after(&q, pub);
+  int was1 = mb_layer_op_has_work_after(&q, pub);
   assert(mb_layer_op_push_g3d(&q, MB_LAYER_OP_G3_BUFFER, 10, &m, NULL, d, 0, 1, pub) == MB_LAYER_OP_OK);
-  int was2 = mb_layer_op_has_3d_after(&q, pub);
+  int was2 = mb_layer_op_has_work_after(&q, pub);
   assert(mb_layer_op_push_g3d(&q, MB_LAYER_OP_G3_TEXTURE, 11, &m, NULL, d, 0, 1, pub) == MB_LAYER_OP_OK);
   assert(!was1 && was2);
 
@@ -506,6 +506,70 @@ static void test_g3d_ops_only_publish_and_take(void) {
   mb_layer_op_destroy_pools(&q);
 }
 
+// 2D shader runs, mesh batches and shader drops: in order with the layers they read and write, their arrays copied.
+static void test_2d_writes(void) {
+  MBLayerOpQueue q = {0};
+  uint64_t pub = 0, taken = 0;
+  int had_work = 0, ops_only = 0;
+  double uniforms[70];
+  for (int i = 0; i < 70; ++i) uniforms[i] = i + 0.5;
+  int32_t tex[6] = {11, 12, 13, 14, 15, 16};
+  float verts[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+  int32_t indices[3] = {0, 1, 0};
+  float cmds[24] = {9};
+
+  // Layer 1 is rendered, read by a shader, and rendered again: neither render may go.
+  render(&q, 1, 10, pub);
+  assert(mb_layer_op_push_shader_run(&q, 5, 2, 30, 20, uniforms, 70, tex, 6, 3, pub) == MB_LAYER_OP_OK);
+  render(&q, 1, 20, pub);
+  assert(mb_layer_op_push_mesh(&q, 2, 30, 20, 1, verts, 2, indices, 3, cmds, 1, pub) == MB_LAYER_OP_OK);
+  assert(mb_layer_op_push_shader_drop(&q, 5, pub) == MB_LAYER_OP_OK);
+  assert(q.n == 5);
+  memset(uniforms, 0, sizeof uniforms);
+  memset(tex, 0, sizeof tex);
+  memset(verts, 0, sizeof verts);
+  memset(indices, 0, sizeof indices);
+  memset(cmds, 0, sizeof cmds);
+  // Handed over with no new frame of the app's; one published and never drawn is still there for the next.
+  assert(mb_layer_op_publish_step(&q, 0, &pub, &had_work) && had_work == 1);
+  render(&q, 1, 30, pub);
+  assert(mb_layer_op_publish_step(&q, 1, &pub, &had_work) && had_work == 0);
+  assert(mb_layer_op_take_step(0, 1, &taken, pub, &ops_only) && ops_only == 1);
+  MBLayerOp *b = take(&q, taken, 6);
+  assert(b[0].kind == MB_LAYER_OP_RENDER && b[0].inst_copy[0] == 10);
+  assert(b[1].kind == MB_LAYER_OP_SHADER_RUN && b[1].id == 2 && b[1].pw == 30 && b[1].ph == 20);
+  assert(b[1].d2.shader_id == 5 && b[1].d2.flags == 3 && b[1].d2.n_uniforms == 64 && b[1].d2.n_tex == 4);
+  assert(((uintptr_t)b[1].payload & 7u) == 0);
+  assert(((double *)b[1].payload)[0] == 0.5 && ((double *)b[1].payload)[63] == 63.5);
+  assert(((int32_t *)(b[1].payload + 64 * sizeof(double)))[3] == 14);
+  assert(b[2].kind == MB_LAYER_OP_RENDER && b[2].inst_copy[0] == 20);
+  assert(b[3].kind == MB_LAYER_OP_MESH && b[3].id == 2 && b[3].d2.clear == 1 && b[3].d2.n_cmds == 1);
+  assert(((float *)b[3].payload)[7] == 8 && ((int32_t *)(b[3].payload + 32))[1] == 1);
+  assert(((float *)(b[3].payload + 32 + 12))[0] == 9);
+  assert(b[4].kind == MB_LAYER_OP_SHADER_DROP && b[4].id == 5);
+  assert(b[5].kind == MB_LAYER_OP_RENDER && b[5].inst_copy[0] == 30);
+  mb_layer_op_free_batch(b, 6);
+
+  assert(mb_layer_op_push_shader_run(&q, 5, 2, 1, 1, NULL, 1, NULL, 0, 0, pub) == MB_LAYER_OP_INVALID);
+  assert(mb_layer_op_push_shader_run(&q, 5, 2, 1, 1, NULL, -1, NULL, 0, 0, pub) == MB_LAYER_OP_INVALID);
+  assert(mb_layer_op_push_mesh(&q, 2, 1, 1, 0, verts, INT32_MAX, NULL, 0, NULL, 0, pub) == MB_LAYER_OP_TOO_LARGE);
+  assert(!q.n);
+
+  // Full: writes are refused, a drop is not. The context gone: only the drop stays, for the context after it.
+  while (q.n < MB_LAYER_OP_MAX_QUEUE_OPS)
+    assert(mb_layer_op_push_shader_run(&q, 5, 2, 1, 1, NULL, 0, NULL, 0, 0, pub) == MB_LAYER_OP_OK);
+  assert(mb_layer_op_push_shader_run(&q, 5, 2, 1, 1, NULL, 0, NULL, 0, 0, pub) == MB_LAYER_OP_FULL);
+  assert(mb_layer_op_push_mesh(&q, 2, 1, 1, 1, NULL, 0, NULL, 0, NULL, 0, pub) == MB_LAYER_OP_FULL);
+  assert(mb_layer_op_push_shader_drop(&q, 6, pub) == MB_LAYER_OP_OK);
+  mb_layer_op_advance_ctx_gen(&q);
+  mb_layer_op_discard_stale(&q);
+  assert(q.n == 1 && q.queued_bytes == 0);
+  b = take(&q, UINT64_MAX, 1);
+  assert(b[0].kind == MB_LAYER_OP_SHADER_DROP && b[0].id == 6);
+  mb_layer_op_free_batch(b, 1);
+  mb_layer_op_destroy_pools(&q);
+}
+
 int main(void) {
   test_sequence_exhaustion();
   test_layer_reads();
@@ -520,6 +584,7 @@ int main(void) {
   test_g3d_ctx_gen_discard_and_reject();
   test_g3d_recreate_epoch_and_double_recreate();
   test_g3d_ops_only_publish_and_take();
+  test_2d_writes();
   test_gpu3d_fail_table();
   test_gpu3d_pipe_table();
   MBLayerOpQueue q = {0};
