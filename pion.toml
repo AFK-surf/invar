@@ -164,3 +164,8 @@ url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.6
 dmath_pkg = { package = "dmath", git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }
 ordered_collections = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "ordered_collections-v0.4.4", subdir = "packages/ordered_collections" }
 utf16_pkg = { package = "utf16", git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.1", subdir = "packages/utf16" }
+
+# External packages whose C code this workspace compiles and links: `crypto_accel` (through `crypto`) and `gpu`.
+# Newer Pion releases refuse native code from any other git dependency (`E_EXTERNAL_NATIVE_DENIED`).
+[native]
+allow_deps = ["crypto_accel", "gpu"]
