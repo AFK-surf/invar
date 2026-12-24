@@ -6321,6 +6321,27 @@ fn break_text_lines(
 }
 
 ///|
+/// How narrow shaped words may be laid out with none of them cut: the widest of what lies between two places their lines
+/// may break (UAX #14, as break_text_lines breaks them), the blanks a piece ends in left out, and the room a line's end
+/// leaves out of its last cluster (Shaped's trail): a browser's min-content (words in pieces: rich_least_w).
+fn words_least_w(s : Shaped, text : String) -> Double {
+  let brk = s.breaks(text)
+  let mut widest = 0.0
+  let mut x = 0.0
+  for i in 0..<s.count() {
+    if brk[i] != 0 {
+      x = 0.0
+    }
+    x = x + s.adv[i]
+    let c = s.cu_at(i)
+    if c != 32 && !is_nl(c) {
+      widest = dmax(widest, x - s.trail_at(i))
+    }
+  }
+  widest
+}
+
+///|
 /// Both measurement and balancing use the same break decisions. A width probe only counts lines.
 /// A cluster fits on its line where it would without the room a line's end leaves out of it (Shaped's trail: CSS Text
 /// 4's allow-end); a wrapped line starting with an opening mark leaves out its empty first half (space-first); a line

@@ -113,6 +113,7 @@ pub struct RichPrewarmSpec {
   line : Double
   trim : Bool
   wrap : Bool
+  balance : Bool
   code_bg : Int64
   code_scale : Double
   spacing : Double
@@ -144,6 +145,7 @@ pub fn RichPrewarmSpec::new(
   line~ : Double = 0.0,
   trim~ : Bool = false,
   wrap~ : Bool = true,
+  balance~ : Bool = false,
   code_bg~ : Int64 = 0x7676801FL,
   code_scale~ : Double = 0.9,
   spacing~ : Double = 0.0,
@@ -161,6 +163,7 @@ pub fn RichPrewarmSpec::new(
     line,
     trim,
     wrap,
+    balance,
     code_bg,
     code_scale,
     spacing,
@@ -208,6 +211,7 @@ pub fn RichPrewarmSpec::of_words(
     line: r.line,
     trim: r.trim,
     wrap: r.wrap,
+    balance: r.balance,
     code_bg: r.code_bg,
     code_scale: r.code_scale,
     spacing: r.spacing,
@@ -236,6 +240,7 @@ fn RichPrewarmSpec::rich(self : RichPrewarmSpec) -> Rich {
     line: self.line,
     trim: self.trim,
     wrap: self.wrap,
+    balance: self.balance,
     link_color: 0x0A84FFFFL,
     pressed_bg: 0x0A84FF29L,
     code_color: 0L,

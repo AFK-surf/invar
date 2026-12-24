@@ -59,28 +59,29 @@ fn Node::text_layout(self : Node, max_w : Double) -> TextLayout {
 ///|
 /// Words `tl` laid out greedily (`laid`: them in a width) laid out again in the narrowest width found that keeps as many
 /// lines (CSS's text-wrap: balance): halving the range between a low bound (the widest line now over the number of
-/// lines, no wider than any width that many lines need) and the widest line now, to within half a pixel, `balance_steps`
-/// at most. Their lines come out more even, a short last one drawn in toward the others; a word longer than a line or a
-/// line break said in the words may still leave one short. On one line, as they are.
+/// lines, no wider than any width that many lines need, nor narrower than their longest word: words_least_w, so that
+/// none is cut to even the lines) and the widest line now, to within half a pixel, `balance_steps` at most. Their lines
+/// come out more even, a short last one drawn in toward the others; a word nearly as long as a line or a line break said
+/// in the words may still leave one short, and words one of which is cut in this width already stay as they are. On one
+/// line, as they are.
 fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
   let lines = tl.line_count()
   if lines < 2 {
     return tl
   }
-  let mut lo = tl.w / lines.to_double()
+  // (its soft breaks asked for as its longest word is: a paragraph with only hard breaks may not have needed them yet)
+  let mut lo = dmax(tl.w / lines.to_double(), words_least_w(tl.shaped, tl.text()))
   let mut hi = tl.w
-  // A paragraph with only hard breaks may not have needed its soft break table yet.
-  tl.shaped.breaks(tl.text())
   let set : Array[WordsSet] = []
   for _ in 0..<balance_steps {
+    if hi - lo < 0.5 {
+      break
+    }
     let mid = (lo + hi) / 2.0
     if count_text_lines(tl.shaped, tl.text(), mid, 0.0, set) == lines {
       hi = mid
     } else {
       lo = mid
-    }
-    if hi - lo < 0.5 {
-      break
     }
   }
   if hi < tl.w { laid(hi) } else { tl }

@@ -35,6 +35,8 @@ struct Rich {
   line : Double
   trim : Bool
   wrap : Bool
+  // (wrapped, its lines evened as plain words' are: rich_balanced)
+  balance : Bool
   link_color : Int64
   pressed_bg : Int64
   code_color : Int64
@@ -857,6 +859,7 @@ fn layout_rich(r : Rich, max_w : Double) -> RichLayout {
     }
   }
   let lay = rich_lines(r, k.prep, max_w)
+  let lay = if r.balance && r.wrap { rich_balanced(r, k.prep, lay) } else { lay }
   // (its glyphs not drawn yet, at the phases its lines put them at: drawn ahead so, text.pion glyphs_ahead)
   let complete = laid_ahead_rich(lay.keys, lay.xs, lay.pre)
   collections::arr_insert(k.lays, 0, KeptRichLay::{
@@ -888,7 +891,7 @@ fn rich_kept_of(r : Rich) -> RichKept {
         rich_kept_thin()
       }
       // (its runs as they are now: what it was given may be changed in place after)
-      let k = RichKept::{ r: { let base_1 : Rich = r; Rich::{ runs: r.runs.copy(), size: base_1.size, weight: base_1.weight, color: base_1.color, line: base_1.line, trim: base_1.trim, wrap: base_1.wrap, link_color: base_1.link_color, pressed_bg: base_1.pressed_bg, code_color: base_1.code_color, code_bg: base_1.code_bg, code_scale: base_1.code_scale, spacing: base_1.spacing, base: base_1.base, select: base_1.select, max_lines: base_1.max_lines, faces: base_1.faces, shaped_in: base_1.shaped_in, cjk_override: base_1.cjk_override, code_cjk_override: base_1.code_cjk_override, rtl: base_1.rtl } }, sc: sc, web: web, gen: gen, prep: rich_prep(r), lays: [], used: 0 }
+      let k = RichKept::{ r: { let base_1 : Rich = r; Rich::{ runs: r.runs.copy(), size: base_1.size, weight: base_1.weight, color: base_1.color, line: base_1.line, trim: base_1.trim, wrap: base_1.wrap, balance: base_1.balance, link_color: base_1.link_color, pressed_bg: base_1.pressed_bg, code_color: base_1.code_color, code_bg: base_1.code_bg, code_scale: base_1.code_scale, spacing: base_1.spacing, base: base_1.base, select: base_1.select, max_lines: base_1.max_lines, faces: base_1.faces, shaped_in: base_1.shaped_in, cjk_override: base_1.cjk_override, code_cjk_override: base_1.code_cjk_override, rtl: base_1.rtl } }, sc: sc, web: web, gen: gen, prep: rich_prep(r), lays: [], used: 0 }
       rich_kept.set(key, k)
       k
     }
@@ -903,8 +906,6 @@ fn rich_kept_of(r : Rich) -> RichKept {
 /// ground of its own (a file's chip) is one piece, as rich_lines keeps it whole: an inline block's min-content.
 fn rich_least_w(r : Rich) -> Double {
   let p = rich_kept_of(r).prep
-  let brk = p.breaks()
-  let n = p.starts.length()
   // (a capsule as narrow as its title cut to one cluster and an ellipsis lets it be: rich_pill_cut's, in no width)
   let adv = if r.wrap {
     let mut cut : Option[Array[Double]] = None
@@ -932,6 +933,15 @@ fn rich_least_w(r : Rich) -> Double {
   } else {
     p.adv
   }
+  rich_widest_piece(r, p, adv)
+}
+
+///|
+/// The widest of what lies between two places the lines of paragraph `r` may break, its clusters as wide as `adv` says
+/// (rich_least_w).
+fn rich_widest_piece(r : Rich, p : RichPrep, adv : Array[Double]) -> Double {
+  let brk = p.breaks()
+  let n = p.starts.length()
   let mut widest = 0.0
   let mut w = 0.0
   // (the piece so far without the blanks it ends in)
@@ -948,6 +958,35 @@ fn rich_least_w(r : Rich) -> Double {
     }
   }
   dmax(widest, inked)
+}
+
+///|
+/// Paragraph `r` laid out greedily as `lay`, laid out again with its lines evened, as plain words' are (balanced): in the
+/// narrowest width found that keeps as many lines, no narrower than the longest of its words and capsules, whole.
+/// One of them wider than a line, and so cut in this width already, or more lines than it is drawn on (cut after the
+/// last of them, cut_rich): as it is.
+fn rich_balanced(r : Rich, p : RichPrep, lay : RichLayout) -> RichLayout {
+  let lines = lay.lines.length()
+  if lines < 2 || (r.max_lines > 0 && lines > r.max_lines) {
+    return lay
+  }
+  let mut out = lay
+  let mut lo = dmax(lay.w / lines.to_double(), rich_widest_piece(r, p, p.adv))
+  let mut hi = lay.w
+  for _ in 0..<balance_steps {
+    if hi - lo < 0.5 {
+      break
+    }
+    let mid = (lo + hi) / 2.0
+    let at = rich_lines(r, p, mid)
+    if at.lines.length() == lines {
+      hi = mid
+      out = at
+    } else {
+      lo = mid
+    }
+  }
+  out
 }
 
 ///|
@@ -1226,7 +1265,7 @@ fn rich_geom_eq(a : Rich, b : Rich) -> Bool {
     return true
   }
   if a.size != b.size || a.weight != b.weight || a.line != b.line || a.trim != b.trim ||
-  a.wrap != b.wrap || a.code_scale != b.code_scale || a.spacing != b.spacing ||
+  a.wrap != b.wrap || a.balance != b.balance || a.code_scale != b.code_scale || a.spacing != b.spacing ||
   a.max_lines != b.max_lines || a.faces != b.faces || a.shaped_in != b.shaped_in || a.rtl != b.rtl ||
   !cjk_ov_eq(a.cjk_override, b.cjk_override) || !cjk_ov_eq(a.code_cjk_override, b.code_cjk_override) ||
   a.runs.length() != b.runs.length() {
@@ -1256,7 +1295,7 @@ fn rich_key(r : Rich) -> Int64 {
   let mut h = r.size.reinterpret_as_int64()
   h = mix(h, r.weight.to_int64())
   h = mix(h, r.line.reinterpret_as_int64())
-  h = mix(h, if r.wrap { 1L } else { 0L })
+  h = mix(h, (if r.wrap { 1L } else { 0L }) | (if r.balance { 2L } else { 0L }))
   h = mix(h, if r.trim { 1L } else { 0L })
   h = mix(h, r.code_scale.reinterpret_as_int64())
   h = mix(h, r.max_lines.to_int64())
@@ -3109,6 +3148,7 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
     line: line,
     trim: trim,
     wrap: wrap,
+    balance: st.balance.unwrap_or(false),
     link_color: link_color,
     pressed_bg: pressed_bg,
     code_color: code_color,
@@ -3276,7 +3316,8 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double, ready? : (Rich) -> Bool) -> 
     if dots {
       runs.push(text::Run::{ ..last, text: "…", link: "", drawing: Option::None, drawing_image: Option::None, drawing_strokes: [] })
     }
-    Rich::{ ..r, runs }
+    // (cut, its lines as they were filled: plain words cut so are not evened either)
+    Rich::{ ..r, runs, balance: false }
   }
   if dots && lay.can_split_at(split) && rich_pill_span(r, lay, split + 1) is None {
     let start = lay.prep.starts[split]

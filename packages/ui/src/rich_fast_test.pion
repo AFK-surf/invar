@@ -23,6 +23,7 @@ fn rft_rich(runs : Array[text::Run]) -> Rich {
     line: 0.0,
     trim: false,
     wrap: true,
+    balance: false,
     link_color: 0x0A84FFFFL,
     pressed_bg: 0L,
     code_color: 0L,

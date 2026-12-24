@@ -1,0 +1,199 @@
+// Words whose lines are evened (WordsLook's `balance`: balanced, rich_balanced) stand on as many lines as they would, none
+// of them cut for it: a line is never drawn in narrower than their longest word, nor than a capsule kept whole; and words
+// in pieces stand on the lines the same words whole stand on.
+
+import "collections"
+import "text"
+import "utf16"
+import "view"
+
+///|
+fn even_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="words_even_test.pion")
+  }
+}
+
+///|
+/// The words of `text` from one unit to another, a bar where a line ends.
+fn even_said(text : String, starts : Array[Int]) -> String {
+  let out = StringBuilder()
+  for l, from in starts {
+    if l > 0 {
+      out.write_string("|")
+    }
+    let to = if l + 1 < starts.length() { starts[l + 1] } else { utf16::len(text) }
+    out.write_string(utf16::clamped_view(text, start=from, end=to).to_string())
+  }
+  out.to_string()
+}
+
+///|
+/// Plain words as they stand on their lines `w` wide, and how wide the widest line is.
+fn even_plain(words : String, w : Double, balance : Bool, max_lines~ : Int = 0) -> (String, Double) {
+  let tl = layout_words(words, 15.0, 400, w, true, balance~, line=0.0, spacing=0.0, style=0, max_lines~)
+  let starts : Array[Int] = []
+  for l in 0..<tl.line_count() {
+    starts.push(tl.line_start_of(l))
+  }
+  (even_said(tl.text(), starts), tl.w)
+}
+
+///|
+/// Words in pieces so, as a node's of the window's tree are laid out.
+fn even_runs(runs : Array[text::Run], w : Double, balance : Bool, max_lines~ : Int = 0) -> (String, Double) {
+  let look = view::WordsLook::{ ..view::words_plain, balance, max_lines }
+  let lay = layout_rich(view_rich(runs, look, view::runs_plain, 1.0, false), w)
+  let starts : Array[Int] = []
+  for line in lay.lines {
+    starts.push(lay.prep.starts[line.start])
+  }
+  (even_said(lay.prep.text, starts), lay.w)
+}
+
+///|
+/// Whether every line in `said` ends where its words do: after a blank, a hyphen or a slash.
+fn even_whole(said : String) -> Bool {
+  let mut before = ' '
+  { let len = said.length(); let mut at = 0; while at < len { let (cp, next) = utf16::cursor_step(said, at); at = next
+    if cp == '|' && before != ' ' && before != '-' && before != '/' {
+      return false
+    }
+    before = cp
+  } }
+  true
+}
+
+///|
+fn even_lines(said : String) -> Int {
+  let mut lines = 1
+  { let len = said.length(); let mut at = 0; while at < len { let (cp, next) = utf16::cursor_step(said, at); at = next
+    if cp == '|' {
+      lines = lines + 1
+    }
+  } }
+  lines
+}
+
+///|
+let even_cases : Array[String] = [
+  "Keep albums ready across all your devices.",
+  "Internationalisierung der App",
+  "Keine Zahlungsinformationen vorhanden",
+  "a Supercalifragilistic",
+  "Turn on notifications to hear of every change your team makes while you are away",
+]
+
+///|
+test "balance: words evened onto their lines stay whole wherever they are whole without it, and stand on as many" {
+  let _t = Tester::new(fn(_) {}, w=300.0, h=120.0)
+  let mut drawn_in = 0
+  for words in even_cases {
+    for step in 0..<29 {
+      let w = 100.0 + step.to_double() * 10.0
+      let (as_filled, filled_w) = even_plain(words, w, false)
+      let (evened, evened_w) = even_plain(words, w, true)
+      let tag = "in \{w}: \{as_filled} -> \{evened}"
+      even_check(even_lines(evened) == even_lines(as_filled), "as many lines \{tag}")
+      even_check(evened_w <= filled_w + 0.01, "no wider \{tag}")
+      if even_whole(as_filled) {
+        even_check(even_whole(evened), "a word cut \{tag}")
+      } else {
+        // (a word longer than the room, cut in it already: nothing to even)
+        even_check(evened == as_filled, "left as it is \{tag}")
+      }
+      if evened != as_filled {
+        drawn_in = drawn_in + 1
+      }
+    }
+  }
+  even_check(drawn_in >= 20, "lines are evened at all: \{drawn_in}")
+}
+
+///|
+test "balance: words in pieces stand on the lines the same words whole do" {
+  let _t = Tester::new(fn(_) {}, w=300.0, h=120.0)
+  let mut drawn_in = 0
+  for words in even_cases {
+    // (in two pieces, the second from the middle of a word)
+    let half = utf16::len(words) / 2
+    let runs = [
+      text::plain(utf16::clamped_view(words, end=half).to_string()),
+      text::plain(utf16::clamped_view(words, start=half).to_string()),
+    ]
+    for step in 0..<29 {
+      let w = 100.0 + step.to_double() * 10.0
+      for balance in [false, true] {
+        let (whole, whole_w) = even_plain(words, w, balance)
+        let (pieces, pieces_w) = even_runs(runs, w, balance)
+        even_check(pieces == whole, "in \{w}, evened \{balance}: \{whole} in pieces \{pieces}")
+        even_check((pieces_w - whole_w).abs() < 0.01, "in \{w}, evened \{balance}: \{whole_w} wide, \{pieces_w} in pieces")
+      }
+      if even_runs(runs, w, true).0 != even_runs(runs, w, false).0 {
+        drawn_in = drawn_in + 1
+      }
+    }
+  }
+  even_check(drawn_in >= 20, "lines are evened at all: \{drawn_in}")
+}
+
+///|
+/// Whether cluster `from` and all up to `to` stand on one line.
+fn even_on_one(lay : RichLayout, from : Int, to : Int) -> Bool {
+  for at in lay.lines {
+    if at.start <= from && to <= at.end {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "balance: a capsule among words is whole as its lines are evened" {
+  let _t = Tester::new(fn(_) {}, w=300.0, h=120.0)
+  let ground = text::Ground::{ room: 0.4, height: 1.6, corner: 0.8, after: 0.25 }
+  let runs = [text::plain("Read "), text::span("quarterly planning notes", bg=0x224488FFL, ground=Some(ground)), text::plain(" first of all")]
+  let look = view::WordsLook::{ ..view::words_plain, balance: true }
+  let mut drawn_in = 0
+  for step in 0..<24 {
+    let w = 100.0 + step.to_double() * 10.0
+    let r = view_rich(runs, look, view::runs_plain, 1.0, false)
+    let lay = layout_rich(r, w)
+    let filled = layout_rich(Rich::{ ..r, balance: false }, w)
+    even_check(lay.lines.length() == filled.lines.length(), "in \{w}: \{lay.lines.length()} lines of \{filled.lines.length()}")
+    let span = lay.prep.runs[1]
+    if even_on_one(filled, span.c0, span.c1) {
+      even_check(even_on_one(lay, span.c0, span.c1), "in \{w}: the capsule over two lines to even them")
+    }
+    for c in span.c0..<span.c1 {
+      even_check(lay.adv[c] == filled.adv[c], "in \{w}: the capsule's title cut to even the lines")
+    }
+    if lay.w < filled.w - 1.0 {
+      drawn_in = drawn_in + 1
+    }
+  }
+  even_check(drawn_in >= 1, "lines are evened at all: \{drawn_in}")
+}
+
+///|
+test "balance: words cut after their last line are filled as they are, whole or in pieces" {
+  let _t = Tester::new(fn(_) {}, w=300.0, h=120.0)
+  let words = "Turn on notifications to hear of every change your team makes while you are away"
+  let runs = [text::plain("Turn on notifications to hear "), text::plain("of every change your team makes while you are away")]
+  for w in [120.0, 160.0, 200.0, 240.0] {
+    let (filled, _) = even_plain(words, w, false, max_lines=2)
+    let (evened, _) = even_plain(words, w, true, max_lines=2)
+    even_check(filled == evened, "in \{w}: \{filled} evened \{evened}")
+    let look = view::WordsLook::{ ..view::words_plain, max_lines: 2 }
+    let cut = fn(balance : Bool) {
+      let r = view_rich(runs, view::WordsLook::{ ..look, balance }, view::runs_plain, 1.0, false)
+      let (_, lay, _) = view_runs_cut(r, layout_rich(r, w), w)
+      let starts : Array[Int] = []
+      for line in lay.lines {
+        starts.push(lay.prep.starts[line.start])
+      }
+      even_said(lay.prep.text, starts)
+    }
+    even_check(cut(true) == cut(false), "in \{w}, in pieces: \{cut(false)} evened \{cut(true)}")
+  }
+}

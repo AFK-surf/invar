@@ -2160,6 +2160,7 @@ fn view_rich_in(runs : Array[text::Run], look : view::WordsLook, set : view::Run
     line: view_line(scale, look),
     trim: false,
     wrap: look.wrap,
+    balance: look.balance,
     link_color: set.link,
     pressed_bg: set.pressed,
     code_color: set.code_ink,
