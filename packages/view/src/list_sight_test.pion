@@ -1,0 +1,187 @@
+// Who a list's place tells what it has in sight (ListPlace::on_sight), and till when.
+
+import "signals"
+
+///|
+test "list sight: what listens for an owner is told till that is gone, the rest as ever, however often owners come and go" {
+  let up : signals::Signal[Int] = signals::signal(0)
+  let place : ListPlace[Int] = ListPlace::new()
+  let sc = Scroll::list()
+  let mut own = 0
+  let mut ever = 0
+  place.on_sight(fn(_s) { ever = ever + 1 })
+  let t = Tree::new(fn(root : View) {
+    root.pick(fn() { up.get() }, fn(v : View, _n : Int) {
+      place.on_sight(fn(_s) { own = own + 1 }, owner=v)
+    }, at_once=true) |> ignore
+    root.box(fn(p : View) {
+      p.width(300.0).height(120.0)
+      p.scrolls_window(sc, fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }, fn(slot : View, k : Int) {
+        slot.height(40.0).words("row\{k}") |> ignore
+      }, est=40.0, place~) |> ignore
+    }) |> ignore
+  })
+  let mut now = 0.0
+  let step = fn() {
+    now = now + 16.0
+    t.advance(now)
+    t.frame(300.0, 120.0, now~)
+  }
+  step()
+  step()
+  if own != 1 || ever != 1 { panic("told \{own} and \{ever} times as it is laid out") }
+  for i in 1..<6 {
+    up.set(i)
+    step()
+  }
+  if place.at.sight_fns.length() != 1 || place.at.sight_owned.length() != 1 {
+    panic("\{place.at.sight_fns.length()} and \{place.at.sight_owned.length()} listen, those gone among them")
+  }
+  let (own0, ever0) = (own, ever)
+  t.event(now, fn() { sc.put(80.0) })
+  step()
+  step()
+  if own != own0 + 1 || ever != ever0 + 1 { panic("told \{own - own0} and \{ever - ever0} times as it scrolls") }
+  t.dispose()
+}
+
+///|
+test "list sight: one let go of by another told before it is told nothing of that; those after it are" {
+  let up : signals::Signal[Bool] = signals::signal(true)
+  let place : ListPlace[Int] = ListPlace::new()
+  let mut drops = false
+  let mut gone = 0
+  let mut after = 0
+  place.on_sight(fn(_s) { if drops { up.set(false) } })
+  let t = Tree::new(fn(root : View) {
+    root.show(fn() { up.get() }, fn(v : View) { place.on_sight(fn(_s) { gone = gone + 1 }, owner=v) }, at_once=true)
+  })
+  place.on_sight(fn(_s) { after = after + 1 })
+  t.advance(16.0)
+  t.frame(300.0, 120.0, now=16.0)
+  let tell = fn(y : Double) {
+    let s = Sight::{ first: 0, slice: 0, into: y, tall: 40.0, last: 2, last_slice: 0, whole: None, whole_slice: 0, from_top: y, from_foot: 0.0, shows: 120.0, at_foot: false, foot_whole: false }
+    place.at.sight_of = fn() { Some(s) }
+    place.at.sight_tell()
+  }
+  // (keys the list has numbered: Sight::keyed names them)
+  for k in 0..<3 { let _ = place.ids.id(k) }
+  tell(1.0)
+  if gone != 1 || after != 1 { panic("told \{gone} and \{after} times") }
+  drops = true
+  tell(2.0)
+  if gone != 1 { panic("told once let go of") }
+  if after != 2 { panic("the one after it told \{after} times") }
+  t.dispose()
+}
+
+///|
+test "list sight: once the last that listened is gone nothing of it is worked out, at rest and awake too; the next is told at once" {
+  let up : signals::Signal[Bool] = signals::signal(true)
+  let place : ListPlace[Int] = ListPlace::new()
+  let sc = Scroll::list()
+  let mut told = 0
+  let gone : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.show(fn() { up.get() }, fn(v : View) {
+      gone.v = Some(v)
+      place.on_sight(fn(_s) { told = told + 1 }, owner=v)
+    }, at_once=true) |> ignore
+    root.box(fn(p : View) {
+      p.width(300.0).height(120.0)
+      p.scrolls_window(sc, fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] }, fn(slot : View, k : Int) {
+        slot.height(40.0).words("row\{k}") |> ignore
+      }, est=40.0, place~) |> ignore
+    }) |> ignore
+  })
+  let mut now = 0.0
+  let step = fn() {
+    now = now + 16.0
+    t.advance(now)
+    t.frame(300.0, 120.0, now~)
+  }
+  step()
+  step()
+  if told != 1 { panic("told \{told} times as it is laid out") }
+  let mut asked = 0
+  let of = place.at.sight_of
+  place.at.sight_of = fn() { asked = asked + 1; of() }
+  t.event(now, fn() { sc.put(40.0) })
+  step()
+  if told != 2 || asked == 0 { panic("told \{told} times, worked out \{asked}") }
+  up.set(false)
+  step()
+  guard gone.v is Some(v) && !v.alive() else { panic("still there") }
+  asked = 0
+  for y in [80.0, 120.0] {
+    t.event(now, fn() { sc.put(y) })
+    step()
+  }
+  place.rest()
+  place.wake()
+  t.event(now, fn() { sc.put(160.0) })
+  step()
+  if asked != 0 { panic("worked out \{asked} times for none") }
+  // (the last gone as it rests, another come before it wakes: that one told nothing till it wakes, then at once)
+  up.set(true)
+  step()
+  step()
+  if told != 3 { panic("listened again, told \{told - 2} times") }
+  place.rest()
+  up.set(false)
+  step()
+  asked = 0
+  up.set(true)
+  step()
+  t.event(now, fn() { sc.put(200.0) })
+  step()
+  if asked != 0 || told != 3 { panic("at rest worked out \{asked} times, told \{told - 3}") }
+  place.wake()
+  step()
+  if told != 4 { panic("awake, told \{told - 3} times") }
+  up.set(false)
+  step()
+  guard gone.v is Some(v) && !v.alive() else { panic("still there") }
+  asked = 0
+  // (one whose owner is gone already is never told, nor kept)
+  place.on_sight(fn(_s) { told = told + 100 }, owner=v)
+  if place.at.sight_heard() { panic("one with no owner left is kept") }
+  step()
+  if asked != 0 || told != 4 { panic("worked out \{asked} times, told \{told}") }
+  up.set(true)
+  step()
+  step()
+  if told != 5 { panic("listened again, told \{told - 4} times") }
+  t.event(now, fn() { sc.put(240.0) })
+  step()
+  if told != 6 { panic("then \{told - 5} times as it scrolls") }
+  t.dispose()
+}
+
+///|
+test "list sight: one with an owner that comes as another is told is told from the next, whoever let it come" {
+  let place : ListPlace[Int] = ListPlace::new()
+  let holder : signals::Ref[Option[View]] = signals::ref_new(None)
+  let mut from_first = 0
+  let mut from_owned = 0
+  let mut calls = 0
+  let t = Tree::new(fn(root : View) { holder.v = Some(root) })
+  guard holder.v is Some(root) else { panic("no root") }
+  place.on_sight(fn(_s) {
+    calls = calls + 1
+    if calls == 1 { place.on_sight(fn(_s) { from_first = from_first + 1 }, owner=root) }
+  })
+  let mut owned = 0
+  place.on_sight(fn(_s) {
+    owned = owned + 1
+    if owned == 1 { place.on_sight(fn(_s) { from_owned = from_owned + 1 }, owner=root) }
+  }, owner=root)
+  for k in 0..<3 { let _ = place.ids.id(k) }
+  for i in 0..<2 {
+    let s = Sight::{ first: 0, slice: 0, into: i.to_double(), tall: 40.0, last: 2, last_slice: 0, whole: None, whole_slice: 0, from_top: 0.0, from_foot: 0.0, shows: 120.0, at_foot: false, foot_whole: false }
+    place.at.sight_of = fn() { Some(s) }
+    place.at.sight_tell()
+    if from_first != i || from_owned != i { panic("told \{from_first} and \{from_owned} times after \{i + 1}") }
+  }
+  t.dispose()
+}

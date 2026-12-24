@@ -1,0 +1,291 @@
+// What is built ahead while the window is idle: a list's rows near what is in sight (keep_near), what opens over a page
+// (rehearse).
+
+import "signals"
+import "view"
+
+///|
+fn ahead_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("ahead_test: " + msg, loc="ahead_test.pion")
+  }
+}
+
+///|
+test "keep_near: the nearest row from the first in sight down, then those over it, none once all are kept" {
+  let order = fn(n : Int, at : Int, under : Int, over : Int) {
+    let kept : Array[Int] = []
+    let said : Array[String] = []
+    while keep_near_next(n, fn(i) { kept.contains(i) }, at, under, over) is Some(i) {
+      kept.push(i)
+      said.push("\{i}")
+    }
+    said.join(" ")
+  }
+  ahead_check(order(5, 0, 24, 8) == "0 1 2 3 4", "from the top: \{order(5, 0, 24, 8)}")
+  ahead_check(order(5, 3, 24, 8) == "3 4 2 1 0", "scrolled: \{order(5, 3, 24, 8)}")
+  ahead_check(order(0, 0, 24, 8) == "", "no rows")
+  ahead_check(order(100, 50, 3, 2) == "50 51 52 49 48", "those near alone: \{order(100, 50, 3, 2)}")
+  ahead_check(order(100, 50, -1, -1) == "", "none asked for")
+}
+
+///|
+/// A list of `keys`, each row 50 tall, in a window 200 high, keeping 6 under and 2 over; what each row's making and
+/// letting go adds to `made` and takes from it.
+struct AheadList {
+  t : Tester
+  keys : signals::Signal[Array[Int]]
+  on : signals::Signal[Bool]
+  look : signals::Signal[String]
+  until : signals::Signal[Double]
+  scroll : view::Scroll
+  made : Array[Int]
+  kept : signals::Ref[() -> Array[Int]]
+}
+
+///|
+fn ahead_list(n : Int) -> AheadList {
+  let ks : Array[Int] = []
+  for i in 0..<n {
+    ks.push(i)
+  }
+  let keys = signals::signal(ks)
+  let on = signals::signal(true)
+  let look = signals::signal("en")
+  let until = signals::signal(0.0)
+  let scroll = view::Scroll::list()
+  let made : Array[Int] = []
+  let kept : signals::Ref[() -> Array[Int]] = signals::ref_new(fn() { [] })
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col() |> ignore
+    // (what moves by the clock till `until`)
+    root.box(fn(v : view::View) {
+      v.width(10.0).height(10.0).shrink(0.0).ground(0xFF336699L).alpha(view::Live::By(fn() {
+        let end = until.get()
+        let now = v.drawn_while(fn(at) { at < end })
+        if now < end { 0.5 } else { 1.0 }
+      })) |> ignore
+    }) |> ignore
+    root.box(fn(list : view::View) {
+      let place : view::ListPlace[Int] = view::ListPlace::new()
+      kept.v = keep_near(list, fn() { keys.get() }, place, under=6, over=2, on=fn() { on.get() }, anew=fn() { look.get() })
+      list.fill().scrolls_window(scroll, fn() { keys.get() }, fn(v : view::View, k : Int) {
+        made.push(k)
+        v.height(50.0).shrink(0.0).words("row \{k}") |> ignore
+      }, est=50.0, at_once=true, place~, keep_alive=kept.v) |> ignore
+    }) |> ignore
+  }, w=300.0, h=210.0)
+  AheadList::{ t, keys, on, look, until, scroll, made, kept }
+}
+
+///|
+fn AheadList::now(self : AheadList) -> String {
+  let said : Array[String] = []
+  for k in signals::untracked(self.kept.v) {
+    said.push("\{k}")
+  }
+  said.join(" ")
+}
+
+///|
+test "keep_near: the first in sight is looked for from where it last was, however long the list" {
+  let looked = fn(n : Int, key : Int, from : Int) {
+    let mut asked = 0
+    let at = keep_near_at(n, fn(i) {
+      asked = asked + 1
+      i == key
+    }, from)
+    (at, asked)
+  }
+  ahead_check(looked(1000000, 900000, 900000) == (900000, 1), "where it was")
+  let (at, asked) = looked(1000000, 900010, 900000)
+  ahead_check(at == 900010 && asked <= 21, "scrolled on: \{at} in \{asked}")
+  let (at, asked) = looked(1000000, 899990, 900000)
+  ahead_check(at == 899990 && asked <= 21, "scrolled back: \{at} in \{asked}")
+  ahead_check(looked(10, 0, 9).0 == 0 && looked(10, 9, 0).0 == 9, "from one end to the other")
+  ahead_check(looked(3, 2, 50).0 == 2, "fewer rows than there were")
+  ahead_check(looked(3, 7, 1) == (0, 3), "none")
+  ahead_check(looked(0, 0, 0) == (0, 0), "no rows")
+}
+
+///|
+test "keep_near: a list's rows near what is in sight are built once idle, one a moment, and those left behind let go of" {
+  let a = ahead_list(100)
+  a.t.frame(ms=16.0)
+  ahead_check(!a.made.contains(5), "built in the first frame: \{a.made.length()} made")
+  a.t.run_as_host(1000.0, skip_unasked=true)
+  ahead_check(a.now() == "0 1 2 3 4 5", "at its top: \{a.now()}")
+  ahead_check(a.made.contains(5), "the row out of sight is built: \{a.made.length()} made")
+  // (one an idle moment: each its own frame)
+  a.scroll.put(2500.0)
+  a.t.frame(ms=16.0)
+  let mut had = 0
+  for _i in 0..<60 {
+    let was = a.made.length()
+    a.t.frame(ms=16.0)
+    had = imax(had, a.made.length() - was)
+  }
+  ahead_check(had <= 1, "\{had} rows built in one frame")
+  ahead_check(a.now() == "48 49 50 51 52 53 54 55", "scrolled to its 50th: \{a.now()}")
+  // (at rest: no frame asked for, and none of it once more)
+  let n = a.made.length()
+  let frames = a.t.frames_on()
+  a.t.run_as_host(500.0, skip_unasked=true)
+  ahead_check(a.made.length() == n && a.t.frames_on() == frames, "still at work at rest")
+  a.t.assert_idle()
+  // (scrolled on by one row, kept built: nothing is made for it to come in, but the next ahead)
+  a.scroll.put(2550.0)
+  a.t.run_as_host(500.0, skip_unasked=true)
+  ahead_check(a.made.length() == n + 1 && a.made[n] == 56, "\{a.made.length() - n} rows made as one came in")
+  a.t.dispose()
+}
+
+///|
+test "keep_near: one row a frame time: a frame settled at its own moment settles, however many are to be built" {
+  let a = ahead_list(100)
+  a.t.run_as_host(1000.0, skip_unasked=true)
+  a.scroll.put(2500.0)
+  let n = a.made.length()
+  // (what a change owes drawn at one moment, as an input's is)
+  a.t.draw()
+  let in_one = a.made.length() - n
+  a.t.draw()
+  ahead_check(a.made.length() - n == in_one, "\{a.made.length() - n - in_one} more rows built at the same moment")
+  a.t.run_as_host(1500.0, skip_unasked=true)
+  ahead_check(a.now() == "48 49 50 51 52 53 54 55", "the rest once time goes on: \{a.now()}")
+  a.t.dispose()
+}
+
+///|
+test "keep_near: nothing is built while something moves; let go of where every row changes or it is off; keys that stay are kept" {
+  let a = ahead_list(100)
+  a.t.run_as_host(1000.0, skip_unasked=true)
+  let n = a.made.length()
+  a.until.set(a.t.time() + 400.0)
+  a.look.set("fr")
+  for _i in 0..<8 {
+    a.t.frame(ms=16.0)
+  }
+  ahead_check(a.now() == "" && a.made.length() == n, "built while something moved: \{a.now()}")
+  a.t.run_as_host(1500.0, skip_unasked=true)
+  ahead_check(a.now() == "0 1 2 3 4 5", "again once still: \{a.now()}")
+  // (its keys changed: those still among them are kept, none of them made again)
+  let m = a.made.length()
+  a.keys.set([0, 2, 4, 5, 200, 201, 202])
+  a.t.run_as_host(1000.0, skip_unasked=true)
+  ahead_check(a.now() == "0 2 4 5 200 201", "other keys: \{a.now()}")
+  for i in m..<a.made.length() {
+    ahead_check(a.made[i] >= 200, "row \{a.made[i]} made again")
+  }
+  a.keys.set([])
+  a.t.run_as_host(500.0, skip_unasked=true)
+  ahead_check(a.now() == "", "no keys: \{a.now()}")
+  a.keys.set([7, 8])
+  a.t.run_as_host(500.0, skip_unasked=true)
+  ahead_check(a.now() == "7 8", "keys again: \{a.now()}")
+  a.on.set(false)
+  a.t.run_as_host(500.0, skip_unasked=true)
+  ahead_check(a.now() == "", "off: \{a.now()}")
+  a.t.assert_idle()
+  a.t.dispose()
+}
+
+///|
+test "rehearse: laid out unseen once idle, its words asked ahead, and gone again; again for other words; never as it opens" {
+  let asked : Array[Int] = []
+  let look = signals::signal("Hamburg")
+  let open = signals::signal(false)
+  let mut built = 0
+  let mut there = 0
+  let mut pressed = 0
+  let t = Tester::new(fn(_c) { () }, w=300.0, h=200.0)
+  clear_shapes()
+  glyphs_forget()
+  fake_ahead.v = Some(asked)
+  set_view_app(fn(root) {
+    root.fill() |> ignore
+    rehearse(root, fn() { look.get() }, fn() { open.get() }, fn(v : view::View) {
+      built = built + 1
+      there = there + 1
+      v.owns(fn() { there = there - 1 }) |> ignore
+      v.fill().on_press(fn() { pressed = pressed + 1 }).words(look.untracked()) |> ignore
+    }, after=200.0)
+  })
+  let run = fn(ms : Double) {
+    let end = t.time() + ms
+    while t.time() < end {
+      t.frame(ms=16.0)
+      for w in t.words() {
+        ahead_check(w.5 == 0.0, "seen: \{w.0}")
+      }
+      if there > 0 {
+        t.tap(150.0, 100.0)
+      }
+    }
+  }
+  run(150.0)
+  ahead_check(built == 0, "built before its time")
+  run(400.0)
+  ahead_check(built == 1 && there == 0, "once, and gone: built \{built}, there \{there}")
+  ahead_check(asked.length() > 0, "no glyph asked ahead")
+  ahead_check(pressed == 0, "it took a press")
+  look.set("Kiel")
+  run(600.0)
+  ahead_check(built == 2 && there == 0, "for other words: built \{built}, there \{there}")
+  // (opened before its time comes: never laid out)
+  look.set("Bremen")
+  run(50.0)
+  open.set(true)
+  run(600.0)
+  ahead_check(built == 2, "laid out while open: \{built}")
+  fake_ahead.v = None
+  t.dispose()
+}
+
+///|
+test "rehearse: what is laid out unseen goes though something moves on from then" {
+  let asked : Array[Int] = []
+  let moving = signals::signal(false)
+  let mut there = 0
+  let t = Tester::new(fn(_c) { () }, w=300.0, h=200.0)
+  clear_shapes()
+  glyphs_forget()
+  fake_ahead.v = Some(asked)
+  set_view_app(fn(root) {
+    root.as_col() |> ignore
+    root.box(fn(v : view::View) {
+      v.width(10.0).height(10.0).shrink(0.0).ground(0xFF336699L).alpha(view::Live::By(fn() {
+        let on = moving.get()
+        let now = v.drawn_while(fn(_at) { on })
+        if on && now >= 0.0 { 0.5 } else { 1.0 }
+      })) |> ignore
+    }) |> ignore
+    rehearse(root, fn() { "" }, fn() { false }, fn(v : view::View) {
+      there = there + 1
+      v.owns(fn() { there = there - 1 }) |> ignore
+      v.fill().words("Hamburg") |> ignore
+      moving.set(true)
+    }, after=50.0)
+  })
+  let mut seen = false
+  for _i in 0..<30 {
+    t.frame(ms=16.0)
+    seen = seen || there == 1
+  }
+  ahead_check(seen, "never laid out")
+  ahead_check(there == 0, "still there while something moves")
+  ahead_check(asked.length() > 0, "no glyph asked ahead")
+  fake_ahead.v = None
+  t.dispose()
+}
+
+///|
+test "rehearse: nothing is built on a host that draws no glyph ahead" {
+  let mut built = 0
+  let t = Tester::tree(fn(root : view::View) {
+    rehearse(root, fn() { "" }, fn() { false }, fn(_v) { built = built + 1 }, after=50.0)
+  })
+  t.run_as_host(500.0, skip_unasked=true)
+  ahead_check(built == 0, "built \{built} times")
+  t.dispose()
+}

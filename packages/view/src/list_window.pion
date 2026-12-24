@@ -4863,6 +4863,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let sight_tree = self.tree
       let sight_at = self.at
       let listened = signals::ref_new(false)
+      let resting = signals::ref_new(false)
       let sight_force = signals::ref_new(false)
       let tell_sight = fn() {
         guard p.asked is Option::None else { return }
@@ -4875,8 +4876,16 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       p.sight_listened = fn() {
         guard !listened.v && self.alive() else { return }
         listened.v = true
+        // (at rest: told as it wakes)
+        if resting.v { return }
         sight_tree.sight_tellers.set(sight_at, tell_sight)
         sight_tree.sight_owe(sight_tree.logic_said())
+      }
+      // (the last that listened gone: as before any did, what was told last forgotten, so the next is told anew)
+      p.sight_unheard = fn() {
+        listened.v = false
+        p.sight = Option::None
+        sight_tree.sight_tellers.remove(sight_at)
       }
       // (put by at rest, as what holds it says (ListPlace::rest, a page kept as it is left): what it has in sight told
       // once more where that is owed, a glide, a notch or an edge still going stopped where it is this moment; then told
@@ -4887,6 +4896,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           if listened.v && sight_tree.sight_owed {
             p.sight_tell()
           }
+          resting.v = true
           if !s.at_foot() {
             s.stopped(self.tree.logic_said()) |> ignore
           }
@@ -4914,6 +4924,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         rest_list()
       }
       p.wake_at = fn() {
+        resting.v = false
         sec_off_cache_clear()
         if listened.v && self.alive() {
           sight_force.v = true
@@ -4924,8 +4935,9 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       self.owns(fn() {
         sight_tree.sight_tellers.remove(sight_at)
         p.sight_listened = fn() { }
+        p.sight_unheard = fn() { }
       })
-      if !p.sight_fns.is_empty() {
+      if p.sight_heard() {
         (p.sight_listened)()
       }
       p.glide = fn(ask) {
@@ -12261,9 +12273,12 @@ struct PlaceAt {
   mut laid_again : () -> Unit
   mut glide : (ListAsk[Int]) -> Bool
   sight_fns : Array[(Sight[Int]) -> Unit]
+  sight_owned : Array[SightOwned]
+  mut sight_owned_telling : Int
   mut sight : Option[Sight[Int]]
   mut sight_of : () -> Option[Sight[Int]]
   mut sight_listened : () -> Unit
+  mut sight_unheard : () -> Unit
   mut span_of : (Int, Int, Bool) -> Option[Double]
   mut tall_of : (Int) -> Option[Double]
   mut rest_unwatched : () -> Unit
@@ -12375,9 +12390,12 @@ fn PlaceAt::new() -> PlaceAt {
     laid_again: fn() { },
     glide: fn(_) { false },
     sight_fns: [],
+    sight_owned: [],
+    sight_owned_telling: 0,
     sight: Option::None,
     sight_of: fn() { Option::None },
     sight_listened: fn() { },
+    sight_unheard: fn() { },
     span_of: fn(_, _, _) { Option::None },
     tall_of: fn(_) { Option::None },
     rest_unwatched: fn() { },

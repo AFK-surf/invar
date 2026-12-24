@@ -57,11 +57,25 @@ pub struct Sight[K] {
 ///|
 /// `f` told what the list has in sight as that changes (the file's head): at an input, at the end of a glide or a way
 /// that moved what shows, at a change of data, its first layout; never as a frame is drawn on a way; never twice the
-/// same in a row. For a handler's accounts, never for what is made.
-pub fn ListPlace::on_sight[K](self : ListPlace[K], f : (Sight[K]) -> Unit) -> Unit {
+/// same in a row. For a handler's accounts, never for what is made. `owner`: told no more once it is gone (a place that
+/// outlives what listens to it), nothing where it is already; else as long as the place is there. Those with an owner
+/// are told after those without.
+pub fn ListPlace::on_sight[K](self : ListPlace[K], f : (Sight[K]) -> Unit, owner? : View) -> Unit {
   let ids = self.ids
   let sl = self.slices
-  self.at.sight_fns.push(fn(s) { f(s.keyed(ids, sl)) })
+  match owner {
+    Some(v) => {
+      guard v.alive() else { return }
+      let at = self.at
+      let own = SightOwned::{ f: fn(s) { f(s.keyed(ids, sl)) }, there: true }
+      at.sight_owned.push(own)
+      let _ = v.owns(fn() {
+        own.there = false
+        at.sight_owned_let_go()
+      })
+    }
+    None => self.at.sight_fns.push(fn(s) { f(s.keyed(ids, sl)) })
+  }
   // (its list told it from now: none listening, nothing of it is worked out or owed)
   (self.at.sight_listened)()
 }
@@ -92,7 +106,7 @@ pub fn ListPlace::wake[K](self : ListPlace[K]) -> Unit {
 /// What was last told of what the list has in sight (ListPlace::on_sight), for a handler to read; where none is told
 /// it, what it has in sight as it is counted now; none before its first layout.
 pub fn ListPlace::sight_now[K](self : ListPlace[K]) -> Option[Sight[K]] {
-  let now = if self.at.sight_fns.is_empty() { (self.at.sight_of)() } else { self.at.sight }
+  let now = if !self.at.sight_heard() { (self.at.sight_of)() } else { self.at.sight }
   match now { Some(s) => Some(s.keyed(self.ids, self.slices)), None => None }
 }
 
@@ -151,8 +165,55 @@ fn PlaceAt::sight_tell(self : PlaceAt) -> Unit {
     return
   }
   self.sight = Some(now)
+  // (one told may let go of another with an owner, or of itself: that one is told no more, those after it are; one with
+  // an owner that comes as any is told is told from the next)
+  let owned = self.sight_owned.length()
+  self.sight_owned_telling = self.sight_owned_telling + 1
   for f in self.sight_fns {
     f(now)
+  }
+  for i in 0..<owned {
+    let own = self.sight_owned[i]
+    if own.there { (own.f)(now) }
+  }
+  self.sight_owned_telling = self.sight_owned_telling - 1
+  self.sight_owned_let_go()
+}
+
+///|
+/// One told what is in sight till its owner is gone (ListPlace::on_sight's `owner`).
+struct SightOwned {
+  f : (Sight[Int]) -> Unit
+  mut there : Bool
+}
+
+///|
+/// Whether anything is told what is in sight.
+fn PlaceAt::sight_heard(self : PlaceAt) -> Bool {
+  !self.sight_fns.is_empty() || !self.sight_owned.is_empty()
+}
+
+///|
+/// Those told whose owner is gone taken off, once none is being told; the last of all gone, its list works nothing of it
+/// out till something listens again.
+fn PlaceAt::sight_owned_let_go(self : PlaceAt) -> Unit {
+  if self.sight_owned_telling > 0 {
+    return
+  }
+  // (their order kept)
+  let mut n = 0
+  for i in 0..<self.sight_owned.length() {
+    if self.sight_owned[i].there {
+      self.sight_owned[n] = self.sight_owned[i]
+      n = n + 1
+    }
+  }
+  if n == self.sight_owned.length() {
+    return
+  }
+  while self.sight_owned.length() > n { let _ = self.sight_owned.pop() }
+  if !self.sight_heard() {
+    (self.sight_unheard)()
   }
 }
 
