@@ -1539,14 +1539,14 @@ static void detach_views_of_window(int wid) {
 }
 
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
-#if MB_CAMERA
-  if (kind < 1 || kind > 6) return 0;
-#else
-  if (kind < 1 || kind > 5) return 0;
+  if (kind < 1 || kind > 7) return 0;
+#if !MB_CAMERA
+  if (kind == 6) return 0;
 #endif
   if (!views) views = [NSMutableDictionary new];
   NSString *a = mb_ns_from_string(arg);
-  MBNative *v = kind == 1 ? open_video(next_vid + 1, a) : kind == 2 ? open_web(next_vid + 1, a)
+  MBNative *v = kind == 1 ? open_video(next_vid + 1, a) : kind == 2 ? open_web(next_vid + 1, a, NO)
+              : kind == 7 ? open_web_set(next_vid + 1, a)
               : kind == 3 ? open_site(next_vid + 1, a) : kind == 5 ? open_browser(next_vid + 1, a)
 #if MB_CAMERA
               : kind == 6 ? open_camera(next_vid + 1, a)
@@ -1555,7 +1555,7 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (!v) return 0;
   int32_t vid = ++next_vid;
   v.vid = vid;
-  v.kind = kind;
+  v.kind = kind == 7 ? 2 : kind;  // (a page with settings: a page from here on)
   v.wid = -1;
   v.z = ++next_z;
   v.box = new_box();

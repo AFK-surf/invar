@@ -656,7 +656,22 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->player->cache->start_probe();
     return v->vid;
   }
-  if (kind != 2 && kind != 3 && kind != 5) return 0;
+  if (kind != 2 && kind != 3 && kind != 5 && kind != 7) return 0;
+  // (a page with settings: a line of them, read whole or refused (browser_settings.h's mb_page_settings_opts), then its
+  // HTML; a page from here on. `media_needs_tap` asks for what WebView2 does unasked: its autoplay policy is its whole
+  // environment's, and the default one lets nothing sound before a person's tap in the page)
+  std::wstring page = kind == 2 || kind == 7 ? wstr(arg) : std::wstring();
+  if (kind == 7) {
+    size_t end = page.find(L'\n');
+    std::string json = end == std::wstring::npos ? std::string() : utf8(page.c_str(), (int)end);
+    int needs_tap = 0;
+    if (json.find('\0') != std::string::npos || !mb_page_settings_opts(json.c_str(), &needs_tap)) {
+      vlog("view: page refused its settings");
+      return 0;
+    }
+    page.erase(0, end + 1);
+    kind = 2;
+  }
   // (a site's start, and its settings past a line break: ui's NativeView::site, `media_ask` / `bridged`, read whole or
   // refused: browser_settings.h's mb_site_settings_opts)
   std::wstring site_start = kind == 3 ? wstr(arg) : std::wstring();
@@ -715,8 +730,7 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   v->wid = mb_app_wid();
   v->z = ++next_z;
   if (kind == 2) {
-    std::wstring h = wstr(arg);
-    v->html = utf8(h.c_str(), (int)h.size());
+    v->html = utf8(page.c_str(), (int)page.size());
     v->html_len = (int)v->html.size();
     if (!later) vlog("view %d: open web page (%d bytes)", v->vid, v->html_len);
   } else if (kind == 5) {

@@ -276,7 +276,7 @@ fn ensure_native_view_hooks() -> Unit {
 }
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], on_focus? : Option[(Bool) -> Unit], on_fullscreen? : Option[(Bool) -> Unit], on_audio_playing? : Option[(Bool) -> Unit], background? : Int64, bridged? : Bool) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], on_focus? : Option[(Bool) -> Unit], on_fullscreen? : Option[(Bool) -> Unit], on_audio_playing? : Option[(Bool) -> Unit], background? : Int64, bridged? : Bool, page_settings? : Option[String]) -> NativeView {
   ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
@@ -324,7 +324,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     zones: [],
     front: signals::signal(kind == hostapi::view_kind_camera && arg == hostapi::view_camera_arg(true)),
     luma_asked: false,
-    id: if refused != "" { 0 } else { h_view_open(kind, arg) },
+    id: if refused != "" { 0 } else { match page_settings.unwrap_or(None) { Some(set) => h_view_open(hostapi::view_kind_page_set, set + "\n" + arg), None => h_view_open(kind, arg) } },
     kind: kind,
     said: said,
     bridged: bridged,
@@ -597,11 +597,21 @@ pub fn camera_cover_uv(u0 : Double, v0 : Double, du : Double, dv : Double, cw : 
 /// never (it gives no word of a person's input); Linux's WebKitGTK, which does not say whose a navigation is, those a
 /// person set off (a link, a form) and its new windows'. Any script in the page can set one off as well: what is told
 /// is the page's word, an address the app may decide to open, never one to trust.
-pub fn NativeView::page(html : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, said? : (String) -> Unit) -> NativeView {
+/// `media_needs_tap` (default false: each system's web view as it is, which on Apple's plays with no tap at all) keeps
+/// the page from sounding before a person has pressed it: an `<audio>`, or a `<video>` with sound, its page plays before
+/// that is refused (`play()` fails with `NotAllowedError`) and an `AudioContext` stays suspended. What the page starts as
+/// it hears the press (`play()`, `resume()` in its handler) sounds; on Apple's and Linux's web views nothing held back
+/// starts by itself after one. A muted video plays as before. macOS, iOS and Linux hold back all three; Linux's and
+/// Windows' web views do so without being asked, Windows' by its own default, which no one page can change. Android's
+/// holds back an `<audio>` and a `<video>`, asked or not, but not Web Audio in the page itself (only in a frame of another
+/// origin), and this does not change that. In the browser it is the browser's own rule either way. A script the app runs
+/// in the page itself counts as a press on Apple's and Linux's.
+pub fn NativeView::page(html : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, said? : (String) -> Unit, media_needs_tap? : Bool) -> NativeView {
+  let set = if media_needs_tap == Some(true) { Some("{\"media_needs_tap\":true}") } else { Option::None }
   if leave is Option::None && leave_gesture is Option::None {
-    NativeView::make(2, html, Option::None, said=said_words(said))
+    NativeView::make(2, html, Option::None, said=said_words(said), page_settings=set)
   } else {
-    NativeView::make(2, html, Option::None, leave=leave_both(leave, leave_gesture), said=said_words(said))
+    NativeView::make(2, html, Option::None, leave=leave_both(leave, leave_gesture), said=said_words(said), page_settings=set)
   }
 }
 
