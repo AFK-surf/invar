@@ -2085,16 +2085,6 @@ jobs:
           $smokeTimedOut = $false
           $smoke = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c scripts\ci-win-embed.cmd --skip-gate9-pump1' -NoNewWindow -PassThru -RedirectStandardOutput $hostOut -RedirectStandardError $hostErr
           try {
-            $env:INVAR_ALLOW_OPAQUE_CLEAR = "1"
-            $env:INVAR_GLASS = "liquid"
-            try {
-              $tGate9 = [System.Diagnostics.Stopwatch]::StartNew()
-              $gate9Pump1 = Start-Process -FilePath "$root\build_win_embed\host_win.exe" -ArgumentList @("$root\build_win_embed\embed_guest.dll", '--only-gate9-pump1') -NoNewWindow -PassThru -RedirectStandardOutput $gate9Out -RedirectStandardError $gate9Err
-            } finally {
-              Remove-Item -Path "Env:INVAR_ALLOW_OPAQUE_CLEAR" -ErrorAction SilentlyContinue
-              Remove-Item -Path "Env:INVAR_GLASS" -ErrorAction SilentlyContinue
-            }
-
             $tFg = [System.Diagnostics.Stopwatch]::StartNew()
             $gpuRcPath = Join-Path $env:RUNNER_TEMP 'early-gpu-native.rc'
             $gpuLogPath = Join-Path $env:RUNNER_TEMP 'early-gpu-native.log'
@@ -2310,6 +2300,18 @@ jobs:
             elseif ($pxExceededCap) { $fgErrs += "remote_pixels_win.exe exceeded cap: ${remotePxMs}ms > ${pxCapMs}ms (exit $pxExit)" }
             elseif ($null -eq $pxExit -or $pxExit -ne 0) { $fgErrs += "remote_pixels_win.exe failed (exit $pxExit)" }
             if ($fgErrs.Count -gt 0) { throw ($fgErrs -join '; ') }
+
+            # Launch gate9-pump1 only after all remote/updater compiles and WARP remote_pixels_win.exe finish
+            # so 4-core VM contention does not spill its 300 ms hidden-state frame window into the 600 ms quiet check.
+            $env:INVAR_ALLOW_OPAQUE_CLEAR = "1"
+            $env:INVAR_GLASS = "liquid"
+            try {
+              $tGate9 = [System.Diagnostics.Stopwatch]::StartNew()
+              $gate9Pump1 = Start-Process -FilePath "$root\build_win_embed\host_win.exe" -ArgumentList @("$root\build_win_embed\embed_guest.dll", '--only-gate9-pump1') -NoNewWindow -PassThru -RedirectStandardOutput $gate9Out -RedirectStandardError $gate9Err
+            } finally {
+              Remove-Item -Path "Env:INVAR_ALLOW_OPAQUE_CLEAR" -ErrorAction SilentlyContinue
+              Remove-Item -Path "Env:INVAR_GLASS" -ErrorAction SilentlyContinue
+            }
 
           } finally {
             $smokeDone = $false
