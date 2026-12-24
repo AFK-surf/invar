@@ -1,10 +1,14 @@
 // Native unit test for Linux slot-trial updater host hooks (`linux_update.h` + `linux_life.h` path helper).
-#define _POSIX_C_SOURCE 200809L
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <glib.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +43,13 @@ static void quit_now(void) { quit_calls++; }
 static int app_link(const char *s) { return s && !strncmp(s, "myapp:", 6); }
 static int window_run(void) { return 0; }
 static int life_quitting = 0;  // (linux_life.h: quitting)
+static int life_quit_deferred = 0, life_shutting_down = 0;
+static int life_leaving(void) { return life_quitting || life_quit_deferred; }
+
+static const char *test_sight;  // the file made as the app goes out of sight
+static void life_out_of_sight(void) {
+  if (test_sight) close(open(test_sight, O_CREAT | O_WRONLY, 0600));
+}
 
 static char *utf8(moonbit_string_t s) { return g_strdup(s ? (const char *)s : ""); }
 static moonbit_string_t mstr(const char *s) {
@@ -54,7 +65,11 @@ static void json_put(GString *b, const char *s) {
 static int said_retrying = 0;
 #define UPDATE_SAID(phase) (strcmp((phase), "retrying") ? (void)0 : (void)said_retrying++)
 
+#define UPDATE_LOCK_WAIT_MS 300
 #include "linux_slot_path.h"
+static int test_closing_ms = 120000;
+#define CLOSING_WAIT_MS test_closing_ms
+#include "linux_closing.h"
 #include "linux_update.h"
 
 static void write_text_file(const char *path, const char *content) {
@@ -192,19 +207,7 @@ static void test_bad_build_and_health_commit(const char *tmp) {
   (void)schedule_calls;
   g_free(log_text);
 
-  // 5. `update_put()` MUST reject missing or mismatched SHA-256 and delete tampered archive.
-  char *tampered = g_build_filename(tmp, "tampered.tar.gz", NULL);
-  write_text_file(tampered, "corrupted payload");
-  char *why = update_put(tampered, "");
-  assert(why != NULL && strstr(why, "missing expected SHA-256") != NULL);
-  g_free(why);
-  why = update_put(tampered, "0000000000000000000000000000000000000000000000000000000000000000");
-  assert(why != NULL && strstr(why, "SHA-256") != NULL);
-  assert(!g_file_test(tampered, G_FILE_TEST_EXISTS));
-  g_free(why);
-  g_free(tampered);
-
-  // 6. `update_on_quit()` skips when `update_applying_now` is set or in a child window.
+  // 5. `update_on_quit()` skips when `update_applying_now` is set or in a child window.
   char *staged = g_build_filename(tmp, "quit_staged.tar.gz", NULL);
   write_text_file(staged, "keep-me");
   update_phase = "ready";
@@ -218,10 +221,10 @@ static void test_bad_build_and_health_commit(const char *tmp) {
   update_on_quit();
   assert(update_ready != NULL && g_file_test(staged, G_FILE_TEST_EXISTS));
   unsetenv("INVAR_WINDOW_OF");
-  // Now clean quit runs SHA-256 check, catches mismatch, and clears `update_ready` + deletes tampered file.
-  update_on_quit();
-  assert(update_ready == NULL && update_ready_sha256 == NULL);
-  assert(!g_file_test(staged, G_FILE_TEST_EXISTS));
+  g_clear_pointer(&update_ready, g_free);
+  g_clear_pointer(&update_ready_sha256, g_free);
+  update_phase = "idle";
+  g_unlink(staged);
   g_free(staged);
 
   g_free(helper_bin);
@@ -231,6 +234,500 @@ static void test_bad_build_and_health_commit(const char *tmp) {
   g_free(slot_exe);
   g_free(slot_dir);
   g_free(xdg_data);
+}
+
+// ---- the install by a process of its own ----
+
+static void run(const char *script, const char *a, const char *b, const char *c) {
+  char *argv[] = {"/bin/sh", "-ec", (char *)script, "run", (char *)a, (char *)b, (char *)c, NULL};
+  int status = -1;
+  assert(g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL, &status, NULL));
+  assert(status == 0);
+}
+
+// A release of the app: its folder with the program, VERSION and `install.sh`, as `updates/<name>`; its SHA-256.
+static const char *package_program;  // the file its program is a copy of (NULL: a script)
+static char *make_package(int build, const char *program, const char *install, char **sha) {
+  char *name = g_strdup_printf("demo-app-0.1.%d-%s-linux.tar.gz", build, own_arch());
+  char *dir = update_dir("updates"), *path = g_build_filename(dir, name, NULL);
+  char *make = update_dir("make"), *folder = g_build_filename(make, "demo-app", NULL), *version = g_strdup_printf("0.1.%d\n", build);
+  char *f = g_build_filename(folder, program, NULL), *v = g_build_filename(folder, "VERSION", NULL);
+  char *i = g_build_filename(folder, "install.sh", NULL);
+  run("rm -rf \"$1\"; mkdir -p \"$1/demo-app\" \"$2\"", make, dir, NULL);
+  char *body = g_strdup_printf("#!/bin/sh\necho %d >> \"$XDG_DATA_HOME/opened.log\"\n"
+                               "exec \"$INVAR_UPDATER_STATE_DIR/../demo-updater\" commit-health --state-dir "
+                               "\"$INVAR_UPDATER_STATE_DIR\" --build %d --pid $$\n", build, build);
+  if (package_program) run("cp \"$1\" \"$2\"", package_program, f, NULL);
+  else write_text_file(f, body);
+  assert(chmod(f, 0755) == 0);
+  write_text_file(v, version);
+  write_text_file(i, install);
+  const char *helper = getenv("TEST_UPDATER");
+  if (helper) run("cp \"$1\" \"$2/demo-updater\"", helper, folder, NULL);
+  run("tar -czf \"$1\" -C \"$2\" demo-app; rm -rf \"$2\"", path, make, NULL);
+  *sha = update_sha256(path);
+  g_free(body), g_free(name), g_free(dir), g_free(make), g_free(folder), g_free(version), g_free(f), g_free(v), g_free(i);
+  return path;
+}
+
+static int wait_for(const char *path, int ms) {
+  for (int t = 0; t < ms && !g_file_test(path, G_FILE_TEST_EXISTS); t += 20) g_usleep(20000);
+  return g_file_test(path, G_FILE_TEST_EXISTS);
+}
+
+static int wait_phase(const char *phase, int ms) {
+  for (int t = 0; t < ms && strcmp(*(const char *volatile *)&update_phase, phase); t += 20) g_usleep(20000);
+  return !strcmp(update_phase, phase);
+}
+
+static int lock_free_within(int ms) {
+  for (int t = 0;; t += 20) {
+    int fd = update_lock_take();
+    if (fd >= 0) {
+      close(fd);
+      return 1;
+    }
+    assert(fd == -1);
+    if (t >= ms) return 0;
+    g_usleep(20000);
+  }
+}
+
+static void set_ready(const char *tgz, const char *sha) {
+  g_free(update_ready), g_free(update_ready_sha256);
+  update_ready = g_strdup(tgz), update_ready_sha256 = g_strdup(sha);
+  update_phase = "ready";
+  update_in_place = 0;
+}
+
+static int left_behind(void) {
+  char *dir = update_dir("updates");
+  GDir *d = g_dir_open(dir, 0, NULL);
+  int n = 0;
+  for (const char *f; d && (f = g_dir_read_name(d));) n += g_str_has_prefix(f, "stage");
+  if (d) g_dir_close(d);
+  g_free(dir);
+  return n;
+}
+
+static void test_install_process(const char *tmp) {
+  char *done = g_build_filename(tmp, "installed", NULL), *fds = g_build_filename(tmp, "fds", NULL);
+  char *leaky = g_build_filename(tmp, "leaky", NULL), *slow = g_build_filename(tmp, "slow", NULL);
+  char *helper_log = g_build_filename(tmp, "helper.log", NULL), *sha = NULL, *sum = NULL;
+  char *path_was = g_strdup(getenv("PATH")), *path_slow = g_strdup_printf("%s:%s", slow, path_was);
+  assert(setenv("TEST_DONE", done, 1) == 0 && setenv("TEST_FDS", fds, 1) == 0);
+  sum = g_build_filename(slow, "sha256sum", NULL);
+  char *real = g_find_program_in_path("sha256sum");
+  assert(real);
+  char *body = g_strdup_printf("#!/bin/sh\nsleep 3\nexec %s \"$@\"\n", real);
+  write_text_file(sum, body);
+  assert(chmod(sum, 0755) == 0);
+  g_free(body);
+
+  // 1. quit with the check and the installer held up 3 s each: at once; the install ends after the app and its whole
+  // process group are gone, having none of the app's descriptors but the lock, which it lets go as it ends.
+  char *pkg = make_package(2043, "demo-app",
+                           "sleep 3\nls -l /proc/self/fd > \"$TEST_FDS\"\necho 2043 > \"$TEST_DONE.part\"\n"
+                           "mv \"$TEST_DONE.part\" \"$TEST_DONE\"\n", &sha);
+  gint64 t0 = g_get_monotonic_time();
+  pid_t app = fork();
+  assert(app >= 0);
+  if (!app) {
+    setpgid(0, 0);
+    setenv("PATH", path_slow, 1);
+    // (as a program that is not careful has them: not marked to be closed)
+    int a = open(leaky, O_CREAT | O_RDWR, 0600), sv[2];
+    if (a < 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) _exit(9);
+    set_ready(pkg, sha);
+    gint64 q = g_get_monotonic_time();
+    update_on_quit();
+    int ms = (int)((g_get_monotonic_time() - q) / 1000);
+    printf("quit with an update ready: %d ms\n", ms);
+    fflush(stdout);
+    _exit(update_ready ? 8 : ms < 1000 ? 0 : 7);
+  }
+  int status = -1;
+  assert(waitpid(app, &status, 0) == app && status == 0);
+  assert(g_get_monotonic_time() - t0 < 2 * G_USEC_PER_SEC);
+  kill(-app, SIGKILL);  // (none is left in it, or what is)
+  assert(!g_file_test(done, G_FILE_TEST_EXISTS));
+  // 2. meanwhile: the app opened again neither installs, nor fails, nor takes the archive in use away.
+  assert(update_lock_take() == -1);
+  set_ready(pkg, sha);
+  update_on_quit();
+  assert(update_ready && !strcmp(update_phase, "ready"));
+  mb_host_update_apply(NULL);
+  assert(update_ready && !strcmp(update_phase, "ready"));
+  char *name = g_strdup_printf("demo-app-0.1.2050-%s-linux.tar.gz", own_arch());
+  mb_host_update_fetch((moonbit_string_t)(void *)"http://127.0.0.1:1/x", (moonbit_string_t)(void *)sha, 16,
+                       (moonbit_string_t)(void *)name, 0, (moonbit_string_t)(void *)"");
+  assert(wait_phase("idle", 5000));
+  g_usleep(50000);
+  assert(!update_working && g_file_test(pkg, G_FILE_TEST_EXISTS));
+  assert(wait_for(done, 15000));
+  assert(g_get_monotonic_time() - t0 >= 6 * G_USEC_PER_SEC);
+  assert(lock_free_within(5000));
+  assert(!g_file_test(pkg, G_FILE_TEST_EXISTS) && left_behind() == 0);
+  char *had = NULL;
+  assert(g_file_get_contents(fds, &had, NULL, NULL));
+  assert(strstr(had, "apply.lock") && !strstr(had, "leaky") && !strstr(had, "socket:"));
+  g_free(had), g_free(pkg), g_free(sha);
+  g_unlink(done);
+
+  // 3. what is not to be installed is not, and why.
+  struct {
+    int build;
+    const char *program, *install, *why;
+    int kept;
+  } bad[] = {{2043, "demo-app", "exit 0\n", "archive changed before apply (SHA-256)", 0},
+             {2042, "demo-app", "touch \"$TEST_DONE\"\n", "not newer", 1},
+             {2099, "demo-app", "touch \"$TEST_DONE\"\n", "quarantined after a previous failed update", 1},
+             {2043, "other", "touch \"$TEST_DONE\"\n", "not this app", 1},
+             {2043, "demo-app", "exit 4\n", "its installer failed", 1}};
+  for (size_t i = 0; i < G_N_ELEMENTS(bad); i++) {
+    pkg = make_package(bad[i].build, bad[i].program, bad[i].install, &sha);
+    if (i == 0) write_text_file(pkg, "another file");
+    GPid pid = update_install_start(pkg, sha, update_lock_take());
+    assert(pid && waitpid(pid, &status, 0) == pid);
+    const char *why = update_install_why(status);
+    if (!why || strcmp(why, bad[i].why)) fprintf(stderr, "case %zu: %s\n", i, why ? why : "installed");
+    assert(why && !strcmp(why, bad[i].why));
+    assert(g_file_test(pkg, G_FILE_TEST_EXISTS) == bad[i].kept && !g_file_test(done, G_FILE_TEST_EXISTS));
+    int left = left_behind(), let_go = lock_free_within(1000);
+    if (left || !let_go) fprintf(stderr, "case %zu: %d folders left, lock let go: %d\n", i, left, let_go);
+    assert(!left && let_go);
+    g_unlink(pkg), g_free(pkg), g_free(sha);
+  }
+
+  // 4. the system on its way down: none started, the archive kept.
+  pkg = make_package(2043, "demo-app", "sleep 1\necho 2043 > \"$TEST_DONE\"\n", &sha);
+  set_ready(pkg, sha);
+  life_shutting_down = 1;
+  update_on_quit();
+  mb_host_update_apply(NULL);
+  assert(update_ready && !strcmp(update_phase, "ready") && lock_free_within(0));
+  life_shutting_down = 0;
+
+  // 5. the app closed while it is put in place to be opened again: it is installed, and not opened again.
+  g_unlink(helper_log);
+  app = fork();
+  assert(app >= 0);
+  if (!app) {
+    mb_host_update_apply(NULL);
+    if (strcmp(update_phase, "installing")) _exit(6);
+    life_quitting = 1;
+    update_on_quit();
+    _exit(0);
+  }
+  assert(waitpid(app, &status, 0) == app && status == 0);
+  assert(!g_file_test(done, G_FILE_TEST_EXISTS) && wait_for(done, 5000) && lock_free_within(5000));
+  g_usleep(200000);
+  assert(!g_file_test(helper_log, G_FILE_TEST_EXISTS));
+  g_unlink(done), g_free(pkg), g_free(sha);
+
+  // 6. closed, its quit put off while the app saves, as the install ends: not opened again; the quit called off, the
+  // person's press opens it again without another install.
+  pkg = make_package(2043, "demo-app", "echo 2043 > \"$TEST_DONE\"\n", &sha);
+  set_ready(pkg, sha);
+  life_quit_deferred = 1;
+  mb_host_update_apply(NULL);
+  assert(!strcmp(update_phase, "ready"));  // (nothing begins on the way out)
+  life_quit_deferred = 0;
+  mb_host_update_apply(NULL);
+  assert(!strcmp(update_phase, "installing"));
+  life_quit_deferred = 1;
+  assert(wait_phase("ready", 5000) && update_in_place && quit_calls == 0);
+  assert(g_file_test(done, G_FILE_TEST_EXISTS) && !g_file_test(helper_log, G_FILE_TEST_EXISTS));
+  g_unlink(done);
+  update_on_quit();
+  assert(lock_free_within(0));
+  life_quit_deferred = 0;
+  mb_host_update_apply(NULL);
+  assert(update_applying_now && quit_calls == 1 && wait_for(helper_log, 3000));
+  assert(!g_file_test(done, G_FILE_TEST_EXISTS));
+  update_applying_now = 0, quit_calls = 0;
+  set_ready("", "");
+  g_clear_pointer(&update_ready, g_free);
+  update_phase = "idle";
+
+  // 7. the lock of a process that is killed is free.
+  app = fork();
+  assert(app >= 0);
+  if (!app) {
+    if (update_lock_take() >= 0) kill(getpid(), SIGKILL);
+    _exit(1);
+  }
+  assert(waitpid(app, &status, 0) == app && WIFSIGNALED(status) && lock_free_within(0));
+
+  unsetenv("TEST_DONE"), unsetenv("TEST_FDS");
+  g_free(pkg), g_free(sha), g_free(real), g_free(sum), g_free(name), g_free(done), g_free(fds), g_free(leaky);
+  g_free(slow), g_free(helper_log), g_free(path_was), g_free(path_slow);
+  printf("install process: ok\n");
+}
+
+// An installer that replaces the app's one folder (`<root>/app`, no slots), held up before and after it does.
+static const char flat_install[] =
+    "set -eu\n"
+    "here=${0%/*} dest=$XDG_DATA_HOME/dev.invar.updater_test/app\n"
+    "rm -rf \"$dest.new\" \"$dest.old\"\n"
+    "cp -R \"$here\" \"$dest.new\"\n"
+    "sleep \"${TEST_HOLD:-0}\"\n"
+    "[ -z \"${TEST_FAIL:-}\" ] || exit 4\n"
+    "if [ -d \"$dest\" ]; then mv \"$dest\" \"$dest.old\"; fi\n"
+    "mv \"$dest.new\" \"$dest\"\n"
+    "sleep \"${TEST_HOLD:-0}\"\n"
+    "rm -rf \"$dest.old\"\n";
+
+static void set_flat(int build, const char *program) {
+  char *app = g_build_filename(g_get_user_data_dir(), test_app_id, "app", NULL), *v = g_strdup_printf("0.1.%d", build);
+  run("rm -rf \"$1\"; mkdir -p \"$1\"; cp \"$2\" \"$1/demo-app\"; chmod 755 \"$1/demo-app\"; echo \"$3\" > \"$1/VERSION\"",
+      app, program, v);
+  g_free(app), g_free(v);
+}
+
+// `--opened <file>`: this program as the app in its folder, opened by the person: the build it runs, and from where.
+static int opened(const char *out) {
+  closing_wait();
+  char *self = g_file_read_link("/proc/self/exe", NULL), *dir = g_path_get_dirname(self), *text = NULL;
+  char *version = g_build_filename(dir, "VERSION", NULL);
+  g_usleep(300 * 1000);  // (still there a while later)
+  g_file_get_contents(version, &text, NULL, NULL);
+  char *line = g_strdup_printf("%s %s\n", text ? g_strstrip(text) : "none", self);
+  int fd = open(out, O_WRONLY | O_CREAT | O_APPEND, 0600);
+  return fd >= 0 && write(fd, line, strlen(line)) == (ssize_t)strlen(line) ? 0 : 1;
+}
+
+// An app with no slots, quit with an update ready: out of sight at once, gone once its folder is replaced, and opened
+// again meanwhile only then: `want` the build each such run is of.
+static void quit_flat(const char *tmp, const char *self, int fails, int applying, const char *want) {
+  char *sight = g_build_filename(tmp, "sight", NULL), *log = g_build_filename(tmp, "flat.log", NULL), *sha = NULL;
+  char *app_exe = g_build_filename(g_get_user_data_dir(), test_app_id, "app", "demo-app", NULL);
+  char *was = own_exe;
+  g_unlink(sight), g_unlink(log);
+  set_flat(2042, self);
+  package_program = self;
+  char *pkg = make_package(2043, "demo-app", flat_install, &sha);
+  package_program = NULL;
+  assert(setenv("TEST_HOLD", "1.5", 1) == 0);
+  if (fails) assert(setenv("TEST_FAIL", "1", 1) == 0);
+  gint64 t0 = g_get_monotonic_time();
+  pid_t app = fork();
+  assert(app >= 0);
+  if (!app) {
+    own_exe = app_exe;
+    test_sight = sight;
+    set_ready(pkg, sha);
+    if (applying) mb_host_update_apply(NULL);
+    update_on_quit();
+    _exit(life_quitting != applying || quit_calls);
+  }
+  assert(wait_for(sight, 1000));
+  int hidden = (int)((g_get_monotonic_time() - t0) / 1000), status = -1;
+  assert(waitpid(app, &status, WNOHANG) == 0);
+#ifdef __linux__
+  char *argv[] = {app_exe, "--opened", log, NULL};
+  GPid again[3];
+  for (int i = 0; i < 3; i++) {
+    // (two before the folder is replaced, one after)
+    if (i == 2) g_usleep(2200 * 1000);
+    assert(fails || waitpid(app, &status, WNOHANG) == 0);
+    assert(g_spawn_async(NULL, argv, NULL, G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &again[i], NULL));
+  }
+#endif
+  if (!fails) assert(!g_file_test(log, G_FILE_TEST_EXISTS));
+  assert(waitpid(app, &status, 0) == app && status == 0);
+  int gone = (int)((g_get_monotonic_time() - t0) / 1000);
+  assert(gone >= (fails ? 1500 : 3000));
+  char *old = g_strconcat(g_get_user_data_dir(), "/", test_app_id, "/app.old", NULL);
+  assert(!g_file_test(old, G_FILE_TEST_EXISTS) && lock_free_within(1000));
+#ifdef __linux__
+  char *line = g_strdup_printf("%s %s\n", want, app_exe), *three = g_strconcat(line, line, line, NULL), *said = NULL;
+  for (int i = 0; i < 3; i++) assert(waitpid(again[i], &status, 0) == again[i] && status == 0);
+  assert(g_file_get_contents(log, &said, NULL, NULL));
+  if (strcmp(said, three)) fprintf(stderr, "opened again:\n%swanted:\n%s", said, three);
+  assert(!strcmp(said, three));
+  g_free(line), g_free(three), g_free(said);
+#else
+  (void)want;
+#endif
+  printf("no slots%s%s: out of sight after %d ms, gone after %d ms\n", applying ? ", closed while it installs" : "",
+         fails ? ", its installer failing" : "", hidden, gone);
+  unsetenv("TEST_HOLD"), unsetenv("TEST_FAIL");
+  own_exe = was;
+  g_unlink(pkg);
+  g_free(old), g_free(pkg), g_free(sha), g_free(sight), g_free(log), g_free(app_exe);
+}
+
+static void term_for_the_loop(int sig) { (void)sig; }
+
+// An app with no slots whose installer does not end: gone after CLOSING_WAIT_MS (1 s here), or at once on a SIGTERM,
+// though the app had given that to its loop; the install goes on by itself, to its end.
+static void quit_stuck(const char *tmp, const char *self, int applying, int term) {
+  char *sight = g_build_filename(tmp, "sight", NULL), *go = g_build_filename(tmp, "go", NULL), *sha = NULL;
+  char *done = g_build_filename(tmp, "stuck-done", NULL), *began = g_build_filename(tmp, "stuck-began", NULL);
+  assert(setenv("TEST_GO", go, 1) == 0 && setenv("TEST_DONE", done, 1) == 0 && setenv("TEST_BEGAN", began, 1) == 0);
+  set_flat(2042, self);
+  char *pkg = make_package(2043, "demo-app", "touch \"$TEST_BEGAN\"\ni=0\n"
+                                             "while [ ! -e \"$TEST_GO\" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done\n"
+                                             "touch \"$TEST_DONE\"\n", &sha);
+  gint64 t0 = g_get_monotonic_time();
+  pid_t app = fork();
+  assert(app >= 0);
+  if (!app) {
+    own_exe = g_build_filename(g_get_user_data_dir(), test_app_id, "app", "demo-app", NULL);
+    test_sight = sight;
+    test_closing_ms = term ? 20000 : 1000;
+    signal(SIGTERM, term_for_the_loop);
+    set_ready(pkg, sha);
+    if (applying) mb_host_update_apply(NULL);
+    update_on_quit();
+    _exit(0);
+  }
+  assert(wait_for(sight, 1000) && wait_for(began, 5000));
+  if (term) {
+    t0 = g_get_monotonic_time();
+    assert(kill(app, SIGTERM) == 0);
+  }
+  int status = -1;
+  assert(waitpid(app, &status, 0) == app);
+  int ms = (int)((g_get_monotonic_time() - t0) / 1000);
+  if (term) assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM && ms < 1000);
+  else assert(status == 0 && ms >= 1000 && ms < 3000);
+  assert(!closing_held() && update_lock_take() == -1 && !g_file_test(done, G_FILE_TEST_EXISTS));
+  write_text_file(go, "");
+  assert(wait_for(done, 5000) && lock_free_within(5000) && !g_file_test(pkg, G_FILE_TEST_EXISTS));
+  printf("no slots, the installer not ending%s: gone %d ms after %s\n", applying ? ", closed while it installs" : "", ms,
+         term ? "a SIGTERM" : "the quit");
+  g_unlink(sight), g_unlink(go), g_unlink(done), g_unlink(began);
+  unsetenv("TEST_GO"), unsetenv("TEST_DONE"), unsetenv("TEST_BEGAN");
+  g_free(sight), g_free(go), g_free(done), g_free(began), g_free(pkg), g_free(sha);
+}
+
+static void test_no_slots(const char *tmp, const char *self) {
+  char *slot = g_build_filename(g_get_user_data_dir(), test_app_id, "releases", "2042", "demo-app", NULL);
+  char *flat = g_build_filename(g_get_user_data_dir(), test_app_id, "app", "demo-app", NULL);
+  assert(linux_in_slot(slot) && !linux_in_slot(flat) && !linux_in_slot("/opt/releases/2042/demo-app") && !linux_in_slot(NULL));
+  g_free(slot), g_free(flat);
+  quit_flat(tmp, self, 0, 0, "0.1.2043");
+  quit_flat(tmp, self, 0, 1, "0.1.2043");
+  quit_flat(tmp, self, 1, 0, "0.1.2042");
+  for (int i = 0; i < 4; i++) quit_stuck(tmp, self, i & 1, i & 2);
+}
+
+// An installer that leaves a process running: the lock is not kept by it.
+static void test_left_running(const char *tmp) {
+  char *flock_there = g_find_program_in_path("flock"), *left = g_build_filename(tmp, "left", NULL), *text = NULL, *sha = NULL;
+  if (!flock_there) {
+    printf("linux_updater_test: no flock program; skipped the installer that leaves a process running\n");
+    g_free(left);
+    return;
+  }
+  assert(setenv("TEST_LEFT", left, 1) == 0);
+  char *pkg = make_package(2043, "demo-app", "sleep 60 &\necho $! > \"$TEST_LEFT\"\n", &sha);
+  int status = -1;
+  GPid pid = update_install_start(pkg, sha, update_lock_take());
+  assert(pid && waitpid(pid, &status, 0) == pid && status == 0);
+  assert(lock_free_within(0));
+  assert(g_file_get_contents(left, &text, NULL, NULL));
+  pid_t running = (pid_t)atoi(text);
+  assert(running > 1 && kill(running, 0) == 0);
+  kill(running, SIGKILL);
+  unsetenv("TEST_LEFT");
+  g_free(flock_there), g_free(left), g_free(text), g_free(pkg), g_free(sha);
+}
+
+// `--kill-at <n> new|same|flat`, run by scripts/check-linux-update-kill.sh with an XDG_DATA_HOME of its own, the real slot
+// updater (TEST_UPDATER) and linux_kill_step.c (TEST_KILL_SO): build 2042 installed as an app's installer does
+// (DESKTOP.md's contract), 2043 installed over it (`same`: over a 2043 staged already) and everything of that install
+// killed before its n-th change to the disk; then the app is started. 0: it opened, and the next update went in;
+// 3: the install was through before n. `flat`: an app with no slots, its folder replaced; 4: killed between the two
+// moves, the app is not there (its old folder is, beside), till an installer is run again.
+static const char model_install[] =
+    "set -e\n"
+    "here=${0%/*} root=$XDG_DATA_HOME/dev.invar.updater_test state=$XDG_DATA_HOME/dev.invar.updater_test/updater\n"
+    "build=$(cat \"$here/VERSION\") build=${build##*.}\n"
+    "mkdir -p \"$root/releases\" \"$root/app\" \"$state\"\n"
+    "rm -rf \"$root\"/releases/*.staging.*\n"
+    "cp -R \"$here\" \"$root/releases/$build.staging.$$\"\n"
+    "\"$here/demo-updater\" stage-slot --root \"$root\" --state-dir \"$state\" --exe demo-app --build \"$build\" \\\n"
+    "  --promote-from \"$root/releases/$build.staging.$$\"\n"
+    "cp \"$here/demo-updater\" \"$root/.demo-updater.$$\"\n"
+    "mv -f \"$root/.demo-updater.$$\" \"$root/demo-updater\"\n"
+    "printf '#!/bin/sh\\nexec \"%s/demo-updater\" launch-slot --root \"%s\" --state-dir \"%s\" --exe demo-app "
+    "--health-timeout-ms 5000\\n' \"$root\" \"$root\" \"$state\" > \"$root/app/.demo-app.$$\"\n"
+    "chmod 755 \"$root/app/.demo-app.$$\"\n"
+    "mv -f \"$root/app/.demo-app.$$\" \"$root/app/demo-app\"\n";
+
+static const char *kill_install = model_install;
+static int install_model(int build) {
+  char *sha = NULL, *pkg = make_package(build, "demo-app", kill_install, &sha);
+  int lock = update_lock_take(), status = -1;
+  assert(lock >= 0);
+  GPid pid = update_install_start(pkg, sha, lock);
+  assert(pid && waitpid(pid, &status, 0) == pid);
+  g_free(pkg), g_free(sha);
+  return status;
+}
+
+// the app started by what its desktop entry runs: the build that opened, 0 none
+static int open_model(void) {
+  char *log = g_build_filename(getenv("XDG_DATA_HOME"), "opened.log", NULL), *text = NULL;
+  char *wrapper = g_build_filename(getenv("XDG_DATA_HOME"), test_app_id, "app", "demo-app", NULL);
+  g_unlink(log);
+  char *argv[] = {wrapper, NULL};
+  int build = 0;
+  g_spawn_sync(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL, NULL, NULL);
+  if (wait_for(log, 3000)) {
+    g_usleep(20000);
+    g_file_get_contents(log, &text, NULL, NULL);
+    const char *last = text ? strrchr(g_strchomp(text), '\n') : NULL;
+    build = text ? atoi(last ? last + 1 : text) : 0;
+  }
+  g_free(text), g_free(log), g_free(wrapper);
+  return build;
+}
+
+static int kill_at(const char *at, const char *what) {
+  char *count = g_build_filename(g_get_user_data_dir(), "steps", NULL);
+  // (this run's own version, read once: below every build installed here)
+  char *version = g_build_filename(g_get_user_data_dir(), "run", "VERSION", NULL);
+  write_text_file(version, "0.1.2041\n");
+  own_exe = g_build_filename(g_get_user_data_dir(), "run", "demo-app", NULL);
+  assert(mb_host_app_version() == 2041);
+  int flat = !strcmp(what, "flat");
+  if (flat) kill_install = flat_install;
+  assert(install_model(2042) == 0 && open_model() == 2042);
+  if (!strcmp(what, "same")) assert(install_model(2043) == 0);
+  assert(setenv("KILL_AT", at, 1) == 0 && setenv("KILL_COUNT", count, 1) == 0);
+  char *sha = NULL, *pkg = make_package(2043, "demo-app", kill_install, &sha);
+  assert(setenv("LD_PRELOAD", getenv("TEST_KILL_SO"), 1) == 0);
+  int status = -1;
+  GPid pid = update_install_start(pkg, sha, update_lock_take());
+  unsetenv("LD_PRELOAD");
+  assert(pid && waitpid(pid, &status, 0) == pid);
+  int through = status == 0;
+  if (!through && !(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL)) {
+    fprintf(stderr, "step %s (%s): the install ended with %d, not killed\n", at, what, status);
+    return 1;
+  }
+  if (!lock_free_within(2000)) {
+    fprintf(stderr, "step %s (%s): the lock is still held\n", at, what);
+    return 1;
+  }
+  char *app = g_build_filename(g_get_user_data_dir(), test_app_id, "app", NULL), *old = g_strconcat(app, ".old/demo-app", NULL);
+  int missing = flat && !g_file_test(app, G_FILE_TEST_EXISTS) && g_file_test(old, G_FILE_TEST_IS_EXECUTABLE);
+  int opened = missing ? 2042 : open_model();
+  if (opened != 2043 && (through || opened != 2042)) {
+    fprintf(stderr, "step %s (%s): build %d opened\n", at, what, opened);
+    return 1;
+  }
+  int next = install_model(2044) == 0 ? open_model() : -1;
+  if (next != 2044 || left_behind()) {
+    fprintf(stderr, "step %s (%s): %d opened, then the next update: %d\n", at, what, opened, next);
+    return 1;
+  }
+  printf("step %s (%s): %s, opened %d\n", at, what, through ? "through" : missing ? "killed, not there" : "killed", opened);
+  return through ? 3 : missing ? 4 : 0;
 }
 
 typedef struct {
@@ -583,7 +1080,9 @@ static void test_relaunch_argv(void) {
   printf("relaunch: argv and wait ok (%.0f ms behind a 300 ms run)\n", ms);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  if (argc == 3 && !strcmp(argv[1], "--opened")) return opened(argv[2]);
+  if (argc == 4 && !strcmp(argv[1], "--kill-at")) return kill_at(argv[2], argv[3]);
   char tmpl[] = "/tmp/invar_linux_updater_test_XXXXXX";
   char *tmp = mkdtemp(tmpl);
   assert(tmp != NULL);
@@ -595,6 +1094,12 @@ int main(void) {
   test_build_from_filename();
   test_slot_launcher_resolution(tmp);
   test_bad_build_and_health_commit(tmp);
+  test_install_process(tmp);
+  char *self = realpath(argv[0], NULL);
+  assert(self);
+  test_no_slots(tmp, self);
+  free(self);
+  test_left_running(tmp);
   test_dlopen_libsoup(tmp);
   test_not_the_feeds_file(tmp);
   test_relaunch_argv();

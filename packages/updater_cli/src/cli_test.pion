@@ -871,3 +871,159 @@ test "apply-win backup-phase failure restores backed-up files and preserves unba
   }
   let _ = updater_sys::rm_rf(root)
 }
+
+// ---- immutable slots: a program of its own per build, which says on `opened.log` that it ran ----
+
+fn put_slot(root : String, dir : String, build : String, healthy : Bool) -> Unit {
+  let exe = join_path(join_path(join_path(root, "releases"), dir), "app")
+  let _ = updater_sys::mkdir_p(parent_dir(exe))
+  let health = if healthy {
+    "printf '{\"build\":%s,\"pid\":%s,\"nonce\":\"%s\",\"recordedAt\":1000}\\n' \"$INVAR_UPDATER_BUILD\" \"$$\" \"$INVAR_UPDATER_NONCE\" > \"$INVAR_UPDATER_STATE_DIR/health.json\"\n"
+  } else {
+    ""
+  }
+  let _ = updater_sys::write_text_atomic(exe, "#!/bin/sh\necho " + build + " >> '" + join_path(root, "opened.log") + "'\n" + health)
+  let _ = updater_sys::set_exec(exe)
+}
+
+fn slot_cmd(root : String, more : Array[String]) -> Array[String] {
+  let args = ["--root", root, "--state-dir", join_path(root, "state"), "--exe", "app"]
+  for i in 0..<more.length() {
+    args.push(more[i])
+  }
+  args
+}
+
+/// `launch-slot` run, and the build it opened by the time it (or, with none on trial, the program) is done.
+fn launched(root : String) -> String {
+  let log = join_path(root, "opened.log")
+  let _ = updater_sys::rm_rf(log)
+  let _ = cmd_launch_slot(slot_cmd(root, ["--health-timeout-ms", "4000"]))
+  for _ in 0..<400 {
+    if updater_sys::exists(log) && updater_sys::file_size(log) > 0L {
+      break
+    }
+    updater_sys::sleep_ms(5L)
+  }
+  let lines = updater_sys::read_file_text(log).unwrap_or("").split("\n")
+  let mut last = ""
+  for i in 0..<lines.length() {
+    if lines[i].length() > 0 {
+      last = lines[i].to_string()
+    }
+  }
+  last
+}
+
+fn slot_state(root : String) -> updater_pkg::UpdateMachine {
+  match load_state_strict(join_path(root, "state")) {
+    StateLoad::Loaded(st) => st
+    _ => {
+      debug_assert(false, "state.json should load")
+      fresh_machine(0L)
+    }
+  }
+}
+
+/// Build 100 installed and current, build 101 staged beside it.
+fn slots_100_101(tag : String) -> String {
+  let root = make_temp_root(tag)
+  put_slot(root, "100", "100", true)
+  put_slot(root, "101", "101", true)
+  debug_assert(cmd_stage_slot(slot_cmd(root, ["--build", "100"])) == 0, "100 installed")
+  debug_assert(cmd_stage_slot(slot_cmd(root, ["--build", "101"])) == 0, "101 staged")
+  root
+}
+
+test "launch-slot puts back a slot whose replacement by the same build was interrupted, and stage-slot leaves no copies" {
+  let root = slots_100_101("slot-replaced")
+  let releases = join_path(root, "releases")
+  // (what stage-slot ended between its two renames leaves)
+  debug_assert(updater_sys::rename(join_path(releases, "101"), join_path(releases, "101.replaced-77")), "slot moved aside")
+  debug_assert(launched(root) == "101", "the copy put back and opened")
+  debug_assert(slot_state(root).current_build == 101L, "101 committed")
+  // the current build's slot likewise
+  debug_assert(updater_sys::rename(join_path(releases, "101"), join_path(releases, "101.replaced-78")), "slot moved aside")
+  debug_assert(launched(root) == "101", "the current build's copy put back and opened")
+  put_slot(root, "99.replaced-3", "99", true)
+  put_slot(root, "102", "102", true)
+  debug_assert(cmd_stage_slot(slot_cmd(root, ["--build", "102"])) == 0, "102 staged")
+  debug_assert(!updater_sys::exists(join_path(releases, "99.replaced-3")), "a copy left behind is taken away")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "launch-slot opens the current build when the staged one is not in its slot, and the same build can be staged again" {
+  let root = slots_100_101("slot-missing")
+  let _ = updater_sys::rm_rf(join_path(root, "releases/101"))
+  debug_assert(launched(root) == "100", "the current build opened")
+  let st = slot_state(root)
+  debug_assert(st.phase == updater_pkg::UpdatePhase::Idle && st.current_build == 100L, "nothing staged any more")
+  debug_assert(st.last_error.contains("101"), "why is kept")
+  debug_assert(!updater_pkg::is_bad_build(st, 101L), "a build that was not there is not a bad one")
+  put_slot(root, "101", "101", true)
+  debug_assert(cmd_stage_slot(slot_cmd(root, ["--build", "101"])) == 0, "101 staged again")
+  debug_assert(launched(root) == "101", "101 opened")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "launch-slot falls back from a current build that cannot be opened, says so, and that build can be staged again" {
+  let root = slots_100_101("slot-current")
+  debug_assert(launched(root) == "101", "101 opened and committed")
+  let _ = updater_sys::rm_rf(join_path(root, "releases/101/app"))
+  debug_assert(launched(root) == "100", "the build before it opened")
+  let st = slot_state(root)
+  debug_assert(st.current_build == 100L, "the current build is the one opened")
+  debug_assert(st.last_error.contains("101"), "why is kept")
+  put_slot(root, "101", "101", true)
+  debug_assert(cmd_stage_slot(slot_cmd(root, ["--build", "101"])) == 0, "the next update is taken")
+  debug_assert(launched(root) == "101", "101 opened")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "launch-slot rolls a trial that cannot be started back to the build before it" {
+  let root = slots_100_101("slot-nostart")
+  let exe = join_path(root, "releases/101/app")
+  debug_assert(updater_sys::write_text_atomic(exe, "#!/nowhere/sh\n") && updater_sys::set_exec(exe), "101 has no interpreter")
+  debug_assert(launched(root) == "100", "100 opened")
+  let st = slot_state(root)
+  debug_assert(st.phase == updater_pkg::UpdatePhase::Idle && st.current_build == 100L, "rolled back")
+  debug_assert(updater_pkg::is_bad_build(st, 101L), "101 quarantined")
+  put_slot(root, "102", "102", true)
+  debug_assert(cmd_stage_slot(slot_cmd(root, ["--build", "102"])) == 0, "a newer build is taken")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "launch-slot settles a trial whose watcher was ended, so that updates go on" {
+  let root = slots_100_101("slot-orphan")
+  let state_dir = join_path(root, "state")
+  // (ended before the program was started: nothing says how it went)
+  let ts = match updater_pkg::enter_trial(slot_state(root), "n1", updater_sys::wall_unix()) {
+    Ok(t) => t
+    Err(_) => slot_state(root)
+  }
+  debug_assert(ts.phase == updater_pkg::UpdatePhase::Trial && save_state(state_dir, ts), "on trial")
+  put_slot(root, "102", "102", true)
+  debug_assert(cmd_stage_slot(slot_cmd(root, ["--build", "102"])) != 0, "nothing can be staged meanwhile")
+  debug_assert(launched(root) == "101", "tried once more")
+  debug_assert(slot_state(root).phase == updater_pkg::UpdatePhase::Committed, "and committed")
+  debug_assert(cmd_stage_slot(slot_cmd(root, ["--build", "102"])) == 0, "102 staged")
+  // (no more tries: rolled back)
+  let t2 = match updater_pkg::enter_trial(slot_state(root), "n2", updater_sys::wall_unix()) {
+    Ok(t) => updater_pkg::UpdateMachine::{ ..t, trial_attempts: 2 }
+    Err(_) => slot_state(root)
+  }
+  debug_assert(save_state(state_dir, t2), "on its last trial")
+  debug_assert(launched(root) == "101", "the build before it opened")
+  debug_assert(updater_pkg::is_bad_build(slot_state(root), 102L), "102 quarantined")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "launch-slot waits for the run that asked to be gone" {
+  let root = slots_100_101("slot-wait")
+  let pid = updater_sys::spawn_detached("/bin/sleep", ["/bin/sleep", "1.5"]).unwrap_or(0L)
+  debug_assert(pid > 0L, "a run to wait for")
+  let t0 = updater_sys::mono_ms()
+  debug_assert(cmd_launch_slot(slot_cmd(root, ["--wait-pid", pid.to_string(), "--health-timeout-ms", "4000"])) == 0, "opened")
+  debug_assert(updater_sys::mono_ms() - t0 >= 1300L, "not before it was gone")
+  let _ = updater_sys::rm_rf(root)
+}

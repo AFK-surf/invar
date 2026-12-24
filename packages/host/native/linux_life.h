@@ -54,6 +54,8 @@ static const char *app_name(void) {
   return v && *v ? v : window_title ? window_title : app_id();
 }
 
+#include "linux_closing.h"
+
 // a link of the app's schemes (INVAR_SCHEMES: "myapp,myapp-beta"), else 0
 static int app_link(const char *s) {
   const char *schemes = invar_getenv("INVAR_SCHEMES");
@@ -219,6 +221,9 @@ static int life_quit_deferred;
 static int life_in_before_quit;
 static guint life_quit_fallback_id;
 static guint life_before_quit_timeout_ms = 30000;
+
+// Whether this run is on its way out: quitting, or its quit put off while the app saves (linux_update.h).
+static inline int life_leaving(void) { return life_quitting || life_quit_deferred || life_in_before_quit; }
 
 static void life_cancel_quit_fallback(void) {
   if (life_quit_fallback_id) {
@@ -567,6 +572,7 @@ static void life_ensure_single(void) {
     fflush(stdout);
     return;
   }
+  closing_wait();
   read_started_with();
   int no_single = single_instance_disabled();
   GApplicationFlags flags = (GApplicationFlags)(G_APPLICATION_HANDLES_OPEN | (no_single ? G_APPLICATION_NON_UNIQUE : 0));
@@ -586,11 +592,13 @@ static void life_ensure_single(void) {
     fflush(stdout);
     g_clear_error(&e);
     g_clear_object(&life_app);
+    closing_wait();  // (the one that ran was closing as this one asked for it)
     return;
   }
   if (no_single || !g_application_get_is_remote(G_APPLICATION(life_app))) {
     g_signal_connect(life_app, "activate", G_CALLBACK(on_life_activate), NULL);
     g_signal_connect(life_app, "open", G_CALLBACK(on_life_open), NULL);
+    closing_wait();  // (its name let go of by one that began to close since the look before)
     return;
   }
   if (started_link) {
@@ -1064,12 +1072,58 @@ static void on_sleep(GDBusConnection *c, const char *sender, const char *path, c
   asleep_at = -1;
 }
 
+// logind's PrepareForShutdown: true as the computer is about to turn off or restart, false where that is called off. No
+// install is started meanwhile (linux_update.h update_on_quit). A desktop that closes its apps before it asks logind has
+// them quit before this comes, and a log out never has it.
+static int life_shutting_down;
+static void on_shutdown(GDBusConnection *c, const char *sender, const char *path, const char *iface, const char *signal,
+                        GVariant *args, gpointer data) {
+  (void)c, (void)sender, (void)path, (void)iface, (void)signal, (void)data;
+  gboolean going = FALSE;
+  g_variant_get(args, "(b)", &going);
+  life_shutting_down = going ? 1 : 0;
+}
+
 static void on_system_bus(GObject *o, GAsyncResult *r, gpointer data) {
   (void)o, (void)data;
   GDBusConnection *sys = g_bus_get_finish(r, NULL);
   if (!sys) return;
   g_dbus_connection_signal_subscribe(sys, "org.freedesktop.login1", "org.freedesktop.login1.Manager", "PrepareForSleep",
                                      "/org/freedesktop/login1", NULL, G_DBUS_SIGNAL_FLAGS_NONE, on_sleep, NULL, NULL);
+  g_dbus_connection_signal_subscribe(sys, "org.freedesktop.login1", "org.freedesktop.login1.Manager",
+                                     "PrepareForShutdown", "/org/freedesktop/login1", NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+                                     on_shutdown, NULL, NULL);
+}
+
+static void life_let_name_go(GDBusConnection *bus, const char *name) {
+  GVariant *r = g_dbus_connection_call_sync(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                            "ReleaseName", g_variant_new("(s)", name), NULL, G_DBUS_CALL_FLAGS_NONE, 1000,
+                                            NULL, NULL);
+  if (r) g_variant_unref(r);
+}
+
+// The app gone for the person while this process, quitting, goes on a while with nothing run on its thread any more
+// (linux_update.h update_on_quit): its windows, those of its own runs beside it, its icon, and its name on the bus.
+static void life_out_of_sight(void) {
+  for (int k = 0; k < MB_WINS; k++) {
+    GtkWidget *w = win_slots[k].win;
+    if (!w || !gtk_widget_get_visible(w)) continue;
+    g_object_freeze_notify(G_OBJECT(w));  // (the app, quitting, is told nothing of it)
+    gtk_widget_set_visible(w, FALSE);
+  }
+  GdkDisplay *d = gdk_display_get_default();
+  if (d) gdk_display_sync(d);
+  if (window_pipes) {
+    GHashTableIter it;
+    gpointer fd;
+    g_hash_table_iter_init(&it, window_pipes);
+    while (g_hash_table_iter_next(&it, NULL, &fd)) close(GPOINTER_TO_INT(fd) - 1);
+    g_hash_table_remove_all(window_pipes);
+  }
+  GDBusConnection *bus = life_app ? g_application_get_dbus_connection(G_APPLICATION(life_app)) : NULL;
+  if (!bus) return;
+  if (tray_name) life_let_name_go(bus, tray_name);
+  if (!(g_application_get_flags(G_APPLICATION(life_app)) & G_APPLICATION_NON_UNIQUE)) life_let_name_go(bus, app_id());
 }
 
 // ---- the number on its icon in the desktop's dock (@hostapi.set_badge) ----

@@ -40,7 +40,7 @@ identical compare touches no apple-native input.
 Path B — unchanged-input main baseline reuse (ci.yml only):
   macos-arm64, macos-smoke, linux-x86_64 and linux-web-android require a nonempty forward diff consisting
   exclusively of known unrelated platform files against a fresh main run.
-  When macos-native, linux-native, or linux-static-js-java still needs to run after Path A
+  When macos-native, linux-native, linux-update-kill, or linux-static-js-java still needs to run after Path A
   (for example because a rebase merge changed the tree SHA or the PR skipped/partially ran
   the job), inspect up to 12 recent push:main runs within 2 hours to find
   the newest non-skipped run of that job. If that first non-skipped run
@@ -78,7 +78,7 @@ MAX_MAIN_RUNS_TO_INSPECT = 4
 MAX_NATIVE_MAIN_RUNS_TO_INSPECT = 12
 LINUX_BASELINE_JOBS = frozenset({"linux-x86_64", "linux-web-android"})
 MACOS_BASELINE_JOBS = frozenset({"macos-arm64", "macos-smoke"})
-PURE_NATIVE_JOBS = frozenset({"macos-native", "linux-native", "linux-static-js-java"})
+PURE_NATIVE_JOBS = frozenset({"macos-native", "linux-native", "linux-update-kill", "linux-static-js-java"})
 
 # Windows-prefixed headers under packages/host/native/ that are also compiled by
 # cross-platform native host tests on macOS and Linux (e.g. hotkey_and_single_instance_test.c,
@@ -198,6 +198,33 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "packages/hostapi/native/**",
         "packages/host/compat/**",
         "packages/host/pion.toml",
+    ),
+    # (ci-linux-relevant.py's self-test compares these with the pull request scope)
+    "linux-update-kill": (
+        "scripts/ci-linux-relevant.py",
+        "scripts/check-linux-update-kill.sh",
+        "scripts/ci-install-linux-deps.sh",
+        "scripts/ci-fetch-pion-prebuilt.sh",
+        "scripts/ci-bootstrap-pion-linux.sh",
+        "packages/host/tests/linux_updater_test.c",
+        "packages/host/tests/linux_kill_step.c",
+        "packages/host/compat/**",
+        "packages/host/native/invar_env.h",
+        "packages/host/native/linux_closing.h",
+        "packages/host/native/linux_slot_path.h",
+        "packages/host/native/linux_soup.h",
+        "packages/host/native/linux_spawn_env.h",
+        "packages/host/native/linux_update.h",
+        "packages/host/native/mini_json.h",
+        "packages/host/native/relaunch_argv.h",
+        "packages/host/native/update_delta.h",
+        "packages/updater_cli/**",
+        "packages/updater_sys/pion.toml",
+        "packages/updater_sys/src/**",
+        "packages/updater_sys/native/updater_sys.*",
+        "packages/updater_sys/native/updater_sys_posix.c",
+        "packages/codec/**",
+        "packages/collections/**",
     ),
     "linux-x86_64": (
         "scripts/ci-install-linux-deps.sh",
@@ -356,7 +383,7 @@ APPLE_NATIVE_EXCLUDES = (
     *WINDOWS_TESTS,
 )
 
-NO_ROLLING_CACHE_JOBS = frozenset({"linux-static-js-java", "macos-smoke"})
+NO_ROLLING_CACHE_JOBS = frozenset({"linux-static-js-java", "linux-update-kill", "macos-smoke"})
 CASE_INSENSITIVE_JOBS = frozenset({"win-shaders-bake", "win-shaders", "win-host-tests", "win-embed-smoke"})
 
 
@@ -2135,6 +2162,11 @@ def self_test() -> int:
         ("ci.yml", "packages/host/native/win_backdrop.h", ["macos-native", "linux-native"], True),
         ("ci.yml", "packages/host/native/win_backdrop.h", ["macos-arm64", "linux-x86_64", "linux-web-android", "linux-static-js-java"], False),
         ("ci.yml", "scripts/ci-ccache-stats.sh", ["linux-native"], True),
+        ("ci.yml", "scripts/check-linux-update-kill.sh", ["linux-update-kill"], True),
+        ("ci.yml", "packages/updater_cli/src/commands.pion", ["linux-update-kill"], True),
+        ("ci.yml", "packages/updater_sys/native/updater_sys_posix.c", ["linux-update-kill"], True),
+        ("ci.yml", "packages/host/native/linux_update.h", ["linux-update-kill", "linux-native"], True),
+        ("ci.yml", "packages/host/native/gles_render.h", ["linux-update-kill"], False),
         ("ci.yml", "scripts/ci-ccache-stats.sh", ["macos-native", "macos-arm64"], False),
         ("ci.yml", "scripts/check-linux-host.sh", ["macos-arm64", "linux-web-android", "linux-static-js-java"], False),
         ("ci.yml", "scripts/ci-install-linux-deps.sh", ["linux-native", "linux-x86_64", "linux-static-js-java"], True),
@@ -2301,6 +2333,7 @@ def self_test() -> int:
         ("ci.yml", "web/new_shader_helper.js", ["macos-arm64", "linux-x86_64", "linux-web-android"], False),
         ("ci.yml", "packages/host_gpu3d/pion.toml", ["macos-native"], True),
         ("ci.yml", "packages/codec/src/json.pion", all_ci_jobs, False),
+        ("ci.yml", "packages/codec/src/json.pion", ["linux-update-kill"], True),
         ("ci.yml", "packages/shader_source/src/shader_source.pion", [j for j in all_ci_jobs if j != "linux-static-js-java"], False),
         ("ci.yml", "packages/shader_source/src/shader_source.pion", ["linux-static-js-java"], True),
         ("ci.yml", "packages/bench/src/bench.pion", all_ci_jobs, False),
