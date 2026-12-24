@@ -5,4 +5,4 @@ version = "0.1.0"
 license = "MIT"
 
 [dependencies]
-ordered_collections = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "ordered_collections-v0.4.4", subdir = "packages/ordered_collections" }
+ordered_collections = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "ordered_collections-v0.4.5", subdir = "packages/ordered_collections" }

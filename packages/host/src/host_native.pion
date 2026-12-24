@@ -50,7 +50,7 @@ extern "C" fn pion_cb_before_quit() -> Int = "pion_host_cb_before_quit" {
 }
 
 extern "C" fn pion_cb_frame(wid : Int, w : Double, h : Double, s : Double, t : Double) -> Unit = "pion_host_cb_frame" {
-  file_copy.take(c_clipboard_files_take)
+  file_copy.take(fn() { unsafe { c_clipboard_files_take() } })
   (cb_slots.frame)(wid, w, h, s, t)
 }
 
@@ -67,7 +67,7 @@ extern "C" fn pion_cb_key(wid : Int, k : Int, m : Int) -> Unit = "pion_host_cb_k
 }
 
 extern "C" fn pion_cb_text(wid : Int, k : Int, cstr : Ptr, a : Int, b : Int) -> Unit = "pion_host_cb_text" {
-  (cb_slots.text)(wid, k, cstr_to_str(cstr), a, b)
+  (cb_slots.text)(wid, k, unsafe { cstr_to_str(cstr) }, a, b)
 }
 
 extern "C" fn pion_cb_outside(k : Int, id : Int, st : Int) -> Unit = "pion_host_cb_outside" {
@@ -92,7 +92,7 @@ extern "C" fn c_mb_bytes_len(p : Ptr) -> Int = "pion_mb_bytes_len"
 extern "C" fn c_mb_bytes_len_opt(p : Ptr) -> Int = "pion_mb_bytes_len_opt"
 extern "C" fn c_mb_decref(p : Ptr) -> Unit = "moonbit_decref"
 
-fn take_c_str(p : Ptr) -> String {
+unsafe fn take_c_str(p : Ptr) -> String {
   if ptr_is_null(p) {
     return ""
   }
@@ -101,14 +101,14 @@ fn take_c_str(p : Ptr) -> String {
   s
 }
 
-fn take_mb_bytes(p : Ptr) -> Bytes {
+unsafe fn take_mb_bytes(p : Ptr) -> Bytes {
   let n = c_mb_bytes_len(p)
   let b = if n > 0 { bytes_from_ptr(p, n) } else { "".to_bytes() }
   c_mb_decref(p)
   b
 }
 
-fn take_mb_bytes_opt(p : Ptr) -> Option[Bytes] {
+unsafe fn take_mb_bytes_opt(p : Ptr) -> Option[Bytes] {
   let n = c_mb_bytes_len_opt(p)
   if n < 0 {
     return Option::None
@@ -640,7 +640,7 @@ extern "C" fn c_nv_able() -> Int = "mb_host_nav_able"
 extern "C" fn c_rn_dirty(x : Double, y : Double, w : Double, h : Double) -> Unit = "mb_host_render_dirty"
 extern "C" fn c_rn_scroll_shift(cx : Double, cy : Double, cw : Double, ch : Double, dx_px : Int, dy_px : Int) -> Unit = "mb_host_render_scroll_shift"
 extern "C" fn c_glass_light_angle(rad : Double) -> Unit = "mb_host_glass_light_angle"
-fn rn_glass_light_angle(rad : Double) -> Unit { c_glass_light_angle(rad) }
+fn rn_glass_light_angle(rad : Double) -> Unit { unsafe { c_glass_light_angle(rad) } }
 
 // Native views & PDFs
 extern "C" fn c_view_open(kind : Int, arg : Ptr, arg_len : Int64) -> Int = "pion_host_view_open"
@@ -707,68 +707,68 @@ extern "C" fn c_hotkey_clear(id : Ptr, id_len : Int64) -> Unit = "pion_host_hotk
 
 // ---- Native host wrapper functions (1:1 with host_native.pion) ----
 
-fn set_window_zoom(zoom : Double) -> Unit { c_set_window_zoom(zoom) }
+fn set_window_zoom(zoom : Double) -> Unit { unsafe { c_set_window_zoom(zoom) } }
 
 fn set_window_key(f : (Int, Int, Int) -> Int) -> Unit {
   cb_slots.window_key = f
-  c_set_window_key(c_fn_ptr(pion_cb_window_key))
+  unsafe { c_set_window_key(c_fn_ptr(pion_cb_window_key)) }
 }
 
 fn set_pinch(f : (Int, Int, Double, Double, Double, Int) -> Bool) -> Unit {
   cb_slots.pinch = f
-  c_set_pinch(c_fn_ptr(pion_cb_pinch))
+  unsafe { c_set_pinch(c_fn_ptr(pion_cb_pinch)) }
 }
 
 fn set_window_close(f : () -> Bool) -> Unit {
   cb_slots.window_close = f
-  c_set_window_close(c_fn_ptr(pion_cb_window_close))
+  unsafe { c_set_window_close(c_fn_ptr(pion_cb_window_close)) }
 }
 
 fn set_before_quit(f : () -> Bool) -> Unit {
   cb_slots.before_quit = f
-  c_set_before_quit(c_fn_ptr(pion_cb_before_quit))
+  unsafe { c_set_before_quit(c_fn_ptr(pion_cb_before_quit)) }
 }
 
 fn wheel_kept(_kept : Bool) -> Unit { () }
 
 fn window_setup(min_w : Double, min_h : Double, w : Double, h : Double, inset : Bool) -> Unit {
-  c_window_setup(min_w, min_h, w, h, if inset { 1 } else { 0 })
+  unsafe { c_window_setup(min_w, min_h, w, h, if inset { 1 } else { 0 }) }
 }
 
-fn window_hold() -> Unit { c_window_hold() }
-fn window_show() -> Unit { c_window_show() }
-fn window_center() -> Unit { c_window_center() }
-fn window_hide() -> Unit { c_window_hide() }
+fn window_hold() -> Unit { unsafe { c_window_hold() } }
+fn window_show() -> Unit { unsafe { c_window_show() } }
+fn window_center() -> Unit { unsafe { c_window_center() } }
+fn window_hide() -> Unit { unsafe { c_window_hide() } }
 fn window_set_frame(wid : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
-  c_window_set_frame(wid, x, y, w, h)
+  unsafe { c_window_set_frame(wid, x, y, w, h) }
 }
 fn window_set_visible(wid : Int, visible : Bool) -> Unit {
-  c_window_set_visible(wid, if visible { 1 } else { 0 })
+  unsafe { c_window_set_visible(wid, if visible { 1 } else { 0 }) }
 }
 fn screen_work_area(wid : Int) -> (Double, Double, Double, Double) {
   let out : FixedArray[Double] = FixedArray::make(4, 0.0)
-  if c_screen_work_area(wid, array_data_ptr(out)) == 0 {
+  if (unsafe { c_screen_work_area(wid, array_data_ptr(out)) }) == 0 {
     return (0.0, 0.0, 0.0, 0.0)
   }
   (out[0], out[1], out[2], out[3])
 }
 fn window_set_level(wid : Int, level : Int) -> Unit {
-  c_window_set_level(wid, level)
+  unsafe { c_window_set_level(wid, level) }
 }
 fn screen_full_bounds(wid : Int) -> (Double, Double, Double, Double) {
   let out : FixedArray[Double] = FixedArray::make(4, 0.0)
-  if c_screen_full_bounds(wid, array_data_ptr(out)) == 0 {
+  if (unsafe { c_screen_full_bounds(wid, array_data_ptr(out)) }) == 0 {
     return (0.0, 0.0, 0.0, 0.0)
   }
   (out[0], out[1], out[2], out[3])
 }
 fn window_set_ignores_mouse(wid : Int, ignores : Bool) -> Unit {
-  c_window_set_ignores_mouse(wid, if ignores { 1 } else { 0 })
+  unsafe { c_window_set_ignores_mouse(wid, if ignores { 1 } else { 0 }) }
 }
 fn window_set_hit_rects(wid : Int, rects : Array[(Double, Double, Double, Double)]) -> Unit {
   let n = rects.length()
   if n <= 0 {
-    c_window_set_hit_rects(wid, ptr_null(), 0)
+    unsafe { c_window_set_hit_rects(wid, ptr_null(), 0) }
     return
   }
   let buf : FixedArray[Double] = FixedArray::make(n * 4, 0.0)
@@ -780,21 +780,21 @@ fn window_set_hit_rects(wid : Int, rects : Array[(Double, Double, Double, Double
     buf[base + 2] = w
     buf[base + 3] = h
   }
-  c_window_set_hit_rects(wid, array_data_ptr(buf), n)
+  unsafe { c_window_set_hit_rects(wid, array_data_ptr(buf), n) }
 }
 fn display_capture(wid : Int, layer_id : Int, max_dim : Int) -> Int {
-  c_display_capture(wid, layer_id, max_dim)
+  unsafe { c_display_capture(wid, layer_id, max_dim) }
 }
 fn screen_work_area_at_cursor() -> (Double, Double, Double, Double) {
   let out : FixedArray[Double] = FixedArray::make(4, 0.0)
-  if c_screen_work_area_at_cursor(array_data_ptr(out)) == 0 {
+  if (unsafe { c_screen_work_area_at_cursor(array_data_ptr(out)) }) == 0 {
     return (0.0, 0.0, 0.0, 0.0)
   }
   (out[0], out[1], out[2], out[3])
 }
 fn screen_full_bounds_at_cursor() -> (Double, Double, Double, Double) {
   let out : FixedArray[Double] = FixedArray::make(4, 0.0)
-  if c_screen_full_bounds_at_cursor(array_data_ptr(out)) == 0 {
+  if (unsafe { c_screen_full_bounds_at_cursor(array_data_ptr(out)) }) == 0 {
     return (0.0, 0.0, 0.0, 0.0)
   }
   (out[0], out[1], out[2], out[3])
@@ -806,24 +806,24 @@ fn window_move_to_cursor_screen(wid : Int) -> Bool {
   windows(10, wid, "") != 0
 }
 fn display_capture_at_cursor(layer_id : Int, max_dim : Int) -> Int {
-  c_display_capture_at_cursor(layer_id, max_dim)
+  unsafe { c_display_capture_at_cursor(layer_id, max_dim) }
 }
-fn window_inset() -> Bool { c_window_inset() != 0 }
-fn full_screen() -> Bool { c_full_screen() != 0 }
-fn set_full_screen(on : Bool) -> Unit { c_set_full_screen(if on { 1 } else { 0 }) }
-fn window_buttons_down(by : Double, ms : Double) -> Unit { c_window_buttons_down(by, ms) }
-fn window_buttons_down_for(wid : Int, by : Double, ms : Double) -> Unit { c_window_buttons_down_for(wid, by, ms) }
-fn window_corner() -> Double { c_window_corner() }
-fn window_corner_at(k : Int) -> Double { c_window_corner_at(k) }
-fn display_corner_at(k : Int) -> Double { c_display_corner_at(k) }
-fn set_window_backdrop(kind : Int) -> Bool { c_set_window_backdrop(kind) != 0 }
+fn window_inset() -> Bool { unsafe { c_window_inset() } != 0 }
+fn full_screen() -> Bool { unsafe { c_full_screen() } != 0 }
+fn set_full_screen(on : Bool) -> Unit { unsafe { c_set_full_screen(if on { 1 } else { 0 }) } }
+fn window_buttons_down(by : Double, ms : Double) -> Unit { unsafe { c_window_buttons_down(by, ms) } }
+fn window_buttons_down_for(wid : Int, by : Double, ms : Double) -> Unit { unsafe { c_window_buttons_down_for(wid, by, ms) } }
+fn window_corner() -> Double { unsafe { c_window_corner() } }
+fn window_corner_at(k : Int) -> Double { unsafe { c_window_corner_at(k) } }
+fn display_corner_at(k : Int) -> Double { unsafe { c_display_corner_at(k) } }
+fn set_window_backdrop(kind : Int) -> Bool { unsafe { c_set_window_backdrop(kind) } != 0 }
 fn set_window_backdrop_rect(x : Double, y : Double, w : Double, h : Double, radius : Double) -> Bool {
-  c_set_window_backdrop_rect(x, y, w, h, radius) != 0
+  unsafe { c_set_window_backdrop_rect(x, y, w, h, radius) } != 0
 }
-fn set_window_backdrop_appearance(code : Int) -> Bool { c_set_window_backdrop_appearance(code) != 0 }
-fn set_window_backdrop_opacity(opacity : Double) -> Bool { c_set_window_backdrop_opacity(opacity) != 0 }
-fn window_backdrop_supported() -> Bool { c_window_backdrop_supported() != 0 }
-fn window_drag() -> Unit { c_window_drag() }
+fn set_window_backdrop_appearance(code : Int) -> Bool { unsafe { c_set_window_backdrop_appearance(code) } != 0 }
+fn set_window_backdrop_opacity(opacity : Double) -> Bool { unsafe { c_set_window_backdrop_opacity(opacity) } != 0 }
+fn window_backdrop_supported() -> Bool { unsafe { c_window_backdrop_supported() } != 0 }
+fn window_drag() -> Unit { unsafe { c_window_drag() } }
 
 ///|
 extern "C" fn c_start_file_drag(paths : Ptr, len : Int, count : Int, icon : Ptr, icon_len : Int) -> Int = "mb_host_start_file_drag"
@@ -832,59 +832,59 @@ extern "C" fn c_start_file_drag(paths : Ptr, len : Int, count : Int, icon : Ptr,
 fn start_file_drag(paths : Array[String], icon : Option[Bytes]) -> Bool {
   let packed = paths.join("\x00") + "\x00"
   match icon {
-    Some(png) => c_start_file_drag(str_data_ptr(packed), packed.length(), paths.length(), bytes_data_ptr(png), png.length()) != 0
-    None => c_start_file_drag(str_data_ptr(packed), packed.length(), paths.length(), ptr_null(), 0) != 0
+    Some(png) => unsafe { c_start_file_drag(str_data_ptr(packed), packed.length(), paths.length(), bytes_data_ptr(png), png.length()) } != 0
+    None => unsafe { c_start_file_drag(str_data_ptr(packed), packed.length(), paths.length(), ptr_null(), 0) } != 0
   }
 }
 
-fn window_act(what : Int) -> Unit { c_window_act(what) }
-fn window_zoomed() -> Bool { c_window_zoomed() != 0 }
-fn window_snap(x : Double, y : Double, w : Double, h : Double) -> Unit { c_window_snap(x, y, w, h) }
-fn window_snap_state() -> Int { c_window_snap_state() }
-fn window_opens() -> Bool { c_window_opens() != 0 }
-fn window_open(what : String) -> Bool { c_window_open(str_data_ptr(what), what.length().to_int64()) != 0 }
-fn window_front(what : String) -> Bool { c_window_front(str_data_ptr(what), what.length().to_int64()) != 0 }
-fn windows(op : Int, wid : Int, what : String) -> Int { c_windows(op, wid, str_data_ptr(what), what.length().to_int64()) }
-fn set_cursor(kind : Int) -> Unit { c_set_cursor(kind) }
+fn window_act(what : Int) -> Unit { unsafe { c_window_act(what) } }
+fn window_zoomed() -> Bool { unsafe { c_window_zoomed() } != 0 }
+fn window_snap(x : Double, y : Double, w : Double, h : Double) -> Unit { unsafe { c_window_snap(x, y, w, h) } }
+fn window_snap_state() -> Int { unsafe { c_window_snap_state() } }
+fn window_opens() -> Bool { unsafe { c_window_opens() } != 0 }
+fn window_open(what : String) -> Bool { unsafe { c_window_open(str_data_ptr(what), what.length().to_int64()) } != 0 }
+fn window_front(what : String) -> Bool { unsafe { c_window_front(str_data_ptr(what), what.length().to_int64()) } != 0 }
+fn windows(op : Int, wid : Int, what : String) -> Int { unsafe { c_windows(op, wid, str_data_ptr(what), what.length().to_int64()) } }
+fn set_cursor(kind : Int) -> Unit { unsafe { c_set_cursor(kind) } }
 fn system_tip(text : String, x : Double, y : Double, w : Double, h : Double) -> Unit {
-  c_system_tip(str_data_ptr(text), text.length().to_int64(), x, y, w, h)
+  unsafe { c_system_tip(str_data_ptr(text), text.length().to_int64(), x, y, w, h) }
 }
-fn set_badge(n : Int) -> Unit { c_set_badge(n) }
-fn menu_setup(json : String) -> Unit { c_menu_setup(str_data_ptr(json), json.length().to_int64()) }
+fn set_badge(n : Int) -> Unit { unsafe { c_set_badge(n) } }
+fn menu_setup(json : String) -> Unit { unsafe { c_menu_setup(str_data_ptr(json), json.length().to_int64()) } }
 
 fn tray_set_lines(top : String, bottom : String) -> Unit {
-  c_tray_set_lines(str_data_ptr(top), top.length().to_int64(), str_data_ptr(bottom), bottom.length().to_int64())
+  unsafe { c_tray_set_lines(str_data_ptr(top), top.length().to_int64(), str_data_ptr(bottom), bottom.length().to_int64()) }
 }
 
 fn tray_update(u : hostapi::TrayUpdate) -> Bool {
   match hostapi::tray_update_json(u) {
-    Some(json) => c_tray_update(str_data_ptr(json), json.length().to_int64()) != 0
+    Some(json) => unsafe { c_tray_update(str_data_ptr(json), json.length().to_int64()) } != 0
     None => false
   }
 }
 
 fn tray_place() -> String {
-  take_c_str(c_tray_place())
+  unsafe { take_c_str(c_tray_place()) }
 }
-fn app_said(name : String) -> String { take_c_str(c_app_said(str_data_ptr(name), name.length().to_int64())) }
+fn app_said(name : String) -> String { unsafe { take_c_str(c_app_said(str_data_ptr(name), name.length().to_int64())) } }
 fn app_tell(name : String, arg : String) -> Unit {
-  c_app_tell(str_data_ptr(name), name.length().to_int64(), str_data_ptr(arg), arg.length().to_int64())
+  unsafe { c_app_tell(str_data_ptr(name), name.length().to_int64(), str_data_ptr(arg), arg.length().to_int64()) }
 }
-fn set_site_name(name : String) -> Unit { c_set_site_name(str_data_ptr(name), name.length().to_int64()) }
-fn mods_held() -> Int { c_mods_held() }
-fn non_mod_keys_held() -> Int { c_non_mod_keys_held() }
-fn non_mod_key_down_seq() -> Int { c_non_mod_key_down_seq() }
-fn pointer_lock(on : Bool) -> Unit { c_pointer_lock(if on { 1 } else { 0 }) }
-fn pointer_locked() -> Bool { c_pointer_locked() != 0 }
+fn set_site_name(name : String) -> Unit { unsafe { c_set_site_name(str_data_ptr(name), name.length().to_int64()) } }
+fn mods_held() -> Int { unsafe { c_mods_held() } }
+fn non_mod_keys_held() -> Int { unsafe { c_non_mod_keys_held() } }
+fn non_mod_key_down_seq() -> Int { unsafe { c_non_mod_key_down_seq() } }
+fn pointer_lock(on : Bool) -> Unit { unsafe { c_pointer_lock(if on { 1 } else { 0 }) } }
+fn pointer_locked() -> Bool { unsafe { c_pointer_locked() } != 0 }
 // The host writes a fixed number of slots into `out` here and below (font_metrics, glyph, image_info, view_info,
 // view_read_next, pdf_page_size), and reads `count` instances of 64 floats where it draws: a shorter array is refused
 // before its raw pointer loses the length, as host_remote and host_web refuse it.
 fn pointer_delta(out : FixedArray[Double]) -> Unit {
   if out.length() >= 2 {
-    c_pointer_delta(array_data_ptr(out))
+    unsafe { c_pointer_delta(array_data_ptr(out)) }
   }
 }
-fn gamepads(out : FixedArray[Double]) -> Int { c_gamepads(array_data_ptr(out)) }
+fn gamepads(out : FixedArray[Double]) -> Int { unsafe { c_gamepads(array_data_ptr(out)) } }
 
 fn run(
   title : String,
@@ -899,7 +899,7 @@ fn run(
   cb_slots.wheel = wheel
   cb_slots.key = key
   cb_slots.text = text
-  c_run(
+  unsafe { c_run(
     str_data_ptr(title),
     title.length().to_int64(),
     c_fn_ptr(pion_cb_frame),
@@ -907,7 +907,7 @@ fn run(
     c_fn_ptr(pion_cb_wheel),
     c_fn_ptr(pion_cb_key),
     c_fn_ptr(pion_cb_text),
-  )
+  ) }
 }
 
 fn embed_start(
@@ -922,100 +922,100 @@ fn embed_start(
   cb_slots.wheel = wheel
   cb_slots.key = key
   cb_slots.text = text
-  c_embed_start(
+  unsafe { c_embed_start(
     c_fn_ptr(pion_cb_frame),
     c_fn_ptr(pion_cb_pointer),
     c_fn_ptr(pion_cb_wheel),
     c_fn_ptr(pion_cb_key),
     c_fn_ptr(pion_cb_text),
-  )
+  ) }
 }
 
-fn embed_attach(parent_view : Ptr, clear_bg : Int) -> Int {
-  c_embed_attach(parent_view, clear_bg)
+fn embed_attach(parent_view : hostapi::NativeHandle, clear_bg : Int) -> Int {
+  unsafe { c_embed_attach(parent_view.as_ptr(), clear_bg) }
 }
 
-fn embed_attach_ex(parent_view : Ptr, clear_bg : Int, flags : Int) -> Int {
-  c_embed_attach_ex(parent_view, clear_bg, flags)
+fn embed_attach_ex(parent_view : hostapi::NativeHandle, clear_bg : Int, flags : Int) -> Int {
+  unsafe { c_embed_attach_ex(parent_view.as_ptr(), clear_bg, flags) }
 }
 
 fn embed_set_flags(wid : Int, flags : Int) -> Unit {
-  c_embed_set_flags(wid, flags)
+  unsafe { c_embed_set_flags(wid, flags) }
 }
 
 fn embed_attach_texture(pw : Int, ph : Int, scale : Double, clear_bg : Bool) -> Int {
-  c_embed_attach_texture(pw, ph, scale, if clear_bg { 1 } else { 0 })
+  unsafe { c_embed_attach_texture(pw, ph, scale, if clear_bg { 1 } else { 0 }) }
 }
 
 fn embed_detach(wid : Int) -> Unit {
-  c_embed_detach(wid)
+  unsafe { c_embed_detach(wid) }
 }
 
 fn embed_view(wid : Int) -> Ptr {
-  c_embed_view(wid)
+  unsafe { c_embed_view(wid) }
 }
 
 fn embed_container(wid : Int) -> Ptr {
-  c_embed_container(wid)
+  unsafe { c_embed_container(wid) }
 }
 
 fn embed_tick() -> Unit {
-  c_embed_tick()
+  unsafe { c_embed_tick() }
 }
 
 fn embed_set_host_pump(active : Bool) -> Unit {
-  c_embed_set_host_pump(if active { 1 } else { 0 })
+  unsafe { c_embed_set_host_pump(if active { 1 } else { 0 }) }
 }
 
-fn now() -> Double { c_now() }
-fn wall_ms() -> Double { c_wall_ms() }
-fn utc_offset_min(at_ms : Double) -> Int { c_utc_offset_min(at_ms) }
-fn event_time() -> Double { c_event_time() }
-fn event_finger() -> Int { c_event_finger() }
-fn frame_late() -> Double { c_frame_late() }
-fn platform() -> Int { c_platform() }
+fn now() -> Double { unsafe { c_now() } }
+fn wall_ms() -> Double { unsafe { c_wall_ms() } }
+fn utc_offset_min(at_ms : Double) -> Int { unsafe { c_utc_offset_min(at_ms) } }
+fn event_time() -> Double { unsafe { c_event_time() } }
+fn event_finger() -> Int { unsafe { c_event_finger() } }
+fn frame_late() -> Double { unsafe { c_frame_late() } }
+fn platform() -> Int { unsafe { c_platform() } }
 
 ///|
 /// Active native platform code (`0`=macOS, `1`=iOS, `2`=Android, `3`=Windows, `5`=Linux).
-pub fn host_platform() -> Int { c_platform() }
-fn request_frame() -> Unit { c_request_frame() }
-pub fn wake_now() -> Unit { c_wake_now() }
-pub fn wake_now_ptr() -> Ptr { c_wake_now_ptr() }
-pub fn log_ptr() -> Ptr { c_log_ptr() }
-pub fn system_idle_ptr() -> Ptr { c_system_idle_ptr() }
-pub fn capture_stream_prewarm_ptr() -> Ptr { c_capture_stream_prewarm_ptr() }
-pub fn picked_read_ptr() -> Ptr { c_picked_read_ptr() }
-pub fn picked_release_ptr() -> Ptr { c_picked_release_ptr() }
-pub fn keep_begin_ptr() -> Ptr { c_keep_begin_ptr() }
-pub fn keep_append_ptr() -> Ptr { c_keep_append_ptr() }
-pub fn keep_finish_ptr() -> Ptr { c_keep_finish_ptr() }
-pub fn keep_state_ptr() -> Ptr { c_keep_state_ptr() }
-pub fn keep_where_ptr() -> Ptr { c_keep_where_ptr() }
-pub fn keep_end_ptr() -> Ptr { c_keep_end_ptr() }
+pub fn host_platform() -> Int { unsafe { c_platform() } }
+fn request_frame() -> Unit { unsafe { c_request_frame() } }
+pub fn wake_now() -> Unit { unsafe { c_wake_now() } }
+pub fn wake_now_ptr() -> Ptr { unsafe { c_wake_now_ptr() } }
+pub fn log_ptr() -> Ptr { unsafe { c_log_ptr() } }
+pub fn system_idle_ptr() -> Ptr { unsafe { c_system_idle_ptr() } }
+pub fn capture_stream_prewarm_ptr() -> Ptr { unsafe { c_capture_stream_prewarm_ptr() } }
+pub fn picked_read_ptr() -> Ptr { unsafe { c_picked_read_ptr() } }
+pub fn picked_release_ptr() -> Ptr { unsafe { c_picked_release_ptr() } }
+pub fn keep_begin_ptr() -> Ptr { unsafe { c_keep_begin_ptr() } }
+pub fn keep_append_ptr() -> Ptr { unsafe { c_keep_append_ptr() } }
+pub fn keep_finish_ptr() -> Ptr { unsafe { c_keep_finish_ptr() } }
+pub fn keep_state_ptr() -> Ptr { unsafe { c_keep_state_ptr() } }
+pub fn keep_where_ptr() -> Ptr { unsafe { c_keep_where_ptr() } }
+pub fn keep_end_ptr() -> Ptr { unsafe { c_keep_end_ptr() } }
 /// The host's shaper off its UI thread for `hostapi::set_native_shape` (null where it shapes on the UI thread alone).
-pub fn shape_detached_ptr() -> Ptr { c_shape_detached_ptr() }
-pub fn glyph_ink_bbox_detached_ptr() -> Ptr { c_glyph_ink_bbox_detached_ptr() }
-fn frames_paced(hz : Double) -> Unit { c_frames_paced(hz) }
-fn wake_after(ms : Double) -> Unit { c_wake_after(ms) }
+pub fn shape_detached_ptr() -> Ptr { unsafe { c_shape_detached_ptr() } }
+pub fn glyph_ink_bbox_detached_ptr() -> Ptr { unsafe { c_glyph_ink_bbox_detached_ptr() } }
+fn frames_paced(hz : Double) -> Unit { unsafe { c_frames_paced(hz) } }
+fn wake_after(ms : Double) -> Unit { unsafe { c_wake_after(ms) } }
 
 fn font_metrics(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
   if out.length() >= 6 {
-    c_font_metrics(size, weight, style, array_data_ptr(out))
+    unsafe { c_font_metrics(size, weight, style, array_data_ptr(out)) }
   }
 }
 
 fn font_metrics_base(size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Unit {
   if out.length() >= 6 {
-    c_font_metrics_base(size, weight, style, array_data_ptr(out))
+    unsafe { c_font_metrics_base(size, weight, style, array_data_ptr(out)) }
   }
 }
 
 fn font_cap_height(size : Double, weight : Int, style : Int) -> Double {
-  c_font_cap_height(size, weight, style)
+  unsafe { c_font_cap_height(size, weight, style) }
 }
 
 fn shape(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
-  c_shape(
+  unsafe { c_shape(
     str_data_ptr(text),
     text.length().to_int64(),
     size,
@@ -1023,11 +1023,11 @@ fn shape(text : String, size : Double, weight : Int, style : Int, out : FixedArr
     style,
     array_data_ptr(out),
     out.length(),
-  )
+  ) }
 }
 
 fn glyph_ink_bbox(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
-  c_glyph_ink_bbox(
+  unsafe { c_glyph_ink_bbox(
     str_data_ptr(text),
     text.length().to_int64(),
     size,
@@ -1035,69 +1035,69 @@ fn glyph_ink_bbox(text : String, size : Double, weight : Int, style : Int, out :
     style,
     array_data_ptr(out),
     out.length(),
-  )
+  ) }
 }
 
 fn text_key(text : String, size : Double, weight : Int, style : Int) -> Int {
-  c_text_key(str_data_ptr(text), text.length().to_int64(), size, weight, style)
+  unsafe { c_text_key(str_data_ptr(text), text.length().to_int64(), size, weight, style) }
 }
 
 fn glyph(key : Int, out : FixedArray[Double]) -> Unit {
   if out.length() >= 7 {
-    c_glyph(key, array_data_ptr(out))
+    unsafe { c_glyph(key, array_data_ptr(out)) }
   }
 }
-fn glyph_put(key : Int, x : Int, y : Int) -> Unit { c_glyph_put(key, x, y) }
+fn glyph_put(key : Int, x : Int, y : Int) -> Unit { unsafe { c_glyph_put(key, x, y) } }
 
 fn glyph_picture(key : Int, out : FixedArray[Byte]) -> Bool {
-  c_glyph_picture(key, array_data_ptr(out), out.length()) == 1
+  unsafe { c_glyph_picture(key, array_data_ptr(out), out.length()) } == 1
 }
 
 fn atlas_put_cover(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
-  c_atlas_put(x, y, w, h, array_data_ptr(px), px.length()) == 1
+  unsafe { c_atlas_put(x, y, w, h, array_data_ptr(px), px.length()) } == 1
 }
 
-fn atlas_size(colour : Bool) -> Int { c_atlas_size(if colour { 1 } else { 0 }) }
+fn atlas_size(colour : Bool) -> Int { unsafe { c_atlas_size(if colour { 1 } else { 0 }) } }
 
 fn glyphs_ahead(keys : FixedArray[Int], n : Int) -> Unit {
   let count = if n < keys.length() { n } else { keys.length() }
   if count > 0 {
-    c_glyphs_ahead(array_data_ptr(keys), count)
+    unsafe { c_glyphs_ahead(array_data_ptr(keys), count) }
   }
 }
 
 fn face_add(face : Int, path : String, weight : Int) -> Bool {
-  c_face_add(face, str_data_ptr(path), path.length().to_int64(), weight) != 0
+  unsafe { c_face_add(face, str_data_ptr(path), path.length().to_int64(), weight) } != 0
 }
 
 fn face_add_bytes(face : Int, data : Bytes, weight : Int) -> Bool {
-  c_face_add_bytes(face, bytes_data_ptr(data), data.length().to_int64(), weight) != 0
+  unsafe { c_face_add_bytes(face, bytes_data_ptr(data), data.length().to_int64(), weight) } != 0
 }
 
-fn face_clear(face : Int) -> Unit { c_face_clear(face) }
+fn face_clear(face : Int) -> Unit { unsafe { c_face_clear(face) } }
 
 fn face_add_family(face : Int, family : String) -> Bool {
-  c_face_add_family(face, str_data_ptr(family), family.length().to_int64()) != 0
+  unsafe { c_face_add_family(face, str_data_ptr(family), family.length().to_int64()) } != 0
 }
 
 fn face_set_ligatures(face : Int, on : Bool) -> Unit {
-  c_face_set_ligatures(face, if on { 1 } else { 0 })
+  unsafe { c_face_set_ligatures(face, if on { 1 } else { 0 }) }
 }
 
 fn face_set_features(face : Int, declared : Int, spec : String) -> Unit {
-  c_face_set_features(face, declared, str_data_ptr(spec), spec.length().to_int64())
+  unsafe { c_face_set_features(face, declared, str_data_ptr(spec), spec.length().to_int64()) }
 }
 
 fn set_host_autospace(on : Bool) -> Unit {
-  c_set_host_autospace(if on { 1 } else { 0 })
+  unsafe { c_set_host_autospace(if on { 1 } else { 0 }) }
 }
 
 fn set_color_gamut(code : Int) -> Bool {
-  c_set_color_gamut(code) != 0
+  unsafe { c_set_color_gamut(code) } != 0
 }
 
 fn surface_gamut() -> Int {
-  c_surface_gamut()
+  unsafe { c_surface_gamut() }
 }
 
 /// Override offscreen rendering gamut (`Some(true)` = force Display P3, `Some(false)` = force sRGB,
@@ -1108,32 +1108,32 @@ pub fn set_offscreen_gamut(mode : Option[Bool]) -> Unit {
     Some(false) => 0
     None => -1
   }
-  c_set_offscreen_gamut(code)
+  unsafe { c_set_offscreen_gamut(code) }
 }
 
 fn set_win_text_tuning(on : Bool) -> Unit {
-  c_set_win_text_tuning(if on { 1 } else { 0 })
+  unsafe { c_set_win_text_tuning(if on { 1 } else { 0 }) }
 }
 
-fn local_font_families() -> String { take_c_str(c_local_font_families()) }
-fn local_font_info() -> String { take_c_str(c_local_font_info()) }
-fn atlas_generation() -> Int { c_atlas_generation() }
+fn local_font_families() -> String { unsafe { take_c_str(c_local_font_families()) } }
+fn local_font_info() -> String { unsafe { take_c_str(c_local_font_info()) } }
+fn atlas_generation() -> Int { unsafe { c_atlas_generation() } }
 
-fn atlas_pages_most(colour : Bool) -> Int { c_atlas_pages_most(if colour { 1 } else { 0 }) }
+fn atlas_pages_most(colour : Bool) -> Int { unsafe { c_atlas_pages_most(if colour { 1 } else { 0 }) } }
 
-fn atlas_pages_now(colour : Bool) -> Int { c_atlas_pages_now(if colour { 1 } else { 0 }) }
+fn atlas_pages_now(colour : Bool) -> Int { unsafe { c_atlas_pages_now(if colour { 1 } else { 0 }) } }
 
-fn atlas_pages(colour : Bool, n : Int) -> Bool { c_atlas_pages(if colour { 1 } else { 0 }, n) != 0 }
+fn atlas_pages(colour : Bool, n : Int) -> Bool { unsafe { c_atlas_pages(if colour { 1 } else { 0 }, n) } != 0 }
 
-fn atlas_initial_size(colour : Bool) -> Int { c_atlas_initial_size(if colour { 1 } else { 0 }) }
+fn atlas_initial_size(colour : Bool) -> Int { unsafe { c_atlas_initial_size(if colour { 1 } else { 0 }) } }
 
 /// The most pages the host's glyph atlases may have (each at most 32, at most 128 MiB, at least 2; 0: the host's
 /// own): before the first glyph is drawn. INVAR_ATLAS_PAGES says the same where the program is run.
-pub fn set_atlas_max_pages(n : Int) -> Unit { c_set_atlas_max_pages(n) }
+pub fn set_atlas_max_pages(n : Int) -> Unit { unsafe { c_set_atlas_max_pages(n) } }
 
 /// How many pages the renderer's glyph atlas texture has now, once what it was told before is done (pages it was told
 /// to give back are no longer held): for tests.
-pub fn atlas_pages_held(colour : Bool) -> Int { c_atlas_pages_held(if colour { 1 } else { 0 }) }
+pub fn atlas_pages_held(colour : Bool) -> Int { unsafe { c_atlas_pages_held(if colour { 1 } else { 0 }) } }
 
 ///|
 /// The parts of a slow present read into (the host's submit, call and commit, ms): made once, never per frame.
@@ -1148,12 +1148,12 @@ fn present(buf : FixedArray[Float], count : Int, r : Double, g : Double, b : Dou
     return
   }
   let t0 = hostapi::work_began()
-  c_present(array_data_ptr(buf), count, r, g, b)
+  unsafe { c_present(array_data_ptr(buf), count, r, g, b) }
   // (a journal listening: this present's parts taken from the host at once, before the journal's clock is asked again
   // (what it does as it is asked may present again, into the same slot), and told it where the present was slow: what
   // of it was the host's drawing, its swap chain's call and its composition's commit; hosts that do not time them say
   // none)
-  if t0 >= 0.0 && c_present_stages(array_data_ptr(present_stages_buf)) != 0 {
+  if t0 >= 0.0 && (unsafe { c_present_stages(array_data_ptr(present_stages_buf)) }) != 0 {
     let submit_ms = present_stages_buf[0]
     let call_ms = present_stages_buf[1]
     let commit_ms = present_stages_buf[2]
@@ -1192,7 +1192,7 @@ fn gl_sync_kind_name(kind : Int) -> String {
 /// before that thread began apart: a hang then says it was a wait and on what (hostapi::work_untold_by).
 fn gl_sync_waits() -> Unit {
   while true {
-    let kind = c_gl_sync_took(array_data_ptr(gl_sync_took_buf))
+    let kind = unsafe { c_gl_sync_took(array_data_ptr(gl_sync_took_buf)) }
     if kind == 0 {
       return
     }
@@ -1204,35 +1204,35 @@ fn gl_sync_waits() -> Unit {
   }
 }
 
-fn groups_here() -> Bool { c_groups_here() != 0 }
+fn groups_here() -> Bool { unsafe { c_groups_here() } != 0 }
 
 ///|
 /// Whether it moves a header by a path alone, drawing frames while the app sleeps (@hostapi.ways_here): groups.h's
 /// mb_drive where a host draws them (iOS), else not.
-fn ways_here() -> Bool { c_ways_here() != 0 }
+fn ways_here() -> Bool { unsafe { c_ways_here() } != 0 }
 
 ///|
 fn group_way(id : Int, way : FixedArray[Double]) -> Unit {
-  c_group_way(id, array_data_ptr(way), way.length())
+  unsafe { c_group_way(id, array_data_ptr(way), way.length()) }
 }
 
 ///|
 fn self_drive(until : Double, inst : FixedArray[Float], n : Int) -> Unit {
   let most = inst.length() / 64
   let n = if n < 0 { 0 } else if n > most { most } else { n }
-  c_self_drive(until, array_data_ptr(inst), n)
+  unsafe { c_self_drive(until, array_data_ptr(inst), n) }
 }
 
 fn group_set(id : Int, inst : FixedArray[Float], moves : FixedArray[Double], n : Int) -> Unit {
   if n >= 0 && n <= moves.length() && n <= inst.length() / 64 {
-    c_group_set(id, array_data_ptr(inst), array_data_ptr(moves), n)
+    unsafe { c_group_set(id, array_data_ptr(inst), array_data_ptr(moves), n) }
   }
 }
 
-fn group_drop(id : Int) -> Unit { c_group_drop(id) }
+fn group_drop(id : Int) -> Unit { unsafe { c_group_drop(id) } }
 
 pub fn layer_supported() -> Bool {
-  c_layer_supported() != 0
+  unsafe { c_layer_supported() } != 0
 }
 
 pub fn layer_render(
@@ -1246,24 +1246,24 @@ pub fn layer_render(
   if count < 0 || count > inst.length() / 64 {
     return false
   }
-  let ptr = if count == 0 { ptr_null() } else { array_data_ptr(inst) }
-  c_layer_render(id, phys_w, phys_h, scale, ptr, count) != 0
+  let ptr = if count == 0 { ptr_null() } else { unsafe { array_data_ptr(inst) } }
+  unsafe { c_layer_render(id, phys_w, phys_h, scale, ptr, count) } != 0
 }
 
 pub fn layer_destroy(id : Int) -> Unit {
-  c_layer_destroy(id)
+  unsafe { c_layer_destroy(id) }
 }
 
 ///|
 /// Whether marks are turned by the system's compositor here (@hostapi.spin_layers_able: macOS and iOS windows drawn on
 /// the screen).
 pub fn spin_layers_able() -> Bool {
-  c_spin_layers_able() != 0
+  unsafe { c_spin_layers_able() } != 0
 }
 
 ///|
 pub fn spin_layers_begin() -> Unit {
-  c_spin_layers_begin()
+  unsafe { c_spin_layers_begin() }
 }
 
 ///|
@@ -1273,19 +1273,19 @@ pub fn spin_layers_put(l : hostapi::SpinLayer, inst : FixedArray[Float], count :
     return false
   }
   let geo : FixedArray[Double] = [l.x, l.y, l.w, l.h, l.px, l.py, l.cx0, l.cy0, l.cx1, l.cy1, l.period_ms, l.scale]
-  c_spin_layers_put(l.key, l.hash, array_data_ptr(geo), if l.clockwise { 1 } else { 0 }, array_data_ptr(inst), count) != 0
+  unsafe { c_spin_layers_put(l.key, l.hash, array_data_ptr(geo), if l.clockwise { 1 } else { 0 }, array_data_ptr(inst), count) } != 0
 }
 
 ///|
 pub fn spin_layers_end() -> Unit {
-  c_spin_layers_end()
+  unsafe { c_spin_layers_end() }
 }
 
 pub fn layer_read_rgba(id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
   if id <= 0 || max_len <= 0 || max_len > out.length() {
     return 0
   }
-  c_layer_read_rgba(id, array_data_ptr(out), max_len)
+  unsafe { c_layer_read_rgba(id, array_data_ptr(out), max_len) }
 }
 
 /// Uploads `width x height` top-down, tightly packed, premultiplied-alpha RGBA8 pixels into GPU layer `id`
@@ -1298,20 +1298,20 @@ pub fn layer_upload_rgba(id : Int, width : Int, height : Int, rgba : Bytes) -> B
   if rgba.length().to_int64() < need {
     return false
   }
-  c_layer_upload_rgba(id, width, height, bytes_data_ptr(rgba), need.to_int()) != 0
+  unsafe { c_layer_upload_rgba(id, width, height, bytes_data_ptr(rgba), need.to_int()) } != 0
 }
 
 pub fn shader_create(id : Int, msl : String, glsl : String, hlsl : String) -> Bool {
-  c_shader_create(
+  unsafe { c_shader_create(
     id,
     str_data_ptr(msl), msl.length().to_int64(),
     str_data_ptr(glsl), glsl.length().to_int64(),
     str_data_ptr(hlsl), hlsl.length().to_int64(),
-  ) != 0
+  ) } != 0
 }
 
 pub fn shader_destroy(id : Int) -> Unit {
-  c_shader_destroy(id)
+  unsafe { c_shader_destroy(id) }
 }
 
 pub fn shader_run(
@@ -1328,9 +1328,9 @@ pub fn shader_run(
   if n_uniforms < 0 || n_uniforms > uniforms.length() || n_tex < 0 || n_tex > tex_ids.length() {
     return false
   }
-  let up = if n_uniforms == 0 { ptr_null() } else { array_data_ptr(uniforms) }
-  let tp = if n_tex == 0 { ptr_null() } else { array_data_ptr(tex_ids) }
-  c_shader_run(shader_id, target_layer_id, phys_w, phys_h, up, n_uniforms, tp, n_tex, flags) != 0
+  let up = if n_uniforms == 0 { ptr_null() } else { unsafe { array_data_ptr(uniforms) } }
+  let tp = if n_tex == 0 { ptr_null() } else { unsafe { array_data_ptr(tex_ids) } }
+  unsafe { c_shader_run(shader_id, target_layer_id, phys_w, phys_h, up, n_uniforms, tp, n_tex, flags) } != 0
 }
 
 pub fn mesh_draw_batch(
@@ -1348,10 +1348,10 @@ pub fn mesh_draw_batch(
   if n_verts < 0 || n_verts > verts.length() / 4 || n_indices < 0 || n_indices > indices.length() || n_cmds < 0 || n_cmds > cmds.length() / 24 {
     return false
   }
-  let vp = if n_verts == 0 { ptr_null() } else { array_data_ptr(verts) }
-  let ip = if n_indices == 0 { ptr_null() } else { array_data_ptr(indices) }
-  let cp = if n_cmds == 0 { ptr_null() } else { array_data_ptr(cmds) }
-  c_mesh_draw_batch(
+  let vp = if n_verts == 0 { ptr_null() } else { unsafe { array_data_ptr(verts) } }
+  let ip = if n_indices == 0 { ptr_null() } else { unsafe { array_data_ptr(indices) } }
+  let cp = if n_cmds == 0 { ptr_null() } else { unsafe { array_data_ptr(cmds) } }
+  unsafe { c_mesh_draw_batch(
     target_layer_id,
     phys_w,
     phys_h,
@@ -1362,11 +1362,11 @@ pub fn mesh_draw_batch(
     n_indices,
     cp,
     n_cmds,
-  ) != 0
+  ) } != 0
 }
 
 pub fn mic_start(bands : Int) -> Bool {
-  c_mic_start(bands) != 0
+  unsafe { c_mic_start(bands) } != 0
 }
 
 /// Framework-internal entry point: supplies the runtime `pion_gpu_host_api` v1 function table
@@ -1377,23 +1377,23 @@ pub fn mic_start(bands : Int) -> Bool {
 /// Passing a null pointer (`Ptr::null()`) is for teardown/tests only: it resets the native
 /// executor without bumping `ui`'s `gpu_surface_epoch()`, so existing `ui` handles remain marked
 /// `alive` until `ui::shader_clear_all()` or an `outside_gpu_reset` event runs.
-pub fn install_gpu3d_api(api : Ptr) -> Bool {
+pub unsafe fn install_gpu3d_api(api : Ptr) -> Bool {
   c_gpu3d_set_api(api) != 0
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::gpu3d_*`.
 pub fn gpu3d_caps() -> Int {
-  c_gpu3d_caps()
+  unsafe { c_gpu3d_caps() }
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::gpu3d_backend_name`.
 pub fn gpu3d_backend_name() -> String {
   let buf = FixedArray::make(32, 0 as Byte)
-  let n = c_gpu3d_backend_name(array_data_ptr(buf), buf.length())
+  let n = unsafe { c_gpu3d_backend_name(array_data_ptr(buf), buf.length()) }
   if n <= 0 || n >= buf.length() {
     return ""
   }
-  let s = bytes_from_ptr(array_data_ptr(buf), n).to_string()
+  let s = unsafe { bytes_from_ptr(array_data_ptr(buf), n) }.to_string()
   let _ = buf.length()
   s
 }
@@ -1407,7 +1407,7 @@ pub fn gpu3d_texture_create(
   mipmaps : Bool,
   data : Bytes,
 ) -> Bool {
-  let ok = c_gpu3d_texture_create(
+  let ok = unsafe { c_gpu3d_texture_create(
     id,
     width,
     height,
@@ -1415,48 +1415,48 @@ pub fn gpu3d_texture_create(
     if mipmaps { 1 } else { 0 },
     bytes_data_ptr(data),
     data.length().to_int64(),
-  ) != 0
+  ) } != 0
   let _ = data.length()
   ok
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dTexture`.
 pub fn gpu3d_texture_destroy(id : Int) -> Unit {
-  c_gpu3d_texture_destroy(id)
+  unsafe { c_gpu3d_texture_destroy(id) }
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dBuffer`.
 pub fn gpu3d_buffer_create(id : Int, usage : Int, data : Bytes) -> Bool {
-  let ok = c_gpu3d_buffer_create(id, usage, bytes_data_ptr(data), data.length().to_int64()) != 0
+  let ok = unsafe { c_gpu3d_buffer_create(id, usage, bytes_data_ptr(data), data.length().to_int64()) } != 0
   let _ = data.length()
   ok
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dBuffer`.
 pub fn gpu3d_buffer_update(id : Int, offset : Int, data : Bytes) -> Bool {
-  let ok = c_gpu3d_buffer_update(id, offset.to_int64(), bytes_data_ptr(data), data.length().to_int64()) != 0
+  let ok = unsafe { c_gpu3d_buffer_update(id, offset.to_int64(), bytes_data_ptr(data), data.length().to_int64()) } != 0
   let _ = data.length()
   ok
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dBuffer`.
 pub fn gpu3d_buffer_destroy(id : Int) -> Unit {
-  c_gpu3d_buffer_destroy(id)
+  unsafe { c_gpu3d_buffer_destroy(id) }
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dSampler`.
 pub fn gpu3d_sampler_create(id : Int, ws : Int, wt : Int, mag : Int, min : Int, cmp : Int) -> Bool {
-  c_gpu3d_sampler_create(id, ws, wt, mag, min, cmp) != 0
+  unsafe { c_gpu3d_sampler_create(id, ws, wt, mag, min, cmp) } != 0
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dSampler`.
 pub fn gpu3d_sampler_destroy(id : Int) -> Unit {
-  c_gpu3d_sampler_destroy(id)
+  unsafe { c_gpu3d_sampler_destroy(id) }
 }
 
 /// Framework-internal entry point (`film` hook: compiled before it returns); applications must use `ui::Gpu3dPipeline`.
 pub fn gpu3d_pipeline_create(id : Int, desc : Bytes) -> Bool {
-  let ok = c_gpu3d_pipeline_create(id, bytes_data_ptr(desc), desc.length().to_int64()) != 0
+  let ok = unsafe { c_gpu3d_pipeline_create(id, bytes_data_ptr(desc), desc.length().to_int64()) } != 0
   let _ = desc.length()
   ok
 }
@@ -1464,7 +1464,7 @@ pub fn gpu3d_pipeline_create(id : Int, desc : Bytes) -> Bool {
 /// Framework-internal entry point (`hostapi` hook: compiled off this thread where the host can, followed with
 /// `gpu3d_pipeline_status`); applications must use `ui::Gpu3dPipeline`.
 pub fn gpu3d_pipeline_start(id : Int, desc : Bytes) -> Bool {
-  let ok = c_gpu3d_pipeline_start(id, bytes_data_ptr(desc), desc.length().to_int64()) != 0
+  let ok = unsafe { c_gpu3d_pipeline_start(id, bytes_data_ptr(desc), desc.length().to_int64()) } != 0
   let _ = desc.length()
   ok
 }
@@ -1472,7 +1472,7 @@ pub fn gpu3d_pipeline_start(id : Int, desc : Bytes) -> Bool {
 /// Framework-internal entry point (`hostapi` hook): -1 failed, 0 pending, 1 ready; applications must use
 /// `ui::Gpu3dPipeline::status`.
 pub fn gpu3d_pipeline_status(id : Int) -> Int {
-  c_gpu3d_pipeline_status(id)
+  unsafe { c_gpu3d_pipeline_status(id) }
 }
 
 /// Framework-internal entry point (`film` hook: compiled before it returns); applications must use
@@ -1506,13 +1506,13 @@ fn gpu3d_pipelines_given(ids : Array[Int], batch_blob : Bytes, aside : Bool) -> 
     }
     raw_ids[i] = ids[i]
   }
-  let ids_at = array_data_ptr(raw_ids)
-  let blob_at = bytes_data_ptr(batch_blob)
+  let ids_at = unsafe { array_data_ptr(raw_ids) }
+  let blob_at = unsafe { bytes_data_ptr(batch_blob) }
   let blob_len = batch_blob.length().to_int64()
   let ok = if aside {
-    c_gpu3d_pipelines_start(ids_at, n, blob_at, blob_len) != 0
+    unsafe { c_gpu3d_pipelines_start(ids_at, n, blob_at, blob_len) } != 0
   } else {
-    c_gpu3d_pipelines_create(ids_at, n, blob_at, blob_len) != 0
+    unsafe { c_gpu3d_pipelines_create(ids_at, n, blob_at, blob_len) } != 0
   }
   let _ = raw_ids.length()
   let _ = batch_blob.length()
@@ -1521,31 +1521,31 @@ fn gpu3d_pipelines_given(ids : Array[Int], batch_blob : Bytes, aside : Bool) -> 
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dPipeline`.
 pub fn gpu3d_pipeline_destroy(id : Int) -> Unit {
-  c_gpu3d_pipeline_destroy(id)
+  unsafe { c_gpu3d_pipeline_destroy(id) }
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::ShaderTarget::draw_3d`.
 pub fn gpu3d_pass_run(target_layer_id : Int, phys_w : Int, phys_h : Int, target_flags : Int, pass : Bytes) -> Bool {
-  let ok = c_gpu3d_pass_run(
+  let ok = unsafe { c_gpu3d_pass_run(
     target_layer_id,
     phys_w,
     phys_h,
     target_flags,
     bytes_data_ptr(pass),
     pass.length().to_int64(),
-  ) != 0
+  ) } != 0
   let _ = pass.length()
   ok
 }
 
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must not call directly.
 pub fn gpu3d_reset() -> Unit {
-  c_gpu3d_reset()
+  unsafe { c_gpu3d_reset() }
 }
 
 /// Framework-internal entry point (`hostapi` hook); applications must use `ui::gpu3d_last_error`.
 pub fn gpu3d_last_error() -> Int {
-  c_gpu3d_last_error()
+  unsafe { c_gpu3d_last_error() }
 }
 
 /// Framework-internal entry point (`hostapi` hook); drains async `(kind, id)` 3D failure pairs.
@@ -1553,89 +1553,89 @@ pub fn gpu3d_take_failures(out_pairs : FixedArray[Int], max_pairs : Int) -> Int 
   if max_pairs <= 0 || max_pairs > out_pairs.length() / 2 {
     return 0
   }
-  c_gpu3d_take_failures(array_data_ptr(out_pairs), max_pairs)
+  unsafe { c_gpu3d_take_failures(array_data_ptr(out_pairs), max_pairs) }
 }
 
 /// Framework-internal diagnostic: total GPU memory (bytes) allocated for wrapped 3D render target attachments.
 pub fn gpu3d_rt_mem_bytes() -> Int64 {
-  c_gpu3d_rt_mem_bytes()
+  unsafe { c_gpu3d_rt_mem_bytes() }
 }
 
 /// Framework-internal diagnostic: live object counts in the native 3D executor `(buffers, samplers, pipelines, rts, texs)`.
 pub fn gpu3d_live_counts() -> (Int, Int, Int, Int, Int) {
   let out = FixedArray::make(5, 0)
-  c_gpu3d_live_counts(array_data_ptr(out))
+  unsafe { c_gpu3d_live_counts(array_data_ptr(out)) }
   (out[0], out[1], out[2], out[3], out[4])
 }
 
 /// Benchmarks only: enables/disables synchronous GPU timing (`GPUStartTime`/`GPUEndTime`) for 3D passes.
 /// WARNING: when enabled, every 3D pass blocks the render thread in `waitUntilCompleted`.
 pub fn gpu3d_set_timing(on : Bool) -> Unit {
-  c_gpu3d_set_timing(if on { 1 } else { 0 })
+  unsafe { c_gpu3d_set_timing(if on { 1 } else { 0 }) }
 }
 
 /// Benchmarks only: returns `(cpu_encode_ms, gpu_ms)` of the most recent 3D pass.
 pub fn gpu3d_last_timing() -> (Double, Double) {
   let out = FixedArray::make(2, 0.0)
-  c_gpu3d_last_timing(array_data_ptr(out))
+  unsafe { c_gpu3d_last_timing(array_data_ptr(out)) }
   (out[0], out[1])
 }
 
 pub fn mic_stop() -> Unit {
-  c_mic_stop()
+  unsafe { c_mic_stop() }
 }
 
 pub fn mic_poll(out : FixedArray[Double], max_len : Int) -> Int {
   if max_len < 4 || max_len > out.length() {
     return 0
   }
-  c_mic_poll(array_data_ptr(out), max_len)
+  unsafe { c_mic_poll(array_data_ptr(out), max_len) }
 }
 
 pub fn mic_read_pcm(out : FixedArray[Byte], max_len : Int) -> Int {
   if max_len < 2 || max_len > out.length() {
     return 0
   }
-  c_mic_read_pcm(array_data_ptr(out), max_len)
+  unsafe { c_mic_read_pcm(array_data_ptr(out), max_len) }
 }
 
 pub fn tilt_start() -> Bool {
-  c_tilt_start() != 0
+  unsafe { c_tilt_start() } != 0
 }
 
 pub fn tilt_stop() -> Unit {
-  c_tilt_stop()
+  unsafe { c_tilt_stop() }
 }
 
 pub fn tilt_poll(out : FixedArray[Double], max_len : Int) -> Int {
   if max_len < 5 || max_len > out.length() {
     return 0
   }
-  c_tilt_poll(array_data_ptr(out), max_len)
+  unsafe { c_tilt_poll(array_data_ptr(out), max_len) }
 }
 
 pub fn midi_start() -> Bool {
-  c_midi_start() != 0
+  unsafe { c_midi_start() } != 0
 }
 
 pub fn midi_stop() -> Unit {
-  c_midi_stop()
+  unsafe { c_midi_stop() }
 }
 
 pub fn midi_inputs() -> String {
-  take_c_str(c_midi_inputs())
+  unsafe { take_c_str(c_midi_inputs()) }
 }
 
 pub fn midi_open(id : String) -> Int {
   if id.length() == 0 {
     return 0
   }
-  c_midi_open(str_data_ptr(id), id.length().to_int64())
+  unsafe { c_midi_open(str_data_ptr(id), id.length().to_int64()) }
 }
 
 pub fn midi_close(handle : Int) -> Unit {
   if handle > 0 {
-    c_midi_close(handle)
+    unsafe { c_midi_close(handle) }
   }
 }
 
@@ -1643,7 +1643,7 @@ pub fn midi_poll(out : FixedArray[Double], max_len : Int) -> Int {
   if max_len < 4 || max_len > out.length() {
     return 0
   }
-  c_midi_poll(array_data_ptr(out), max_len)
+  unsafe { c_midi_poll(array_data_ptr(out), max_len) }
 }
 
 fn set_ime(
@@ -1656,7 +1656,7 @@ fn set_ime(
   sel_start : Int,
   sel_end : Int,
 ) -> Unit {
-  c_set_ime(
+  unsafe { c_set_ime(
     if active { 1 } else { 0 },
     x,
     y,
@@ -1666,21 +1666,21 @@ fn set_ime(
     text.length().to_int64(),
     sel_start,
     sel_end,
-  )
+  ) }
 }
 
 fn text_menu(shown : Bool, x : Double, y : Double, w : Double, h : Double, can : Int) -> Unit {
-  c_text_menu(if shown { 1 } else { 0 }, x, y, w, h, can)
+  unsafe { c_text_menu(if shown { 1 } else { 0 }, x, y, w, h, can) }
 }
 
 fn text_menu_own(words : String) -> Unit {
-  c_text_menu_own(str_data_ptr(words), words.length().to_int64())
+  unsafe { c_text_menu_own(str_data_ptr(words), words.length().to_int64()) }
 }
 
-fn edit_can(can : Int) -> Unit { c_edit_can(can) }
+fn edit_can(can : Int) -> Unit { unsafe { c_edit_can(can) } }
 
 fn selected_text(text : String) -> Unit {
-  c_selected_text(str_data_ptr(text), text.length().to_int64())
+  unsafe { c_selected_text(str_data_ptr(text), text.length().to_int64()) }
 }
 
 // Only the host thread touches callbacks. Retire the previous request after installing
@@ -1694,7 +1694,7 @@ let file_copy : FileCopy = FileCopy::{ pending: Option::None }
 fn clipboard_set_files_then(paths : Array[String], done : (Bool) -> Unit, expected : Int64) -> Unit {
   let packed = paths.join("\x00")
   let old = file_copy.pending
-  let started = c_clipboard_files_start(str_data_ptr(packed), packed.length().to_int64(), paths.length(), expected) != 0
+  let started = unsafe { c_clipboard_files_start(str_data_ptr(packed), packed.length().to_int64(), paths.length(), expected) } != 0
   file_copy.pending = if started { Some(done) } else { Option::None }
   if old is Some(cancel) { cancel(false) }
   if !started { done(false) }
@@ -1767,42 +1767,42 @@ fn clip_write_start(done : (Bool) -> Unit, start : (Int) -> Int) -> Unit {
   }
 }
 
-fn clipboard_set(s : String) -> Unit { c_clipboard_set(str_data_ptr(s), s.length().to_int64()) }
+fn clipboard_set(s : String) -> Unit { unsafe { c_clipboard_set(str_data_ptr(s), s.length().to_int64()) } }
 // Sync hosts return 0/1 immediately; iOS returns 2 and resolves via pion_cb_outside(26, id, ok) after the serial write.
 fn clipboard_set_then(s : String, done : (Bool) -> Unit) -> Unit {
-  clip_write_start(done, fn(id) { c_clipboard_set_result_async(str_data_ptr(s), s.length().to_int64(), id) })
+  clip_write_start(done, fn(id) { unsafe { c_clipboard_set_result_async(str_data_ptr(s), s.length().to_int64(), id) } })
 }
 fn clipboard_set_html(text : String, html : String) -> Unit {
-  c_clipboard_set_html(str_data_ptr(text), text.length().to_int64(), str_data_ptr(html), html.length().to_int64())
+  unsafe { c_clipboard_set_html(str_data_ptr(text), text.length().to_int64(), str_data_ptr(html), html.length().to_int64()) }
 }
 fn clipboard_set_html_then(text : String, html : String, done : (Bool) -> Unit) -> Unit {
   clip_write_start(done, fn(id) {
-    c_clipboard_set_html_result_async(str_data_ptr(text), text.length().to_int64(), str_data_ptr(html), html.length().to_int64(), id)
+    unsafe { c_clipboard_set_html_result_async(str_data_ptr(text), text.length().to_int64(), str_data_ptr(html), html.length().to_int64(), id) }
   })
 }
-fn clipboard_set_image(data : Bytes) -> Unit { c_clipboard_image(bytes_data_ptr(data), data.length().to_int64()) }
+fn clipboard_set_image(data : Bytes) -> Unit { unsafe { c_clipboard_image(bytes_data_ptr(data), data.length().to_int64()) } }
 fn clipboard_set_image_then(data : Bytes, done : (Bool) -> Unit) -> Unit {
-  clip_write_start(done, fn(id) { c_clipboard_image_result_async(bytes_data_ptr(data), data.length().to_int64(), id) })
+  clip_write_start(done, fn(id) { unsafe { c_clipboard_image_result_async(bytes_data_ptr(data), data.length().to_int64(), id) } })
 }
 fn clipboard_set_secret(s : String, clear_ms : Double) -> Unit {
-  c_clipboard_secret(str_data_ptr(s), s.length().to_int64(), clear_ms)
+  unsafe { c_clipboard_secret(str_data_ptr(s), s.length().to_int64(), clear_ms) }
 }
 fn clipboard_set_secret_then(s : String, clear_ms : Double, done : (Bool) -> Unit) -> Unit {
-  clip_write_start(done, fn(id) { c_clipboard_secret_result_async(str_data_ptr(s), s.length().to_int64(), clear_ms, id) })
+  clip_write_start(done, fn(id) { unsafe { c_clipboard_secret_result_async(str_data_ptr(s), s.length().to_int64(), clear_ms, id) } })
 }
-fn clipboard_secret_off() -> Unit { c_clipboard_secret_off() }
-fn bench_mode() -> Int { c_bench_mode() }
+fn clipboard_secret_off() -> Unit { unsafe { c_clipboard_secret_off() } }
+fn bench_mode() -> Int { unsafe { c_bench_mode() } }
 
 fn set_outside(f : (Int, Int, Int) -> Unit) -> Bool {
   cb_slots.outside = f
-  c_set_outside(c_fn_ptr(pion_cb_outside)) != 0
+  unsafe { c_set_outside(c_fn_ptr(pion_cb_outside)) } != 0
 }
 
 fn frame_awaiting(awaiting : Int, what : String) -> Unit {
-  c_frame_awaiting(awaiting, str_data_ptr(what), what.length().to_int64())
+  unsafe { c_frame_awaiting(awaiting, str_data_ptr(what), what.length().to_int64()) }
 }
 
-fn own_clock() -> Bool { c_own_clock() != 0 }
+fn own_clock() -> Bool { unsafe { c_own_clock() } != 0 }
 fn keys_platform() -> Int { -1 }
 
 struct ReduceCache {
@@ -1813,82 +1813,82 @@ struct ReduceCache {
 let reduce_cache : ReduceCache = ReduceCache::{ read_at: -1.0, said: false }
 
 fn reduce_motion() -> Bool {
-  let t = c_now()
+  let t = unsafe { c_now() }
   if t - reduce_cache.read_at > 1000.0 || reduce_cache.read_at < 0.0 {
     reduce_cache.read_at = t
-    reduce_cache.said = c_reduce_motion() != 0
+    reduce_cache.said = unsafe { c_reduce_motion() } != 0
   }
   reduce_cache.said
 }
 
-fn exit(code : Int) -> Unit { c_exit(code) }
-fn mem_bytes() -> Double { c_mem_bytes() }
+fn exit(code : Int) -> Unit { unsafe { c_exit(code) } }
+fn mem_bytes() -> Double { unsafe { c_mem_bytes() } }
 
 fn set_back(back : (Int, Int, Double, Double, Int) -> Unit) -> Unit {
   cb_slots.back = back
-  c_set_back(c_fn_ptr(pion_cb_back))
+  unsafe { c_set_back(c_fn_ptr(pion_cb_back)) }
 }
 
-fn back_enabled(on : Bool) -> Unit { c_back_enabled(if on { 1 } else { 0 }) }
-fn back_enabled_for(wid : Int, on : Bool) -> Unit { c_back_enabled_for(wid, if on { 1 } else { 0 }) }
-fn reduce_transparency() -> Bool { c_reduce_transparency() != 0 }
-fn increase_contrast() -> Bool { c_increase_contrast() != 0 }
-fn thermal_throttled() -> Bool { c_thermal_throttled() != 0 }
-fn thermal_cause() -> Int { c_thermal_cause() }
-fn gpu_ms() -> Double { c_gpu_ms() }
-fn frames_dropped() -> Int { c_frames_dropped() }
+fn back_enabled(on : Bool) -> Unit { unsafe { c_back_enabled(if on { 1 } else { 0 }) } }
+fn back_enabled_for(wid : Int, on : Bool) -> Unit { unsafe { c_back_enabled_for(wid, if on { 1 } else { 0 }) } }
+fn reduce_transparency() -> Bool { unsafe { c_reduce_transparency() } != 0 }
+fn increase_contrast() -> Bool { unsafe { c_increase_contrast() } != 0 }
+fn thermal_throttled() -> Bool { unsafe { c_thermal_throttled() } != 0 }
+fn thermal_cause() -> Int { unsafe { c_thermal_cause() } }
+fn gpu_ms() -> Double { unsafe { c_gpu_ms() } }
+fn frames_dropped() -> Int { unsafe { c_frames_dropped() } }
 let gpu_sample_buf : FixedArray[Double] = FixedArray::make(3, 0.0)
 fn gpu_sample() -> (Double, Int, Int) {
-  let _ = c_gpu_sample(array_data_ptr(gpu_sample_buf))
+  let _ = unsafe { c_gpu_sample(array_data_ptr(gpu_sample_buf)) }
   (gpu_sample_buf[0], gpu_sample_buf[1].to_int(), gpu_sample_buf[2].to_int())
 }
 // (the frames' classes as the host tells them apart, its version (0: none): hostapi's present.pion)
-fn present_classes(out : FixedArray[Double]) -> Int { c_present_classes(array_data_ptr(out), out.length()) }
+fn present_classes(out : FixedArray[Double]) -> Int { unsafe { c_present_classes(array_data_ptr(out), out.length()) } }
 // (what the screen did with the frames since last asked, taken: hostapi's present.pion; None nothing settled)
 // (all of a host's slots; one that fills the first twelve alone, Android's, leaves the stages as put here: unknown)
 let present_sample_buf : FixedArray[Double] = FixedArray::make(hostapi::present_sample_slots, -1.0)
 fn present_sample() -> Option[hostapi::PresentSample] {
-  hostapi::present_sample_read(present_sample_buf, fn(buf) { c_present_sample(array_data_ptr(buf)) != 0 })
+  hostapi::present_sample_read(present_sample_buf, fn(buf) { unsafe { c_present_sample(array_data_ptr(buf)) } != 0 })
 }
-fn cpu_ms() -> Double { c_cpu_ms() }
-fn thread_cpu_ms() -> Double { c_thread_cpu_ms() }
+fn cpu_ms() -> Double { unsafe { c_cpu_ms() } }
+fn thread_cpu_ms() -> Double { unsafe { c_thread_cpu_ms() } }
 fn thread_rusage(out : FixedArray[Double]) -> Bool {
-  out.length() >= 3 && c_thread_rusage(array_data_ptr(out), out.length()) != 0
+  out.length() >= 3 && unsafe { c_thread_rusage(array_data_ptr(out), out.length()) } != 0
 }
-fn thread_run_delay_ms() -> Double { c_thread_run_delay_ms() }
-fn display_hz() -> Double { c_display_hz() }
-fn perf_state() -> Int { c_perf_state() }
-fn set_perf(on : Bool) -> Unit { c_set_perf(if on { 1 } else { 0 }) }
-fn perf_line(line : String) -> Unit { c_perf_line(str_data_ptr(line), line.length().to_int64()) }
-fn perf_where() -> String { take_c_str(c_perf_where()) }
-fn perf_open(go : Bool) -> Bool { c_perf_open(if go { 1 } else { 0 }) != 0 }
+fn thread_run_delay_ms() -> Double { unsafe { c_thread_run_delay_ms() } }
+fn display_hz() -> Double { unsafe { c_display_hz() } }
+fn perf_state() -> Int { unsafe { c_perf_state() } }
+fn set_perf(on : Bool) -> Unit { unsafe { c_set_perf(if on { 1 } else { 0 }) } }
+fn perf_line(line : String) -> Unit { unsafe { c_perf_line(str_data_ptr(line), line.length().to_int64()) } }
+fn perf_where() -> String { unsafe { take_c_str(c_perf_where()) } }
+fn perf_open(go : Bool) -> Bool { unsafe { c_perf_open(if go { 1 } else { 0 }) } != 0 }
 fn reveal_file(path : String, go : Bool) -> Bool {
-  c_reveal_file(str_data_ptr(path), path.length().to_int64(), if go { 1 } else { 0 }) != 0
+  unsafe { c_reveal_file(str_data_ptr(path), path.length().to_int64(), if go { 1 } else { 0 }) } != 0
 }
-fn perf_size() -> Double { c_perf_size() }
-fn perf_read() -> Bytes { take_mb_bytes(c_perf_read()) }
-fn env(name : String) -> String { take_c_str(c_env(str_data_ptr(name), name.length().to_int64())) }
+fn perf_size() -> Double { unsafe { c_perf_size() } }
+fn perf_read() -> Bytes { unsafe { take_mb_bytes(c_perf_read()) } }
+fn env(name : String) -> String { unsafe { take_c_str(c_env(str_data_ptr(name), name.length().to_int64())) } }
 
 fn set_app_state(f : (Int) -> Unit) -> Unit {
   cb_slots.app_state = f
-  c_set_app_state(c_fn_ptr(pion_cb_app_state))
+  unsafe { c_set_app_state(c_fn_ptr(pion_cb_app_state)) }
 }
 
-fn system_dark() -> Bool { c_system_dark() != 0 }
-fn font_scale() -> Double { c_font_scale() }
-fn native_pointing() -> Int { c_native_pointing() }
-fn pointer_kinds() -> Int { c_pointer_kinds() }
-fn hover_kinds() -> Int { c_hover_kinds() }
-fn keyboard() -> Int { c_keyboard() }
-fn a11y_on() -> Bool { c_a11y_on() != 0 }
-fn screen_reader_on() -> Bool { c_screen_reader_on() != 0 }
-fn a11y_tree(s : String) -> Unit { c_a11y_tree(str_data_ptr(s), s.length().to_int64()) }
-fn set_dark(dark : Bool) -> Unit { c_set_dark(if dark { 1 } else { 0 }) }
-fn set_sideways(on : Bool) -> Unit { c_set_sideways(if on { 1 } else { 0 }) }
-fn set_turnable(on : Bool) -> Bool { c_set_turnable(if on { 1 } else { 0 }) != 0 }
+fn system_dark() -> Bool { unsafe { c_system_dark() } != 0 }
+fn font_scale() -> Double { unsafe { c_font_scale() } }
+fn native_pointing() -> Int { unsafe { c_native_pointing() } }
+fn pointer_kinds() -> Int { unsafe { c_pointer_kinds() } }
+fn hover_kinds() -> Int { unsafe { c_hover_kinds() } }
+fn keyboard() -> Int { unsafe { c_keyboard() } }
+fn a11y_on() -> Bool { unsafe { c_a11y_on() } != 0 }
+fn screen_reader_on() -> Bool { unsafe { c_screen_reader_on() } != 0 }
+fn a11y_tree(s : String) -> Unit { unsafe { c_a11y_tree(str_data_ptr(s), s.length().to_int64()) } }
+fn set_dark(dark : Bool) -> Unit { unsafe { c_set_dark(if dark { 1 } else { 0 }) } }
+fn set_sideways(on : Bool) -> Unit { unsafe { c_set_sideways(if on { 1 } else { 0 }) } }
+fn set_turnable(on : Bool) -> Bool { unsafe { c_set_turnable(if on { 1 } else { 0 }) } != 0 }
 
 fn share(text : String, name : String, mime : String, data : Bytes) -> Bool {
-  c_share(
+  unsafe { c_share(
     str_data_ptr(text),
     text.length().to_int64(),
     str_data_ptr(name),
@@ -1897,23 +1897,23 @@ fn share(text : String, name : String, mime : String, data : Bytes) -> Bool {
     mime.length().to_int64(),
     bytes_data_ptr(data),
     data.length().to_int64(),
-  ) != 0
+  ) } != 0
 }
 
-fn shared_in() -> String { take_c_str(c_shared_in()) }
-fn shared_in_file(i : Int) -> Bytes { take_mb_bytes(c_shared_in_file(i)) }
-fn app_version() -> Int { c_app_version() }
-fn app_version_string() -> String { take_c_str(c_app_version_string()) }
-fn data_root() -> String { take_c_str(c_data_root()) }
-fn preferred_languages() -> String { take_c_str(c_preferred_languages()) }
-fn web_view_available() -> Bool { c_web_view_available() != 0 }
+fn shared_in() -> String { unsafe { take_c_str(c_shared_in()) } }
+fn shared_in_file(i : Int) -> Bytes { unsafe { take_mb_bytes(c_shared_in_file(i)) } }
+fn app_version() -> Int { unsafe { c_app_version() } }
+fn app_version_string() -> String { unsafe { take_c_str(c_app_version_string()) } }
+fn data_root() -> String { unsafe { take_c_str(c_data_root()) } }
+fn preferred_languages() -> String { unsafe { take_c_str(c_preferred_languages()) } }
+fn web_view_available() -> Bool { unsafe { c_web_view_available() } != 0 }
 
 fn window_set_exclude_from_capture(wid : Int, exclude : Bool) -> Bool {
-  c_window_set_exclude_from_capture(wid, if exclude { 1 } else { 0 }) != 0
+  unsafe { c_window_set_exclude_from_capture(wid, if exclude { 1 } else { 0 }) } != 0
 }
 
 fn update_fetch(url : String, sha256 : String, size : Double, name : String, now_flag : Bool, delta : String) -> Unit {
-  c_update_fetch(
+  unsafe { c_update_fetch(
     str_data_ptr(url),
     url.length().to_int64(),
     str_data_ptr(sha256),
@@ -1924,40 +1924,40 @@ fn update_fetch(url : String, sha256 : String, size : Double, name : String, now
     if now_flag { 1 } else { 0 },
     str_data_ptr(delta),
     delta.length().to_int64(),
-  )
+  ) }
 }
 
-fn update_apply(said : String) -> Unit { c_update_apply(str_data_ptr(said), said.length().to_int64()) }
-fn update_state() -> String { take_c_str(c_update_state()) }
-fn update_mark_ready() -> Unit { c_update_mark_ready() }
+fn update_apply(said : String) -> Unit { unsafe { c_update_apply(str_data_ptr(said), said.length().to_int64()) } }
+fn update_state() -> String { unsafe { take_c_str(c_update_state()) } }
+fn update_mark_ready() -> Unit { unsafe { c_update_mark_ready() } }
 
 fn install_package(name : String, data : Bytes) -> Unit {
-  c_install_package(str_data_ptr(name), name.length().to_int64(), bytes_data_ptr(data), data.length().to_int64())
+  unsafe { c_install_package(str_data_ptr(name), name.length().to_int64(), bytes_data_ptr(data), data.length().to_int64()) }
 }
 
 fn drive(kind : Int, text : String) -> Bool {
-  c_drive(kind, str_data_ptr(text), text.length().to_int64()) != 0
+  unsafe { c_drive(kind, str_data_ptr(text), text.length().to_int64()) } != 0
 }
 
 fn image_load(src : String, max_px : Int) -> Int {
-  c_image_load(str_data_ptr(src), src.length().to_int64(), max_px)
+  unsafe { c_image_load(str_data_ptr(src), src.length().to_int64(), max_px) }
 }
 
 fn image_load_bytes(data : Bytes, max_px : Int) -> Int {
-  c_image_load_bytes(bytes_data_ptr(data), data.length().to_int64(), max_px)
+  unsafe { c_image_load_bytes(bytes_data_ptr(data), data.length().to_int64(), max_px) }
 }
 
 fn image_info(id : Int, out : FixedArray[Double]) -> Int {
-  if out.length() < 4 { -1 } else { c_image_info(id, array_data_ptr(out)) }
+  if out.length() < 4 { -1 } else { unsafe { c_image_info(id, array_data_ptr(out)) } }
 }
-fn image_free(id : Int) -> Unit { c_image_free(id) }
+fn image_free(id : Int) -> Unit { unsafe { c_image_free(id) } }
 
 fn image_pixels(id : Int, out : FixedArray[Byte]) -> Bool {
-  c_image_pixels(id, array_data_ptr(out), out.length()) == 1
+  unsafe { c_image_pixels(id, array_data_ptr(out), out.length()) } == 1
 }
 
 fn drawn_pixels(x : Int, y : Int, w : Int, h : Int, out : FixedArray[Byte]) -> Bool {
-  c_drawn_pixels(x, y, w, h, array_data_ptr(out), out.length()) == 1
+  unsafe { c_drawn_pixels(x, y, w, h, array_data_ptr(out), out.length()) } == 1
 }
 
 fn drawn_pixels_of(
@@ -1974,69 +1974,69 @@ fn drawn_pixels_of(
   if count < 0 || count > inst.length() / 64 {
     return false
   }
-  c_drawn_pixels_of(array_data_ptr(inst), count, r, g, b, scale, w, h, array_data_ptr(out), out.length()) == 1
+  unsafe { c_drawn_pixels_of(array_data_ptr(inst), count, r, g, b, scale, w, h, array_data_ptr(out), out.length()) } == 1
 }
 
 fn bl_start(path : String, done : String) -> Int {
-  c_bl_start(str_data_ptr(path), path.length().to_int64(), str_data_ptr(done), done.length().to_int64())
+  unsafe { c_bl_start(str_data_ptr(path), path.length().to_int64(), str_data_ptr(done), done.length().to_int64()) }
 }
-fn bl_port(id : Int) -> Int { c_bl_port(id) }
-fn bl_open(id : Int, url : String) -> Int { c_bl_open(id, str_data_ptr(url), url.length().to_int64()) }
-fn bl_back(id : Int) -> String { take_c_str(c_bl_back(id)) }
-fn bl_end(id : Int) -> Unit { c_bl_end(id) }
+fn bl_port(id : Int) -> Int { unsafe { c_bl_port(id) } }
+fn bl_open(id : Int, url : String) -> Int { unsafe { c_bl_open(id, str_data_ptr(url), url.length().to_int64()) } }
+fn bl_back(id : Int) -> String { unsafe { take_c_str(c_bl_back(id)) } }
+fn bl_end(id : Int) -> Unit { unsafe { c_bl_end(id) } }
 
-fn pw_able() -> Int { c_pw_able() }
-fn pw_run(args : String) -> Int { c_pw_run(str_data_ptr(args), args.length().to_int64()) }
-fn pw_out(id : Int) -> String { take_c_str(c_pw_out(id)) }
-fn pw_end(id : Int) -> Unit { c_pw_end(id) }
+fn pw_able() -> Int { unsafe { c_pw_able() } }
+fn pw_run(args : String) -> Int { unsafe { c_pw_run(str_data_ptr(args), args.length().to_int64()) } }
+fn pw_out(id : Int) -> String { unsafe { take_c_str(c_pw_out(id)) } }
+fn pw_end(id : Int) -> Unit { unsafe { c_pw_end(id) } }
 
-fn af_able() -> Int { c_af_able() }
-fn af_ask(host : String) -> Int { c_af_ask(str_data_ptr(host), host.length().to_int64()) }
-fn af_take() -> String { take_c_str(c_af_take()) }
-fn af_end() -> Unit { c_af_end() }
+fn af_able() -> Int { unsafe { c_af_able() } }
+fn af_ask(host : String) -> Int { unsafe { c_af_ask(str_data_ptr(host), host.length().to_int64()) } }
+fn af_take() -> String { unsafe { take_c_str(c_af_take()) } }
+fn af_end() -> Unit { unsafe { c_af_end() } }
 
-fn wa_able() -> Int { c_wa_able() }
-fn wa_get(ask : String) -> Int { c_wa_get(str_data_ptr(ask), ask.length().to_int64()) }
-fn wa_out(id : Int) -> String { take_c_str(c_wa_out(id)) }
-fn wa_end(id : Int) -> Unit { c_wa_end(id) }
+fn wa_able() -> Int { unsafe { c_wa_able() } }
+fn wa_get(ask : String) -> Int { unsafe { c_wa_get(str_data_ptr(ask), ask.length().to_int64()) } }
+fn wa_out(id : Int) -> String { unsafe { take_c_str(c_wa_out(id)) } }
+fn wa_end(id : Int) -> Unit { unsafe { c_wa_end(id) } }
 
-fn pk_start(kind : Int) -> Int { c_pk_start(kind) }
-fn pk_state(id : Int) -> Int { c_pk_state(id) }
-fn pk_count(id : Int) -> Int { c_pk_count(id) }
-fn pk_name(id : Int, i : Int) -> String { take_c_str(c_pk_name(id, i)) }
-fn pk_bytes(id : Int, i : Int) -> Bytes { take_mb_bytes(c_pk_bytes(id, i)) }
-fn pk_info(id : Int, i : Int) -> String { take_c_str(c_pk_info(id, i)) }
-fn pk_end(id : Int) -> Unit { c_pk_end(id) }
-fn pk_photo(src : String) -> Int { c_pk_photo(str_data_ptr(src), src.length().to_int64()) }
+fn pk_start(kind : Int) -> Int { unsafe { c_pk_start(kind) } }
+fn pk_state(id : Int) -> Int { unsafe { c_pk_state(id) } }
+fn pk_count(id : Int) -> Int { unsafe { c_pk_count(id) } }
+fn pk_name(id : Int, i : Int) -> String { unsafe { take_c_str(c_pk_name(id, i)) } }
+fn pk_bytes(id : Int, i : Int) -> Bytes { unsafe { take_mb_bytes(c_pk_bytes(id, i)) } }
+fn pk_info(id : Int, i : Int) -> String { unsafe { take_c_str(c_pk_info(id, i)) } }
+fn pk_end(id : Int) -> Unit { unsafe { c_pk_end(id) } }
+fn pk_photo(src : String) -> Int { unsafe { c_pk_photo(str_data_ptr(src), src.length().to_int64()) } }
 
 fn kp_begin(name : String, mime : String, way : Int) -> Int {
-  c_kp_begin(str_data_ptr(name), name.length().to_int64(), str_data_ptr(mime), mime.length().to_int64(), way)
+  unsafe { c_kp_begin(str_data_ptr(name), name.length().to_int64(), str_data_ptr(mime), mime.length().to_int64(), way) }
 }
-fn kp_state(id : Int) -> Int { c_kp_state(id) }
-fn kp_where(id : Int) -> String { take_c_str(c_kp_where(id)) }
-fn kp_end(id : Int) -> Unit { c_kp_end(id) }
+fn kp_state(id : Int) -> Int { unsafe { c_kp_state(id) } }
+fn kp_where(id : Int) -> String { unsafe { take_c_str(c_kp_where(id)) } }
+fn kp_end(id : Int) -> Unit { unsafe { c_kp_end(id) } }
 
-fn ga_access() -> Int { c_ga_access() }
-fn ga_ask() -> Unit { c_ga_ask() }
-fn ga_answers() -> Int { c_ga_answers() }
-fn ga_read() -> Int { c_ga_read() }
-fn ga_read_state(id : Int) -> Int { c_ga_read_state(id) }
-fn ga_read_rows(id : Int) -> String { take_c_str(c_ga_read_rows(id)) }
-fn ga_read_end(id : Int) -> Unit { c_ga_read_end(id) }
+fn ga_access() -> Int { unsafe { c_ga_access() } }
+fn ga_ask() -> Unit { unsafe { c_ga_ask() } }
+fn ga_answers() -> Int { unsafe { c_ga_answers() } }
+fn ga_read() -> Int { unsafe { c_ga_read() } }
+fn ga_read_state(id : Int) -> Int { unsafe { c_ga_read_state(id) } }
+fn ga_read_rows(id : Int) -> String { unsafe { take_c_str(c_ga_read_rows(id)) } }
+fn ga_read_end(id : Int) -> Unit { unsafe { c_ga_read_end(id) } }
 
-fn cs_known(charset : String) -> Int { c_cs_known(str_data_ptr(charset), charset.length().to_int64()) }
+fn cs_known(charset : String) -> Int { unsafe { c_cs_known(str_data_ptr(charset), charset.length().to_int64()) } }
 fn cs_decode(data : Bytes, charset : String) -> String {
-  take_c_str(c_cs_decode(bytes_data_ptr(data), data.length().to_int64(), str_data_ptr(charset), charset.length().to_int64()))
+  unsafe { take_c_str(c_cs_decode(bytes_data_ptr(data), data.length().to_int64(), str_data_ptr(charset), charset.length().to_int64())) }
 }
 
 fn mk_start(image : Bytes, marks : String) -> Int {
-  c_mk_start(bytes_data_ptr(image), image.length().to_int64(), str_data_ptr(marks), marks.length().to_int64())
+  unsafe { c_mk_start(bytes_data_ptr(image), image.length().to_int64(), str_data_ptr(marks), marks.length().to_int64()) }
 }
-fn mk_state(id : Int) -> Int { c_mk_state(id) }
-fn mk_png(id : Int) -> Bytes { take_mb_bytes(c_mk_png(id)) }
+fn mk_state(id : Int) -> Int { unsafe { c_mk_state(id) } }
+fn mk_png(id : Int) -> Bytes { unsafe { take_mb_bytes(c_mk_png(id)) } }
 
 fn nt_show(channel : String, tag : String, title : String, body : String, opens : String, silent : Bool) -> Unit {
-  c_nt_show(
+  unsafe { c_nt_show(
     str_data_ptr(channel),
     channel.length().to_int64(),
     str_data_ptr(tag),
@@ -2048,80 +2048,80 @@ fn nt_show(channel : String, tag : String, title : String, body : String, opens 
     str_data_ptr(opens),
     opens.length().to_int64(),
     if silent { 1 } else { 0 },
-  )
+  ) }
 }
-fn nt_cancel(tag : String) -> Unit { c_nt_cancel(str_data_ptr(tag), tag.length().to_int64()) }
-fn nt_state(what : Int) -> Int { c_nt_state(what) }
-fn nt_text(what : Int) -> String { take_c_str(c_nt_text(what)) }
+fn nt_cancel(tag : String) -> Unit { unsafe { c_nt_cancel(str_data_ptr(tag), tag.length().to_int64()) } }
+fn nt_state(what : Int) -> Int { unsafe { c_nt_state(what) } }
+fn nt_text(what : Int) -> String { unsafe { take_c_str(c_nt_text(what)) } }
 
-fn nv_bar(spec : String) -> Int { c_nv_bar(str_data_ptr(spec), spec.length().to_int64()) }
-fn nv_able() -> Int { c_nv_able() }
-fn rn_dirty(x : Double, y : Double, w : Double, h : Double) -> Unit { c_rn_dirty(x, y, w, h) }
+fn nv_bar(spec : String) -> Int { unsafe { c_nv_bar(str_data_ptr(spec), spec.length().to_int64()) } }
+fn nv_able() -> Int { unsafe { c_nv_able() } }
+fn rn_dirty(x : Double, y : Double, w : Double, h : Double) -> Unit { unsafe { c_rn_dirty(x, y, w, h) } }
 fn rn_scroll_shift(cx : Double, cy : Double, cw : Double, ch : Double, dx_px : Int, dy_px : Int) -> Unit {
-  c_rn_scroll_shift(cx, cy, cw, ch, dx_px, dy_px)
+  unsafe { c_rn_scroll_shift(cx, cy, cw, ch, dx_px, dy_px) }
 }
 
-fn view_site_next(id : Int) -> String { take_c_str(c_view_site_next(id)) }
-fn view_site_body(id : Int, req : Int) -> Bytes { take_mb_bytes(c_view_site_body(id, req)) }
+fn view_site_next(id : Int) -> String { unsafe { take_c_str(c_view_site_next(id)) } }
+fn view_site_body(id : Int, req : Int) -> Bytes { unsafe { take_mb_bytes(c_view_site_body(id, req)) } }
 fn view_site_head(id : Int, req : Int, status : Int, headers : String) -> Unit {
-  c_view_site_head(id, req, status, str_data_ptr(headers), headers.length().to_int64())
+  unsafe { c_view_site_head(id, req, status, str_data_ptr(headers), headers.length().to_int64()) }
 }
 fn view_site_chunk(id : Int, req : Int, data : Bytes) -> Unit {
-  c_view_site_chunk(id, req, bytes_data_ptr(data), data.length().to_int64())
+  unsafe { c_view_site_chunk(id, req, bytes_data_ptr(data), data.length().to_int64()) }
 }
 fn view_site_end(id : Int, req : Int, error : String) -> Unit {
-  c_view_site_end(id, req, str_data_ptr(error), error.length().to_int64())
+  unsafe { c_view_site_end(id, req, str_data_ptr(error), error.length().to_int64()) }
 }
-fn view_site_state(id : Int) -> String { take_c_str(c_view_site_state(id)) }
-fn view_site_load(id : Int, path : String) -> Unit { c_view_site_load(id, str_data_ptr(path), path.length().to_int64()) }
+fn view_site_state(id : Int) -> String { unsafe { take_c_str(c_view_site_state(id)) } }
+fn view_site_load(id : Int, path : String) -> Unit { unsafe { c_view_site_load(id, str_data_ptr(path), path.length().to_int64()) } }
 fn view_tell(id : Int, what : Int, text : String) -> Unit {
-  c_view_tell(id, what, str_data_ptr(text), text.length().to_int64())
+  unsafe { c_view_tell(id, what, str_data_ptr(text), text.length().to_int64()) }
 }
-fn view_open(kind : Int, arg : String) -> Int { c_view_open(kind, str_data_ptr(arg), arg.length().to_int64()) }
+fn view_open(kind : Int, arg : String) -> Int { unsafe { c_view_open(kind, str_data_ptr(arg), arg.length().to_int64()) } }
 fn browser_drop_partition(partition : String) -> Unit {
-  c_browser_drop_partition(str_data_ptr(partition), partition.length().to_int64())
+  unsafe { c_browser_drop_partition(str_data_ptr(partition), partition.length().to_int64()) }
 }
 
 fn browser_set_cookies(partition : String, persistent : Bool, json : String) -> Bool {
-  c_browser_set_cookies(
+  unsafe { c_browser_set_cookies(
     str_data_ptr(partition),
     partition.length().to_int64(),
     if persistent { 1 } else { 0 },
     str_data_ptr(json),
     json.length().to_int64(),
-  ) != 0
+  ) } != 0
 }
 fn browser_caps() -> Int {
-  c_browser_caps()
+  unsafe { c_browser_caps() }
 }
 fn browser_get_cookies(partition : String, persistent : Bool) -> Int {
-  c_browser_get_cookies(
+  unsafe { c_browser_get_cookies(
     str_data_ptr(partition),
     partition.length().to_int64(),
     if persistent { 1 } else { 0 },
-  )
+  ) }
 }
 fn browser_cookies_for_url_supported() -> Bool {
-  c_browser_cookies_for_url_supported() != 0
+  unsafe { c_browser_cookies_for_url_supported() } != 0
 }
 fn browser_get_cookies_for_url(partition : String, persistent : Bool, url : String) -> Int {
-  c_browser_get_cookies_for_url(
+  unsafe { c_browser_get_cookies_for_url(
     str_data_ptr(partition),
     partition.length().to_int64(),
     if persistent { 1 } else { 0 },
     str_data_ptr(url),
     url.length().to_int64(),
-  )
+  ) }
 }
 fn browser_set_cookies_async(partition : String, persistent : Bool, skip_existing : Bool, json : String) -> Int {
-  c_browser_set_cookies_async(
+  unsafe { c_browser_set_cookies_async(
     str_data_ptr(partition),
     partition.length().to_int64(),
     if persistent { 1 } else { 0 },
     if skip_existing { 1 } else { 0 },
     str_data_ptr(json),
     json.length().to_int64(),
-  )
+  ) }
 }
 fn view_place(
   id : Int,
@@ -2139,49 +2139,49 @@ fn view_place(
   r3 : Double,
   shown : Bool,
 ) -> Unit {
-  c_view_place(id, x, y, w, h, cx0, cy0, cx1, cy1, r0, r1, r2, r3, if shown { 1 } else { 0 })
+  unsafe { c_view_place(id, x, y, w, h, cx0, cy0, cx1, cy1, r0, r1, r2, r3, if shown { 1 } else { 0 }) }
 }
-fn view_close(id : Int) -> Unit { c_view_close(id) }
-fn view_control(id : Int, op : Int, value : Double) -> Unit { c_view_control(id, op, value) }
+fn view_close(id : Int) -> Unit { unsafe { c_view_close(id) } }
+fn view_control(id : Int, op : Int, value : Double) -> Unit { unsafe { c_view_control(id, op, value) } }
 fn view_info(id : Int, out : FixedArray[Double]) -> Int {
-  if out.length() < 10 { -1 } else { c_view_info(id, array_data_ptr(out)) }
+  if out.length() < 10 { -1 } else { unsafe { c_view_info(id, array_data_ptr(out)) } }
 }
 fn view_read_next(id : Int, out : FixedArray[Double]) -> Int {
-  if out.length() < 2 { 0 } else { c_view_read_next(id, array_data_ptr(out)) }
+  if out.length() < 2 { 0 } else { unsafe { c_view_read_next(id, array_data_ptr(out)) } }
 }
 fn view_read_answer(id : Int, req : Int, data : Bytes, total : Double, more : Bool) -> Unit {
-  c_view_read_answer(id, req, bytes_data_ptr(data), data.length().to_int64(), total, if more { 1 } else { 0 })
+  unsafe { c_view_read_answer(id, req, bytes_data_ptr(data), data.length().to_int64(), total, if more { 1 } else { 0 }) }
 }
 
-fn pdf_open(data : Bytes) -> Int { c_pdf_open(bytes_data_ptr(data), data.length().to_int64()) }
-fn pdf_pages(doc : Int) -> Int { c_pdf_pages(doc) }
+fn pdf_open(data : Bytes) -> Int { unsafe { c_pdf_open(bytes_data_ptr(data), data.length().to_int64()) } }
+fn pdf_pages(doc : Int) -> Int { unsafe { c_pdf_pages(doc) } }
 fn pdf_page_size(doc : Int, page : Int, out : FixedArray[Double]) -> Unit {
   if out.length() >= 2 {
-    c_pdf_page_size(doc, page, array_data_ptr(out))
+    unsafe { c_pdf_page_size(doc, page, array_data_ptr(out)) }
   }
 }
-fn pdf_page_load(doc : Int, page : Int, max_px : Int) -> Int { c_pdf_page_load(doc, page, max_px) }
-fn pdf_close(doc : Int) -> Unit { c_pdf_close(doc) }
+fn pdf_page_load(doc : Int, page : Int, max_px : Int) -> Int { unsafe { c_pdf_page_load(doc, page, max_px) } }
+fn pdf_close(doc : Int) -> Unit { unsafe { c_pdf_close(doc) } }
 
 fn view_text(id : Int, what : Int) -> Option[String] {
-  if c_view_text_known(id, what) == 0 {
+  if (unsafe { c_view_text_known(id, what) }) == 0 {
     None
   } else {
-    Some(take_c_str(c_view_text(id, what)))
+    Some(unsafe { take_c_str(c_view_text(id, what)) })
   }
 }
 
-fn view_still(id : Int) -> Bytes { take_mb_bytes(c_view_still(id)) }
+fn view_still(id : Int) -> Bytes { unsafe { take_mb_bytes(c_view_still(id)) } }
 fn view_luma(id : Int, out_dims : Array[Int]) -> Bytes {
   let dims = FixedArray::make(2, 0)
-  let data = take_mb_bytes(c_view_luma(id, array_data_ptr(dims)))
+  let data = unsafe { take_mb_bytes(c_view_luma(id, array_data_ptr(dims))) }
   out_dims[0] = dims[0]
   out_dims[1] = dims[1]
   data
 }
 
 fn save_file(name : String, data : Bytes) -> Bool {
-  c_save_file(str_data_ptr(name), name.length().to_int64(), bytes_data_ptr(data), data.length().to_int64()) != 0
+  unsafe { c_save_file(str_data_ptr(name), name.length().to_int64(), bytes_data_ptr(data), data.length().to_int64()) } != 0
 }
 
 fn word_pair(v : Double) -> (Int, Int) {
@@ -2195,70 +2195,70 @@ fn word_pair(v : Double) -> (Int, Int) {
 }
 
 fn word_at(text : String, off : Int) -> (Int, Int) {
-  word_pair(c_word_at(str_data_ptr(text), text.length().to_int64(), off))
+  word_pair(unsafe { c_word_at(str_data_ptr(text), text.length().to_int64(), off) })
 }
 
 // On Windows, `open_url` validates the scheme allowlist (http/https/mailto) synchronously and dispatches
 // ShellExecuteExW asynchronously via the background STA launch worker (true = accepted by the launch queue;
 // asynchronous Shell launch failures are logged only).
-fn open_url(url : String) -> Bool { c_open_url(str_data_ptr(url), url.length().to_int64()) != 0 }
-fn over_done(open_app : Bool) -> Unit { c_over_done(if open_app { 1 } else { 0 }) }
-fn open_tab(url : String) -> Bool { c_open_tab(str_data_ptr(url), url.length().to_int64()) != 0 }
-fn close_tab() -> Unit { c_close_tab() }
+fn open_url(url : String) -> Bool { unsafe { c_open_url(str_data_ptr(url), url.length().to_int64()) } != 0 }
+fn over_done(open_app : Bool) -> Unit { unsafe { c_over_done(if open_app { 1 } else { 0 }) } }
+fn open_tab(url : String) -> Bool { unsafe { c_open_tab(str_data_ptr(url), url.length().to_int64()) } != 0 }
+fn close_tab() -> Unit { unsafe { c_close_tab() } }
 
 fn hold_words(channel : String, title : String, body : String) -> Unit {
-  c_hold_words(
+  unsafe { c_hold_words(
     str_data_ptr(channel),
     channel.length().to_int64(),
     str_data_ptr(title),
     title.length().to_int64(),
     str_data_ptr(body),
     body.length().to_int64(),
-  )
+  ) }
 }
 
-fn post_take() -> Int { c_post_take() }
-fn post_peek_bytes() -> Int { c_post_peek_bytes() }
+fn post_take() -> Int { unsafe { c_post_take() } }
+fn post_peek_bytes() -> Int { unsafe { c_post_peek_bytes() } }
 
 fn post_next() -> Option[(String, String, Bytes)] {
-  let channel = take_c_str(c_post_next())
+  let channel = unsafe { take_c_str(c_post_next()) }
   if channel == "" {
     None
   } else {
-    Some((channel, take_c_str(c_post_json()), take_mb_bytes(c_post_bytes())))
+    Some((channel, unsafe { take_c_str(c_post_json()) }, unsafe { take_mb_bytes(c_post_bytes()) }))
   }
 }
 
 fn post_drop(channel : String) -> Bool {
-  c_post_drop(str_data_ptr(channel), channel.length().to_int64())
+  unsafe { c_post_drop(str_data_ptr(channel), channel.length().to_int64()) }
   true
 }
 
-fn auto_launch() -> Bool { c_auto_launch() != 0 }
-fn set_auto_launch(enabled : Bool) -> Bool { c_set_auto_launch(if enabled { 1 } else { 0 }) != 0 }
+fn auto_launch() -> Bool { unsafe { c_auto_launch() } != 0 }
+fn set_auto_launch(enabled : Bool) -> Bool { unsafe { c_set_auto_launch(if enabled { 1 } else { 0 }) } != 0 }
 
 fn hotkey_set(id : String, accel : String) -> Bool {
-  c_hotkey_set(str_data_ptr(id), id.length().to_int64(), str_data_ptr(accel), accel.length().to_int64()) != 0
+  unsafe { c_hotkey_set(str_data_ptr(id), id.length().to_int64(), str_data_ptr(accel), accel.length().to_int64()) } != 0
 }
 
-fn hotkey_clear(id : String) -> Unit { c_hotkey_clear(str_data_ptr(id), id.length().to_int64()) }
+fn hotkey_clear(id : String) -> Unit { unsafe { c_hotkey_clear(str_data_ptr(id), id.length().to_int64()) } }
 
 fn set_dock_visible(visible : Bool) -> Unit {
-  c_set_dock_visible(if visible { 1 } else { 0 })
+  unsafe { c_set_dock_visible(if visible { 1 } else { 0 }) }
 }
 
 fn set_hide_to_tray(enabled : Bool) -> Unit {
-  c_set_hide_to_tray(if enabled { 1 } else { 0 })
+  unsafe { c_set_hide_to_tray(if enabled { 1 } else { 0 }) }
 }
 
 fn permission_status(kind : Int, target : String) -> Int {
-  c_permission_status(kind, str_data_ptr(target), target.length().to_int64())
+  unsafe { c_permission_status(kind, str_data_ptr(target), target.length().to_int64()) }
 }
 
 fn permission_request(kind : Int, target : String) -> Bool {
-  c_permission_request(kind, str_data_ptr(target), target.length().to_int64()) != 0
+  unsafe { c_permission_request(kind, str_data_ptr(target), target.length().to_int64()) } != 0
 }
 
 fn permission_open_settings(kind : Int) -> Bool {
-  c_permission_open_settings(kind) != 0
+  unsafe { c_permission_open_settings(kind) } != 0
 }

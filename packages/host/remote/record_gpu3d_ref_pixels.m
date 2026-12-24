@@ -2,8 +2,7 @@
 //
 // Re-generate on baseline commit 718fd4373286d25768ab46bb92608279450cfd37 (before moving the
 // gpu3d target-prep helper into apple_metal_core.h) or on HEAD to verify byte-exact parity:
-//   GPU_REV=$(awk '/name = "gpu"/{f=1} f && /rev =/{gsub(/"/,"",$3); print $3; exit}' pion.lock)
-//   GPU_DIR="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$GPU_REV/packages/gpu/native"
+//   GPU_DIR=$(. packages/host/remote/gpu_native.sh && iv_resolve_gpu_native_dir .)
 //   cc -fobjc-arc -Wl,-dead_strip -Ipackages/host/native -Ipackages/host/compat -I"$GPU_DIR" \
 //     packages/host/remote/record_gpu3d_ref_pixels.m packages/host/native/apple_render.m \
 //     packages/host/native/apple_text.m "$GPU_DIR/pion_gpu.c" "$GPU_DIR/pion_gpu_metal.m" \

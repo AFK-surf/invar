@@ -207,7 +207,12 @@ if [ "$REUSE_OK" -ne 1 ]; then
   EPOXY_ZLIB_LIBS="$(pkg-config --libs epoxy zlib)"
   # Link the real adopted backend into the renderer and GTK tests only. Prefer the Pion checkout.
   [[ "$GPU_REV" =~ ^[0-9a-f]{40}$ ]]
-  gpu="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$GPU_REV/packages/gpu/native"
+  gpu=""
+  if [ -n "$PIONC" ]; then
+    gpu="$("$PIONC" fetch --locked --offline --json 2>/dev/null | python3 -c '
+import json, sys
+print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "gpu") + "/native")' 2>/dev/null || true)"
+  fi
   if [ ! -f "$gpu/pion_gpu_host.h" ]; then
     dep="$OUT_DIR/gpu-$GPU_REV"
     gpu="$dep/packages/gpu/native"

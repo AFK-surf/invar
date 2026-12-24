@@ -174,7 +174,8 @@ On macOS the application owns the main loop. The UI runs on the main thread.
 2. In the guest, call `host_remote::install()` once, then
    `ui::embed_start(make_surface)`. Use `ui::embed_attach(parent, what)` or
    `iv_remote_attach(parent, utf8_label, clear)`. Both return the window ID
-   used as the wire surface ID, or -1 on failure. The parent is an NSView.
+   used as the wire surface ID, or -1 on failure. The parent is an NSView,
+   given to `ui::embed_attach` as `unsafe { ui::NativeHandle::from_ptr(view) }`.
    The borrowed input view has no drawing layer. Set input policy with
    `iv_remote_flags` and update layout with `iv_remote_resize` (points and
    backing scale) when the parent's size or backing scale changes.

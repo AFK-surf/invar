@@ -135,7 +135,7 @@ pub fn native_host() -> hostapi::Host {
   h.face_add_family = face_add_family
   h.face_set_ligatures = face_set_ligatures
   h.face_set_features = face_set_features
-  h.face_set_fallback = c_face_set_fallback
+  h.face_set_fallback = fn(a, b) { unsafe { c_face_set_fallback(a, b) } }
   h.set_host_autospace = set_host_autospace
   h.set_win_text_tuning = set_win_text_tuning
   h.set_color_gamut = Some(set_color_gamut)
@@ -168,8 +168,8 @@ pub fn native_host() -> hostapi::Host {
   h.clipboard_set_html = Some(clipboard_set_html)
   h.clipboard_set_html_then = Some(clipboard_set_html_then)
   h.clipboard_set_image = clipboard_set_image
-  h.clipboard_files_supported = fn() { c_clipboard_files_supported() != 0 }
-  h.clipboard_gen = c_clipboard_gen
+  h.clipboard_files_supported = fn() { unsafe { c_clipboard_files_supported() } != 0 }
+  h.clipboard_gen = fn() { unsafe { c_clipboard_gen() } }
   h.clipboard_set_files_then = clipboard_set_files_then
   h.clipboard_set_image_then = Some(clipboard_set_image_then)
   h.clipboard_set_secret = clipboard_set_secret
@@ -228,14 +228,14 @@ pub fn native_host() -> hostapi::Host {
   h.app_version_string = app_version_string
   h.data_root = data_root
   h.locale_compare = fn(a : String, b : String, locale : String) -> Int {
-    c_locale_compare(
+    unsafe { c_locale_compare(
       str_data_ptr(a),
       a.length().to_int64(),
       str_data_ptr(b),
       b.length().to_int64(),
       str_data_ptr(locale),
       locale.length().to_int64(),
-    )
+    ) }
   }
   h.preferred_languages = preferred_languages
   h.web_view_available = web_view_available
@@ -243,14 +243,14 @@ pub fn native_host() -> hostapi::Host {
   h.update_fetch = update_fetch
   h.update_apply = update_apply
   h.update_state = update_state
-  h.ip_begin = fn(name : String) { c_ip_begin(str_data_ptr(name), name.length().to_int64()) }
-  h.ip_append = fn(id : Int, data : Bytes) { c_ip_append(id, bytes_data_ptr(data), data.length().to_int64()) != 0 }
-  h.ip_finish = fn(id : Int) { c_ip_finish(id) }
-  h.ip_end = fn(id : Int) { c_ip_end(id) }
-  h.sh_begin = fn(name : String, mime : String) { c_sh_begin(str_data_ptr(name), name.length().to_int64(), str_data_ptr(mime), mime.length().to_int64()) }
-  h.sh_append = fn(id : Int, data : Bytes) { c_sh_append(id, bytes_data_ptr(data), data.length().to_int64()) != 0 }
-  h.sh_finish = fn(id : Int) { c_sh_finish(id) != 0 }
-  h.sh_end = fn(id : Int) { c_sh_end(id) }
+  h.ip_begin = fn(name : String) { unsafe { c_ip_begin(str_data_ptr(name), name.length().to_int64()) } }
+  h.ip_append = fn(id : Int, data : Bytes) { unsafe { c_ip_append(id, bytes_data_ptr(data), data.length().to_int64()) } != 0 }
+  h.ip_finish = fn(id : Int) { unsafe { c_ip_finish(id) } }
+  h.ip_end = fn(id : Int) { unsafe { c_ip_end(id) } }
+  h.sh_begin = fn(name : String, mime : String) { unsafe { c_sh_begin(str_data_ptr(name), name.length().to_int64(), str_data_ptr(mime), mime.length().to_int64()) } }
+  h.sh_append = fn(id : Int, data : Bytes) { unsafe { c_sh_append(id, bytes_data_ptr(data), data.length().to_int64()) } != 0 }
+  h.sh_finish = fn(id : Int) { unsafe { c_sh_finish(id) } != 0 }
+  h.sh_end = fn(id : Int) { unsafe { c_sh_end(id) } }
   h.install_package = install_package
   h.drive = drive
   h.image_load = image_load
@@ -506,67 +506,67 @@ pub fn install() -> Unit {
   hostapi::set_browser_cookie_async_hooks(browser_get_cookies, browser_set_cookies_async)
   hostapi::set_browser_cookie_for_url_hooks(browser_cookies_for_url_supported, browser_get_cookies_for_url)
   hostapi::set_browser_caps_hook(browser_caps)
-  hostapi::set_display_capture_stream_hooks(fn(w, l, f, d, m) { c_capture_stream_start(w, l, f, d, m) }, fn(h) { c_capture_stream_stop(h) })
-  hostapi::set_display_capture_stream_support_hook(fn() { c_capture_stream_supported() != 0 })
-  hostapi::set_embed_capture_owner_hook(fn(w, h) { c_embed_set_capture_owner(w, h) != 0 })
+  hostapi::set_display_capture_stream_hooks(fn(w, l, f, d, m) { unsafe { c_capture_stream_start(w, l, f, d, m) } }, fn(h) { unsafe { c_capture_stream_stop(h) } })
+  hostapi::set_display_capture_stream_support_hook(fn() { unsafe { c_capture_stream_supported() } != 0 })
+  hostapi::set_embed_capture_owner_hook(fn(w, h) { unsafe { c_embed_set_capture_owner(w, h.as_ptr()) } != 0 })
   hostapi::set_layer_import_hooks(
-    fn() { c_layer_import_supported() != 0 },
+    fn() { unsafe { c_layer_import_supported() } != 0 },
     fn(frame, layer_id, pw, ph, mipmaps) {
-      c_layer_import(frame, layer_id, pw, ph, if mipmaps { 1 } else { 0 })
+      unsafe { c_layer_import(frame, layer_id, pw, ph, if mipmaps { 1 } else { 0 }) }
     },
   )
   hostapi::set_display_capture_hook(display_capture)
   hostapi::set_display_capture_cursor_hook(display_capture_at_cursor)
   hostapi::set_backdrop_warp_hooks(
-    fn() { c_backdrop_warp_supported() != 0 },
-    fn(at_win, cols, rows, below, scale) { c_backdrop_warp_open_fullscreen(at_win, cols, rows, below, scale) },
-    fn(id, x, y, w, h) { c_backdrop_warp_set_rect(id, x, y, w, h) },
+    fn() { unsafe { c_backdrop_warp_supported() } != 0 },
+    fn(at_win, cols, rows, below, scale) { unsafe { c_backdrop_warp_open_fullscreen(at_win, cols, rows, below, scale) } },
+    fn(id, x, y, w, h) { unsafe { c_backdrop_warp_set_rect(id, x, y, w, h) } },
     fn(id, cols, rows, src, blur, dim, opacity) {
-      c_backdrop_warp_set_frame(id, cols, rows, array_data_ptr(src), blur, dim, opacity) != 0
+      unsafe { c_backdrop_warp_set_frame(id, cols, rows, array_data_ptr(src), blur, dim, opacity) } != 0
     },
     fn(id, cols, rows, count, src, bdo, dur) {
-      c_backdrop_warp_play(id, cols, rows, count, array_data_ptr(src), array_data_ptr(bdo), dur) != 0
+      unsafe { c_backdrop_warp_play(id, cols, rows, count, array_data_ptr(src), array_data_ptr(bdo), dur) } != 0
     },
-    fn(id) { c_backdrop_warp_stop(id) },
-    fn(id) { c_backdrop_warp_close(id) },
+    fn(id) { unsafe { c_backdrop_warp_stop(id) } },
+    fn(id) { unsafe { c_backdrop_warp_close(id) } },
     set_frame_rgb=fn(id, cols, rows, src, blur, dim, opacity, rgb) {
-      c_backdrop_warp_set_frame_rgb(id, cols, rows, array_data_ptr(src), blur, dim, opacity, array_data_ptr(rgb)) != 0
+      unsafe { c_backdrop_warp_set_frame_rgb(id, cols, rows, array_data_ptr(src), blur, dim, opacity, array_data_ptr(rgb)) } != 0
     },
     play_rgb=fn(id, cols, rows, count, src, bdo, rgb, dur) {
-      c_backdrop_warp_play_rgb(id, cols, rows, count, array_data_ptr(src), array_data_ptr(bdo), array_data_ptr(rgb), dur) != 0
+      unsafe { c_backdrop_warp_play_rgb(id, cols, rows, count, array_data_ptr(src), array_data_ptr(bdo), array_data_ptr(rgb), dur) } != 0
     },
   )
-  hostapi::set_native_wake(wake_now_ptr())
-  hostapi::set_native_log(log_ptr())
+  unsafe { hostapi::set_native_wake(wake_now_ptr()) }
+  unsafe { hostapi::set_native_log(log_ptr()) }
   hostapi::set_render_log_hook(fn(s : String) -> Unit { hostapi::log(s) })
-  hostapi::set_native_idle(system_idle_ptr())
-  hostapi::set_native_capture_prewarm(capture_stream_prewarm_ptr())
-  hostapi::set_native_picked(picked_read_ptr(), picked_release_ptr())
-  hostapi::set_native_keep(
+  unsafe { hostapi::set_native_idle(system_idle_ptr()) }
+  unsafe { hostapi::set_native_capture_prewarm(capture_stream_prewarm_ptr()) }
+  unsafe { hostapi::set_native_picked(picked_read_ptr(), picked_release_ptr()) }
+  unsafe { hostapi::set_native_keep(
     keep_begin_ptr(),
     keep_append_ptr(),
     keep_finish_ptr(),
     keep_state_ptr(),
     keep_where_ptr(),
     keep_end_ptr(),
-  )
-  hostapi::set_native_shape(shape_detached_ptr())
-  hostapi::set_native_glyph_ink_bbox(glyph_ink_bbox_detached_ptr())
+  ) }
+  unsafe { hostapi::set_native_shape(shape_detached_ptr()) }
+  unsafe { hostapi::set_native_glyph_ink_bbox(glyph_ink_bbox_detached_ptr()) }
 }
 
 /// Initializes the offscreen Apple Metal render surface (`w` x `h` points at `scale` px/pt)
 /// and sets the CoreText glyph scale.
 pub fn init_offscreen(w : Double, h : Double, scale : Double) -> Bool {
-  c_init_offscreen(w, h, scale) != 0
+  unsafe { c_init_offscreen(w, h, scale) } != 0
 }
 
 /// Saves the last presented frame as a PNG file at `path`.
 pub fn snapshot(path : String) -> Bool {
-  c_snapshot(str_data_ptr(path), path.length().to_int64()) != 0
+  unsafe { c_snapshot(str_data_ptr(path), path.length().to_int64()) } != 0
 }
 
 /// Pumps the macOS main CFRunLoop once for up to `ms` milliseconds so async host callbacks
 /// (such as ImageIO image decodes) complete in headless/offscreen runs.
 pub fn pump_main_loop(ms : Double) -> Unit {
-  c_pump_main_loop(ms)
+  unsafe { c_pump_main_loop(ms) }
 }

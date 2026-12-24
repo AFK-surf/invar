@@ -1,4 +1,4 @@
-// Ordered collections, iterators and array helpers: zero-wrapper re-exports of official `AFK-surf/pion-packages` `ordered_collections` (`ordered_collections-v0.4.4`).
+// Ordered collections, iterators and array helpers: zero-wrapper re-exports of official `AFK-surf/pion-packages` `ordered_collections` (`ordered_collections-v0.4.5`).
 // Every public symbol is the upstream one (same type, no wrapper); methods and impls come with their types.
 
 import "ordered_collections"

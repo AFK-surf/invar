@@ -353,7 +353,7 @@ test "imageio_png_snapshot_and_decode_roundtrip" {
   assert(px[c_idx + 3].to_int() == 255, "decoded teal A == 255")
 
   hostapi::image_free(img_id)
-  let _ = c_test_remove_file(str_data_ptr(png_path), png_path.length().to_int64())
+  let _ = unsafe { c_test_remove_file(str_data_ptr(png_path), png_path.length().to_int64()) }
 }
 
 test "liquid_glass_regular_p0_five_numerical_vectors" {
@@ -1451,11 +1451,11 @@ test "light_adaptive_glass_opacity_ink_and_flip" {
   let draw_scene = fn(dark_w : Double, tint_a : Double, grp : Double, sat_sign : Double) -> Unit {
     rn_dirty(0.0, 0.0, 400.0, 300.0)
     let fa_inst = to_fixed_d(build_scene(dark_w, tint_a, grp, sat_sign))
-    c_draw_timed(array_data_ptr(fa_inst), 5, 1.0, 1.0, 1.0, array_data_ptr(tbuf))
+    unsafe { c_draw_timed(array_data_ptr(fa_inst), 5, 1.0, 1.0, 1.0, array_data_ptr(tbuf)) }
   }
 
   // (1) Half-dark wide capsule at baseline 0x67: follows capsuleDarkT uniformly (left ink stays dark < 0.25)
-  c_adaptive_reset()
+  unsafe { c_adaptive_reset() }
   draw_scene(184.0, 103.0 / 255.0, -10.0, -1.0)
   assert(hostapi::drawn_pixels(0, 0, pw, ph, rgba), "half-dark 0x67 readback")
   let l0 = luma_at(rgba, 72, 150)
@@ -1478,7 +1478,7 @@ test "light_adaptive_glass_opacity_ink_and_flip" {
   assert(l_back < 0.25, "half-dark return to 0x67 must stay uniform dark (< 0.25), got \{l_back}")
 
   // (2) Full-dark backdrop with opt-in clear-invert (sat_sign = -1.0): 0x67 flips dark, then raising to 0.913 snaps immediately to light glass + dark ink with settling == 0
-  c_adaptive_reset()
+  unsafe { c_adaptive_reset() }
   draw_scene(400.0, 103.0 / 255.0, -11.0, -1.0)
   assert(hostapi::drawn_pixels(0, 0, pw, ph, rgba), "full-dark 0x67 readback")
   let fd0_ink = luma_at(rgba, 72, 150)
@@ -1489,13 +1489,13 @@ test "light_adaptive_glass_opacity_ink_and_flip" {
   assert(hostapi::drawn_pixels(0, 0, pw, ph, rgba), "full-dark 0.913 snap readback")
   let fd_ink = luma_at(rgba, 72, 150)
   let fd_gl = luma_at(rgba, 310, 150)
-  let settling = c_adaptive_settling(0)
+  let settling = unsafe { c_adaptive_settling(0) }
   assert(fd_ink < 0.25, "full-dark 0.913 ink must snap dark (< 0.25), got \{fd_ink}")
   assert(fd_gl > 0.85, "full-dark 0.913 glass must snap bright (> 0.85), got \{fd_gl}")
   assert(settling == 0, "full-dark 0.913 snap must leave adaptive_settling == 0, got \{settling}")
 
   // Fresh full-dark capsule at 65% frost (0.752) stays light frosted glass with dark ink
-  c_adaptive_reset()
+  unsafe { c_adaptive_reset() }
   draw_scene(400.0, 0.752, -12.0, -1.0)
   assert(hostapi::drawn_pixels(0, 0, pw, ph, rgba), "full-dark fresh 0.752 readback")
   let f65_ink = luma_at(rgba, 72, 150)
@@ -1504,7 +1504,7 @@ test "light_adaptive_glass_opacity_ink_and_flip" {
   assert(f65_gl > 0.72, "full-dark fresh 0.752 glass must stay bright (> 0.72), got \{f65_gl}")
 
   // (3) Default same-polarity light adaptive (sat_sign = +1.0) over full dark stays bright & densified (> 0.62) with dark ink (< 0.25)
-  c_adaptive_reset()
+  unsafe { c_adaptive_reset() }
   draw_scene(400.0, 103.0 / 255.0, -13.0, 1.0)
   assert(hostapi::drawn_pixels(0, 0, pw, ph, rgba), "full-dark same-polarity readback")
   let sp_ink = luma_at(rgba, 72, 150)
@@ -1863,16 +1863,16 @@ test "native clipboard write confirmation: sync 0/1 settle immediately, deferred
   assert(told.length() == 2, "deferred write (res=2) waits for outside 26")
   assert(clip_write_sets.waiting.length() == prev_waiting + 1, "waiting slot held while pending")
 
-  pion_cb_outside(26, first_id, 0)
+  unsafe { pion_cb_outside(26, first_id, 0) }
   let second_id = saved_id
   assert(second_id != first_id, "re-entrant write receives a distinct id")
   assert(told.length() == 3 && told[2].0 == "async_first" && !told[2].1, "outside 26 false settles async_first")
 
   // Duplicate delivery for first_id must be ignored.
-  pion_cb_outside(26, first_id, 1)
+  unsafe { pion_cb_outside(26, first_id, 1) }
   assert(told.length() == 3, "duplicate completion ignored")
 
-  pion_cb_outside(26, second_id, 1)
+  unsafe { pion_cb_outside(26, second_id, 1) }
   assert(told.length() == 4 && told[3].0 == "reentrant" && told[3].1, "outside 26 true settles re-entrant write")
   assert(clip_write_sets.waiting.length() == prev_waiting, "all waiting slots cleared")
 }
@@ -1905,9 +1905,9 @@ test "native_host pure-UTF-8 app_calls and post bridge round-trip" {
   let ch_drop = "host_test_drop\u{0000}"
   let payload = "{\"text\":\"\u{4E2D}\u{6587}\u{1F680}\"}"
   let bin = "ABC".to_bytes()
-  test_mb_post(str_data_ptr(ch), str_data_ptr(payload), payload.length().to_int64(), bytes_data_ptr(bin), bin.length().to_int64())
-  test_mb_post(str_data_ptr(ch_drop), str_data_ptr("{}"), 2L, ptr_null(), 0L)
-  test_mb_post_drop(str_data_ptr(ch_drop))
+  unsafe { test_mb_post(str_data_ptr(ch), str_data_ptr(payload), payload.length().to_int64(), bytes_data_ptr(bin), bin.length().to_int64()) }
+  unsafe { test_mb_post(str_data_ptr(ch_drop), str_data_ptr("{}"), 2L, ptr_null(), 0L) }
+  unsafe { test_mb_post_drop(str_data_ptr(ch_drop)) }
 
   let taken = (h.post_take)()
   host_utf8_check(taken >= 1, "post_take must see posted message, got \{taken}")

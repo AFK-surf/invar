@@ -104,7 +104,7 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
     groups.v += 1
     put(id, inst, moves, count)
   }
-  let red_bytes = bytes_from_ptr(p, n)
+  let red_bytes = unsafe { bytes_from_ptr(p, n) }
   ui::add_image("mem:red", red_bytes)
   ui::add_image("mem:lr_only", red_bytes)
   shader_only_bytes.v = red_bytes

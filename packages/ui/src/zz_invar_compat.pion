@@ -1319,17 +1319,15 @@ pub struct FrameOutbox[T] {
   wake : Option[() -> Unit]
 }
 
-pub fn FrameOutbox::new[T](wake? : () -> Unit) -> FrameOutbox[T] {
-  let empty : Array[T] = []
-  let meta_init : Array[Int] = [0, 0, 0]
+pub fn FrameOutbox::new[T : Send](wake? : () -> Unit) -> FrameOutbox[T] {
   FrameOutbox::{
-    buf: Mutex::new(empty),
-    meta: Mutex::new(meta_init),
+    buf: Mutex::new([]),
+    meta: Mutex::new([0, 0, 0]),
     wake,
   }
 }
 
-fn FrameOutbox::ask[T](self : FrameOutbox[T]) -> Unit {
+fn FrameOutbox::ask[T : Send](self : FrameOutbox[T]) -> Unit {
   let mut should_wake = false
   self.meta.with_lock(fn(m : Array[Int]) -> Unit {
     if m[0] == 0 {
@@ -1346,14 +1344,14 @@ fn FrameOutbox::ask[T](self : FrameOutbox[T]) -> Unit {
   }
 }
 
-pub fn FrameOutbox::tell[T](self : FrameOutbox[T], change : T) -> Unit {
+pub fn FrameOutbox::tell[T : Send](self : FrameOutbox[T], change : T) -> Unit {
   self.buf.with_lock(fn(q : Array[T]) -> Unit {
     q.push(change)
   })
   self.ask()
 }
 
-pub fn FrameOutbox::take[T](self : FrameOutbox[T], most? : Int) -> Array[T] {
+pub fn FrameOutbox::take[T : Send](self : FrameOutbox[T], most? : Int) -> Array[T] {
   let out : Array[T] = []
   let mut has_more = false
   self.meta.with_lock(fn(m : Array[Int]) -> Unit {
@@ -1396,7 +1394,7 @@ pub fn FrameOutbox::take[T](self : FrameOutbox[T], most? : Int) -> Array[T] {
   out
 }
 
-pub fn FrameOutbox::bind[T](self : FrameOutbox[T], apply : (Array[T]) -> Unit, most? : Int) -> Unit {
+pub fn FrameOutbox::bind[T : Send](self : FrameOutbox[T], apply : (Array[T]) -> Unit, most? : Int) -> Unit {
   let _ = on_before_frame(fn() -> Unit {
     let batch = match most {
       Some(m) => self.take(most=m)
@@ -1408,7 +1406,7 @@ pub fn FrameOutbox::bind[T](self : FrameOutbox[T], apply : (Array[T]) -> Unit, m
   })
 }
 
-pub fn FrameOutbox::waiting[T](self : FrameOutbox[T]) -> Int {
+pub fn FrameOutbox::waiting[T : Send](self : FrameOutbox[T]) -> Int {
   let mut n = 0
   self.buf.with_lock(fn(q : Array[T]) -> Unit {
     n = q.length()
@@ -1416,7 +1414,7 @@ pub fn FrameOutbox::waiting[T](self : FrameOutbox[T]) -> Int {
   n
 }
 
-pub fn FrameOutbox::wakes[T](self : FrameOutbox[T]) -> Int {
+pub fn FrameOutbox::wakes[T : Send](self : FrameOutbox[T]) -> Int {
   let mut w = 0
   self.meta.with_lock(fn(m : Array[Int]) -> Unit {
     w = m[1]
@@ -1424,7 +1422,7 @@ pub fn FrameOutbox::wakes[T](self : FrameOutbox[T]) -> Int {
   w
 }
 
-pub fn FrameOutbox::takes[T](self : FrameOutbox[T]) -> Int {
+pub fn FrameOutbox::takes[T : Send](self : FrameOutbox[T]) -> Int {
   let mut t = 0
   self.meta.with_lock(fn(m : Array[Int]) -> Unit {
     t = m[2]

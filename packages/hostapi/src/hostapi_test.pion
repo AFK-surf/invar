@@ -367,37 +367,37 @@ extern "C" fn c_test_capture_prewarm_reset_hostapi() -> Unit = "invar_hostapi_te
 
 test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, save/restore, and clear on set_host_ext" {
   reset_wake_count()
-  c_test_wake_reset_hostapi()
-  c_test_log_reset_hostapi()
-  c_test_pk_reset_hostapi()
-  c_test_capture_prewarm_reset_hostapi()
+  unsafe { c_test_wake_reset_hostapi() }
+  unsafe { c_test_log_reset_hostapi() }
+  unsafe { c_test_pk_reset_hostapi() }
+  unsafe { c_test_capture_prewarm_reset_hostapi() }
   set_host_ext(HostExt::noop())
   set_test_log_capture(false)
   clear_test_logs()
   test_picked_clear()
 
-  set_native_wake(c_test_wake_cb_ptr_hostapi())
-  set_native_log(c_test_log_cb_ptr_hostapi())
-  set_native_picked(c_test_pk_read_cb_ptr_hostapi(), c_test_pk_release_cb_ptr_hostapi())
+  unsafe { set_native_wake(c_test_wake_cb_ptr_hostapi()) }
+  unsafe { set_native_log(c_test_log_cb_ptr_hostapi()) }
+  unsafe { set_native_picked(c_test_pk_read_cb_ptr_hostapi(), c_test_pk_release_cb_ptr_hostapi()) }
   debug_assert(system_idle_seconds() == -1.0, "no idle reader: -1")
-  set_native_idle(c_test_idle_bad_cb_ptr_hostapi())
+  unsafe { set_native_idle(c_test_idle_bad_cb_ptr_hostapi()) }
   debug_assert(system_idle_seconds() == -1.0, "a negative reading: -1")
-  set_native_idle(c_test_idle_cb_ptr_hostapi())
+  unsafe { set_native_idle(c_test_idle_cb_ptr_hostapi()) }
   debug_assert(system_idle_seconds() == 42.5, "native idle reading 42.5")
   display_capture_stream_prewarm()
-  debug_assert(c_test_capture_prewarm_hits_hostapi() == 0L, "unset native capture prewarm is no-op")
-  set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr_hostapi())
+  debug_assert(unsafe { c_test_capture_prewarm_hits_hostapi() } == 0L, "unset native capture prewarm is no-op")
+  unsafe { set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr_hostapi()) }
   display_capture_stream_prewarm()
-  debug_assert(c_test_capture_prewarm_hits_hostapi() == 1L, "native capture prewarm hits == 1")
+  debug_assert(unsafe { c_test_capture_prewarm_hits_hostapi() } == 1L, "native capture prewarm hits == 1")
 
   wake_now()
   wake_now()
   debug_assert(wake_count() == 2, "wake_count == 2")
-  debug_assert(c_test_wake_hits_hostapi() == 2.to_int64(), "native wake hits == 2")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == 2.to_int64(), "native wake hits == 2")
 
   log("hello")
   log("world!")
-  debug_assert(c_test_log_hits_hostapi() == 2.to_int64() && c_test_log_bytes_hostapi() == 11.to_int64(), "native log hits == 2, bytes == 11")
+  debug_assert(unsafe { c_test_log_hits_hostapi() } == 2.to_int64() && unsafe { c_test_log_bytes_hostapi() } == 11.to_int64(), "native log hits == 2, bytes == 11")
 
   match picked_read(77, 1L, 5L) {
     Some(b) => debug_assert(b.length() == 4 && b[0] == b'b' && b[3] == b'e', "native picked_read [1,5) == bcde")
@@ -409,7 +409,7 @@ test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, 
   }
   debug_assert(picked_read(99, 0L, 4L) is Option::None, "native picked_read unknown handle returns None")
   picked_release(77)
-  debug_assert(c_test_pk_read_hits_hostapi() == 3.to_int64() && c_test_pk_release_hits_hostapi() == 1.to_int64(), "native picked read/release hits recorded")
+  debug_assert(unsafe { c_test_pk_read_hits_hostapi() } == 3.to_int64() && unsafe { c_test_pk_release_hits_hostapi() } == 1.to_int64(), "native picked read/release hits recorded")
 
   // save_native_bridges / set_host_ext / restore_native_bridges round-trip
   save_native_bridges()
@@ -418,37 +418,37 @@ test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, 
   wake_now()
   log("buffered-line")
   debug_assert(wake_count() == 3, "wake_count == 3")
-  debug_assert(c_test_wake_hits_hostapi() == 2.to_int64(), "native wake cleared by set_host_ext")
-  debug_assert(c_test_log_hits_hostapi() == 2.to_int64(), "native log cleared by set_host_ext")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == 2.to_int64(), "native wake cleared by set_host_ext")
+  debug_assert(unsafe { c_test_log_hits_hostapi() } == 2.to_int64(), "native log cleared by set_host_ext")
   let captured = take_test_logs()
   debug_assert(captured.length() == 1 && captured[0] == "buffered-line", "test log buffer captured line while native cleared")
   debug_assert(picked_read(77, 0L, 4L) is Option::None, "native picked_read cleared by set_host_ext")
   debug_assert(system_idle_seconds() == -1.0, "native idle cleared by set_host_ext")
   display_capture_stream_prewarm()
-  debug_assert(c_test_capture_prewarm_hits_hostapi() == 1L, "native capture prewarm cleared by set_host_ext")
+  debug_assert(unsafe { c_test_capture_prewarm_hits_hostapi() } == 1L, "native capture prewarm cleared by set_host_ext")
 
   restore_native_bridges()
   log("restored")
-  debug_assert(c_test_log_hits_hostapi() == 3.to_int64(), "restore_native_bridges restored native log callback")
+  debug_assert(unsafe { c_test_log_hits_hostapi() } == 3.to_int64(), "restore_native_bridges restored native log callback")
   debug_assert(system_idle_seconds() == 42.5, "restore_native_bridges restored native idle reader")
   display_capture_stream_prewarm()
-  debug_assert(c_test_capture_prewarm_hits_hostapi() == 2L, "restore_native_bridges restored native capture prewarm")
+  debug_assert(unsafe { c_test_capture_prewarm_hits_hostapi() } == 2L, "restore_native_bridges restored native capture prewarm")
   set_host_ext(HostExt::noop())
 }
 
 test "set_native_keep works across OS worker threads and saves/restores on set_host_ext" (w : World) {
-  c_test_kp_reset_hostapi()
-  c_test_capture_prewarm_reset_hostapi()
+  unsafe { c_test_kp_reset_hostapi() }
+  unsafe { c_test_capture_prewarm_reset_hostapi() }
   set_host_ext(HostExt::noop())
-  set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr_hostapi())
-  set_native_keep(
+  unsafe { set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr_hostapi()) }
+  unsafe { set_native_keep(
     c_test_kp_begin_cb_ptr_hostapi(),
     c_test_kp_append_cb_ptr_hostapi(),
     c_test_kp_finish_cb_ptr_hostapi(),
     c_test_kp_state_cb_ptr_hostapi(),
     c_test_kp_where_cb_ptr_hostapi(),
     c_test_kp_end_cb_ptr_hostapi(),
-  )
+  ) }
 
   let ok_flag = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
@@ -470,11 +470,11 @@ test "set_native_keep works across OS worker threads and saves/restores on set_h
     })
   })
   debug_assert(ok_flag.load() == 1, "worker thread keep_begin/append/finish/kept/end succeeded")
-  debug_assert(c_test_kp_begin_hits_hostapi() == 1L, "native keep begin hits == 1")
-  debug_assert(c_test_capture_prewarm_hits_hostapi() == 1L, "worker thread display_capture_stream_prewarm hits == 1")
-  debug_assert(c_test_kp_append_bytes_hostapi() == 12L, "native keep append bytes == 12")
-  debug_assert(c_test_kp_finish_hits_hostapi() == 1L, "native keep finish hits == 1")
-  debug_assert(c_test_kp_end_hits_hostapi() == 1L, "native keep end hits == 1")
+  debug_assert(unsafe { c_test_kp_begin_hits_hostapi() } == 1L, "native keep begin hits == 1")
+  debug_assert(unsafe { c_test_capture_prewarm_hits_hostapi() } == 1L, "worker thread display_capture_stream_prewarm hits == 1")
+  debug_assert(unsafe { c_test_kp_append_bytes_hostapi() } == 12L, "native keep append bytes == 12")
+  debug_assert(unsafe { c_test_kp_finish_hits_hostapi() } == 1L, "native keep finish hits == 1")
+  debug_assert(unsafe { c_test_kp_end_hits_hostapi() } == 1L, "native keep end hits == 1")
 
   save_native_bridges()
   set_host_ext(HostExt::noop())
@@ -2863,7 +2863,7 @@ test "embed_attach says clear_bg and opaque_fallback as 0, 1, 2; render_composed
   let previous = host()
   let h = Host::noop()
   set_host(h)
-  ha_assert(embed_attach(ptr_null(), true, opaque_fallback=true) == -1, "no embed_attach: -1")
+  ha_assert(embed_attach(NativeHandle::none(), true, opaque_fallback=true) == -1, "no embed_attach: -1")
   ha_assert(render_composed(1), "no render_composed: true")
   let said : Array[Int] = []
   h.embed_attach = Some(fn(_p, clear_bg) {
@@ -2876,10 +2876,10 @@ test "embed_attach says clear_bg and opaque_fallback as 0, 1, 2; render_composed
     wid != 2
   })
   let got = [
-    embed_attach(ptr_null(), false),
-    embed_attach(ptr_null(), false, opaque_fallback=true),
-    embed_attach(ptr_null(), true),
-    embed_attach(ptr_null(), true, opaque_fallback=true),
+    embed_attach(NativeHandle::none(), false),
+    embed_attach(NativeHandle::none(), false, opaque_fallback=true),
+    embed_attach(NativeHandle::none(), true),
+    embed_attach(NativeHandle::none(), true, opaque_fallback=true),
   ]
   let one = render_composed(1)
   let two = render_composed(2)
@@ -2894,7 +2894,7 @@ test "embed_attach_ex hands clear_bg as embed_attach does and only known flags; 
   let h = Host::noop()
   set_host(h)
   ha_assert(embed_non_activating == 1 && embed_click_through == 2, "the flags are embed_flags.h's")
-  ha_assert(embed_attach_ex(ptr_null(), true, embed_click_through) == -1, "no embed_attach_ex: -1")
+  ha_assert(embed_attach_ex(NativeHandle::none(), true, embed_click_through) == -1, "no embed_attach_ex: -1")
   embed_set_flags(3, embed_non_activating)
   let clears : Array[Int] = []
   let flags : Array[Int] = []
@@ -2906,15 +2906,15 @@ test "embed_attach_ex hands clear_bg as embed_attach does and only known flags; 
   let set : Array[(Int, Int)] = []
   h.embed_set_flags = Some(fn(wid, f) { set.push((wid, f)) })
   let got = [
-    embed_attach_ex(ptr_null(), false, 0),
-    embed_attach_ex(ptr_null(), true, embed_non_activating),
-    embed_attach_ex(ptr_null(), true, embed_non_activating | embed_click_through, opaque_fallback=true),
-    embed_attach_ex(ptr_null(), false, 0x7FFF_FFF0 | embed_click_through),
+    embed_attach_ex(NativeHandle::none(), false, 0),
+    embed_attach_ex(NativeHandle::none(), true, embed_non_activating),
+    embed_attach_ex(NativeHandle::none(), true, embed_non_activating | embed_click_through, opaque_fallback=true),
+    embed_attach_ex(NativeHandle::none(), false, 0x7FFF_FFF0 | embed_click_through),
   ]
   embed_set_flags(4, embed_click_through)
   embed_set_flags(4, -1)
   embed_set_flags(5, 0)
-  let plain = embed_attach(ptr_null(), true)
+  let plain = embed_attach(NativeHandle::none(), true)
   set_host(previous)
   ha_assert(got == [9, 9, 9, 9], "the host's wid handed back")
   ha_assert(clears == [0, 1, 2, 0], "clear_bg and opaque_fallback said as embed_attach says them")
@@ -2953,20 +2953,20 @@ test "render_log_hook save/restore/reset and native_bridge_hooks save/restore wi
   set_test_log_capture(false)
 
   // Custom host calling ONLY set_native_log (never set_render_log_hook) still receives log_render across save/restore
-  c_test_log_reset_hostapi()
+  unsafe { c_test_log_reset_hostapi() }
   reset_render_log_hook()
-  set_native_log(c_test_log_cb_ptr_hostapi())
+  unsafe { set_native_log(c_test_log_cb_ptr_hostapi()) }
   log_render("custom-host")
-  ha_assert(c_test_log_hits_hostapi() == 1L, "custom host with only set_native_log receives log_render")
+  ha_assert(unsafe { c_test_log_hits_hostapi() } == 1L, "custom host with only set_native_log receives log_render")
   save_native_bridges()
   set_host_ext(HostExt::noop())
   log_render("suppressed-during-host-ext-reset")
-  ha_assert(c_test_log_hits_hostapi() == 1L, "set_host_ext clears native log bridge and render log hook")
+  ha_assert(unsafe { c_test_log_hits_hostapi() } == 1L, "set_host_ext clears native log bridge and render log hook")
   restore_native_bridges()
   log_render("after-restore")
-  ha_assert(c_test_log_hits_hostapi() == 2L, "restore_native_bridges restores log_render forwarding for set_native_log host")
-  set_native_log(ptr_null())
-  c_test_log_reset_hostapi()
+  ha_assert(unsafe { c_test_log_hits_hostapi() } == 2L, "restore_native_bridges restores log_render forwarding for set_native_log host")
+  unsafe { set_native_log(ptr_null()) }
+  unsafe { c_test_log_reset_hostapi() }
 }
 
 test "notice_claim asks only for the current tap and requires an explicit yes" {
@@ -3030,7 +3030,7 @@ test "shape_detached: no shaper says -1, the native shaper answers off any threa
   let out = FixedArray::make(64, 0.0)
   debug_assert(!shape_detached_able(), "no shaper installed: not able")
   debug_assert(shape_detached("ab", 10.0, 400, 0, out, 0) == -1, "no shaper: -1")
-  set_native_shape(test_shape_detached_ptr())
+  unsafe { set_native_shape(test_shape_detached_ptr()) }
   debug_assert(shape_detached_able(), "a shaper installed: able")
   test_shape_detached_set_gen(7)
   let k = shape_detached("a 国\n", 10.0, 400, 0, out, 7)
@@ -3056,7 +3056,7 @@ test "glyph ink boxes reject incomplete results and stale generations, including
   set_host_ext(ext)
   debug_assert(glyph_ink_bbox("", 12.0, 400, 0, out) == 0, "empty")
   debug_assert(glyph_ink_bbox("", 12.0, 400, 0, FixedArray::make(6, 0.0)) == -1, "too short")
-  set_native_glyph_ink_bbox(test_glyph_ink_bbox_detached_ptr())
+  unsafe { set_native_glyph_ink_bbox(test_glyph_ink_bbox_detached_ptr()) }
   test_shape_detached_set_gen(3)
   debug_assert(glyph_ink_bbox_detached_able(), "installed")
   let finished : Channel[Bool] = Channel::new(1)
@@ -3096,10 +3096,10 @@ fn pwt_seq(a : Option[PrewarmAnswer]) -> Option[Int] {
 fn pwt_begin() -> Unit {
   set_host_ext(HostExt::noop())
   reset_wake_count()
-  c_test_wake_reset_hostapi()
-  set_native_wake(c_test_wake_cb_ptr_hostapi())
+  unsafe { c_test_wake_reset_hostapi() }
+  unsafe { set_native_wake(c_test_wake_cb_ptr_hostapi()) }
   test_shape_detached_reset()
-  set_native_shape(test_shape_detached_ptr())
+  unsafe { set_native_shape(test_shape_detached_ptr()) }
   test_shape_detached_set_gen(7)
 }
 
@@ -3108,7 +3108,7 @@ fn pwt_end() -> Unit {
   set_host_ext(HostExt::noop())
   test_shape_detached_reset()
   reset_wake_count()
-  c_test_wake_reset_hostapi()
+  unsafe { c_test_wake_reset_hostapi() }
 }
 
 test "prewarm thread: open starts nothing, answers come back in order, one wake till taken, a generation gone says -1" {
@@ -3127,7 +3127,7 @@ test "prewarm thread: open starts nothing, answers come back in order, one wake 
   debug_assert(prewarm_started(), "the first submit started the thread")
   debug_assert(prewarm_wait_idle(a, 10000), "a shaped")
   debug_assert(prewarm_ready(a) == 2 && prewarm_ready(b) == 0, "two answered for a, none for b")
-  debug_assert(c_test_wake_hits_hostapi() == 1L, "two answers, one native wake: \{c_test_wake_hits_hostapi()}")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == 1L, "two answers, one native wake: \{unsafe { c_test_wake_hits_hostapi() }}")
   debug_assert(wake_count() == 1, "counted by wake_count: \{wake_count()}")
   debug_assert(prewarm_bytes(a) > 0L, "answers held")
   match prewarm_take(a) {
@@ -3144,7 +3144,7 @@ test "prewarm thread: open starts nothing, answers come back in order, one wake 
     }
     None => debug_assert(false, "batch 1 answered")
   }
-  debug_assert(c_test_wake_hits_hostapi() == 1L, "still one wake while answers are left")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == 1L, "still one wake while answers are left")
   match prewarm_take(a) {
     Some(ans) => debug_assert(ans.seq == 2 && ans.ns.length() == 1 && ans.ns[0] == 1, "batch 2 next")
     None => debug_assert(false, "batch 2 answered")
@@ -3153,7 +3153,7 @@ test "prewarm thread: open starts nothing, answers come back in order, one wake 
   // (taken empty: the next answer wakes the frames again)
   debug_assert(prewarm_submit(a, 3, 7, pwt_words(["q"])) == 1, "batch 3 queued")
   debug_assert(prewarm_wait_idle(a, 10000), "a shaped again")
-  debug_assert(c_test_wake_hits_hostapi() == 2L, "the next answer woke again")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == 2L, "the next answer woke again")
   // (asked in a generation gone: none of it)
   debug_assert(prewarm_submit(a, 4, 6, pwt_words(["gone"])) == 1, "batch 4 queued")
   debug_assert(prewarm_wait_idle(a, 10000), "a shaped batch 4")
@@ -3193,7 +3193,7 @@ test "prewarm thread: cancel gives up the batch being shaped and drops what wait
   debug_assert(pwt_seq(prewarm_take(b)) == Some(1), "b 1: a's cancel did not reach b")
   debug_assert(test_shape_detached_calls() - calls0 <= 3, "a cancelled batch given up: \{test_shape_detached_calls() - calls0} shapes")
   // (closed while the thread shapes a batch of it: let go by the thread as it ends it, never woken for)
-  let wakes0 = c_test_wake_hits_hostapi()
+  let wakes0 = unsafe { c_test_wake_hits_hostapi() }
   prewarm_test_hold(true)
   debug_assert(prewarm_submit(b, 2, 7, pwt_words(["b two", "b three"])) == 1, "b 2 queued")
   debug_assert(prewarm_test_wait_held(10000), "held in b 2")
@@ -3202,7 +3202,7 @@ test "prewarm thread: cancel gives up the batch being shaped and drops what wait
   prewarm_test_hold(false)
   debug_assert(prewarm_wait_idle(0, 10000), "the thread at rest")
   debug_assert(prewarm_slots() == slots0 + 1, "b let go by the thread")
-  debug_assert(c_test_wake_hits_hostapi() == wakes0, "no wake for a handle closed")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == wakes0, "no wake for a handle closed")
   // (answers not taken let go at close)
   debug_assert(prewarm_submit(a, 4, 7, pwt_words(["left"])) == 1, "a 4 queued")
   debug_assert(prewarm_wait_idle(a, 10000), "a 4 shaped")
@@ -3274,7 +3274,7 @@ test "prewarm thread: a big batch taken a bounded piece at a time, its wake kept
   }
   debug_assert(prewarm_submit(h, 1, 7, pwt_words(words)) == 1, "200 words queued")
   debug_assert(prewarm_wait_idle(h, 10000), "shaped")
-  let hits0 = c_test_wake_hits_hostapi()
+  let hits0 = unsafe { c_test_wake_hits_hostapi() }
   let ats : Array[Int] = []
   let mut words_taken = 0
   let mut lasts = 0
@@ -3305,7 +3305,7 @@ test "prewarm thread: a big batch taken a bounded piece at a time, its wake kept
   // (taken empty: the next answer wakes again)
   debug_assert(prewarm_submit(h, 2, 7, pwt_words(["again"])) == 1, "batch 2 queued")
   debug_assert(prewarm_wait_idle(h, 10000), "shaped")
-  debug_assert(c_test_wake_hits_hostapi() == hits0 + 1L, "woken again")
+  debug_assert(unsafe { c_test_wake_hits_hostapi() } == hits0 + 1L, "woken again")
   // (skipped untaken: let go, nothing held)
   debug_assert(prewarm_submit(h, 3, 7, pwt_words(["skipped"])) == 1, "batch 3 queued")
   debug_assert(prewarm_wait_idle(h, 10000), "shaped")
@@ -3363,10 +3363,10 @@ test "prewarm thread: wait_idle returns only once the wake was given, batch afte
   pwt_begin()
   let h = prewarm_open()
   for i in 0..<200 {
-    let hits = c_test_wake_hits_hostapi()
+    let hits = unsafe { c_test_wake_hits_hostapi() }
     debug_assert(prewarm_submit(h, i + 1, 7, pwt_words(["round \{i}"])) == 1, "queued")
     debug_assert(prewarm_wait_idle(h, 10000), "shaped")
-    debug_assert(c_test_wake_hits_hostapi() == hits + 1L, "round \{i}: woken before at rest")
+    debug_assert(unsafe { c_test_wake_hits_hostapi() } == hits + 1L, "round \{i}: woken before at rest")
     debug_assert(prewarm_take(h) is Some(_), "taken")
   }
   prewarm_close(h)

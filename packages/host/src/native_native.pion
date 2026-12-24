@@ -7,14 +7,14 @@ extern "C" fn c_ncall_result(id : Int) -> Ptr = "pion_host_native_result"
 extern "C" fn c_ncall_end(id : Int) -> Unit = "mb_host_native_end"
 
 fn ncall_call(name : String, params : String) -> Int {
-  c_ncall_call(
+  unsafe { c_ncall_call(
     str_data_ptr(name),
     name.length().to_int64(),
     str_data_ptr(params),
     params.length().to_int64(),
-  )
+  ) }
 }
 
-fn ncall_state(id : Int) -> Int { c_ncall_state(id) }
-fn ncall_result(id : Int) -> String { take_c_str(c_ncall_result(id)) }
-fn ncall_end(id : Int) -> Unit { c_ncall_end(id) }
+fn ncall_state(id : Int) -> Int { unsafe { c_ncall_state(id) } }
+fn ncall_result(id : Int) -> String { unsafe { take_c_str(c_ncall_result(id)) } }
+fn ncall_end(id : Int) -> Unit { unsafe { c_ncall_end(id) } }

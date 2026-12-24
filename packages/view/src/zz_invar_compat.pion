@@ -2112,7 +2112,7 @@ pub fn key_when_parse(text : String) -> Option[KeyWhen] {
 
 /// Whether `a` and `b` share the exact same underlying storage (or are both empty), in O(1).
 fn array_is_int(a : Array[Int], b : Array[Int]) -> Bool {
-  a.length() == b.length() && (a.length() == 0 || array_data_ptr(a) == array_data_ptr(b))
+  a.length() == b.length() && (a.length() == 0 || unsafe { array_data_ptr(a) } == unsafe { array_data_ptr(b) })
 }
 
 impl collections::Show for Check {

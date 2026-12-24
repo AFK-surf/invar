@@ -360,7 +360,7 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   text_cache.generation = -1
   if fake_detached_shaper.v {
     fake_detached_shaper.v = false
-    hostapi::set_native_shape(ptr_null())
+    unsafe { hostapi::set_native_shape(ptr_null()) }
   }
   prewarm_shapes.clear()
   text_cache.frame = 0
@@ -4392,9 +4392,9 @@ pub fn Tester::detached_shaper(self : Tester, on : Bool) -> Unit {
   if on {
     hostapi::test_shape_detached_reset()
     hostapi::test_shape_detached_set_gen(self.fake.generation)
-    hostapi::set_native_shape(hostapi::test_shape_detached_ptr())
+    unsafe { hostapi::set_native_shape(hostapi::test_shape_detached_ptr()) }
   } else {
-    hostapi::set_native_shape(ptr_null())
+    unsafe { hostapi::set_native_shape(ptr_null()) }
   }
 }
 

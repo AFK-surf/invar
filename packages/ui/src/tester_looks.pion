@@ -396,20 +396,20 @@ fn drawn_exact_same(a : FixedArray[Float], b : FixedArray[Float], n : Int) -> Bo
   if a.length() < total || b.length() < total {
     return false
   }
-  let pa = fixed_array_data_ptr(a)
-  let pb = fixed_array_data_ptr(b)
+  let pa = unsafe { fixed_array_data_ptr(a) }
+  let pb = unsafe { fixed_array_data_ptr(b) }
   let ex = 0x7F800000L
   let end = total.to_int64() * 4L
   let mut off = 0L
   while off + 32L <= end {
-    let a0 = ptr_read_i64(pa, off)
-    let a1 = ptr_read_i64(pa, off + 8L)
-    let a2 = ptr_read_i64(pa, off + 16L)
-    let a3 = ptr_read_i64(pa, off + 24L)
-    if (a0 ^ ptr_read_i64(pb, off)) != 0L ||
-    (a1 ^ ptr_read_i64(pb, off + 8L)) != 0L ||
-    (a2 ^ ptr_read_i64(pb, off + 16L)) != 0L ||
-    (a3 ^ ptr_read_i64(pb, off + 24L)) != 0L ||
+    let a0 = unsafe { ptr_read_i64(pa, off) }
+    let a1 = unsafe { ptr_read_i64(pa, off + 8L) }
+    let a2 = unsafe { ptr_read_i64(pa, off + 16L) }
+    let a3 = unsafe { ptr_read_i64(pa, off + 24L) }
+    if (a0 ^ unsafe { ptr_read_i64(pb, off) }) != 0L ||
+    (a1 ^ unsafe { ptr_read_i64(pb, off + 8L) }) != 0L ||
+    (a2 ^ unsafe { ptr_read_i64(pb, off + 16L) }) != 0L ||
+    (a3 ^ unsafe { ptr_read_i64(pb, off + 24L) }) != 0L ||
     (a0 & ex) == ex ||
     ((a0 >> 32) & ex) == ex ||
     (a1 & ex) == ex ||
@@ -423,15 +423,15 @@ fn drawn_exact_same(a : FixedArray[Float], b : FixedArray[Float], n : Int) -> Bo
     off = off + 32L
   }
   while off + 8L <= end {
-    let a0 = ptr_read_i64(pa, off)
-    if (a0 ^ ptr_read_i64(pb, off)) != 0L || (a0 & ex) == ex || ((a0 >> 32) & ex) == ex {
+    let a0 = unsafe { ptr_read_i64(pa, off) }
+    if (a0 ^ unsafe { ptr_read_i64(pb, off) }) != 0L || (a0 & ex) == ex || ((a0 >> 32) & ex) == ex {
       return false
     }
     off = off + 8L
   }
   if off < end {
-    let a0 = ptr_read_i32(pa, off)
-    if a0 != ptr_read_i32(pb, off) || (a0 & 0x7F800000) == 0x7F800000 {
+    let a0 = unsafe { ptr_read_i32(pa, off) }
+    if a0 != (unsafe { ptr_read_i32(pb, off) }) || (a0 & 0x7F800000) == 0x7F800000 {
       return false
     }
   }
@@ -726,20 +726,20 @@ fn drawn_parted(a : FixedArray[Float], n : Int, b : FixedArray[Float], m : Int) 
   let limit = if n < m { n } else { m }
   let total = limit * inst_size
   if total > 0 && a.length() >= total && b.length() >= total {
-    let pa = fixed_array_data_ptr(a)
-    let pb = fixed_array_data_ptr(b)
+    let pa = unsafe { fixed_array_data_ptr(a) }
+    let pb = unsafe { fixed_array_data_ptr(b) }
     let ex = 0x7F800000L
     let end = total.to_int64() * 4L
     let mut off = 0L
     while off + 32L <= end {
-      let a0 = ptr_read_i64(pa, off)
-      let a1 = ptr_read_i64(pa, off + 8L)
-      let a2 = ptr_read_i64(pa, off + 16L)
-      let a3 = ptr_read_i64(pa, off + 24L)
-      if (a0 ^ ptr_read_i64(pb, off)) != 0L ||
-      (a1 ^ ptr_read_i64(pb, off + 8L)) != 0L ||
-      (a2 ^ ptr_read_i64(pb, off + 16L)) != 0L ||
-      (a3 ^ ptr_read_i64(pb, off + 24L)) != 0L ||
+      let a0 = unsafe { ptr_read_i64(pa, off) }
+      let a1 = unsafe { ptr_read_i64(pa, off + 8L) }
+      let a2 = unsafe { ptr_read_i64(pa, off + 16L) }
+      let a3 = unsafe { ptr_read_i64(pa, off + 24L) }
+      if (a0 ^ unsafe { ptr_read_i64(pb, off) }) != 0L ||
+      (a1 ^ unsafe { ptr_read_i64(pb, off + 8L) }) != 0L ||
+      (a2 ^ unsafe { ptr_read_i64(pb, off + 16L) }) != 0L ||
+      (a3 ^ unsafe { ptr_read_i64(pb, off + 24L) }) != 0L ||
       (a0 & ex) == ex ||
       ((a0 >> 32) & ex) == ex ||
       (a1 & ex) == ex ||

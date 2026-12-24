@@ -302,7 +302,7 @@ test "saturation_3x_gpu_offscreen_light_dark_and_nested" {
     }
   }
   debug_assert(mut_btn, "must find untouched button rect outside partial dirty rect")
-  c_film_dirty(dx0, dy0, dw, dh)
+  unsafe { c_film_dirty(dx0, dy0, dw, dh) }
   debug_assert(draw_offscreen(inst1_probe, count1, cr, cg, cb), "draw same-frame partial saturation + outside probe")
   debug_assert(save_snapshot_drawn(partial_path), "read retained canvas after same-frame partial draw")
   // Cold full frame of clean `inst1` (s=0.35, original button color) on a fresh offscreen target.

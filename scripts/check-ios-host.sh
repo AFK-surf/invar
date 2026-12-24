@@ -687,7 +687,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/ios_wake_test"
     run_t "$OUT_DIR/ios_open_tab_test"
     GPU_NATIVE_DIR="$(python3 7<&- 8<&- - "$OUT_DIR" <<'PY'
-import os, pathlib, re, subprocess, sys
+import json, os, pathlib, re, subprocess, sys
 out_dir = pathlib.Path(sys.argv[1])
 s = pathlib.Path("packages/host_gpu3d/pion.toml").read_text()
 m_path = re.search(r'gpu\s*=\s*\{[^}]*path\s*=\s*"([^"]+)"', s)
@@ -701,11 +701,16 @@ m_rev = re.search(r'gpu\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-fA-F]+)"', s)
 m_tag = re.search(r'gpu\s*=\s*\{[^}]*tag\s*=\s*"([^"]+)"', s)
 m_sub = re.search(r'gpu\s*=\s*\{[^}]*subdir\s*=\s*"([^"]+)"', s)
 sub = m_sub.group(1) if m_sub else ""
-cache = pathlib.Path(os.environ.get("PION_CACHE_DIR", os.path.expanduser("~/.cache/pion")))
 
 def try_cached_rev(rev):
-    p = cache / "git" / "checkouts" / rev / sub / "native"
-    return p if (p / "pion_gpu_host.h").is_file() else None
+    # (where pionc has it, if there is a pionc and it has it: `rev` is the lock's, which it reads too)
+    try:
+        out = subprocess.run([os.environ.get("PIONC", "pionc"), "fetch", "--locked", "--offline", "--json"],
+                             capture_output=True, text=True, check=True).stdout
+        p = next(pathlib.Path(x["dir"]) for x in json.loads(out)["packages"] if x["name"] == "gpu") / "native"
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, StopIteration):
+        return None
+    return p if rev in p.parts and (p / "pion_gpu_host.h").is_file() else None
 
 if m_rev:
     rev = m_rev.group(1)

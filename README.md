@@ -130,6 +130,7 @@ PIONC=/path/to/pionc2 bash scripts/bench.sh --cpu-only --filter flex
 - [`AGENTS.md`](AGENTS.md) — 仓库架构红线、双线程 Worker 规范、统一 `invar` CLI 与快检命令
 - [`packages/lg/DESIGN.md`](packages/lg/DESIGN.md) — Liquid Glass 五大光学与架构铁律
 - [`packages/lg/CATALOG.md`](packages/lg/CATALOG.md) — `packages/lg` 一页纸组件速查目录与复制即用样例
+- [`docs/upgrade/`](docs/upgrade/) — 升级 Invar 时应用要改的地方，附改前改后的代码
 - [`examples/jsx_app/`](examples/jsx_app/) — 推荐标杆：纯 Pion-JSX + Leading-Dot `.Enum` + `ui::Worker` + `packages/lg` 应用
 - [`examples/worker_app/`](examples/worker_app/) — 标准双线程 Builder API Invar App 完整范例
 

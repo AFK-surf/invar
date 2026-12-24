@@ -183,25 +183,25 @@ pub fn Mask::from_pixmap(pixmap : Pixmap, mask_type : MaskType) -> Mask {
     halt::saying("invalid pixmap extent")
   }
   let src = pixmap.data
-  let pixels = fixed_array_data_ptr(src)
+  let pixels = unsafe { fixed_array_data_ptr(src) }
   match mask_type {
     MaskType::Alpha => {
-      let dst = fixed_array_data_ptr(data)
+      let dst = unsafe { fixed_array_data_ptr(data) }
       let mut i = 0
       while i <= n - 4 {
         let offset = i.to_int64() * 4L
-        let ab = ptr_read_i64(pixels, offset)
-        let cd = ptr_read_i64(pixels, offset + 8L)
+        let ab = unsafe { ptr_read_i64(pixels, offset) }
+        let cd = unsafe { ptr_read_i64(pixels, offset + 8L) }
         let alpha = ((ab >> 24) & 255L) | ((ab >> 48) & 0xff00L) |
         ((cd >> 8) & 0xff0000L) | ((cd >> 32) & 0xff000000L)
-        ptr_write_i32(dst, i.to_int64(), alpha.to_int())
+        unsafe { ptr_write_i32(dst, i.to_int64(), alpha.to_int()) }
         i += 4
       }
       for j in i..<n { data[j] = src[j * 4 + 3] }
     }
     MaskType::Luminance =>
     { for i in 0..<n {
-      let rgba = ptr_read_i32(pixels, i.to_int64() * 4L)
+      let rgba = unsafe { ptr_read_i32(pixels, i.to_int64() * 4L) }
       let pa = (rgba >> 24) & 255
       // A zero alpha scales the finite luma to 0, which `data` already holds.
       if pa != 0 {
@@ -319,11 +319,11 @@ pub fn Mask::intersect_path(self : Mask, path : Path, fill_rule : FillRule, anti
 ///|
 pub fn Mask::invert(self : Mask) -> Unit {
   let n = self.data.length()
-  let bytes = fixed_array_data_ptr(self.data)
+  let bytes = unsafe { fixed_array_data_ptr(self.data) }
   let mut offset = 0
   while offset <= n - 8 {
     let i = offset.to_int64()
-    ptr_write_i64(bytes, i, ptr_read_i64(bytes, i) ^ -1L)
+    unsafe { ptr_write_i64(bytes, i, ptr_read_i64(bytes, i) ^ -1L) }
     offset += 8
   }
   for i in offset..<n {

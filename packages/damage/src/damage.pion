@@ -1824,9 +1824,9 @@ fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -
     if a[oa] != b[ob] {
       return 0
     }
-    let pa = ptr_offset(fixed_array_data_ptr(a), oa.to_int64() * 4L)
-    let pb = ptr_offset(fixed_array_data_ptr(b), ob.to_int64() * 4L)
-    return pair_diff_bytes(pa, pb, 0L)
+    let pa = unsafe { ptr_offset(fixed_array_data_ptr(a), oa.to_int64() * 4L) }
+    let pb = unsafe { ptr_offset(fixed_array_data_ptr(b), ob.to_int64() * 4L) }
+    return unsafe { pair_diff_bytes(pa, pb, 0L) }
   }
   let end_a = oa + inst_size
   let end_b = ob + inst_size
@@ -1850,7 +1850,7 @@ fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -
 
 // Both complete instances were checked by the caller. Compare sixteen quads,
 // then resolve signed zeros and NaNs numerically from the first suspect quad.
-fn pair_diff_bytes(pa : Ptr, pb : Ptr, start : Int64) -> Int {
+unsafe fn pair_diff_bytes(pa : Ptr, pb : Ptr, start : Int64) -> Int {
   let end = start + 256L
   let mut ia = start
   while ia < end {
@@ -1997,14 +1997,14 @@ fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
   let mut h1 = fnv_seed1
   let mut h2 = fnv_seed2
   let mut h3 = fnv_seed3
-  let p = fixed_array_data_ptr(a)
+  let p = unsafe { fixed_array_data_ptr(a) }
   let mut off = k.to_int64() * 256L
   let end = off + 96L
   while off < end {
-    h0 = (h0 ^ ptr_read_i32(p, off).to_int64()) * prime
-    h1 = (h1 ^ ptr_read_i32(p, off + 4L).to_int64()) * prime
-    h2 = (h2 ^ ptr_read_i32(p, off + 8L).to_int64()) * prime
-    h3 = (h3 ^ ptr_read_i32(p, off + 12L).to_int64()) * prime
+    h0 = (h0 ^ unsafe { ptr_read_i32(p, off) }.to_int64()) * prime
+    h1 = (h1 ^ unsafe { ptr_read_i32(p, off + 4L) }.to_int64()) * prime
+    h2 = (h2 ^ unsafe { ptr_read_i32(p, off + 8L) }.to_int64()) * prime
+    h3 = (h3 ^ unsafe { ptr_read_i32(p, off + 12L) }.to_int64()) * prime
     off += 16L
   }
   let mut h = (h0 ^ h1) * prime
@@ -2926,8 +2926,8 @@ fn Damage::changed(
   let mut spanned = false
   if seg == seg_old {
     let complete = seg > 0 && seg <= prev.length() / inst_size && seg <= inst.length() / inst_size
-    let pa = fixed_array_data_ptr(prev)
-    let pb = fixed_array_data_ptr(inst)
+    let pa = unsafe { fixed_array_data_ptr(prev) }
+    let pb = unsafe { fixed_array_data_ptr(inst) }
     let mut off = 0L
     let mut o = 0
     for k in 0..<seg {
@@ -2941,7 +2941,7 @@ fn Damage::changed(
       (tf < f_view_tex_base || (has_dirty_tids && is_dirty_tex(dirty_tids, tf.to_double()))) {
         0
       } else {
-        let d = if complete { pair_diff_bytes(pa, pb, off) } else { pair_diff(prev, k, inst, k) }
+        let d = if complete { unsafe { pair_diff_bytes(pa, pb, off) } } else { pair_diff(prev, k, inst, k) }
         if d == -1 && kv < f4_5 {
           o += inst_size
           off += 256L

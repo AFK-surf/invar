@@ -142,7 +142,7 @@ test "window reenter: a reacts callback of an embedded surface enters that surfa
   h.embed_detach = Some(fn(_) { () })
   hostapi::set_host(h)
   t.draw()
-  let wid = ui::embed_attach(ptr_null(), "panel")
+  let wid = ui::embed_attach(ui::NativeHandle::none(), "panel")
   wre_check(wid > 0, "the surface attached")
   s.wid.v = wid
   t.draw()
@@ -193,7 +193,7 @@ test "window reenter: a reacts callback of an embedded surface on a press there 
   h.embed_detach = Some(fn(_) { () })
   hostapi::set_host(h)
   t.draw()
-  let wid = ui::embed_attach(ptr_null(), "panel")
+  let wid = ui::embed_attach(ui::NativeHandle::none(), "panel")
   wre_check(wid > 0, "the surface attached")
   s.wid.v = wid
   t.draw()
