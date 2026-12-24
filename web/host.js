@@ -10788,6 +10788,10 @@ void main() {
 
   let glGpu3dCtx = null;
   let glGpu3dMaxSamples = 0;
+  let glGpu3dMaxTexSize = 0;
+  let glGpu3dMaxUboBindings = 0;
+  let glGpu3dMaxTexUnits = 0;
+  let glGpu3dMaxVertexAttribs = 0;
   let glGpu3dF16Msaa = null;
   let glGpu3dDepthResolve4x = null;
   let glGpu3dDepthFmt = null;
@@ -10797,6 +10801,10 @@ void main() {
   const glGpu3dPipelines = new Map();
   const glGpu3dTextures = new Map();
 
+  function glGpu3dDebug() {
+    return H.env('INVAR_GPU3D_DEBUG') === '1';
+  }
+
   function glGpu3dResetStateOnly() {
     glGpu3dBuffers.clear();
     glGpu3dSamplers.clear();
@@ -10804,6 +10812,10 @@ void main() {
     glGpu3dTextures.clear();
     glGpu3dCtx = null;
     glGpu3dMaxSamples = 0;
+    glGpu3dMaxTexSize = 0;
+    glGpu3dMaxUboBindings = 0;
+    glGpu3dMaxTexUnits = 0;
+    glGpu3dMaxVertexAttribs = 0;
     glGpu3dF16Msaa = null;
     glGpu3dDepthResolve4x = null;
     glGpu3dDepthFmt = null;
@@ -10849,6 +10861,10 @@ void main() {
       glGpu3dResetStateOnly();
       glGpu3dCtx = gl;
       glGpu3dMaxSamples = gl.getParameter(gl.MAX_SAMPLES) | 0;
+      glGpu3dMaxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) | 0;
+      glGpu3dMaxUboBindings = gl.getParameter(gl.MAX_UNIFORM_BUFFER_BINDINGS) | 0;
+      glGpu3dMaxTexUnits = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) | 0;
+      glGpu3dMaxVertexAttribs = gl.getParameter(gl.MAX_VERTEX_ATTRIBS) | 0;
       if (shaderF16Ok === null) {
         shaderF16Ok = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
       }
@@ -10961,10 +10977,54 @@ void main() {
       : gl.ARRAY_BUFFER;
   }
 
+  function glGpu3dIndexSize(usage) {
+    return usage === 1 ? 2 : usage === 2 ? 4 : 0;
+  }
+
+  function glGpu3dToU8(data) {
+    if (data instanceof Uint8Array) return data;
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    return new Uint8Array(data);
+  }
+
+  function glGpu3dMaxIndexOf(u8, isz, first, count) {
+    let m = -1;
+    const end = first + count;
+    if (isz === 2) {
+      for (let i = first; i < end; i++) {
+        const o = i * 2;
+        const v = u8[o] | (u8[o + 1] << 8);
+        if (v !== 0xffff && v > m) m = v;
+      }
+    } else {
+      for (let i = first; i < end; i++) {
+        const o = i * 4;
+        const v = (u8[o] | (u8[o + 1] << 8) | (u8[o + 2] << 16) | (u8[o + 3] << 24)) >>> 0;
+        if (v !== 0xffffffff && v > m) m = v;
+      }
+    }
+    return m;
+  }
+
+  function glGpu3dCachedSliceMax(b, isz, first, count) {
+    const cache = b.sliceMaxCache;
+    if (!cache) return glGpu3dMaxIndexOf(b.shadow, isz, first, count);
+    const key = first + ':' + count;
+    const hit = cache.get(key);
+    if (hit !== undefined) return hit.max;
+    const max = glGpu3dMaxIndexOf(b.shadow, isz, first, count);
+    if (cache.size >= 256) cache.clear();
+    cache.set(key, { first, end: first + count, max });
+    return max;
+  }
+
   function glGpu3dBufferCreate(id, usage, data) {
     if (!glGpu3dEnsureCtx() || id <= 0 || usage < 0 || usage > 3 || !data || data.byteLength <= 0) return 0;
     if (data.byteLength > GPU3D_MAX_BATCH_BYTES) return 0;
+    const isz = glGpu3dIndexSize(usage);
     const target = glGpu3dBufTarget(usage);
+    const shadow = isz ? glGpu3dToU8(data).slice() : null;
+    const uploadData = shadow || data;
     const prev = gl.getParameter(target === gl.ARRAY_BUFFER ? gl.ARRAY_BUFFER_BINDING : target === gl.ELEMENT_ARRAY_BUFFER ? gl.ELEMENT_ARRAY_BUFFER_BINDING : gl.UNIFORM_BUFFER_BINDING);
     const buf = gl.createBuffer();
     if (!buf) return 0;
@@ -10972,7 +11032,7 @@ void main() {
     try {
       glDrainError(gl);
       gl.bindBuffer(target, buf);
-      gl.bufferData(target, data, gl.DYNAMIC_DRAW);
+      gl.bufferData(target, uploadData, gl.DYNAMIC_DRAW);
       if (gl.getError() !== gl.NO_ERROR) ok = false;
     } catch {
       ok = false;
@@ -10982,7 +11042,15 @@ void main() {
     if (!ok) { gl.deleteBuffer(buf); return 0; }
     const old = glGpu3dBuffers.get(id);
     if (old && old.buf) gl.deleteBuffer(old.buf);
-    glGpu3dBuffers.set(id, { buf, usage, target, byteLen: data.byteLength });
+    glGpu3dBuffers.set(id, {
+      buf,
+      usage,
+      target,
+      byteLen: uploadData.byteLength,
+      shadow,
+      maxIndex: isz ? glGpu3dMaxIndexOf(shadow, isz, 0, Math.floor(shadow.byteLength / isz)) : 0,
+      sliceMaxCache: isz ? new Map() : null,
+    });
     return 1;
   }
 
@@ -10990,16 +11058,57 @@ void main() {
     if (!glGpu3dEnsureCtx() || id <= 0 || offset < 0 || !data || data.byteLength <= 0) return 0;
     const b = glGpu3dBuffers.get(id);
     if (!b || !b.buf || offset > b.byteLen || data.byteLength > b.byteLen - offset) return 0;
-    const prev = gl.getParameter(b.target === gl.ARRAY_BUFFER ? gl.ARRAY_BUFFER_BINDING : b.target === gl.ELEMENT_ARRAY_BUFFER ? gl.ELEMENT_ARRAY_BUFFER_BINDING : gl.UNIFORM_BUFFER_BINDING);
+    const isz = glGpu3dIndexSize(b.usage);
+    const patch = isz ? glGpu3dToU8(data).slice() : null;
+    const uploadData = patch || data;
+    const dbg = glGpu3dDebug();
     try {
-      glDrainError(gl);
+      if (dbg) glDrainError(gl);
+      if (b.target === gl.ELEMENT_ARRAY_BUFFER) gl.bindVertexArray(null);
       gl.bindBuffer(b.target, b.buf);
-      gl.bufferSubData(b.target, offset, data);
-      return gl.getError() === gl.NO_ERROR ? 1 : 0;
+      gl.bufferSubData(b.target, offset, uploadData);
+      if (dbg) {
+        const err = gl.getError();
+        if (err !== gl.NO_ERROR) {
+          H.log('invar webgl2 gpu3d GL error at bufferUpdate: 0x' + err.toString(16));
+          while (gl.getError() !== gl.NO_ERROR) {}
+          return 0;
+        }
+      }
+      if (isz) {
+        const nIdx = Math.floor(b.byteLen / isz);
+        if (offset === 0 && patch.byteLength === b.byteLen) {
+          b.shadow.set(patch, 0);
+          b.maxIndex = glGpu3dMaxIndexOf(b.shadow, isz, 0, nIdx);
+          if (b.sliceMaxCache) b.sliceMaxCache.clear();
+        } else {
+          const loIdx = Math.floor(offset / isz);
+          const hiIdx = Math.min(nIdx, Math.ceil((offset + patch.byteLength) / isz));
+          if (hiIdx > loIdx) {
+            const prevMax = b.maxIndex;
+            const oldSliceMax = glGpu3dMaxIndexOf(b.shadow, isz, loIdx, hiIdx - loIdx);
+            b.shadow.set(patch, offset);
+            const newSliceMax = glGpu3dMaxIndexOf(b.shadow, isz, loIdx, hiIdx - loIdx);
+            if (newSliceMax >= prevMax) {
+              b.maxIndex = newSliceMax;
+            } else if (oldSliceMax === prevMax) {
+              b.maxIndex = glGpu3dMaxIndexOf(b.shadow, isz, 0, nIdx);
+            }
+            if (b.sliceMaxCache && b.sliceMaxCache.size > 0) {
+              for (const [k, entry] of b.sliceMaxCache) {
+                if (entry.first < hiIdx && loIdx < entry.end) b.sliceMaxCache.delete(k);
+              }
+            }
+          } else {
+            b.shadow.set(patch, offset);
+          }
+        }
+      }
+      return 1;
     } catch {
       return 0;
     } finally {
-      gl.bindBuffer(b.target, prev);
+      gl.bindBuffer(b.target, null);
     }
   }
 
@@ -11318,12 +11427,70 @@ void main() {
     return { prog, desc };
   }
 
+  function glGpu3dAttribSlots(type) {
+    switch (type) {
+      case gl.FLOAT_MAT2:
+      case gl.FLOAT_MAT2x3:
+      case gl.FLOAT_MAT2x4:
+        return 2;
+      case gl.FLOAT_MAT3:
+      case gl.FLOAT_MAT3x2:
+      case gl.FLOAT_MAT3x4:
+        return 3;
+      case gl.FLOAT_MAT4:
+      case gl.FLOAT_MAT4x2:
+      case gl.FLOAT_MAT4x3:
+        return 4;
+      default:
+        return 1;
+    }
+  }
+
+  function glGpu3dInitPipeMeta(p) {
+    const desc = p.desc;
+    const uboMinSizes = new Map();
+    const nBlocks = gl.getProgramParameter(p.prog, gl.ACTIVE_UNIFORM_BLOCKS) | 0;
+    for (let i = 0; i < nBlocks; i++) {
+      const binding = gl.getActiveUniformBlockParameter(p.prog, i, gl.UNIFORM_BLOCK_BINDING) | 0;
+      const sz = gl.getActiveUniformBlockParameter(p.prog, i, gl.UNIFORM_BLOCK_DATA_SIZE) | 0;
+      const prev = uboMinSizes.get(binding);
+      if (prev === undefined || sz > prev) uboMinSizes.set(binding, sz > 0 ? sz : 0);
+    }
+    const activeAttrLocs = new Set();
+    const nAttrs = gl.getProgramParameter(p.prog, gl.ACTIVE_ATTRIBUTES) | 0;
+    for (let i = 0; i < nAttrs; i++) {
+      const info = gl.getActiveAttrib(p.prog, i);
+      if (!info || !info.name || info.name.startsWith('gl_')) continue;
+      const loc = gl.getAttribLocation(p.prog, info.name);
+      if (loc < 0) continue;
+      const count = (info.size > 0 ? info.size : 1) * glGpu3dAttribSlots(info.type);
+      for (let k = 0; k < count; k++) activeAttrLocs.add(loc + k);
+    }
+    const streamChecks = [];
+    for (let s = 0; s < desc.streams.length; s++) {
+      const st = desc.streams[s];
+      let activeMaxEnd = 0;
+      for (let a = 0; a < st.attrs.length; a++) {
+        const at = st.attrs[a];
+        if (!activeAttrLocs.has(at.location)) continue;
+        const end = at.offset + GPU3D_ATTR_SIZES[at.format];
+        if (end > activeMaxEnd) activeMaxEnd = end;
+      }
+      streamChecks.push({ stride: st.stride, stepMode: st.stepMode, activeMaxEnd });
+    }
+    p.uboMinSizes = uboMinSizes;
+    p.streamChecks = streamChecks;
+    p.drawSigs = new Set();
+    p.loggedSigFails = new Set();
+  }
+
   function glGpu3dPipelineCreate(id, bytes) {
     if (!glGpu3dEnsureCtx() || id <= 0) return 0;
     const desc = parseGpu3dPipelineDesc(bytes);
     if (!desc) return 0;
     const p = glGpu3dCompilePipeline(desc);
     if (!p) return 0;
+    glGpu3dInitPipeMeta(p);
     const old = glGpu3dPipelines.get(id);
     if (old && old.prog) gl.deleteProgram(old.prog);
     glGpu3dPipelines.set(id, p);
@@ -11342,6 +11509,7 @@ void main() {
         for (let j = 0; j < created.length; j++) gl.deleteProgram(created[j].prog);
         return 0;
       }
+      glGpu3dInitPipeMeta(p);
       created.push(p);
     }
     for (let i = 0; i < created.length; i++) {
@@ -11518,8 +11686,8 @@ void main() {
     };
     const fail = () => { invalidateTarget(); return 0; };
     if (!glGpu3dEnsureCtx()) return fail();
-    const maxDim = gl.getParameter(gl.MAX_TEXTURE_SIZE) | 0;
-    if (physW <= 0 || physH <= 0 || physW > maxDim || physH > maxDim) return fail();
+    const maxDim = glGpu3dMaxTexSize;
+    if (maxDim <= 0 || physW <= 0 || physH <= 0 || physW > maxDim || physH > maxDim) return fail();
     const wantF16 = (targetFlags & GPU3D_TARGET_FLOAT16) !== 0;
     const hasDepth = (targetFlags & GPU3D_TARGET_DEPTH) !== 0;
     const sampleCount = (targetFlags & GPU3D_TARGET_MSAA_4X) !== 0 ? 4 : 1;
@@ -11565,17 +11733,69 @@ void main() {
       for (let u = 0; u < dr.uniforms.length; u++) {
         const ub = glGpu3dBuffers.get(dr.uniforms[u].bufId);
         if (!ub || !ub.buf || ub.usage !== 3) return fail();
-        uMap.set(dr.uniforms[u].slot, ub.buf);
+        uMap.set(dr.uniforms[u].slot, ub);
       }
       const ubs = [];
+      const boundUboSizes = new Map();
+      // UBOs are always bound via bindBufferBase at offset 0 (satisfies UNIFORM_BUFFER_OFFSET_ALIGNMENT).
       for (let u = 0; u < pd.uniformBlocks.length; u++) {
         const slot = pd.uniformBlocks[u].slot;
-        const buf = uMap.get(slot);
-        if (!buf) return fail();
-        ubs.push({ slot, buf });
+        if (glGpu3dMaxUboBindings > 0 && slot >= glGpu3dMaxUboBindings) return fail();
+        const ub = uMap.get(slot);
+        if (!ub) return fail();
+        boundUboSizes.set(slot, ub.byteLen);
+        ubs.push({ slot, buf: ub.buf });
+      }
+      if (dr.count > 0 && dr.instCount > 0) {
+        if (pipe.uboMinSizes) {
+          for (const [slot, minSz] of pipe.uboMinSizes) {
+            const boundLen = boundUboSizes.get(slot);
+            if (boundLen === undefined) {
+              H.log('invar webgl2 gpu3d missing active UBO binding at slot ' + slot);
+              return fail();
+            }
+            if (boundLen < minSz) {
+              H.log('invar webgl2 gpu3d UBO size too small at slot ' + slot + ': ' + boundLen + ' < ' + minSz);
+              return fail();
+            }
+          }
+        }
+      }
+      if (dr.count > 0 && dr.instCount > 0 && pipe.streamChecks) {
+        let nverts = Infinity;
+        for (let s = 0; s < pipe.streamChecks.length; s++) {
+          const sc = pipe.streamChecks[s];
+          if (sc.activeMaxEnd === 0) continue;
+          const vbLen = vbs[s].byteLen;
+          if (sc.stepMode === 1) {
+            const need = (dr.instCount - 1) * sc.stride + sc.activeMaxEnd;
+            if (vbLen < need) {
+              H.log('invar webgl2 gpu3d instance stream too small at stream ' + s + ': ' + vbLen + ' < ' + need);
+              return fail();
+            }
+          } else if (!ib) {
+            const need = (dr.first + dr.count - 1) * sc.stride + sc.activeMaxEnd;
+            if (vbLen < need) {
+              H.log('invar webgl2 gpu3d vertex stream too small at stream ' + s + ': ' + vbLen + ' < ' + need);
+              return fail();
+            }
+          } else {
+            const held = vbLen < sc.activeMaxEnd ? 0 : 1 + Math.floor((vbLen - sc.activeMaxEnd) / sc.stride);
+            if (held < nverts) nverts = held;
+          }
+        }
+        if (ib && ib.maxIndex >= nverts) {
+          const isz = dr.ibU32 ? 4 : 2;
+          const sliceMax = glGpu3dCachedSliceMax(ib, isz, dr.first, dr.count);
+          if (sliceMax >= nverts) {
+            H.log('invar webgl2 gpu3d index out of bounds: ' + sliceMax + ' >= ' + nverts);
+            return fail();
+          }
+        }
       }
       const tMap = new Map();
       const tFmtMap = new Map();
+      const tKindMap = new Map();
       const tLayerMap = new Map();
       const sMap = new Map();
       const sIdMap = new Map();
@@ -11586,6 +11806,7 @@ void main() {
         if (sIdMap.has(te.sslot) && sIdMap.get(te.sslot) !== te.sid) return fail();
         let texObj = null;
         let texFmt = -1;
+        let texKind = 0;
         let srcLayerInfo = null;
         if (te.tid >= GPU3D_TEX_BASE) {
           if (te.tid === GPU3D_TEX_BASE || te.tid >= GPU3D_TEX_BASE + GPU3D_TEX_MAX_ID + 1) return fail();
@@ -11593,6 +11814,7 @@ void main() {
           if (!tx || !tx.tex) return fail();
           texObj = tx.tex;
           texFmt = tx.fmt;
+          texKind = tx.fmt === 0 ? 0 : tx.fmt === 1 ? 1 : tx.fmt === 2 ? 2 : tx.fmt === 3 ? 3 : 4;
         } else if (te.tid >= LAYER_DEPTH_TEX) {
           const srcLid = te.tid - LAYER_DEPTH_TEX;
           const srcL = layers.get(srcLid);
@@ -11608,90 +11830,51 @@ void main() {
             if (!sg.depthTex) return fail();
             texObj = sg.depthTex;
           }
+          texKind = 5;
         } else {
           const src = texSourceOf(te.tid);
-          if (!src || !src.tex || (L && src.tex === L.tex)) return fail();
+          if (!src || !src.tex) return fail();
           texObj = src.tex;
           if (te.tid > LAYER_TEX && te.tid < LAYER_DEPTH_TEX) {
             srcLayerInfo = { id: te.tid - LAYER_TEX, layer: src };
+            texKind = src.isF16 ? 3 : 0;
           }
         }
+        // Reject feedback loops against the target's color or depth attachments by GL object identity.
+        if (L && (texObj === L.tex || (L.gpu3dGl && (texObj === L.gpu3dGl.depthTex || texObj === L.gpu3dGl.resolvedDepthTex)))) return fail();
         tMap.set(te.tslot, texObj);
         tFmtMap.set(te.tslot, texFmt);
+        tKindMap.set(te.tslot, texKind);
         tLayerMap.set(te.tslot, srcLayerInfo);
         sIdMap.set(te.sslot, te.sid);
         sMap.set(te.sslot, samp);
       }
       const texs = [];
+      // Static signature omits mipmap/filter completeness flags because those never raise a GL error.
+      let sigKey = (wantF16 ? 1 : 0) + (hasDepth ? 2 : 0) + (sampleCount === 4 ? 4 : 0) + (ib ? (dr.ibU32 ? 16 : 8) : 0);
+      const packIntSig = pd.textureBindings.length <= 11;
+      if (!packIntSig) sigKey = '' + sigKey;
       for (let t = 0; t < pd.textureBindings.length; t++) {
         const tb = pd.textureBindings[t];
+        if (glGpu3dMaxTexUnits > 0 && (tb.texSlot >= glGpu3dMaxTexUnits || tb.sampSlot >= glGpu3dMaxTexUnits)) return fail();
         const texObj = tMap.get(tb.texSlot);
         const samp = sMap.get(tb.sampSlot);
         if (!texObj || !samp || !samp.samp) return fail();
         if (tFmtMap.get(tb.texSlot) === 6 && (samp.compare || !samp.nearest)) return fail();
         const srcLayerInfo = tLayerMap.get(tb.texSlot);
+        const sigCode = tKindMap.get(tb.texSlot) * 2 + (samp.compare ? 1 : 0);
+        if (packIntSig) sigKey = sigKey * 16 + sigCode;
+        else sigKey += ':' + sigCode;
         texs.push({ tslot: tb.texSlot, tex: texObj, samp: samp.samp, srcLayerInfo });
       }
-      resolvedDraws.push({ dr, pipe, vbs, ib, ubs, texs });
+      resolvedDraws.push({ dr, pipe, vbs, ib, ubs, texs, sigKey });
     }
 
-    const saved = {
-      drawFb: gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),
-      readFb: gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),
-      rb: gl.getParameter(gl.RENDERBUFFER_BINDING),
-      vao: gl.getParameter(gl.VERTEX_ARRAY_BINDING),
-      vbo: gl.getParameter(gl.ARRAY_BUFFER_BINDING),
-      ebo: gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING),
-      ubo: gl.getParameter(gl.UNIFORM_BUFFER_BINDING),
-      prog: gl.getParameter(gl.CURRENT_PROGRAM),
-      activeTex: gl.getParameter(gl.ACTIVE_TEXTURE),
-      viewport: gl.getParameter(gl.VIEWPORT),
-      scissorTest: gl.isEnabled(gl.SCISSOR_TEST),
-      scissorBox: gl.getParameter(gl.SCISSOR_BOX),
-      colorMask: gl.getParameter(gl.COLOR_WRITEMASK),
-      clearColor: gl.getParameter(gl.COLOR_CLEAR_VALUE),
-      clearDepth: gl.getParameter(gl.DEPTH_CLEAR_VALUE),
-      depthTest: gl.isEnabled(gl.DEPTH_TEST),
-      depthMask: gl.getParameter(gl.DEPTH_WRITEMASK),
-      depthFunc: gl.getParameter(gl.DEPTH_FUNC),
-      polyOffsetFill: gl.isEnabled(gl.POLYGON_OFFSET_FILL),
-      polyOffsetFactor: gl.getParameter(gl.POLYGON_OFFSET_FACTOR),
-      polyOffsetUnits: gl.getParameter(gl.POLYGON_OFFSET_UNITS),
-      cullFace: gl.isEnabled(gl.CULL_FACE),
-      cullFaceMode: gl.getParameter(gl.CULL_FACE_MODE),
-      frontFace: gl.getParameter(gl.FRONT_FACE),
-      blend: gl.isEnabled(gl.BLEND),
-      blendEqRgb: gl.getParameter(gl.BLEND_EQUATION_RGB),
-      blendEqAlpha: gl.getParameter(gl.BLEND_EQUATION_ALPHA),
-      blendSrcRgb: gl.getParameter(gl.BLEND_SRC_RGB),
-      blendDstRgb: gl.getParameter(gl.BLEND_DST_RGB),
-      blendSrcAlpha: gl.getParameter(gl.BLEND_SRC_ALPHA),
-      blendDstAlpha: gl.getParameter(gl.BLEND_DST_ALPHA),
-    };
-    const savedTexUnits = new Map();
-    const saveTexUnit = (unit) => {
-      if (savedTexUnits.has(unit)) return;
-      gl.activeTexture(gl.TEXTURE0 + unit);
-      savedTexUnits.set(unit, {
-        tex: gl.getParameter(gl.TEXTURE_BINDING_2D),
-        samp: gl.getParameter(gl.SAMPLER_BINDING),
-      });
-    };
-    const savedUboSlots = new Map();
-    for (let d = 0; d < resolvedDraws.length; d++) {
-      const ubs = resolvedDraws[d].ubs;
-      for (let u = 0; u < ubs.length; u++) {
-        const slot = ubs[u].slot;
-        if (!savedUboSlots.has(slot)) {
-          savedUboSlots.set(slot, {
-            buf: gl.getIndexedParameter(gl.UNIFORM_BUFFER_BINDING, slot),
-            start: gl.getIndexedParameter(gl.UNIFORM_BUFFER_START, slot),
-            size: gl.getIndexedParameter(gl.UNIFORM_BUFFER_SIZE, slot),
-          });
-        }
-      }
-    }
+    const dbg = glGpu3dDebug();
+    const usedTexUnits = new Set();
+    const usedUboSlots = new Set();
     const checkGlErr = (stage) => {
+      if (!dbg) return true;
       const err = gl.getError();
       if (err === gl.NO_ERROR) return true;
       H.log('invar webgl2 gpu3d GL error at ' + stage + ': 0x' + err.toString(16));
@@ -11700,10 +11883,8 @@ void main() {
     };
 
     let ok = false;
-    const replacedTexs = new Set();
-    const replacedFbs = new Set();
     try {
-      glDrainError(gl);
+      if (dbg) glDrainError(gl);
 
       const normSeen = new Set();
       for (let d = 0; d < resolvedDraws.length; d++) {
@@ -11714,23 +11895,20 @@ void main() {
           const { id: srcLid, layer: srcL } = tx.srcLayerInfo;
           if (!srcL.topDown && !normSeen.has(srcLid)) {
             normSeen.add(srcLid);
-            saveTexUnit(0);
-            const oldSrcTex = srcL.tex;
-            const oldSrcFb = srcL.fb;
+            usedTexUnits.add(0);
             if (!glOrientLayer(srcL, srcLid, true)) {
               invalidateTarget();
               return 0;
             }
-            replacedTexs.add(oldSrcTex);
-            if (oldSrcFb) replacedFbs.add(oldSrcFb);
           }
           tx.tex = srcL.tex;
         }
       }
 
       if (needNew) {
-        saveTexUnit(0);
+        usedTexUnits.add(0);
         gl.activeTexture(gl.TEXTURE0);
+        glDrainError(gl);
         let tex = null, fb = null;
         try {
           tex = gl.createTexture();
@@ -11759,8 +11937,6 @@ void main() {
         }
         if (L) {
           glGpu3dDestroyAttachments(L);
-          if (L.tex) replacedTexs.add(L.tex);
-          if (L.fb) replacedFbs.add(L.fb);
           if (L.fb) gl.deleteFramebuffer(L.fb);
           if (L.tex) gl.deleteTexture(L.tex);
           slotsForget(LAYER_TEX + targetLayerId);
@@ -11769,19 +11945,15 @@ void main() {
         L = { tex, fb, w: physW, h: physH, isF16: wantF16, mipmaps, mips: levels, f16Oom: false, topDown: false };
         layers.set(targetLayerId, L);
       } else if (!pass.hasCc && !L.topDown) {
-        saveTexUnit(0);
-        const oldTgtTex = L.tex;
-        const oldTgtFb = L.fb;
+        usedTexUnits.add(0);
         if (!glOrientLayer(L, targetLayerId, true)) {
           invalidateTarget();
           return 0;
         }
-        replacedTexs.add(oldTgtTex);
-        if (oldTgtFb) replacedFbs.add(oldTgtFb);
       }
 
       if (hasDepth || sampleCount === 4) {
-        saveTexUnit(0);
+        usedTexUnits.add(0);
       }
       if (!glGpu3dEnsureAttachments(L, physW, physH, wantF16, levels, hasDepth, sampleCount)) {
         invalidateTarget();
@@ -11817,11 +11989,17 @@ void main() {
         return 0;
       }
 
+      if (usedTexUnits.has(0)) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindSampler(0, null);
+        gl.bindTexture(gl.TEXTURE_2D, standTex);
+      }
       gl.bindVertexArray(glGpu3dVao);
       let drewOk = true;
       for (let d = 0; d < resolvedDraws.length; d++) {
-        const { dr, pipe, vbs, ib, ubs, texs } = resolvedDraws[d];
+        const { dr, pipe, vbs, ib, ubs, texs, sigKey } = resolvedDraws[d];
         if (dr.count === 0 || dr.instCount === 0) continue;
+        const needSigProbe = !pipe.drawSigs || !pipe.drawSigs.has(sigKey);
         const pd = pipe.desc;
         useGl(pipe.prog);
         if (pd.cullMode === 0) {
@@ -11859,6 +12037,7 @@ void main() {
           gl.disable(gl.SCISSOR_TEST);
         }
 
+        if (needSigProbe) glDrainError(gl);
         for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
         for (let s = 0; s < pd.streams.length; s++) {
           const st = pd.streams[s];
@@ -11876,10 +12055,11 @@ void main() {
           }
         }
         for (let u = 0; u < ubs.length; u++) {
+          usedUboSlots.add(ubs[u].slot);
           gl.bindBufferBase(gl.UNIFORM_BUFFER, ubs[u].slot, ubs[u].buf);
         }
         for (let t = 0; t < texs.length; t++) {
-          saveTexUnit(texs[t].tslot);
+          usedTexUnits.add(texs[t].tslot);
           gl.activeTexture(gl.TEXTURE0 + texs[t].tslot);
           gl.bindTexture(gl.TEXTURE_2D, texs[t].tex);
           gl.bindSampler(texs[t].tslot, texs[t].samp);
@@ -11889,11 +12069,32 @@ void main() {
           gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib.buf);
           const idxType = dr.ibU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
           const idxSize = dr.ibU32 ? 4 : 2;
+          // dr.first is a non-negative element index, so dr.first * idxSize is always idxSize-aligned.
           gl.drawElementsInstanced(mode, dr.count, idxType, dr.first * idxSize, dr.instCount);
         } else {
           gl.drawArraysInstanced(mode, dr.first, dr.count, dr.instCount);
         }
-        if (!checkGlErr('draw')) {
+        if (needSigProbe) {
+          const err = gl.getError();
+          if (err === gl.NO_ERROR) {
+            if (pipe.drawSigs) {
+              // No cap/clear: sigKey encodes only format buckets and booleans (never texture IDs),
+              // so a pipeline's valid set is finite and freed on pipeline replace/destroy or GL reset.
+              pipe.drawSigs.add(sigKey);
+            }
+          } else {
+            while (gl.getError() !== gl.NO_ERROR) {}
+            // loggedSigFails only deduplicates console logs; clearing it never skips a GL probe.
+            if (err !== gl.OUT_OF_MEMORY && err !== gl.CONTEXT_LOST_WEBGL &&
+                pipe.loggedSigFails && !pipe.loggedSigFails.has(sigKey)) {
+              if (pipe.loggedSigFails.size >= 64) pipe.loggedSigFails.clear();
+              pipe.loggedSigFails.add(sigKey);
+              H.log('invar webgl2 gpu3d GL error at first draw (sig ' + sigKey + '): 0x' + err.toString(16));
+            }
+            drewOk = false;
+            break;
+          }
+        } else if (!checkGlErr('draw')) {
           drewOk = false;
           break;
         }
@@ -11930,7 +12131,7 @@ void main() {
         }
       }
       if (mipmaps) {
-        saveTexUnit(0);
+        usedTexUnits.add(0);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, L.tex);
         gl.generateMipmap(gl.TEXTURE_2D);
@@ -11946,51 +12147,38 @@ void main() {
       ok = false;
     } finally {
       if (!(gl.isContextLost && gl.isContextLost())) {
-        if (saved.scissorTest) gl.enable(gl.SCISSOR_TEST);
-        else gl.disable(gl.SCISSOR_TEST);
-        gl.scissor(saved.scissorBox[0], saved.scissorBox[1], saved.scissorBox[2], saved.scissorBox[3]);
-        gl.viewport(saved.viewport[0], saved.viewport[1], saved.viewport[2], saved.viewport[3]);
-        if (saved.depthTest) gl.enable(gl.DEPTH_TEST);
-        else gl.disable(gl.DEPTH_TEST);
-        gl.depthMask(saved.depthMask);
-        gl.depthFunc(saved.depthFunc);
-        if (saved.polyOffsetFill) gl.enable(gl.POLYGON_OFFSET_FILL);
-        else gl.disable(gl.POLYGON_OFFSET_FILL);
-        gl.polygonOffset(saved.polyOffsetFactor, saved.polyOffsetUnits);
-        if (saved.cullFace) gl.enable(gl.CULL_FACE);
-        else gl.disable(gl.CULL_FACE);
-        gl.cullFace(saved.cullFaceMode);
-        gl.frontFace(saved.frontFace);
-        gl.colorMask(saved.colorMask[0], saved.colorMask[1], saved.colorMask[2], saved.colorMask[3]);
-        gl.clearColor(saved.clearColor[0], saved.clearColor[1], saved.clearColor[2], saved.clearColor[3]);
-        gl.clearDepth(saved.clearDepth);
-        if (saved.blend) gl.enable(gl.BLEND);
-        else gl.disable(gl.BLEND);
-        gl.blendEquationSeparate(saved.blendEqRgb, saved.blendEqAlpha);
-        gl.blendFuncSeparate(saved.blendSrcRgb, saved.blendDstRgb, saved.blendSrcAlpha, saved.blendDstAlpha);
-        for (const [slot, prev] of savedUboSlots) {
-          if (prev.buf && (prev.size > 0 || prev.start > 0)) {
-            gl.bindBufferRange(gl.UNIFORM_BUFFER, slot, prev.buf, prev.start, prev.size);
-          } else if (prev.buf) {
-            gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, prev.buf);
-          } else {
-            gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, null);
-          }
+        // Restore the host's known 2D baseline without querying WebGL state.
+        gl.disable(gl.SCISSOR_TEST);
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+        gl.depthFunc(gl.LESS);
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(0, 0);
+        gl.disable(gl.CULL_FACE);
+        gl.cullFace(gl.BACK);
+        gl.frontFace(gl.CCW);
+        gl.colorMask(true, true, true, true);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clearDepth(1);
+        gl.enable(gl.BLEND);
+        gl.blendEquationSeparate(gl.FUNC_ADD, gl.FUNC_ADD);
+        gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        for (const slot of usedUboSlots) {
+          gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, null);
         }
-        gl.bindBuffer(gl.UNIFORM_BUFFER, saved.ubo);
-        for (const [unit, prev] of savedTexUnits) {
+        gl.bindBuffer(gl.UNIFORM_BUFFER, null);
+        for (const unit of usedTexUnits) {
           gl.activeTexture(gl.TEXTURE0 + unit);
-          gl.bindSampler(unit, prev.samp);
-          gl.bindTexture(gl.TEXTURE_2D, replacedTexs.has(prev.tex) ? null : prev.tex);
+          gl.bindSampler(unit, null);
+          gl.bindTexture(gl.TEXTURE_2D, standTex);
         }
-        gl.activeTexture(saved.activeTex);
-        gl.bindVertexArray(saved.vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, saved.vbo);
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, saved.ebo);
-        gl.bindRenderbuffer(gl.RENDERBUFFER, saved.rb);
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, replacedFbs.has(saved.readFb) ? null : saved.readFb);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, replacedFbs.has(saved.drawFb) ? null : saved.drawFb);
-        gl.useProgram(saved.prog);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindVertexArray(null);
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        useGl(null);
       }
       progNow = null;
       progGen++;
