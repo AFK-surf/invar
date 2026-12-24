@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
@@ -735,14 +737,13 @@ static void checked_use_program(GLuint p) {
 static int sync3(int kind, int id, const void *request, ...);
 #define MB_GL3D_SYNC sync3
 #endif
+#define MB_PROGS_AHEAD 1  // (as Android's host: here the test starts the threads itself)
 #include "gles_render.h"
-#ifdef MB_PROGS_AHEAD
 static unsigned test_progs_ahead_started;
 static void progs_ahead_start(unsigned gen) {
   (void)gen;
   test_progs_ahead_started++;
 }
-#endif
 #include "frame_mail.h"
 
 // The test's native view (test_view_tid) as Android's host shows a tall page's (android_host.c view_parts_in): each
@@ -5842,6 +5843,123 @@ static int usage(void) {
 #include "gles_gpu3d_test.h"
 #endif
 
+// A process that exits while programs are made ahead as Android's host makes them (INVAR_TEST_AHEAD_EXIT), watched by
+// the one that started it: `stuck` a thread that never comes back, `unsaid` the same with the exit code not said to
+// the host, `quick` one that ends soon after it is told to stop, <n> the real programs, n microseconds into them.
+#define AHEAD_TEST_CODE 7
+typedef struct {
+  EGLDisplay dpy;
+  EGLContext ctx;
+  const char *kind;
+  FILE *said;
+  atomic_int runs, over, crossed, made, app, app_left, started, driver, driver_left;
+  _Atomic uint64_t exit_ns, app_ns;
+} ahead_test_state;
+static ahead_test_state *ahead_test;  // (shared by the two processes)
+static unsigned ahead_test_gen;
+static int ahead_test_left(void) { return atomic_load(&ahead_test->runs) - atomic_load(&ahead_test->over); }
+static void *ahead_test_run(void *arg) {
+  int before = atomic_fetch_add(&ahead_test->runs, 1);
+  if (atomic_load(&ahead_test->over) != before) atomic_store(&ahead_test->crossed, 1);
+  const char *kind = arg;
+  if (!strcmp(kind, "brief")) {
+    usleep(20000);
+  } else if (!strcmp(kind, "stuck") || !strcmp(kind, "unsaid")) {
+    for (;;) pause();
+  } else if (!strcmp(kind, "quick")) {
+    while (gl_progs_ahead_live(ahead_test_gen)) usleep(1000);
+    usleep(20000);
+  } else {
+    eglBindAPI(EGL_OPENGL_ES_API);
+    eglMakeCurrent(ahead_test->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ahead_test->ctx);
+    atomic_store(&ahead_test->made, gl_progs_ahead(ahead_test_gen));
+    eglMakeCurrent(ahead_test->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglReleaseThread();
+  }
+  atomic_fetch_add(&ahead_test->over, 1);
+  return NULL;
+}
+// The app's own exit handler: run whichever way the process ends, what it prints written.
+static void ahead_test_app(void) {
+  atomic_store(&ahead_test->app_ns, ahead_monotonic_ns());
+  atomic_store(&ahead_test->app_left, ahead_test_left());
+  atomic_fetch_add(&ahead_test->app, 1);
+  if (ahead_thread_start(ahead_test_run, "brief")) atomic_store(&ahead_test->started, 1);
+  fputc('x', ahead_test->said);
+}
+// A driver's (another library's, there before the app's).
+static void ahead_test_driver(void *arg) {
+  (void)arg;
+  atomic_store(&ahead_test->driver_left, ahead_test_left());
+  atomic_fetch_add(&ahead_test->driver, 1);
+}
+static int ahead_exit_test(EGLDisplay dpy, EGLConfig cfg, EGLContext share, const EGLint *attrs) {
+  extern int __cxa_atexit(void (*fn)(void *), void *arg, void *dso);
+  static int driver_dso;
+  __cxa_atexit(ahead_test_driver, NULL, &driver_dso);
+#ifdef __SANITIZE_THREAD__
+  // (TSan's `atexit` does not keep whose the handler is)
+  extern void *__dso_handle __attribute__((visibility("hidden")));
+  __cxa_atexit((void (*)(void *))ahead_test_app, NULL, &__dso_handle);
+#else
+  atexit(ahead_test_app);
+#endif
+  char *kind = (char *)ahead_test->kind;
+  ahead_test_gen = ahead_gen;
+  ahead_test->dpy = dpy;
+  ahead_test->ctx = eglCreateContext(dpy, cfg, share, attrs);
+  if (ahead_test->ctx == EGL_NO_CONTEXT) return 1;
+  // (as long as it takes on a busy machine: that it comes back sooner is what is asked)
+  if (!strcmp(kind, "quick")) ahead_exit_wait_ns = 60000000000ull;
+  // (two that make nothing, then the one asked for: each after the one before)
+  if (!ahead_thread_start(ahead_test_run, "brief") || !ahead_thread_start(ahead_test_run, "brief") ||
+      !ahead_thread_start(ahead_test_run, kind))
+    return 1;
+  while (atomic_load(&ahead_test->runs) < 3) usleep(100);
+  usleep((useconds_t)atoi(kind));
+  if (strcmp(kind, "unsaid")) {
+    ahead_exit_with(AHEAD_TEST_CODE);
+    ahead_exit_with(1);  // (said too late)
+  }
+  atomic_store(&ahead_test->exit_ns, ahead_monotonic_ns());
+  exit(AHEAD_TEST_CODE);
+}
+// Forks the process that exits, before any thread or driver. 0 in it; else 1 + what this one returns.
+static int ahead_exit_watch(const char *kind) {
+  ahead_test = mmap(NULL, sizeof *ahead_test, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (ahead_test == MAP_FAILED || !(ahead_test->said = tmpfile())) return 2;
+  ahead_test->kind = kind;
+  pid_t pid = fork();
+  if (pid == 0) {
+    alarm(120);  // (one that never ends is a failure, not a wait)
+    return 0;
+  }
+  int st = 0;
+  if (pid < 0 || waitpid(pid, &st, 0) != pid) return 2;
+  uint64_t end = ahead_monotonic_ns(), t0 = atomic_load(&ahead_test->exit_ns);
+  int code = WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st), cut = !ahead_test->driver;
+  int ms = (int)((end - t0) / 1000000), wait_ms = (int)((ahead_test->app_ns - t0) / 1000000);
+  struct stat sb = {0};
+  fstat(fileno(ahead_test->said), &sb);
+  printf("gles_render: exit %s: code %d, %d ms (app's handler after %d ms), threads left %d, driver's handler %s\n", kind,
+         code, ms, wait_ms, ahead_test->app_left, cut ? "left out" : "run");
+  CHECK(code == AHEAD_TEST_CODE);
+  CHECK(ahead_test->app == 1 && sb.st_size == 1);
+  CHECK(!ahead_test->started && !ahead_test->crossed);
+  if (!strcmp(kind, "stuck")) {
+    CHECK(cut && wait_ms >= 300 && ms < 5000);
+  } else if (!strcmp(kind, "unsaid")) {
+    CHECK(!cut && ahead_test->driver_left == 1 && wait_ms >= 300 && ms < 5000);
+  } else if (!strcmp(kind, "quick")) {
+    CHECK(!cut && !ahead_test->driver_left && ms < 30000);
+  } else {
+    // (the driver's handlers never with a thread in it, never left out without one; not every program waited for)
+    CHECK(cut ? ahead_test->app_left == 1 : !ahead_test->driver_left);
+    CHECK(ahead_test->made < MB_SLOTS);
+  }
+  return 1 + failed;
+}
+
 int main(int argc, char **argv) {
   // (no argument, or exactly one of them)
   int list_n = 0;
@@ -5870,7 +5988,11 @@ int main(int argc, char **argv) {
     return 0;
   }
   seg_times = getenv("GLES_RENDER_TEST_SEG_TIMES") != NULL;
-  SEG(surface_thread) {
+  const char *ahead_exit = getenv("INVAR_TEST_AHEAD_EXIT");
+  if (ahead_exit) {
+    int rc = ahead_exit_watch(ahead_exit);
+    if (rc) return rc - 1;
+  } else SEG(surface_thread) {
     surface_thread_test();
     if (!failed) puts("gles_render: surface_thread ok");
   }
@@ -5897,6 +6019,7 @@ int main(int argc, char **argv) {
 
   atlas_storage_bytes = 0;
   gl_setup();
+  if (ahead_exit) return ahead_exit_test(dpy, ncfg > 0 ? cfg : EGL_NO_CONFIG_KHR, ctx, ctx_attrs);
 
 #ifdef MB_TEST_GPU3D
   if (getenv("INVAR_TEST_GPU3D")) return test_gpu3d(dpy, cfg, ctx, ctx_attrs);
@@ -8143,7 +8266,6 @@ int main(int argc, char **argv) {
             ahead_busy_until_ns == ahead_last_frame_end_ns + MB_AHEAD_IDLE_YIELD_NS);
       pthread_mutex_unlock(&ahead_mu);
       offscreen = saved_offscreen;
-#ifdef MB_PROGS_AHEAD
       // Exercise gl_progs_ahead() binary-cache hit path (prog_cache_load before link_source).
       if (prog_bin_capable()) {
         char adir[] = "/tmp/gles_render_ahead_cache.XXXXXX";
@@ -8186,7 +8308,6 @@ int main(int argc, char **argv) {
           rmdir(adir);
         }
       }
-#endif
     }
     printf("gles_render: prog_cache_dir_and_ahead_fence ok\n");
     CHECK(feedback_loops == 0);

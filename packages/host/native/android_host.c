@@ -745,12 +745,7 @@ static void progs_ahead_start(unsigned gen) {
     free(j);
     return;
   }
-  pthread_t t;
-  pthread_attr_t at;
-  pthread_attr_init(&at);
-  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-  if (pthread_create(&t, &at, progs_ahead_run, j) != 0) free(j);
-  pthread_attr_destroy(&at);
+  if (!ahead_thread_start(progs_ahead_run, j)) free(j);
 }
 #endif
 
@@ -3485,6 +3480,9 @@ int32_t mb_host_bench_mode(void) {
 }
 
 void mb_host_exit(int32_t code) {
+#ifdef MB_PROGS_AHEAD
+  ahead_exit_with(code);
+#endif
   JNIEnv *env = env_();
   (*env)->CallStaticVoidMethod(env, host_cls, m_exit, code);
 }

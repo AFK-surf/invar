@@ -3942,6 +3942,102 @@ static int gl_progs_ahead_wait_quiet(unsigned gen, int slot) {
 }
 
 #ifdef MB_PROGS_AHEAD
+// The threads that make programs ahead. Each first waits for the one before it, whose programs are no longer wanted by
+// then: one at a time is in the driver's compiler. A driver's own exit handlers take its compiler down, and a thread
+// still in it crashes the process (seen with Mesa), so `exit` waits for them; at most this long, for the main thread
+// must not be held by a slow compiler.
+static uint64_t ahead_exit_wait_ns = 300000000ull;  // 300 ms (longer in a test)
+typedef struct {
+  void *(*run)(void *arg);
+  void *arg;
+  pthread_t before;
+  int after_one;
+} ahead_run;
+static pthread_mutex_t ahead_thread_mu = PTHREAD_MUTEX_INITIALIZER;
+// (all under ahead_thread_mu) the last one started, not joined yet; whether `exit` waits for them; none started after
+static pthread_t ahead_thread;
+static int ahead_thread_on, ahead_exit_told, ahead_exiting;
+// (under ahead_mu) the threads not over; the code the process exits with, where the host said it (ahead_exit_with)
+static int ahead_threads_n, ahead_exit_code, ahead_exit_code_known;
+
+static void gl_progs_ahead_fence(void);
+
+// (any thread, before `exit(code)`: an exit handler is not told the code) the first said is the one
+static void ahead_exit_with(int code) {
+  pthread_mutex_lock(&ahead_mu);
+  if (!ahead_exit_code_known) ahead_exit_code = code, ahead_exit_code_known = 1;
+  pthread_mutex_unlock(&ahead_mu);
+}
+
+static void *ahead_thread_main(void *p) {
+  ahead_run r = *(ahead_run *)p;
+  free(p);
+  if (r.after_one) pthread_join(r.before, NULL);
+  void *ret = r.run(r.arg);
+  pthread_mutex_lock(&ahead_mu);
+  ahead_threads_n--;
+  pthread_cond_broadcast(&ahead_cv);
+  pthread_mutex_unlock(&ahead_mu);
+  return ret;
+}
+
+// The process ended with a thread in the driver, whose exit handlers are therefore not run: what `exit` had left to run
+// of this library's (the app's own: registered before the first thread was started), what is printed written, and out.
+static void ahead_exit_now(int code) {
+  extern void *__dso_handle __attribute__((visibility("hidden")));
+  extern void __cxa_finalize(void *);
+  __cxa_finalize(&__dso_handle);
+  fflush(NULL);
+  _exit(code);
+}
+
+// (by `exit`) stopped before the next program; the one the driver is making is waited for, up to ahead_exit_wait_ns
+static void ahead_threads_end(void) {
+  pthread_mutex_lock(&ahead_thread_mu);
+  ahead_exiting = 1;
+  gl_progs_ahead_fence();
+  pthread_mutex_lock(&ahead_mu);
+  uint64_t t0 = ahead_monotonic_ns(), until = t0 + ahead_exit_wait_ns, now = t0;
+  while (ahead_threads_n && now < until) {
+    ahead_cond_wait_until_ns(until, now);
+    now = ahead_monotonic_ns();
+  }
+  int left = ahead_threads_n, code = ahead_exit_code, known = ahead_exit_code_known;
+  pthread_mutex_unlock(&ahead_mu);
+  if (!left && ahead_thread_on) {
+    pthread_join(ahead_thread, NULL);
+    ahead_thread_on = 0;
+  }
+  pthread_mutex_unlock(&ahead_thread_mu);
+  int ms = (int)((now - t0) / 1000000);
+  if (left) {
+    LOG("exit: a program is still being made ahead after %d ms, the driver's exit handlers %s", ms,
+        known ? "left out" : "run all the same (exit code not known)");
+    if (known) ahead_exit_now(code);
+  } else if (ms >= 100) {
+    LOG("exit waited %d ms for a program being made ahead", ms);
+  }
+}
+
+// `run(arg)` on a thread of its own. 0: it will not run, and `arg` is still the caller's.
+static int ahead_thread_start(void *(*run)(void *), void *arg) {
+  ahead_run *r = (ahead_run *)malloc(sizeof *r);
+  if (!r) return 0;
+  ahead_cv_ensure();
+  pthread_mutex_lock(&ahead_thread_mu);
+  *r = (ahead_run){run, arg, ahead_thread, ahead_thread_on};
+  // (the driver, loaded before, has its handlers called after this one)
+  if (!ahead_exit_told) ahead_exit_told = atexit(ahead_threads_end) == 0;
+  pthread_mutex_lock(&ahead_mu);
+  pthread_t t;
+  int ok = !ahead_exiting && pthread_create(&t, NULL, ahead_thread_main, r) == 0;
+  if (ok) ahead_thread = t, ahead_thread_on = 1, ahead_threads_n++;
+  pthread_mutex_unlock(&ahead_mu);
+  pthread_mutex_unlock(&ahead_thread_mu);
+  if (!ok) free(r);
+  return ok;
+}
+
 // (the host's; GL thread, the context current) a thread started that makes the programs of `gen` ahead, in a context of
 // its own sharing the current one's objects, by gl_progs_ahead
 static void progs_ahead_start(unsigned gen);
