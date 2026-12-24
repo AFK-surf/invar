@@ -120,6 +120,7 @@ int ivr_window_state(int id) {
   IVSurface *s = surfaces[@(id)];
   return s ? 1 | (s->focused << 1) : 0;
 }
+int ivr_platform(void) { return 0; }
 
 static iv_remote_diag_fn diagnostic_fn;
 static void *diagnostic_context;

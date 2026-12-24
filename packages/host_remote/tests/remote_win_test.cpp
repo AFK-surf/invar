@@ -45,6 +45,7 @@ double ivr_event_time(void);
 int ivr_mods(void);
 int ivr_current(void);
 int ivr_window_state(int id);
+int ivr_platform(void);
 void ivr_window_drag(void);
 void ivr_wake_after(double ms);
 void ivr_request_surface(int wid);
@@ -1559,6 +1560,7 @@ int main(void) {
   sink.hit = on_hit;
 
   // 1. a logical surface: no view, sized, asked for, ticked: text and an instance on the wire
+  CHECK(ivr_platform() == 3);
   CHECK(ivr_attach(NULL, 0, 0) == -1);  // not configured yet
   CHECK(iv_remote_configure(&sink, 1) == IV_OK);
   CHECK(!ivr_shader_supported() && !ivr_layer_render_supported() && !ivr_gpu3d_enabled());
