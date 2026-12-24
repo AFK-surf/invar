@@ -91,6 +91,14 @@ static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, 
       dispatch_semaphore_signal(updater_reopen_sem);     \
   } while (0)
 #define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 600.0
+// (LaunchServices records dropped: counted, lsregister never run)
+static NSMutableArray<NSString *> *ls_unregistered;
+#define MB_MAC_UPDATER_LS_UNREGISTER(path)                                 \
+  do {                                                                     \
+    if (!ls_unregistered) ls_unregistered = [NSMutableArray array];        \
+    [ls_unregistered addObject:(path)];                                    \
+  } while (0)
+#define MB_MAC_UPDATER_BUNDLE_ID() @"dev.example.updater-test"
 static void test_terminate(void);
 #define MB_MAC_TERMINATE() test_terminate()
 // (hostapi::relaunch's shell and its quit after it: counted, nothing started, nothing quit)
@@ -370,12 +378,266 @@ int main(void) {
 
     // 1. Startup check: idle/committed spawns nothing and garbage-collects orphaned `stage-*` dirs.
     NSString *stageRoot = update_stage_root(fake_updater_home);
-    NSString *orphanStage = [stageRoot stringByAppendingPathComponent:@"stage-999-orphan"];
+    NSString *orphanStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-1"];
     CHECK([fm createDirectoryAtPath:orphanStage withIntermediateDirectories:YES attributes:nil error:NULL]);
     CHECK(!update_startup_check());
     CHECK(updater_spawn_calls.count == 0);
     CHECK(![fm fileExistsAtPath:orphanStage]);
+    // The updater's directory is kept out of Spotlight's index.
+    CHECK([fm fileExistsAtPath:[stateDir stringByAppendingPathComponent:@".metadata_never_index"]]);
 
+    // 1b. Copies of the app an older updater left as `*.app` (a staged build, the builds swaps replaced) are
+    // unregistered from LaunchServices and removed at an idle start; the one `pending-apply.json` names is kept, and so
+    // is everything not provably the updater's: an app elsewhere under its directory, another app's bundle where a
+    // backup would be, a backup or stage a live process holds, one behind a symlinked root.
+    {
+      void (^bundle)(NSString *, NSString *) = ^(NSString *path, NSString *bid) {
+        CHECK([fm createDirectoryAtPath:[path stringByAppendingPathComponent:@"Contents"]
+            withIntermediateDirectories:YES
+                             attributes:nil
+                                  error:NULL]);
+        CHECK(([@{@"CFBundleIdentifier" : bid, @"CFBundleVersion" : @"1199"}
+            writeToFile:[path stringByAppendingPathComponent:@"Contents/Info.plist"]
+             atomically:YES]));
+      };
+      NSString *own = MB_MAC_UPDATER_BUNDLE_ID();
+      NSString *live = [NSString stringWithFormat:@"%d", (int)getppid()];
+      NSString *legacyStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-2"];
+      NSString *legacyStaged = [legacyStage stringByAppendingPathComponent:@"Target.app"];
+      NSString *legacyBackup = [stateDir stringByAppendingPathComponent:@"backup/1199/backup.app"];
+      NSString *legacyPrev = [stateDir stringByAppendingPathComponent:@"backup-1198-0/prev.app"];
+      NSString *pendingStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-3"];
+      NSString *pendingStaged = [pendingStage stringByAppendingPathComponent:@"Target.app"];
+      NSString *inner = [legacyBackup stringByAppendingPathComponent:@"Contents/Helpers/Nested.app"];
+      NSString *unrelated = [stateDir stringByAppendingPathComponent:@"downloads/Other.app"];
+      NSString *foreign = [stateDir stringByAppendingPathComponent:@"backup/1197/backup.app"];
+      // (a stage another installation is unpacking into: its process runs, and is the one its lease names)
+      NSString *leasedStage = [stageRoot stringByAppendingPathComponent:[NSString stringWithFormat:@"stage-%@-7", live]];
+      NSString *leasedStaged = [leasedStage stringByAppendingPathComponent:@"Target.app"];
+      // (a stage whose PID another process took since: its lease names another start)
+      NSString *staleStage = [stageRoot stringByAppendingPathComponent:[NSString stringWithFormat:@"stage-%@-8", live]];
+      NSString *staleStaged = [staleStage stringByAppendingPathComponent:@"Target.app"];
+      // A stage dir with an unknown file beside an owned bundle: only the owned bundle goes; unknown contents stay.
+      NSString *mixedStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-4"];
+      NSString *mixedStaged = [mixedStage stringByAppendingPathComponent:@"Target.app"];
+      NSString *mixedNote = [mixedStage stringByAppendingPathComponent:@"user-note.txt"];
+      for (NSString *p in @[ legacyStaged, legacyBackup, legacyPrev, pendingStaged, unrelated, leasedStaged, staleStaged, mixedStaged ])
+        bundle(p, own);
+      CHECK([@"keep-me" writeToFile:mixedNote atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+      long long started = update_proc_started(getppid());
+      CHECK(started > 0);
+      CHECK(([[NSString stringWithFormat:@"%@ %lld\n", live, started]
+          writeToFile:[leasedStage stringByAppendingPathComponent:MB_MAC_UPDATER_STAGE_LEASE]
+           atomically:YES
+             encoding:NSUTF8StringEncoding
+                error:NULL]));
+      CHECK(([[NSString stringWithFormat:@"%@ %lld\n", live, started + 1]
+          writeToFile:[staleStage stringByAppendingPathComponent:MB_MAC_UPDATER_STAGE_LEASE]
+           atomically:YES
+             encoding:NSUTF8StringEncoding
+                error:NULL]));
+      bundle(inner, own);
+      bundle(foreign, @"dev.example.someone-else");
+      NSData *pa = [NSJSONSerialization dataWithJSONObject:@{@"stagedPath" : pendingStaged,
+                                                             @"targetPath" : @"/Elsewhere/Other.app",
+                                                             @"build" : @1300}
+                                                   options:0
+                                                     error:NULL];
+      CHECK([pa writeToFile:update_pending_apply_path() atomically:YES]);
+      [fm removeItemAtPath:journalPath error:NULL];
+      [ls_unregistered removeAllObjects];
+      CHECK(!update_startup_check());
+      CHECK(updater_spawn_calls.count == 0);
+      CHECK(![fm fileExistsAtPath:legacyStage]);
+      CHECK(![fm fileExistsAtPath:legacyBackup]);
+      CHECK(![fm fileExistsAtPath:legacyPrev]);
+      CHECK([fm fileExistsAtPath:pendingStaged]);
+      CHECK([fm fileExistsAtPath:unrelated]);
+      CHECK([fm fileExistsAtPath:foreign]);
+      CHECK([fm fileExistsAtPath:leasedStaged]);
+      CHECK(![fm fileExistsAtPath:staleStage]);
+      CHECK(![fm fileExistsAtPath:mixedStaged]);
+      CHECK([fm fileExistsAtPath:mixedNote]);
+      CHECK([ls_unregistered containsObject:legacyStaged]);
+      CHECK([ls_unregistered containsObject:mixedStaged]);
+      CHECK([ls_unregistered containsObject:legacyBackup]);
+      CHECK([ls_unregistered containsObject:legacyPrev]);
+      CHECK(![ls_unregistered containsObject:pendingStaged]);
+      CHECK(![ls_unregistered containsObject:unrelated]);
+      CHECK(![ls_unregistered containsObject:foreign]);
+
+      // An unreadable journal or pending-apply may name what is still needed: nothing is removed by GC or sweep.
+      NSString *again = [stateDir stringByAppendingPathComponent:@"backup/1195/backup.app"];
+      NSString *againStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-5"];
+      NSString *againStaged = [againStage stringByAppendingPathComponent:@"next.bundle"];
+      bundle(again, own);
+      bundle(againStaged, own);
+      CHECK([@"{not json" writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+      CHECK(!update_startup_check());
+      CHECK([fm fileExistsAtPath:again]);
+      CHECK([fm fileExistsAtPath:againStaged]);
+      [fm removeItemAtPath:journalPath error:NULL];
+
+      CHECK([@"{not json" writeToFile:update_pending_apply_path() atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+      CHECK(!update_startup_check());
+      CHECK([fm fileExistsAtPath:again]);
+      CHECK([fm fileExistsAtPath:againStaged]);
+      [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+
+      // A helper holding the updater's lock (a swap of another installation): neither GC nor sweep removes anything.
+      int held = open([stateDir stringByAppendingPathComponent:@"updater.lock"].fileSystemRepresentation, O_RDWR | O_CREAT, 0644);
+      CHECK(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0);
+      // (flock: the cleanup's own open of the lock is another holder, as a helper's is)
+      update_gc_staged(nil, nil);
+      update_sweep_stray_apps(nil);
+      CHECK([fm fileExistsAtPath:again]);
+      CHECK([fm fileExistsAtPath:againStaged]);
+      flock(held, LOCK_UN);
+      close(held);
+
+      // Interrupted unpack with a dead lease (partial bundle before Info.plist is written) is provably updater-owned
+      // and cleaned up whole; an unleased partial bundle without Info.plist is preserved.
+      NSString *partialDeadStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-8"];
+      NSString *partialDeadApp = [partialDeadStage stringByAppendingPathComponent:@"Partial.app/Contents/MacOS"];
+      CHECK([fm createDirectoryAtPath:partialDeadApp withIntermediateDirectories:YES attributes:nil error:NULL]);
+      CHECK(([[NSString stringWithFormat:@"%@ %lld\n", live, started + 1]
+          writeToFile:[partialDeadStage stringByAppendingPathComponent:MB_MAC_UPDATER_STAGE_LEASE]
+           atomically:YES
+             encoding:NSUTF8StringEncoding
+                error:NULL]));
+      NSString *partialUnleasedStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-9"];
+      NSString *partialUnleasedApp = [partialUnleasedStage stringByAppendingPathComponent:@"Unknown.app/Contents/MacOS"];
+      CHECK([fm createDirectoryAtPath:partialUnleasedApp withIntermediateDirectories:YES attributes:nil error:NULL]);
+
+      // Orphaned `prev.bundle` backups (e.g. left when `commit-health` committed and cleared `backupPath` before
+      // `apply-mac` died) are collected on idle startup too.
+      NSString *orphanPrev = [stateDir stringByAppendingPathComponent:@"backup-1197-0/prev.bundle"];
+      NSString *orphanLegacyPrev = [stateDir stringByAppendingPathComponent:@"backup/1196/prev.bundle"];
+      bundle(orphanPrev, own);
+      bundle(orphanLegacyPrev, own);
+
+      // Running from a bundle inside an orphaned stage (with or without a dead lease): cleanup must NEVER delete the
+      // bundle this process is currently running from (`update_home()`).
+      NSString *runningStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-10"];
+      NSString *runningBundle = [runningStage stringByAppendingPathComponent:@"Running.app"];
+      bundle(runningBundle, own);
+      CHECK(([[NSString stringWithFormat:@"%@ %lld\n", live, started + 1]
+          writeToFile:[runningStage stringByAppendingPathComponent:MB_MAC_UPDATER_STAGE_LEASE]
+           atomically:YES
+             encoding:NSUTF8StringEncoding
+                error:NULL]));
+      NSURL *savedHome = fake_updater_home;
+      fake_updater_home = [NSURL fileURLWithPath:runningBundle];
+      [ls_unregistered removeAllObjects];
+      update_gc_staged(nil, nil);
+      update_sweep_stray_apps(nil);
+      CHECK(![fm fileExistsAtPath:partialDeadStage]);
+      CHECK([fm fileExistsAtPath:partialUnleasedApp]);
+      CHECK(![fm fileExistsAtPath:orphanPrev]);
+      CHECK(![fm fileExistsAtPath:orphanLegacyPrev]);
+      CHECK([ls_unregistered containsObject:orphanPrev]);
+      CHECK([ls_unregistered containsObject:orphanLegacyPrev]);
+      CHECK([fm fileExistsAtPath:runningBundle]);
+      fake_updater_home = savedHome;
+      [fm removeItemAtPath:partialUnleasedStage error:NULL];
+      [fm removeItemAtPath:runningStage error:NULL];
+
+      // Another live process running from an orphaned staged or backup bundle: neither GC nor sweep removes it while
+      // running, and both clean up cleanly once that process exits.
+      NSString *busyStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-11"];
+      NSString *busyStageBundle = [busyStage stringByAppendingPathComponent:@"next.bundle"];
+      NSString *busyBackupBundle = [stateDir stringByAppendingPathComponent:@"backup-1197-1/prev.bundle"];
+      bundle(busyStageBundle, own);
+      bundle(busyBackupBundle, own);
+      CHECK(([[NSString stringWithFormat:@"%@ %lld\n", live, started + 1]
+          writeToFile:[busyStage stringByAppendingPathComponent:MB_MAC_UPDATER_STAGE_LEASE]
+           atomically:YES
+             encoding:NSUTF8StringEncoding
+                error:NULL]));
+      NSString *sleeperSrc = [tmpRoot stringByAppendingPathComponent:@"in_use_sleeper.c"];
+      NSString *sleeperStageExe = [busyStageBundle stringByAppendingPathComponent:@"Contents/MacOS/Sleeper"];
+      NSString *sleeperBackupExe = [busyBackupBundle stringByAppendingPathComponent:@"Contents/MacOS/Sleeper"];
+      CHECK([fm createDirectoryAtPath:sleeperStageExe.stringByDeletingLastPathComponent
+          withIntermediateDirectories:YES
+                           attributes:nil
+                                error:NULL]);
+      CHECK([fm createDirectoryAtPath:sleeperBackupExe.stringByDeletingLastPathComponent
+          withIntermediateDirectories:YES
+                           attributes:nil
+                                error:NULL]);
+      CHECK([@"#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n"
+          writeToFile:sleeperSrc
+           atomically:YES
+             encoding:NSUTF8StringEncoding
+                error:NULL]);
+      {
+        NSTask *cc = [NSTask new];
+        cc.launchPath = @"/usr/bin/cc";
+        cc.arguments = @[ @"-o", sleeperStageExe, sleeperSrc ];
+        [cc launch];
+        [cc waitUntilExit];
+        CHECK(cc.terminationStatus == 0);
+        CHECK([fm copyItemAtPath:sleeperStageExe toPath:sleeperBackupExe error:NULL]);
+      }
+      pid_t busyStagePid = 0, busyBackupPid = 0;
+      {
+        char *const argv1[] = {(char *)sleeperStageExe.fileSystemRepresentation, NULL};
+        char *const argv2[] = {(char *)sleeperBackupExe.fileSystemRepresentation, NULL};
+        CHECK(posix_spawn(&busyStagePid, argv1[0], NULL, NULL, argv1, *_NSGetEnviron()) == 0);
+        CHECK(posix_spawn(&busyBackupPid, argv2[0], NULL, NULL, argv2, *_NSGetEnviron()) == 0);
+      }
+      usleep(100 * 1000);
+      update_gc_staged(nil, nil);
+      update_sweep_stray_apps(nil);
+      CHECK([fm fileExistsAtPath:busyStageBundle]);
+      CHECK([fm fileExistsAtPath:busyBackupBundle]);
+      kill(busyStagePid, SIGKILL);
+      kill(busyBackupPid, SIGKILL);
+      waitpid(busyStagePid, NULL, 0);
+      waitpid(busyBackupPid, NULL, 0);
+      update_gc_staged(nil, nil);
+      update_sweep_stray_apps(nil);
+      CHECK(![fm fileExistsAtPath:busyStage]);
+      CHECK(![fm fileExistsAtPath:busyBackupBundle]);
+
+      // The backup root or stage root a symlink (redirected elsewhere): nothing behind either is removed.
+      NSString *elsewhere = [tmpRoot stringByAppendingPathComponent:@"elsewhere"];
+      NSString *behind = [elsewhere stringByAppendingPathComponent:@"1194/backup.app"];
+      bundle(behind, own);
+      NSString *backupRoot = [stateDir stringByAppendingPathComponent:@"backup"];
+      CHECK([fm removeItemAtPath:backupRoot error:NULL]);
+      CHECK([fm createSymbolicLinkAtPath:backupRoot withDestinationPath:elsewhere error:NULL]);
+
+      NSString *elsewhereStage = [tmpRoot stringByAppendingPathComponent:@"elsewhere-stage"];
+      NSString *behindStage = [elsewhereStage stringByAppendingPathComponent:@"stage-2147483647-6/Target.app"];
+      bundle(behindStage, own);
+      CHECK([fm removeItemAtPath:stageRoot error:NULL]);
+      CHECK([fm createSymbolicLinkAtPath:stageRoot withDestinationPath:elsewhereStage error:NULL]);
+
+      CHECK(!update_startup_check());
+      CHECK([fm fileExistsAtPath:behind]);
+      CHECK([fm fileExistsAtPath:behindStage]);
+
+      // Even a symlinked state directory itself is left untouched.
+      NSString *savedStateDir = fake_updater_state_dir;
+      NSString *symStateDir = [tmpRoot stringByAppendingPathComponent:@"state-link"];
+      CHECK([fm createSymbolicLinkAtPath:symStateDir withDestinationPath:savedStateDir error:NULL]);
+      fake_updater_state_dir = symStateDir;
+      CHECK(!update_startup_check());
+      CHECK([fm fileExistsAtPath:behind]);
+      fake_updater_state_dir = savedStateDir;
+      [fm removeItemAtPath:symStateDir error:NULL];
+
+      [fm removeItemAtPath:stageRoot error:NULL];
+      [fm removeItemAtPath:elsewhereStage error:NULL];
+      [fm removeItemAtPath:backupRoot error:NULL];
+      [fm removeItemAtPath:elsewhere error:NULL];
+      [fm removeItemAtPath:[stateDir stringByAppendingPathComponent:@"downloads"] error:NULL];
+      [fm removeItemAtPath:leasedStage error:NULL];
+      [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+      [fm removeItemAtPath:pendingStage error:NULL];
+      [fm createDirectoryAtPath:stageRoot withIntermediateDirectories:YES attributes:nil error:NULL];
+    }
     CHECK([@"{\"phase\":\"committed\",\"currentBuild\":1200,\"trialBuild\":0,\"trialPid\":0}"
         writeToFile:journalPath
          atomically:YES
@@ -391,6 +653,21 @@ int main(void) {
     CHECK([activeTrialJson writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
     CHECK(!update_startup_check());
     CHECK(updater_spawn_calls.count == 0);
+
+    // The same trial with no PID known: left alone while a helper watches it, else handed to `recover` (which writes
+    // this process down as the trial's, so that one that dies is rolled back at the next start).
+    NSString *noPidJson = [activeTrialJson stringByReplacingOccurrencesOfString:[NSString stringWithFormat:@"\"trialPid\":%d", (int)getpid()]
+                                                                     withString:@"\"trialPid\":0"];
+    CHECK([noPidJson writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+    updater_accept_should_reject = YES;
+    int held = open([stateDir stringByAppendingPathComponent:@"updater.lock"].fileSystemRepresentation, O_CREAT | O_RDWR, 0644);
+    CHECK(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0);
+    CHECK(!update_startup_check());
+    CHECK(updater_spawn_calls.count == 0);
+    close(held);
+    CHECK(!update_startup_check());
+    CHECK(updater_spawn_calls.count == 1 && [updater_spawn_calls[0][@"args"][0] isEqualToString:@"recover"]);
+    updater_accept_should_reject = NO;
 
     // Interrupted `swapping`: spawns `recover --caller-pid --reopen 1 --accept-file`; exits cleanly when handoff accepted.
     [updater_spawn_calls removeAllObjects];
@@ -610,16 +887,30 @@ int main(void) {
     CHECK(update_build_from_filename(@"app-beta-12684-arm64-mac.zip") == 12684);
     CHECK(update_build_from_filename(@"custom.zip") == 0);
 
-    // 8. `update_gc_staged` refuses to follow symlinks out of the staging root.
+    // 8. `update_gc_staged` refuses to follow symlinks out of the staging root (put a real matching bundle + dead lease
+    //    behind the symlink so following links would actually delete it and fail the assertion).
     NSString *externalDir = [tmpRoot stringByAppendingPathComponent:@"external-precious"];
+    NSString *externalBundle = [externalDir stringByAppendingPathComponent:@"next.bundle"];
     NSString *externalFile = [externalDir stringByAppendingPathComponent:@"keep.txt"];
-    CHECK([fm createDirectoryAtPath:externalDir withIntermediateDirectories:YES attributes:nil error:NULL]);
+    CHECK([fm createDirectoryAtPath:[externalBundle stringByAppendingPathComponent:@"Contents"]
+        withIntermediateDirectories:YES
+                         attributes:nil
+                              error:NULL]);
+    CHECK(([@{@"CFBundleIdentifier" : (MB_MAC_UPDATER_BUNDLE_ID()), @"CFBundleVersion" : @"1199"}
+        writeToFile:[externalBundle stringByAppendingPathComponent:@"Contents/Info.plist"]
+         atomically:YES]));
+    CHECK([@"2147483647 1\n"
+        writeToFile:[externalDir stringByAppendingPathComponent:MB_MAC_UPDATER_STAGE_LEASE]
+         atomically:YES
+           encoding:NSUTF8StringEncoding
+              error:NULL]);
     CHECK([@"do-not-delete" writeToFile:externalFile atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    NSString *symStage = [stageRoot stringByAppendingPathComponent:@"stage-symlink-escape"];
+    NSString *symStage = [stageRoot stringByAppendingPathComponent:@"stage-42-101"];
     [fm removeItemAtPath:symStage error:NULL];
     CHECK([fm createSymbolicLinkAtPath:symStage withDestinationPath:externalDir error:NULL]);
     update_gc_staged(nil, nil);
     CHECK([fm fileExistsAtPath:externalFile]);
+    CHECK([fm fileExistsAtPath:externalBundle]);
     [fm removeItemAtPath:symStage error:NULL];
 
     // 9. Another installation (different `targetPath`) MUST NOT consume `pending-apply.json` or GC its staged dir.
@@ -630,9 +921,15 @@ int main(void) {
          atomically:YES
            encoding:NSUTF8StringEncoding
               error:NULL]);
-    NSString *otherStageDir = [stageRoot stringByAppendingPathComponent:@"stage-other-install"];
+    NSString *otherStageDir = [stageRoot stringByAppendingPathComponent:@"stage-42-102"];
     NSString *otherStageApp = [otherStageDir stringByAppendingPathComponent:@"Other.app"];
-    CHECK([fm createDirectoryAtPath:otherStageApp withIntermediateDirectories:YES attributes:nil error:NULL]);
+    CHECK([fm createDirectoryAtPath:[otherStageApp stringByAppendingPathComponent:@"Contents"]
+        withIntermediateDirectories:YES
+                         attributes:nil
+                              error:NULL]);
+    CHECK(([@{@"CFBundleIdentifier" : (MB_MAC_UPDATER_BUNDLE_ID()), @"CFBundleVersion" : @"1210"}
+        writeToFile:[otherStageApp stringByAppendingPathComponent:@"Contents/Info.plist"]
+         atomically:YES]));
     NSDictionary *otherPa = @{
       @"stagedPath" : otherStageApp,
       @"targetPath" : [tmpRoot stringByAppendingPathComponent:@"AnotherCopy.app"],
@@ -710,9 +1007,15 @@ int main(void) {
     [updater_spawn_calls removeAllObjects];
     reset_termination();
     updater_reopen_calls = 0;
-    NSString *missStageDir = [stageRoot stringByAppendingPathComponent:@"stage-missing-helper"];
-    NSString *missApp = [missStageDir stringByAppendingPathComponent:@"Miss.app"];
-    CHECK([fm createDirectoryAtPath:missApp withIntermediateDirectories:YES attributes:nil error:NULL]);
+    NSString *missStageDir = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-99"];
+    NSString *missApp = [missStageDir stringByAppendingPathComponent:MB_MAC_UPDATER_STAGED_NAME];
+    CHECK([fm createDirectoryAtPath:[missApp stringByAppendingPathComponent:@"Contents"]
+        withIntermediateDirectories:YES
+                         attributes:nil
+                              error:NULL]);
+    CHECK(([@{@"CFBundleIdentifier" : MB_MAC_UPDATER_BUNDLE_ID(), @"CFBundleVersion" : @"1213"}
+        writeToFile:[missApp stringByAppendingPathComponent:@"Contents/Info.plist"]
+         atomically:YES]));
     update_applying_now = NO;
     update_phase = @"ready";
     update_staged = [NSURL fileURLWithPath:missApp];

@@ -58,6 +58,7 @@ COMMANDS = {
     "linux-host-build": re.compile(r"bash scripts/check-linux-host\.sh\b.*--build-only"),
     "web-shaders": re.compile(r"scripts/check-web-shaders\.mjs\b"),
     "linux-update-kill": re.compile(r"scripts/check-linux-update-kill\.sh\b"),
+    "mac-update-kill": re.compile(r"scripts/check-mac-update-kill\.sh --run\b"),
     "android-static": re.compile(r"scripts/check-android-host\.sh\b"),
     # linux-x86_64's workspace unit tests: disjoint slices (scripts/ci-linux-pkgs.py) and the check of their union.
     "ws-test-linux-pure": re.compile(r"scripts/ci-linux-pkgs\.py --pure\b"),
@@ -97,6 +98,7 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "linux-host": "ci.yml:linux-native",
     "linux-host-build": "ci.yml:linux-native",
     "linux-update-kill": "ci.yml:linux-update-kill",
+    "mac-update-kill": "ci.yml:macos-smoke",
     "android-static": "ci.yml:linux-static-js-java",
     "ws-test-linux-pure": "ci.yml:linux-x86_64",
     "ws-test-linux-stage1": "ci.yml:linux-x86_64",
