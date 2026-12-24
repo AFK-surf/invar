@@ -1965,6 +1965,16 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       (whole, natural, if hm is .Undefined { natural } else if hm is .AtMost { dmin(natural, h) } else { h })
     }
   }
+  // (the most it may be the way it scrolls by what is said of it itself, where nothing round it says a bound)
+  let own_most = fn() -> Double {
+    let st = tree.nodes[me].flex.style
+    let (kind, most) = if across {
+      (st.max_width_kind(), st.max_width_value())
+    } else {
+      (st.max_height_kind(), st.max_height_value())
+    }
+    if kind == flex::LEN_PT { most } else { Double::from_bits(0x7ff0000000000000L) }
+  }
   // (a press in what it holds, down a column that is no page's list (a page's list holds its own: View::scrolls_window),
   // press_stays.pion: what lies over what was pressed (each node before it or before what holds it, down a column), how
   // tall that was then and where it was scrolled to; none once the hand moves it or all the press set off has ended.
@@ -2209,50 +2219,50 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           if !performing && !(if across { wm is .Exactly } else { hm is .Exactly }) {
             adaptive_gen.v = flex::computes()
           }
-          if told || !(hm is .Undefined) {
-            if told {
-              // (what reads them may change what it holds (room kept at its foot for its bar, or for what is tucked
-              // over its top): measured again till it comes out as it was, in this same layout)
-              let mut rounds = 0
-              while measure_reach(held, w, wm, h, hm) {
-                // (what shows of it made again by that: made and measured in turn)
-                (s.fill)(Option::None, Option::None, true)
-                rounds = rounds + 1
-                if rounds > 8 {
-                  halt::saying("View::scrolls: how far it can go changes what it holds and that how far it can go, on and on", loc="scroll.pion:1430:19")
-                }
+          if told {
+            // (what reads them may change what it holds (room kept at its foot for its bar, or for what is tucked
+            // over its top): measured again till it comes out as it was, in this same layout)
+            let mut rounds = 0
+            while measure_reach(held, w, wm, h, hm) {
+              // (what shows of it made again by that: made and measured in turn)
+              (s.fill)(Option::None, Option::None, true)
+              rounds = rounds + 1
+              if rounds > 8 {
+                halt::saying("View::scrolls: how far it can go changes what it holds and that how far it can go, on and on", loc="scroll.pion:1430:19")
               }
-            } else {
-              last_whole.v = sizes(held, w, wm, h, hm).1
             }
-            let (m, most) = if across { (wm, w) } else { (hm, h) }
-            if !performing && !(m is .Exactly) {
-              // (measured by what it holds, within the most it may be: as big as that made it; within the same
-              // compute pass a parent's perform pre-measure can re-measure with a tighter inner_h, which must not
-              // overwrite the outer hugs container's real cap `most`, while still updating `was` for the current width)
-              let gen = flex::computes()
-              let most = if m is .AtMost { most } else { Double::from_bits(0x7ff0000000000000L) }
-              let most = match sized_by.v {
-                Some((g, _, prev_most)) if g == gen && prev_most > most => prev_most
-                _ => most
-              }
-              sized_by.v = Some((gen, dmin(last_whole.v, most), most))
-            } else if performing {
-              // (laid out as big as what it held made it as it was measured, what it holds now another size within the
-              // most it may be: what holds it laid out again by that once all of it is (outside its room, Tree::in_room))
-              match sized_by.v {
-                Some((g, was, most)) => {
-                  sized_by.v = Option::None
-                  let target = dmin(last_whole.v, most)
-                  let cur = if across { w } else { h }
-                  if g == flex::computes() &&
-                  (target - was).abs() > 0.5 &&
-                  (!(m is .Exactly) || (target - cur).abs() > 0.5) {
-                    tree.scroll_spill.push(self.id())
-                  }
+          } else {
+            last_whole.v = sizes(held, w, wm, h, hm).1
+          }
+          let (m, most) = if across { (wm, w) } else { (hm, h) }
+          if !performing && !(m is .Exactly) {
+            // (measured by what it holds, within the most it may be: as big as that made it, and what holds it is given
+            // that whatever it measured it within, no bound at all too (a list in a page that scrolls, its rows come
+            // out otherwise than counted); within the same compute pass a parent's perform pre-measure can re-measure
+            // with a tighter inner_h, which must not overwrite the outer hugs container's real cap `most`, while still
+            // updating `was` for the current width)
+            let gen = flex::computes()
+            let most = if m is .AtMost { most } else { own_most() }
+            let most = match sized_by.v {
+              Some((g, _, prev_most)) if g == gen && prev_most > most => prev_most
+              _ => most
+            }
+            sized_by.v = Some((gen, dmin(last_whole.v, most), most))
+          } else if performing {
+            // (laid out as big as what it held made it as it was measured, what it holds now another size within the
+            // most it may be: what holds it laid out again by that once all of it is (outside its room, Tree::in_room))
+            match sized_by.v {
+              Some((g, was, most)) => {
+                sized_by.v = Option::None
+                let target = dmin(last_whole.v, most)
+                let cur = if across { w } else { h }
+                if g == flex::computes() &&
+                (target - was).abs() > 0.5 &&
+                (!(m is .Exactly) || (target - cur).abs() > 0.5) {
+                  tree.scroll_spill.push(self.id())
                 }
-                Option::None => ()
               }
+              Option::None => ()
             }
           }
         })
