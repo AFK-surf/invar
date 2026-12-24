@@ -4427,21 +4427,6 @@ static int apple_gpu3d_lookup_tex(void *ctx, int32_t tid, mb_gpu3d_host_texture 
 // From any thread: a frame of every window (the app's: mac_app.m, ios_app.m).
 __attribute__((weak)) void mb_host_wake_now(void) {}
 
-// As many pipeline jobs at once as there are cores: each waits on the system's compiler, and one apiece on a global
-// queue would take the threads other work of the app waits for.
-static int apple_gpu3d_spawn(void (*fn)(void *arg), void *arg) {
-  static NSOperationQueue *jobs;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{
-    jobs = [NSOperationQueue new];
-    jobs.name = @"invar.gpu3d.pipelines";
-    jobs.qualityOfService = NSQualityOfServiceUserInitiated;
-    jobs.maxConcurrentOperationCount = MAX(2, (NSInteger)NSProcessInfo.processInfo.activeProcessorCount);
-  });
-  [jobs addOperationWithBlock:^{ fn(arg); }];
-  return 1;
-}
-
 static void apple_gpu3d_say(const char *line) { NSLog(@"%s", line); }
 
 static int apple_gpu3d_ensure_ready(void) {

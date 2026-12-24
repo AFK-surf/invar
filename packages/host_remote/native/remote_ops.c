@@ -612,6 +612,11 @@ bool ivo_import_enabled(void) {
          (ivo_g.caps & IV_CAP_IMPORT) != 0;
 }
 
+// Whether the device compiles pipelines on another thread and says later how each came out.
+static bool takes_late_pipelines(void) {
+  return ivo_gpu3d_enabled() && (ivo_g.g3d_runtime_caps & IV_G3D_CAP_LATE_PIPELINES) != 0;
+}
+
 // ---- Little-endian reads & op classification ----
 
 static uint32_t rd32_le(const uint8_t *p) {
@@ -647,8 +652,12 @@ static bool is_layer_write_op(const iv_op *op, uint32_t *target_layer_out, bool 
   return true;
 }
 
+static bool is_pipeline_def(uint32_t kind) {
+  return kind == IV_OP_G3D_PIPELINE || kind == IV_OP_G3D_PIPELINE_LATE;
+}
+
 static bool is_g3d_upload_op(uint32_t kind) {
-  return kind == IV_OP_G3D_BUFFER || kind == IV_OP_G3D_PIPELINE;
+  return kind == IV_OP_G3D_BUFFER || is_pipeline_def(kind);
 }
 
 static bool is_object_def_op(const iv_op *op, uint32_t *obj_id_out) {
@@ -675,7 +684,7 @@ static size_t op_wire_size(const iv_op *op) {
   if (op->kind == IV_OP_G3D_BUFFER_DROP) return 8U + 4U;
   if (op->kind == IV_OP_G3D_SAMPLER) return 8U + 24U;
   if (op->kind == IV_OP_G3D_SAMPLER_DROP) return 8U + 4U;
-  if (op->kind == IV_OP_G3D_PIPELINE) return 8U + 8U + op->u.g3d_pipeline.length;
+  if (is_pipeline_def(op->kind)) return 8U + 8U + op->u.g3d_pipeline.length;
   if (op->kind == IV_OP_G3D_PIPELINE_DROP) return 8U + 4U;
   if (op->kind == IV_OP_G3D_PASS) return 8U + 20U + op->u.g3d_pass.length;
   if (op->kind == IV_OP_G3D_RESET) return 8U;
@@ -904,7 +913,7 @@ bool ivo_queue_op(const iv_op *op, ivo_blob *source) {
           if (prev->op.kind == IV_OP_G3D_PIPELINE_DROP &&
               prev->op.u.g3d_pipeline_drop.id == op->u.g3d_pipeline_drop.id)
             return true;
-          if (prev->op.kind == IV_OP_G3D_PIPELINE &&
+          if (is_pipeline_def(prev->op.kind) &&
               prev->op.u.g3d_pipeline.id == op->u.g3d_pipeline_drop.id)
             break;
         }
@@ -935,7 +944,7 @@ bool ivo_queue_op(const iv_op *op, ivo_blob *source) {
     item.op.u.mesh_draw.cmds = (const float *)(base + vbytes + ibytes);
   }
   if (op->kind == IV_OP_G3D_BUFFER && source) item.op.u.g3d_buffer.data = source->data;
-  if (op->kind == IV_OP_G3D_PIPELINE && source) item.op.u.g3d_pipeline.data = source->data;
+  if (is_pipeline_def(op->kind) && source) item.op.u.g3d_pipeline.data = source->data;
   if (op->kind == IV_OP_G3D_PASS && source) item.op.u.g3d_pass.data = source->data;
   item.wire_bytes = bytes;
   op_queue_push(&ivo_g.unacked_ops, &item);
@@ -970,15 +979,19 @@ static bool has_active_owed_surface(void) {
 // tick. The device answers an op it has applied before with a fresh report. ui reads the status in any frame.
 static bool awaits_pipeline(void) {
   for (size_t i = 0; i < ivo_g.unacked_ops.count; ++i) {
-    if (ivo_g.unacked_ops.items[i].op.kind == IV_OP_G3D_PIPELINE) return true;
+    if (is_pipeline_def(ivo_g.unacked_ops.items[i].op.kind)) return true;
   }
   return false;
 }
 
+// Whether one is compiling on the device, which can say so only in a report: an embedder that is not told when to take
+// one (iv_gpu_device.wake) takes the next with a frame, and the app may have nothing to draw.
+static bool awaits_late(void) { return ivo_g.g3d_late.count > 0U; }
+
 // Whether a surface that can tick has something to send again. With every surface paused the timer sleeps, until
 // ivo_resume_owed.
 static bool owed_can_send(void) {
-  return has_active_owed_surface() || (awaits_pipeline() && any_active_surface());
+  return has_active_owed_surface() || ((awaits_pipeline() || awaits_late()) && any_active_surface());
 }
 
 static void arm_owed_timer(void) {
@@ -986,7 +999,9 @@ static void arm_owed_timer(void) {
   ivo_g.owed_timer_armed = true;
   ++ivo_g.owed_timer_inflight;
   uint64_t gen = ivo_g.owed_timer_gen;
-  uint32_t shift = ivo_g.owed_idle_fires < 6U ? ivo_g.owed_idle_fires : 6U;
+  // (a compile takes its time and is no sign that reports stopped: asked for at least every 400 ms)
+  uint32_t most = awaits_late() ? 2U : 6U;
+  uint32_t shift = ivo_g.owed_idle_fires < most ? ivo_g.owed_idle_fires : most;
   uint32_t delay_ms = 100U << shift;
   ivo_g.owed_timer_last_delay_ms = delay_ms;
   ivo_host.arm_timer(IVO_TIMER_OWED, (double)delay_ms, gen);
@@ -1024,12 +1039,12 @@ void ivo_timer(int which, uint64_t gen) {
       ivo_g.owed_last_acked_seq = ivo_g.acked_op_seq;
     }
     // (the surface that sent a pipeline may be paused, gone or out of buffers, and so may any other one picked: ask all)
-    bool any = awaits_pipeline();
+    bool any = awaits_pipeline() || awaits_late();
     for (int wid = ivo_host.next_surface(0); wid > 0; wid = ivo_host.next_surface(wid)) {
       if (ivo_host.surface_state(wid) != IVO_SURFACE_ACTIVE) continue;
       if (any || ivo_owed(wid)) ivo_host.schedule_surface(wid);
     }
-    if (ivo_g.unacked_ops.count > 0U) arm_owed_timer();
+    if (ivo_g.unacked_ops.count > 0U || awaits_late()) arm_owed_timer();
   }
 }
 
@@ -1140,6 +1155,7 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
   u32_set_clear(&ivo_g.g3d_failed_buffers);
   u32_set_clear(&ivo_g.g3d_failed_samplers);
   u32_set_clear(&ivo_g.g3d_failed_pipelines);
+  u32_set_clear(&ivo_g.g3d_late);
   for (size_t i = 0; i < ivo_g.shader_programs.count; ++i) {
     ivo_g.shader_programs.items[i].def_seq = 0;
   }
@@ -1186,6 +1202,8 @@ void ivo_configure(uint32_t abi_version, uint32_t shader_lang, uint32_t caps, ui
   u32_set_free(&ivo_g.g3d_failed_buffers);
   u32_set_free(&ivo_g.g3d_failed_samplers);
   u32_set_free(&ivo_g.g3d_failed_pipelines);
+  u32_set_free(&ivo_g.g3d_late);
+  ivo_g.g3d_error = MB_GPU3D_ERR_NONE;
   ivo_g.g3d_live_buffer_bytes = 0U;
   u64_map_free(&ivo_g.g3d_layer_rt_bytes);
   u32_set_free(&ivo_g.g3d_layer_special_target);
@@ -1233,8 +1251,8 @@ void ivo_surface_detached(int wid) { i32_set_remove(&ivo_g.owed_surfaces, wid); 
 bool ivo_owed(int wid) { return ivo_i32_set_has(&ivo_g.owed_surfaces, wid); }
 
 bool ivo_resume_owed(int wid) {
-  if (ivo_g.unacked_ops.count > 0U) arm_owed_timer();
-  return ivo_owed(wid) || awaits_pipeline();
+  if (ivo_g.unacked_ops.count > 0U || awaits_late()) arm_owed_timer();
+  return ivo_owed(wid) || awaits_pipeline() || awaits_late();
 }
 
 // ---- Shader create / destroy ----
@@ -1341,8 +1359,9 @@ static void report_one(const uint8_t *bytes, size_t length) {
     return;
   }
   bool need_reset_event = false;
-  if (ivo_gpu3d_enabled() && rep_g3d_caps != ivo_g.g3d_runtime_caps) {
-    ivo_g.g3d_runtime_caps = rep_g3d_caps;
+  bool new_caps = ((rep_g3d_caps ^ ivo_g.g3d_runtime_caps) & ~(uint32_t)IV_G3D_CAP_LATE_PIPELINES) != 0U;
+  if (ivo_gpu3d_enabled()) ivo_g.g3d_runtime_caps = rep_g3d_caps;
+  if (ivo_gpu3d_enabled() && new_caps) {
     if (ivo_g.next_op_seq > ivo_g.g3d_reset_seq) ivo_g.g3d_reset_seq = ivo_g.next_op_seq;
     need_reset_event = true;
   }
@@ -1426,6 +1445,7 @@ static void report_one(const uint8_t *bytes, size_t length) {
     }
   }
 
+  bool late_settled = false;
   bool any_promoted = false;
   if (acked_batch.count > 0U && ivo_g.blocked_layers.count > 0U) {
     double now = layer_now_ms();
@@ -1565,6 +1585,20 @@ static void report_one(const uint8_t *bytes, size_t length) {
       } else if (!fail_seq || fail_seq > ivo_g.layer_event_seq) {
         need_reset_event = true;
       }
+    } else if (rec_layer == IV_G3D_OBJ_PIPELINE && takes_late_pipelines() &&
+               (reason == IV_OP_G3D_PIPELINE_READY || reason == IV_OP_FAIL_G3D_OBJECT_CONTENT ||
+                reason == IV_OP_FAIL_G3D_OBJECT_INTERNAL)) {
+      // The op was acknowledged by this report or by one before it. If it is not what defined the pipeline last, that one
+      // was dropped, defined again or reset since.
+      uint64_t def_seq = 0U;
+      if (!ivo_u64_map_get(&ivo_g.g3d_pipelines, aux, &def_seq) || (uint32_t)def_seq != seq_lo ||
+          def_seq > ivo_g.acked_op_seq || def_seq <= ivo_g.g3d_reset_seq)
+        continue;
+      if (ivo_u32_set_has(&ivo_g.g3d_late, aux)) late_settled = true;
+      ivo_u32_set_remove(&ivo_g.g3d_late, aux);
+      if (reason == IV_OP_G3D_PIPELINE_READY) continue;
+      ivo_u32_set_add(&ivo_g.g3d_failed_pipelines, aux);
+      if (reason == IV_OP_FAIL_G3D_OBJECT_INTERNAL) need_reset_event = true;
     } else if (reason == IV_OP_FAIL_G3D_OBJECT_CONTENT || reason == IV_OP_FAIL_G3D_OBJECT_INTERNAL) {
       uint32_t obj_kind = rec_layer;
       uint32_t obj_id = aux;
@@ -1719,10 +1753,10 @@ static void report_one(const uint8_t *bytes, size_t length) {
   // A pipeline the app may be waiting for: its status is read as a frame begins, and nothing asks again after this
   // report. So every surface owes a frame, also a paused one, which keeps it until it is resumed: whichever ticks next
   // tells the app, whatever pauses or closes before.
-  for (size_t i = 0; i < acked_batch.count; ++i) {
-    if (acked_batch.items[i].op.kind != IV_OP_G3D_PIPELINE) continue;
+  bool tell = late_settled;
+  for (size_t i = 0; i < acked_batch.count && !tell; ++i) tell = acked_batch.items[i].op.kind == IV_OP_G3D_PIPELINE;
+  if (tell) {
     for (int wid = ivo_host.next_surface(0); wid > 0; wid = ivo_host.next_surface(wid)) ivo_host.schedule_surface(wid);
-    break;
   }
   imports_tell();
 
@@ -2038,6 +2072,13 @@ int ivo_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, in
 
 // ---- GPU 3D ----
 
+// Every call starts out refused for good, until something else is found.
+static bool g3d_queue(const iv_op *op, ivo_blob *source) {
+  if (ivo_queue_op(op, source)) return true;
+  if (iv_wire_op_check(op) == IV_OK) ivo_g.g3d_error = MB_GPU3D_ERR_FULL;
+  return false;
+}
+
 static bool g3d_enqueue_buffer_chunks(uint32_t id, uint32_t usage, const uint8_t *data, uint32_t total_len) {
   size_t n_chunks = ((size_t)total_len + IV_G3D_CHUNK_MAX - 1U) / IV_G3D_CHUNK_MAX;
   size_t total_wire = n_chunks * (8U + 20U) + (size_t)total_len;
@@ -2046,8 +2087,10 @@ static bool g3d_enqueue_buffer_chunks(uint32_t id, uint32_t usage, const uint8_t
       ivo_g.unacked_op_bytes >= (size_t)IVO_MAX_QUEUED_OP_BYTES ||
       total_wire > (size_t)IVO_MAX_QUEUED_OP_BYTES - ivo_g.unacked_op_bytes ||
       ivo_g.unacked_g3d_upload_bytes >= (size_t)IVO_MAX_QUEUED_G3D_UPLOAD_BYTES ||
-      total_wire > (size_t)IVO_MAX_QUEUED_G3D_UPLOAD_BYTES - ivo_g.unacked_g3d_upload_bytes)
+      total_wire > (size_t)IVO_MAX_QUEUED_G3D_UPLOAD_BYTES - ivo_g.unacked_g3d_upload_bytes) {
+    ivo_g.g3d_error = MB_GPU3D_ERR_FULL;
     return false;
+  }
   ivo_blob *stack_chunks[32];
   ivo_blob **chunks = n_chunks <= 32U ? stack_chunks : (ivo_blob **)ivo_alloc_bookkeeping(n_chunks * sizeof(ivo_blob *));
   size_t built = 0U;
@@ -2078,7 +2121,7 @@ static bool g3d_enqueue_buffer_chunks(uint32_t id, uint32_t usage, const uint8_t
             .data = cd->data,
         },
     };
-    if (ok && !ivo_queue_op(&op, cd)) ok = false;
+    if (ok && !g3d_queue(&op, cd)) ok = false;
     ivo_blob_release(cd);
     off += clen;
   }
@@ -2090,7 +2133,12 @@ int ivo_gpu3d_caps(void) {
   return ivo_gpu3d_enabled() ? (int)ivo_g.g3d_runtime_caps : 0;
 }
 
+int ivo_gpu3d_last_error(void) { return takes_late_pipelines() ? ivo_g.g3d_error : MB_GPU3D_ERR_NONE; }
+
+void ivo_gpu3d_refused(void) { ivo_g.g3d_error = MB_GPU3D_ERR_INVALID; }
+
 int ivo_gpu3d_buffer_create(int wid, int id, int usage, const uint8_t *data, int len) {
+  ivo_gpu3d_refused();
   if (!ivo_gpu3d_enabled() || id <= 0 || usage < 0 || usage > 3 || !data || len <= 0 || len > IV_G3D_BUFFER_MAX)
     return 0;
   if ((usage == 1 && (len % 2) != 0) || (usage == 2 && (len % 4) != 0)) return 0;
@@ -2118,6 +2166,7 @@ int ivo_gpu3d_buffer_create(int wid, int id, int usage, const uint8_t *data, int
 }
 
 int ivo_gpu3d_buffer_update(int wid, int id, int offset, const uint8_t *data, int len) {
+  ivo_gpu3d_refused();
   if (!ivo_gpu3d_enabled() || id <= 0 || offset < 0 || !data || len <= 0) return 0;
   uint32_t bid = (uint32_t)id;
   ivo_g3d_buffer *info = ivo_g3d_buffer_find(&ivo_g.g3d_buffers, bid);
@@ -2130,8 +2179,10 @@ int ivo_gpu3d_buffer_update(int wid, int id, int offset, const uint8_t *data, in
       ivo_g.unacked_op_bytes >= (size_t)IVO_MAX_QUEUED_OP_BYTES ||
       total_wire > (size_t)IVO_MAX_QUEUED_OP_BYTES - ivo_g.unacked_op_bytes ||
       ivo_g.unacked_g3d_upload_bytes >= (size_t)IVO_MAX_QUEUED_G3D_UPLOAD_BYTES ||
-      total_wire > (size_t)IVO_MAX_QUEUED_G3D_UPLOAD_BYTES - ivo_g.unacked_g3d_upload_bytes)
+      total_wire > (size_t)IVO_MAX_QUEUED_G3D_UPLOAD_BYTES - ivo_g.unacked_g3d_upload_bytes) {
+    ivo_g.g3d_error = MB_GPU3D_ERR_FULL;
     return 0;
+  }
   ivo_blob *next_shadow = ivo_blob_new(info->shadow->data, info->shadow->len);
   if (!next_shadow) return 0;
   memcpy(next_shadow->data + (size_t)offset, data, (size_t)len);
@@ -2159,6 +2210,7 @@ void ivo_gpu3d_buffer_destroy(int wid, int id) {
 }
 
 int ivo_gpu3d_sampler_create(int wid, int id, int wrap_s, int wrap_t, int mag_f, int min_f, int cmp_f) {
+  ivo_gpu3d_refused();
   if (!ivo_gpu3d_enabled() || id <= 0 || wrap_s < 0 || wrap_s > 2 || wrap_t < 0 || wrap_t > 2 ||
       mag_f < 0 || mag_f > 5 || min_f < 0 || min_f > 5 || cmp_f < 0 || cmp_f > 8)
     return 0;
@@ -2176,7 +2228,7 @@ int ivo_gpu3d_sampler_create(int wid, int id, int wrap_s, int wrap_t, int mag_f,
           .cmp_f = (uint32_t)cmp_f,
       },
   };
-  if (!ivo_queue_op(&op, NULL)) return 0;
+  if (!g3d_queue(&op, NULL)) return 0;
   ivo_u32_set_add(&ivo_g.g3d_samplers, sid);
   ivo_u32_set_remove(&ivo_g.g3d_failed_samplers, sid);
   ivo_host.schedule_any(wid);
@@ -2194,22 +2246,25 @@ void ivo_gpu3d_sampler_destroy(int wid, int id) {
 }
 
 int ivo_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len) {
+  ivo_gpu3d_refused();
   if (!ivo_gpu3d_enabled() || id <= 0 || !desc || desc_len <= 0 || desc_len > IV_G3D_PIPELINE_MAX) return 0;
   uint32_t pid = (uint32_t)id;
   if (!ivo_u64_map_get(&ivo_g.g3d_pipelines, pid, NULL) && ivo_g.g3d_pipelines.count >= (size_t)IV_MAX_G3D_PIPELINES)
     return 0;
   ivo_blob *blob = ivo_blob_new(desc, (size_t)desc_len);
   if (!blob) return 0;
+  bool late = takes_late_pipelines();
   iv_op op = {
-      .kind = IV_OP_G3D_PIPELINE,
+      .kind = late ? IV_OP_G3D_PIPELINE_LATE : IV_OP_G3D_PIPELINE,
       .u.g3d_pipeline = {.id = pid, .length = (uint32_t)desc_len, .data = blob->data},
   };
-  if (!ivo_queue_op(&op, blob)) {
+  if (!g3d_queue(&op, blob)) {
     ivo_blob_release(blob);
     return 0;
   }
   ivo_blob_release(blob);
   u64_map_set(&ivo_g.g3d_pipelines, pid, ivo_g.next_op_seq);
+  if (late) ivo_u32_set_add(&ivo_g.g3d_late, pid);
   ivo_u32_set_remove(&ivo_g.g3d_failed_pipelines, pid);
   ivo_host.schedule_any(wid);
   owe_pipeline();
@@ -2222,6 +2277,7 @@ void ivo_gpu3d_pipeline_destroy(int wid, int id) {
   ivo_u32_set_remove(&ivo_g.g3d_failed_pipelines, pid);
   if (!ivo_u64_map_get(&ivo_g.g3d_pipelines, pid, NULL)) return;
   u64_map_remove(&ivo_g.g3d_pipelines, pid);
+  ivo_u32_set_remove(&ivo_g.g3d_late, pid);
   iv_op drop = {.kind = IV_OP_G3D_PIPELINE_DROP, .u.g3d_pipeline_drop = {.id = pid}};
   if (ivo_queue_op(&drop, NULL)) ivo_host.schedule_any(wid);
 }
@@ -2230,15 +2286,17 @@ int ivo_gpu3d_pipeline_status(int id) {
   uint64_t def_seq = 0U;
   if (id <= 0 || !ivo_u64_map_get(&ivo_g.g3d_pipelines, (uint32_t)id, &def_seq)) return IVO_G3D_PIPELINE_FAILED;
   // (a reset asked for always comes, at once or by its timer, and ends the handle: the app is told of that alone)
-  if (def_seq > ivo_g.acked_op_seq || def_seq <= ivo_g.g3d_ending_seq) return IVO_G3D_PIPELINE_PENDING;
+  if (def_seq > ivo_g.acked_op_seq || def_seq <= ivo_g.g3d_ending_seq || ivo_u32_set_has(&ivo_g.g3d_late, (uint32_t)id))
+    return IVO_G3D_PIPELINE_PENDING;
   return ivo_u32_set_has(&ivo_g.g3d_failed_pipelines, (uint32_t)id) ? IVO_G3D_PIPELINE_FAILED : IVO_G3D_PIPELINE_READY;
 }
 
+// `ctx`: a bool, set when the pass uses a pipeline that is still compiling.
 static int guest_g3d_pass_scan_cb(void *ctx, int kind, int32_t id) {
-  (void)ctx;
   if (id <= 0) return 0;
   uint32_t uid = (uint32_t)id;
   if (kind == MB_GPU3D_SCAN_PIPELINE) {
+    if (ivo_u32_set_has(&ivo_g.g3d_late, uid)) *(bool *)ctx = true;
     return ivo_u64_map_get(&ivo_g.g3d_pipelines, uid, NULL) && !ivo_u32_set_has(&ivo_g.g3d_failed_pipelines, uid);
   }
   if (kind == MB_GPU3D_SCAN_BUFFER) {
@@ -2256,6 +2314,7 @@ static int guest_g3d_pass_scan_cb(void *ctx, int kind, int32_t id) {
 
 int ivo_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
                        const uint8_t *pass_bytes, int pass_len) {
+  ivo_gpu3d_refused();
   if (!ivo_gpu3d_enabled() || target_layer_id <= 0 || target_layer_id > (int)(0xffffffU - IV_LAYER_TEX_BASE) ||
       phys_w <= 0 || phys_w > IV_MAX_SIDE || phys_h <= 0 || phys_h > IV_MAX_SIDE ||
       !pass_bytes || pass_len <= 0 || pass_len > IV_G3D_PASS_MAX)
@@ -2282,10 +2341,16 @@ int ivo_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int
   if (other_rt > (size_t)IV_GPU3D_RT_LIVE_BYTES || new_rt > (uint64_t)((size_t)IV_GPU3D_RT_LIVE_BYTES - other_rt))
     return 0;
   int has_cc = 0;
+  bool compiling = false;
   if (!mb_gpu3d_pass_scan(pass_bytes, (int64_t)pass_len, phys_w, phys_h,
                           depth_fmt, samples, (int32_t)(IV_LAYER_TEX_BASE + lid),
-                          &has_cc, guest_g3d_pass_scan_cb, NULL))
+                          &has_cc, guest_g3d_pass_scan_cb, &compiling))
     return 0;
+  if (compiling) {
+    // (nothing else against it)
+    ivo_g.g3d_error = MB_GPU3D_ERR_NONE;
+    return 0;
+  }
   ivo_blob *blob = ivo_blob_new(pass_bytes, (size_t)pass_len);
   if (!blob) return 0;
   iv_op op = {
@@ -2299,7 +2364,7 @@ int ivo_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int
           .data = blob->data,
       },
   };
-  if (!ivo_queue_op(&op, blob)) {
+  if (!g3d_queue(&op, blob)) {
     ivo_blob_release(blob);
     return 0;
   }
@@ -2327,6 +2392,7 @@ void ivo_gpu3d_reset(int wid) {
   u32_set_clear(&ivo_g.g3d_failed_buffers);
   u32_set_clear(&ivo_g.g3d_failed_samplers);
   u32_set_clear(&ivo_g.g3d_failed_pipelines);
+  u32_set_clear(&ivo_g.g3d_late);
   iv_op op = {.kind = IV_OP_G3D_RESET};
   if (ivo_queue_op(&op, NULL)) {
     if (ivo_g.next_op_seq > ivo_g.g3d_reset_seq) ivo_g.g3d_reset_seq = ivo_g.next_op_seq;
@@ -2475,5 +2541,7 @@ void ivo_sent(ivo_present_batch *batch, uint32_t sent_ops, int wid) {
     ivo_mark_owed(wid);
   } else {
     i32_set_remove(&ivo_g.owed_surfaces, wid);
+    // (no op is owed for these, only the next frame: not marked, which would have it drawn whole)
+    if (awaits_late()) arm_owed_timer();
   }
 }

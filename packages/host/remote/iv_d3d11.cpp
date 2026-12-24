@@ -14,10 +14,12 @@
 #define mb_host_group_way iv_d3d11_group_way
 #define mb_host_self_drive iv_d3d11_self_drive
 #include "../native/gpu3d_exec.h"
+#include "../native/win_gpu3d_jobs.h"
 #include "../native/win_d3d_core.h"
 #include "../native/win_d3d_custom.h"
 #include "../native/win_d3d_mesh.h"
 #include "../native/win_d3d_passes.h"
+#include "iv_g3d_late.h"
 #undef mb_host_groups_here
 #undef mb_host_group_drop
 #undef mb_host_group_set
@@ -178,6 +180,7 @@ struct iv_gpu {
   mb_gpu3d_host_api g3d_api;
   mb_gpu3d_exec g3d_exec;
   int g3d_ready;
+  iv_late g3d_late;
   int64_t g3d_last_rc;
   size_t g3d_live_buf_bytes, g3d_staging_bytes;
   IvG3dBuf g3d_bufs[IV_MAX_G3D_BUFFERS];
@@ -739,9 +742,10 @@ static int g3d_rc_is_lost(iv_gpu *g) {
 }
 
 extern "C" iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
+  if (iv_in_wake) return IV_BUSY;
   if (!d || !out || d->struct_size < offsetof(iv_gpu_device, gpu3d_api) || !d->epoch) return IV_INVALID;
   uint64_t live_bytes = IV_GPU_LIVE_BYTES;
-  if (d->struct_size >= sizeof(*d) && d->live_bytes != 0) {
+  if (d->struct_size >= offsetof(iv_gpu_device, live_bytes) + sizeof(d->live_bytes) && d->live_bytes != 0) {
     if (d->live_bytes < (uint64_t)IV_GPU_LIVE_BYTES || d->live_bytes > (uint64_t)IV_GPU_LIVE_BYTES_MAX)
       return IV_INVALID;
     live_bytes = d->live_bytes;
@@ -842,6 +846,12 @@ extern "C" iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
         if (FAILED(dev->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &msaa_q)) || msaa_q == 0) {
           masked &= ~(uint32_t)MB_GPU3D_CAP_MSAA_4X;
         }
+        if ((masked & MB_GPU3D_CAP_SUPPORTED) &&
+            iv_late_begin(&g->g3d_late, raw_api, &g->g3d_exec, win_gpu3d_spawn)) {
+          masked |= (uint32_t)IV_G3D_CAP_LATE_PIPELINES;
+          if (d->struct_size >= offsetof(iv_gpu_device, wake_ctx) + sizeof(d->wake_ctx) && d->wake)
+            iv_wake_begin(g, d->wake, d->wake_ctx);
+        }
         g->gpu3d_caps = masked;
       }
     }
@@ -855,6 +865,7 @@ extern "C" uint32_t iv_gpu_gpu3d_caps(const iv_gpu *gpu) {
 }
 
 extern "C" iv_result iv_gpu_bind(iv_gpu *g, uint32_t surface, uint64_t generation) {
+  if (iv_in_wake) return IV_BUSY;
   if (!g || !surface || !generation) return IV_INVALID;
   IvSurface *s = find_surface(g, surface);
   if (s) {
@@ -873,6 +884,7 @@ extern "C" iv_result iv_gpu_bind(iv_gpu *g, uint32_t surface, uint64_t generatio
 }
 
 extern "C" iv_result iv_gpu_unbind(iv_gpu *g, uint32_t surface, uint64_t generation) {
+  if (iv_in_wake) return IV_BUSY;
   IvSurface *s = find_surface(g, surface);
   if (!s || generation != s->base.generation) return IV_STALE;
   if (busy(s)) return IV_NO_SPACE;
@@ -882,6 +894,7 @@ extern "C" iv_result iv_gpu_unbind(iv_gpu *g, uint32_t surface, uint64_t generat
 }
 
 extern "C" iv_result iv_gpu_destroy(iv_gpu *g) {
+  if (iv_in_wake) return IV_BUSY;
   if (!g) return IV_INVALID;
   // (on a lost device nothing it held is read again: the leases let go of with what they hold)
   int lost = device_removed(g);
@@ -892,8 +905,10 @@ extern "C" iv_result iv_gpu_destroy(iv_gpu *g) {
       if (!lost) return IV_NO_SPACE;
       slot_release(g, slot);
     }
+  iv_wake_end(g);
   for (int i = 0; i < IV_D3D11_SURFACES; ++i) reset_surface(g, &g->surfaces[i]);
   if (g->g3d_ready) {
+    iv_late_clear(&g->g3d_late);
     mb_gpu3d_exec_clear(&g->g3d_exec);
     mb_gpu3d_exec_reset(&g->g3d_exec);
     g->g3d_ready = 0;
@@ -2297,13 +2312,13 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
       if (missing_input) record_op_failure(g, IV_OP_FAIL_LAYER_INPUT_MISSING, seq_lo, md->layer, 0);
       g->ops_applied = seq;
       applied_any = 1;
-    } else if (op.kind >= IV_OP_G3D_BUFFER && op.kind <= IV_OP_G3D_RESET) {
+    } else if (iv_op_is_g3d(op.kind)) {
       if (!g->g3d_ready) {
         if (op.kind == IV_OP_G3D_BUFFER) {
           record_op_failure(g, IV_OP_FAIL_G3D_OBJECT_CONTENT, seq_lo, IV_G3D_OBJ_BUFFER, op.u.g3d_buffer.id);
         } else if (op.kind == IV_OP_G3D_SAMPLER) {
           record_op_failure(g, IV_OP_FAIL_G3D_OBJECT_CONTENT, seq_lo, IV_G3D_OBJ_SAMPLER, op.u.g3d_sampler.id);
-        } else if (op.kind == IV_OP_G3D_PIPELINE) {
+        } else if (op.kind == IV_OP_G3D_PIPELINE || op.kind == IV_OP_G3D_PIPELINE_LATE) {
           record_op_failure(g, IV_OP_FAIL_G3D_OBJECT_CONTENT, seq_lo, IV_G3D_OBJ_PIPELINE, op.u.g3d_pipeline.id);
         } else if (op.kind == IV_OP_G3D_PASS) {
           if (layer_drop(g, op.u.g3d_pass.layer)) *layer_mutated = 1;
@@ -2428,7 +2443,8 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
         mb_gpu3d_exec_sampler_destroy(&g->g3d_exec, (int32_t)op.u.g3d_sampler_drop.id);
         g->ops_applied = seq;
         applied_any = 1;
-      } else if (op.kind == IV_OP_G3D_PIPELINE) {
+      } else if (op.kind == IV_OP_G3D_PIPELINE || op.kind == IV_OP_G3D_PIPELINE_LATE) {
+        const int late = op.kind == IV_OP_G3D_PIPELINE_LATE;
         uint32_t pid = op.u.g3d_pipeline.id;
         uint32_t plen = op.u.g3d_pipeline.length;
         const uint8_t *pdata = op.u.g3d_pipeline.data_wire;
@@ -2436,10 +2452,33 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
         IvG3dPipe *cached = g3d_table_find(g->g3d_pipes, g->n_g3d_pipes, pid, NULL);
         if (cur_h > 0 && cached && cached->handle == cur_h && cached->len == plen &&
             memcmp(cached->desc, pdata, plen) == 0) {
+          if (late) record_op_failure(g, IV_OP_G3D_PIPELINE_READY, seq_lo, IV_G3D_OBJ_PIPELINE, pid);
           g->ops_applied = seq;
           applied_any = 1;
           continue;
         }
+        if (late) {
+          mb_gpu3d_exec_pipeline_destroy(&g->g3d_exec, (int32_t)pid);
+          g3d_pipe_drop_desc(g, pid);
+          int ok = 0;
+          g->g3d_late.rc = 0;
+          if (g->g3d_late.real && g->g3d_exec.pipelines.count + g->g3d_late.n -
+                  (iv_late_find(&g->g3d_late, pid) != NULL) < IV_MAX_G3D_PIPELINES) {
+            ok = iv_late_define(&g->g3d_late, pid, seq, pdata, plen);
+          }
+          if (!ok) {
+            iv_late_drop(&g->g3d_late, pid);
+            g->g3d_last_rc = g->g3d_late.rc;
+            if (g3d_rc_is_lost(g)) return IV_DEVICE_LOST;
+            record_op_failure(g, g3d_rc_is_content(g->g3d_late.rc) ? IV_OP_FAIL_G3D_OBJECT_CONTENT
+                                                                   : IV_OP_FAIL_G3D_OBJECT_INTERNAL,
+                              seq_lo, IV_G3D_OBJ_PIPELINE, pid);
+          }
+          g->ops_applied = seq;
+          applied_any = 1;
+          continue;
+        }
+        iv_late_drop(&g->g3d_late, pid);
         if (compiles + (unsigned)IV_G3D_PIPELINE_COMPILE_UNITS > IV_MAX_COMPILE_PER_PACKET) {
           *quota_stopped = 1;
           break;
@@ -2465,6 +2504,7 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
         applied_any = 1;
       } else if (op.kind == IV_OP_G3D_PIPELINE_DROP) {
         uint32_t pid = op.u.g3d_pipeline_drop.id;
+        iv_late_drop(&g->g3d_late, pid);
         mb_gpu3d_exec_pipeline_destroy(&g->g3d_exec, (int32_t)pid);
         g3d_pipe_drop_desc(g, pid);
         g->ops_applied = seq;
@@ -2622,6 +2662,7 @@ static iv_result exec_ops(iv_gpu *g, IvSurface *s, const iv_frame *f, const IvLe
         applied_any = 1;
       } else if (op.kind == IV_OP_G3D_RESET) {
         g3d_stage_clear_all(g);
+        iv_late_clear(&g->g3d_late);
         mb_gpu3d_exec_clear(&g->g3d_exec);
         g->g3d_live_buf_bytes = 0;
         g->n_g3d_bufs = 0;
@@ -2833,6 +2874,7 @@ static iv_result encode(iv_gpu *g, IvSurface *s, IvSlot *slot, const iv_gpu_pass
 
 extern "C" iv_result iv_gpu_encode(iv_gpu *g, const iv_gpu_pass *pass, const uint8_t *packet, size_t length,
                                    iv_gpu_lease *out) {
+  if (iv_in_wake) return IV_BUSY;
   if (!g || !pass || pass->struct_size < offsetof(iv_gpu_pass, import_count) || !packet || !out ||
       pass->slot >= IV_SLOTS)
     return IV_INVALID;
@@ -2872,8 +2914,32 @@ extern "C" iv_result iv_gpu_encode(iv_gpu *g, const iv_gpu_pass *pass, const uin
   return result;
 }
 
+// Takes in the pipelines compiled since.
+static void g3d_late_arrive(iv_gpu *g) {
+  uint32_t at = 0;
+  iv_late_result done;
+  while (!g->lost && iv_late_next(&g->g3d_late, &at, g->ops_applied, &done)) {
+    uint32_t reason = g3d_rc_is_content(done.rc) ? IV_OP_FAIL_G3D_OBJECT_CONTENT : IV_OP_FAIL_G3D_OBJECT_INTERNAL;
+    if (done.handle > 0) {
+      if (mb_gpu3d_map_set(&g->g3d_exec.pipelines, (int32_t)done.id, done.handle, NULL)) {
+        reason = IV_OP_G3D_PIPELINE_READY;
+        g3d_pipe_store_desc(g, done.id, done.handle, done.desc, done.len);
+      } else {
+        g->g3d_real_api->pipeline_destroy(g->g3d_exec.dev, done.handle);
+      }
+    }
+    free(done.desc);
+    // (the device lost, which the next iv_gpu_encode says: no failure of the pipeline)
+    g->g3d_last_rc = done.rc;
+    if (done.handle <= 0 && g3d_rc_is_lost(g)) return;
+    record_op_failure(g, reason, (uint32_t)done.seq, IV_G3D_OBJ_PIPELINE, done.id);
+  }
+}
+
 extern "C" size_t iv_gpu_take_report(iv_gpu *g, uint8_t *dst, size_t capacity) {
+  if (iv_in_wake) return 0;
   if (!g || !dst || capacity < IV_REPORT_HEADER_BYTES) return 0;
+  g3d_late_arrive(g);
   uint32_t count = g->n_fails;
   if (!g->report_dirty && !g->report_overflow && !count && g->ops_applied == g->last_reported_ops) return 0;
   size_t max_fit = (capacity - IV_REPORT_HEADER_BYTES) / IV_REPORT_RECORD_BYTES;
@@ -2906,6 +2972,7 @@ extern "C" size_t iv_gpu_take_report(iv_gpu *g, uint8_t *dst, size_t capacity) {
 }
 
 extern "C" iv_result iv_gpu_retire(iv_gpu *g, const iv_gpu_lease *lease) {
+  if (iv_in_wake) return IV_BUSY;
   if (!lease || lease->slot >= IV_SLOTS) return IV_INVALID;
   IvSurface *s = find_surface(g, lease->surface);
   if (!s || g->epoch != lease->epoch || s->base.generation != lease->generation) return IV_STALE;
@@ -2916,6 +2983,7 @@ extern "C" iv_result iv_gpu_retire(iv_gpu *g, const iv_gpu_lease *lease) {
 }
 
 extern "C" int iv_gpu_settling(iv_gpu *g, uint32_t surface) {
+  if (iv_in_wake) return 0;
   IvSurface *s = find_surface(g, surface);
   return s && s->state.ad_settling ? 1 : 0;
 }

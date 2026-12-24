@@ -563,6 +563,8 @@ int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int
   return ivo_gpu3d_pass_run(wid, target_layer_id, phys_w, phys_h, flags, pass_bytes, pass_len);
 }
 void ivr_gpu3d_reset(int wid) { ivo_gpu3d_reset(wid); }
+int ivr_gpu3d_last_error(void) { return ivo_gpu3d_last_error(); }
+void ivr_gpu3d_refused(void) { ivo_gpu3d_refused(); }
 
 static void demote_op_seq_unreferenced(IVSurface *s, const iv_op *ops, uint32_t op_count, float max_img,
                                        uint32_t backdrop, uint64_t op_seq, uint64_t dropped_op_seq) {

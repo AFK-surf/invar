@@ -24,6 +24,7 @@ static inline id checked_encoder(id encoder) {
 #define MB_REMOTE_UPLOAD 1
 #define MB_CORE_TEXTURE(td) intermediate(td)
 #import "../native/apple_metal_core.h"
+#include "iv_g3d_late.h"
 
 _Static_assert(IV_INSTANCE_FLOATS == MB_INST && MB_GROUP_INST == MB_INST, "instance layout");
 _Static_assert(IV_LAYER_TEX_BASE == MB_LAYER_TEX, "layer texture base");
@@ -176,6 +177,7 @@ struct iv_gpu {
   mb_gpu3d_host_api g3d_wrapped_api;
   mb_gpu3d_exec g3d_exec;
   BOOL g3d_ready;
+  iv_late g3d_late;
   int64_t g3d_last_rc;
   IVG3dTx *g3d_active_tx;
   size_t g3d_live_buf_bytes;
@@ -238,6 +240,7 @@ static void clear_service_gpu_objects(iv_gpu *gpu) {
     // All slots are retired before destroy; pending_destroy must be empty before closing device.
     assert(gpu->g3d_pending_destroy_bytes == 0);
     gpu->g3d_active_tx = nil;
+    iv_late_clear(&gpu->g3d_late);
     mb_gpu3d_exec_clear(&gpu->g3d_exec);
     mb_gpu3d_exec_reset(&gpu->g3d_exec);
     gpu->g3d_ready = NO;
@@ -431,6 +434,7 @@ static BOOL g3d_rc_is_content(int64_t rc) {
 }
 
 iv_result iv_gpu_bind(iv_gpu *gpu, uint32_t surface, uint64_t generation) {
+  if (iv_in_wake) return IV_BUSY;
   if (!gpu || gpu != service || !surface || !generation) return IV_INVALID;
   IVSurface *s = find_surface(gpu, surface);
   if (s) {
@@ -452,6 +456,7 @@ iv_result iv_gpu_bind(iv_gpu *gpu, uint32_t surface, uint64_t generation) {
 }
 
 iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation) {
+  if (iv_in_wake) return IV_BUSY;
   IVSurface *s = find_surface(gpu, surface);
   if (!s || generation != s->base.generation) return IV_STALE;
   if (busy(s)) return IV_NO_SPACE;
@@ -461,9 +466,11 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation) {
 }
 
 iv_result iv_gpu_destroy(iv_gpu *gpu) {
+  if (iv_in_wake) return IV_BUSY;
   if (!gpu || gpu != service) return IV_INVALID;
   for (int i = 0; i < MB_WINS; ++i)
     if (busy(&gpu->surfaces[i])) return IV_NO_SPACE;
+  iv_wake_end(gpu);
   for (int i = 0; i < MB_WINS; ++i) {
     reset_surface(&gpu->surfaces[i]);
     for (int j = 0; j < MB_AD_RB_N; ++j) {
@@ -500,6 +507,7 @@ iv_result iv_gpu_destroy(iv_gpu *gpu) {
 }
 
 iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
+  if (iv_in_wake) return IV_BUSY;
   if (!d || !out || d->struct_size < offsetof(iv_gpu_device, gpu3d_api) || !d->epoch) return IV_INVALID;
   uint64_t live_bytes = IV_GPU_LIVE_BYTES;
   if (d->struct_size >= offsetof(iv_gpu_device, live_bytes) + sizeof(d->live_bytes) && d->live_bytes != 0) {
@@ -583,6 +591,12 @@ iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
         service->gpu3d_caps = raw_caps & (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_MSAA_4X |
                                                     MB_GPU3D_CAP_FLOAT_TARGETS | MB_GPU3D_CAP_FLOAT_MSAA |
                                                     MB_GPU3D_CAP_BGRA8_TARGETS);
+        if ((service->gpu3d_caps & MB_GPU3D_CAP_SUPPORTED) &&
+            iv_late_begin(&service->g3d_late, raw_api, &service->g3d_exec, apple_gpu3d_spawn)) {
+          service->gpu3d_caps |= IV_G3D_CAP_LATE_PIPELINES;
+          if (d->struct_size >= offsetof(iv_gpu_device, wake_ctx) + sizeof(d->wake_ctx) && d->wake)
+            iv_wake_begin(service, d->wake, d->wake_ctx);
+        }
       }
     }
   }
@@ -739,13 +753,15 @@ static void record_op_failure(NSMutableArray<IVOpFailure *> *out, iv_op_fail_rea
   [out addObject:f];
 }
 
+static void report_record(iv_gpu *gpu, IVOpFailure *fail) {
+  ++gpu->fail_total;
+  if (gpu->report_fails.count < IV_REPORT_MAX_RECORDS) [gpu->report_fails addObject:fail];
+  else gpu->report_overflow = YES;
+}
+
 static void flush_slot_report(iv_gpu *gpu, IVSlot *slot) {
   if (slot->pending_fails.count) {
-    for (IVOpFailure *fail in slot->pending_fails) {
-      ++gpu->fail_total;
-      if (gpu->report_fails.count < IV_REPORT_MAX_RECORDS) [gpu->report_fails addObject:fail];
-      else gpu->report_overflow = YES;
-    }
+    for (IVOpFailure *fail in slot->pending_fails) report_record(gpu, fail);
     slot->pending_fails = nil;
   }
   if (slot->report_on_commit) {
@@ -815,6 +831,39 @@ static BOOL g3d_tx_ensure(IVG3dTx *tx) {
   tx->touched_g3d_layers = [NSMutableArray new];
   service->g3d_active_tx = tx;
   return YES;
+}
+
+// What pipeline `id` was made from: the same again is not compiled again.
+static void g3d_pipe_keep_desc(uint32_t id, int64_t handle, NSData *desc) {
+  if (!desc) return;
+  IVG3dPipeDesc *pd = [IVG3dPipeDesc new];
+  pd->handle = handle;
+  pd->desc = desc;
+  service->g3d_pipe_descs[@(id)] = pd;
+}
+
+// Takes in the pipelines compiled since. Only while no frame waits for its commit: one given up on puts back the tables
+// as they were before it, and an op of it is none of the guest's yet, so nothing may be said of it.
+static void g3d_late_arrive(iv_gpu *gpu) {
+  uint32_t at = 0;
+  iv_late_result done;
+  while (iv_late_next(&gpu->g3d_late, &at, gpu->ops_applied, &done)) {
+    IVOpFailure *said = [IVOpFailure new];
+    said->reason = g3d_rc_is_content(done.rc) ? IV_OP_FAIL_G3D_OBJECT_CONTENT : IV_OP_FAIL_G3D_OBJECT_INTERNAL;
+    said->seq_lo = (uint32_t)done.seq;
+    said->layer_id = IV_G3D_OBJ_PIPELINE;
+    said->aux = done.id;
+    if (done.handle > 0) {
+      if (mb_gpu3d_map_set(&gpu->g3d_exec.pipelines, (int32_t)done.id, done.handle, NULL)) {
+        said->reason = IV_OP_G3D_PIPELINE_READY;
+        g3d_pipe_keep_desc(done.id, done.handle, [NSData dataWithBytes:done.desc length:done.len]);
+      } else {
+        gpu->g3d_real_api->pipeline_destroy(gpu->g3d_exec.dev, done.handle);
+      }
+    }
+    free(done.desc);
+    report_record(gpu, said);
+  }
 }
 
 static void g3d_staging_record_undo(IVG3dTx *tx, NSNumber *key) {
@@ -1474,13 +1523,13 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       }
       [touched_layers addObject:@(layer_id)];
       *ops_applied = seq;
-    } else if (op.kind >= IV_OP_G3D_BUFFER && op.kind <= IV_OP_G3D_RESET) {
+    } else if (iv_op_is_g3d(op.kind)) {
       if (!service->g3d_ready) {
         if (op.kind == IV_OP_G3D_BUFFER) {
           record_op_failure(op_failures, IV_OP_FAIL_G3D_OBJECT_CONTENT, seq_lo, IV_G3D_OBJ_BUFFER, op.u.g3d_buffer.id);
         } else if (op.kind == IV_OP_G3D_SAMPLER) {
           record_op_failure(op_failures, IV_OP_FAIL_G3D_OBJECT_CONTENT, seq_lo, IV_G3D_OBJ_SAMPLER, op.u.g3d_sampler.id);
-        } else if (op.kind == IV_OP_G3D_PIPELINE) {
+        } else if (op.kind == IV_OP_G3D_PIPELINE || op.kind == IV_OP_G3D_PIPELINE_LATE) {
           record_op_failure(op_failures, IV_OP_FAIL_G3D_OBJECT_CONTENT, seq_lo, IV_G3D_OBJ_PIPELINE, op.u.g3d_pipeline.id);
         } else if (op.kind == IV_OP_G3D_PASS) {
           drop_layer_entry(layers, op.u.g3d_pass.layer, total, layer_bytes, touched_layers);
@@ -1629,7 +1678,8 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       } else if (op.kind == IV_OP_G3D_SAMPLER_DROP) {
         mb_gpu3d_exec_sampler_destroy(&service->g3d_exec, (int32_t)op.u.g3d_sampler_drop.id);
         *ops_applied = seq;
-      } else if (op.kind == IV_OP_G3D_PIPELINE) {
+      } else if (op.kind == IV_OP_G3D_PIPELINE || op.kind == IV_OP_G3D_PIPELINE_LATE) {
+        BOOL late = op.kind == IV_OP_G3D_PIPELINE_LATE;
         uint32_t pid = op.u.g3d_pipeline.id;
         uint32_t plen = op.u.g3d_pipeline.length;
         const uint8_t *pdata = op.u.g3d_pipeline.data_wire;
@@ -1638,9 +1688,29 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         IVG3dPipeDesc *cached = service->g3d_pipe_descs[pkey];
         if (cur_h > 0 && cached && cached->handle == cur_h &&
             cached->desc.length == plen && memcmp(cached->desc.bytes, pdata, plen) == 0) {
+          if (late) record_op_failure(op_failures, IV_OP_G3D_PIPELINE_READY, seq_lo, IV_G3D_OBJ_PIPELINE, pid);
           *ops_applied = seq;
           continue;
         }
+        if (late) {
+          mb_gpu3d_exec_pipeline_destroy(&service->g3d_exec, (int32_t)pid);
+          [service->g3d_pipe_descs removeObjectForKey:pkey];
+          int ok = 0;
+          service->g3d_late.rc = 0;
+          if (service->g3d_late.real && service->g3d_exec.pipelines.count + service->g3d_late.n -
+                  (iv_late_find(&service->g3d_late, pid) != NULL) < IV_MAX_G3D_PIPELINES) {
+            ok = iv_late_define(&service->g3d_late, pid, seq, pdata, plen);
+          }
+          if (!ok) {
+            iv_late_drop(&service->g3d_late, pid);
+            iv_op_fail_reason r = g3d_rc_is_content(service->g3d_late.rc) ? IV_OP_FAIL_G3D_OBJECT_CONTENT
+                                                                          : IV_OP_FAIL_G3D_OBJECT_INTERNAL;
+            record_op_failure(op_failures, r, seq_lo, IV_G3D_OBJ_PIPELINE, pid);
+          }
+          *ops_applied = seq;
+          continue;
+        }
+        iv_late_drop(&service->g3d_late, pid);
         if (compiles + (unsigned)IV_G3D_PIPELINE_COMPILE_UNITS > IV_MAX_COMPILE_PER_PACKET) {
           *quota_stopped = YES;
           break;
@@ -1661,17 +1731,12 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
           record_op_failure(op_failures, r, seq_lo, IV_G3D_OBJ_PIPELINE, pid);
         } else {
           int64_t new_h = mb_gpu3d_map_get(&service->g3d_exec.pipelines, (int32_t)pid);
-          NSData *copy_desc = [NSData dataWithBytes:pdata length:plen];
-          if (copy_desc) {
-            IVG3dPipeDesc *pd = [IVG3dPipeDesc new];
-            pd->handle = new_h;
-            pd->desc = copy_desc;
-            service->g3d_pipe_descs[pkey] = pd;
-          }
+          g3d_pipe_keep_desc(pid, new_h, [NSData dataWithBytes:pdata length:plen]);
         }
         *ops_applied = seq;
       } else if (op.kind == IV_OP_G3D_PIPELINE_DROP) {
         uint32_t pid = op.u.g3d_pipeline_drop.id;
+        iv_late_drop(&service->g3d_late, pid);
         mb_gpu3d_exec_pipeline_destroy(&service->g3d_exec, (int32_t)pid);
         [service->g3d_pipe_descs removeObjectForKey:@(pid)];
         *ops_applied = seq;
@@ -1813,6 +1878,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
           break;
         }
         g3d_staging_clear_all(g3d_tx);
+        iv_late_clear(&service->g3d_late);
         mb_gpu3d_exec_clear(&service->g3d_exec);
         service->g3d_live_buf_bytes = 0;
         [service->g3d_buf_sizes removeAllObjects];
@@ -2024,6 +2090,7 @@ static iv_result render(IVSurface *s, IVSlot *slot, const iv_frame *f, id<MTLCom
 
 iv_result iv_gpu_encode(iv_gpu *gpu, const iv_gpu_pass *pass, const uint8_t *packet,
                         size_t length, iv_gpu_lease *out) {
+  if (iv_in_wake) return IV_BUSY;
   if (!pass || pass->struct_size < offsetof(iv_gpu_pass, import_count) || !packet || !out || pass->slot >= IV_SLOTS)
     return IV_INVALID;
   if (pass->backend != IV_GPU_METAL) return IV_UNSUPPORTED;
@@ -2107,8 +2174,10 @@ static void put64_le(uint8_t *p, uint64_t v) {
 }
 
 size_t iv_gpu_take_report(iv_gpu *gpu, uint8_t *dst, size_t capacity) {
+  if (iv_in_wake) return 0;
   if (!gpu || gpu != service || !dst || capacity < IV_REPORT_HEADER_BYTES) return 0;
   uint64_t committed_ops = gpu->ops_applied;
+  BOOL uncommitted = NO;
   for (int i = 0; i < MB_WINS; ++i) {
     IVSurface *s = &gpu->surfaces[i];
     if (!s->base.surface) continue;
@@ -2116,12 +2185,14 @@ size_t iv_gpu_take_report(iv_gpu *gpu, uint8_t *dst, size_t capacity) {
       IVSlot *slot = &s->slot[j];
       if (!slot->buffer) continue;
       if (slot->buffer.status == MTLCommandBufferStatusNotEnqueued) {
+        uncommitted = YES;
         if (slot->has_op_undo) committed_ops = slot->undo_ops_applied;
       } else {
         flush_slot_report(gpu, slot);
       }
     }
   }
+  if (!uncommitted) g3d_late_arrive(gpu);
   uint32_t count = (uint32_t)gpu->report_fails.count;
   if (!gpu->report_dirty && !gpu->report_overflow && !count &&
       committed_ops == gpu->last_reported_ops &&
@@ -2161,6 +2232,7 @@ size_t iv_gpu_take_report(iv_gpu *gpu, uint8_t *dst, size_t capacity) {
 }
 
 iv_result iv_gpu_retire(iv_gpu *gpu, const iv_gpu_lease *lease) {
+  if (iv_in_wake) return IV_BUSY;
   if (!lease || lease->slot >= IV_SLOTS) return IV_INVALID;
   IVSurface *s = find_surface(gpu, lease->surface);
   if (!s || gpu->epoch != lease->epoch || s->base.generation != lease->generation) return IV_STALE;
@@ -2232,6 +2304,7 @@ iv_result iv_gpu_retire(iv_gpu *gpu, const iv_gpu_lease *lease) {
 }
 
 int iv_gpu_settling(iv_gpu *gpu, uint32_t surface) {
+  if (iv_in_wake) return 0;
   IVSurface *s = find_surface(gpu, surface);
   return s && !ad_settled(state(s));
 }

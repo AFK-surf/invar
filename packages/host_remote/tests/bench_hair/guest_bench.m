@@ -24,6 +24,8 @@ void ivr_state(int a) {}
 void ivr_shader_sync(int enabled) {}
 void ivr_mesh_sync(int enabled) {}
 void ivr_gpu3d_sync(int enabled) {}
+void ivr_import_sync(int enabled) {}
+int ivr_ax_now(int wid) { return 0; }
 void ivr_outside(int kind, int b, int c) {}
 
 static const char *kHairMSL =
@@ -135,6 +137,7 @@ enum { kStrands = 125000, kSegs = 4 };
 static int g_width = 1280, g_height = 720;
 static float g_quad[IV_INSTANCE_FLOATS];
 static int g_frame_idx = 0;
+static int g_passes = 0;
 static BinBuf g_pass_buf;
 static float g_ub_floats[4] = {0.0f, 1280.0f / 720.0f, 0.0f, 0.0f};
 
@@ -142,8 +145,12 @@ void ivr_frame(int wid, double w, double h, double scale, double ms) {
   g_ub_floats[0] = (float)g_frame_idx / 60.0f;
   g_ub_floats[1] = (float)g_width / (float)g_height;
   assert(ivr_gpu3d_buffer_update(1, 4, 0, (const uint8_t *)g_ub_floats, 16) == 1);
-  assert(ivr_gpu3d_pass_run(1, 1, g_width, g_height, IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X,
-                            g_pass_buf.buf, (int)g_pass_buf.len) == 1);
+  // No pass while its pipeline is compiling.
+  if (ivr_gpu3d_pipeline_status(1) == 1) {
+    assert(ivr_gpu3d_pass_run(1, 1, g_width, g_height, IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X,
+                              g_pass_buf.buf, (int)g_pass_buf.len) == 1);
+    ++g_passes;
+  }
   ivr_present(g_quad, 1, 0, 0, 0);
 }
 
@@ -333,7 +340,7 @@ int main(int argc, char **argv) {
     BinBuf pipe_desc = build_hair_pipeline();
     g_pass_buf = build_hair_pass(g_width, g_height);
 
-    // --- UPLOAD + FIRST FRAME (drain until unacked op window is empty) ---
+    // --- UPLOAD + FIRST FRAME (until its pipeline is compiled and the unacked op window empty) ---
     double upload_t0 = now_ms();
     assert(ivr_gpu3d_buffer_create(1, 1, 0, (const uint8_t *)rib, n_verts * 8) == 1);
     assert(ivr_gpu3d_buffer_create(1, 2, 0, (const uint8_t *)inst, kStrands * 32) == 1);
@@ -346,13 +353,14 @@ int main(int argc, char **argv) {
     bench_reply_hdr first_hdr = {0};
     g_frame_idx = 0;
     do {
+      if (upload_packets >= 32) usleep(2000);
       iv_remote_invalidate(1);
       assert(iv_remote_tick(1.0 + upload_packets * 1.0) == IV_OK);
       upload_wire_bytes += g_last_pkt_len;
       ++upload_packets;
       first_hdr = send_packet_and_recv(p2c[1], c2p[0]);
-    } while (ivo_g.unacked_ops.count > 0 && upload_packets < 32);
-    assert(ivo_g.unacked_ops.count == 0);
+    } while ((ivo_g.unacked_ops.count > 0 || !g_passes) && upload_packets < 5000);
+    assert(ivo_g.unacked_ops.count == 0 && g_passes);
     double upload_total_ms = now_ms() - upload_t0;
     assert((first_hdr.center_bgra >> 24) == 255);
 

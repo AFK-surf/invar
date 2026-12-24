@@ -6630,6 +6630,467 @@ static void test_v2_g3d_pixels_and_glass(ID3D11Texture2D *t) {
   CHECK(refs_of(ctx) == ctx_base && refs_of(t) == t_base);
 }
 
+// ---- IV_OP_G3D_PIPELINE_LATE ----
+//
+// The fake bridge with pipeline jobs: each waits in its `run`, on the thread the service gave it, until it is let go (or
+// dropped: the bridge's own stops then too). So what is checked while one waits holds however long a compile takes.
+enum { LATE_JOBS = 600, LATE_MS = 60000 };
+struct LateJob {
+  HANDLE go;
+  int rc;  // what `finish` answers with, if < 0
+  int dropped, finished;
+};
+static LateJob late_jobs[LATE_JOBS];
+static int late_n, late_new_rc;
+static volatile LONG late_ended, late_wakes, late_on_caller;
+static HANDLE late_ran, late_woken;
+static DWORD late_caller;
+
+static int64_t late_job_new(int64_t d, const void *p, int64_t l, char **e) {
+  (void)d;
+  (void)p;
+  (void)l;
+  (void)e;
+  CHECK(GetCurrentThreadId() == late_caller && late_n < LATE_JOBS);
+  if (late_new_rc < 0) return late_new_rc;
+  late_jobs[late_n] = LateJob{CreateSemaphoreW(NULL, 0, 4, NULL), 0, 0, 0};
+  return ++late_n;
+}
+static int late_job_run(int64_t j) {
+  if (GetCurrentThreadId() == late_caller) InterlockedIncrement(&late_on_caller);
+  (void)WaitForSingleObject(late_jobs[j - 1].go, INFINITE);
+  ReleaseSemaphore(late_ran, 1, NULL);
+  InterlockedIncrement(&late_ended);
+  return 0;
+}
+static int late_job_finish(int64_t d, int64_t j, int64_t *out, int64_t cap, int32_t *failed_index, char **e) {
+  (void)d;
+  (void)e;
+  LateJob *job = &late_jobs[j - 1];
+  CHECK(GetCurrentThreadId() == late_caller && cap == 1 && !job->dropped && !job->finished);
+  job->finished = 1;
+  if (job->rc < 0) {
+    *failed_index = 0;
+    return job->rc;
+  }
+  out[0] = fake_g3d_alloc_h(3);
+  return 1;
+}
+static void late_job_drop(int64_t j) {
+  LateJob *job = &late_jobs[j - 1];
+  CHECK(!job->dropped);
+  if (!job->finished) ReleaseSemaphore(job->go, 1, NULL);
+  job->dropped = 1;
+}
+static int late_pipes_new(int64_t d, const void *p, int64_t l, int64_t *out, int64_t cap, int32_t *failed_index,
+                          char **e) {
+  (void)d;
+  (void)p;
+  (void)l;
+  (void)out;
+  (void)cap;
+  (void)failed_index;
+  (void)e;
+  CHECK(0 && "compiled by the thread that encodes");
+  return -1;
+}
+static mb_gpu3d_host_api late_api(void) {
+  mb_gpu3d_host_api api = *get_fake_g3d_api();
+  api.pipelines_new = late_pipes_new;
+  api.pipeline_job_new = late_job_new;
+  api.pipeline_job_run = late_job_run;
+  api.pipeline_job_finish = late_job_finish;
+  api.pipeline_job_drop = late_job_drop;
+  return api;
+}
+static void late_wake(void *ctx_p) {
+  InterlockedIncrement((volatile LONG *)ctx_p);
+  ReleaseSemaphore(late_woken, 1, NULL);
+}
+static void late_wait(HANDLE h) { CHECK(WaitForSingleObject(h, LATE_MS) == WAIT_OBJECT_0); }
+static void late_let_go(int j) {
+  ReleaseSemaphore(late_jobs[j - 1].go, 1, NULL);
+  late_wait(late_woken);
+}
+
+static const uint32_t LATE_CAPS = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D;
+static iv_gpu *late_gpu;
+static ID3D11Texture2D *late_target;
+static uint64_t late_ser, late_seq, late_fails;
+
+static iv_gpu_device late_device(const void *api) {
+  iv_gpu_device d = {};
+  d.struct_size = sizeof d;
+  d.abi_version = IV_WIRE_V2;
+  d.capabilities = LATE_CAPS;
+  d.backend = IV_GPU_D3D11;
+  d.epoch = EPOCH;
+  d.native.d3d11.device = dev;
+  d.native.d3d11.context = ctx;
+  d.gpu3d_api = api;
+  d.wake = late_wake;
+  d.wake_ctx = (void *)&late_wakes;
+  return d;
+}
+static iv_result late_encode(const iv_op *ops, uint32_t n, iv_gpu_lease *lease) {
+  iv_result rc = submit_v2_frame(late_gpu, ctx, late_target, 1, 0, LATE_CAPS, &late_ser, 0,
+                                 IV_FULL_FRAME | IV_FULL_RESOURCES, NULL, 0, NULL, 0, n ? late_seq : 0, n ? ops : NULL, n,
+                                 lease);
+  if (rc == IV_OK) late_seq += n;
+  return rc;
+}
+static void late_frame(const iv_op *ops, uint32_t n) {
+  iv_gpu_lease lease = {};
+  CHECK(late_encode(ops, n, &lease) == IV_OK);
+  CHECK(iv_gpu_retire(late_gpu, &lease) == IV_OK);
+}
+static bool late_begin(const iv_gpu_device *d, ID3D11Texture2D *t) {
+  fake_g3d_reset();
+  late_n = late_new_rc = 0;
+  late_ended = late_wakes = late_on_caller = 0;
+  if (!late_ran) late_ran = CreateSemaphoreW(NULL, 0, 4 * LATE_JOBS, NULL);
+  if (!late_woken) late_woken = CreateSemaphoreW(NULL, 0, 4 * LATE_JOBS, NULL);
+  late_caller = GetCurrentThreadId();
+  late_target = t;
+  late_ser = late_fails = 0;
+  late_seq = 1;
+  late_gpu = NULL;
+  CHECK(iv_gpu_create(d, &late_gpu) == IV_OK && late_gpu);
+  if (!late_gpu) return false;
+  CHECK(iv_gpu_bind(late_gpu, 1, GEN) == IV_OK);
+  late_frame(NULL, 0);
+  return true;
+}
+// Every job the service was given has run, also the dropped ones (each has its `run`, however late).
+static void late_all_ran(void) {
+  for (int i = 0; i < LATE_MS && late_ended < late_n; ++i) Sleep(1);
+  CHECK(late_ended == late_n);
+  while (WaitForSingleObject(late_ran, 0) == WAIT_OBJECT_0) {}
+  while (WaitForSingleObject(late_woken, 0) == WAIT_OBJECT_0) {}
+}
+static void late_end(void) {
+  LONG wakes = late_wakes;
+  CHECK(iv_gpu_destroy(late_gpu) == IV_OK);
+  late_gpu = NULL;
+  for (int k = 1; k <= 5; ++k) CHECK(fake_g3d_live_count(k) == 0);
+  for (int j = 0; j < late_n; ++j) CHECK(late_jobs[j].finished || late_jobs[j].dropped);
+  // Those that were still compiling end after the service did, and nobody is told.
+  late_all_ran();
+  CHECK(late_wakes == wakes && late_on_caller == 0);
+}
+
+static G3dWBuf late_desc(int which) {
+  return g3d_encode_pipe_solid(G3D_HLSL_SOLID, "vs_main", "ps_main",
+                               which & 1 ? MB_GPU3D_FMT_BGRA8_UNORM : MB_GPU3D_FMT_RGBA16_FLOAT, which & 2 ? 1 : 0,
+                               which & 4 ? 4 : 1, 0);
+}
+static iv_op make_late(uint32_t id, const G3dWBuf *desc) {
+  iv_op op = make_g3d_pipeline(id, desc->p, (uint32_t)desc->n);
+  op.kind = IV_OP_G3D_PIPELINE_LATE;
+  return op;
+}
+// The next report: exactly one record, of pipeline `id` as op `seq` defined it.
+static void late_expect(uint32_t reason, uint64_t seq, uint32_t id) {
+  uint8_t rep[IV_REPORT_MAX] = {};
+  size_t n = iv_gpu_take_report(late_gpu, rep, sizeof rep);
+  const uint8_t *rec = rep + IV_REPORT_HEADER_BYTES;
+  CHECK(n == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES);
+  CHECK(rd32_le(rec) == reason && rd32_le(rec + 4) == (uint32_t)seq && rd32_le(rec + 8) == IV_G3D_OBJ_PIPELINE &&
+        rd32_le(rec + 12) == id);
+  CHECK(rd64_le(rep + 48) == ++late_fails);
+}
+// The next report, if there is one, has no record; 0 if there is none.
+static int late_expect_none(void) {
+  uint8_t rep[IV_REPORT_MAX] = {};
+  size_t n = iv_gpu_take_report(late_gpu, rep, sizeof rep);
+  if (!n) return 0;
+  CHECK(n == IV_REPORT_HEADER_BYTES && rd64_le(rep + 48) == late_fails && rd64_le(rep + 32) == late_seq - 1U);
+  return 1;
+}
+static bool late_draws_with(uint32_t id) {
+  float cc[4] = {0, 0, 0, 1};
+  int32_t vb = 1;
+  G3dWBuf b = g3d_encode_pass_1draw(16, 16, 1, cc, 0, 1.0f, (int32_t)id, 1, &vb, 3, 1, 0, 0, 0);
+  iv_op op = make_g3d_pass(10, 16, 16, 0, b.p, (uint32_t)b.n);
+  int calls = fake_g3d.pass_calls;
+  late_frame(&op, 1);
+  return fake_g3d.pass_calls == calls + 1;
+}
+
+static iv_result late_wake_got[6];
+static size_t late_wake_report;
+static int late_wake_settling;
+// What an embedder must not do.
+static void late_wake_calls_back(void *ctx_p) {
+  static uint8_t bytes[IV_REPORT_MAX];
+  iv_gpu_device d = late_device(NULL);
+  iv_gpu *other = NULL;
+  iv_gpu_lease l = {};
+  iv_gpu_pass pass = {};
+  pass.struct_size = sizeof pass;
+  pass.backend = IV_GPU_D3D11;
+  pass.surface = 1;
+  late_wake_got[0] = iv_gpu_create(&d, &other);
+  late_wake_got[1] = iv_gpu_bind(late_gpu, 2, 1);
+  late_wake_got[2] = iv_gpu_unbind(late_gpu, 1, GEN);
+  late_wake_got[3] = iv_gpu_encode(late_gpu, &pass, bytes, sizeof bytes, &l);
+  late_wake_got[4] = iv_gpu_retire(late_gpu, &l);
+  late_wake_got[5] = iv_gpu_destroy(late_gpu);
+  late_wake_report = iv_gpu_take_report(late_gpu, bytes, sizeof bytes);
+  late_wake_settling = iv_gpu_settling(late_gpu, 1);
+  late_wake(ctx_p);
+}
+// Holds the thread that encodes, within iv_gpu_encode, until the embedder is told.
+static int64_t late_buf_new_waits(int64_t d, int u, const void *p, int64_t l, char **e) {
+  late_let_go(late_n);
+  return fake_g3d_buf_new(d, u, p, l, e);
+}
+
+static HANDLE late_in_wake, late_wake_go;
+static void late_wake_waits(void *ctx_p) {
+  ReleaseSemaphore(late_in_wake, 1, NULL);
+  (void)WaitForSingleObject(late_wake_go, INFINITE);
+  late_wake(ctx_p);
+}
+static DWORD WINAPI late_lets_wake_go(void *) {
+  // (time enough for the other thread to be in iv_gpu_destroy; too short, a service that did not wait might pass, never
+  // the reverse)
+  Sleep(50);
+  ReleaseSemaphore(late_wake_go, 1, NULL);
+  return 0;
+}
+
+static void test_v2_g3d_late(ID3D11Texture2D *t) {
+  const uint32_t READY = IV_OP_G3D_PIPELINE_READY, CONTENT = IV_OP_FAIL_G3D_OBJECT_CONTENT,
+                 INTERNAL = IV_OP_FAIL_G3D_OBJECT_INTERNAL;
+  static const float tri[8] = {-1, -1, 3, -1, -1, 3, 0, 0};
+  const iv_op buffer = make_g3d_buffer(1, 0, sizeof tri, 0, tri, sizeof tri);
+  mb_gpu3d_host_api api = late_api();
+  iv_gpu_device d = late_device(&api);
+  G3dWBuf descs[8];
+  for (int i = 0; i < 8; ++i) descs[i] = late_desc(i);
+
+  // 1. While none has compiled, frames go on, with whatever else is asked for: more pipelines in one packet than are
+  //    compiled there at once, buffers, drops, a pass with another pipeline. Then each is told of once it is there.
+  {
+    if (!late_begin(&d, t)) return;
+    (void)iv_gpu_take_report(late_gpu, packet, sizeof packet);
+    CHECK(iv_gpu_gpu3d_caps(late_gpu) & IV_G3D_CAP_LATE_PIPELINES);
+    iv_op ops[7] = {make_g3d_pipeline(9, descs[7].p, (uint32_t)descs[7].n), buffer, make_late(1, &descs[1]),
+                    make_late(2, &descs[1]), make_late(3, &descs[3]), make_late(4, &descs[4]), make_late(5, &descs[5])};
+    late_frame(ops, 7);
+    CHECK(late_expect_none() && late_n == 5);
+    for (int i = 0; i < 20; ++i) {
+      late_frame(i % 2 ? &buffer : NULL, i % 2 ? 1u : 0u);
+      (void)late_expect_none();
+    }
+    iv_op drop = make_g3d_pipeline_drop(3);
+    late_frame(&drop, 1);
+    CHECK(late_expect_none() && late_jobs[2].dropped);
+    late_let_go(2);  // no frame is needed to hear of it
+    late_expect(READY, 4, 2);
+    CHECK(late_draws_with(2) && late_expect_none());
+    late_jobs[0].rc = -5;
+    late_let_go(1);
+    late_expect(CONTENT, 3, 1);
+    late_jobs[3].rc = -7;
+    late_let_go(4);
+    late_expect(INTERNAL, 6, 4);
+    CHECK(!late_expect_none());
+    CHECK(fake_g3d_live_count(3) == 2 && fake_g3d.pipe_news == 1);
+    late_end();  // 5 is still compiling
+  }
+
+  // 2. Defined again. The same: not compiled again, and it is the last op's. Another: only that is told of. The same id
+  //    by the other op: whichever came last is there. And a reset ends what compiles.
+  {
+    if (!late_begin(&d, t)) return;
+    (void)iv_gpu_take_report(late_gpu, packet, sizeof packet);
+    iv_op one = make_late(1, &descs[1]), two = make_late(1, &descs[3]);
+    iv_op ops[2] = {buffer, one};
+    late_frame(ops, 2);
+    late_frame(&one, 1);
+    CHECK(late_n == 1 && late_expect_none());
+    late_let_go(1);
+    late_expect(READY, 3, 1);
+    late_frame(&one, 1);  // there already
+    late_expect(READY, 4, 1);
+    CHECK(late_n == 1 && late_draws_with(1) && late_expect_none());
+    late_frame(&two, 1);
+    CHECK(fake_g3d_live_count(3) == 0 && late_expect_none());  // (what it was is gone at once)
+    late_frame(&one, 1);
+    CHECK(late_n == 3 && late_jobs[1].dropped);
+    late_let_go(3);
+    late_expect(READY, late_seq - 1U, 1);
+    late_frame(&two, 1);
+    iv_op now = make_g3d_pipeline(1, descs[1].p, (uint32_t)descs[1].n);
+    late_frame(&now, 1);
+    CHECK(late_jobs[3].dropped && late_expect_none() && fake_g3d_live_count(3) == 1);
+    iv_op again[2] = {make_g3d_reset(), two};
+    late_frame(&two, 1);
+    late_frame(again, 2);
+    CHECK(late_n == 6 && late_jobs[4].dropped && !late_jobs[5].dropped && late_expect_none());
+    late_let_go(6);
+    late_expect(READY, late_seq - 1U, 1);
+    late_end();
+  }
+
+  // 3. Refused before it compiles, by the bridge or for want of room: said in the report that acknowledges it.
+  {
+    if (!late_begin(&d, t)) return;
+    iv_op one = make_late(1, &descs[1]);
+    late_new_rc = -4;
+    late_frame(&one, 1);
+    late_expect(CONTENT, 1, 1);
+    late_new_rc = -1;
+    late_frame(&one, 1);
+    late_expect(INTERNAL, 2, 1);
+    late_new_rc = 0;
+    iv_op sync = make_g3d_pipeline(1000, descs[1].p, (uint32_t)descs[1].n);
+    late_frame(&sync, 1);
+    static iv_op many[IV_MAX_G3D_PIPELINES];
+    for (uint32_t i = 0; i < IV_MAX_G3D_PIPELINES; ++i) many[i] = make_late(i + 1U, &descs[1]);
+    late_frame(many, 200);
+    late_frame(many + 200, IV_MAX_G3D_PIPELINES - 200);
+    late_expect(INTERNAL, late_seq - 1U, IV_MAX_G3D_PIPELINES);
+    CHECK(late_n == IV_MAX_G3D_PIPELINES - 1);
+    late_end();
+  }
+
+  // 4. The embedder is told on another thread, also while this one is in iv_gpu_encode, and what it asks of the service
+  //    there is refused.
+  {
+    iv_gpu_device back = d;
+    mb_gpu3d_host_api waits = api;
+    waits.buffer_new = late_buf_new_waits;
+    back.gpu3d_api = &waits;
+    back.wake = late_wake_calls_back;
+    if (!late_begin(&back, t)) return;
+    late_wake_report = 1;
+    late_wake_settling = 1;
+    iv_op ops[2] = {make_late(1, &descs[1]), buffer};
+    iv_gpu_lease lease = {};
+    CHECK(late_encode(ops, 2, &lease) == IV_OK);
+    CHECK(late_wakes == 1);
+    for (int i = 0; i < 6; ++i) CHECK(late_wake_got[i] == IV_BUSY);
+    CHECK(late_wake_report == 0 && late_wake_settling == 0);
+    CHECK(iv_gpu_retire(late_gpu, &lease) == IV_OK);
+    late_expect(READY, 1, 1);
+    late_end();
+  }
+
+  // 5. iv_gpu_destroy waits for a call under way, and none comes after it.
+  {
+    iv_gpu_device slow = d;
+    slow.wake = late_wake_waits;
+    late_in_wake = CreateSemaphoreW(NULL, 0, 4, NULL);
+    late_wake_go = CreateSemaphoreW(NULL, 0, 4, NULL);
+    if (!late_begin(&slow, t)) return;
+    iv_op ops[2] = {make_late(1, &descs[1]), make_late(2, &descs[1])};
+    late_frame(ops, 2);
+    ReleaseSemaphore(late_jobs[0].go, 1, NULL);
+    late_wait(late_in_wake);
+    HANDLE th = CreateThread(NULL, 0, late_lets_wake_go, NULL, 0, NULL);
+    CHECK(iv_gpu_destroy(late_gpu) == IV_OK);
+    CHECK(late_wakes == 1);
+    late_gpu = NULL;
+    CHECK(WaitForSingleObject(th, LATE_MS) == WAIT_OBJECT_0);
+    CloseHandle(th);
+    late_all_ran();
+    CHECK(late_wakes == 1 && fake_g3d_live_count(3) == 0);
+  }
+
+  // 6. An embedder built before `wake`, whose struct ends sooner (what comes after it in memory is not its): never called,
+  //    and it hears with the next report; its live_bytes count as they did. One that gives no `wake`, likewise.
+  for (int given = 0; given < 2; ++given) {
+    iv_gpu_device old = d;
+    if (given) old.wake = NULL;
+    else old.struct_size = (uint32_t)offsetof(iv_gpu_device, wake);
+    old.live_bytes = 1;
+    iv_gpu *none = NULL;
+    CHECK(iv_gpu_create(&old, &none) == IV_INVALID && !none);  // (it was read)
+    old.live_bytes = IV_GPU_LIVE_BYTES * 2ULL;
+    if (!late_begin(&old, t)) return;
+    iv_op one = make_late(1, &descs[1]);
+    late_frame(&one, 1);
+    CHECK(late_expect_none());
+    ReleaseSemaphore(late_jobs[0].go, 1, NULL);
+    late_wait(late_ran);
+    uint8_t rep[IV_REPORT_MAX] = {};
+    size_t n = 0;
+    for (int i = 0; i < 100000 && !(n = iv_gpu_take_report(late_gpu, rep, sizeof rep)); ++i) late_frame(NULL, 0);
+    CHECK(n == IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES && rd32_le(rep + IV_REPORT_HEADER_BYTES) == READY);
+    CHECK(late_wakes == 0);
+    late_end();
+  }
+
+  // 7. The device lost while one compiles: no failure of the pipeline, and the next frame says it.
+  {
+    if (!late_begin(&d, t)) return;
+    iv_op one = make_late(1, &descs[1]);
+    late_frame(&one, 1);
+    CHECK(late_expect_none());
+    late_jobs[0].rc = -2;
+    late_let_go(1);
+    CHECK(!late_expect_none());
+    iv_gpu_lease lease = {};
+    CHECK(late_encode(NULL, 0, &lease) == IV_DEVICE_LOST);
+    CHECK(!late_expect_none());
+    late_end();
+  }
+
+  // 8. A bridge without jobs: no bit, and everything as before.
+  {
+    iv_gpu_device plain = d;
+    plain.gpu3d_api = get_fake_g3d_api();
+    if (!late_begin(&plain, t)) return;
+    CHECK(!(iv_gpu_gpu3d_caps(late_gpu) & IV_G3D_CAP_LATE_PIPELINES));
+    iv_op ops[2] = {buffer, make_g3d_pipeline(1, descs[1].p, (uint32_t)descs[1].n)};
+    late_frame(ops, 2);
+    CHECK(late_expect_none() && late_draws_with(1));
+    late_end();
+  }
+
+  // 9. The real bridge: the same pixels as a pipeline compiled as it is taken in; and one that does not compile, by its
+  //    shader.
+  {
+    static const float tint[4] = {0.9f, 0.6f, 0.3f, 1.0f};
+    static const float half[6] = {-1, -1, 1, -1, -1, 1};
+    float cc[4] = {0.1f, 0.2f, 0.3f, 1.0f};
+    int32_t vb = 1;
+    G3dWBuf desc = g3d_encode_pipe_solid(G3D_HLSL_SOLID, "vs_main", "ps_main", MB_GPU3D_FMT_BGRA8_UNORM, 0, 1, 0);
+    G3dWBuf bad = g3d_encode_pipe_solid("float4 vs_main() : SV_Position { return nothing; }\n", "vs_main", "ps_main",
+                                        MB_GPU3D_FMT_BGRA8_UNORM, 0, 1, 0);
+    G3dWBuf pass = g3d_encode_pass_1draw(16, 16, 1, cc, 0, 1.0f, 1, 1, &vb, 3, 1, 2, 0, 0);
+    static uint8_t px[2][1024];
+    for (int late = 0; late < 2; ++late) {
+      iv_gpu_device real = d;
+      real.gpu3d_api = pion_gpu_host_api_v1();
+      if (!late_begin(&real, t)) return;
+      iv_op ops[3] = {make_g3d_buffer(1, 0, sizeof half, 0, half, sizeof half),
+                      make_g3d_buffer(2, 3, sizeof tint, 0, tint, sizeof tint),
+                      late ? make_late(1, &desc) : make_g3d_pipeline(1, desc.p, (uint32_t)desc.n)};
+      late_frame(ops, 3);
+      if (late) {
+        CHECK(iv_gpu_gpu3d_caps(late_gpu) & IV_G3D_CAP_LATE_PIPELINES);
+        late_wait(late_woken);
+        late_expect(READY, 3, 1);
+        iv_op wrong = make_late(2, &bad);
+        late_frame(&wrong, 1);
+        late_wait(late_woken);
+        late_expect(CONTENT, 4, 2);
+      }
+      iv_op draw = make_g3d_pass(10, 16, 16, 0, pass.p, (uint32_t)pass.n);
+      late_frame(&draw, 1);
+      CHECK(late_expect_none());
+      CHECK(iv_d3d11_test_layer_read_rgba(late_gpu, 10, px[late], 1024) == 1024);
+      late_end();
+    }
+    CHECK(memcmp(px[0], px[1], 1024) == 0);
+    CHECK(memcmp(px[0] + (12 * 16 + 2) * 4, px[0] + (2 * 16 + 13) * 4, 4) != 0);  // (a picture, not one color)
+  }
+}
+
 static iv_op make_layer_import(uint32_t layer, uint32_t frame, uint32_t w, uint32_t h, uint32_t flags) {
   iv_op op = {};
   op.kind = IV_OP_LAYER_IMPORT;
@@ -7809,6 +8270,7 @@ int main(void) {
   if (t) test_v2_g3d_mixed_and_rt_ledger(t);
   if (t && t2) test_v2_g3d_limits_and_failures(t, t2);
   if (t) test_v2_g3d_pixels_and_glass(t);
+  if (t) test_v2_g3d_late(t);
   if (t && t2) test_v2_import(t, t2);
   if (t) t->Release();
   if (t2) t2->Release();
