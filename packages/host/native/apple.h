@@ -343,9 +343,10 @@ void mb_views_clear_hover(id event);
 // notify the host app that native views changed layout/covers/visibility in window `wid`, so canvas hover
 // can be reconciled asynchronously outside frame callbacks
 void mb_app_sync_canvas_hover(int wid);
-// update whether window `wid` is visible (not miniaturized or ordered out) so page media suspends when hidden
+// whether window `wid` is visible (not miniaturized or ordered out): a page in one that is not is hovered no more and
+// takes no focus (its sound goes on: sync_page_media)
 void mb_views_set_window_visible(int wid, int visible);
-// update whether the application itself is hidden (⌘H) so all page media suspends while hidden
+// whether the application itself is hidden (⌘H): the same of every page
 void mb_views_set_app_hidden(int hidden);
 #endif
 // who takes a finger (or the wheel) at (x, y) over a page under the canvas: "all", "through", "pinch" or "vertical"

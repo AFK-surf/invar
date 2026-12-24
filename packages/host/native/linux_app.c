@@ -1576,21 +1576,6 @@ static void app_state(void) {
   schedule();
 }
 
-// Each window's visibility (shown, and not minimized) told to its web views (linux_views.c), whose page media is
-// suspended and muted while the window is out of sight.
-static void sync_windows_visible(void) {
-  for (int k = 0; k < MB_WINS; k++) {
-    GtkWidget *w = win_slots[k].win;
-    if (!w) continue;
-    int vis = gtk_widget_get_visible(w) ? 1 : 0;
-    GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
-    if (vis && surf && GDK_IS_TOPLEVEL(surf) &&
-        (gdk_toplevel_get_state(GDK_TOPLEVEL(surf)) & GDK_TOPLEVEL_STATE_MINIMIZED))
-      vis = 0;
-    mb_views_set_window_visible(k, vis);
-  }
-}
-
 static void linux_emit_window_blur(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return;
   WinSlot *slot = &win_slots[wid];
@@ -1653,7 +1638,6 @@ static void on_active(GObject *o, GParamSpec *p, gpointer data) {
   // that window's closing tells it, win_closed_told)
   int wid = win_of_key(data);
   if (wid < 0) return;
-  sync_windows_visible();
   // (the first minimized by the desktop while the app hides to the tray: to its icon, once this notification is done)
   if (!GTK_IS_WINDOW(o) && wid == 0 && hide_to_tray_enabled && !minimize_to_tray_id && first_minimized())
     minimize_to_tray_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, minimize_to_tray_cb, NULL, NULL);
@@ -2553,8 +2537,6 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   } else if (window_hidden) {
     window_shown = 1;
     gtk_widget_realize(ws->area);
-    // (hidden from the start: its web views' media stays suspended till mb_host_window_show)
-    mb_views_set_window_visible(0, 0);
   } else {
     window_shown = 1;
     primary_place_apply_maximize();
@@ -3750,7 +3732,6 @@ static int win_open(moonbit_string_t what) {
   } else {
     gtk_widget_realize(o->area);
     linux_apply_window_frame(wid);
-    mb_views_set_window_visible(wid, 0);
   }
   schedule();
   win_put_back(back);
@@ -4738,8 +4719,6 @@ void mb_host_window_hide(void) {
   window_hidden = 1;
   mb_non_mod_keys_clear(&win_slots[0].phys_non_mod_keys);
   if (win_slots[0].win) {
-    // (its web views' media suspended now, not only as GTK tells notify::visible)
-    mb_views_set_window_visible(0, 0);
     if (win_slots[0].in_snapshot > 0) {
       // Unmapping the primary xdg_toplevel inside GtkWidget::snapshot lets end_frame attach a buffer
       // to the role-less wl_surface, causing Error 71 ("xdg_surface must not have a buffer at creation")
@@ -4781,7 +4760,6 @@ void mb_host_window_show(void) {
     if (minimized) gtk_window_unminimize(GTK_WINDOW(win_slots[0].win));
     bring_back();
     linux_apply_x11_frame(0);
-    sync_windows_visible();
   }
 }
 
@@ -4840,7 +4818,6 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
       win_slots[wid].tick_id = 0;
     }
     mb_non_mod_keys_clear(&win_slots[wid].phys_non_mod_keys);
-    mb_views_set_window_visible(wid, 0);
     if (win_slots[wid].in_snapshot > 0) {
       // Unmapping a GtkWindow synchronously inside GtkWidget::snapshot lets GTK4 finish
       // gdk_wayland_surface_end_frame on a role-less surface, sending an orphaned wl_surface.frame
@@ -4869,7 +4846,6 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
   win_slots[wid].defer_hide = 0;
   win_slots[wid].layer_blur_sent = 0;
   if (win_slots[wid].area) ((Canvas *)win_slots[wid].area)->needs_render = 1;
-  mb_views_set_window_visible(wid, 1);
   int was_mapped = gtk_widget_get_mapped(w) ? 1 : 0;
   linux_apply_window_frame(wid);
   gtk_widget_set_visible(w, TRUE);

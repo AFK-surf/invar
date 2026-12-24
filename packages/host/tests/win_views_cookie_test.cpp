@@ -1081,7 +1081,8 @@ class CookieTestEnvOptions
   explicit CookieTestEnvOptions(const std::wstring &target_ver) : target_ver_(target_ver) {}
   HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR *value) override {
     g_cookie_test_env_args_reads++;
-    return dup(L"--disable-component-update", value);
+    // (a page's sound starts with no press on it: test_page_sound_out_of_sight)
+    return dup(L"--disable-component-update --autoplay-policy=no-user-gesture-required", value);
   }
   HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR) override { return E_NOTIMPL; }
   HRESULT STDMETHODCALLTYPE get_Language(LPWSTR *value) override { return dup(L"", value); }
@@ -4944,6 +4945,106 @@ static void test_browser_background_playback_mute(void) {
   g_stub_dcomp = g_stub_under = NULL;
 }
 
+// A page's number read from it (`ok` false: it said none in 5 s, its renderer suspended among it).
+static double page_number(View *v, const wchar_t *js, bool *ok) {
+  auto got = std::make_shared<std::wstring>();
+  auto done = std::make_shared<bool>(false);
+  *ok = false;
+  if (FAILED(v->web->ExecuteScript(js, Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                                           [got, done](HRESULT r, LPCWSTR json) -> HRESULT {
+                                             if (SUCCEEDED(r) && json) *got = json;
+                                             *done = true;
+                                             return S_OK;
+                                           })
+                                           .Get())))
+    return 0.0;
+  for (ULONGLONG t0 = GetTickCount64(); !*done && GetTickCount64() - t0 < 5000; Sleep(5)) drain_calls_and_messages();
+  if (got->empty() || *got == L"null") return 0.0;
+  *ok = true;
+  return _wtof(got->c_str());
+}
+
+// A page's sound: out of sight with its window it plays on, WebView2 told it is not visible, nothing muted or
+// suspended; put away by the app, it is quiet. (Its audio clock read, at no volume.)
+static void test_page_sound_out_of_sight(void) {
+  if (!env) return;
+  printf("win_views_cookie_test: running live page sound out of sight...\n");
+  FakeDComp dcomp;
+  FakeVisual root;
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  HWND old0 = g_stub_hwnds[0], hw = win_cookie_create_hidden_hwnd();
+  int old_wid = g_stub_wid, saved_env_state = env_state;
+  g_stub_hwnds[0] = hw;
+  g_stub_wid = 0;
+  ShowWindow(hw, SW_SHOWNA);
+  mb_views_window_visible(0, 1);
+  const char *kinds[] = {"page", "browser"};
+  View *v[2] = {NULL, NULL};
+  bool ok = false;
+  for (int k = 0; k < 2; k++) {
+    env_state = 1;
+    int32_t vid = mb_host_view_open(k ? 5 : 2, U16Arg(std::string(k ? "http://127.0.0.1:9/" : "<title>s</title>")).ptr());
+    env_state = saved_env_state;
+    v[k] = find(vid);
+    CHECK(v[k] != NULL);
+    if (!v[k]) continue;
+    mb_host_view_place(vid, 0, 0, 160, 120, 0, 0, 160, 120, 0, 0, 0, 0, 1);
+    make_web(v[k]);
+  }
+  for (int k = 0; k < 2; k++) {
+    if (!v[k]) continue;
+    // (the browser's own page for an address that answers nothing is a page as any: an audio clock runs in it)
+    for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 20000 && (!v[k]->web || v[k]->loading); Sleep(5))
+      drain_calls_and_messages();
+    CHECK(v[k]->web && !v[k]->loading);
+    if (!v[k]->web) continue;
+    page_number(v[k], L"window.c=new AudioContext();{const o=c.createOscillator(),g=c.createGain();g.gain.value=0;"
+                      L"o.connect(g);g.connect(c.destination);o.start();c.resume();}0", &ok);
+    double run = 0;
+    for (int i = 0; i < 200 && run != 1; i++, Sleep(10)) run = page_number(v[k], L"c.state=='running'?1:0", &ok);
+    CHECK(ok && run == 1);
+  }
+  enum { SHOWN, WINDOW_AWAY, PUT_AWAY, BACK, CASES };
+  const char *said[] = {"shown", "window out of sight", "put away by the app", "shown again"};
+  for (int c = 0; c < CASES; c++) {
+    double at[2] = {0, 0}, to[2] = {0, 0};
+    bool ok0[2] = {false, false}, ok1[2] = {false, false}, sus[2] = {false, false};
+    ULONGLONG t0 = GetTickCount64();
+    for (int k = 0; k < 2; k++)
+      if (v[k] && v[k]->web) at[k] = page_number(v[k], L"c.currentTime", &ok0[k]);
+    if (c == WINDOW_AWAY) mb_views_window_visible(0, 0);
+    for (int k = 0; k < 2 && c >= PUT_AWAY; k++)
+      if (v[k]) mb_host_view_place(v[k]->vid, 0, 0, 160, 120, 0, 0, 160, 120, 0, 0, 0, 0, c == BACK);
+    ULONGLONG t1 = GetTickCount64();
+    // (long enough for a suspend asked now to be done and its stopping to show)
+    for (; GetTickCount64() - t1 < 1500; Sleep(5)) drain_calls_and_messages();
+    for (int k = 0; k < 2; k++) {
+      if (!v[k] || !v[k]->web) continue;
+      BOOL vis = TRUE, muted = FALSE;
+      ComPtr<ICoreWebView2_8> w8;
+      v[k]->ctl->get_IsVisible(&vis);
+      if (SUCCEEDED(v[k]->web.As(&w8))) w8->get_IsMuted(&muted);
+      sus[k] = v[k]->suspended;
+      if (!sus[k]) to[k] = page_number(v[k], L"c.currentTime", &ok1[k]);
+      double rate = ok0[k] && ok1[k] ? (to[k] - at[k]) / ((GetTickCount64() - t0) / 1000.0) : 0.0;
+      printf("  page sound: %s, %s: clock %.2f, visible %d, muted %d, suspended %d\n", kinds[k], said[c], rate, vis, muted,
+             sus[k]);
+      bool quiet = c == PUT_AWAY, seen = c == SHOWN || c == BACK;
+      CHECK((vis != FALSE) == seen && (muted != FALSE) == quiet);
+      CHECK(quiet || (rate > 0.5 && !sus[k]));
+    }
+    if (c == WINDOW_AWAY) mb_views_window_visible(0, 1);
+  }
+  for (int k = 0; k < 2; k++)
+    if (v[k]) mb_host_view_close(v[k]->vid);
+  drain_calls_and_messages();
+  g_stub_hwnds[0] = old0;
+  g_stub_wid = old_wid;
+  DestroyWindow(hw);
+  g_stub_dcomp = g_stub_under = NULL;
+}
+
 static void test_browser_mute_order_and_parent_handoff(void) {
   struct MuteEventLog {
     std::vector<std::string> events;
@@ -5513,6 +5614,7 @@ int main(int argc, char **argv) {
   test_live_cookies_for_url();
   test_browser_focus_fullscreen_error_committed_url();
   test_browser_background_playback_mute();
+  test_page_sound_out_of_sight();
   test_browser_mute_order_and_parent_handoff();
   test_live_secondary_window_webview_place();
   test_exit_shutdown_subprocesses();

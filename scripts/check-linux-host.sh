@@ -462,7 +462,6 @@ REQUIRED_SYMS=(
   mb_host_local_font_info
   mb_host_local_font_families
   mb_text_atlas_lost
-  mb_views_set_window_visible
   mb_linux_launch_context
   mb_host_frames_paced
   mb_host_display_hz

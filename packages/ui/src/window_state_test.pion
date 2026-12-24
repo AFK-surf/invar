@@ -665,6 +665,30 @@ test "a browser's queued focus is let go of as the app's own focus comes to a fi
   t.dispose()
 }
 
+test "set_muted reaches every web view, and no closed one" {
+  let made : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let views = [NativeView::browser("https://example.com/"), NativeView::site("/", fn(_, _) { }), NativeView::page("<p>words</p>")]
+    for v in views {
+      made.push(v)
+      let _ = native(root, v).width(320.0).height(200.0)
+    }
+  })
+  t.frame()
+  let op = hostapi::view_op_browser_mute
+  for v in made {
+    v.set_muted(true)
+    debug_assert(t.fake.views.contains("control \{v.id()} \{op} \{(1.0).to_string()}"), "muted")
+    v.set_muted(false)
+    debug_assert(t.fake.views.contains("control \{v.id()} \{op} \{(0.0).to_string()}"), "and not")
+    v.close()
+    let said = t.fake.views.length()
+    v.set_muted(true)
+    debug_assert(t.fake.views.length() == said, "closed: nothing told")
+  }
+  t.dispose()
+}
+
 test "browser background_playback, muted/set_muted separation, and audio_playing through Tester" {
   let audio_events : Array[Bool] = []
   let show_a = signals::signal(true)

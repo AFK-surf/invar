@@ -489,7 +489,7 @@ typedef struct View {
   int wid;
   double x, y, w, h, cx0, cy0, cx1, cy1;
   double r[4];  // its corners (top left, then round it)
-  int shown, placed, muted;
+  int shown, placed, muted, held, user_muted;
   double band_x, band_y, zoom;  // where its widget's part of a page too big for one begins (device pixels); its zoom
   int loaded, failed, told, loading, there, load_broke;
   // opened before the run's first frame was drawn (the app's first tree): its web view made only once that frame is
@@ -690,12 +690,6 @@ static void moved_here(View *v) {
   g_object_unref(v->box);
 }
 
-static int win_hidden[MB_WINS];
-
-static int win_is_visible(int wid) {
-  return wid >= 0 && wid < MB_WINS && !win_hidden[wid];
-}
-
 static void eval_page_audio(View *v, const char *mode) {
   if (!v || !v->web || !v->audio_tok[0]) return;
   char *js = g_strdup_printf("window.__invarAudio&&window.__invarAudio('%s','%s')", mode, v->audio_tok);
@@ -703,17 +697,26 @@ static void eval_page_audio(View *v, const char *mode) {
   g_free(js);
 }
 
-static void sync_audio_mute(View *v, int mute) {
-  if (!v || !v->web || v->muted == mute) return;
-  v->muted = mute;
-  if (wk_set_is_muted) wk_set_is_muted(v->web, mute ? TRUE : FALSE);
-  if (v->there) {
-    eval_page_audio(v, mute ? "suspend" : "resume");
-  }
+// Whether the app has the view put away: not placed yet, placed with nothing of it shown, or its window closed. That
+// alone quiets a page: one only out of sight with its window (minimized, hidden) plays on, as a browser's does, WebKitGTK
+// seeing by itself that its widget is not on the screen.
+static int put_away(const View *v) {
+  return v->wid < 0 || !v->placed || !v->shown || !(v->cx1 > v->cx0 && v->cy1 > v->cy0);
 }
 
-static int view_audible(const View *v) {
-  return v->placed && v->shown && v->cx1 > v->cx0 && v->cy1 > v->cy0 && win_is_visible(v->wid);
+// Muted by the app (`muted`, `set_muted`) or put away: nothing of it heard. Put away, its page's own audio stopped too;
+// the app's mute alone leaves that running.
+static void sync_audio(View *v) {
+  if (!v || !v->web) return;
+  int held = put_away(v), mute = held || v->user_muted;
+  if (v->muted != mute) {
+    v->muted = mute;
+    if (wk_set_is_muted) wk_set_is_muted(v->web, mute ? TRUE : FALSE);
+  }
+  if (v->held != held) {
+    v->held = held;
+    if (v->there) eval_page_audio(v, held ? "suspend" : "resume");
+  }
 }
 
 // Placed as it was last told: its box at the clip (its edges on device pixels), its page at its rect within it,
@@ -748,7 +751,7 @@ static void apply_place(View *v) {
   int vis = v->shown && bw > 0 && bh > 0;
   gtk_fixed_move(GTK_FIXED(mb_app_under_of(v->wid)), GTK_WIDGET(b), bx / s, by / s);
   gtk_widget_set_visible(GTK_WIDGET(b), vis);
-  sync_audio_mute(v, !(vis && win_is_visible(v->wid)));
+  sync_audio(v);
   gtk_widget_queue_resize(GTK_WIDGET(b));
   // where it is now, in device pixels (scripts/host_contract.sh HOST views compares it with VIEWTOLD)
   if (v->shown)
@@ -910,7 +913,7 @@ static void on_said(void *ucm, void *value, gpointer data) {
   say(v, e);
   int first = !v->there;
   v->there = 1;
-  if (first && v->muted && v->web) {
+  if (first && v->held && v->web) {
     eval_page_audio(v, "suspend");
   }
   run_scripts(v);
@@ -1490,7 +1493,7 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
     fetch_page_icon(v);
   }
   v->there = 1;
-  if (v->muted && v->web) {
+  if (v->held && v->web) {
     eval_page_audio(v, "suspend");
   }
   run_scripts(v);
@@ -2562,7 +2565,7 @@ static void linux_cookie_enqueue(LinuxCookieOp *op) {
   }
 }
 
-int32_t mb_host_browser_caps(void) { return 0; }
+int32_t mb_host_browser_caps(void) { return 8; }  // (`muted`, set_muted: in every WebKitGTK 6.0)
 
 int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent) {
   for (int32_t i = 0; part_s && i < Moonbit_array_length(part_s); i++)
@@ -2904,7 +2907,7 @@ static void make_web(View *v) {
   g_signal_connect(events, "event", G_CALLBACK(on_event), id);
   gtk_widget_add_controller(GTK_WIDGET(v->box), events);
   gtk_widget_set_visible(GTK_WIDGET(v->box), FALSE);
-  sync_audio_mute(v, 1);
+  sync_audio(v);
   // over the views opened before it
   GtkWidget *under = mb_app_under_of(v->wid);
   if (under) gtk_fixed_put(GTK_FIXED(under), GTK_WIDGET(v->box), 0, 0);
@@ -2986,6 +2989,7 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     if (!later) vlog("view %d: open web page (%d bytes)", v->vid, v->html_len);
   } else if (kind == 5) {
     v->start = first;
+    v->user_muted = v->opts.muted;
     if (!later) vlog("view %d: open browser", v->vid);
   } else {
     v->start = site_start;
@@ -3115,6 +3119,12 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
   View *v = find(vid);
   if (v && (v->kind == 2 || v->kind == 3 || v->kind == 5) && op == 21) {
     grab_page(v);
+    return;
+  }
+  // (the app's own mute, kept for a web view not made yet)
+  if (v && op == 41) {
+    v->user_muted = value != 0;
+    sync_audio(v);
     return;
   }
   if (v && (v->kind == 2 || v->kind == 3 || v->kind == 5) && op == 23) {
@@ -3605,7 +3615,6 @@ void mb_views_rescale(void) {
 // Window `wid` closing (linux_app.c win_closed), before its widgets go: each view in it taken off its GtkFixed (held
 // here, hidden) till the app closes it (as it lets go of what the window showed) or another window's frames place it.
 void mb_views_forget(int wid) {
-  if (wid >= 0 && wid < MB_WINS) win_hidden[wid] = 0;
   GtkWidget *under = mb_app_under_of(wid);
   for (View *v = views; v; v = v->next) {
     if (v->wid != wid) continue;
@@ -3614,24 +3623,13 @@ void mb_views_forget(int wid) {
       if (x->asked) transfer_event(v, x->id, "cancelled", 0, "");
       transfer_end(v, x, 0, 1);
     }
-    sync_audio_mute(v, 1);
     if (v->box && under) {
       g_object_ref(v->box);
       gtk_fixed_remove(GTK_FIXED(under), GTK_WIDGET(v->box));
       gtk_widget_set_visible(GTK_WIDGET(v->box), FALSE);
     }
     v->wid = -1;
-  }
-}
-
-void mb_views_set_window_visible(int wid, int visible) {
-  if (wid < 0 || wid >= MB_WINS) return;
-  int now_hidden = visible ? 0 : 1;
-  if (win_hidden[wid] == now_hidden) return;
-  win_hidden[wid] = now_hidden;
-  for (View *v = views; v; v = v->next) {
-    if (v->wid != wid) continue;
-    sync_audio_mute(v, !view_audible(v));
+    sync_audio(v);
   }
 }
 
