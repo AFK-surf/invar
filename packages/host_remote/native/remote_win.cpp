@@ -26,6 +26,7 @@
 #include "remote_common.h"
 #include "remote_ops.h"
 #include "raw_premul.h"
+#include "win_capture_owner.h"
 #include "win_orient.h"
 
 // The retained groups (@hostapi.group_set) are kept here, as remote.m keeps them, so the images a frame uses are
@@ -97,6 +98,8 @@ struct Surface {
   iv_remote_unhandled_key_fn unhandled;
   iv_remote_unhandled_key_handler_fn handler;
   void *handler_context;
+  HWND host_hwnd;
+  DWORD host_hwnd_tid;
   mb_text_refusals text_refusals;
 };
 
@@ -333,6 +336,7 @@ static void add_deadline(double at, int wid, double since) {
 
 static void schedule(Surface *s);
 static unsigned available(Surface *s, double now);
+static void mb_backdrop_warp_close_for_window(int32_t wid);
 extern "C" void ivr_request_all(void);
 static void deliver(Job *j);
 
@@ -606,8 +610,29 @@ iv_result iv_remote_resize_with_target(int id, double w, double h, double scale,
   return rebind(s, epoch);
 }
 
+static int set_surface_host_hwnd(Surface *s, void *raw_hwnd) {
+  if (!s) return 0;
+  if (!raw_hwnd) {
+    if (s->host_hwnd) mb_backdrop_warp_close_for_window(s->wid);
+    s->host_hwnd = NULL;
+    s->host_hwnd_tid = 0;
+    return 1;
+  }
+  HWND h = (HWND)raw_hwnd;
+  if (!IsWindow(h)) return 0;
+  HWND root = GetAncestor(h, GA_ROOT);
+  if (!root) root = h;
+  DWORD tid = 0;
+  if (!mb_win_capture_owner_validate(root, &tid)) return 0;
+  if (s->host_hwnd && (s->host_hwnd != root || s->host_hwnd_tid != tid)) {
+    mb_backdrop_warp_close_for_window(s->wid);
+  }
+  s->host_hwnd = root;
+  s->host_hwnd_tid = tid;
+  return 1;
+}
+
 extern "C" int ivr_attach(void *parent, int clear, int flags) {
-  (void)parent;  // a logical surface, whatever the parent: no OS view is made
   int wid = 1;
   while (wid <= MaxSurfaces && surfaces[wid]) ++wid;
   if (!configured || drawing || wid > MaxSurfaces) return -1;
@@ -616,6 +641,7 @@ extern "C" int ivr_attach(void *parent, int clear, int flags) {
   s->wid = wid;
   s->clear = clear;
   s->flags = mb_embed_flags_sanitize(flags);
+  if (parent) set_surface_host_hwnd(s, parent);
   if (iv_host_create(epoch, (uint32_t)wid, ++generation, &s->host) != IV_OK) {
     delete s;
     return -1;
@@ -641,6 +667,7 @@ extern "C" int ivr_attach(void *parent, int clear, int flags) {
 extern "C" void ivr_detach(int id) {
   Surface *s = surface(id);
   if (!s) return;
+  mb_backdrop_warp_close_for_window(id);
   if (drawing == s) drawing = NULL;
   if (s->focused) modifiers = 0;
   ivo_surface_detached(id);
@@ -2764,6 +2791,12 @@ int iv_remote_hit_test(int id, double x, double y) {
          (!sink.hit || sink.hit(sink.context, id, x, y));
 }
 
+int iv_remote_set_window_hwnd(int id, void *hwnd) {
+  Surface *s = surface(id);
+  if (!s) return 0;
+  return set_surface_host_hwnd(s, hwnd);
+}
+
 // ---- The app's outputs: cursor, IME, clipboard, accessibility ----
 
 extern "C" {
@@ -2889,3 +2922,18 @@ int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int
 void ivr_gpu3d_reset(int wid) { ivo_gpu3d_reset(wid); }
 
 }  // extern "C"
+
+static HWND mb_bw_host_window(int32_t wid, DWORD *out_tid) {
+  if (out_tid) *out_tid = 0;
+  Surface *s = surface(wid);
+  if (!s || !s->host_hwnd) return NULL;
+  if (!mb_win_capture_owner_still_valid(s->host_hwnd, s->host_hwnd_tid)) {
+    s->host_hwnd = NULL;
+    s->host_hwnd_tid = 0;
+    return NULL;
+  }
+  if (out_tid) *out_tid = s->host_hwnd_tid;
+  return s->host_hwnd;
+}
+
+#include "../../host/native/win_backdrop_warp.h"

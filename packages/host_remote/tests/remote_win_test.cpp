@@ -1928,6 +1928,35 @@ int main(void) {
 
   run_v2_tests(png);
 
+  // 9. iv_remote_set_window_hwnd validation and backdrop warp fail-closed when unbound.
+  {
+    int wid = ivr_attach(NULL, 0, 0);
+    CHECK(wid > 0);
+    CHECK(iv_remote_set_window_hwnd(wid + 100, NULL) == 0);
+    CHECK(iv_remote_set_window_hwnd(wid, GetDesktopWindow()) == 0);
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    WNDCLASSW wc = {};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = inst;
+    wc.lpszClassName = L"InvarRemoteWinHwndTestCls";
+    RegisterClassW(&wc);
+    HWND top_w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"host", WS_POPUP,
+                                 10, 10, 120, 100, NULL, NULL, inst, NULL);
+    HWND top_w2 = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"host2", WS_POPUP,
+                                  20, 20, 120, 100, NULL, NULL, inst, NULL);
+    CHECK(top_w != NULL && top_w2 != NULL);
+    if (top_w && top_w2) {
+      CHECK(iv_remote_set_window_hwnd(wid, top_w) == 1);
+      CHECK(iv_remote_set_window_hwnd(wid, GetDesktopWindow()) == 0);
+      CHECK(iv_remote_set_window_hwnd(wid, top_w2) == 1);
+      CHECK(iv_remote_set_window_hwnd(wid, NULL) == 1);
+    }
+    if (top_w2) DestroyWindow(top_w2);
+    if (top_w) DestroyWindow(top_w);
+    UnregisterClassW(wc.lpszClassName, inst);
+    ivr_detach(wid);
+  }
+
   if (failed) {
     printf("remote_win_test: FAILED\n");
     return 1;

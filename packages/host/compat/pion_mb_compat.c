@@ -2224,8 +2224,8 @@ int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t
 void mb_host_display_capture_stream_stop(int32_t handle) { (void)handle; }
 #endif
 
-#if !(defined(__APPLE__) && TARGET_OS_OSX)
-// Desktop backdrop mesh warp is currently implemented on macOS only.
+#if !(defined(__APPLE__) && TARGET_OS_OSX) && !(defined(_WIN32) && defined(INVAR_HOST_TEXT_ONLY))
+// Desktop backdrop mesh warp is implemented on macOS and Windows remote host.
 int32_t mb_backdrop_warp_supported(void) { return 0; }
 int32_t mb_backdrop_warp_open_fullscreen(int32_t at_window, int32_t cols, int32_t rows, int32_t below_wid, double sample_scale) {
   (void)at_window; (void)cols; (void)rows; (void)below_wid; (void)sample_scale;
