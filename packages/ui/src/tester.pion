@@ -112,6 +112,9 @@ fn finish_tester_faces(f : FakeHost) -> Unit {
           if snap.no_lig[face] {
             h_face_set_ligatures(face, false)
           }
+          if snap.features[face] is Some(spec) {
+            h_face_set_features(face, 1, spec)
+          }
           if snap.fallback[face] != 0 {
             h_face_set_fallback(face, snap.fallback[face])
           }
@@ -119,6 +122,13 @@ fn finish_tester_faces(f : FakeHost) -> Unit {
         } else {
           if faces_no_lig[face] != snap.no_lig[face] {
             h_face_set_ligatures(face, !snap.no_lig[face])
+            had_faces = true
+          }
+          if faces_features[face] != snap.features[face] {
+            match snap.features[face] {
+              Some(spec) => h_face_set_features(face, 1, spec)
+              Option::None => h_face_set_features(face, 0, "")
+            }
             had_faces = true
           }
           if faces_fallback[face] != snap.fallback[face] {
@@ -139,10 +149,11 @@ fn finish_tester_faces(f : FakeHost) -> Unit {
         } else {
           CjkSlotState::ExplicitNone
         }
-        if faces_given[face] || faces_no_lig[face] || faces_fallback[face] != 0 {
+        if faces_given[face] || faces_no_lig[face] || (faces_features[face] is Some(_)) || faces_fallback[face] != 0 {
           h_face_clear(face)
           faces_given[face] = false
           faces_no_lig[face] = false
+          faces_features[face] = Option::None
           faces_fallback[face] = 0
           had_faces = true
         }
@@ -641,10 +652,12 @@ pub fn Tester::new(view : (Ctx) -> Unit, w? : Double, h? : Double, dark? : Bool,
 /// `keep_shape_cache` (false by default): keeps an exact-key CPU A8 raster cache warm across
 /// Tester runs while resetting content tables, L1/L2 bindings, pending patches, and counters.
 /// `keep_app_fonts` (false by default): preserves font registrations present before the Tester starts
-/// (`faces_given`, `faces_no_lig`, `faces_fallback`, `face_cjk`), clears only slots that were empty before entry
-/// on dispose, and restores those four tables plus `no_lig`/`fallback` on pre-existing slots. Limitation: if the
-/// tree mutates a slot that was already occupied before entry (`face_add`, `face_add_bytes`, `face_add_family`,
-/// or `face_clear`), native hosts cannot roll that slot back on dispose.
+/// (`faces_given`, `faces_no_lig`, `faces_features`, `faces_fallback`, `face_cjk`), clears only slots that were empty
+/// before entry on dispose, and restores those five tables plus `no_lig`/`features`/`fallback` on pre-existing slots.
+/// Limitation: if the tree mutates a slot that was already occupied before entry (`face_add`, `face_add_bytes`,
+/// `face_add_family`, or `face_clear`), native hosts cannot roll that slot back on dispose. Also, if a previous Tester
+/// has not been disposed and you manually switch back to the native host to register app fonts, the next capture will
+/// finalize that previous Tester and drop those fonts; call `dispose()` or `host_let_go()` first.
 /// `words_beside_held` (true by default): every frame it draws is held to no node laid out by its words holding a
 /// node beside them in its flow (Tester::words_beside_faults), the test stopped saying which and how to mend it.
 
@@ -705,6 +718,18 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     Option::None => ()
   }
   let saved_faces = if keep_app_fonts { Some(faces_snapshot()) } else { Option::None }
+  let initial_face_features : collections::OrderedMap[Int, Option[String]] = collections::ordered_map_new()
+  match saved_faces {
+    Some(snap) => {
+      for i in 1..<snap.features.length() {
+        match snap.features[i] {
+          Some(spec) => initial_face_features.set(i, Some(spec))
+          Option::None => ()
+        }
+      }
+    }
+    Option::None => ()
+  }
   let f = FakeHost::{
     time: time,
     late: 0.0,
@@ -741,6 +766,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     local_fonts: "",
     local_fonts_info: "",
     face_ligatures: collections::ordered_map_new(),
+    face_features: initial_face_features,
     face_fallback: FixedArray::make(hostapi::faces_most, 0),
     host_autospace: true,
     win_text_tuning: false,

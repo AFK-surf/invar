@@ -134,6 +134,7 @@ pub fn native_host() -> hostapi::Host {
   h.face_clear = face_clear
   h.face_add_family = face_add_family
   h.face_set_ligatures = face_set_ligatures
+  h.face_set_features = face_set_features
   h.face_set_fallback = c_face_set_fallback
   h.set_host_autospace = set_host_autospace
   h.set_win_text_tuning = set_win_text_tuning

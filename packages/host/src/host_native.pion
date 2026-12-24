@@ -213,6 +213,7 @@ extern "C" fn c_face_clear(face : Int) -> Unit = "mb_host_face_clear"
 extern "C" fn c_face_add_bytes(face : Int, data : Ptr, data_len : Int64, weight : Int) -> Int = "pion_host_face_add_bytes"
 extern "C" fn c_face_add_family(face : Int, family : Ptr, family_len : Int64) -> Int = "pion_host_face_add_family"
 extern "C" fn c_face_set_ligatures(face : Int, on : Int) -> Unit = "pion_host_face_set_ligatures"
+extern "C" fn c_face_set_features(face : Int, declared : Int, spec : Ptr, spec_len : Int64) -> Unit = "pion_host_face_set_features"
 extern "C" fn c_face_set_fallback(face : Int, fallback : Int) -> Unit = "pion_host_face_set_fallback"
 extern "C" fn c_set_host_autospace(on : Int) -> Unit = "mb_host_set_host_autospace"
 extern "C" fn c_set_win_text_tuning(on : Int) -> Unit = "mb_host_set_win_text_tuning"
@@ -960,6 +961,10 @@ fn event_time() -> Double { c_event_time() }
 fn event_finger() -> Int { c_event_finger() }
 fn frame_late() -> Double { c_frame_late() }
 fn platform() -> Int { c_platform() }
+
+///|
+/// Active native platform code (`0`=macOS, `1`=iOS, `2`=Android, `3`=Windows, `5`=Linux).
+pub fn host_platform() -> Int { c_platform() }
 fn request_frame() -> Unit { c_request_frame() }
 pub fn wake_now() -> Unit { c_wake_now() }
 pub fn wake_now_ptr() -> Ptr { c_wake_now_ptr() }
@@ -1056,6 +1061,10 @@ fn face_add_family(face : Int, family : String) -> Bool {
 
 fn face_set_ligatures(face : Int, on : Bool) -> Unit {
   c_face_set_ligatures(face, if on { 1 } else { 0 })
+}
+
+fn face_set_features(face : Int, declared : Int, spec : String) -> Unit {
+  c_face_set_features(face, declared, str_data_ptr(spec), spec.length().to_int64())
 }
 
 fn set_host_autospace(on : Bool) -> Unit {

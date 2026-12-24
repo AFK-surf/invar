@@ -1,0 +1,255 @@
+import "hostapi"
+import "view"
+
+///|
+fn ff_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+test "face_set_features: validation, deduplication, canonical ordering, and host dispatch" {
+  faces_reset()
+  let calls : Array[(Int, Int, String)] = []
+  let prev_host = hostapi::host()
+  let spy = hostapi::Host::noop()
+  spy.face_add = fn(_face : Int, _path : String, _weight : Int) -> Bool { true }
+  spy.face_set_features = fn(face : Int, declared : Int, spec : String) -> Unit {
+    calls.push((face, declared, spec))
+  }
+  hostapi::set_host(spy)
+
+  ff_check(face_features(hostapi::face_ui) is Option::None, "undeclared by default")
+  ff_check(face_effective_features(hostapi::face_ui, true) == "cv11=1,ss01=1", "apple/win/web default on slot 1")
+  ff_check(face_effective_features(hostapi::face_text, true) == "cv11=1,ss01=1", "apple/win/web default on slot 2")
+  ff_check(face_effective_features(hostapi::face_ui, false) == "", "linux/android no default on slot 1")
+  ff_check(face_effective_features(hostapi::face_code, true) == "", "no default on slot 3")
+
+  // Out-of-range slots ignored.
+  face_set_features(0, Some([("cv11", 0)]))
+  face_set_features(hostapi::faces_most, Some([("cv11", 0)]))
+  ff_check(calls.is_empty(), "out-of-range ignored")
+
+  // Dedup (last write wins) and canonical sort order.
+  face_set_features(hostapi::face_ui, Some([("ss01", 1), ("cv11", 0), ("ss01", 0)]))
+  ff_check(face_features(hostapi::face_ui) == Some("cv11=0,ss01=0"), "canonical sorted dedup")
+  ff_check(calls.length() == 1 && calls[0] == (hostapi::face_ui, 1, "cv11=0,ss01=0"), "dispatched canonical csv")
+
+  // Equivalent input in different order does not re-dispatch.
+  face_set_features(hostapi::face_ui, Some([("ss01", 0), ("cv11", 0)]))
+  ff_check(calls.length() == 1, "idempotent canonical csv")
+
+  // Invalid tags and negative values are rejected without clobbering prior state.
+  face_set_features(hostapi::face_ui, Some([("bad", 1)]))
+  face_set_features(hostapi::face_ui, Some([("cv111", 1)]))
+  face_set_features(hostapi::face_ui, Some([("a=b1", 1)]))
+  face_set_features(hostapi::face_ui, Some([("    ", 1)]))
+  face_set_features(hostapi::face_ui, Some([("cv11", -1)]))
+  face_set_features(hostapi::face_ui, Some([("zero", 1), ("ss01", -2)]))
+  ff_check(face_features(hostapi::face_ui) == Some("cv11=0,ss01=0"), "invalid tags and negative values ignored")
+  ff_check(calls.length() == 1, "invalid tags and negative values do not dispatch")
+
+  // Explicit empty array clears defaults (declared=1, spec="").
+  face_set_features(hostapi::face_ui, Some([]))
+  ff_check(face_features(hostapi::face_ui) == Some(""), "Some([]) stored as empty string")
+  ff_check(face_effective_features(hostapi::face_ui, true) == "", "Some([]) disables host default")
+  ff_check(calls.length() == 2 && calls[1] == (hostapi::face_ui, 1, ""), "Some([]) dispatched declared=1")
+
+  // Explicit face_set_ligatures(false) overrides declared liga/calt/clig=1.
+  face_set_features(hostapi::face_ui, Some([("calt", 1), ("liga", 1), ("clig", 1), ("zero", 1)]))
+  face_set_ligatures(hostapi::face_ui, false)
+  ff_check(
+    face_effective_features(hostapi::face_ui, true) == "calt=0,clig=0,liga=0,zero=1",
+    "no_lig overrides declared ligatures",
+  )
+
+  // face_clear resets features even when no font file was registered on the slot.
+  face_clear(hostapi::face_ui)
+  ff_check(face_features(hostapi::face_ui) is Option::None, "face_clear resets to undeclared")
+  ff_check(face_effective_features(hostapi::face_ui, true) == "cv11=1,ss01=1", "undeclared restores default")
+
+  // Returning to None dispatches declared=0.
+  face_set_features(hostapi::face_text, Some([("zero", 1)]))
+  calls.clear()
+  face_set_features(hostapi::face_text, Option::None)
+  ff_check(calls.length() == 1 && calls[0] == (hostapi::face_text, 0, ""), "None dispatches declared=0")
+
+  // Many tags with duplicates in reverse order stay sorted, uncapped, and last-write-wins.
+  let many : Array[(String, Int)] = []
+  let mut idx = 40
+  while idx >= 1 {
+    let t = "c" + (if idx < 10 { "0" + idx.to_string() } else { idx.to_string() }) + "a"
+    many.push((t, 0))
+    idx -= 1
+  }
+  many.push(("c01a", 7))
+  many.push(("c20a", 3))
+  many.push(("c40a", 9))
+  face_set_features(hostapi::face_ui, Some(many))
+  let many_got = face_features(hostapi::face_ui)
+  match many_got {
+    Some(csv) => {
+      let parts = csv.split(",")
+      ff_check(
+        parts.length() == 40 && parts[0] == "c01a=7" && parts[19] == "c20a=3" && parts[39] == "c40a=9",
+        "40 tags sorted, uncapped, last-write-wins",
+      )
+    }
+    Option::None => ff_check(false, "expected Some for 40 tags")
+  }
+
+  hostapi::set_host(prev_host)
+  faces_reset()
+}
+
+///|
+test "face_set_features: preserved across keep_app_fonts and cleared by default Tester::tree" {
+  faces_reset()
+  let feat_calls : Array[(Int, Int, String)] = []
+  let prev_host = hostapi::host()
+  let spy = hostapi::Host::noop()
+  spy.face_add = fn(_face : Int, _path : String, _weight : Int) -> Bool { true }
+  spy.face_set_features = fn(face : Int, declared : Int, spec : String) -> Unit {
+    feat_calls.push((face, declared, spec))
+  }
+  hostapi::set_host(spy)
+
+  ff_check(face_add(hostapi::face_ui, "/fonts/ui.ttf", weight=400), "seed slot 1")
+  face_set_features(hostapi::face_ui, Some([("zero", 1)]))
+  feat_calls.clear()
+
+  let t_keep = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words("keep") |> ignore }) |> ignore
+    },
+    w=160.0,
+    h=80.0,
+    keep_app_fonts=true,
+    begun=fn() {
+      let cur = hostapi::host()
+      cur.face_add = spy.face_add
+      cur.face_set_features = spy.face_set_features
+      hostapi::set_host(cur)
+    },
+  )
+  ff_check(face_features(hostapi::face_ui) == Some("zero=1"), "kept on entry")
+  face_set_features(hostapi::face_ui, Some([]))
+  face_set_features(hostapi::face_text, Some([("ss02", 1)]))
+  feat_calls.clear()
+  t_keep.dispose()
+
+  ff_check(face_features(hostapi::face_ui) == Some("zero=1"), "restored slot 1")
+  ff_check(face_features(hostapi::face_text) is Option::None, "restored slot 2")
+  ff_check(
+    feat_calls.length() == 2 && feat_calls[0] == (hostapi::face_ui, 1, "zero=1") && feat_calls[1] == (hostapi::face_text, 0, ""),
+    "host restored both slots",
+  )
+
+  let t_reset = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words("reset") |> ignore }) |> ignore
+  }, w=160.0, h=80.0)
+  ff_check(face_features(hostapi::face_ui) is Option::None, "default Tester resets features")
+  t_reset.dispose()
+
+  hostapi::set_host(prev_host)
+  faces_reset()
+}
+
+///|
+test "face_set_features: FakeHost applies declared tnum on Inter widths and clears it on face_clear" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words("10") |> ignore }) |> ignore
+  }, w=160.0, h=80.0)
+  t.use_inter_advances()
+  ff_check(face_add(hostapi::face_ui, "/fonts/inter.ttf", weight=400), "seed slot 1")
+  let out : FixedArray[Double] = FixedArray::make(8, 0.0)
+  let h = hostapi::host()
+
+  // Undeclared slot 1 uses proportional Inter widths ('1' narrower than '0').
+  let k0 = (h.shape)("10", 12.0, 400, 0, out)
+  ff_check(k0 == 2 && out[2] < out[6], "undeclared digits should be proportional")
+
+  // Explicit style_tabular reference widths.
+  let kt = (h.shape)("10", 12.0, 400, hostapi::style_tabular, out)
+  let tab_1 = out[2]
+  let tab_0 = out[6]
+  ff_check(kt == 2 && tab_1 == tab_0, "style_tabular digits should be equal width")
+
+  // Declared tnum=1 on slot 1 matches explicit style_tabular.
+  face_set_features(hostapi::face_ui, Some([("tnum", 1)]))
+  let kf = (h.shape)("10", 12.0, 400, 0, out)
+  ff_check(kf == 2 && out[2] == tab_1 && out[6] == tab_0, "declared tnum=1 should match style_tabular")
+
+  // Declared tnum=0 stays proportional.
+  face_set_features(hostapi::face_ui, Some([("tnum", 0)]))
+  let kz = (h.shape)("10", 12.0, 400, 0, out)
+  ff_check(kz == 2 && out[2] < out[6], "declared tnum=0 should remain proportional")
+
+  // Re-declare tnum=1, clear slot 1, and re-add slot 1: stale FakeHost features must be gone.
+  face_set_features(hostapi::face_ui, Some([("tnum", 1)]))
+  face_clear(hostapi::face_ui)
+  ff_check(face_add(hostapi::face_ui, "/fonts/inter.ttf", weight=400), "re-seed slot 1")
+  let kc = (h.shape)("10", 12.0, 400, 0, out)
+  ff_check(kc == 2 && out[2] < out[6], "face_clear must remove stale FakeHost tnum")
+
+  t.dispose()
+  faces_reset()
+}
+
+///|
+test "face_set_features: keep_app_fonts seeds FakeHost face_features on entry without re-dispatching and restores on exit" {
+  faces_reset()
+  let feat_calls : Array[(Int, Int, String)] = []
+  let prev_host = hostapi::host()
+  let spy = hostapi::Host::noop()
+  spy.face_add = fn(_face : Int, _path : String, _weight : Int) -> Bool { true }
+  spy.face_set_features = fn(face : Int, declared : Int, spec : String) -> Unit {
+    feat_calls.push((face, declared, spec))
+  }
+  hostapi::set_host(spy)
+
+  ff_check(face_add(hostapi::face_ui, "/fonts/inter.ttf", weight=400), "seed slot 1")
+  face_set_features(hostapi::face_ui, Some([("tnum", 1)]))
+  feat_calls.clear()
+
+  let t_keep = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.words("10") |> ignore }) |> ignore
+    },
+    w=160.0,
+    h=80.0,
+    keep_app_fonts=true,
+    begun=fn() {
+      let cur = hostapi::host()
+      let orig_set = cur.face_set_features
+      cur.face_set_features = fn(face : Int, declared : Int, spec : String) -> Unit {
+        feat_calls.push((face, declared, spec))
+        orig_set(face, declared, spec)
+      }
+      hostapi::set_host(cur)
+    },
+  )
+  t_keep.use_inter_advances()
+  let out : FixedArray[Double] = FixedArray::make(8, 0.0)
+  let h = hostapi::host()
+  // No duplicate host dispatch on entry, yet FakeHost immediately honors pre-existing tnum=1.
+  ff_check(feat_calls.is_empty(), "keep_app_fonts must not re-dispatch features on entry")
+  let k_enter = (h.shape)("10", 12.0, 400, 0, out)
+  ff_check(k_enter == 2 && out[2] == out[6], "keep_app_fonts FakeHost must seed pre-existing tnum=1")
+
+  // Modifying inside the run takes effect on FakeHost immediately, and dispose() restores both UI and host state.
+  face_set_features(hostapi::face_ui, Some([("tnum", 0)]))
+  let k_mid = (h.shape)("10", 12.0, 400, 0, out)
+  ff_check(k_mid == 2 && out[2] < out[6], "inner tnum=0 overrides seeded FakeHost tnum=1")
+  feat_calls.clear()
+  t_keep.dispose()
+  ff_check(face_features(hostapi::face_ui) == Some("tnum=1"), "dispose restores UI tnum=1")
+  ff_check(
+    feat_calls.length() == 1 && feat_calls[0] == (hostapi::face_ui, 1, "tnum=1"),
+    "dispose restores host tnum=1",
+  )
+
+  hostapi::set_host(prev_host)
+  faces_reset()
+}

@@ -279,6 +279,23 @@ public final class TextFacesTest {
         }
     }
 
+    static void fontFeatures() {
+        check(TextFaces.fontFeatureSettings(false, null, false, 0).equals(""), "Android undeclared has no default");
+        check(TextFaces.fontFeatureSettings(true, "", false, 0).equals(""), "declared empty is empty");
+        check(
+                TextFaces.fontFeatureSettings(true, "calt=1,liga=1,tnum=0,zero=1", false, 0)
+                        .equals("'calt' 1, 'liga' 1, 'tnum' 0, 'zero' 1"),
+                "declared features formatted");
+        check(
+                TextFaces.fontFeatureSettings(true, "calt=1,liga=1,clig=1,tnum=0,pwid=0,frac=0,zero=1", true, 32 | 64 | 128)
+                        .equals("'calt' 0, 'liga' 0, 'clig' 0, 'tnum' 1, 'pwid' 1, 'frac' 1, 'zero' 1"),
+                "noLig and style bits override declared features");
+        check(
+                TextFaces.fontFeatureSettings(true, "liga=1,clig=1,zero=1", false, 8)
+                        .equals("'liga' 0, 'clig' 0, 'zero' 1"),
+                "style & 8 overrides declared liga/clig");
+    }
+
     public static void main(String[] args) throws IOException {
         slotBits();
         typefaceStyle();
@@ -288,6 +305,7 @@ public final class TextFacesTest {
         forget();
         faceChangedForgetsThroughTextFaces();
         fallback();
+        fontFeatures();
         parityWithHostapiAndHosts();
         if (failed > 0) {
             System.err.println("TextFacesTest: " + failed + " failed");

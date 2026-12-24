@@ -270,6 +270,7 @@ extern "C" fn mb_web_face_add(face : Int, path : Ptr, path_len : Int64, weight :
 extern "C" fn mb_web_face_add_bytes(face : Int, data : Ptr, data_len : Int64, weight : Int) -> Int = "mb_web_face_add_bytes"
 extern "C" fn mb_web_face_clear(face : Int) -> Unit = "mb_web_face_clear"
 extern "C" fn mb_web_face_set_ligatures(face : Int, on : Int) -> Unit = "mb_web_face_set_ligatures"
+extern "C" fn mb_web_face_set_features(face : Int, declared : Int, spec : Ptr, spec_len : Int64) -> Unit = "mb_web_face_set_features"
 extern "C" fn mb_web_face_set_fallback(face : Int, fallback : Int) -> Unit = "mb_web_face_set_fallback"
 
 // Presentation & WebGL2 glass
@@ -830,6 +831,9 @@ pub fn web_host() -> hostapi::Host {
   }
   h.face_clear = fn(face : Int) -> Unit { mb_web_face_clear(face) }
   h.face_set_ligatures = fn(face : Int, on : Bool) -> Unit { mb_web_face_set_ligatures(face, if on { 1 } else { 0 }) }
+  h.face_set_features = fn(face : Int, declared : Int, spec : String) -> Unit {
+    mb_web_face_set_features(face, declared, str_data_ptr(spec), spec.length().to_int64())
+  }
   h.face_set_fallback = fn(face : Int, fallback : Int) -> Unit { mb_web_face_set_fallback(face, fallback) }
 
   // Presentation & WebGL2 glass

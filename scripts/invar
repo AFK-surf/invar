@@ -7829,12 +7829,17 @@ def _format_font_entry(item):
     face = item.get("face")
     weight = item.get("weight", 0)
     name = str(item.get("name", ""))
+    feats = item.get("features")
+    feats_decl = bool(item.get("features_declared"))
+    feat_note = ""
+    if isinstance(feats, str) and (feats or feats_decl):
+        feat_note = f", features={feats or 'none'}"
     if kind == "family":
-        return f"{name or '<empty>'} (family, face={face})"
+        return f"{name or '<empty>'} (family, face={face}{feat_note})"
     if kind == "bytes":
         nbytes = item.get("bytes", 0)
-        return f"bytes({nbytes} B, face={face}, weight={weight})"
-    return f"{name or '<empty>'} (face={face}, weight={weight})"
+        return f"bytes({nbytes} B, face={face}, weight={weight}{feat_note})"
+    return f"{name or '<empty>'} (face={face}, weight={weight}{feat_note})"
 
 
 def _format_missing_fonts_error(missing):

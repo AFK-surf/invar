@@ -1915,6 +1915,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.faceSetLigatures) H.faceSetLigatures(face | 0, (on | 0) !== 0);
     },
+    mb_web_face_set_features(face, declared, specPtr, specLen) {
+      const H = host();
+      if (H && H.faceSetFeatures) H.faceSetFeatures(face | 0, declared | 0, rt.readUtf8(specPtr, specLen));
+    },
     mb_web_face_set_fallback(face, fallback) {
       const H = host();
       H?.faceSetFallback?.(face | 0, fallback | 0);

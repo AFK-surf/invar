@@ -1203,6 +1203,8 @@ fn emit_shot_font_report() -> Unit {
   if !want {
     return
   }
+  let plat = host::host_platform()
+  let host_default_cv11 = plat == 0 || plat == 1 || plat == 3
   let events = ui::face_load_events()
   let mut out = "INVAR_FONT_JSON:["
   let mut i = 0
@@ -1212,6 +1214,11 @@ fn emit_shot_font_report() -> Unit {
     }
     let ev = events[i]
     let ok_str = if ev.ok { "true" } else { "false" }
+    let feats_declared = match ui::face_features(ev.face) {
+      Some(_) => "true"
+      None => "false"
+    }
+    let feats_eff = ui::face_effective_features(ev.face, host_default_cv11)
     out = out +
     "{\"kind\":" + preview_json_str(ev.kind) +
     ",\"face\":" + ev.face.to_string() +
@@ -1219,7 +1226,9 @@ fn emit_shot_font_report() -> Unit {
     ",\"weight\":" + ev.weight.to_string() +
     ",\"bytes\":" + ev.bytes.to_string() +
     ",\"ok\":" + ok_str +
-    ",\"seq\":" + ev.seq.to_string() + "}"
+    ",\"seq\":" + ev.seq.to_string() +
+    ",\"features_declared\":" + feats_declared +
+    ",\"features\":" + preview_json_str(feats_eff) + "}"
     i += 1
   }
   out = out + "]"

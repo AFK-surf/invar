@@ -1538,6 +1538,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     local_fonts: "",
     local_fonts_info: "",
     face_ligatures: collections::ordered_map_new(),
+    face_features: collections::ordered_map_new(),
     face_fallback: FixedArray::make(hostapi::faces_most, 0),
     host_autospace: true,
     win_text_tuning: false,

@@ -392,6 +392,9 @@ final class MBText {
     static final ArrayList<Integer>[] faceWeights = new ArrayList[FACES];
     /** The faces set with their ligatures off (faceSetLigatures: a code face's, its letters as typed). */
     static final boolean[] faceNoLig = new boolean[FACES];
+    /** Declared OpenType feature CSV per slot (no host default on Android when undeclared). */
+    static final boolean[] faceFeatSet = new boolean[FACES];
+    static final String[] faceFeatSpec = new String[FACES];
     /**
      * Each face slot's generation: moves on as a face tried out ({@link #FACE_TRY} to 31) changes, what was measured
      * and drawn in it alone forgotten (clusters, draw, the threads ahead); the app's thread's.
@@ -542,10 +545,13 @@ final class MBText {
     static synchronized void faceClear(int f) {
         if (!TextFaces.isSlot(f)) return;
         faceNoLig[f] = false;
+        boolean hadFeat = faceFeatSet[f];
+        faceFeatSet[f] = false;
+        faceFeatSpec[f] = null;
         boolean hadFallback = faceFallback[f] != 0;
         faceFallback[f] = 0;
         boolean had = given(f);
-        if (!had && !hadFallback) return;
+        if (!had && !hadFeat && !hadFallback) return;
         facesChanging();
         if (had) {
             faceFiles[f].clear();
@@ -574,6 +580,19 @@ final class MBText {
         if (faceNoLig[f] == noLig) return;
         facesChanging();
         faceNoLig[f] = noLig;
+        faceChanged(f);
+    }
+
+    /** Face `f`'s declared OpenType feature CSV (@hostapi.face_set_features): `declared != 0` replaces slot features. */
+    static synchronized void faceSetFeatures(int f, int declared, String spec) {
+        if (!TextFaces.isSlot(f)) return;
+        boolean nextSet = declared != 0;
+        String nextSpec = nextSet && spec != null ? spec : "";
+        boolean same = faceFeatSet[f] == nextSet && (!nextSet || nextSpec.equals(faceFeatSpec[f] != null ? faceFeatSpec[f] : ""));
+        if (same) return;
+        facesChanging();
+        faceFeatSet[f] = nextSet;
+        faceFeatSpec[f] = nextSet ? nextSpec : null;
         faceChanged(f);
     }
 
@@ -660,14 +679,11 @@ final class MBText {
             // style & 32 (style.mbt style_tabular); a CJK face's marks narrow among Latin letters where style & 64
             // (style_proportional); fractions set diagonally where style & 128 (hostapi style_diagonal_fractions)
             // (a face set with its ligatures off: none of them, nor contextual alternates)
-            StringBuilder fs = new StringBuilder();
             int f = faceId(style);
-            if (f > 0 && faceNoLig[f]) fs.append(", 'calt' 0, 'liga' 0, 'clig' 0");
-            else if ((style & 8) != 0) fs.append(", 'liga' 0, 'clig' 0");
-            if ((style & 32) != 0) fs.append(", 'tnum' 1");
-            if ((style & 64) != 0) fs.append(", 'pwid' 1");
-            if ((style & 128) != 0) fs.append(", 'frac' 1");
-            String features = fs.length() > 0 ? fs.substring(2) : "";
+            boolean featSet = f > 0 && faceFeatSet[f];
+            String featSpec = featSet ? faceFeatSpec[f] : null;
+            boolean noLig = f > 0 && faceNoLig[f];
+            String features = TextFaces.fontFeatureSettings(featSet, featSpec, noLig, style);
             if (!features.isEmpty()) p.setFontFeatureSettings(features);
             p.setColor(Color.WHITE);
             paints.put(k, p);

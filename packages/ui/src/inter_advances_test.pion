@@ -2,7 +2,8 @@ import "hostapi"
 import "view"
 
 ///|
-/// Core Text's widths of small capsules' words in Inter 4.001 (web/inter.woff2, cv11 + ss01 as every host sets them,
+/// Core Text's widths of small capsules' words in Inter 4.001 (web/inter.woff2, cv11 + ss01 enabled by default on
+/// Apple, Windows, and Web hosts when undeclared; Linux and Android apply none by default,
 /// kerning on: (text, weight, size, tabular, points), measured on macOS with CTLineGetTypographicBounds.
 fn inter_core_text() -> Array[(String, Int, Double, Bool, Double)] {
   [

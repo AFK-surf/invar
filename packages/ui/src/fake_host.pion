@@ -1100,6 +1100,64 @@ fn fake_cluster_key(text : String, start : Int, end : Int, cp : Int) -> Int {
 // moved to 00_init_order.pion: fake_shape_calls
 
 ///|
+fn fake_face_id(style : Int) -> Int {
+  let f = hostapi::face_of_style(style)
+  if f > 0 {
+    return if face_given(f) { f } else { 0 }
+  }
+  if (style & hostapi::style_mono) != 0 {
+    return if face_given(hostapi::face_code) { hostapi::face_code } else { 0 }
+  }
+  if (style & hostapi::style_serif) != 0 {
+    return 0
+  }
+  if (style & hostapi::style_words) != 0 && face_given(hostapi::face_text) {
+    return hostapi::face_text
+  }
+  if face_given(hostapi::face_ui) { hostapi::face_ui } else { 0 }
+}
+
+fn fake_ot_csv_has_nonzero(spec : String, tag : String) -> Bool {
+  let n = utf16::len(spec)
+  if utf16::len(tag) != 4 {
+    return false
+  }
+  let mut i = 0
+  while i < n {
+    let mut end = i
+    while end < n && utf16::code_unit_at(spec, end).to_int() != 44 {
+      end = end + 1
+    }
+    if end - i > 5 && utf16::code_unit_at(spec, i + 4).to_int() == 61 {
+      let mut match_tag = true
+      for j in 0..<4 {
+        if utf16::code_unit_at(spec, i + j).to_int() != utf16::code_unit_at(tag, j).to_int() {
+          match_tag = false
+        }
+      }
+      if match_tag {
+        let mut nonzero = false
+        for j in (i + 5)..<end {
+          let ch = utf16::code_unit_at(spec, j).to_int()
+          if ch >= 49 && ch <= 57 {
+            nonzero = true
+          }
+        }
+        return nonzero
+      }
+    }
+    i = end + 1
+  }
+  false
+}
+
+fn fake_feats_nonzero(slot_feats : Option[Option[String]], tag : String) -> Bool {
+  match slot_feats {
+    Some(Some(spec)) => fake_ot_csv_has_nonzero(spec, tag)
+    _ => false
+  }
+}
+
 fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
   self.shape_log.push((text, style))
   self.last_shape_style = style
@@ -1121,6 +1179,10 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
   }
   let n = utf16::len(text)
   let cap = out.length() / 4
+  let face = fake_face_id(style)
+  let slot_feats = if face > 0 { self.face_features.get(face) } else { Option::None }
+  let has_tnum = (style & hostapi::style_tabular) != 0 || fake_feats_nonzero(slot_feats, "tnum")
+  let has_pwid = (style & hostapi::style_proportional) != 0 || fake_feats_nonzero(slot_feats, "pwid")
   let mut i = 0
   let mut k = 0
   while i < n && k < cap {
@@ -1132,7 +1194,7 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
       Some((regular, bold)) if !mono && c >= 32 && c <= 126 =>
       Some(size * (if weight >= 600 { bold[c - 32] } else { regular[c - 32] }))
       _ if self.inter && !mono => {
-        let em = inter_em(c, weight, (style & hostapi::style_tabular) != 0)
+        let em = inter_em(c, weight, has_tnum)
         if em >= 0.0 { Some(size * em) } else { None }
       }
       _ => None
@@ -1142,7 +1204,7 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
       0.0
     } else if real is Some(a) {
       a
-    } else if self.cjk_marks && c >= 0x2010 && c <= 0x206F && (style & hostapi::style_proportional) == 0 {
+    } else if self.cjk_marks && c >= 0x2010 && c <= 0x206F && !has_pwid {
       size
     } else if c < 0x2E80 {
       if mono {
@@ -1155,7 +1217,7 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
     }
     let adv = if weight >= 600 && !zero_w && real is None { adv + size * self.bold } else { adv }
     let adv = if self.ui_face != 0.0 && !zero_w && in_ui_face(style) { adv + size * self.ui_face } else { adv }
-    let adv = if self.tabular != 0.0 && c >= 48 && c <= 57 && (style & hostapi::style_tabular) != 0 {
+    let adv = if self.tabular != 0.0 && c >= 48 && c <= 57 && has_tnum {
       adv + size * self.tabular
     } else {
       adv
@@ -1338,6 +1400,7 @@ fn FakeHost::face_add_bytes(self : FakeHost, face : Int, data : Bytes, weight : 
 fn FakeHost::face_clear(self : FakeHost, face : Int) -> Unit {
   if face > 0 && face < hostapi::faces_most {
     self.face_fallback[face] = 0
+    self.face_features.remove(face)
   }
   if self.live is Some(l) {
     (l.host.face_clear)(face)
@@ -1371,6 +1434,15 @@ fn FakeHost::face_set_ligatures(self : FakeHost, face : Int, on : Bool) -> Unit 
   self.face_ligatures.set(face, on)
   if self.live is Some(l) {
     (l.host.face_set_ligatures)(face, on)
+  }
+}
+
+///|
+fn FakeHost::face_set_features(self : FakeHost, face : Int, declared : Int, spec : String) -> Unit {
+  let next : Option[String] = if declared != 0 { Some(spec) } else { Option::None }
+  self.face_features.set(face, next)
+  if self.live is Some(l) {
+    (l.host.face_set_features)(face, declared, spec)
   }
 }
 
@@ -5344,6 +5416,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.has_local_fonts = fn() { self.has_local_fonts() }
   h.local_font_families = fn() { self.local_font_families() }
   h.face_set_ligatures = fn(a0, a1) { self.face_set_ligatures(a0, a1) }
+  h.face_set_features = fn(a0, a1, a2) { self.face_set_features(a0, a1, a2) }
   h.face_set_fallback = fn(a0, a1) { self.face_set_fallback(a0, a1) }
   h.set_host_autospace = fn(a0) { self.set_host_autospace(a0) }
   h.set_win_text_tuning = fn(a0) { self.set_win_text_tuning(a0) }
