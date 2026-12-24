@@ -136,6 +136,15 @@ static HANDLE test_apply_thread(LPTHREAD_START_ROUTINE work, void *arg) {
 #define UPDATE_CREATE_PROCESS test_create_process
 #define UPDATE_CREATE_JOB test_create_job
 #define UPDATE_APPLY_THREAD test_apply_thread
+static int test_no_hold = 0;  // (the package cannot be opened so that nobody else changes it)
+static HANDLE test_hold_open(const WCHAR *path) {
+  if (test_no_hold) {
+    SetLastError(ERROR_ACCESS_DENIED);
+    return INVALID_HANDLE_VALUE;
+  }
+  return CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+}
+#define UPDATE_HOLD_OPEN test_hold_open
 
 #include "win_update.h"
 
@@ -364,6 +373,13 @@ static int run_mock_exe_installer(int argc, wchar_t **argv) {
     FILE *f = _wfopen(log_path, L"ab");
     if (f) {
       for (int i = 1; i < argc; i++) fprintf(f, "%s%ls", i > 1 ? "|" : "", argv[i]);
+      // (an installer reads what it installs from its own file)
+      HANDLE own = CreateFileW(argv[0], GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+      char mz[2] = "";
+      DWORD n = 0;
+      if (own != INVALID_HANDLE_VALUE && ReadFile(own, mz, 2, &n, NULL) && n == 2 && mz[0] == 'M' && mz[1] == 'Z')
+        fprintf(f, "|read itself");
+      if (own != INVALID_HANDLE_VALUE) CloseHandle(own);
       fprintf(f, "\n");
       fclose(f);
     }
@@ -550,6 +566,7 @@ cleanup:
 
 // A file made ready to apply, as update_thread leaves one, and what the applies before it left cleared.
 static void make_ready(const WCHAR *file, const WCHAR *dir, const char *sha) {
+  update_let_go();
   AcquireSRWLockExclusive(&update_lock);
   lstrcpynA(update_phase, "ready", sizeof update_phase);
   update_error[0] = 0;
@@ -811,6 +828,119 @@ static void test_apply_off_the_app_thread(const WCHAR *exe, const char *exe_sha,
   test_no_job = test_job_refused = 0;
 }
 
+// The build of `name` fetched where it is downloaded already (nothing asked of the server, which is not there).
+static void fetch_kept(const WCHAR *exe, const char *exe_sha, const WCHAR *dir, const WCHAR *name, WCHAR *file) {
+  static uint16_t url[] = L"http://127.0.0.1:1/a.exe", none[] = L"";
+  uint16_t name16[MAX_PATH] = {0}, sha16[65] = {0};
+  assert(update_fmt_path(file, MAX_PATH * 2, L"%ls\\%ls", dir, name));
+  assert(CopyFileW(exe, file, FALSE));
+  for (int i = 0; name[i]; i++) name16[i] = (uint16_t)name[i];
+  for (int i = 0; i < 64; i++) sha16[i] = (uint16_t)exe_sha[i];
+  InterlockedExchange(&update_working, 0);
+  InterlockedExchange(&update_applying_now, 0);
+  InterlockedExchange(&test_quit_posts, 0);
+  InterlockedExchange(&hold_hash.calls, 0);
+  update_say("idle", -1, NULL);
+  mb_host_update_fetch(url, sha16, (double)file_size(file), name16, 1, none);
+  for (int i = 0; i < 1000 && !phase_is("ready"); i++) Sleep(10);
+  assert(phase_is("ready") && !wcscmp(update_ready, file));
+}
+
+static int can_open(const WCHAR *file, DWORD access) {
+  HANDLE f = CreateFileW(file, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+  if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+  return f != INVALID_HANDLE_VALUE;
+}
+
+static int gone_within(const WCHAR *file, DWORD ms) {
+  for (ULONGLONG end = GetTickCount64() + ms;; Sleep(20)) {
+    if (DeleteFileW(file) || GetLastError() == ERROR_FILE_NOT_FOUND) return 1;
+    if (GetTickCount64() >= end) return 0;
+  }
+}
+
+// The package held from its check on the download's thread to its installer's start: `exe` this program's copy.
+static void test_held_package(const WCHAR *exe, const char *exe_sha, const WCHAR *zip, const char *zip_sha,
+                              const WCHAR *sdir, const WCHAR *log) {
+  WCHAR dir[MAX_PATH], file[MAX_PATH * 2], other[MAX_PATH * 2], moved[MAX_PATH * 2], pending[MAX_PATH * 2];
+  assert(update_fmt_path(dir, MAX_PATH, L"%ls\\updates", data_root()));
+  assert(update_pending_apply_path(pending, MAX_PATH * 2));
+  SHCreateDirectoryExW(NULL, dir, NULL);
+
+  // 1. ready: nobody writes it, takes it away or moves it, and it can be read.
+  fetch_kept(exe, exe_sha, dir, L"invar-app-0.1.70021-x64-win.exe", file);
+  assert(update_held != NULL && hold_hash.calls == 0);
+  assert(update_fmt_path(moved, MAX_PATH * 2, L"%ls.moved", file));
+  assert(!can_open(file, GENERIC_WRITE) && !can_open(file, DELETE) && can_open(file, GENERIC_READ));
+  assert(!DeleteFileW(file) && !MoveFileExW(file, moved, MOVEFILE_REPLACE_EXISTING));
+  assert(!CopyFileW(zip, file, FALSE) && !MoveFileExW(zip, file, MOVEFILE_REPLACE_EXISTING));
+
+  // 2. quit, any check held up 3 s: none is made, and the installer is started at once.
+  DeleteFileW(log);
+  hold_hash.ms = 3000;
+  ULONGLONG began = GetTickCount64();
+  update_on_quit();
+  ULONGLONG took = GetTickCount64() - began;
+  printf("win_updater_test: quit with a held package took %llu ms\n", took);
+  fflush(stdout);
+  assert(took < 1500 && hold_hash.calls == 0);
+  hold_hash.ms = 0;
+  assert(installer_ran(log, "--updated|/S", 5000) && !installer_ran(log, "--force-run", 0));
+  assert(update_held == NULL && gone_within(file, 5000));
+
+  // 3. "restart to update": checked again, and started by the system's own CreateProcessW while it is held, which it
+  //    still is after; the installer reads itself all the same.
+  fetch_kept(exe, exe_sha, dir, L"invar-app-0.1.70021-x64-win.exe", file);
+  DeleteFileW(log);
+  test_apply();
+  assert(applying() && test_quit_posts == 1 && hold_hash.calls == 1);
+  assert(installer_ran(log, "|read itself", 5000) && installer_ran(log, "--force-run", 0));
+  assert(update_held != NULL && !can_open(file, GENERIC_WRITE) && !DeleteFileW(file));
+  Sleep(1000);  // (its installer, which says that last, gone: a program that runs keeps its file too)
+
+  // 4. another build asked for: let go, and cleared away by its download.
+  fetch_kept(exe, exe_sha, dir, L"invar-app-0.1.70022-x64-win.exe", other);
+  assert(update_held != NULL && GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES);
+
+  // 5. refused by the check before the start: let go first, so that it is taken away.
+  AcquireSRWLockExclusive(&update_lock);
+  update_ready_sha256[0] = update_ready_sha256[0] == '0' ? '1' : '0';
+  ReleaseSRWLockExclusive(&update_lock);
+  test_apply();
+  assert(phase_is("failed") && !applying() && update_held == NULL);
+  assert(GetFileAttributesW(other) == INVALID_FILE_ATTRIBUTES);
+
+  // 6. another file in its place by the time it is held: not ready, taken away.
+  HANDLE held = NULL;
+  write_utf8_file(file, "another file");
+  assert(!update_hold(file, exe_sha, &held) && !held && GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES);
+
+  // 7. it cannot be held: ready, and checked as the app quits.
+  test_no_hold = 1;
+  fetch_kept(exe, exe_sha, dir, L"invar-app-0.1.70021-x64-win.exe", file);
+  test_no_hold = 0;
+  assert(update_held == NULL && can_open(file, GENERIC_WRITE));
+  DeleteFileW(log);
+  update_on_quit();
+  assert(hold_hash.calls == 1 && installer_ran(log, "--updated|/S", 5000) && gone_within(file, 5000));
+
+  // 8. a held `.zip`: the next start told of it, nothing read.
+  make_ready(zip, sdir, zip_sha);
+  assert(update_hold(zip, zip_sha, &held) && held);
+  update_held = held;
+  DeleteFileW(pending);
+  update_on_quit();
+  assert(hold_hash.calls == 0 && GetFileAttributesW(pending) != INVALID_FILE_ATTRIBUTES);
+  assert(can_open(zip, GENERIC_WRITE) && DeleteFileW(pending));
+
+  // 9. an app that holds it, gone once it is handed over: the installer runs, and the package can be taken away.
+  assert(CopyFileW(exe, file, FALSE));
+  DeleteFileW(log);
+  assert(applied_by_another(L"hold-over", file, exe_sha, dir) == 76);
+  assert(installer_ran(log, "|read itself", 5000) && gone_within(file, 5000));
+  printf("win_updater_test: held package ok\n");
+}
+
 int wmain(int argc, wchar_t **argv) {
   if (argc >= 2 && (wcscmp(argv[1], L"commit-health") == 0 || wcscmp(argv[1], L"apply-win") == 0 ||
                     wcscmp(argv[1], L"recover") == 0)) {
@@ -821,12 +951,14 @@ int wmain(int argc, wchar_t **argv) {
   }
   if (argc == 2 && wcscmp(argv[1], L"reopened") == 0) return run_mock_reopened();
   // (an app of its own that applies the update: gone as the installer is made, or once it is handed over)
-  if (argc == 5 && (wcscmp(argv[1], L"die-started") == 0 || wcscmp(argv[1], L"hand-over") == 0)) {
+  int hold_over = argc == 5 && wcscmp(argv[1], L"hold-over") == 0;
+  if (argc == 5 && (hold_over || wcscmp(argv[1], L"die-started") == 0 || wcscmp(argv[1], L"hand-over") == 0)) {
     char sha[65];
     _snprintf(sha, sizeof sha, "%ls", argv[3]);
     sha[64] = 0;
     test_die_started = wcscmp(argv[1], L"die-started") == 0;
     make_ready(argv[2], argv[4], sha);
+    if (hold_over && (!update_hold(argv[2], sha, &update_held) || !update_held || DeleteFileW(argv[2]))) return 2;
     test_apply();
     return applying() && test_quit_posts == 1 ? 76 : 1;
   }
@@ -1156,6 +1288,9 @@ int wmain(int argc, wchar_t **argv) {
   // 10. All of it off the app's thread, and what may happen while it runs.
   assert(none_runs(self_copy_exe, 5000));
   test_apply_off_the_app_thread(self_copy_exe, exe_sha, zip_path, zip_sha, sdir, exe_log);
+
+  // 11. The package held from its check to its installer's start.
+  test_held_package(self_copy_exe, exe_sha, zip_path, zip_sha, sdir, exe_log);
   assert(SetEnvironmentVariableW(L"TEST_EXE_INSTALLER_LOG", NULL));
 
   // Clean up `%LOCALAPPDATA%\<test_app_id>`.
