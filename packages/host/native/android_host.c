@@ -66,7 +66,8 @@ static struct {
 } cb;
 
 static JavaVM *vm;
-static jclass host_cls, text_cls, images_cls, login_cls, picks_cls, views_cls, pdfs_cls, notices_cls;
+static jclass host_cls, text_cls, images_cls, login_cls, picks_cls, views_cls, pdfs_cls, notices_cls, native_cls;
+static jmethodID m_tell;
 static jmethodID m_bbox, m_bbox_detached;
 static jmethodID m_reduce_motion;
 static jmethodID m_text_menu;
@@ -149,6 +150,8 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   vm = v;
   JNIEnv *env = env_();
   host_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Host"));
+  native_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Native"));
+  m_tell = (*env)->GetStaticMethodID(env, native_cls, "tell", "(III)V");
   text_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/MBText"));
   images_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Images"));
   m_request_frame = (*env)->GetStaticMethodID(env, host_cls, "requestFrame", "()V");
@@ -530,14 +533,17 @@ static int images_lost(JNIEnv *env) {
 }
 
 static void discard_context_layer_ops(void);
+static void discard_context_layer_ops_keep_gen(void);
 static void (*outside_cb)(int32_t, int32_t, int32_t);
-enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_POSTED = 11, MB_OUTSIDE_STREAMED = 12, MB_OUTSIDE_MIC = 20, MB_OUTSIDE_TILT = 21, MB_OUTSIDE_GPU_RESET = 22 };
+enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_POSTED = 11, MB_OUTSIDE_STREAMED = 12, MB_OUTSIDE_MIC = 20, MB_OUTSIDE_TILT = 21, MB_OUTSIDE_GPU_RESET = 22, MB_OUTSIDE_LAYER_LOST = 27, MB_OUTSIDE_GPU3D_FAILED = 30 };
 
 // (the app's thread) every image's decode to be told again as it is uploaded into the new context,
 // and offscreen GPU surfaces (e.g. GpuCanvas) notified to re-render after EGL context loss.
 JNIEXPORT void JNICALL Java_dev_invar_Native_imagesUntold(JNIEnv *env, jclass c) {
   // Drop work made against the old atlas before notifying the app to rebuild.
-  discard_context_layer_ops();
+  // In two-thread mode the GL thread already bumped ctx_gen; do not bump it a second time here.
+  if (one_thread) discard_context_layer_ops();
+  else discard_context_layer_ops_keep_gen();
   for (int i = 0; i < nimgs; i++) imgs[i].told = 0;
   if (outside_cb) outside_cb(MB_OUTSIDE_GPU_RESET, 0, 0);
 }
@@ -579,6 +585,16 @@ static int image_gl_dims(int id, int *w, int *h) {
 static _Thread_local int gl_sync_last_started;
 static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r, double g, double b, double scale,
                        int32_t x, int32_t y, int32_t w, int32_t h, void *out);
+static int32_t gl3d_async_submit(const void *req_ptr, int32_t *err_out);
+static int32_t gl3d_async_take_failures(int32_t *out_pairs, int32_t max_pairs);
+static int32_t gl3d_async_pipe_status(int32_t id);
+static void gl3d_async_mark_pipes_ready(const void *req_ptr);
+#define MB_GL3D_ASYNC 1
+#define MB_GL3D_IS_ONE_THREAD() (one_thread)
+#define MB_GL3D_ASYNC_SUBMIT gl3d_async_submit
+#define MB_GL3D_ASYNC_TAKE_FAILS gl3d_async_take_failures
+#define MB_GL3D_ASYNC_PIPE_STATUS gl3d_async_pipe_status
+#define MB_GL3D_ASYNC_MARK_PIPES_READY gl3d_async_mark_pipes_ready
 void mb_images_upload(void);
 #define MB_GL3D_IMAGES 1
 #define MB_GL3D_IMAGE_DIMS image_gl_dims
@@ -738,7 +754,6 @@ static void progs_ahead_start(unsigned gen) {
 
 // (UI thread, MBView.surfaceDestroyed) the programs being made ahead stopped (gles_render.h gl_progs_ahead_fence)
 JNIEXPORT void JNICALL Java_dev_invar_Native_surfaceGone(JNIEnv *env, jclass c) {
-  GL3D_CLEAR_CAPS();
   drive_stop();
 #ifdef MB_PROGS_AHEAD
   gl_progs_ahead_fence();
@@ -780,12 +795,209 @@ static void *gs_proc(const char *name) {
 // Never hold layer_op_mu over JNI or GL work.
 static pthread_mutex_t layer_op_mu = PTHREAD_MUTEX_INITIALIZER;
 static MBLayerOpQueue layer_ops;
+static MBGpu3dFailTable gpu3d_fails;
+static MBGpu3dPipeTable gpu3d_pipes;
 static uint64_t fm_published_layer_seq, gl_taken_layer_seq;
+static uint64_t app_ctx_gen = 1;
+static int app_in_frame;
+static int gl_ops_only_frame;
+static int fm_last_pub_had_3d;
 static atomic_int gl_max_tex_cached;
+
+static int gl3d_op_to_layer_kind(GL3DOp op) {
+  switch (op) {
+    case G3_BUFFER: return MB_LAYER_OP_G3_BUFFER;
+    case G3_UPDATE: return MB_LAYER_OP_G3_UPDATE;
+    case G3_TEXTURE: return MB_LAYER_OP_G3_TEXTURE;
+    case G3_SAMPLER: return MB_LAYER_OP_G3_SAMPLER;
+    case G3_PIPE: return MB_LAYER_OP_G3_PIPE;
+    case G3_BATCH: return MB_LAYER_OP_G3_BATCH;
+    case G3_PASS: return MB_LAYER_OP_G3_PASS;
+    case G3_DROP_BUFFER: return MB_LAYER_OP_G3_DROP_BUFFER;
+    case G3_DROP_TEXTURE: return MB_LAYER_OP_G3_DROP_TEXTURE;
+    case G3_DROP_SAMPLER: return MB_LAYER_OP_G3_DROP_SAMPLER;
+    case G3_DROP_PIPE: return MB_LAYER_OP_G3_DROP_PIPE;
+    case G3_RESET: return MB_LAYER_OP_G3_RESET;
+    default: return -1;
+  }
+}
+
+static int gl3d_layer_kind_to_op(int kind) {
+  switch (kind) {
+    case MB_LAYER_OP_G3_BUFFER: return G3_BUFFER;
+    case MB_LAYER_OP_G3_UPDATE: return G3_UPDATE;
+    case MB_LAYER_OP_G3_TEXTURE: return G3_TEXTURE;
+    case MB_LAYER_OP_G3_SAMPLER: return G3_SAMPLER;
+    case MB_LAYER_OP_G3_PIPE: return G3_PIPE;
+    case MB_LAYER_OP_G3_BATCH: return G3_BATCH;
+    case MB_LAYER_OP_G3_PASS: return G3_PASS;
+    case MB_LAYER_OP_G3_DROP_BUFFER: return G3_DROP_BUFFER;
+    case MB_LAYER_OP_G3_DROP_TEXTURE: return G3_DROP_TEXTURE;
+    case MB_LAYER_OP_G3_DROP_SAMPLER: return G3_DROP_SAMPLER;
+    case MB_LAYER_OP_G3_DROP_PIPE: return G3_DROP_PIPE;
+    case MB_LAYER_OP_G3_RESET: return G3_RESET;
+    default: return -1;
+  }
+}
+
+static int32_t gl3d_async_submit(const void *req_ptr, int32_t *err_out) {
+  const GL3DRequest *a = (const GL3DRequest *)req_ptr;
+  if (!a) {
+    if (err_out) *err_out = 2;
+    return 0;
+  }
+  int kind = gl3d_op_to_layer_kind(a->op);
+  if (kind < 0) {
+    if (err_out) *err_out = 2;
+    return 0;
+  }
+  MBG3dOpMeta meta = {
+      .w = a->w,
+      .h = a->h,
+      .fmt = a->fmt,
+      .mips = a->mips,
+      .usage = a->usage,
+      .flags = a->flags,
+      .wrap_s = a->wrap_s,
+      .wrap_t = a->wrap_t,
+      .mag = a->mag,
+      .min_filter = a->min_filter,
+      .cmp = a->cmp,
+      .offset = a->offset,
+      .ids_bytes = 0,
+      .data_bytes = 0,
+  };
+  const int32_t *ids = NULL;
+  const uint8_t *data = NULL;
+  uint8_t reads_layers = 0;
+  switch (a->op) {
+    case G3_BUFFER:
+    case G3_UPDATE:
+    case G3_TEXTURE:
+    case G3_PIPE:
+      if (a->len < 0 || (uint64_t)a->len > SIZE_MAX) {
+        if (err_out) *err_out = 2;
+        return 0;
+      }
+      meta.data_bytes = (size_t)a->len;
+      data = a->data;
+      break;
+    case G3_PASS:
+      if (a->len < 0 || (uint64_t)a->len > SIZE_MAX) {
+        if (err_out) *err_out = 2;
+        return 0;
+      }
+      meta.data_bytes = (size_t)a->len;
+      data = a->data;
+      reads_layers = 1;
+      break;
+    case G3_BATCH:
+      if (a->w < 0 || a->len < 0 || (uint64_t)a->len > SIZE_MAX ||
+          (size_t)a->w > SIZE_MAX / sizeof(int32_t)) {
+        if (err_out) *err_out = 2;
+        return 0;
+      }
+      meta.ids_bytes = (size_t)a->w * sizeof(int32_t);
+      meta.data_bytes = (size_t)a->len;
+      ids = a->ids;
+      data = a->data;
+      break;
+    default:
+      break;
+  }
+  int st;
+  int need_wake = 0;
+  pthread_mutex_lock(&layer_op_mu);
+  if (a->op == G3_RESET) {
+    // Adopt the current generation atomically here (after gpu3d_on_gpu_reset marked old handles
+    // dead and before gpu_surface_epoch increments so app rebuilds immediately succeed).
+    // Clear pipeline statuses here (not during GL drain or surfaceCreated) so pipelines queued
+    // after this reset stay Pending and pre-reset pipelines stay Pending until the app handles reset.
+    st = mb_layer_op_reset_adopt_gen(&layer_ops, &app_ctx_gen, fm_published_layer_seq);
+    mb_gpu3d_pipe_clear(&gpu3d_pipes);
+  } else {
+    int is_work = mb_layer_op_is_3d_work(kind);
+    int was_has_3d = is_work ? mb_layer_op_has_3d_after(&layer_ops, fm_published_layer_seq) : 1;
+    uint64_t expect_gen = mb_layer_op_is_g3d_drop_or_reset(kind) ? 0 : app_ctx_gen;
+    st = mb_layer_op_push_g3d(&layer_ops, kind, a->id, &meta, ids, data, reads_layers, expect_gen,
+                              fm_published_layer_seq);
+    if (st == MB_LAYER_OP_OK) {
+      if (a->op == G3_PIPE) {
+        mb_gpu3d_pipe_set(&gpu3d_pipes, a->id, app_ctx_gen, 0);
+      } else if (a->op == G3_BATCH && ids) {
+        for (int i = 0; i < a->w; ++i) {
+          if (ids[i] > 0) mb_gpu3d_pipe_set(&gpu3d_pipes, ids[i], app_ctx_gen, 0);
+        }
+      }
+    }
+    if (is_work && !was_has_3d && !app_in_frame && st == MB_LAYER_OP_OK) need_wake = 1;
+  }
+  pthread_mutex_unlock(&layer_op_mu);
+  // Wake the loop both when new 3D work arrives on an idle queue and when QueueFull asks to retry.
+  if (need_wake || st == MB_LAYER_OP_FULL) mb_host_request_frame();
+  if (st == MB_LAYER_OP_OK) {
+    if (err_out) *err_out = 0;
+    return 1;
+  }
+  if (st == MB_LAYER_OP_FULL) {
+    if (err_out) *err_out = 1;
+    return 0;
+  }
+  if (st == MB_LAYER_OP_LOST) {
+    if (err_out) *err_out = 3;
+    return 0;
+  }
+  if (st == MB_LAYER_OP_TOO_LARGE) {
+    // Signal gl3d_call to fall back to gl_sync (drains queue first) for creates/updates.
+    int fallback_ok = (a->op == G3_BUFFER || a->op == G3_UPDATE || a->op == G3_TEXTURE ||
+                       a->op == G3_PIPE || a->op == G3_BATCH);
+    if (err_out) *err_out = fallback_ok ? -1 : 2;
+    return 0;
+  }
+  if (err_out) *err_out = 2;
+  return 0;
+}
+
+static int32_t gl3d_async_take_failures(int32_t *out_pairs, int32_t max_pairs) {
+  pthread_mutex_lock(&layer_op_mu);
+  int32_t n = mb_gpu3d_fail_take(&gpu3d_fails, app_ctx_gen, out_pairs, max_pairs);
+  pthread_mutex_unlock(&layer_op_mu);
+  return n;
+}
+
+static int32_t gl3d_async_pipe_status(int32_t id) {
+  pthread_mutex_lock(&layer_op_mu);
+  int32_t st = mb_gpu3d_pipe_get(&gpu3d_pipes, id, app_ctx_gen);
+  pthread_mutex_unlock(&layer_op_mu);
+  return st;
+}
+
+static void gl3d_async_mark_pipes_ready(const void *req_ptr) {
+  const GL3DRequest *a = (const GL3DRequest *)req_ptr;
+  if (!a) return;
+  pthread_mutex_lock(&layer_op_mu);
+  if (a->op == G3_PIPE) {
+    mb_gpu3d_pipe_set(&gpu3d_pipes, a->id, app_ctx_gen, 1);
+  } else if (a->op == G3_BATCH && a->ids) {
+    for (int i = 0; i < a->w; ++i) {
+      if (a->ids[i] > 0) mb_gpu3d_pipe_set(&gpu3d_pipes, a->ids[i], app_ctx_gen, 1);
+    }
+  }
+  pthread_mutex_unlock(&layer_op_mu);
+}
+
+static void discard_context_layer_ops_keep_gen(void) {
+  pthread_mutex_lock(&layer_op_mu);
+  mb_layer_op_discard_all(&layer_ops);
+  mb_gpu3d_fail_clear(&gpu3d_fails);
+  gl_taken_layer_seq = fm_published_layer_seq = layer_ops.next_seq;
+  pthread_mutex_unlock(&layer_op_mu);
+}
 
 static void discard_context_layer_ops(void) {
   pthread_mutex_lock(&layer_op_mu);
-  mb_layer_op_discard_all(&layer_ops);
+  mb_layer_op_advance_ctx_gen(&layer_ops);
+  mb_gpu3d_fail_clear(&gpu3d_fails);
   gl_taken_layer_seq = fm_published_layer_seq = layer_ops.next_seq;
   pthread_mutex_unlock(&layer_op_mu);
 }
@@ -797,16 +1009,137 @@ static uint64_t taken_layer_seq(void) {
   return seq;
 }
 
+typedef struct {
+  uint8_t op;    // 0=fail_record, 1=fail_remove, 2=clear_all, 3=pipe_set, 4=pipe_remove
+  uint8_t kind;
+  int8_t status;
+  int32_t id;
+  uint64_t ctx_gen;
+} MBG3dFailEvt;
+
 static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_on_render) {
   MBLayerOp *ops;
-  size_t n;
+  size_t n = 0, batch_cap = 0;
   pthread_mutex_lock(&layer_op_mu);
-  int ok = mb_layer_op_take_up_to(&layer_ops, max_seq, &ops, &n);
+  int ok = mb_layer_op_take_up_to_cap(&layer_ops, max_seq, &ops, &n, &batch_cap);
   pthread_mutex_unlock(&layer_op_mu);
+  MBG3dFailEvt *fevts = NULL;
+  size_t fevts_n = 0, fevts_cap = 0;
+  int32_t *lost_layers = NULL;
+  size_t lost_n = 0, lost_cap = 0;
+  int has_3d_fail = 0;
+  int has_pipe_done = 0;
   for (size_t i = 0; i < n; ++i) {
     MBLayerOp *op = &ops[i];
     if (op->kind == MB_LAYER_OP_DESTROY) {
       gl_layer_destroy(op->id);
+      continue;
+    }
+    if (mb_layer_op_is_3d(op->kind)) {
+      int gop = gl3d_layer_kind_to_op(op->kind);
+      if (gop < 0) continue;
+      GL3DRequest req = {
+          .op = (GL3DOp)gop,
+          .id = op->id,
+          .w = op->g3.w,
+          .h = op->g3.h,
+          .fmt = op->g3.fmt,
+          .mips = op->g3.mips,
+          .usage = op->g3.usage,
+          .flags = op->g3.flags,
+          .wrap_s = op->g3.wrap_s,
+          .wrap_t = op->g3.wrap_t,
+          .mag = op->g3.mag,
+          .min_filter = op->g3.min_filter,
+          .cmp = op->g3.cmp,
+          .ids = NULL,
+          .data = NULL,
+          .offset = op->g3.offset,
+          .len = (int64_t)op->g3.data_bytes,
+          .out = NULL,
+      };
+      if (op->kind == MB_LAYER_OP_G3_BATCH) {
+        req.w = (int)(op->g3.ids_bytes / sizeof(int32_t));
+        req.ids = op->g3.ids_bytes ? (const int32_t *)op->payload : NULL;
+        req.data = op->g3.data_bytes ? (op->payload + op->g3.ids_bytes) : NULL;
+      } else if (op->g3.data_bytes) {
+        req.data = op->payload;
+      }
+      int r = gl3d_run(&req);
+      if (op->kind == MB_LAYER_OP_G3_RESET) {
+        MBG3dFailEvt ev = {.op = 2};
+        if (fevts_n == fevts_cap) {
+          size_t nc = fevts_cap ? fevts_cap * 2 : 16;
+          MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
+          if (g) { fevts = g; fevts_cap = nc; }
+        }
+        if (fevts_n < fevts_cap) fevts[fevts_n++] = ev;
+      } else if (op->kind == MB_LAYER_OP_G3_DROP_PIPE) {
+        MBG3dFailEvt ev = {.op = 4, .id = op->id, .ctx_gen = op->ctx_gen};
+        if (fevts_n == fevts_cap) {
+          size_t nc = fevts_cap ? fevts_cap * 2 : 16;
+          MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
+          if (g) { fevts = g; fevts_cap = nc; }
+        }
+        if (fevts_n < fevts_cap) fevts[fevts_n++] = ev;
+      } else if (mb_layer_op_is_g3d_drop_or_reset(op->kind)) {
+        uint8_t rk = op->kind == MB_LAYER_OP_G3_DROP_BUFFER ? MB_GPU3D_RES_BUFFER
+                     : op->kind == MB_LAYER_OP_G3_DROP_SAMPLER ? MB_GPU3D_RES_SAMPLER
+                     : MB_GPU3D_RES_TEXTURE;
+        MBG3dFailEvt ev = {.op = 1, .kind = rk, .id = op->id, .ctx_gen = op->ctx_gen};
+        if (fevts_n == fevts_cap) {
+          size_t nc = fevts_cap ? fevts_cap * 2 : 16;
+          MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
+          if (g) { fevts = g; fevts_cap = nc; }
+        }
+        if (fevts_n < fevts_cap) fevts[fevts_n++] = ev;
+      } else if (op->kind == MB_LAYER_OP_G3_PIPE) {
+        // Pipelines report exclusively via pipeline_status (-1 failed, 1 ready), never by that event.
+        MBG3dFailEvt ev = {.op = 3, .status = r ? 1 : -1, .id = op->id, .ctx_gen = op->ctx_gen};
+        if (fevts_n == fevts_cap) {
+          size_t nc = fevts_cap ? fevts_cap * 2 : 16;
+          MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
+          if (g) { fevts = g; fevts_cap = nc; }
+        }
+        if (fevts_n < fevts_cap) fevts[fevts_n++] = ev;
+      } else if (op->kind == MB_LAYER_OP_G3_BATCH) {
+        int cnt = req.w;
+        int8_t pst = r ? 1 : -1;
+        for (int k = 0; k < cnt; ++k) {
+          int32_t pid = req.ids ? req.ids[k] : 0;
+          if (pid <= 0) continue;
+          if (fevts_n == fevts_cap) {
+            size_t nc = fevts_cap ? fevts_cap * 2 : 16;
+            MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
+            if (g) { fevts = g; fevts_cap = nc; }
+            else break;
+          }
+          fevts[fevts_n++] = (MBG3dFailEvt){.op = 3, .status = pst, .id = pid, .ctx_gen = op->ctx_gen};
+        }
+      } else if (!r) {
+        if (op->kind == MB_LAYER_OP_G3_PASS) {
+          ok = 0;
+          if (lost_n == lost_cap) {
+            size_t nc = lost_cap ? lost_cap * 2 : 8;
+            int32_t *g = (int32_t *)realloc(lost_layers, nc * sizeof *g);
+            if (g) { lost_layers = g; lost_cap = nc; }
+          }
+          if (lost_n < lost_cap) lost_layers[lost_n++] = op->id;
+        } else {
+          uint8_t rk = (op->kind == MB_LAYER_OP_G3_BUFFER || op->kind == MB_LAYER_OP_G3_UPDATE)
+                           ? MB_GPU3D_RES_BUFFER
+                       : op->kind == MB_LAYER_OP_G3_SAMPLER ? MB_GPU3D_RES_SAMPLER
+                       : MB_GPU3D_RES_TEXTURE;
+          if (fevts_n == fevts_cap) {
+            size_t nc = fevts_cap ? fevts_cap * 2 : 16;
+            MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
+            if (g) { fevts = g; fevts_cap = nc; }
+          }
+          if (fevts_n < fevts_cap) {
+            fevts[fevts_n++] = (MBG3dFailEvt){.op = 0, .kind = rk, .id = op->id, .ctx_gen = op->ctx_gen};
+          }
+        }
+      }
       continue;
     }
     // Only glSync has the app waiting. draw already uploaded the taken glyphs.
@@ -816,7 +1149,31 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
     }
     if (!gl_layer_render(op->id, op->pw, op->ph, op->scale, op->inst_copy, op->count) || encode_missing) ok = 0;
   }
-  mb_layer_op_free_batch(ops, n);
+  pthread_mutex_lock(&layer_op_mu);
+  uint64_t cur_gen = layer_ops.ctx_gen;
+  if (fevts_n) {
+    for (size_t i = 0; i < fevts_n; ++i) {
+      MBG3dFailEvt *ev = &fevts[i];
+      if (ev->op == 2) {
+        mb_gpu3d_fail_clear(&gpu3d_fails);
+      } else if (ev->op == 1) {
+        mb_gpu3d_fail_remove(&gpu3d_fails, ev->kind, ev->id);
+      } else if (ev->op == 4) {
+        mb_gpu3d_pipe_remove(&gpu3d_pipes, ev->id);
+      } else if (ev->op == 3) {
+        if (mb_gpu3d_pipe_finish(&gpu3d_pipes, ev->id, ev->ctx_gen ? ev->ctx_gen : cur_gen, ev->status)) {
+          has_pipe_done = 1;
+        }
+      } else if (!ev->ctx_gen || ev->ctx_gen == cur_gen) {
+        if (mb_gpu3d_fail_record(&gpu3d_fails, ev->kind, ev->id, ev->ctx_gen ? ev->ctx_gen : cur_gen)) {
+          has_3d_fail = 1;
+        }
+      }
+    }
+  }
+  mb_layer_op_free_batch_q(&layer_ops, ops, n, batch_cap);
+  pthread_mutex_unlock(&layer_op_mu);
+  free(fevts);
   // fm_keep skips the flip when the first layer is still waiting to be created.
   if (!kept_layer_uvs_flipped && gl_layers_n > 0 && fbuf && kept_count > 0 && (kept_scan_flags & MB_SCAN_POS_TEX)) {
     flip_layer_uvs(fbuf, kept_count);
@@ -826,6 +1183,18 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
     encode_missing = 1;
     surface_forget();
   }
+  if (env && host_cls && m_request_frame && has_pipe_done) {
+    (*env)->CallStaticVoidMethod(env, host_cls, m_request_frame);
+  }
+  if (env && native_cls && m_tell) {
+    if (has_3d_fail) {
+      (*env)->CallStaticVoidMethod(env, native_cls, m_tell, MB_OUTSIDE_GPU3D_FAILED, 0, 0);
+    }
+    for (size_t i = 0; i < lost_n; ++i) {
+      (*env)->CallStaticVoidMethod(env, native_cls, m_tell, MB_OUTSIDE_LAYER_LOST, lost_layers[i], 0);
+    }
+  }
+  free(lost_layers);
   return ok;
 }
 
@@ -838,6 +1207,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jcl
   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
   atomic_store(&gl_max_tex_cached, max_tex);
   discard_context_layer_ops();
+  gl3d_cache_caps_if_ready();
   const char *ren = (const char *)glGetString(GL_RENDERER);
   int low = mb_gles_renderer_is_low_end(ren) && !mb_glass_kept_on_low_end(invar_getenv("INVAR_GLASS"));
   __atomic_store_n(&low_end_gpu_solid, low, __ATOMIC_RELEASE);
@@ -1097,11 +1467,34 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
 
 // (the app's thread, under MBView's lock, as a frame ends) the frame made handed over: whether there was one
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_publish(JNIEnv *env, jclass c) {
-  if (!fm_publish()) return JNI_FALSE;
+  int has_frame = fm_publish();
   pthread_mutex_lock(&layer_op_mu);
-  fm_published_layer_seq = layer_ops.next_seq;
+  int published = mb_layer_op_publish_step(&layer_ops, has_frame, &fm_published_layer_seq, &fm_last_pub_had_3d);
   pthread_mutex_unlock(&layer_op_mu);
-  return JNI_TRUE;
+  return published ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_invar_Native_lastPublishedHad3d(JNIEnv *env, jclass c) {
+  (void)env;
+  (void)c;
+  return fm_last_pub_had_3d ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jlong JNICALL Java_dev_invar_Native_glCtxGen(JNIEnv *env, jclass c) {
+  (void)env;
+  (void)c;
+  pthread_mutex_lock(&layer_op_mu);
+  mb_layer_op_ensure_ctx_gen(&layer_ops);
+  uint64_t gen = layer_ops.ctx_gen;
+  pthread_mutex_unlock(&layer_op_mu);
+  return (jlong)gen;
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_Native_appCtxGen(JNIEnv *env, jclass c, jlong gen) {
+  (void)env;
+  (void)c;
+  uint64_t g = (uint64_t)gen;
+  if (g > app_ctx_gen) app_ctx_gen = g;
 }
 
 // (the app's thread, under MBView's lock, as a frame ends) whether the frame made shows nothing new (frame_mail.h
@@ -1123,21 +1516,28 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_dropMade(JNIEnv *env, jclass c) { f
 // `shown`, only read back (MBView.glSync): whether there was one
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_take(JNIEnv *env, jclass c, jboolean shown) {
   handed_frame got;
-  if (!fm_take(&got)) return JNI_FALSE;
+  int has_frame = fm_take(&got);
+  int ops_only = 0;
   pthread_mutex_lock(&layer_op_mu);
-  gl_taken_layer_seq = fm_published_layer_seq;
+  int took = mb_layer_op_take_step(has_frame, shown ? 1 : 0, &gl_taken_layer_seq, fm_published_layer_seq, &ops_only);
   pthread_mutex_unlock(&layer_op_mu);
-  int had_layers = gl_layers_n > 0;
-  fm_keep(&got, shown ? 1 : 0);
-  kept_layer_uvs_flipped = had_layers;
+  if (!took) return JNI_FALSE;
+  if (has_frame) {
+    int had_layers = gl_layers_n > 0;
+    fm_keep(&got, shown ? 1 : 0);
+    kept_layer_uvs_flipped = had_layers;
+    gl_ops_only_frame = 0;
+  } else {
+    gl_ops_only_frame = ops_only;
+  }
   return JNI_TRUE;
 }
 
 // (under MBView's lock) the frame pending let go undrawn: made before the GL context it would be drawn in (MBView
-// contextMade), its glyphs' places in an atlas gone
+// contextMade), its glyphs' places in an atlas gone. Only surfaceCreated advances ctx_gen.
 JNIEXPORT void JNICALL Java_dev_invar_Native_dropPending(JNIEnv *env, jclass c) {
   fm_drop_pending();
-  discard_context_layer_ops();
+  discard_context_layer_ops_keep_gen();
 }
 
 // (GL thread) the frame taken drawn (gl_present_kept: straight onto the surface or through the canvas)
@@ -1239,8 +1639,31 @@ static void resume_frame_log(const char *path, int can_age, int layers_ok, int h
 }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
+  int ops_only = gl_ops_only_frame;
+  gl_ops_only_frame = 0;
   android_retry_glass();
   int layers_ok = drain_layer_ops_up_to(env, taken_layer_seq(), 0);
+  if (ops_only) {
+    if (!layers_ok) {
+      encode_missing = 1;
+      surface_forget();
+    }
+    if (!fbuf) {
+      surface_forget();
+      glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+      glDisable(GL_SCISSOR_TEST);
+      glClearColor(0, 0, 0, 0);
+      glClear(GL_COLOR_BUFFER_BIT);
+      resume_frame_log("draw_ops_empty", 0, layers_ok, 0, NULL);
+      fm_shown(0);
+      return;
+    }
+    surface_forget();
+    draw_kept();
+    resume_frame_log("draw_ops_kept", 0, layers_ok, 0, NULL);
+    fm_shown(!encode_missing);
+    return;
+  }
   int can_age = window_can_age();
   gl_present_window_damage(view_gen, can_age ? window_age : NULL,
                            can_age && window_egl.has_partial_update ? window_set_damage : NULL);
@@ -1385,7 +1808,6 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_pollAdaptiveSettling(JNIEnv *en
 
 // (MBView.trim, GL thread, its context current: the view paused, the system short of memory)
 JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) {
-  GL3D_CLEAR_CAPS();
   mb_resume_log_arm(&resume_log, MB_RESUME_TRIM);
   drain_layer_ops_up_to(env, taken_layer_seq(), 0);
   mb_render_trim();
@@ -1916,7 +2338,9 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_frame(JNIEnv *env, jclass c, jf
   atomic_store_explicit(&post_woken, 0, memory_order_release);
   mb_mic_tell_android();
   mb_tilt_tell_android();
+  app_in_frame = 1;
   if (cb.frame) cb.frame(0, w, h, scale, now);
+  app_in_frame = 0;
   return want_frame ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -4990,19 +5414,23 @@ int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, c
     return gl_layer_render(id, pw, ph, scale, inst, count);
   }
   // Resolve mutable groups and detect possible layer reads in one pass
-  // before locking. gl_frame_floats includes two extra scratch records.
-  MBLayerOp op = {.kind = MB_LAYER_OP_RENDER, .id = id, .pw = pw, .ph = ph, .scale = scale};
+  // before locking. Hand heap buffer ownership to payload via mb_layer_op_push_render_owned.
+  float *inst_copy = NULL;
+  size_t inst_bytes = 0;
+  int32_t out_count = 0;
+  uint8_t reads_layers = 0;
   if (count) {
-    op.inst_copy = malloc((size_t)count * MB_INST * sizeof(float));
-    if (!op.inst_copy) return 0;
+    inst_bytes = (size_t)count * MB_INST * sizeof(float);
+    inst_copy = malloc(inst_bytes);
+    if (!inst_copy) return 0;
     uint32_t sf = 0;
-    op.count = mb_groups_floats_scan(op.inst_copy, inst, count, 0, &sf);
-    op.reads_layers = (sf & MB_SCAN_POS_TEX) != 0;
+    out_count = mb_groups_floats_scan(inst_copy, inst, count, 0, &sf);
+    reads_layers = (sf & MB_SCAN_POS_TEX) != 0;
   }
   pthread_mutex_lock(&layer_op_mu);
-  int ok = mb_layer_op_append(&layer_ops, op, fm_published_layer_seq);
+  int ok = mb_layer_op_push_render_owned(&layer_ops, id, pw, ph, scale, inst_copy, out_count, inst_bytes,
+                                         reads_layers, fm_published_layer_seq);
   pthread_mutex_unlock(&layer_op_mu);
-  if (!ok) free(op.inst_copy);
   return ok;
 }
 

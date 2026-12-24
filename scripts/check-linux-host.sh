@@ -946,7 +946,8 @@ pace_launch_test() {
     cc_link "$CC" packages/host/tests/gpu_tier_test.c "$OUT_DIR/gpu_tier_test" \
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
     cc_link "$CC" packages/host/tests/layer_op_queue_test.c "$OUT_DIR/layer_op_queue_test" \
-      -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
+      -O2 -Wall -Wextra -Werror -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+      -Ipackages/host/native -- -fsanitize=address,undefined
     cc_link "$CC" packages/host/tests/wake_slots_test.c "$OUT_DIR/wake_slots_test" \
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
     if [ "$gpu3d_pre_apt_ok" -ne 1 ]; then

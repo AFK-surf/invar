@@ -184,9 +184,12 @@ int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t l
 int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
                                        int64_t frame_len);
 void mb_host_gpu3d_pipeline_destroy(int32_t id);
+int32_t mb_host_gpu3d_pipeline_status(int32_t id);
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len);
 void mb_host_gpu3d_reset(void);
+int32_t mb_host_gpu3d_last_error(void);
+int32_t mb_host_gpu3d_take_failures(int32_t *out_pairs, int32_t max_pairs);
 uint64_t mb_host_gpu3d_rt_mem_bytes(void);
 void mb_host_gpu3d_live_counts(int32_t *out5);
 void mb_host_gpu3d_set_timing(int32_t on);

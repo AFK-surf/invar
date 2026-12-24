@@ -2306,6 +2306,13 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
   return 0;
 }
 void mb_host_gpu3d_reset(void) {}
+int32_t mb_host_gpu3d_pipeline_status(int32_t id) { (void)id; return 1; }
+int32_t mb_host_gpu3d_last_error(void) { return 0; }
+int32_t mb_host_gpu3d_take_failures(int32_t *out_pairs, int32_t max_pairs) {
+  (void)out_pairs;
+  (void)max_pairs;
+  return 0;
+}
 uint64_t mb_host_gpu3d_rt_mem_bytes(void) { return 0; }
 void mb_host_gpu3d_live_counts(int32_t *out5) {
   if (!out5) return;

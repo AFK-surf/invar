@@ -22,7 +22,7 @@ public final class FrameMailTest {
 
     /** The native side and the rest, as a log of what was asked of them. */
     static final class Native implements FrameMail.Frames<String> {
-        boolean made, pending;
+        boolean made, pending, opsOnly;
         /** The frame made shows nothing new (frame_mail.h fm_quiet's say: told no part, the surface showing it whole). */
         boolean still;
         int published, takenShown, takenUnshown, droppedPending, frames, droppedMade;
@@ -58,6 +58,7 @@ public final class FrameMailTest {
 
         @Override public boolean take(boolean shown) {
             if (!pending) return false;
+            if (!shown && opsOnly) return false;
             pending = false;
             if (shown) takenShown++;
             else takenUnshown++;
@@ -685,22 +686,37 @@ public final class FrameMailTest {
         check(rc == GlSyncCoordinator.ABORTED_OR_TIMED_OUT, "glSync timed out before GL drained");
         queued.get().run();
         check(skipped.get() == 1, "skip ran on cancelled glSync");
-        // Recovery path mirrors MBView.glSyncJob: runForRead(t) then upload(t.took ? t.glyphs : takeGlyphs()).
+        // Recovery path mirrors MBView.glSyncJob: runForRead(t) then MBText.upload(t.glyphs).
         FrameMail.Taken<String> t1 = m.takeForSync();
         m.runForRead(t1);
-        List<String> uploaded1 = t1.took ? t1.glyphs : m.takeGlyphs();
-        check(t1.took && uploaded1.equals(Arrays.asList("A", "B")),
-                "older pending glyph A must upload before newer sync glyph B: " + uploaded1);
+        check(t1.took && t1.glyphs.equals(Arrays.asList("A", "B")),
+                "older pending glyph A must upload before newer sync glyph B: " + t1.glyphs);
         check(m.takeGlyphs().isEmpty(), "glyphs uploaded exactly once");
 
-        // Case 2: No pending frame; sync adds C and times out -> takeGlyphs uploads C once on recovery.
+        // Case 2: No pending frame; sync adds C and times out -> takeForSync moves C into t.glyphs once.
         ArrayList<String> placedC = new ArrayList<>(Arrays.asList("C"));
         check(m.glyphsOnly(placedC) && placedC.isEmpty(), "glyphsOnly takes C without pending frame");
         FrameMail.Taken<String> t2 = m.takeForSync();
         m.runForRead(t2);
-        List<String> uploaded2 = t2.took ? t2.glyphs : m.takeGlyphs();
-        check(!t2.took && uploaded2.equals(Arrays.asList("C")), "idle sync glyph C uploaded once: " + uploaded2);
+        check(!t2.took && t2.glyphs.equals(Arrays.asList("C")), "idle sync glyph C uploaded once: " + t2.glyphs);
         check(m.takeGlyphs().isEmpty(), "C not uploaded twice");
+
+        // Case 2b: Ops-only 3D hand-off (pendingSeq stays set because take(false) returns false):
+        // takeForSync must still carry glyphs added by glyphsOnly so GL uploads them before draining ops.
+        Native opsOnlyNative = new Native(new ArrayList<>());
+        opsOnlyNative.opsOnly = true;
+        FrameMail<String> mo = new FrameMail<>(opsOnlyNative);
+        opsOnlyNative.present();
+        check(mo.handOver(10, new ArrayList<>(), false), "ops-only hand-off published");
+        ArrayList<String> placedD = new ArrayList<>(Arrays.asList("D"));
+        check(mo.glyphsOnly(placedD) && placedD.isEmpty(), "glyphsOnly accepts D during ops-only hand-off");
+        FrameMail.Taken<String> t3 = mo.takeForSync();
+        mo.runForRead(t3);
+        check(!t3.took && t3.glyphs.equals(Arrays.asList("D")),
+                "ops-only hand-off must still upload sync glyph D: " + t3.glyphs);
+        check(mo.takeGlyphs().isEmpty() && mo.takeForSync().glyphs.isEmpty(), "D uploaded exactly once");
+        FrameMail.Taken<String> t3Draw = mo.take();
+        check(t3Draw.took && t3Draw.glyphs.isEmpty(), "subsequent draw takes ops-only hand-off without duplicating D");
 
         // Case 3: Old-context glyphs are rejected by glyphsOnly.
         m.contextMade();
@@ -889,6 +905,200 @@ public final class FrameMailTest {
         }
     }
 
+    static void threeDBacklogThrottlesSlowGl() {
+        final boolean[] nextHas3d = {true};
+        final int[] inputWhilePaused = {0};
+        class Fake3d implements FrameMail.Frames<String> {
+            boolean made, last3d;
+            final ArrayList<Integer> q = new ArrayList<>();
+            final ArrayList<Integer> got = new ArrayList<>();
+            final ArrayList<Integer> pubAt = new ArrayList<>();
+            int maxPendingAge;
+            int glTick;
+            @Override public boolean publish() {
+                if (!made) return false;
+                made = false;
+                last3d = nextHas3d[0];
+                return true;
+            }
+            @Override public boolean lastPublishedHad3d() { return last3d; }
+            @Override public boolean quiet() { return false; }
+            @Override public void dropMade() { made = false; }
+            @Override public boolean take(boolean shown) {
+                for (int t0 : pubAt) {
+                    int age = glTick - t0;
+                    if (age > maxPendingAge) maxPendingAge = age;
+                }
+                pubAt.clear();
+                got.addAll(q);
+                q.clear();
+                return true;
+            }
+            @Override public void dropPending() { q.clear(); pubAt.clear(); }
+            @Override public int built() { return -1; }
+            @Override public void merged(int from, int to) {}
+            @Override public String frameName() { return null; }
+            @Override public void dropped(List<String> glyphs) {}
+            @Override public void failed(RuntimeException e) { throw e; }
+        }
+        Fake3d n = new Fake3d();
+        FrameMail<String> mail = new FrameMail<>(n);
+        mail.contextTold(mail.contextMade());
+        int maxPending = 0;
+        int frameSeq = 0;
+        int woke = 0;
+        // GL takes 3x longer than logic across 300 3D frames.
+        for (int tick = 1; frameSeq < 300 || mail.pending(); tick++) {
+            n.glTick = tick;
+            if (frameSeq < 300) {
+                if (mail.pauseIf3dBacklogFull()) {
+                    // Logic thread stays free to process touch/messages while throttled.
+                    inputWhilePaused[0]++;
+                } else {
+                    frameSeq++;
+                    n.made = true;
+                    n.q.add(frameSeq);
+                    n.pubAt.add(tick);
+                    check(mail.handOver(tick, glyphs(), false), "3D frame handed over");
+                }
+            }
+            int p = mail.pending3dFrames();
+            if (p > maxPending) maxPending = p;
+            check(p <= FrameMail.MAX_PENDING_3D_FRAMES, "3D backlog never exceeds 2: " + p);
+            if (tick % 3 == 0 && mail.pending()) {
+                FrameMail.Taken<String> tk = mail.take();
+                check(tk.took, "GL took pending 3D frame");
+                if (tk.wakeForBacklog) woke++;
+            }
+        }
+        check(maxPending == FrameMail.MAX_PENDING_3D_FRAMES, "backlog reached cap 2");
+        check(inputWhilePaused[0] > 0 && woke > 0, "input processed while paused and GL woke logic");
+        check(n.maxPendingAge <= 6, "latency bounded (did not grow over 300 frames): " + n.maxPendingAge);
+        check(n.got.size() == 300, "all 300 frames' 3D updates preserved: " + n.got.size());
+        for (int i = 0; i < 300; i++) {
+            check(n.got.get(i) == i + 1, "3D update order preserved at " + i);
+        }
+
+        // Plain 2D UI (no 3D ops) must never throttle even across 20 consecutive frames.
+        nextHas3d[0] = false;
+        for (int i = 0; i < 20; i++) {
+            check(!mail.pauseIf3dBacklogFull(), "plain 2D frame must not throttle at " + i);
+            n.made = true;
+            check(mail.handOver(1000 + i, glyphs(), false), "2D frame handed over");
+            check(mail.pending3dFrames() == 0, "plain 2D pending3dFrames stays 0");
+        }
+        mail.take();
+    }
+
+    static void threeDBacklogRaceNoLostWakeup() {
+        final boolean[] has3d = {true};
+        class Fake3d implements FrameMail.Frames<String> {
+            boolean made;
+            @Override public boolean publish() {
+                if (!made) return false;
+                made = false;
+                return true;
+            }
+            @Override public boolean lastPublishedHad3d() { return has3d[0]; }
+            @Override public boolean quiet() { return false; }
+            @Override public void dropMade() { made = false; }
+            @Override public boolean take(boolean shown) { return true; }
+            @Override public void dropPending() {}
+            @Override public int built() { return -1; }
+            @Override public void merged(int from, int to) {}
+            @Override public String frameName() { return null; }
+            @Override public void dropped(List<String> glyphs) {}
+            @Override public void failed(RuntimeException e) { throw e; }
+        }
+        Fake3d n = new Fake3d();
+        FrameMail<String> mail = new FrameMail<>(n);
+        mail.contextTold(mail.contextMade());
+        for (int iter = 0; iter < 500; iter++) {
+            n.made = true;
+            mail.handOver(iter * 2L, glyphs(), false);
+            n.made = true;
+            mail.handOver(iter * 2L + 1L, glyphs(), false);
+            final java.util.concurrent.CyclicBarrier gate = new java.util.concurrent.CyclicBarrier(2);
+            final boolean[] paused = {false};
+            final boolean[] woke = {false};
+            Thread logicT = new Thread(() -> {
+                try { gate.await(); } catch (Exception e) { throw new RuntimeException(e); }
+                paused[0] = mail.pauseIf3dBacklogFull();
+            });
+            Thread glT = new Thread(() -> {
+                try { gate.await(); } catch (Exception e) { throw new RuntimeException(e); }
+                woke[0] = mail.take().wakeForBacklog;
+            });
+            logicT.start();
+            glT.start();
+            try {
+                logicT.join(2000L);
+                glT.join(2000L);
+            } catch (InterruptedException e) {
+                throw new RuntimeException(e);
+            }
+            if (paused[0]) {
+                // Either GL already woke logic via take(), OR take() ran first so pending3dFrames would be 0.
+                // Since backlog was 2 before both started, pauseIf3dBacklogFull()==true strictly guarantees
+                // it entered the lock BEFORE take(), so take() MUST observe backlogWakePending==true!
+                check(woke[0], "lost wakeup in pauseIf3dBacklogFull/take race at iter " + iter);
+            }
+        }
+    }
+
+    static void threeDBacklogPauseResumeAndClear() {
+        class Fake3d implements FrameMail.Frames<String> {
+            boolean made;
+            @Override public boolean publish() {
+                if (!made) return false;
+                made = false;
+                return true;
+            }
+            @Override public boolean lastPublishedHad3d() { return true; }
+            @Override public boolean quiet() { return false; }
+            @Override public void dropMade() { made = false; }
+            @Override public boolean take(boolean shown) { return true; }
+            @Override public void dropPending() {}
+            @Override public int built() { return -1; }
+            @Override public void merged(int from, int to) {}
+            @Override public String frameName() { return null; }
+            @Override public void dropped(List<String> glyphs) {}
+            @Override public void failed(RuntimeException e) { throw e; }
+        }
+        Fake3d n = new Fake3d();
+        FrameMail<String> mail = new FrameMail<>(n);
+        mail.contextTold(mail.contextMade());
+        // (a) Preserved context across pause/surfaceDestroyed/onResume at backlog == 2.
+        n.made = true;
+        mail.handOver(1, glyphs(), false);
+        n.made = true;
+        mail.handOver(2, glyphs(), false);
+        check(mail.pauseIf3dBacklogFull(), "paused at backlog 2");
+        mail.cancelWait();
+        mail.resumeWait();
+        check(mail.pending(), "preserved pending frame survives pause so onResume triggers requestRender");
+        check(mail.take().wakeForBacklog, "GL take after preserved resume wakes logic");
+        check(!mail.pauseIf3dBacklogFull(), "logic unpaused after resume drain");
+
+        // (b) Recreated context resets backlog so logic resumes immediately.
+        n.made = true;
+        mail.handOver(3, glyphs(), false);
+        n.made = true;
+        mail.handOver(4, glyphs(), false);
+        check(mail.pauseIf3dBacklogFull(), "paused at backlog 2 before ctx loss");
+        mail.contextTold(mail.contextMade());
+        check(mail.pending3dFrames() == 0 && !mail.pauseIf3dBacklogFull(), "contextMade resets backlog");
+
+        // (c) glSync full drain clears backlog and wakes paused logic.
+        n.made = true;
+        mail.handOver(5, glyphs(), false);
+        n.made = true;
+        mail.handOver(6, glyphs(), false);
+        check(mail.pauseIf3dBacklogFull(), "paused before glSync drain");
+        check(mail.clear3dBacklog(), "clear3dBacklog wakes paused logic");
+        check(mail.pending3dFrames() == 0 && !mail.pauseIf3dBacklogFull(), "clear3dBacklog resets state");
+    }
+
     private static void fail(String what) {
         check(false, what);
     }
@@ -908,6 +1118,9 @@ public final class FrameMailTest {
         cancelAwaitFresh();
         swapPhaseDropsAttributedToSameFrame();
         glSyncCoordinatorAbortDoesNotWaitForGl();
+        threeDBacklogThrottlesSlowGl();
+        threeDBacklogRaceNoLostWakeup();
+        threeDBacklogPauseResumeAndClear();
         if (failed > 0) {
             System.err.println("FrameMailTest: " + failed + " failed");
             System.exit(1);

@@ -278,6 +278,8 @@ struct Gpu3dHooks {
   mut pass_run : (Int, Int, Int, Int, Bytes) -> Bool
   mut reset : () -> Unit
   mut backend_name : () -> String
+  mut last_error : () -> Int
+  mut take_failures : (FixedArray[Int], Int) -> Int
 }
 
 struct MicHooks {
@@ -486,6 +488,8 @@ fn gpu3d_hooks_noop() -> Gpu3dHooks {
     pass_run: fn(_, _, _, _, _) { false },
     reset: noop_unit,
     backend_name: fn() { "" },
+    last_error: fn() { 0 },
+    take_failures: fn(_, _) { 0 },
   }
 }
 
@@ -696,6 +700,17 @@ pub let outside_layer_import : Int = 28
 /// way or before the window's first frame.
 pub let outside_a11y : Int = 29
 
+/// Outside-event kind (`30`) posted by asynchronous GPU hosts when a queued 3D buffer, texture or
+/// sampler operation fails on the GL thread. Logic drains the failed `(kind, id)` pairs with
+/// `gpu3d_take_failures`. Pipelines answer through `gpu3d_pipeline_status` instead.
+pub let outside_gpu3d_failed : Int = 30
+
+/// Error codes returned by `gpu3d_last_error()` (1:1 with `mb_host_gpu3d_last_error()`).
+pub let gpu3d_err_none : Int = 0
+pub let gpu3d_err_full : Int = 1
+pub let gpu3d_err_invalid : Int = 2
+pub let gpu3d_err_lost : Int = 3
+
 /// Installs the active microphone amplitude & frequency-band hooks alongside `HostExt`.
 pub fn set_mic_hooks(
   start : (Int) -> Bool,
@@ -842,6 +857,8 @@ pub fn set_gpu3d_hooks(
   texture_create~ : Option[(Int, Int, Int, Int, Bool, Bytes) -> Bool] = None,
   texture_destroy~ : Option[(Int) -> Unit] = None,
   backend_name~ : Option[() -> String] = None,
+  last_error~ : Option[() -> Int] = None,
+  take_failures~ : Option[(FixedArray[Int], Int) -> Int] = None,
 ) -> Unit {
   gpu3d_hooks.caps = caps
   gpu3d_hooks.buffer_create = buffer_create
@@ -871,6 +888,14 @@ pub fn set_gpu3d_hooks(
     Some(f) => f
     None => fn() { "" }
   }
+  gpu3d_hooks.last_error = match last_error {
+    Some(f) => f
+    None => fn() { 0 }
+  }
+  gpu3d_hooks.take_failures = match take_failures {
+    Some(f) => f
+    None => fn(_, _) { 0 }
+  }
 }
 
 /// Resets 3D pass GPU hooks to no-ops (also called automatically by `set_host_ext`).
@@ -892,6 +917,8 @@ pub fn reset_gpu3d_hooks() -> Unit {
   gpu3d_hooks.pass_run = n.pass_run
   gpu3d_hooks.reset = n.reset
   gpu3d_hooks.backend_name = n.backend_name
+  gpu3d_hooks.last_error = n.last_error
+  gpu3d_hooks.take_failures = n.take_failures
 }
 
 /// Saves the currently installed 3D pass GPU hooks so a test harness can restore them after `set_host_ext`.
@@ -913,6 +940,8 @@ pub fn save_gpu3d_hooks() -> Unit {
     pass_run: gpu3d_hooks.pass_run,
     reset: gpu3d_hooks.reset,
     backend_name: gpu3d_hooks.backend_name,
+    last_error: gpu3d_hooks.last_error,
+    take_failures: gpu3d_hooks.take_failures,
   })
 }
 
@@ -936,6 +965,8 @@ pub fn restore_gpu3d_hooks() -> Unit {
   gpu3d_hooks.pass_run = saved.pass_run
   gpu3d_hooks.reset = saved.reset
   gpu3d_hooks.backend_name = saved.backend_name
+  gpu3d_hooks.last_error = saved.last_error
+  gpu3d_hooks.take_failures = saved.take_failures
 }
 
 /// Installs the active on-demand GPU layer RGBA readback hook alongside `HostExt`.
@@ -4594,4 +4625,18 @@ pub fn gpu3d_pass_run(
 /// Releases all native 3D GPU resources on the active host (called on GPU reset / teardown).
 pub fn gpu3d_reset() -> Unit {
   (gpu3d_hooks.reset)()
+}
+
+/// Returns the error code (`gpu3d_err_*`) recorded by the most recent 3D operation on this thread.
+pub fn gpu3d_last_error() -> Int {
+  (gpu3d_hooks.last_error)()
+}
+
+/// Drains up to `max_pairs` asynchronous `(kind, id)` 3D failure entries into `out_pairs`
+/// (`2 * max_pairs` Ints). Returns the number of pairs written.
+pub fn gpu3d_take_failures(out_pairs : FixedArray[Int], max_pairs : Int) -> Int {
+  if max_pairs <= 0 || out_pairs.length() < max_pairs * 2 {
+    return 0
+  }
+  (gpu3d_hooks.take_failures)(out_pairs, max_pairs)
 }

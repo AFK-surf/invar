@@ -254,6 +254,9 @@ pub struct ShaderTarget {
   /// Tracks whether the target has no drawn content (freshly created or cleared with `n_cmds == 0`).
   /// Empty clears on a target with `cleared_empty == true` skip texture allocation and leave `rendered_w/h` unchanged.
   mut cleared_empty : Bool
+  /// Set when an accepted async pass fails (`outside_layer_lost`, never context loss) so the next
+  /// `draw_3d` on this target returns `false` (`Invalid`) instead of looping silently forever.
+  mut pass_failed : Bool
   f16 : Bool
   mipmaps : Bool
   mut stream : Int
@@ -303,6 +306,7 @@ pub fn ShaderTarget::new(phys_w : Int, phys_h : Int, float16~ : Bool = false, mi
     rendered_w: 0,
     rendered_h: 0,
     cleared_empty: true,
+    pass_failed: false,
     f16: float16,
     mipmaps,
     stream: 0,
@@ -458,6 +462,7 @@ pub fn ShaderTarget::resize(self : ShaderTarget, phys_w : Int, phys_h : Int) -> 
   }
   self.pw = w
   self.ph = h
+  self.pass_failed = false
   if self.alive && self.lid > 0 {
     let key = shader_target_src_prefix + self.lid.to_string()
     match shader_target_entries.get(key) {
@@ -549,6 +554,7 @@ pub fn ShaderTarget::destroy(self : ShaderTarget) -> Unit {
   self.lid = 0
   self.rendered_w = 0
   self.rendered_h = 0
+  self.pass_failed = false
   if id > 0 {
     let key = shader_target_src_prefix + id.to_string()
     shader_target_entries.remove(key)
@@ -1144,7 +1150,9 @@ fn gpu_surface_reset() -> Unit {
   if !shader_targets_by_lid.is_empty() {
     for i in 0..<shader_targets_by_lid.slot_len() {
       if shader_targets_by_lid.slot_live(i) {
-        shader_targets_by_lid.slot_val(i).cleared_empty = true
+        let t = shader_targets_by_lid.slot_val(i)
+        t.cleared_empty = true
+        t.pass_failed = false
       }
     }
   }
@@ -1158,13 +1166,48 @@ fn gpu_surface_reset() -> Unit {
   })
 }
 
+fn shader_target_mark_lost(t : ShaderTarget, wids : Array[Int]) -> Unit {
+  t.rendered_w = 0
+  t.rendered_h = 0
+  t.cleared_empty = true
+  t.pass_failed = true
+  t.rev_n = t.rev_n + 1
+  t.rev_sig.set(t.rev_n)
+  if t.lid > 0 {
+    match shader_target_windows.get(shader_target_src_prefix + t.lid.to_string()) {
+      Some(wid) => {
+        if wid >= 0 && !wids.contains(wid) { wids.push(wid) }
+      }
+      None => ()
+    }
+  }
+}
+
+fn shader_target_on_layer_lost(id : Int, wids : Array[Int]) -> Unit {
+  if id == 0 {
+    for i in 0..<shader_targets_by_lid.slot_len() {
+      if shader_targets_by_lid.slot_live(i) {
+        shader_target_mark_lost(shader_targets_by_lid.slot_val(i), wids)
+      }
+    }
+    return
+  }
+  match shader_targets_by_lid.get(id) {
+    Some(t) => shader_target_mark_lost(t, wids)
+    None => ()
+  }
+}
+
 /// A layer write the host had accepted failed later (`hostapi::outside_layer_lost`). What was cached on that
 /// layer is asked for again on the next paint: a write the host now refuses takes the flat fallback that a
-/// refused write always took. Only the windows that held the layer owe a frame; apps are not told.
+/// refused write always took. Any `ShaderTarget` that matched `id` (`0` = any) is reset to undrawn
+/// (`rendered_w/h = 0`, `cleared_empty = true`) with its `rev` bumped so one-shot callers know to redraw.
+/// Only the windows that held the layer owe a frame; apps are not told directly.
 fn layer_lost_heard(id : Int) -> Unit {
   let wids : Array[Int] = []
   perspective_on_layer_lost(id, wids)
   texture_warp_on_layer_lost(id, wids)
+  shader_target_on_layer_lost(id, wids)
   layer_lost_epoch_sig.set(layer_lost_epoch_sig.untracked() + 1)
   owe_repaint_windows(wids)
 }

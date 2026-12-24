@@ -696,8 +696,8 @@ if [ -n "$HOST_CC" ]; then
     packages/host/tests/android_glsync_job_test.c -o "$EGL_AGE_TMP/android_glsync_job_test" -lpthread
   "$EGL_AGE_TMP/android_glsync_job_test"
 
-  # android_host.c's image loads with Java's side faked: needs JNI's headers (the JDK's) and EGL's and GLES' (the NDK's,
-  # else the system's), calls neither.
+  # android_host.c's image loads and 3D pipeline statuses with Java's side faked: needs JNI's headers (the JDK's) and
+  # EGL's and GLES' (the NDK's, else the system's), calls neither.
   JNI_INC=""
   if [ -n "$JAVAC_BIN" ]; then
     JNI_HOME="$("$JAVA_BIN" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.home = //p')"
@@ -714,15 +714,17 @@ if [ -n "$HOST_CC" ]; then
       Darwin) JNI_OS=darwin; UNRESOLVED=-Wl,-undefined,dynamic_lookup ;;
       *) JNI_OS=linux; UNRESOLVED=-Wl,--unresolved-symbols=ignore-all ;;
     esac
-    "$HOST_CC" -O1 -w -Wno-incompatible-pointer-types -D_GNU_SOURCE -DANDROID -D__ANDROID__ -Ipackages/host/tests/android_stubs -I"$EGL_AGE_TMP/gl" \
-      -I"$JNI_INC" -I"$JNI_INC/$JNI_OS" -Ipackages/host/compat -Ipackages/host/native \
-      packages/host/tests/android_image_test.c "$UNRESOLVED" -lm -lpthread -o "$EGL_AGE_TMP/android_image_test"
-    "$EGL_AGE_TMP/android_image_test"
+    for t in android_image_test android_gpu3d_status_test; do
+      "$HOST_CC" -O1 -w -Wno-incompatible-pointer-types -D_GNU_SOURCE -DANDROID -D__ANDROID__ -Ipackages/host/tests/android_stubs -I"$EGL_AGE_TMP/gl" \
+        -I"$JNI_INC" -I"$JNI_INC/$JNI_OS" -Ipackages/host/compat -Ipackages/host/native \
+        packages/host/tests/$t.c "$UNRESOLVED" -lm -lpthread -o "$EGL_AGE_TMP/$t"
+      "$EGL_AGE_TMP/$t"
+    done
   elif [ "$CI_FAST" -eq 1 ] && [ "$REQUIRE_AARS" -eq 1 ]; then
-    echo "ERROR: android_image_test needs jni.h (JDK: ${JNI_INC:-none}) and EGL/GLES3 headers ($GL_INC)" >&2
+    echo "ERROR: android_image_test and android_gpu3d_status_test need jni.h (JDK: ${JNI_INC:-none}) and EGL/GLES3 headers ($GL_INC)" >&2
     exit 1
   else
-    echo "  SKIP: android_image_test (no jni.h, or no EGL/GLES3 headers)"
+    echo "  SKIP: android_image_test, android_gpu3d_status_test (no jni.h, or no EGL/GLES3 headers)"
   fi
 fi
 echo "==> [4/5] Verifying full dev/invar/*.java compilation against Android SDK android.jar"
