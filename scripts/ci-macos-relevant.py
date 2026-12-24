@@ -29,6 +29,7 @@ import runpy
 import json
 import re
 import sys
+import tempfile
 
 # What the macOS jobs alone build or run: the Apple native host and its tests (everything under the
 # native directories but what only another platform reads), web/host.js's shaders (compiled under Metal by
@@ -562,6 +563,298 @@ def strip_js_comments(src):
     return "".join(out)
 
 
+def _extract_js_paren_block(src, open_idx):
+    """Extract the balanced (...) slice starting at open_idx, skipping JS strings, templates, and regexes."""
+    if open_idx < 0 or open_idx >= len(src) or src[open_idx] != "(":
+        raise ValueError("expected '(' at call start")
+    n = len(src)
+    i = open_idx + 1
+    paren_depth = 1
+    brace_depth = 0
+    template_expr_depths = []
+    in_template = False
+    prev_allows_regex = True
+    prev_non_ws = "("
+
+    def read_template():
+        nonlocal i, in_template, prev_allows_regex, prev_non_ws
+        while i < n:
+            ch = src[i]
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "`":
+                i += 1
+                in_template = False
+                prev_allows_regex = False
+                prev_non_ws = "`"
+                return
+            if ch == "$" and i + 1 < n and src[i + 1] == "{":
+                i += 2
+                template_expr_depths.append(brace_depth)
+                in_template = False
+                prev_allows_regex = True
+                prev_non_ws = "{"
+                return
+            i += 1
+        raise ValueError("unterminated template literal in call")
+
+    while i < n:
+        if in_template:
+            read_template()
+            continue
+        ch = src[i]
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                c = src[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            else:
+                raise ValueError(f"unterminated string literal {quote} in call")
+            prev_allows_regex = False
+            prev_non_ws = quote
+            continue
+        if ch == "`":
+            i += 1
+            in_template = True
+            read_template()
+            continue
+        if ch == "/" and prev_allows_regex:
+            i += 1
+            in_class = False
+            while i < n:
+                c = src[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "\n":
+                    raise ValueError("unterminated regex literal in call")
+                i += 1
+                if c == "/" and not in_class:
+                    break
+            else:
+                raise ValueError("unterminated regex literal in call")
+            prev_allows_regex = False
+            prev_non_ws = "/"
+            continue
+        if ch.isalpha() or ch in ("_", "$"):
+            start = i
+            i += 1
+            while i < n and (src[i].isalnum() or src[i] in ("_", "$")):
+                i += 1
+            ident = src[start:i]
+            prev_allows_regex = (prev_non_ws != "." and ident in _JS_REGEX_KEYWORDS)
+            prev_non_ws = ident[-1]
+            continue
+        if ch.isdigit():
+            i += 1
+            while i < n and (src[i].isalnum() or src[i] in (".", "_")):
+                i += 1
+            prev_allows_regex = False
+            prev_non_ws = src[i - 1]
+            continue
+        if ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            if template_expr_depths and brace_depth == template_expr_depths[-1]:
+                template_expr_depths.pop()
+                i += 1
+                in_template = True
+                read_template()
+                continue
+            brace_depth -= 1
+        elif ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth -= 1
+            if paren_depth == 0:
+                if template_expr_depths:
+                    raise ValueError("unclosed template expression in call")
+                return src[open_idx:i + 1]
+        i += 1
+        if not ch.isspace():
+            prev_non_ws = ch
+            prev_allows_regex = ch in _JS_REGEX_PREV_CHARS
+    raise ValueError("unterminated http.createServer(...) call")
+
+
+def _tokenize_js_expr(src):
+    """Tokenize comment-stripped JS into (kind, text) tokens, preserving newlines and skipping spaces."""
+    tokens = []
+    n = len(src)
+    i = 0
+    brace_depth = 0
+    template_expr_depths = []
+    in_template = False
+    tmpl_start = 0
+    tmpl_has_interp = False
+    prev_allows_regex = True
+    prev_non_ws = ""
+
+    def read_template():
+        nonlocal i, in_template, tmpl_has_interp, prev_allows_regex, prev_non_ws
+        while i < n:
+            ch = src[i]
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "`":
+                i += 1
+                in_template = False
+                prev_allows_regex = False
+                prev_non_ws = "`"
+                if not template_expr_depths:
+                    kind = "tmpl_dyn" if tmpl_has_interp else "tmpl"
+                    tokens.append((kind, src[tmpl_start:i]))
+                return
+            if ch == "$" and i + 1 < n and src[i + 1] == "{":
+                tmpl_has_interp = True
+                i += 2
+                template_expr_depths.append(brace_depth)
+                in_template = False
+                prev_allows_regex = True
+                prev_non_ws = "{"
+                return
+            i += 1
+        raise ValueError("unterminated template literal in server handler")
+
+    while i < n:
+        if in_template:
+            read_template()
+            continue
+        ch = src[i]
+        if ch == "\n":
+            if not template_expr_depths:
+                tokens.append(("nl", "\n"))
+            i += 1
+            continue
+        if ch.isspace():
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            start = i
+            quote = ch
+            i += 1
+            while i < n:
+                c = src[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            else:
+                raise ValueError(f"unterminated string literal {quote} in server handler")
+            if not template_expr_depths:
+                tokens.append(("str", src[start:i]))
+            prev_allows_regex = False
+            prev_non_ws = quote
+            continue
+        if ch == "`":
+            if not template_expr_depths:
+                tmpl_start = i
+                tmpl_has_interp = False
+            i += 1
+            in_template = True
+            read_template()
+            continue
+        if ch == "/" and prev_allows_regex:
+            start = i
+            i += 1
+            in_class = False
+            while i < n:
+                c = src[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "\n":
+                    raise ValueError("unterminated regex literal in server handler")
+                i += 1
+                if c == "/" and not in_class:
+                    break
+            else:
+                raise ValueError("unterminated regex literal in server handler")
+            if not template_expr_depths:
+                tokens.append(("regex", src[start:i]))
+            prev_allows_regex = False
+            prev_non_ws = "/"
+            continue
+        if ch.isalpha() or ch in ("_", "$"):
+            start = i
+            i += 1
+            while i < n and (src[i].isalnum() or src[i] in ("_", "$")):
+                i += 1
+            ident = src[start:i]
+            if not template_expr_depths:
+                tokens.append(("ident", ident))
+            prev_allows_regex = (prev_non_ws != "." and ident in _JS_REGEX_KEYWORDS)
+            prev_non_ws = ident[-1]
+            continue
+        if ch.isdigit():
+            start = i
+            i += 1
+            while i < n and (src[i].isalnum() or src[i] in (".", "_")):
+                i += 1
+            if not template_expr_depths:
+                tokens.append(("num", src[start:i]))
+            prev_allows_regex = False
+            prev_non_ws = src[i - 1]
+            continue
+        if ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            if template_expr_depths and brace_depth == template_expr_depths[-1]:
+                template_expr_depths.pop()
+                i += 1
+                in_template = True
+                read_template()
+                continue
+            brace_depth -= 1
+        if src.startswith(("===", "!=="), i):
+            op = src[i:i + 3]
+            i += 3
+        elif src.startswith(("==", "!=", "&&", "||"), i):
+            op = src[i:i + 2]
+            i += 2
+        else:
+            op = ch
+            i += 1
+        if not template_expr_depths:
+            tokens.append(("op", op))
+        prev_non_ws = op[-1]
+        prev_allows_regex = prev_non_ws in _JS_REGEX_PREV_CHARS
+    return tokens
+
+
+def _static_route_from_tokens(operand_tokens):
+    """Return static route string if operand_tokens is a single unescaped string/backtick literal, else None."""
+    if len(operand_tokens) != 1:
+        return None
+    kind, raw = operand_tokens[0]
+    if kind not in ("str", "tmpl"):
+        return None
+    body = raw[1:-1]
+    if "\\" in body or "${" in body:
+        return None
+    if not body.startswith("/"):
+        return None
+    return body
+
+
 def check_web_shaders_exemptions(root):
     """Verify web-shaders-metal neither reads, serves, nor references exempted web JS files."""
     errors = []
@@ -611,35 +904,186 @@ def check_web_shaders_exemptions(root):
             if found_web_files != allowed_web_files:
                 errors.append(f"{rel}: expected web paths {sorted(allowed_web_files)}, found {sorted(found_web_files)}")
 
-            srv_idx = code.find("http.createServer(")
-            if srv_idx < 0:
+            srv_matches = list(re.finditer(r"http\.createServer\s*\(", code))
+            if not srv_matches:
                 errors.append(f"{rel}: could not locate http.createServer(")
             else:
-                srv_block = code[srv_idx:srv_idx + 4000]
                 allowed_get_routes = {"/", "/index.html", "/compact-check", "/host-check", "/host.js", "/host_webgpu.js"}
+                allowed_all_routes = allowed_get_routes | {"/result"}
                 found_get_routes = set()
-                for m in re.finditer(r"""req\.method\s*===?\s*(['"])GET\1[^\{]*""", srv_block):
-                    cond = m.group(0)
-                    if re.search(r"reqPath\.", cond):
-                        errors.append(f"{rel}: dynamic reqPath matcher in GET route: {cond.strip()}")
-                    for rm in re.finditer(r"""reqPath\s*===?\s*(['"])(/[^'"]*)\1""", cond):
-                        route = rm.group(2)
-                        if route not in allowed_get_routes:
-                            errors.append(f"{rel}: unexpected GET static route {route!r}")
-                        else:
-                            found_get_routes.add(route)
+                rhs_delims = frozenset({"&&", "||", ")", ",", ";", "?", ":", "{", "}"})
+                lhs_delims = frozenset({"&&", "||", "(", ",", ";", "?", ":", "{", "}"})
+                route_re = re.compile(r"""reqPath\s*===?\s*(?:(['"])(/[^'"]*)\1|`((?:\\.|[^`])*)`)""")
+                for sm in srv_matches:
+                    open_idx = sm.end() - 1
+                    try:
+                        srv_block = _extract_js_paren_block(code, open_idx)
+                        tokens = _tokenize_js_expr(srv_block)
+                    except ValueError as exc:
+                        errors.append(f"{rel}: {exc}")
+                        continue
+                    for idx, (kind, text) in enumerate(tokens):
+                        if kind == "ident" and text == "reqPath" and idx + 1 < len(tokens):
+                            nxt_kind, nxt_text = tokens[idx + 1]
+                            if nxt_kind == "op" and nxt_text in (".", "["):
+                                errors.append(f"{rel}: dynamic reqPath access (reqPath{nxt_text}...) in server handler")
+                        if kind == "op" and text in ("==", "==="):
+                            if idx > 0 and tokens[idx - 1] == ("ident", "reqPath"):
+                                j = idx + 1
+                                while j < len(tokens) and tokens[j][0] != "nl" and not (
+                                    tokens[j][0] == "op" and tokens[j][1] in rhs_delims
+                                ):
+                                    j += 1
+                                rhs = tokens[idx + 1:j]
+                                route = _static_route_from_tokens(rhs)
+                                if route is None:
+                                    expr_text = " ".join(t[1] for t in rhs) or "<empty>"
+                                    errors.append(f"{rel}: non-static reqPath comparison: reqPath {text} {expr_text}")
+                                elif route not in allowed_all_routes:
+                                    errors.append(f"{rel}: unexpected HTTP route {route!r} in server handler")
+                            elif idx + 1 < len(tokens) and tokens[idx + 1] == ("ident", "reqPath"):
+                                j = idx - 1
+                                while j >= 0 and tokens[j][0] != "nl" and not (
+                                    tokens[j][0] == "op" and tokens[j][1] in lhs_delims
+                                ):
+                                    j -= 1
+                                lhs = tokens[j + 1:idx]
+                                route = _static_route_from_tokens(lhs)
+                                if route is None:
+                                    expr_text = " ".join(t[1] for t in lhs) or "<empty>"
+                                    errors.append(f"{rel}: non-static reqPath comparison: {expr_text} {text} reqPath")
+                                elif route not in allowed_all_routes:
+                                    errors.append(f"{rel}: unexpected HTTP route {route!r} in server handler")
+                    for m in re.finditer(r"""req\.method\s*===?\s*(['"`])GET\1[^\{]*""", srv_block):
+                        cond = m.group(0)
+                        for rm in route_re.finditer(cond):
+                            tmpl = rm.group(3)
+                            route = tmpl if tmpl is not None else rm.group(2)
+                            if route in allowed_get_routes:
+                                found_get_routes.add(route)
+                            elif "${" not in route:
+                                errors.append(f"{rel}: unexpected GET static route {route!r}")
                 if not {"/host.js", "/host_webgpu.js"}.issubset(found_get_routes):
                     errors.append(f"{rel}: missing expected GET routes, found {sorted(found_get_routes)}")
-                for m in re.finditer(r"""reqPath\s*===?\s*(['"])(/[^'"]*)\1""", srv_block):
-                    route = m.group(2)
-                    if route not in allowed_get_routes and route != "/result":
-                        errors.append(f"{rel}: unexpected HTTP route {route!r} in server handler")
+    return errors
+
+
+def self_test_web_shaders_exemptions():
+    """Unit-test check_web_shaders_exemptions on synthetic JS servers (including >4000-char handlers and templates)."""
+    errors = []
+    base_prefix = (
+        "const a = path.join(REPO_ROOT, 'web', 'host.js');\n"
+        "const b = path.join(REPO_ROOT, 'web', 'host_webgpu.js');\n"
+    )
+    filler = "const pad = '" + ("x" * 4200) + "';\nconst traps = [')', \")\", `)`, /)/, `${')'}`];\n"
+
+    def run_case(label, server_src, want_ok, want_substr=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            (troot / "scripts").mkdir()
+            (troot / "web").mkdir()
+            (troot / "web/host.js").write_text("export const ok = 1;\n", encoding="utf-8")
+            (troot / "web/host_webgpu.js").write_text("export const ok = 2;\n", encoding="utf-8")
+            (troot / "scripts/check-web-shaders.mjs").write_text(base_prefix + server_src, encoding="utf-8")
+            got = check_web_shaders_exemptions(troot)
+        if want_ok and got:
+            errors.append(f"web_shaders_exemptions {label}: unexpected errors {got}")
+        elif not want_ok and not got:
+            errors.append(f"web_shaders_exemptions {label}: expected error, got none")
+        elif want_substr and not any(want_substr in e for e in got):
+            errors.append(f"web_shaders_exemptions {label}: expected {want_substr!r} in {got}")
+
+    run_case(
+        "over-4000-valid",
+        "http.createServer((req, res) => {\n"
+        + filler
+        + "if (req.method === 'GET' && reqPath === '/host.js') {}\n"
+        + "if (req.method === 'GET' && reqPath === '/host_webgpu.js') {}\n"
+        + "});\n",
+        True,
+    )
+    run_case(
+        "over-4000-unexpected-route",
+        "http.createServer((req, res) => {\n"
+        + filler
+        + "if (req.method === 'GET' && reqPath === '/host.js') {}\n"
+        + "if (req.method === 'GET' && reqPath === '/host_webgpu.js') {}\n"
+        + "if (req.method === 'GET' && reqPath === '/evil.mjs') {}\n"
+        + "});\n",
+        False,
+        "/evil.mjs",
+    )
+    run_case(
+        "backtick-static-valid",
+        "http.createServer((req, res) => {\n"
+        + "if (req.method === 'GET' && reqPath === `/host.js`) {}\n"
+        + "if (req.method === 'GET' && reqPath === `/host_webgpu.js`) {}\n"
+        + "});\n",
+        True,
+    )
+    run_case(
+        "backtick-static-unexpected",
+        "http.createServer((req, res) => {\n"
+        + "if (req.method === 'GET' && reqPath === `/host.js`) {}\n"
+        + "if (req.method === 'GET' && reqPath === `/host_webgpu.js`) {}\n"
+        + "if (req.method === 'GET' && reqPath === `/unexpected`) {}\n"
+        + "});\n",
+        False,
+        "/unexpected",
+    )
+    run_case(
+        "backtick-dynamic-interpolation",
+        "http.createServer((req, res) => {\n"
+        + "if (req.method === 'GET' && reqPath === '/host.js') {}\n"
+        + "if (req.method === 'GET' && reqPath === '/host_webgpu.js') {}\n"
+        + "if (req.method === 'GET' && reqPath === `/assets/${name}`) {}\n"
+        + "});\n",
+        False,
+        "non-static reqPath comparison",
+    )
+    run_case(
+        "backtick-dynamic-prefix",
+        "http.createServer((req, res) => {\n"
+        + "if (req.method === 'GET' && reqPath === '/host.js') {}\n"
+        + "if (req.method === 'GET' && reqPath === '/host_webgpu.js') {}\n"
+        + "if (req.method === 'GET' && reqPath === `${prefix}/host.js`) {}\n"
+        + "});\n",
+        False,
+        "non-static reqPath comparison",
+    )
+    for dyn_label, expr, want_err in (
+        ("env-route", "if (req.method === 'GET' && reqPath === process.env.ROUTE) {}\n", "non-static reqPath comparison"),
+        ("concat-route", "if (req.method === 'GET' && reqPath === '/host.js' + '.map') {}\n", "non-static reqPath comparison"),
+        ("reverse-unexpected-route", "if (req.method === 'GET' && '/evil.mjs' === reqPath) {}\n", "/evil.mjs"),
+        ("reverse-concat-route", "if (req.method === 'GET' && '/host.js' + '.map' === reqPath) {}\n", "non-static reqPath comparison"),
+        ("var-route", "const r = '/host.js'; if (req.method === 'GET' && reqPath === r) {}\n", "non-static reqPath comparison"),
+        ("method-startswith", "if (req.method === 'GET' && reqPath.startsWith('/host')) {}\n", "dynamic reqPath access"),
+        ("bracket-access", "if (req.method === 'GET' && reqPath['startsWith']('/host')) {}\n", "dynamic reqPath access"),
+    ):
+        run_case(
+            dyn_label,
+            "http.createServer((req, res) => {\n"
+            + "if (req.method === 'GET' && reqPath === '/host.js') {}\n"
+            + "if (req.method === 'GET' && reqPath === '/host_webgpu.js') {}\n"
+            + expr
+            + "});\n",
+            False,
+            want_err,
+        )
+    run_case(
+        "unterminated-createServer",
+        "http.createServer((req, res) => {\n"
+        + "if (req.method === 'GET' && reqPath === '/host.js') {}\n",
+        False,
+        "unterminated",
+    )
     return errors
 
 
 def main(argv):
     if argv[1:] == ["--self-test"]:
         bad = [f"{p}: {not want} (want {want})" for p, want in SELF_TEST.items() if needs_macos(p) != want]
+        bad += self_test_web_shaders_exemptions()
         # macos-gate has a sparse checkout. Both Linux gates run this on the full tree.
         root = Path(__file__).resolve().parents[1]
         if (root / ".github/workflows/ci.yml").is_file():
