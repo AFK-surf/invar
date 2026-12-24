@@ -4372,12 +4372,29 @@ static void win_cookie_open_ephemeral_anchor(const std::shared_ptr<WinCookieJob>
   bool had_live_at_start = (win_cookie_find_live_view(job->partition, false, job->req_gen) != NULL) ||
                            win_cookie_has_ephemeral_anchor(job->partition, job->req_gen);
   auto cb_ran = std::make_shared<bool>(false);
-  HRESULT hr = e10->CreateCoreWebView2ControllerWithOptions(
+  // Live ephemeral views use CompositionControllerWithOptions; mixing windowed ControllerWithOptions
+  // on the same InPrivate profile fails with ERROR_INVALID_STATE (0x8007139f).
+  HRESULT hr = e10->CreateCoreWebView2CompositionControllerWithOptions(
       msg_hwnd, opts.Get(),
-      Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-          [job, msg_hwnd, had_live_at_start, cb_ran](HRESULT r, ICoreWebView2Controller *ctrl) -> HRESULT {
+      Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
+          [job, msg_hwnd, had_live_at_start, cb_ran](HRESULT r, ICoreWebView2CompositionController *cc) -> HRESULT {
             *cb_ran = true;
-            if (FAILED(r) || !ctrl) {
+            if (FAILED(r)) {
+              vlog("views: ephemeral cookie anchor failed hr=0x%08lx", (unsigned long)r);
+              DestroyWindow(msg_hwnd);
+              win_cookie_finish_err(job, "ephemeral WebView2 controller creation failed");
+              return S_OK;
+            }
+            if (!cc) {
+              vlog("views: ephemeral cookie anchor returned null controller");
+              DestroyWindow(msg_hwnd);
+              win_cookie_finish_err(job, "ephemeral WebView2 controller creation failed");
+              return S_OK;
+            }
+            ComPtr<ICoreWebView2Controller> ctrl;
+            HRESULT qi_hr = cc->QueryInterface(IID_PPV_ARGS(&ctrl));
+            if (FAILED(qi_hr) || !ctrl) {
+              vlog("views: ephemeral cookie anchor QueryInterface failed hr=0x%08lx", (unsigned long)qi_hr);
               DestroyWindow(msg_hwnd);
               win_cookie_finish_err(job, "ephemeral WebView2 controller creation failed");
               return S_OK;

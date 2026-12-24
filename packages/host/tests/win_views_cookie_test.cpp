@@ -1219,8 +1219,8 @@ static void test_live_webview2_e2e(void) {
     mb_host_browser_drop_partition(eps_u.ptr());
   }
 
-  // D2. Open live ephemeral view -> import via browser_set_cookies_async -> close last live view ->
-  //     query MUST STILL observe the imported cookie (InPrivate anchor keeps profile alive until drop).
+  // D2. Open live ephemeral view (CompositionController, matching make_web()) -> import via
+  //     browser_set_cookies_async -> exercise test_live_downloads -> close -> query still sees cookie -> drop clears.
   {
     std::string epart2 = "win-e2e-eph-live-" + std::to_string((unsigned)GetCurrentProcessId());
     U16Arg epu2(epart2);
@@ -1232,73 +1232,100 @@ static void test_live_webview2_e2e(void) {
     CHECK(env != NULL && SUCCEEDED(env.As(&e10)) && SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&opts)) &&
           SUCCEEDED(opts->put_IsInPrivateModeEnabled(TRUE)) &&
           SUCCEEDED(opts->put_ProfileName(browser_profile(gen2).c_str())));
-    ComPtr<ICoreWebView2Controller> live_ctrl;
-    ComPtr<ICoreWebView2> live_web;
-    bool created_done = false;
-    CHECK(SUCCEEDED(e10->CreateCoreWebView2ControllerWithOptions(
+    struct D2CreateRes {
+      bool done = false;
+      bool abandoned = false;
+      HRESULT hr = E_FAIL;
+      ComPtr<ICoreWebView2CompositionController> comp;
+      ComPtr<ICoreWebView2Controller> ctrl;
+      ComPtr<ICoreWebView2> web;
+    };
+    auto res = std::make_shared<D2CreateRes>();
+    CHECK(SUCCEEDED(e10->CreateCoreWebView2CompositionControllerWithOptions(
         live_hwnd, opts.Get(),
-        Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [&live_ctrl, &live_web, &created_done](HRESULT r, ICoreWebView2Controller *c) -> HRESULT {
-              if (SUCCEEDED(r) && c) {
-                live_ctrl = c;
-                c->get_CoreWebView2(&live_web);
+        Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
+            [res](HRESULT r, ICoreWebView2CompositionController *c) -> HRESULT {
+              if (res->abandoned) {
+                if (c) {
+                  ComPtr<ICoreWebView2Controller> late_ctrl;
+                  if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&late_ctrl))) && late_ctrl) late_ctrl->Close();
+                }
+                return S_OK;
               }
-              created_done = true;
+              res->hr = r;
+              if (SUCCEEDED(r) && c) {
+                res->comp = c;
+                if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&res->ctrl))) && res->ctrl)
+                  res->ctrl->get_CoreWebView2(&res->web);
+              }
+              res->done = true;
               return S_OK;
             }).Get())));
     ULONGLONG dl = GetTickCount64() + 15000;
-    while (!created_done && GetTickCount64() < dl) {
+    while (!res->done && GetTickCount64() < dl) {
       drain_calls_and_messages();
-      if (!created_done) wait_for_ui_event(10);
+      if (!res->done) wait_for_ui_event(10);
     }
-    CHECK(created_done && live_ctrl != NULL && live_web != NULL);
+    if (!res->done) res->abandoned = true;
+    ComPtr<ICoreWebView2CompositionController> live_comp = res->comp;
+    ComPtr<ICoreWebView2Controller> live_ctrl = res->ctrl;
+    ComPtr<ICoreWebView2> live_web = res->web;
+    printf("  D2 CompCtrl create: done=%d hr=0x%08lx ctrl=%p web=%p\n",
+           res->done ? 1 : 0, (unsigned long)res->hr, (void *)live_ctrl.Get(), (void *)live_web.Get());
+    CHECK(res->done && live_ctrl != NULL && live_web != NULL);
 
     // Register a live ephemeral View in `views` so win_cookie_find_live_view() sees it.
-    View *lv = new View();
-    lv->vid = 99901;
-    lv->kind = 5;
-    lv->partition = epart2;
-    lv->opts.persistent = 0;
-    lv->gen = gen2;
-    lv->web = live_web;
-    views[lv->vid] = lv;
+    if (live_ctrl && live_web) {
+      View *lv = new View();
+      lv->vid = 99901;
+      lv->kind = 5;
+      lv->partition = epart2;
+      lv->opts.persistent = 0;
+      lv->gen = gen2;
+      lv->comp = live_comp;
+      lv->web = live_web;
+      views[lv->vid] = lv;
 
-    std::string live_seed =
-        "[{\"i\":0,\"name\":\"live_eph\",\"value\":\"LIVEV1\",\"domain\":\"example.com\",\"path\":\"/\","
-        "\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\"}]";
-    U16Arg ls_u(live_seed);
-    g_posted_system.clear();
-    int32_t lset = mb_host_browser_set_cookies_async(epu2.ptr(), 0, 0, ls_u.ptr());
-    std::string m_lset;
-    CHECK(wait_for_msg("\"id\":" + std::to_string(lset), 20000, m_lset) &&
-          m_lset.find("\"ok\":true") != std::string::npos && m_lset.find("\"written\":1") != std::string::npos);
+      std::string live_seed =
+          "[{\"i\":0,\"name\":\"live_eph\",\"value\":\"LIVEV1\",\"domain\":\"example.com\",\"path\":\"/\","
+          "\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\"}]";
+      U16Arg ls_u(live_seed);
+      g_posted_system.clear();
+      int32_t lset = mb_host_browser_set_cookies_async(epu2.ptr(), 0, 0, ls_u.ptr());
+      std::string m_lset;
+      CHECK(wait_for_msg("\"id\":" + std::to_string(lset), 20000, m_lset) &&
+            m_lset.find("\"ok\":true") != std::string::npos && m_lset.find("\"written\":1") != std::string::npos);
 
-    if (live_web) test_live_downloads(lv);
-    // Close the last visible ephemeral view completely.
-    mb_host_view_close(lv->vid);
-    live_web.Reset();
-    live_ctrl->Close();
-    live_ctrl.Reset();
-    DestroyWindow(live_hwnd);
-    drain_calls_and_messages();
+      if (live_web) test_live_downloads(lv);
+      // Close the last visible ephemeral view completely.
+      mb_host_view_close(lv->vid);
+      live_web.Reset();
+      live_comp.Reset();
+      live_ctrl->Close();
+      live_ctrl.Reset();
+      DestroyWindow(live_hwnd);
+      drain_calls_and_messages();
 
-    // Query after closing the last tab MUST still see "live_eph"!
-    g_posted_system.clear();
-    int32_t lget = mb_host_browser_get_cookies(epu2.ptr(), 0);
-    std::string m_lget;
-    ULONGLONG t_lget = GetTickCount64();
-    bool got_lget = wait_for_msg("\"id\":" + std::to_string(lget), 15000, m_lget);
-    printf("  live eph-after-close get (%llu ms): %s\n", GetTickCount64() - t_lget, m_lget.c_str());
-    CHECK(got_lget && m_lget.find("\"ok\":true") != std::string::npos &&
-          m_lget.find("\"live_eph\"") != std::string::npos && m_lget.find("LIVEV1") == std::string::npos);
+      // Query after closing the last tab MUST still see "live_eph"!
+      g_posted_system.clear();
+      int32_t lget = mb_host_browser_get_cookies(epu2.ptr(), 0);
+      std::string m_lget;
+      ULONGLONG t_lget = GetTickCount64();
+      bool got_lget = wait_for_msg("\"id\":" + std::to_string(lget), 15000, m_lget);
+      printf("  live eph-after-close get (%llu ms): %s\n", GetTickCount64() - t_lget, m_lget.c_str());
+      CHECK(got_lget && m_lget.find("\"ok\":true") != std::string::npos &&
+            m_lget.find("\"live_eph\"") != std::string::npos && m_lget.find("LIVEV1") == std::string::npos);
 
-    mb_host_browser_drop_partition(epu2.ptr());
-    g_posted_system.clear();
-    int32_t lget2 = mb_host_browser_get_cookies(epu2.ptr(), 0);
-    std::string m_lget2;
-    CHECK(wait_for_msg("\"id\":" + std::to_string(lget2), 5000, m_lget2) &&
-          m_lget2.find("\"ok\":true") != std::string::npos &&
-          m_lget2.find("\"cookies\":[]") != std::string::npos);
+      mb_host_browser_drop_partition(epu2.ptr());
+      g_posted_system.clear();
+      int32_t lget2 = mb_host_browser_get_cookies(epu2.ptr(), 0);
+      std::string m_lget2;
+      CHECK(wait_for_msg("\"id\":" + std::to_string(lget2), 5000, m_lget2) &&
+            m_lget2.find("\"ok\":true") != std::string::npos &&
+            m_lget2.find("\"cookies\":[]") != std::string::npos);
+    } else {
+      DestroyWindow(live_hwnd);
+    }
   }
 
   // D3. Live unbridged site (`bridged:false`) with sandboxed opaque-origin `<iframe sandbox="allow-scripts" src="/document">`:
@@ -3665,6 +3692,175 @@ static void test_cold_start_reentry(void) {
   g_bg_dev = NULL;
 }
 
+static void test_ephemeral_comp_ctrl_and_reverse_order(void) {
+  if (!env) return;
+  D3D_FEATURE_LEVEL fl;
+  HRESULT dhr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &g_bg_dev, &fl,
+                                  &g_bg_ctx);
+  CHECK(SUCCEEDED(dhr) && g_bg_dev && g_bg_ctx);
+  if (FAILED(dhr) || !g_bg_dev || !g_bg_ctx) return;
+  FakeDComp dcomp;
+  FakeVisual root;
+  HWND live_hwnd = win_cookie_create_hidden_hwnd();
+  CHECK(live_hwnd != NULL);
+  g_stub_dcomp = &dcomp;
+  g_stub_ctx = g_bg_ctx;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  g_stub_hwnds[0] = live_hwnd;
+  g_stub_wid = 0;
+
+  // D2_comp. Open live ephemeral view via production mb_host_view_open(5, ...) (CompositionController + made() +
+  //     RootVisualTarget + Navigate) -> import via browser_set_cookies_async -> close last live view ->
+  //     query MUST STILL observe the imported cookie -> drop MUST close & release the anchor HWND and clear cookies.
+  {
+    std::string epart2 = "win-e2e-eph-comp-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg epu2(epart2);
+    U16Arg e_open("http://127.0.0.1/\n{\"partition\":\"" + epart2 + "\"}");
+    int evid = mb_host_view_open(5, e_open.ptr());
+    CHECK(evid > 0);
+    ULONGLONG dl = GetTickCount64() + 15000;
+    while (GetTickCount64() < dl) {
+      drain_calls_and_messages();
+      View *v = find(evid);
+      if (v && (v->web || v->failed)) break;
+      wait_for_ui_event(10);
+    }
+    View *lv = find(evid);
+    CHECK(lv && lv->comp != NULL && lv->ctl != NULL && lv->web != NULL && !lv->failed);
+
+    std::string live_seed =
+        "[{\"i\":0,\"name\":\"live_eph\",\"value\":\"LIVEV1\",\"domain\":\"example.com\",\"path\":\"/\","
+        "\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\"}]";
+    U16Arg ls_u(live_seed);
+    g_posted_system.clear();
+    int32_t lset = mb_host_browser_set_cookies_async(epu2.ptr(), 0, 0, ls_u.ptr());
+    std::string m_lset;
+    bool got_lset = wait_for_msg("\"id\":" + std::to_string(lset), 20000, m_lset);
+    printf("  live eph-comp set (via mb_host_view_open): %s\n", m_lset.c_str());
+    CHECK(got_lset && m_lset.find("\"ok\":true") != std::string::npos &&
+          m_lset.find("\"written\":1") != std::string::npos);
+
+    auto anchor_it = win_ephemeral_anchors.find(epart2);
+    HWND anchor_hwnd = (anchor_it != win_ephemeral_anchors.end()) ? anchor_it->second.hwnd : NULL;
+    CHECK(anchor_hwnd != NULL && IsWindow(anchor_hwnd));
+
+    mb_host_view_close(evid);
+    drain_calls_and_messages();
+
+    // Query after closing the last tab MUST still see "live_eph"!
+    g_posted_system.clear();
+    int32_t lget = mb_host_browser_get_cookies(epu2.ptr(), 0);
+    std::string m_lget;
+    ULONGLONG t_lget = GetTickCount64();
+    bool got_lget = wait_for_msg("\"id\":" + std::to_string(lget), 15000, m_lget);
+    printf("  live eph-after-close get (%llu ms): %s\n", GetTickCount64() - t_lget, m_lget.c_str());
+    CHECK(got_lget && m_lget.find("\"ok\":true") != std::string::npos &&
+          m_lget.find("\"live_eph\"") != std::string::npos && m_lget.find("LIVEV1") == std::string::npos);
+
+    mb_host_browser_drop_partition(epu2.ptr());
+    CHECK(win_ephemeral_anchors.find(epart2) == win_ephemeral_anchors.end());
+    CHECK(anchor_hwnd == NULL || !IsWindow(anchor_hwnd));
+    g_posted_system.clear();
+    int32_t lget2 = mb_host_browser_get_cookies(epu2.ptr(), 0);
+    std::string m_lget2;
+    CHECK(wait_for_msg("\"id\":" + std::to_string(lget2), 5000, m_lget2) &&
+          m_lget2.find("\"ok\":true") != std::string::npos &&
+          m_lget2.find("\"cookies\":[]") != std::string::npos);
+  }
+
+  // D2b. Ephemeral reverse order: set cookie with 0 views open -> verify anchor HWND exists ->
+  //      open a live browser via mb_host_view_open(5, ...) -> verify it sees the cookie ->
+  //      close live & drop partition -> verify anchor HWND destroyed & removed.
+  {
+    std::string epart3 = "win-e2e-eph-rev-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg epu3(epart3);
+    std::string rev_seed =
+        "[{\"i\":0,\"name\":\"rev_eph\",\"value\":\"REVV1\",\"domain\":\"example.com\",\"path\":\"/\","
+        "\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\"}]";
+    U16Arg rs_u(rev_seed);
+    g_posted_system.clear();
+    int32_t rset = mb_host_browser_set_cookies_async(epu3.ptr(), 0, 0, rs_u.ptr());
+    std::string m_rset;
+    bool got_rset = wait_for_msg("\"id\":" + std::to_string(rset), 20000, m_rset);
+    printf("  live eph-rev set: %s\n", m_rset.c_str());
+    CHECK(got_rset && m_rset.find("\"ok\":true") != std::string::npos && m_rset.find("\"written\":1") != std::string::npos);
+    auto anchor_it = win_ephemeral_anchors.find(epart3);
+    HWND anchor_hwnd = (anchor_it != win_ephemeral_anchors.end()) ? anchor_it->second.hwnd : NULL;
+    CHECK(anchor_hwnd != NULL && IsWindow(anchor_hwnd));
+
+    U16Arg r_open("http://127.0.0.1/\n{\"partition\":\"" + epart3 + "\"}");
+    int rvid = mb_host_view_open(5, r_open.ptr());
+    CHECK(rvid > 0);
+    ULONGLONG dl = GetTickCount64() + 15000;
+    while (GetTickCount64() < dl) {
+      drain_calls_and_messages();
+      View *v = find(rvid);
+      if (v && (v->web || v->failed)) break;
+      wait_for_ui_event(10);
+    }
+    View *rv = find(rvid);
+    printf("  live eph-rev open via mb_host_view_open: web=%p failed=%d\n",
+           rv ? (void *)rv->web.Get() : NULL, rv ? rv->failed : -1);
+    CHECK(rv && rv->web != NULL && !rv->failed);
+    if (rv && rv->web) {
+      ComPtr<ICoreWebView2_2> w2;
+      ComPtr<ICoreWebView2CookieManager> cm;
+      struct D2bCkRes {
+        bool done = false;
+        bool saw_rev = false;
+      };
+      auto ck_res = std::make_shared<D2bCkRes>();
+      if (SUCCEEDED(rv->web.As(&w2)) && SUCCEEDED(w2->get_CookieManager(&cm)) && cm) {
+        HRESULT ghr = cm->GetCookies(L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
+                                              [ck_res](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
+                                                if (SUCCEEDED(r) && list) {
+                                                  std::vector<WinCookieObserved> recs;
+                                                  std::string err;
+                                                  if (win_cookie_read_list(list, recs, NULL, err)) {
+                                                    for (const auto &rec : recs)
+                                                      if (rec.name_utf8 == "rev_eph") ck_res->saw_rev = true;
+                                                  }
+                                                }
+                                                ck_res->done = true;
+                                                return S_OK;
+                                              }).Get());
+        CHECK(SUCCEEDED(ghr));
+        if (SUCCEEDED(ghr)) {
+          dl = GetTickCount64() + 10000;
+          while (!ck_res->done && GetTickCount64() < dl) {
+            drain_calls_and_messages();
+            if (!ck_res->done) wait_for_ui_event(10);
+          }
+        }
+      }
+      CHECK(ck_res->done && ck_res->saw_rev);
+    }
+    mb_host_view_close(rvid);
+    mb_host_browser_drop_partition(epu3.ptr());
+    CHECK(win_ephemeral_anchors.find(epart3) == win_ephemeral_anchors.end());
+    CHECK(anchor_hwnd == NULL || !IsWindow(anchor_hwnd));
+    drain_calls_and_messages();
+  }
+
+  g_stub_dcomp = g_stub_ctx = g_stub_under = NULL;
+  g_stub_hwnds[0] = NULL;
+  DestroyWindow(live_hwnd);
+  told.clear();
+  stoods.clear();
+  for (FakeSurface *s : g_fake_surfaces) delete s;
+  for (FakeScale *s : g_fake_scales) delete s;
+  for (FakeRectClip *c : g_fake_clips) delete c;
+  for (FakeVisual *f : g_fake_visuals) delete f;
+  g_fake_surfaces.clear();
+  g_fake_scales.clear();
+  g_fake_clips.clear();
+  g_fake_visuals.clear();
+  g_bg_ctx->Release();
+  g_bg_dev->Release();
+  g_bg_ctx = NULL;
+  g_bg_dev = NULL;
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -3683,6 +3879,7 @@ int main(void) {
   printf("win_views_cookie_test: Part 4 done (failed=%d), running Part 2 (live WebView2)...\n", g_failed);
   test_cold_start_reentry();
   test_live_webview2_e2e();
+  test_ephemeral_comp_ctrl_and_reverse_order();
   test_live_secondary_window_webview_place();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);
   // Release all static WebView2 ComPtrs BEFORE CoUninitialize() so process exit destructors
