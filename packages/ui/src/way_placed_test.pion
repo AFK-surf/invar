@@ -3,18 +3,18 @@ import "view"
 test "way placed: where a way was before its first path is known only of one that set out from rest" {
   let said = fn(v0 : Double) {
     let path = view::HeadPath::new(view::HeadPathKind::Spring(1.0, 676.0), delay=0.0, from=2.0, to=5.0, v0~, start=100.0, dur=600.0)
-    view::WayPlaced::{ way_id: 1, place: fn(a) { 10.0 * a }, path: [path], seen: [] }
+    view::WayPlaced::{ way_id: 1, place: fn(a, _t) { 10.0 * a }, whole: false, path: [path], seen: [] }
   }
   debug_assert(placed_at(said(0.0), 90.0) == Some(20.0), "it stood there")
   debug_assert(placed_at(said(4.0), 90.0) is Option::None, "it came from elsewhere")
   debug_assert(placed_at(said(4.0), 100.0) == Some(20.0), "from its start on")
-  debug_assert(placed_at(view::WayPlaced::{ way_id: 1, place: fn(a) { a / 0.0 }, path: said(0.0).path, seen: [] }, 100.0) is Option::None, "no number")
+  debug_assert(placed_at(view::WayPlaced::{ way_id: 1, place: fn(a, _t) { a / 0.0 }, whole: false, path: said(0.0).path, seen: [] }, 100.0) is Option::None, "no number")
 }
 
 test "way placed: what is left of what the node holds is judged frame by frame, and by how its speed steps" {
   // (a way at rest: what is left is what is drawn)
   let path = view::HeadPath::new(view::HeadPathKind::Spring(1.0, 676.0), delay=0.0, from=0.0, to=0.0, v0=0.0, start=0.0, dur=600.0)
-  let said = view::WayPlaced::{ way_id: 1, place: fn(a) { a }, path: [path], seen: [] }
+  let said = view::WayPlaced::{ way_id: 1, place: fn(a, _t) { a }, whole: false, path: [path], seen: [] }
   let frames = fn(at : Array[Double]) {
     let all : Array[(Double, Double, Double)] = []
     for i, v in at { all.push((100.0 + 16.0 * i.to_double(), 100.0 + 16.0 * i.to_double(), v)) }

@@ -10,6 +10,8 @@ import "view"
 //   measure is (placed_rest_clean);
 // - what the function makes of the way is smooth: a clamp it runs into, a jump, is a stop or a step on the screen however
 //   well it was foretold, and is said as ever.
+// Of nodes said to be put so only together with all else that moves (NodeWay::drives' `place_at`, view::WayPlaced's `whole`:
+// a page and a mark in it, each on a spring of its own), none tells anything alone: placed_together.
 // Turned back again soon, both have to hold and the way itself to have turned back once alone (placed_turned_once): a
 // shake is said as ever. Nothing is looked up, and no function called, before a fault is found.
 
@@ -38,13 +40,13 @@ fn placed_way_at(said : view::WayPlaced, t : Double) -> Double {
 }
 
 ///|
-/// Where the way of `said` puts its measure at `t`; None where it is not known: before the first path kept, unless that set
+/// Where the way of `said` puts its measure at `t` (the tree's clock); None where it is not known: before the first path kept, unless that set
 /// out from rest (it stood there then), or a number that is none.
 fn placed_at(said : view::WayPlaced, t : Double) -> Option[Double] {
   let path = said.path
   guard path.length() > 0 && (t >= path[0].start || path[0].v0 == 0.0) else { return Option::None }
   let at = placed_way_at(said, t)
-  let v = signals::untracked(fn() { (said.place)(at) })
+  let v = signals::untracked(fn() { (said.place)(at, t) })
   if v - v == 0.0 { Some(v) } else { Option::None }
 }
 
@@ -224,7 +226,7 @@ fn way_placed_tells(
     if at >= 0 && tr.ways_placed_of(at) is Some(all) {
       for e in all {
         let said = e.1
-        guard !said.path.is_empty() && ((q == i && e.0 == own) || (carried && e.0 == moves)) else { continue }
+        guard !said.whole && !said.path.is_empty() && ((q == i && e.0 == own) || (carried && e.0 == moves)) else { continue }
         // (it itself, all it did; or what it holds, what is left of it no fault of its own)
         let told = if q == i {
           placed_goes(said, seen, px, fn(j) { Some(seen[j].2) })
@@ -246,7 +248,88 @@ fn way_placed_tells(
     }
     q = p
   }
-  false
+  turns is Option::None && placed_together(tr, i, m_kind, own, moves, seen, px, period)
+}
+
+///|
+/// Whether ways said to put nodes from `i` out to what it is measured in, two or more of them and one at least only so
+/// (`whole`), tell together all that measure did over the frames `seen`. From the outermost in, each such node went as far
+/// as all said from it out, a pixel's rounding aside; so did `i` itself, so nothing not said moved it or what is between; and
+/// each is smooth (placed_smooth). Nothing is left to judge then.
+fn placed_together(
+  tr : view::Tree,
+  i : Int,
+  m_kind : Int,
+  own : view::WayAxis,
+  moves : view::WayAxis,
+  seen : Array[(Double, Double, Double)],
+  px : Double,
+  period : Double,
+) -> Bool {
+  let tb = sizes_tree_buf
+  let chain : Array[(Int, view::WayPlaced)] = []
+  let mut whole = false
+  let mut q = i
+  let mut carried = m_kind == MEASURE_LEFT || m_kind == MEASURE_TOP
+  while q >= 0 && q < tb.len {
+    let p = tb.parent[q]
+    let at = tb.fid_at[q]
+    let lifted = at >= 0 && tr.lifted_at(at)
+    // (measured from where it is itself, as in way_placed_tells)
+    if !lifted && p >= 0 && (tb.tree_rows[p] || tb.scroll_held[q] || tb.kind[p] == kind_list || tb.kind[p] == kind_scroll || tb.is_scroller[p]) {
+      carried = false
+    }
+    if at >= 0 && tr.ways_placed_of(at) is Some(all) {
+      let had = chain.length()
+      for e in all {
+        if (q == i && e.0 == own) || (carried && e.0 == moves) {
+          // (two ways of one node: how they add up is not said)
+          guard chain.length() == had else { return false }
+          chain.push((q, e.1))
+          whole = whole || e.1.whole
+        }
+      }
+    }
+    if !carried || lifted {
+      break
+    }
+    q = p
+  }
+  guard whole && chain.length() >= 2 else { return false }
+  let gone = FixedArray::make(seen.length(), 0.0)
+  for c = chain.length() - 1; c >= 0; c = c - 1 {
+    let (node, said) = chain[c]
+    guard !said.path.is_empty() else { return false }
+    for j, s in seen {
+      guard placed_at(said, s.1) is Some(put) else { return false }
+      gone[j] = gone[j] + put
+    }
+    guard node == i || placed_went(gone, seen, px, fn(j) { placed_seen_at(said, seen[j].1) }) else { return false }
+  }
+  guard placed_went(gone, seen, px, fn(j) { Some(seen[j].2) }) else { return false }
+  for c in chain {
+    guard placed_smooth(c.1, seen, period) else { return false }
+  }
+  true
+}
+
+///|
+/// Whether over the frames `seen` what `at` tells the place of went as far as `gone` did, half of `px` either way in each.
+fn placed_went(gone : FixedArray[Double], seen : Array[(Double, Double, Double)], px : Double, at : (Int) -> Option[Double]) -> Bool {
+  let mut lo = 0.0
+  let mut hi = 0.0
+  let mut from = 0.0
+  for j, s in seen {
+    guard (j == 0 || seen[j - 1].1 < s.1) && at(j) is Some(here) else { return false }
+    let left = here - gone[j]
+    if j == 0 {
+      from = left
+    } else {
+      lo = dmin(lo, left - from)
+      hi = dmax(hi, left - from)
+    }
+  }
+  hi - lo <= dmax(0.0, px) + 1.0e-6
 }
 
 ///|
