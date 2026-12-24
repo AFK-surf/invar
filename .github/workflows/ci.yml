@@ -5413,9 +5413,15 @@ jobs:
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; echo "web-js ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-js (${SECONDS}s, rc=$rc)"' EXIT
               PIDS=()
-              # Start check-web-shaders first, run Node checks, then launch gpu3d Web E2E alongside
-              # the fallback test so SwiftShader cold starts do not coincide with xargs -P 3.
+              # Start check-web-shaders and gpu3d Web E2E at t=0 so SwiftShader tests overlap with
+              # the Node test queue (including the fallback test) under xargs -P 2 on 4 vCPU runners.
               WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
+              (
+                set -euo pipefail
+                SECONDS=0; trap 'rc=$?; echo "gpu3d-web ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done gpu3d-web (${SECONDS}s, rc=$rc)"' EXIT
+                WEB_SHADER_TIMEOUT_MS=120000 node scripts/test-host-gpu3d-web.mjs
+              ) > "${{ runner.temp }}/ci-logs/gpu3d-web.log" 2>&1 &
+              PIDS+=($!)
               WJ_FAIL=0
               # Every script still runs even after one fails; any failure fails the lane.
               printf '%s\n' \
@@ -5447,11 +5453,8 @@ jobs:
                 scripts/test-host-video-grab.mjs \
                 scripts/test-host-take-parts-clip.mjs \
                 scripts/test-web-rt-sync.mjs \
-                | xargs -P 3 -I{} sh -c 'node "$1" || { echo "FAILED: $1" >&2; exit 1; }' _ {} || WJ_FAIL=1
-              (WEB_SHADER_TIMEOUT_MS=110000 node scripts/test-host-gpu3d-web.mjs > "${{ runner.temp }}/ci-logs/gpu3d-web.log" 2>&1) &
-              PID_GPU3D=$!
-              PIDS+=("$PID_GPU3D")
-              node scripts/test-host-webgpu-fallback.mjs || WJ_FAIL=1
+                scripts/test-host-webgpu-fallback.mjs \
+                | xargs -P 2 -I{} sh -c 'node "$1" || { echo "FAILED: $1" >&2; exit 1; }' _ {} || WJ_FAIL=1
               for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
               if [ -f "${{ runner.temp }}/ci-logs/gpu3d-web.log" ]; then
                 echo "=== gpu3d Web E2E ==="

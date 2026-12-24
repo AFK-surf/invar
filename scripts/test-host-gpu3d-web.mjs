@@ -2767,7 +2767,19 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     let resolveWgpuInit;
     const wgpuInitDone = new Promise((r) => { resolveWgpuInit = r; });
     const [wgpuLane, glLane] = await Promise.all([
-      safeRun('webgpu', () => runBackendSuite('webgpu', resolveWgpuInit)).finally(resolveWgpuInit),
+      (async () => {
+        const res = await safeRun('webgpu', () => runBackendSuite('webgpu', resolveWgpuInit)).finally(resolveWgpuInit);
+        // Run the 2nd WebGPU iframe (probe-reject + masked float32-filterable) right after the
+        // main WebGPU suite finishes so both lanes stay balanced after wgpuInitDone.
+        let rejCheck, nf32Check;
+        try { ({ rejCheck, nf32Check } = await runWgpuRejectProbeGate()); }
+        catch (e) {
+          const err = String(e && e.stack || e);
+          rejCheck = { name: 'wgpu_depth_resolve_cap_reject_stays_zero', ok: false, detail: { err } };
+          nf32Check = { name: 'wgpu_no_float32_filterable_rgba32f_nearest', ok: false, detail: { err } };
+        }
+        return { res, rejCheck, nf32Check };
+      })(),
       (async () => {
         // Wait for the WebGPU iframe to finish cold renderInitAsync before spawning WebGL2 so
         // the two iframes do not race each other for SwiftShader during startup.
@@ -2776,23 +2788,15 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         let hfCheck;
         try { hfCheck = await runWebgl2HalfFloatGate(); }
         catch (e) { hfCheck = { name: 'webgl2_half_float_only_f16_target', ok: false, detail: { err: String(e && e.stack || e) } }; }
-        // Run the 2nd WebGPU iframe (probe-reject + masked float32-filterable) after WebGL2 finishes.
-        let rejCheck, nf32Check;
-        try { ({ rejCheck, nf32Check } = await runWgpuRejectProbeGate()); }
-        catch (e) {
-          const err = String(e && e.stack || e);
-          rejCheck = { name: 'wgpu_depth_resolve_cap_reject_stays_zero', ok: false, detail: { err } };
-          nf32Check = { name: 'wgpu_no_float32_filterable_rgba32f_nearest', ok: false, detail: { err } };
-        }
-        return { res, hfCheck, rejCheck, nf32Check };
+        return { res, hfCheck };
       })(),
     ]);
-    if (wgpuLane.capChecks) capChecks.push(...wgpuLane.capChecks);
-    capChecks.push(glLane.rejCheck);
-    capChecks.push(glLane.nf32Check);
+    if (wgpuLane.res.capChecks) capChecks.push(...wgpuLane.res.capChecks);
+    capChecks.push(wgpuLane.rejCheck);
+    capChecks.push(wgpuLane.nf32Check);
     capChecks.push(glLane.hfCheck);
     const results = [
-      wgpuLane,
+      wgpuLane.res,
       glLane.res,
       { mode: 'cap-gates', actualBackend: 'mixed', caps: 0, checks: capChecks, logs: [], errors: [] },
     ];
