@@ -4284,9 +4284,8 @@ GAppLaunchContext *mb_linux_launch_context(void) {
   // (no window yet: a plain context on the fallback, so what it starts still goes without the fallback's variables)
   if (!lctx && mb_linux_sw_fallback()) lctx = g_app_launch_context_new();
   if (lctx && mb_linux_sw_fallback()) {
-    const char *vars[4];
-    char old[64];
-    int n = mb_linux_sw_fallback_vars(vars, old, sizeof old);
+    const char *vars[3];
+    int n = mb_linux_sw_fallback_vars(vars);
     for (int i = 0; i < n; i++) g_app_launch_context_unsetenv(lctx, vars[i]);
   }
   return lctx;

@@ -1761,7 +1761,7 @@ static void gate_script(View *v, const std::wstring &js, bool then_preload) {
                         View *v = find(vid);
                         if (!v) return S_OK;
                         bool ok = SUCCEEDED(r);
-                        if (ok && then_preload && !v->closed && v->web) gate_script(v, uri_wide(v->preload) + L"" INVAR_PRELOAD_TAIL_JS, false);
+                        if (ok && then_preload && !v->closed && v->web) gate_script(v, uri_wide(v->preload), false);
                         gate_act(v, mb_bridge_gate_done(&v->gate, ok));
                         return S_OK;
                       })
@@ -1853,7 +1853,7 @@ static void configure_webview_core(View *v) {
     v->audio_tok = new_audio_token();
     static const char kAudioHook[] = MB_WEB_AUDIO_HOOK_JS;
     std::wstring init_js =
-        L"window.invarHost={post:function(t){window.chrome.webview.postMessage(String(t))}};" INVAR_HOST_OLD_NAME_JS;
+        L"window.invarHost={post:function(t){window.chrome.webview.postMessage(String(t))}};";
     init_js.append(kAudioHook, kAudioHook + sizeof(kAudioHook) - 1);
     init_js += L"('";
     init_js += v->audio_tok;
@@ -1901,10 +1901,10 @@ static void configure_webview_core(View *v) {
     if (v->opts.bridge) mb_bridge_gate_add(&v->gate);
     if (v->opts.preload) mb_bridge_gate_add(&v->gate);
     if (v->opts.bridge)
-      gate_script(v, L"window.invarHost={post:function(t){window.chrome.webview.postMessage(String(t))}};" INVAR_HOST_OLD_NAME_JS,
+      gate_script(v, L"window.invarHost={post:function(t){window.chrome.webview.postMessage(String(t))}};",
                   v->opts.preload != 0);
     else
-      gate_script(v, uri_wide(v->preload) + L"" INVAR_PRELOAD_TAIL_JS, false);
+      gate_script(v, uri_wide(v->preload), false);
     if (v->opts.bridge) {
       HRESULT hr = v->web->add_WebMessageReceived(
           Callback<ICoreWebView2WebMessageReceivedEventHandler>(

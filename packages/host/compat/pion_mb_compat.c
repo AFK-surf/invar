@@ -1337,7 +1337,7 @@ void *pion_host_env(const char *name, int64_t len) {
     char key[256];
     memcpy(key, name, (size_t)len);
     key[len] = '\0';
-    const char *v = invar_getenv(key);  // (a switch also under its old name: invar_env.h)
+    const char *v = invar_getenv(key);  // (invar_env.h)
     if (!v || !v[0]) return NULL;
     size_t vn = strlen(v);
     char *out = (char *)malloc(vn + 1);

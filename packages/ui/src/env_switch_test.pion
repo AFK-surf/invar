@@ -1,0 +1,23 @@
+// A run's switch is read under its own name, by hostapi::env and by the test's host alike, even where it is empty.
+
+test "env: a switch is read under its own name, by the test's host too" {
+  let t = Tester::tree(fn(_root : view::View) { () }, platform=0)
+  debug_assert(hostapi::env("INVAR_DOWNLOADS_DIR") == "", "not said: empty")
+  t.set_env("INVAR_DOWNLOADS_DIR", "/tmp/new")
+  debug_assert(hostapi::env("INVAR_DOWNLOADS_DIR") == "/tmp/new", "its own name read")
+  match hostapi::pick_save_path("b.csv") {
+    Some(p) => {
+      t.draw()
+      debug_assert(p.result() == hostapi::SavePathResult::Picked("/tmp/new/b.csv"), "the test's host reads it too")
+      p.end()
+    }
+    Option::None => debug_assert(false, "the test's host gives a save panel")
+  }
+  t.dispose()
+}
+
+test "env: a switch said empty under its own name is read empty" {
+  let t = Tester::tree(fn(_root : view::View) { () }, platform=0, env=[("INVAR_DOWNLOADS_DIR", "")])
+  debug_assert(hostapi::env("INVAR_DOWNLOADS_DIR") == "", "its own name, said empty, read")
+  t.dispose()
+}

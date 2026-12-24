@@ -3,6 +3,8 @@
 // Build & run on Linux/macOS:
 //   cc -Wall -Wextra -Werror -Ipackages/host/native packages/host/tests/linux_launch_test.c -o linux_launch_test && ./linux_launch_test
 
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +29,6 @@ typedef struct {
   const char *invar_script;
   const char *invar_drive;
   const char *invar_drive_b64;
-  const char *old_script;  // the switch said under its old name only (invar_env.h)
   int has_handler;
   int handler_queries;
   int browser_spawns;
@@ -50,7 +51,6 @@ static const char *fake_getenv(const char *name) {
   if (strcmp(name, "INVAR_SCRIPT") == 0) return g_env.invar_script;
   if (strcmp(name, "INVAR_DRIVE") == 0) return g_env.invar_drive;
   if (strcmp(name, "INVAR_DRIVE_B64") == 0) return g_env.invar_drive_b64;
-  if (strcmp(name, "MBUI_SCRIPT") == 0) return g_env.old_script;
   return NULL;
 }
 
@@ -190,31 +190,49 @@ static void test_error_formatting_no_secret_leak(void) {
   CHECK(strcmp(buf, "open-url failed (unknown:0)\n") == 0);
 }
 
-// 5. A switch said under its old name only is read; its own name, said, wins; a name of no switch has no old name.
-static void test_switch_old_name(void) {
+// 5. A switch is read under its own name (invar_env.h).
+static void test_switch_name(void) {
   reset_env();
   CHECK(!mb_linux_scripted(fake_getenv));
-  g_env.old_script = "1";
-  CHECK(mb_linux_scripted(fake_getenv));
-  CHECK(strcmp(mb_linux_switch(fake_getenv, "INVAR_SCRIPT"), "1") == 0);
+  CHECK(mb_linux_switch(fake_getenv, "INVAR_SCRIPT") == NULL);
   g_env.invar_script = "2";
+  CHECK(mb_linux_scripted(fake_getenv));
   CHECK(strcmp(mb_linux_switch(fake_getenv, "INVAR_SCRIPT"), "2") == 0);
-  char old[32], tiny[8];
-  CHECK(invar_env_old_name("INVAR_SCRIPT", old, sizeof old) && strcmp(old, "MBUI_SCRIPT") == 0);
-  CHECK(!invar_env_old_name("BROWSER", old, sizeof old));
-  CHECK(!invar_env_old_name("INVAR_TOO_LONG", tiny, sizeof tiny));
-  CHECK(invar_prop_old_name("debug.invar.probe", old, sizeof old) && strcmp(old, "debug.mbui.probe") == 0);
-  CHECK(!invar_prop_old_name("debug.other.probe", old, sizeof old));
 }
 
-// The device's debug properties for invar_prop_said: each NULL where it is not set ("" where it is set empty).
-static const char *g_prop_new, *g_prop_old;
+#if defined(__linux__) && !defined(__ANDROID__)
+// 6. The app's identity said only under its old name (the environment a build from before the rename starts its update
+// with) is read; its own name, said (even empty), wins; no other switch has an old name.
+static void test_launcher_identity_old_name(void) {
+  const char *old_id = invar_linux_identity_old_name("INVAR_APP_ID");
+  const char *old_name = invar_linux_identity_old_name("INVAR_APP_NAME");
+  CHECK(old_id && old_name && strcmp(old_id, "INVAR_APP_ID") != 0 && strcmp(old_name, "INVAR_APP_NAME") != 0);
+  CHECK(invar_linux_identity_old_name("INVAR_SCRIPT") == NULL);
+  CHECK(invar_linux_identity_old_name("INVAR_SCHEMES") == NULL);
+  if (!old_id || !old_name) return;
+  unsetenv("INVAR_APP_ID");
+  unsetenv("INVAR_APP_NAME");
+  setenv(old_id, "dev.example.Preview", 1);
+  setenv(old_name, "Example preview", 1);
+  CHECK(invar_getenv("INVAR_APP_ID") && strcmp(invar_getenv("INVAR_APP_ID"), "dev.example.Preview") == 0);
+  CHECK(invar_getenv("INVAR_APP_NAME") && strcmp(invar_getenv("INVAR_APP_NAME"), "Example preview") == 0);
+  setenv("INVAR_APP_ID", "", 1);
+  CHECK(invar_getenv("INVAR_APP_ID") && strcmp(invar_getenv("INVAR_APP_ID"), "") == 0);
+  setenv("INVAR_APP_ID", "dev.example.App", 1);
+  CHECK(strcmp(invar_getenv("INVAR_APP_ID"), "dev.example.App") == 0);
+  unsetenv("INVAR_APP_ID");
+  unsetenv("INVAR_APP_NAME");
+  unsetenv(old_id);
+  unsetenv(old_name);
+  CHECK(invar_getenv("INVAR_APP_ID") == NULL);
+}
+#endif
+
+// The device's debug property for invar_prop_said: NULL where it is not set ("" where it is set empty).
+static const char *g_prop;
 
 static int fake_prop(const char *name, char *out) {
-  char old[64];
-  const char *v = strcmp(name, "debug.invar.probe") == 0 ? g_prop_new
-                  : invar_prop_old_name("debug.invar.probe", old, sizeof old) && strcmp(name, old) == 0 ? g_prop_old
-                                                                                                         : NULL;
+  const char *v = strcmp(name, "debug.invar.probe") == 0 ? g_prop : NULL;
   out[0] = 0;
   if (!v) return -1;
   snprintf(out, 92, "%s", v);
@@ -223,16 +241,13 @@ static int fake_prop(const char *name, char *out) {
 
 static void test_switch_prop_set_empty(void) {
   char out[92];
-  g_prop_new = NULL, g_prop_old = NULL;
-  CHECK(!invar_prop_said("debug.invar.probe", out, fake_prop));  // neither set
-  g_prop_old = "1";
-  CHECK(invar_prop_said("debug.invar.probe", out, fake_prop) && strcmp(out, "1") == 0);  // only the old name
-  g_prop_new = "";
-  CHECK(invar_prop_said("debug.invar.probe", out, fake_prop) && strcmp(out, "") == 0);  // set empty: stands over it
-  g_prop_new = "0";
+  g_prop = NULL;
+  CHECK(!invar_prop_said("debug.invar.probe", out, fake_prop));  // not set
+  g_prop = "";
+  CHECK(invar_prop_said("debug.invar.probe", out, fake_prop) && strcmp(out, "") == 0);  // set empty: set
+  g_prop = "0";
   CHECK(invar_prop_said("debug.invar.probe", out, fake_prop) && strcmp(out, "0") == 0);
-  g_prop_old = NULL, g_prop_new = "";
-  CHECK(invar_prop_said("debug.invar.probe", out, fake_prop) && strcmp(out, "") == 0);
+  CHECK(!invar_prop_said("debug.other.probe", out, fake_prop));
 }
 
 int main(void) {
@@ -240,8 +255,11 @@ int main(void) {
   test_gio_use_portals();
   test_flatpak_and_snap();
   test_login_dispatch_guard_matrix();
-  test_switch_old_name();
+  test_switch_name();
   test_switch_prop_set_empty();
+#if defined(__linux__) && !defined(__ANDROID__)
+  test_launcher_identity_old_name();
+#endif
   test_error_formatting_no_secret_leak();
 
   if (!g_failed) {

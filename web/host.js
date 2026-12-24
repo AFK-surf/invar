@@ -21,15 +21,7 @@
   const envCache = new Map();
   const envResolve = (key) => {
     const cur = envParams ? envParams.get(key) : null;
-    const v = cur ?? params.get(key);
-    // A switch (INVAR_NAME) not given is read under its old name: an address may still say that one (as the native
-    // hosts read: invar_env.h). TODO(remove after 2026-12-24): the old names, once the addresses say the new ones.
-    if (v == null && key.startsWith('INVAR_')) {
-      const legacy = 'MBUI_' + key.slice(6);
-      const lcur = envParams ? envParams.get(legacy) : null;
-      return (lcur ?? params.get(legacy)) ?? '';
-    }
-    return v ?? '';
+    return (cur ?? params.get(key)) ?? '';
   };
   H.env = (n) => {
     const search = typeof location !== 'undefined' ? location.search : '';
@@ -13196,10 +13188,7 @@ void main() {
   }
   const info = (v) => v.info || (v.info = [-1, 0, 0, 0, 0, 0, 0, 0]);
   // first in a page's frame: invarHost.post to this window, and the scripts this window sends run
-  // (window.mbuiHost, its old name, one with it for a page still saying that: TODO(remove after 2026-12-24))
   const PAGE_BRIDGE = '<script>window.invarHost={post:function(t){parent.postMessage({invarSaid:String(t)},"*")}};' +
-    "Object.defineProperty(window,'mbuiHost',{configurable:true,get:function(){return window.invarHost}," +
-    "set:function(v){window.invarHost=v}});" +
     'addEventListener("message",function(e){if(e.source===parent&&e.data&&typeof e.data.invarScript==="string")(0,eval)(e.data.invarScript)});</script>';
   const runScripts = (v) => {
     if (!v.there || !v.el.contentWindow) return;

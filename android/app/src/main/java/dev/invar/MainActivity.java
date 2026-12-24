@@ -1025,29 +1025,13 @@ public class MainActivity extends Activity {
         return open;
     }
 
-    /** A debug property switch (getprop's), else its old name's: DebugProps.said; null where it is not known. */
+    /** A debug property switch as getprop prints it ("" where it is not set); null where it is not known. */
     private static String debugProperty(String name) {
-        return DebugProps.said(name, Env.oldProp(name), MainActivity::debugPropertyOne, MainActivity::debugProperties);
-    }
-
-    private static String debugPropertyOne(String name) {
         try {
             Process p = new ProcessBuilder("getprop", name).start();
             String v = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream())).readLine();
             if (p.waitFor() != 0) return null;
             return v == null ? "" : v.trim();
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    /** The names of every set property (getprop -Z's listing), or null where it was not read whole (getprop failed). */
-    private static java.util.Set<String> debugProperties() {
-        try {
-            Process p = new ProcessBuilder("getprop", "-Z").start();
-            java.util.Set<String> names =
-                    DebugProps.parse(new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream())));
-            return p.waitFor() == 0 ? names : null;
         } catch (Exception e) {
             return null;
         }

@@ -10,12 +10,6 @@ const KEYMAP = {
 };
 const MOD_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "OS"]);
 
-// A page's own call (`invar.page.*`, packages/webpage) as it is named now: a caller may still use its old name
-// (`mbui.page.*`). TODO(remove after 2026-12-24): the old names, once no caller says them.
-function pageCallName(name) {
-  return name.startsWith("mbui.page.") ? "invar.page." + name.slice(10) : name;
-}
-
 function b64urlToU8(s) {
   const pad = s.length % 4 ? "=".repeat(4 - (s.length % 4)) : "";
   const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + pad);
@@ -1642,7 +1636,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     // App callbacks, page lifecycle, appearance & badge
     mb_web_app_said(namePtr, nameLen) {
       const H = host();
-      const name = pageCallName(rt.readUtf8(namePtr, nameLen));
+      const name = rt.readUtf8(namePtr, nameLen);
       if (name === "invar.page.location") {
         const v = H && H.historyLocation ? H.historyLocation() : (typeof location !== "undefined" ? location.pathname + location.search + location.hash : "");
         return rt.mkCStr(String(v || ""));
@@ -1657,7 +1651,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     mb_web_app_tell(namePtr, nameLen, argPtr, argLen) {
       const H = host();
-      const name = pageCallName(rt.readUtf8(namePtr, nameLen));
+      const name = rt.readUtf8(namePtr, nameLen);
       const arg = rt.readUtf8(argPtr, argLen);
       if (name === "invar.page.title") {
         state.lastTitle = arg;

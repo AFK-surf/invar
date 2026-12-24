@@ -1064,8 +1064,7 @@ static pthread_once_t env_said_once = PTHREAD_ONCE_INIT;
 static void env_said_read(void) {
   const char *v = invar_getenv("INVAR_AUTOSPACE");
   if (!v || !*v) env_said = -1;
-  // (=mbui: =invar's old word, TODO(remove after 2026-12-24) as invar_env.h's old names)
-  else env_said = (strcmp(v, "off") == 0 || strcmp(v, "invar") == 0 || strcmp(v, "mbui") == 0) ? 1 : 0;
+  else env_said = (strcmp(v, "off") == 0 || strcmp(v, "invar") == 0) ? 1 : 0;
 }
 
 // (the frames' thread's; else under key_lock)

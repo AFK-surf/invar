@@ -2227,8 +2227,7 @@ static NSString *frame_origin(WKSecurityOrigin *o) {
 
 // The page's way to the app, first in every frame of it.
 static NSString *const kHostScript =
-    @"window.invarHost={post:function(t){window.webkit.messageHandlers.invar.postMessage(String(t))}};"
-     INVAR_HOST_OLD_NAME_JS;
+    @"window.invarHost={post:function(t){window.webkit.messageHandlers.invar.postMessage(String(t))}};";
 
 // A page's configuration, its scripts able to speak to the app.
 static WKWebViewConfiguration *page_config(MBNative *v) {
@@ -3610,7 +3609,7 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   // for itself and take window.invarHost away)
   if (preload.length) {
     [c.userContentController addUserScript:[[WKUserScript alloc]
-                                                 initWithSource:[preload stringByAppendingString:@(INVAR_PRELOAD_TAIL_JS)]
+                                                 initWithSource:preload
                                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                                forMainFrameOnly:NO]];
   }

@@ -175,7 +175,6 @@ if ($Suite -eq 'shaders-bake') {
       INVAR_IGNORE_BAKED = $null
       INVAR_REQUIRE_BAKED = '1'
       INVAR_ATLAS_SIZE = $null
-      MBUI_ATLAS_SIZE = $null  # (its old name too: the renderer still reads it where the new one is unset)
       INVAR_SHADERS = $pass2CacheDir
     }}
   )
