@@ -14,6 +14,9 @@
 // (detached_stress); threads shaping in more font files than cairo keeps open while this one draws them: no crash
 // (detached_many_files). Text with a glyph in no face installed is left to the frames' thread (-1).
 //
+// Files of two faces that call their families the same, or as a family installed here is called, are drawn each in its
+// own face (faces_of_one_name).
+//
 // Built and run on Linux by scripts/check-linux-host.sh (linux_text.c included whole, its statics in reach; pangocairo,
 // pangoft2 and fontconfig its libraries).
 #include "linux_text.c"
@@ -279,6 +282,247 @@ static void face_fallback_chain(void) {
   g_free(a);
   g_free(b);
   printf("face_fallback_chain: %s\n", failures == before ? "ok" : "FAILED");
+}
+
+static void put16(GString *s, unsigned v) {
+  g_string_append_c(s, (char)(v >> 8));
+  g_string_append_c(s, (char)v);
+}
+
+// The font file `src` written to `dst` with its family called `family`: a name table of its own at its end, the file's
+// directory pointing there. 0 where `src` is not one font of tables (a collection, Type 1).
+static int renamed(const char *src, const char *family, const char *dst) {
+  char *d = NULL;
+  gsize n = 0;
+  if (!g_file_get_contents(src, &d, &n, NULL)) return 0;
+  const uint8_t *b = (const uint8_t *)d;
+  if (n < 12 || (memcmp(b, "\0\1\0\0", 4) && memcmp(b, "OTTO", 4))) {
+    g_free(d);
+    return 0;
+  }
+  GString *out = g_string_new_len(d, (gssize)n);
+  g_free(d);
+  while (out->len % 4) g_string_append_c(out, 0);
+  size_t at = out->len, units = strlen(family);
+  // (family, style, full name, PostScript's; Windows, Unicode, English; the style "Regular", every other the family's)
+  static const int ids[4] = {1, 2, 4, 6};
+  static const char regular[] = "Regular";
+  put16(out, 0), put16(out, 4), put16(out, 6 + 4 * 12);
+  for (int i = 0; i < 4; i++) {
+    int style = ids[i] == 2;
+    put16(out, 3), put16(out, 1), put16(out, 0x409), put16(out, (unsigned)ids[i]);
+    put16(out, (unsigned)((style ? strlen(regular) : units) * 2)), put16(out, (unsigned)(style ? units * 2 : 0));
+  }
+  for (const char *c = family; *c; c++) put16(out, (unsigned char)*c);
+  for (const char *c = regular; *c; c++) put16(out, (unsigned char)*c);
+  size_t len = out->len - at;
+  int found = 0, tables = (uint8_t)out->str[4] << 8 | (uint8_t)out->str[5];
+  for (int t = 0; t < tables && !found; t++) {
+    uint8_t *e = (uint8_t *)out->str + 12 + 16 * t;
+    if (memcmp(e, "name", 4)) continue;
+    for (int k = 0; k < 4; k++) {
+      e[8 + k] = (uint8_t)(at >> (24 - 8 * k));
+      e[12 + k] = (uint8_t)(len >> (24 - 8 * k));
+    }
+    found = 1;
+  }
+  int ok = found && g_file_set_contents(dst, out->str, (gssize)out->len, NULL);
+  g_string_free(out, TRUE);
+  return ok;
+}
+
+// Whether face `f` is drawn in the file at `path`.
+static int drawn_from(int f, const char *path) {
+  PangoFontDescription *d = desc_for(40.0, 400, f << 8);
+  PangoFont *font = pango_context_load_font(ctx, d);
+  FcChar8 *file = NULL;
+  int is = font && FcPatternGetString(pango_fc_font_get_pattern(PANGO_FC_FONT(font)), FC_FILE, 0, &file) == FcResultMatch &&
+           !strcmp((char *)file, path);
+  if (font) g_object_unref(font);
+  pango_font_description_free(d);
+  return is;
+}
+
+// How wide `words` are, asked for by family `family`, or in face `f` where it is none.
+static double wide_as(const char *words, const char *family, int f) {
+  PangoLayout *l = make_layout(words, -1, 40.0, 400, f << 8);
+  if (family) {
+    PangoFontDescription *d = desc_with(family, 40.0, 400, 0);
+    pango_layout_set_font_description(l, d);
+    pango_font_description_free(d);
+  }
+  int w = 0;
+  pango_layout_get_size(l, &w, NULL);
+  g_object_unref(l);
+  return w / (double)PANGO_SCALE;
+}
+
+// How wide some words are in face `f`, upright and at a book's weight.
+static double wide_in(int f) { return wide_as("Wimmill 0123", NULL, f); }
+
+static gint str_order(gconstpointer a, gconstpointer b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+// Files that call their families the same, each given to a face of its own: each face is drawn in its own file. So is a
+// file called as a family installed here is, the installed one never taken for it. One more file given to a face is one
+// more cut of it, whatever family it says (the face goes by the name it had); a face given up, then given the other
+// file, is drawn in that alone. What a file has none of is looked for as by the name it gives. Such a face's name for
+// its files is nobody else's to see: no family by it is listed.
+static void faces_of_one_name(void) {
+  int before = failures;
+  // (two installed files whose words are not as wide, by path for a stable choice)
+  FcPattern *pat = FcPatternCreate();
+  FcObjectSet *os = FcObjectSetBuild(FC_FILE, FC_FAMILY, FC_CHARSET, NULL);
+  FcFontSet *fs = FcFontList(NULL, pat, os);
+  GPtrArray *files = g_ptr_array_new_with_free_func(g_free);
+  for (int i = 0; fs && i < fs->nfont; i++) {
+    FcChar8 *file = NULL;
+    FcCharSet *has = NULL;
+    // (with the words' letters: a file of emoji or of symbols has them drawn in another)
+    if (FcPatternGetCharSet(fs->fonts[i], FC_CHARSET, 0, &has) != FcResultMatch || !FcCharSetHasChar(has, 'W')) continue;
+    if (FcPatternGetString(fs->fonts[i], FC_FILE, 0, &file) == FcResultMatch) g_ptr_array_add(files, g_strdup((char *)file));
+  }
+  if (fs) FcFontSetDestroy(fs);
+  FcObjectSetDestroy(os);
+  FcPatternDestroy(pat);
+  g_ptr_array_sort(files, str_order);
+  char *dir = g_dir_make_tmp("invar-text-XXXXXX", NULL);
+  check(dir != NULL, "no directory for the test's fonts");
+  char *one = g_build_filename(dir ? dir : "", "one.ttf", NULL), *two = g_build_filename(dir ? dir : "", "two.ttf", NULL),
+       *like = g_build_filename(dir ? dir : "", "like & <so>.ttf", NULL);
+  double w_one = 0, w_two = 0;
+  const char *first = NULL, *second = NULL;
+  for (guint i = 0; dir && i < files->len && !second; i++) {
+    const char *file = files->pdata[i];
+    char alone[64];
+    // (each measured under a name nothing else has)
+    snprintf(alone, sizeof alone, "Invar Alone %u", i);
+    if (!renamed(file, alone, first ? two : one) || !mb_host_face_add(20, mstr(first ? two : one), 0)) continue;
+    double w = wide_in(20);
+    int own = drawn_from(20, first ? two : one);
+    mb_host_face_clear(20);
+    check(own, "face 20 is not drawn in the one file it was given (%s, called '%s')", file, alone);
+    if (!own) break;
+    if (!first) first = file, w_one = w;
+    else if (fabs(w - w_one) > 4.0) second = file, w_two = w;
+  }
+  if (!second) {
+    printf("faces_of_one_name: skipped (no two installed font files of different widths)\n");
+  } else {
+    check(renamed(first, "Invar Twins", one) && renamed(second, "Invar Twins", two), "two files of one name");
+    check(mb_host_face_add(17, mstr(one), 0) && mb_host_face_add(18, mstr(two), 0), "faces 17 and 18 taken");
+    check(fabs(wide_in(17) - w_one) < 0.01, "face 17 is %g wide in its own file, drawn %g", w_one, wide_in(17));
+    check(fabs(wide_in(18) - w_two) < 0.01, "face 18 is %g wide in its own file, drawn %g", w_two, wide_in(18));
+
+    // (called as a family installed here is: the one of the two that is not as wide as the installed)
+    char *fam = some_family();
+    if (fam && g_str_is_ascii(fam)) {
+      check(mb_host_face_add_family(19, mstr(fam)), "face 19 taken");
+      double installed = wide_in(19);
+      int f_one = fabs(installed - w_one) > 2.0;
+      double w_like = f_one ? w_one : w_two;
+      check(renamed(f_one ? first : second, fam, like) && mb_host_face_add(19, mstr(like), 0), "a file called %s taken",
+            fam);
+      check(fabs(wide_in(19) - w_like) < 0.01, "face 19, its file called %s, is %g wide in it, drawn %g (installed %g)",
+            fam, w_like, wide_in(19), installed);
+    } else {
+      printf("faces_of_one_name: a file called as an installed family skipped (%s)\n", fam ? fam : "none installed");
+    }
+
+    // (one more file of the name: one more weight of the same face)
+    face_pick was, now;
+    pick_face(17 << 8, &was);
+    check(mb_host_face_add(17, mstr(two), 700), "face 17 takes another weight");
+    pick_face(17 << 8, &now);
+    check(strcmp(now.family, was.family) == 0, "face 17 given another weight: set in '%s', before in '%s'", now.family,
+          was.family);
+    // (and one that says a family of its own, as a cut made smaller may: a cut of it all the same)
+    check(renamed(second, "Invar Twins Medium", like) && mb_host_face_add(17, mstr(like), 500), "a cut of another name taken");
+    pick_face(17 << 8, &now);
+    check(strcmp(now.family, was.family) == 0, "face 17 given a cut of another name: set in '%s', before in '%s'",
+          now.family, was.family);
+    mb_host_face_clear(17);
+    check(mb_host_face_add(17, mstr(two), 0), "face 17 taken again");
+    check(fabs(wide_in(17) - w_two) < 0.01, "face 17 given up, then given the other file (%g wide): drawn %g", w_two,
+          wide_in(17));
+    // (read as often as it is given, it goes by one such name at a time: they do not add up)
+    for (int i = 0; i < 3; i++) mb_host_face_clear(17), mb_host_face_add(17, mstr(two), 0);
+    FcFontSet *given = FcConfigGetFonts(FcConfigGetCurrent(), FcSetApplication);
+    for (int k = 0; given && k < given->nfont; k++) {
+      FcChar8 *too = NULL;
+      int names = 0;
+      for (int v = 0; FcPatternGetString(given->fonts[k], FC_FAMILY, v, &too) == FcResultMatch; v++)
+        names += strncmp((char *)too, FACE_NAME, strlen(FACE_NAME)) == 0;
+      check(names <= 1, "a file read once goes by %d names of faces", names);
+    }
+
+    // (what a file has none of is looked for as by the name it gives, which fontconfig may know for a code's or a serif's:
+    // whichever of these the file has, all are as wide as asked for by that name)
+    static const char *const words[] = {"\u0416\u0443\u043a", "\u03a9\u03bb", "\u05d0\u05d1", "\u0e01\u0e02", "\u2502\u2713"};
+    static const char *const known[] = {"Luxi Mono", "Luxi Serif"};
+    for (size_t k = 0; k < G_N_ELEMENTS(known); k++) {
+      if (family_installed(known[k])) continue;
+      mb_host_face_clear(18);
+      check(renamed(first, known[k], like) && mb_host_face_add(18, mstr(like), 0), "a file called %s taken", known[k]);
+      for (size_t i = 0; i < G_N_ELEMENTS(words); i++) {
+        double in_face = wide_as(words[i], NULL, 18), by_name = wide_as(words[i], known[k], 0);
+        check(in_face == by_name, "'%s' in a file called %s: %g wide in its face, %g by its name", words[i], known[k],
+              in_face, by_name);
+      }
+    }
+
+    // (one with a face's name for its own, and one lying where no rule can say, which fontconfig complains of: each drawn
+    // in its own file all the same)
+    char *odd = g_build_filename(dir, "od\033d.ttf", NULL);
+    static const char *const odds[] = {"INVAR-FACE-1 Own", "Invar Odd"};
+    for (size_t k = 0; k < G_N_ELEMENTS(odds); k++) {
+      const char *at = k ? odd : like;
+      mb_host_face_clear(18);
+      check(renamed(first, odds[k], at) && mb_host_face_add(18, mstr(at), 0), "a file called %s taken", odds[k]);
+      check(drawn_from(18, at), "a file called %s is not drawn in itself", odds[k]);
+    }
+    g_unlink(odd);
+    g_free(odd);
+
+    // (a file of several families, a collection: a face given it is set in the first of them, the others not called so)
+    for (guint i = 0; i < files->len; i++) {
+      const char *file = files->pdata[i];
+      if (!g_str_has_suffix(file, ".ttc") && !g_str_has_suffix(file, ".otc")) continue;
+      mb_host_face_clear(19);
+      check(mb_host_face_add(19, mstr(file), 0), "face 19 taken from a collection");
+      for (int k = 0; given && k < given->nfont; k++) {
+        FcChar8 *of = NULL, *own = NULL, *too = NULL;
+        if (FcPatternGetString(given->fonts[k], FC_FILE, 0, &of) != FcResultMatch || strcmp((char *)of, file)) continue;
+        FcPatternGetString(given->fonts[k], FC_FAMILY, 0, &own);
+        int called = 0;
+        for (int v = 0; FcPatternGetString(given->fonts[k], FC_FAMILY, v, &too) == FcResultMatch; v++)
+          called |= strcmp((char *)too, faces[19].family) == 0;
+        check(called == !strcmp((char *)own, faces[19].files), "a collection of %s: its %s %s", faces[19].files, own,
+              called ? "called by the face's name" : "not called by the face's name");
+      }
+      break;
+    }
+
+    PangoFontFamily **fams = NULL;
+    int n = 0;
+    pango_font_map_list_families(fontmap, &fams, &n);
+    for (int i = 0; i < n; i++) {
+      const char *f = pango_font_family_get_name(fams[i]);
+      check(strncmp(f, FACE_NAME, strlen(FACE_NAME)) != 0, "'%s' listed among the families", f);
+    }
+    g_free(fams);
+    g_free(fam);
+    for (int f = 17; f <= 19; f++) mb_host_face_clear(f);
+    printf("faces_of_one_name: %s\n", failures == before ? "ok" : "FAILED");
+  }
+  g_ptr_array_free(files, TRUE);
+  g_unlink(one), g_unlink(two), g_unlink(like);
+  // (and what fontconfig read of them: no words after this are set in a file that is gone)
+  FcConfigAppFontClear(FcConfigGetCurrent());
+  face_changed_after();
+  if (dir) g_rmdir(dir);
+  g_free(one), g_free(two), g_free(like), g_free(dir);
 }
 
 static void atlas_lost(void) {
@@ -1574,6 +1818,7 @@ int main(void) {
   ligatures_before_init();
   face_slots();
   face_fallback_chain();
+  faces_of_one_name();
   atlas_lost();
   atlas_put_and_picture();
   local_fonts();

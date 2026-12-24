@@ -66,9 +66,10 @@ static double text_scale = 1;
 // round Pango, fontconfig or cairo. The pages are let go of only on the frames' thread (keys_sweep), outside the lock:
 // a thread shaping off it reads them (same, table_put) only under key_lock, and keeps no more than integer keys after.
 //
-// fc_lock holds fontconfig's current configuration: written by face_take alone (FcConfigAppFontAddFile, the frames'
-// thread), read by a thread shaping off it round all it asks Pango and fontconfig; never taken with key_lock held, and
-// key_lock never taken with it held. (The frames' thread is the only writer, so it asks Pango with no lock.)
+// fc_lock holds fontconfig's current configuration: written by face_take alone (file_called's rule, then
+// FcConfigAppFontAddFile; the frames' thread), read by a thread shaping off it round all it asks Pango and fontconfig;
+// never taken with key_lock held, and key_lock never taken with it held. (The frames' thread is the only writer, so it
+// asks Pango with no lock.)
 #define KEY_PAGE_SHIFT 10
 #define KEY_PAGE_SIZE (1 << KEY_PAGE_SHIFT)
 #define KEY_PAGES 256
@@ -216,12 +217,15 @@ static void utf8_free(utf8_text *t) {
   free(t->at);
 }
 
-// ---- faces given (mb_host_face_add, style.pion): fontconfig's application fonts, by the family their files make ----
+// ---- faces given (mb_host_face_add, style.pion): fontconfig's application fonts, by a name of the face's own ----
 
 #define MB_FACES 32
-// (`fallback`: the face it falls back to for a character it has none of, mb_host_face_set_fallback; 0 none)
+// (`family`: what Pango is asked for the face by; `files`: what its files call their family (face_take), the shortest of
+// them (a cut's name is its family's with its own after it), "" where it is a family installed here; `fallback`: the
+// face it falls back to for a character it has none of, mb_host_face_set_fallback; 0 none)
 static struct {
   char family[128];
+  char files[128];
   int has;
   int no_lig;
   int fallback;
@@ -278,23 +282,63 @@ static void face_changed_after(void) {
   }
 }
 
-// The file at `path` (fontconfig reads it) made part of face `f`: its family's name kept. (fontconfig's configuration
-// changed under fc_lock written, no thread shaping off this one asking it meanwhile; the face under key_lock after.)
+// The faces of family `family` in the file at `path` called `name` too, after the names the file gives them, as
+// fontconfig comes to read it. Said to the configuration as a rule on what it scans: the patterns of a font set are
+// fontconfig's own, not to be written to. (It promises nothing of a rule told once its fonts are read;
+// faces_of_one_name holds it to what it does.) The name the file was called by as it was read before (FACE_NAME) is
+// taken from it first, so one given again goes by its newest alone (never the only name it has: Pango does not bear a
+// font of none); the rules themselves add up, two with each file given, and every reading goes through them all. Where
+// a rule takes no hold (a path XML has no letter for) the file goes by the name it gives alone, which is asked for too
+// (pick_face).
+#define FACE_NAME "invar-face-"
+static void file_called(const char *path, const char *family, const char *name) {
+  char *file = g_markup_escape_text(path, -1), *own = g_markup_escape_text(family, -1);
+  char *rule = g_strdup_printf(
+      "<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig>"
+      "<match target=\"scan\"><test name=\"file\"><string>%s</string></test>"
+      "<test name=\"family\" compare=\"contains\"><string>" FACE_NAME "</string></test>"
+      "<test name=\"family\" compare=\"not_contains\"><string>" FACE_NAME "</string></test>"
+      "<edit name=\"family\" mode=\"delete\"/></match>"
+      "<match target=\"scan\"><test name=\"file\"><string>%s</string></test>"
+      "<test name=\"family\"><string>%s</string></test>"
+      "<edit name=\"family\" mode=\"append_last\"><string>%s</string></edit></match></fontconfig>",
+      file, file, own, name);
+  FcConfigParseAndLoadFromMemory(FcConfigGetCurrent(), (const FcChar8 *)rule, FcFalse);
+  g_free(rule);
+  g_free(own);
+  g_free(file);
+}
+
+// The file at `path` (fontconfig reads it) made part of face `f`. Pango and fontconfig know a face by its family's name
+// alone, and the files of two faces may well give one name (two cuts of one family), or the name of a family installed
+// here, which is then drawn in their place. So a face's files go by a name of the face's own too (file_called), the one
+// it is asked for by: each is drawn in its own files, as on every other host. It is one name until the face is given up:
+// every file given till then is a cut of it, whatever family it says (a Medium cut smaller may well say "… Medium").
+// (fontconfig's configuration changed under fc_lock written, no thread shaping off this one asking it meanwhile; the
+// face under key_lock after.)
 static int face_take(int f, const char *path) {
+  static int made;
   init();
   if (f <= 0 || f >= MB_FACES) return 0;
   int count = 0;
   FcPattern *p = FcFreeTypeQuery((const FcChar8 *)path, 0, NULL, &count);
   FcChar8 *family = NULL;
   int ok = p && FcPatternGetString(p, FC_FAMILY, 0, &family) == FcResultMatch && strlen((char *)family) < 128;
+  char name[128];
+  int more = 0;
   if (ok) {
+    more = faces[f].has && faces[f].files[0];
+    if (more) strcpy(name, faces[f].family);
+    else snprintf(name, sizeof name, FACE_NAME "%d", ++made);
     pthread_rwlock_wrlock(&fc_lock);
+    file_called(path, (char *)family, name);
     ok = FcConfigAppFontAddFile(FcConfigGetCurrent(), (const FcChar8 *)path);
     pthread_rwlock_unlock(&fc_lock);
   }
   if (ok) {
     pthread_mutex_lock(&key_lock);
-    strcpy(faces[f].family, (char *)family);
+    strcpy(faces[f].family, name);
+    if (!more || strlen((char *)family) < strlen(faces[f].files)) strcpy(faces[f].files, (char *)family);
     faces[f].has = 1;
     face_changed_locked(f);
     pthread_mutex_unlock(&key_lock);
@@ -411,6 +455,7 @@ int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
   if (ok) {
     pthread_mutex_lock(&key_lock);
     strcpy(faces[f].family, name);
+    faces[f].files[0] = 0;
     faces[f].has = 1;
     face_changed_locked(f);
     pthread_mutex_unlock(&key_lock);
@@ -595,23 +640,26 @@ moonbit_string_t mb_host_local_font_info(void) {
 // The face `style` is set in, as the faces are now (read on the frames' thread, else under key_lock): its family (""
 // where it is the words' or the code's Latin face, not asked of fontconfig yet: `latin_of` the name to ask it by),
 // whether its ligatures are off, and its generation (face_gen: a try face's keys apart). `family` is what a layout is
-// set in: the face's own, then the face it falls back to where one is given (mb_host_face_set_fallback); `own_family`
-// the face's own alone, what its lines are measured by (desc_for).
+// set in: the face's own, then the face it falls back to where one is given (mb_host_face_set_fallback), then what its
+// files call themselves: by that fontconfig knows a code's or a serif's face, and looks for what they have none of
+// among the like of them; `own_family` the same without the face fallen back to, what its lines are measured by
+// (desc_for).
 typedef struct {
-  char family[260];
-  char own_family[128];
+  char family[390];
+  char own_family[260];
   char latin_of[128];
   int no_lig, fg;
 } face_pick;
 static void pick_face(int style, face_pick *p) {
   int face = face_id(style);
   const char *family = face ? faces[face].family : (style & 2) ? face_mono : (style & 4) ? SERIF : face_ui;
-  snprintf(p->own_family, sizeof p->own_family, "%s", family);
+  const char *files = face ? faces[face].files : "", *then = files[0] ? ", " : "";
+  snprintf(p->own_family, sizeof p->own_family, "%s%s%s", family, then, files);
   int fb = face > 0 ? faces[face].fallback : 0;
   if (fb > 0 && fb < MB_FACES && fb != face && faces[fb].has && strcmp(family, faces[fb].family) != 0)
-    snprintf(p->family, sizeof p->family, "%s, %s", family, faces[fb].family);
+    snprintf(p->family, sizeof p->family, "%s, %s%s%s", family, faces[fb].family, then, files);
   else
-    snprintf(p->family, sizeof p->family, "%s", family);
+    snprintf(p->family, sizeof p->family, "%s", p->own_family);
   p->latin_of[0] = 0;
   if (!p->family[0] && !face) snprintf(p->latin_of, sizeof p->latin_of, "%s", (style & 2) ? MONO : family_ui);
   p->no_lig = face > 0 && faces[face].no_lig;
