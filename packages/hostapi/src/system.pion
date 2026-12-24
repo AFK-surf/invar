@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 
-
 // What the system says of the app between frames, posted on the channel `system_channel` (Invar's queue: post.h), for
 // the app's handler (`@ui.on_message(@hostapi.system_channel, …)`, set before the first frame: what comes with no handler
 // is left), each a JSON object. Posted, it is on a run's tape as any message is (MSG lines: a Tester given the tape
@@ -64,6 +63,9 @@ import "collections"
 //   chooser had no matching app). User dismissal (`AbortError`) is not reported.
 // - `{"pick_skipped": {"pick": id, "names": […]}}`: one or more selected or dropped files/directories were unreadable
 //   or exceeded the host's size limit and were omitted from pick `id`.
+// - `{"splash": true|false}`: on Android 12+, whether the system launch splash screen is covering the app window
+//   (`true` before the first frame while the host holds the splash, `false` after the system exit callback removes it
+//   or the host fallback fires; the fallback only ends host waiting and does not prove OS removal).
 //
 // Android's (dev.invar.MainActivity), iOS's (ios_app.m: `shown`, `link`, `network`, `size_class`, `fold`, `bars`
 // where its Info.plist's InvarEdge lays it out edge to edge, as Android's manifest's dev.invar.edge) and macOS's (mac_app.m:
@@ -99,6 +101,7 @@ pub enum SystemSaid {
   NavAction(Double, Double, Double, Double)
   ShareFailed(String, String)
   PickSkipped(Int, Array[String])
+  Splash(Bool)
 }
 ///|
 /// A window's room one way, as the system classes it (Android's WindowSizeClass; iOS's UIUserInterfaceSizeClass, whose
@@ -259,6 +262,11 @@ pub fn system_said(json : String) -> Array[SystemSaid] {
         out.push(SystemSaid::PickSkipped(number(ps, "pick").to_int(), names))
       }
     }
+    _ => ()
+  }
+  match m.get("splash") {
+    Option::Some(.True) => out.push(SystemSaid::Splash(true))
+    Option::Some(.False) => out.push(SystemSaid::Splash(false))
     _ => ()
   }
   out
