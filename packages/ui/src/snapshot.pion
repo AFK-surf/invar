@@ -653,7 +653,6 @@ pub fn capture_subtree_snapshot(
     view::Tree::new(
       fn(root) {
         made.v = Some(root.tree)
-        root.tree.set_line_grid(sc)
         root.tree.drawn_by(
           words_scale=fn() { font_scale() },
           pixel_scale=fn() { sc },

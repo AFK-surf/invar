@@ -129,14 +129,14 @@ fn View::said_now(self : View, what : SaidNow, x : Double, loc : String) -> Unit
       .Grow => apply_grow(tree, at, x)
       .Shrink => apply_shrink(tree, at, x)
       // (apply_basis's, apply_min_height's, apply_width's, apply_height's `Some(x)`, no Option made)
-      .Basis => tree.nodes[at].flex.set_style_basis_pt(tree.line_sized(at, x, line_of_basis))
+      .Basis => tree.nodes[at].flex.set_style_basis_pt(x)
       .MinWidth => apply_min_width(tree, at, Some(x))
-      .MinHeight => tree.nodes[at].flex.set_style_min_height_pt(tree.line_sized(at, x, line_of_min_h))
+      .MinHeight => tree.nodes[at].flex.set_style_min_height_pt(x)
       .Width => {
-        tree.nodes[at].flex.set_style_width_pt(tree.line_sized(at, x, line_of_w))
+        tree.nodes[at].flex.set_style_width_pt(x)
         tree.capped_applied(at)
       }
-      .Height => tree.nodes[at].flex.set_style_height_pt(tree.line_sized(at, x, line_of_h))
+      .Height => tree.nodes[at].flex.set_style_height_pt(x)
       .LiesMiddle => apply_lies_along(tree, at, Lies::Middle)
       .LinesUpMiddle => apply_lines_up(tree, at, Some(Along::Middle))
       .Row => apply_row(tree, at, true)

@@ -793,7 +793,7 @@ test "words moved while a press is held, or a hold called off, are not sliding: 
 }
 
 test "blocks waiting their turn at rest while the clock still goes ask a frame each, checked against the frame built whole" {
-  // (moved in one frame, then still for a while as something else reads the clock: at rest, past the frame's share they wait
+  // (moved in one frame, then still while something else reads the clock: at rest, past the frame's share they wait
   // their turn; the reference paint of each frame owes them as the frame's own did, a frame asked)
   let t = Tester::new(fn(_c) { () }, w=600.0, h=1400.0, scale=1.5)
   let w = signals::signal(300.0)
@@ -809,9 +809,6 @@ test "blocks waiting their turn at rest while the clock still goes ask a frame e
   w.set(300.0 + slide_px)
   t.frame(ms=16.0)
   debug_assert(slide_pending() >= 50, "expected all 50 drawn off their phase as they moved")
-  // (still for less than view_slide_on's while: on their way yet, none set)
-  t.frames(6, ms=16.0)
-  debug_assert(slide_pending() >= 50, "expected all 50 on their way still, moved a moment ago")
   let mut frames = 0
   while slide_pending() > 0 && frames < 100 {
     t.set_frame_requested(false)
@@ -1293,7 +1290,7 @@ test "words whose glyphs leave the atlas after sliding across a whole pixel are 
 }
 
 test "words come to rest whose glyphs leave the atlas while the clock still goes are made again on the pixels" {
-  // (still for a while, something else reading the clock: made again where they rest, at their phase, as
+  // (still since the frame before, something else reading the clock: made again where they rest, at their phase, as
   // fresh, nothing owed)
   for halo in [false, true] {
     let t = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0)
@@ -1307,8 +1304,8 @@ test "words come to rest whose glyphs leave the atlas while the clock still goes
     for b in rigid_blocks() {
       glyph_gone(b.kept.key[0])
     }
-    // (for longer than view_slide_on's while: come to rest)
-    t.frames(8, ms=16.0)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
     debug_assert(slide_pending() == 0, "halo \{halo}: expected the words on the pixels, \{slide_pending()} owed")
     let settled = t.drawn_glyphs()
     t.dispose()

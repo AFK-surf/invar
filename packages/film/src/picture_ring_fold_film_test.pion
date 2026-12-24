@@ -69,8 +69,7 @@ test "picture_takes_ring_no_dark_rim_gpu_offscreen" {
   let mut report = ""
   let mut faults = ""
   for sc in scales {
-    // (as wide as it is drawn: as many whole pixels as it has, one at least, ui's edge_set.pion)
-    let w_px = prf_dmax((0.5 * sc + 1.0e-6).floor(), 1.0)
+    let w_px = 0.5 * sc
     let render = fn(path : String, ground : Int64, ring : Int64) -> Bool {
       picture(fn(root : view::View) -> Unit { prf_tree(root, png, ground, ring) }, path=path, w=208.0, h=168.0, scale=sc)
     }
@@ -233,7 +232,6 @@ test "faded_picture_under_matching_clip_gpu_offscreen" {
         continue
       }
       prf_check(w == (96.0 * sc).to_int() && h == w && px.length() == reference.length(), "size at \{tag}")
-      let w_px = prf_dmax((0.5 * sc + 1.0e-6).floor(), 1.0)
       let border = [223, 224, 226]
       let image = [40, 44, 47]
       for y in 0..<h {
@@ -243,7 +241,7 @@ test "faded_picture_under_matching_clip_gpu_offscreen" {
           let dy = (y.to_double() + 0.5) / sc - 48.0
           let sd = prf_sd_rrect(dx, dy, 32.0, 32.0, 6.0) * sc
           let coverage = prf_dmax(0.0, prf_dmin(1.0, 0.5 - sd)) * 0.78
-          let inner = prf_dmax(0.0, prf_dmin(1.0, 0.5 - sd - w_px))
+          let inner = prf_dmax(0.0, prf_dmin(1.0, 0.5 - sd - 0.5 * sc))
           for ch in 0..<3 {
             let v = px[o + ch].to_int()
             let band = border[ch].to_double() * (1.0 - inner) + image[ch].to_double() * inner
@@ -252,9 +250,8 @@ test "faded_picture_under_matching_clip_gpu_offscreen" {
             if px[o + ch] != reference[o + ch] || (v - want).abs() > 1 {
               prf_check(false, "\{tag} (\{x},\{y}) channel \{ch}: \{v}, single clip \{reference[o + ch].to_int()}, expected \{want}")
             }
-            // (the same step again: a border's row is one colour from its corner on)
-            if x > 0 && x < w / 2 && v > px[o + ch - 4].to_int() + 1 {
-              prf_check(false, "non-monotone rim at \{tag} (\{x},\{y}) channel \{ch}: \{v} after \{px[o + ch - 4].to_int()}")
+            if x > 0 && x < w / 2 && v > px[o + ch - 4].to_int() {
+              prf_check(false, "non-monotone rim at \{tag} (\{x},\{y})")
             }
           }
         }

@@ -244,26 +244,6 @@ pub struct Ctx {
   mut frame_p3 : Bool
   mut last_frame_p3 : Bool
   mut corners_round : Bool
-  /// How far the edges of the node being drawn are moved to lie on whole pixels, and how much its box is grown by it
-  /// (EdgeSet's); `set_off` whether any is not 0, all of them 0 where it is not (Ctx::edges_now). `set_mid_x`,
-  /// `set_mid_y`: as far as that moves the words in its middle.
-  mut set_off : Bool
-  /// Whether it was set where it rests in this very paint: its words are with it, their own wait over.
-  mut set_rests : Bool
-  /// Whether any of it is to be asked after (`set_off`, `set_rests`, `set_lines`): one look for each of the most, which
-  /// have none.
-  mut set_on : Bool
-  /// The lines it draws between what it holds, each as it is drawn now (Ctx::lines_set).
-  mut set_lines : Array[EdgeSet]
-  /// How far what it is drawn in is from the window's own pixels (a perspective's layer), for the lines it draws.
-  mut set_ox : Double
-  mut set_oy : Double
-  mut set_dx : Double
-  mut set_dy : Double
-  mut set_dw : Double
-  mut set_dh : Double
-  mut set_mid_x : Double
-  mut set_mid_y : Double
   mut clock : Double
   mut dt : Double
   mut last_now : Double
@@ -535,18 +515,6 @@ fn Ctx::new() -> Ctx {
     frame_p3: false,
     last_frame_p3: false,
     corners_round: false,
-    set_off: false,
-    set_rests: false,
-    set_on: false,
-    set_lines: [],
-    set_ox: 0.0,
-    set_oy: 0.0,
-    set_dx: 0.0,
-    set_dy: 0.0,
-    set_dw: 0.0,
-    set_dh: 0.0,
-    set_mid_x: 0.0,
-    set_mid_y: 0.0,
     clock: 0.0,
     dt: 16.0,
     last_now: -1.0,
