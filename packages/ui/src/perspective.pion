@@ -1264,15 +1264,41 @@ fn prune_layer_noop_fades(buf : FixedArray[Float], b : Int, max_w : Double, max_
   }
 }
 
-/// Shift a local-origin capture back to screen coordinates on fallback, skipping kind 12 continuation rows.
+/// (`x`, `y`) from the corner of the innermost perspective's layer it is drawn into; as it is where that is walked from
+/// its own corner already (`local_origin`), or where the host draws no layers (drawn where it is on the window).
+fn persp_layer_at(open : Array[PerspectiveAt], x : Double, y : Double) -> (Double, Double) {
+  let mut i = open.length() - 1
+  while i >= 0 {
+    let at = open[i]
+    if !at.is_effect {
+      return if at.local_origin || !hostapi::layer_render_supported() { (x, y) } else { (x - at.x, y - at.y) }
+    }
+    i -= 1
+  }
+  (x, y)
+}
+
+/// Shift a local-origin capture back to screen coordinates on fallback, skipping kind 12 continuation rows. What was
+/// set on the layer's pixels stays on the window's: its corner put on one of them where nothing moves.
 fn restore_local_origin_range(buf : FixedArray[Float], at : PerspectiveAt, end : Int) -> Unit {
   if !at.local_origin {
     return
   }
+  let sc = edge_sets_scale.v
+  let still = sc > 0.0 && !view_slide_moving.v
+  let ox = if still { snap_px(at.x, sc) } else { at.x }
+  let oy = if still { snap_px(at.y, sc) } else { at.y }
   for i in at.k0..<end {
     let b = i * inst_size
     if (buf[b + 5] + 0.5f).to_int() != 12 {
-      shift_layer_inst(buf, b, at.x, at.y)
+      shift_layer_inst(buf, b, ox, oy)
+      // (its fades, never set on pixels either)
+      let ey = (at.y - oy).to_float()
+      let ex = (at.x - ox).to_float()
+      if buf[b + 53] != 0.0f { buf[b + 52] = buf[b + 52] + ey }
+      if buf[b + 55] != 0.0f { buf[b + 54] = buf[b + 54] + ey }
+      if buf[b + 57] != 0.0f { buf[b + 56] = buf[b + 56] + ex }
+      if buf[b + 59] != 0.0f { buf[b + 58] = buf[b + 58] + ex }
     }
   }
 }

@@ -3071,6 +3071,7 @@ fn Ctx::view_blit_shapes(
   // It may never be cached, leaving the reference paint no history to replay.
   let eligible = post_s == 1.0 && !shooting.v && !rec_whole.v && !dry_run_glyphs.v
   let shapes_only = made.glyphs.is_empty()
+  let stepped = made.want_ux() != x || made.want_uy() != y
   let sliding = if !eligible {
     false
   } else if !shapes_only {
@@ -3080,8 +3081,8 @@ fn Ctx::view_blit_shapes(
   } else if looks_ref_pass.v {
     !fresh && made.rephase_pending() && made.want_ux() == x && made.want_uy() == y
   } else {
-    !fresh && view_slide_moving.v && (made.want_ux() != x || made.want_uy() != y ||
-      (made.rephase_pending() && made.want_at() == self.clock))
+    !fresh && view_slide_moving.v && (stepped ||
+      (made.rephase_pending() && view_slide_on(made.want_at(), self.clock)))
   }
   let mut deferred = false
   let base_inst = base_at / inst_size
@@ -3136,7 +3137,7 @@ fn Ctx::view_blit_shapes(
       ride_spoil()
       list_slide_deferred()
       if !view_slide_clock.v {
-        view_slide_hand_owed.v = true
+        view_slide_hand_wake(if shapes_only && stepped { self.clock } else { made.want_at() })
       } else {
         view_slide_wake_clock(self.clock)
       }
@@ -3228,7 +3229,7 @@ fn Ctx::view_blit_shapes(
     made.set_want_ux(x)
     made.set_want_uy(y)
     made.say(vb_rephase_pending, deferred)
-    if deferred {
+    if deferred && stepped {
       made.set_want_at(self.clock)
     }
   }

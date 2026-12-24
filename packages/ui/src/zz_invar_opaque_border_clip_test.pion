@@ -78,12 +78,12 @@ test "ui: opaque solid edge_after insets child clip by border_w/2; translucent, 
   debug_assert(found_child1, "expected dark clipped child instance")
   t1.dispose()
 
-  // 1b. Circle through the tree: 2x 1pt -> 0.5pt; 2x 0.5pt -> 0.25pt; 3x 1pt -> 0.5pt; 1.5x 0.5pt (0.75px) -> 0
+  // 1b. Circle through the tree: 2x 1pt -> 0.5pt; 2x 0.5pt -> 0.25pt; 3x 1pt -> 0.5pt; 1.5x 0.5pt (0.75px, drawn a whole one: 0.667pt) -> 0.333pt
   let scale_cases : Array[(Double, Double, Double)] = [
     (2.0, 1.0, 0.5),
     (2.0, 0.5, 0.25),
     (3.0, 1.0, 0.5),
-    (1.5, 0.5, 0.0),
+    (1.5, 0.5, 1.0 / 3.0),
   ]
   for sc_case in scale_cases {
     let (sc, bw, want_ins) = sc_case
@@ -306,7 +306,7 @@ test "ui: an opaque flush outer ring's seam is sealed under a node covering its 
     ("translucent ground clipped", fn(b) { b.bg(0xFF000080L).clips(true).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 2.0),
     ("thin solid edge", fn(b) { b.edge((0.25, 0xFF0000FFL)).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 0.0),
     ("1.5px solid edge", fn(b) { b.edge((0.5, 0xFF0000FFL)).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 0.0),
-    ("thin ring", fn(b) { b.bg(0xF5F5F5FFL).ring((0.25, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(19.75, 48.5, 0.25, false)], 0.25),
+    ("thin ring", fn(b) { b.bg(0xF5F5F5FFL).ring((0.25, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(20.0 - px, 48.0 + 2.0 * px, px, false)], px),
     ("dashed edge", fn(b) { b.edge((1.0, 0xFF0000FFL)).edge_dashed(true).ring((2.0, 0.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, after, 0.0),
     ("translucent ring", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 0.0, 0x0000004CL)) |> ignore }, 0x0000004CL, after, 2.0),
     ("gap", fn(b) { b.bg(0xF5F5F5FFL).ring((2.0, 2.0, 0x0A0A0AFFL)) |> ignore }, 0x0A0A0AFFL, [(16.0, 56.0, 2.0, false)], 0.0),
