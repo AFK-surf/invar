@@ -509,6 +509,7 @@ pub fn install() -> Unit {
   hostapi::set_browser_cookie_for_url_hooks(browser_cookies_for_url_supported, browser_get_cookies_for_url)
   hostapi::set_browser_cookie_delete_hook(browser_delete_cookies)
   hostapi::set_browser_caps_hook(browser_caps)
+  set_browser_popup(hostapi::browser_popup_ask)
   hostapi::set_display_capture_stream_hooks(fn(w, l, f, d, m) { unsafe { c_capture_stream_start(w, l, f, d, m) } }, fn(h) { unsafe { c_capture_stream_stop(h) } })
   hostapi::set_display_capture_stream_support_hook(fn() { unsafe { c_capture_stream_supported() } != 0 })
   hostapi::set_embed_capture_owner_hook(fn(w, h) { unsafe { c_embed_set_capture_owner(w, h.as_ptr()) } != 0 })

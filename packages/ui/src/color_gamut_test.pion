@@ -210,6 +210,7 @@ test "ui: BrowserOpts.background masks tagged P3 color to low 32-bit unsigned JS
   let em = color::pack_oklch_p3(color::Oklch::new(0.54, 0.152, 162.0))
   debug_assert(color::is_p3(em), "emerald is tagged P3")
   let opts = BrowserOpts::{
+    window_open: false,
     persistent: false,
     open_tab: false,
     hover: false,
@@ -363,6 +364,7 @@ test "ui: move_state color animation interpolates P3 high bits even when low-32 
 test "ui: NativeView browser background gates bg_p3 and integer what=13 on Display P3 opt-in" {
   let p3_red = color::pack_p3(color::P3a::new(1.0, 0.0, 0.0))
   let opts = BrowserOpts::{
+    window_open: false,
     persistent: false,
     open_tab: false,
     hover: false,

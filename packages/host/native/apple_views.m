@@ -688,6 +688,16 @@ static int32_t player_failure(NSError *error) {
 
 // What the web core asks of the canvas's side, beside MBNative's `stood`, `tell:` and `restoreFromFullscreen`.
 static void sync_bg_view(MBNative *v);
+// (a browser's popup: the id it would have, the app asked, its view shown as any other once made)
+static int32_t popup_vid(void) { return ++next_vid; }
+static mb_browser_popup_fn browser_popup;
+void mb_host_set_browser_popup(mb_browser_popup_fn f) { browser_popup = f; }
+static int32_t popup_ask(int32_t opener, int32_t child, NSDictionary *q) {
+  NSData *d = browser_popup ? [NSJSONSerialization dataWithJSONObject:q options:0 error:nil] : nil;
+  NSString *s = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+  return s ? browser_popup(opener, child, s.UTF8String) : 0;
+}
+static void popup_made(MBNative *v, int32_t vid);
 
 #include "apple_web.h"
 
@@ -1587,28 +1597,8 @@ int32_t mb_host_system_glass_supported(void) {
 #endif
 }
 
-int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
-  if (kind < 1 || kind > 8) return 0;
-#if !MB_CAMERA
-  if (kind == 6) return 0;
-#endif
-#if !TARGET_OS_OSX
-  if (kind == 8) return 0;
-#endif
-  if (!views) views = [NSMutableDictionary new];
-  NSString *a = mb_ns_from_string(arg);
-  MBNative *v = kind == 1 ? open_video(next_vid + 1, a) : kind == 2 ? open_web(next_vid + 1, a, NO)
-              : kind == 7 ? open_web_set(next_vid + 1, a)
-              : kind == 3 ? open_site(next_vid + 1, a) : kind == 5 ? open_browser(next_vid + 1, a)
-#if MB_CAMERA
-              : kind == 6 ? open_camera(next_vid + 1, a)
-#endif
-#if TARGET_OS_OSX
-              : kind == 8 ? open_glass(next_vid + 1, a)
-#endif
-                          : open_stream_view(next_vid + 1, a.intValue);
-  if (!v) return 0;
-  int32_t vid = ++next_vid;
+// A view just made, given its id and its box, in no window yet.
+static void view_made(MBNative *v, int32_t vid, int32_t kind) {
   v.vid = vid;
   v.kind = kind == 7 ? 2 : kind;  // (a page with settings: a page from here on)
   v.wid = -1;
@@ -1639,8 +1629,35 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     set_page_ignores_mouse_move(v, YES);
   }
   views[@(vid)] = v;
+}
+
+int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
+  if (kind < 1 || kind > 8) return 0;
+#if !MB_CAMERA
+  if (kind == 6) return 0;
+#endif
+#if !TARGET_OS_OSX
+  if (kind == 8) return 0;
+#endif
+  if (!views) views = [NSMutableDictionary new];
+  NSString *a = mb_ns_from_string(arg);
+  MBNative *v = kind == 1 ? open_video(next_vid + 1, a) : kind == 2 ? open_web(next_vid + 1, a, NO)
+              : kind == 7 ? open_web_set(next_vid + 1, a)
+              : kind == 3 ? open_site(next_vid + 1, a) : kind == 5 ? open_browser(next_vid + 1, a)
+#if MB_CAMERA
+              : kind == 6 ? open_camera(next_vid + 1, a)
+#endif
+#if TARGET_OS_OSX
+              : kind == 8 ? open_glass(next_vid + 1, a)
+#endif
+                          : open_stream_view(next_vid + 1, a.intValue);
+  if (!v) return 0;
+  int32_t vid = ++next_vid;
+  view_made(v, vid, kind);
   return vid;
 }
+
+static void popup_made(MBNative *v, int32_t vid) { view_made(v, vid, 5); }
 
 // Its box put among the others' in root as its z says: under the lowest of those over it, else over them all.
 static void stack_in(MBNative *v, PView *root) {

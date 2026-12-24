@@ -56,6 +56,7 @@ typedef void (*mb_key_fn)(int32_t, int32_t, int32_t);
 typedef void (*mb_text_fn)(int32_t, int32_t, moonbit_string_t, int32_t, int32_t);
 typedef void (*mb_back_fn)(int32_t, int32_t, double, double, int32_t);
 typedef int32_t (*mb_window_key_fn)(int32_t, int32_t, int32_t);
+typedef int32_t (*mb_browser_popup_fn)(int32_t, int32_t, const char *);
 typedef int32_t (*mb_pinch_fn)(int32_t, int32_t, double, double, double, int32_t);
 
 static struct {
@@ -6054,6 +6055,7 @@ int32_t mb_host_browser_set_cookies(moonbit_string_t partition, int32_t persiste
   return 0;
 }
 int32_t mb_host_browser_caps(void) { return 0; }
+void mb_host_set_browser_popup(mb_browser_popup_fn f) { (void)f; }  // (no popups here)
 int32_t mb_host_browser_get_cookies(moonbit_string_t partition, int32_t persistent) {
   (void)partition;
   (void)persistent;

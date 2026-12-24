@@ -5,6 +5,7 @@
 
 struct CallbackSlots {
   mut window_key : (Int, Int, Int) -> Int
+  mut browser_popup : (Int, Int, String) -> Int
   mut key_physical : (Int, Int, Int, Int, Int, Int, Int, String) -> Unit
   mut pinch : (Int, Int, Double, Double, Double, Int) -> Bool
   mut window_close : () -> Bool
@@ -21,6 +22,7 @@ struct CallbackSlots {
 
 let cb_slots : CallbackSlots = CallbackSlots::{
   window_key: fn(_wid : Int, _k : Int, _m : Int) -> Int { 0 },
+  browser_popup: fn(_, _, _) { 0 },
   key_physical: fn(_, _, _, _, _, _, _, _) { () },
   pinch: fn(_wid : Int, _ph : Int, _wx : Double, _wy : Double, _mag : Double, _m : Int) -> Bool { false },
   window_close: fn() -> Bool { true },
@@ -37,6 +39,10 @@ let cb_slots : CallbackSlots = CallbackSlots::{
 
 extern "C" fn pion_cb_window_key(wid : Int, k : Int, m : Int) -> Int = "pion_host_cb_window_key" {
   (cb_slots.window_key)(wid, k, m)
+}
+
+extern "C" fn pion_cb_browser_popup(opener : Int, child : Int, json : Ptr) -> Int = "pion_host_cb_browser_popup" {
+  (cb_slots.browser_popup)(opener, child, unsafe { cstr_to_str(json) })
 }
 
 extern "C" fn pion_cb_key_physical(
@@ -134,6 +140,7 @@ extern "C" fn c_pump_main_loop(ms : Double) -> Unit = "pion_host_pump_main_loop"
 
 extern "C" fn c_set_window_zoom(zoom : Double) -> Unit = "mb_host_set_window_zoom"
 extern "C" fn c_set_window_key(f : Ptr) -> Unit = "mb_host_set_window_key"
+extern "C" fn c_set_browser_popup(f : Ptr) -> Unit = "mb_host_set_browser_popup"
 extern "C" fn c_set_key_physical(f : Ptr) -> Unit = "mb_host_set_key_physical"
 extern "C" fn c_set_pinch(f : Ptr) -> Unit = "mb_host_set_pinch"
 extern "C" fn c_run(
@@ -723,6 +730,11 @@ fn set_window_zoom(zoom : Double) -> Unit { unsafe { c_set_window_zoom(zoom) } }
 fn set_window_key(f : (Int, Int, Int) -> Int) -> Unit {
   cb_slots.window_key = f
   unsafe { c_set_window_key(c_fn_ptr(pion_cb_window_key)) }
+}
+
+fn set_browser_popup(f : (Int, Int, String) -> Int) -> Unit {
+  cb_slots.browser_popup = f
+  unsafe { c_set_browser_popup(c_fn_ptr(pion_cb_browser_popup)) }
 }
 
 fn set_key_physical(f : (Int, Int, Int, Int, Int, Int, Int, String) -> Unit) -> Unit {

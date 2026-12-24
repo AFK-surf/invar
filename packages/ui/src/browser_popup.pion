@@ -1,0 +1,486 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "signals"
+import "text"
+import "utf16"
+
+// The windows a browser's page opens (native.pion: NativeView::browser's `window_open`): the app asked at once what to
+// do with each, and one let open as a popup a browser of its own, its page's `window.opener` kept. The host makes the
+// popup's view in answer; who opened whom, what closes with what and what the app is told of it are kept here alone,
+// the same on every host.
+//
+// Host to app, as its page asks (hostapi::browser_popup_ask): the view asking, the id the popup would have, and what is
+// asked (`{"url":…,"gesture":…,"name":…,"x":…,"y":…,"w":…,"h":…}`, what the host cannot tell or the page did not say
+// left out; `"form":true` where a form is sent to it). Its answer is one of popup_none …; then, in the popup's own
+// events, `{"popup_made":true}` first, once its host has a view of that id, `{"popup_close":true}` as its page calls `window.close()` and `{"popup_failed":WHY}` where its view could
+// not be made. An address of no web page (a scheme of an app's, one in `leave_zones`) is told to `leave` by the host, as
+// any navigation, and never asked here.
+
+///|
+/// A window a browser's page asks for (`NativeView::browser`'s `window_open`).
+pub struct WindowRequest {
+  /// Its address; `about:blank` for `window.open()` and `window.open('')`, whose page often goes on to an address of its
+  /// own a moment later.
+  pub url : String
+  /// Whether a person's click, tap or key set it off. On macOS WebKit says so by a private property alone: where a
+  /// system has it no more, only windows WebKit takes for a person's are asked of, each `true`.
+  pub gesture : Bool
+  /// Its name (`window.open`'s second argument, a link's `target`), "" none; None where the system's web view does not
+  /// say (Apple's).
+  pub name : Option[String]
+  /// The size and place its page asked for, in points; None where it asked for none.
+  pub w : Option[Double]
+  pub h : Option[Double]
+  pub x : Option[Double]
+  pub y : Option[Double]
+  /// The browser whose page asks: the one `window_open` was given to, or a popup of it.
+  pub from : NativeView
+}
+
+///|
+/// What becomes of a window a browser's page asks for.
+pub enum WindowAnswer {
+  /// Opened as a popup: `window.opener`, `postMessage` and `window.close()` work, in the same partition.
+  Popup(PopupSpec)
+  /// As with no `window_open`: told to `open_tab` where given, else opened in the view that asks.
+  Link
+  /// Handed to the system's browser (an http(s) address alone; anything else opens nothing). Where the system's web view
+  /// does not say how a window's address is asked for (Windows), a form sent to a new window goes there without its data.
+  System
+  /// Not opened: its page's `window.open` gives `null`.
+  Deny
+}
+
+///|
+/// Why a popup closed.
+#derive(Eq)
+pub enum PopupClosed {
+  /// Its page called `window.close()`.
+  ByPage
+  /// A person closed its window.
+  ByPerson
+  /// The app closed it (`NativeView::close`).
+  ByApp
+  /// The browser that opened it closed.
+  WithOpener
+  /// It could not be made: why, as the host says it.
+  Failed(String)
+  /// This host has no popups (`browser_popup_supported`).
+  Unsupported
+}
+
+///|
+/// A popup let open (`WindowAnswer::Popup`).
+pub struct PopupSpec {
+  title : String
+  w : Double
+  h : Double
+  opened : Option[(NativeView) -> Unit]
+  closed : Option[(PopupClosed) -> Unit]
+}
+
+///|
+/// A popup: `opened` is given its browser before its window opens, as the frame after it was let open begins: what it
+/// sets there holds, and one it closes there opens no window. One closed or failed before that is told to `closed` alone.
+/// `closed` is told why it closed, once, after whatever closed it is over; `title` and `w` × `h` (points) are its window's, "" and 0 its address's host and what its page asked for.
+pub fn PopupSpec::new(title? : String, w? : Double, h? : Double, opened? : (NativeView) -> Unit, closed? : (PopupClosed) -> Unit) -> PopupSpec {
+  PopupSpec::{ title: title.unwrap_or(""), w: w.unwrap_or(0.0), h: h.unwrap_or(0.0), opened: opened, closed: closed }
+}
+
+///|
+/// Whether the host opens a browser's popups (`WindowAnswer::Popup`). Where it does not, `window_open` is still asked of
+/// a new window's http(s) address, and a `Popup` opens nothing and is told `PopupClosed::Unsupported`.
+pub fn browser_popup_supported() -> Bool {
+  hostapi::browser_popup_supported() && hostapi::windows_in_process()
+}
+
+// What the host does as it is answered.
+let popup_unasked : Int = -1
+let popup_none : Int = 0
+let popup_opens : Int = 1
+let popup_link : Int = 2
+let popup_form_lost : Int = 3
+
+// (a popup's permission, dialog and download asks are told under ids of their own from here up, so that they are never
+// a view's own ids and `opener.media_answer(id)` answers the popup that asked)
+let popup_ask_first : Int = 0x40000000
+
+///|
+/// What a browser that is a popup keeps of being one.
+struct PopupOf {
+  mut opener : Option[NativeView]
+  spec : PopupSpec
+  asked : WindowRequest
+  // its window's id, 0 none
+  mut window : Int
+  // (what it asks the app, by kind and its host's id, and by the id the app was told)
+  told : collections::OrderedMap[String, Int]
+  asks : collections::OrderedMap[Int, (String, Int)]
+}
+
+///|
+/// The host's `browser_popup_ask`: what becomes of the window view `opener`'s page asks for, answered at once.
+fn popup_asked(opener : Int, child : Int, request : String) -> Int {
+  let mut from : Option[NativeView] = None
+  for v in open_views {
+    if v.id == opener {
+      from = Some(v)
+    }
+  }
+  guard from is Some(v) else { return popup_none }
+  guard v.window_open is Some(_) && !v.closed else { return popup_none }
+  // (the app is in the middle of a frame or an event: it cannot be asked)
+  if frame_running.v || frame_depth.v > 0 || event_depth.v > 0 || window_switching.v {
+    h_log("browser: view \{opener} asked for a window while the app was at work: not asked, none opened")
+    return popup_unasked
+  }
+  guard (match codec::parse_json(request) { Ok(j) => Some(j), Err(_) => None }) is Some(.Object(m)) else { return popup_none }
+  let number = fn(k : String) -> Option[Double] {
+    match m.get(k) {
+      Some(.Number(n, _)) => Some(n)
+      _ => None
+    }
+  }
+  let url = match m.get("url") {
+    Some(.String(u)) if u != "" => u
+    _ => "about:blank"
+  }
+  let name : Option[String] = match m.get("name") {
+    Some(.String(n)) => Some(n)
+    _ => None
+  }
+  let asked = WindowRequest::{ url: url, gesture: m.get("gesture") is Some(.True), name: name, w: number("w"), h: number("h"), x: number("x"), y: number("y"), from: v }
+  let out = signals::ref_new(popup_unasked)
+  let wid = if v.wid > 0 && windows_beside.contains(v.wid) { v.wid } else { 0 }
+  in_host_window_id(wid, fn() {
+    view_event(fn() { out.v = popup_answered(v, child, asked, form=m.get("form") is Some(.True)) }, what="window_open")
+  })
+  // (closed as the ask ended, by what was left for its end: its host is to make no view that no one closes)
+  if out.v == popup_opens && !collections::arr_any(v.popups, fn(p) { p.id == child }) {
+    return popup_none
+  }
+  out.v
+}
+
+///|
+/// Asks the app of `asked` and does what it answers; what the host is to do. `child` is the id its popup would have, 0
+/// where the host opens none; `form` whether a form is sent to it (Windows does not say).
+fn popup_answered(v : NativeView, child : Int, asked : WindowRequest, form~ : Bool) -> Int {
+  guard v.window_open is Some(f) else { return popup_none }
+  guard popup_url_ok(asked.url) && !browser_in_zones(asked.url, v.zones) else { return popup_none }
+  let since = work_now()
+  let answer = f(asked)
+  let took = work_now() - since
+  if took > 8.0 {
+    h_log("browser: view \{v.id}'s window_open took \{took.to_string()} ms: its window's thread waited")
+  }
+  // (the app closed the browser as it was asked: nothing is left to open from)
+  if v.closed {
+    return popup_none
+  }
+  match answer {
+    Popup(spec) => {
+      if child <= 0 || !browser_popup_supported() {
+        h_log("browser: view \{v.id}'s popup not opened: this host has none")
+        popup_tell([(spec, PopupClosed::Unsupported)])
+        return popup_none
+      }
+      // (its host makes its view once this is answered: the app is given it, and its window opened, as it says so)
+      popup_view(v, child, spec, asked)
+      popup_opens
+    }
+    Link => popup_link
+    System => {
+      if form {
+        // (its data would be lost: nothing of it opened, its host says so)
+        return popup_form_lost
+      }
+      if !popup_url_web(asked.url) {
+        h_log("browser: view \{v.id}'s window not handed to the system: not a web address")
+      } else if !hostapi::open_url(asked.url) {
+        h_log("browser: view \{v.id}'s window handed to the system: nothing took it")
+      }
+      popup_none
+    }
+    Deny => popup_none
+  }
+}
+
+///|
+/// Whether `url` is an http(s) address.
+fn popup_url_web(url : String) -> Bool {
+  let lower = utf16::to_lower(url)
+  lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+///|
+/// Whether a window may open at `url`: a web page's address, a blank page, or a page its opener made itself (`blob:`).
+fn popup_url_ok(url : String) -> Bool {
+  let lower = utf16::to_lower(url)
+  popup_url_web(url) || lower == "about:blank" || lower.starts_with("blob:http://") || lower.starts_with("blob:https://")
+}
+
+///|
+/// The browser of `opener`'s popup `child`: what its opener was given of its page's navigations, words and asks its own
+/// too; what tells of the opener's own state (hover, focus, full screen, sound) not.
+fn popup_view(opener : NativeView, child : Int, spec : PopupSpec, asked : WindowRequest) -> Unit {
+  let v = NativeView::make(5, "", None, leave=opener.leave, said=opener.said, path="", open_tab=opener.open_tab, download=opener.download, download_ask=opener.download_ask, download_event=opener.download_event, media_ask=opener.media_ask, dialog_ask=opener.dialog_ask, dialog_gone=opener.dialog_gone, media_gone=opener.media_gone, background=opener.told_background, bridged=opener.bridged, window_open=opener.window_open, popup=(child, PopupOf::{ opener: Some(opener), spec: spec, asked: asked, window: 0, told: collections::ordered_map_new(), asks: collections::ordered_map_new() }))
+  v.wid = opener.wid
+  for z in opener.zones {
+    v.zones.push(z)
+  }
+  opener.popups.push(v)
+}
+
+///|
+/// Popup `v`'s host has its view: the app given it, then its window opened, where nothing closed it.
+fn popup_made(v : NativeView) -> Unit {
+  guard v.popup is Some(of) else { return }
+  after_frame_app(fn() {
+    if v.closed {
+      return
+    }
+    match of.spec.opened {
+      Some(g) => g(v)
+      None => ()
+    }
+    popup_window(v, of.asked)
+  })
+}
+
+// ---- a popup's window ----
+// The framework's own, never the app's: its title bar and a row over the page say the address of the document on screen
+// (never the title its page gives itself, nor an address it is only on its way to), so that a person asked for a
+// password sees whose page asks. The host is always whole; what follows it is cut short.
+
+let popup_w : Double = 500.0
+let popup_h : Double = 640.0
+let popup_least_w : Double = 320.0
+let popup_least_h : Double = 240.0
+
+///|
+/// An address as the row says it: what stands before its host, its host (and port), and the rest. A name before an `@`
+/// is no part of where it is, and is left out.
+fn popup_address(url : String) -> (String, String, String) {
+  let at = url.index_of("://")
+  if at < 0 {
+    return ("", url, "")
+  }
+  let from = at + 3
+  let mut to = url.length()
+  for mark in ["/", "?", "#"] {
+    let i = url.slice(from, url.length()).index_of(mark)
+    if i >= 0 && from + i < to {
+      to = from + i
+    }
+  }
+  let mut host = url.slice(from, to)
+  while host.index_of("@") >= 0 {
+    host = host.slice(host.index_of("@") + 1, host.length())
+  }
+  let rest = url.slice(to, url.length())
+  (url.slice(0, from), host, if rest == "/" { "" } else { rest })
+}
+
+///|
+/// The size of a popup's window's page: the app's, else what its page asked for, else a sign-in page's usual one; no
+/// smaller than can be read, no larger than the screen's room (`room`; 0 not known).
+fn popup_size(spec : PopupSpec, asked : WindowRequest, room : (Double, Double)) -> (Double, Double) {
+  let one = fn(said : Double, wanted : Option[Double], usual : Double, least : Double, most : Double) -> Double {
+    let want = if said > 0.0 { said } else {
+      match wanted {
+        Some(n) if n > 0.0 => n
+        _ => usual
+      }
+    }
+    let want = if want < least { least } else { want }
+    if most > least && want > most { most } else { want }
+  }
+  (one(spec.w, asked.w, popup_w, popup_least_w, room.0), one(spec.h, asked.h, popup_h, popup_least_h, room.1))
+}
+
+///|
+/// Opens popup `v`'s window beside its opener's.
+fn popup_window(v : NativeView, asked : WindowRequest) -> Unit {
+  guard !v.closed && v.popup is Some(of) else { return }
+  let (_, _, sw, sh) = hostapi::screen_work_area(v.wid)
+  // (its address's row and the title bar over the page)
+  let (w, h) = popup_size(of.spec, asked, (sw, sh - 80.0))
+  let spec = WindowSpec::new(title=popup_title(of.spec, asked.url), w=w, h=h + 34.0, min_w=popup_least_w, min_h=popup_least_h, inset=Some(false), from_window=v.wid)
+  of.window = window_open_framework(spec.to_json_string(), FrameworkWindow::{
+    kind: "browser_popup",
+    make: fn(root) { popup_tree(root, v, of.spec) },
+    on_gone: fn() {
+      // (closed as its popup was, or by a person)
+      of.window = 0
+      popup_close(v, PopupClosed::ByPerson)
+    },
+  })
+  if of.window <= 0 {
+    popup_close(v, PopupClosed::Failed("no window could be opened for it"))
+  }
+}
+
+///|
+fn popup_title(spec : PopupSpec, url : String) -> String {
+  if spec.title != "" { spec.title } else { popup_address(url).1 }
+}
+
+///|
+fn popup_tree(root : view::View, v : NativeView, spec : PopupSpec) -> Unit {
+  let at = fn() -> String {
+    let url = v.page_at().0
+    if url == "" { "about:blank" } else { url }
+  }
+  root.fill().ground(fn() { tree_theme().surface })
+  popup_head(root, at)
+  // (the window's going closes it, so that the app is told a person did: on_gone)
+  native(root, v, kept=true).fill()
+  root.reacts(at, fn(url) { set_window_title(popup_title(spec, url)) })
+}
+
+///|
+/// The row over a popup's page: the address `at`.
+fn popup_head(root : view::View, at : () -> String) -> Unit {
+  let look = view::WordsLook::of(12.0, line=18.0)
+  root.box(fn(bar) {
+    bar.row(true).wraps(Some(0.0)).pad_xy(12.0, 8.0).shrink(0.0)
+    // (whole, on as many lines as it takes)
+    bar.box(fn(b) {
+      b.shrink(1.0).min_width(0.0).words_runs(fn() {
+        let (before, host, _) = popup_address(at())
+        let theme = tree_theme()
+        [text::span(before, color=if before == "http://" { theme.warn_ink } else { theme.muted }), text::span(host, color=theme.fg)]
+      }, look=look)
+    })
+    // (cut short after it; under it, never beside a host on more lines than one)
+    bar.box(fn(b) {
+      let rest = fn() { popup_address(at()).2 }
+      b.basis(0.0).grow(1.0).min_width(fn() { Some(if rest() == "" { 0.0 } else { 48.0 }) }).words(rest, look=look.one_line())
+      b.ink(fn() { tree_theme().muted })
+    })
+  })
+  root.box(fn(b) { b.height(1.0).shrink(0.0).ground(fn() { tree_theme().line }) })
+}
+
+///|
+/// Closes `v` and every popup under it, the deepest first; what closed `v` is `why`, its popups' that their opener did.
+/// Whoever is told of a popup closed is told after all are, once each: a view closed already is not closed again.
+fn popup_close(v : NativeView, why : PopupClosed) -> Unit {
+  let told : Array[(PopupSpec, PopupClosed)] = []
+  popup_close_under(v, why, told)
+  popup_tell(told)
+}
+
+///|
+/// Closes every popup open from this browser and from those popups, the deepest first, one its host is still making
+/// too; this browser stays as it is. Each is told `PopupClosed::ByApp`, once. Nothing where none is open.
+pub fn NativeView::close_popups(self : NativeView) -> Unit {
+  let told : Array[(PopupSpec, PopupClosed)] = []
+  popups_close(self, PopupClosed::ByApp, told)
+  popup_tell(told)
+}
+
+///|
+/// The popups under `v` closed, `why` told of each, whatever its depth.
+fn popups_close(v : NativeView, why : PopupClosed, told : Array[(PopupSpec, PopupClosed)]) -> Unit {
+  let under = v.popups.copy()
+  v.popups.clear()
+  for p in under {
+    popups_close(p, why, told)
+    popup_close_under(p, why, told)
+  }
+}
+
+///|
+fn popup_close_under(v : NativeView, why : PopupClosed, told : Array[(PopupSpec, PopupClosed)]) -> Unit {
+  if v.closed {
+    return
+  }
+  popups_close(v, PopupClosed::WithOpener, told)
+  v.close_alone()
+  match v.popup {
+    Some(of) => {
+      match of.opener {
+        Some(o) => collections::arr_retain(o.popups, fn(p) { !physical_equal(p, v) })
+        None => ()
+      }
+      of.opener = None
+      if of.window > 0 {
+        window_close_deferred(of.window)
+        of.window = 0
+      }
+      of.told.clear()
+      of.asks.clear()
+      told.push((of.spec, why))
+    }
+    None => ()
+  }
+}
+
+///|
+fn popup_tell(told : Array[(PopupSpec, PopupClosed)]) -> Unit {
+  for item in told {
+    let (spec, why) = item
+    match spec.closed {
+      Some(f) => after_frame_app(fn() { f(why) })
+      None => ()
+    }
+  }
+}
+
+///|
+/// The id the app is told for ask `ask` of `kind` ("media", "dialog", "download"): a popup's one of its own, the same
+/// each time; any other view's the host's.
+fn NativeView::ask_told(self : NativeView, kind : String, ask : Int) -> Int {
+  guard self.popup is Some(of) else { return ask }
+  let key = "\{kind} \{ask}"
+  match of.told.get(key) {
+    Some(id) => id
+    None => {
+      popup_ask_seq.v += 1
+      let id = popup_ask_first + popup_ask_seq.v
+      of.told.set(key, id)
+      of.asks.set(id, (kind, ask))
+      id
+    }
+  }
+}
+
+///|
+/// As ask_told, and the ask over: its id let go of.
+fn NativeView::ask_over(self : NativeView, kind : String, ask : Int) -> Int {
+  let id = self.ask_told(kind, ask)
+  match self.popup {
+    Some(of) => {
+      of.told.remove("\{kind} \{ask}")
+      of.asks.remove(id)
+    }
+    None => ()
+  }
+  id
+}
+
+///|
+/// The view an answer to `id` of `kind` is for, and that ask's id at its host: this view's own, or a popup's under it.
+fn NativeView::ask_of(self : NativeView, kind : String, id : Int) -> Option[(NativeView, Int)] {
+  if id < popup_ask_first {
+    return if self.popup is None { Some((self, id)) } else { None }
+  }
+  match self.popup {
+    Some(of) =>
+    match of.asks.get(id) {
+      Some((k, ask)) => return if k == kind { Some((self, ask)) } else { None }
+      None => ()
+    }
+    None => ()
+  }
+  for p in self.popups {
+    match p.ask_of(kind, id) {
+      Some(found) => return Some(found)
+      None => ()
+    }
+  }
+  None
+}

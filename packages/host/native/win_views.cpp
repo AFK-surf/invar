@@ -810,6 +810,9 @@ extern "C" void mb_host_view_place(int32_t vid, double x, double y, double w, do
 extern "C" void mb_host_view_close(int32_t vid) {
   View *v = find(vid);
   if (!v) return;
+  // (first what waits on it, or on its page: win_web.h's popups)
+  popup_settle(v, false);
+  popups_drop(vid);
   views.erase(vid);
   v->closed = true;
   while (!v->downloads.empty()) download_end(v, v->downloads.begin()->first, false, true);
