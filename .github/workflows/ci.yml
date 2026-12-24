@@ -38,6 +38,7 @@ jobs:
       run_apple_native: ${{ steps.decide.outputs.run_apple_native }}
       run_web_shaders: ${{ steps.decide.outputs.run_web_shaders }}
       run_host_remote: ${{ steps.decide.outputs.run_host_remote }}
+      run_update_kill: ${{ steps.decide.outputs.run_update_kill }}
     steps:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -65,12 +66,14 @@ jobs:
           python3 scripts/ci-main-reuse.py --self-test
           # Follow smoke on main and on unreadable PRs. A label never widens the remote scope.
           host_remote=true
+          # Killing a macOS update at each step, in macos-smoke: the same.
+          update_kill=true
           decide() {
             local smoke=${3:-$1}
             printf 'run=%s\nrun_smoke=%s\n' "$1" "$smoke" >> "$GITHUB_OUTPUT"
-            if [ "$smoke" = false ]; then host_remote=false; fi
-            echo "run_host_remote=$host_remote" >> "$GITHUB_OUTPUT"
-            echo "macos-arm64: $1, macos-smoke: $smoke, host-remote: $host_remote ($2)"
+            if [ "$smoke" = false ]; then host_remote=false; update_kill=false; fi
+            printf 'run_host_remote=%s\nrun_update_kill=%s\n' "$host_remote" "$update_kill" >> "$GITHUB_OUTPUT"
+            echo "macos-arm64: $1, macos-smoke: $smoke, host-remote: $host_remote, update-kill: $update_kill ($2)"
           }
           field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
           # Default to running both checks. Only explicit negative decisions can skip work.
@@ -120,6 +123,7 @@ jobs:
             decide true "labels unreadable"; exit 0
           fi
           if [ "$(field host_remote)" = false ]; then host_remote=false; fi
+          if [ "$(field update_kill)" = false ]; then update_kill=false; fi
           case "$(field apple_native):$(field web_shaders)" in
             true:true|true:false|false:true|false:false)
               scopes "$(field apple_native)" "$(field web_shaders)" "$(field count) changed files" ;;
@@ -133,7 +137,8 @@ jobs:
           if [ "$(field macos)" != false ]; then
             decide true "touches $(field hits)"
           else
-            decide false "touches nothing only macOS judges; label ci:macos runs it"
+            # (the updater's own packages are not on that list: they run macos-smoke alone)
+            decide false "touches nothing only macOS judges; label ci:macos runs it" "$update_kill"
           fi
 
       - name: Check exact PR target branch for main reuse
@@ -1740,6 +1745,16 @@ jobs:
             PID_HOST_REMOTE=$!
           fi
 
+          if [ "${{ needs.macos-gate.outputs.run_update_kill }}" = true ]; then
+            # Only built here: its steps run in the next step, on a quiet runner (the updater gives a helper 2 s to answer).
+            (
+              set -euo pipefail
+              SECONDS=0; trap 'rc=$?; cpu_s; echo "update-kill-build ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done update-kill-build (${SECONDS}s, rc=$rc)"' EXIT
+              nice -n 15 bash scripts/check-mac-update-kill.sh --build "${{ runner.temp }}/update-kill"
+            ) > "${{ runner.temp }}/ci-logs/update-kill-build.log" 2>&1 &
+            PID_UPDATE_KILL=$!
+          fi
+
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; echo "mt-stress ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done mt-stress (${SECONDS}s, rc=$rc)"' EXIT
@@ -1912,6 +1927,11 @@ jobs:
             echo "=== Dual-process Metal host ==="
             cat "${{ runner.temp }}/ci-logs/host-remote.log"
           fi
+          if [ -n "${PID_UPDATE_KILL:-}" ]; then
+            wait "$PID_UPDATE_KILL" || { echo "::error::Building the macOS update kill test failed"; FAIL=1; }
+            echo "=== Update kill test build ==="
+            cat "${{ runner.temp }}/ci-logs/update-kill-build.log"
+          fi
           echo "=== Metal remote host check ==="
           cat "${{ runner.temp }}/ci-logs/metal-remote-check.log"
           echo "=== MT stress ==="
@@ -1926,6 +1946,14 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/embed-host.log"
           exec 3>&-
           exit "$FAIL"
+
+      - name: Kill a macOS update at each step of its install
+        # With the real updater and the host's own start; the app must open after every one.
+        if: ${{ needs.macos-gate.outputs.run_update_kill == 'true' }}
+        run: |
+          SECONDS=0; trap 'rc=$?; echo "update-kill ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
+          # (mostly waiting: 23 s with 12 at once, 33 s with 6)
+          JOBS=12 bash scripts/check-mac-update-kill.sh --run "${{ runner.temp }}/update-kill"
 
       - name: Full macOS smoke coverage
         # Only a smoke run that included the dual-process check can stand in for main.

@@ -988,12 +988,28 @@ int32_t up_mac_pid_in_bundle(int64_t pid, const char *app_path) {
   return up_pid_alive(pid);
 }
 
+int32_t up_mac_ls_unregister(const char *path) {
+  (void)path;
+  return 0;
+}
+
+int32_t up_mac_pid_image_in_bundle(int64_t pid, const char *app_path) {
+  (void)pid;
+  (void)app_path;
+  return 0;
+}
+
 int64_t up_mac_bundle_build(const char *app_path) {
   (void)app_path;
   return -1;
 }
 
 int32_t up_mac_bundle_running_count(const char *app_path) {
+  (void)app_path;
+  return 0;
+}
+
+int32_t up_mac_bundle_supports_non_app_names(const char *app_path) {
   (void)app_path;
   return 0;
 }

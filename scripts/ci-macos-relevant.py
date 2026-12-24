@@ -14,6 +14,8 @@
                                                                   (check-ios-host.sh) and web-shaders-metal
                                                                   (check-web-shaders.mjs)
                                               host_remote=true|false  whether macos-smoke must run host_remote tests
+                                              update_kill=true|false  whether macos-smoke must kill a
+                                                                  macOS update at each step (check-mac-update-kill.sh)
                                             A renamed file counts under its old name too. An empty list, one of 3000
                                             files or more (GitHub's cap: it may be cut) or a malformed record fails
                                             open: failopen is set and every value is true.
@@ -176,6 +178,31 @@ WEB_SHADERS_OTHER = (
     "**/*.md",
 )
 
+# The inputs of scripts/check-mac-update-kill.sh, a step of macos-smoke: its test program, which includes mac_app.m, with
+# every header a macOS host may read, and the updater it builds with its path dependencies and toolchain.
+UPDATE_KILL = (
+    "packages/host/tests/mac_update_kill_test.m",
+    "packages/host/tests/mac_kill_step.c",
+    "packages/host/tests/mac_app_stubs.h",
+    "packages/host/compat/**",
+    "packages/host/native/mac_app.m",
+    "packages/host/native/*.h",
+    "packages/updater_cli/**",
+    "packages/updater_sys/pion.toml",
+    "packages/updater_sys/src/**",
+    "packages/updater_sys/native/updater_sys.c",
+    "packages/updater_sys/native/updater_sys.h",
+    "packages/updater_sys/native/updater_sys_mac.m",
+    "packages/updater_sys/native/updater_sys_posix.c",
+    "packages/codec/**",
+    "packages/collections/**",
+    "pion.lock",
+    "scripts/check-mac-update-kill.sh",
+    "scripts/ci-macos-relevant.py",
+    "scripts/ci-main-reuse.py",
+    ".github/workflows/ci.yml",
+)
+
 
 def match(path, patterns):
     return any(fnmatch.fnmatchcase(path, p) for p in patterns)
@@ -200,11 +227,16 @@ def needs_host_remote(path):
     return match(path, HOST_REMOTE) and not match(path, OTHER_PLATFORM)
 
 
+def needs_update_kill(path):
+    return match(path, UPDATE_KILL) and not match(path, OTHER_PLATFORM)
+
+
 def scopes(paths):
     return {
         "apple_native": any(needs_apple_native(p) for p in paths),
         "host_remote": any(needs_host_remote(p) for p in paths),
         "web_shaders": any(needs_web_shaders(p) for p in paths),
+        "update_kill": any(needs_update_kill(p) for p in paths),
     }
 
 
@@ -258,7 +290,7 @@ def pr_files_decision(text):
             failopen = ""
     if failopen:
         return {"count": count, "failopen": failopen, "macos": True, "hits": [],
-                "apple_native": True, "web_shaders": True, "host_remote": True}
+                "apple_native": True, "web_shaders": True, "host_remote": True, "update_kill": True}
     sc = scopes(paths)
     hits = [p for p in paths if needs_macos(p)]
     return {"count": count, "failopen": "", "macos": bool(hits), "hits": hits, **sc}
@@ -275,6 +307,7 @@ def format_decision(d):
         f"apple_native={b(d['apple_native'])}",
         f"host_remote={b(d['host_remote'])}",
         f"web_shaders={b(d['web_shaders'])}",
+        f"update_kill={b(d['update_kill'])}",
     ]) + "\n"
 
 
@@ -1096,6 +1129,19 @@ def main(argv):
             if checks["workflow_hash_patterns"](root, "macos-native", "NATIVE_HASH") != expected:
                 bad.append("ci.yml macos-native NATIVE_HASH differs from Apple hash inputs")
             bad += check_web_shaders_exemptions(root)
+            # check-mac-update-kill.sh: every header its test program reads and every path dependency of the updater it
+            # builds must run it here. Those not the headers' run macos-smoke again on main.
+            reuse = runpy.run_path(str(root / "scripts/ci-main-reuse.py"))
+            files, unresolved = checks["include_closure"](root, UPDATE_KILL[:2], ("packages/host/compat", "packages/host/native"))
+            deps, missing = checks["pion_dep_closure"](root, ["packages/updater_cli"])
+            if unresolved or missing or len(files) < 20 or len(deps) < 4:
+                bad.append(f"update_kill closure: {deps}, missing {missing}, unresolved {unresolved}; {files}")
+            for p in [*files, *(d + f for d in deps for f in ("/pion.toml", "/src/a.pion")),
+                      *(p.replace("**", "src/a.pion").replace("*", "mac_a") for p in UPDATE_KILL)]:
+                if not needs_update_kill(p):
+                    bad.append(f"update_kill closure: {p} does not run check-mac-update-kill.sh in macos-smoke")
+                if not p.endswith(".h") and not reuse["path_invalidates_job"]("macos-smoke", "ci.yml", p):
+                    bad.append(f"ci-main-reuse drift: {p} runs check-mac-update-kill.sh but not macos-smoke on main")
         for p in (*WINDOWS_TESTS, WINDOWS_DEVICE):
             if needs_macos(p) or any(scopes([p]).values()):
                 bad.append(f"Windows-only input triggers macOS: {p}")
@@ -1119,9 +1165,9 @@ def main(argv):
             ):
                 bad.append(f"unexpected host test scopes for {name}: {d}")
         both = scopes(["packages/ui/src/a.pion", "web/host.js", "packages/host/native/ios_app.m"])
-        if both != {"apple_native": True, "web_shaders": True, "host_remote": False}:
+        if both != {"apple_native": True, "web_shaders": True, "host_remote": False, "update_kill": False}:
             bad.append(f"scopes of a mixed change: {both}")
-        if scopes([]) != {"apple_native": False, "web_shaders": False, "host_remote": False}:
+        if scopes([]) != {"apple_native": False, "web_shaders": False, "host_remote": False, "update_kill": False}:
             bad.append("scopes of no change must be all false")
         for path in (
             "packages/host/compat/pion_mb_compat.c", "packages/host/compat/moonbit.h",
@@ -1147,6 +1193,11 @@ def main(argv):
         ):
             if scopes([path])["host_remote"] or (path.endswith(".md") and needs_macos(path)):
                 bad.append(f"unexpected check for {path}")
+        for p in ("packages/host/native/apple_render.m", "packages/host/native/win_update.h", "packages/host/native/linux_update.h",
+                  "packages/host/DESKTOP.md", "packages/ui/src/app.pion", "packages/updater_sys/native/updater_sys_win.c",
+                  "packages/host/tests/mac_updater_test.m"):
+            if needs_update_kill(p):
+                bad.append(f"{p} runs check-mac-update-kill.sh")
         for name, (text, macos, apple, web, failopen) in PR_FILES_SELF_TEST.items():
             d = pr_files_decision(text)
             got = (d["macos"], d["apple_native"], d["web_shaders"], bool(d["failopen"]))
@@ -1154,6 +1205,8 @@ def main(argv):
                 bad.append(f"pr-files {name}: {got} (want {(macos, apple, web, failopen)})")
             if failopen and not d["host_remote"]:
                 bad.append(f"pr-files {name}: host_remote must fail open")
+            if failopen and not d["update_kill"]:
+                bad.append(f"pr-files {name}: update_kill must fail open")
             if "\n" in d["failopen"]:
                 bad.append(f"pr-files {name}: failopen spans lines")
         for b in bad:

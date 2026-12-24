@@ -102,6 +102,9 @@ extern "C" fn up_mac_terminate_bundle(app_path : Ptr, grace_ms : Int64) -> Int
 extern "C" fn up_mac_pid_in_bundle(pid : Int64, app_path : Ptr) -> Int
 extern "C" fn up_mac_bundle_build(app_path : Ptr) -> Int64
 extern "C" fn up_mac_bundle_running_count(app_path : Ptr) -> Int
+extern "C" fn up_mac_ls_unregister(path : Ptr) -> Int
+extern "C" fn up_mac_pid_image_in_bundle(pid : Int64, app_path : Ptr) -> Int
+extern "C" fn up_mac_bundle_supports_non_app_names(app_path : Ptr) -> Int
 
 unsafe fn take_owned_bytes(p : Ptr, n : Int64) -> Option[Bytes] {
   if ptr_is_null(p) {
@@ -659,6 +662,32 @@ pub fn mac_bundle_running_count(app_path : String) -> Int {
   let r = unsafe { up_mac_bundle_running_count(app_path.as_cstr()) }
   let _ = app_path.length()
   r
+}
+
+/// Whether process `pid` runs an image inside the bundle at `app_path`, by the kernel's path of its executable alone
+/// (it follows the file a swap moved elsewhere; never the bundle URL recorded at its launch). False off macOS.
+pub fn mac_pid_image_in_bundle(pid : Int64, app_path : String) -> Bool {
+  let r = unsafe { up_mac_pid_image_in_bundle(pid, app_path.as_cstr()) }
+  let _ = app_path.length()
+  r != 0
+}
+
+/// LaunchServices' record of the bundle at `path` dropped (`lsregister -u`): a copy the updater kept beside the app
+/// (a staged build, the one it replaced) is then never offered as an app of its own. False where nothing was done
+/// (not macOS, no lsregister, or it failed).
+pub fn mac_ls_unregister(path : String) -> Bool {
+  let r = unsafe { up_mac_ls_unregister(path.as_cstr()) }
+  let _ = path.length()
+  r != 0
+}
+
+/// Whether the staged macOS bundle at `app_path` bundles a configured updater helper (`InvarUpdaterHelper`, defaulting
+/// to the host's default helper path) whose `--version` advertises `caps:non-app-bundles`, meaning it can recover
+/// non-`.app` staged and backup bundle paths (`next.bundle` / `prev.bundle`). False off macOS.
+pub fn mac_bundle_supports_non_app_names(app_path : String) -> Bool {
+  let r = unsafe { up_mac_bundle_supports_non_app_names(app_path.as_cstr()) }
+  let _ = app_path.length()
+  r != 0
 }
 
 pub fn setenv(name : String, value : String) -> Bool {

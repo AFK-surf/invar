@@ -197,6 +197,11 @@
       "why": "default path of the updater helper inside app bundles already packed and shipped"
     },
     {
+      "file": "packages/updater_sys/native/updater_sys_mac.m",
+      "text": "if (!rel.length) rel = @\"Contents/Helpers/mbui-updater\";",
+      "why": "default path of the updater helper inside app bundles already packed and shipped, matching mac_app.m"
+    },
+    {
       "file": "packages/host/native/win_life.h",
       "text": "if (*app_id() && window_run()) _snwprintf(out, cap, L\"mbui %ls window\", app_id());",
       "why": "window class by which a newly started run finds the running one, across versions"
