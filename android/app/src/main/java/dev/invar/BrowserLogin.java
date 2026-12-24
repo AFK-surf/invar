@@ -108,7 +108,7 @@ final class BrowserLogin {
                 url,
                 () -> {
                     if (openTabState.markLaunchEnded(myGen)) {
-                        Host.notifyUrlOpenFailed();
+                        Host.notifyUrlOpenFailed(url);
                     }
                 },
                 () -> openTabState.isStillWanted(myGen),
