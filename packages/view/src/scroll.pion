@@ -1952,16 +1952,6 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
       (whole, natural, if hm is .Undefined { natural } else if hm is .AtMost { dmin(natural, h) } else { h })
     }
   }
-  // (the most it may be the way it scrolls by what is said of it itself, where nothing round it says a bound)
-  let own_most = fn() -> Double {
-    let st = tree.nodes[me].flex.style
-    let (kind, most) = if across {
-      (st.max_width_kind(), st.max_width_value())
-    } else {
-      (st.max_height_kind(), st.max_height_value())
-    }
-    if kind == flex::LEN_PT { most } else { Double::from_bits(0x7ff0000000000000L) }
-  }
   // (a press in what it holds, down a column that is no page's list (a page's list holds its own: View::scrolls_window),
   // press_stays.pion: what lies over what was pressed (each node before it or before what holds it, down a column), how
   // tall that was then and where it was scrolled to; none once the hand moves it or all the press set off has ended.
@@ -2229,7 +2219,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
             // with a tighter inner_h, which must not overwrite the outer hugs container's real cap `most`, while still
             // updating `was` for the current width)
             let gen = flex::computes()
-            let most = if m is .AtMost { most } else { own_most() }
+            let most = if m is .AtMost { most } else { Double::from_bits(0x7ff0000000000000L) }
             let most = match sized_by.v {
               Some((g, _, prev_most)) if g == gen && prev_most > most => prev_most
               _ => most

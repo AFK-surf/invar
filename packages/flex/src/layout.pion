@@ -2371,10 +2371,12 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   } else {
     undef
   }
+  // (none said down it (a page that scrolls): the most it may itself be, as where more is said)
+  let room_h = if known(ah) { ah } else { b.max_h }
   let avail_inner_h = if known(inner_h) {
     inner_h
-  } else if known(ah) {
-    fmax(clamp_size(ah, b.min_h, b.max_h) - pbh, 0.0)
+  } else if known(room_h) {
+    fmax(clamp_size(room_h, b.min_h, b.max_h) - pbh, 0.0)
   } else {
     undef
   }

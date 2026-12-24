@@ -587,18 +587,22 @@ test "scroll boundary: hugging outer scrolls with grow/basis=0 scrolls_window ex
 }
 
 ///|
-/// A list of `keys`, each row `tall`, counted `est` tall before it is made, `most` tall at the most where said, over a
-/// foot, in a page that scrolls (`in_page`) or straight in the window: the tree, what scrolls the list, and how tall it
-/// is laid and where the foot stands.
-fn srb_list_over_foot(in_page : Bool, keys : signals::Signal[Array[Int]], tall : (Int) -> Double, est : Double, most? : Double) -> (Tree, Scroll, () -> (Double, Double)) {
+/// A list of `keys`, each row `tall`, counted `est` tall before it is made, `most` tall at the most where said, in a card
+/// `card_most` tall at the most where said, over a foot, in a page that scrolls (`in_page`) or straight in the window:
+/// the tree, what scrolls the list, and how tall it is laid and where the foot stands.
+fn srb_list_over_foot(in_page : Bool, keys : signals::Signal[Array[Int]], tall : (Int) -> Double, est : Double, most? : Double, card_most? : Double) -> (Tree, Scroll, () -> (Double, Double)) {
   let s = Scroll::list()
   let list = ref_new(-1)
   let foot = ref_new(-1)
   let fill = fn(held : View) -> Unit {
-    held.box(fn(v : View) {
-      list.v = v.at
-      v.max_height(most)
-      .scrolls_window(s, fn() { keys.get() }, fn(row : View, k : Int) { row.height(fn() { Some(tall(k)) }) |> ignore }, est~, at_once=true)
+    held.box(fn(card : View) {
+      card.max_height(card_most)
+      .box(fn(v : View) {
+        list.v = v.at
+        v.max_height(most)
+        .scrolls_window(s, fn() { keys.get() }, fn(row : View, k : Int) { row.height(fn() { Some(tall(k)) }) |> ignore }, est~, at_once=true)
+        |> ignore
+      })
       |> ignore
     })
     |> ignore
@@ -647,14 +651,15 @@ test "scroll boundary: a list in a page that scrolls is as tall as its rows come
 }
 
 ///|
-test "scroll boundary: a list as tall as its own most is laid out no more often in a page that scrolls than out of one" {
+test "scroll boundary: a list as tall as it may be is laid out no more often in a page that scrolls than out of one" {
   let keys : Array[Int] = []
   for k in 0..<60 {
     keys.push(k)
   }
   // (rows of two heights, neither as counted, come to show at every step: how tall they all are changes, the list never)
-  let laid = fn(in_page : Bool, est : Double) -> Int {
-    let (t, s, stands) = srb_list_over_foot(in_page, signals::signal(keys), fn(k : Int) { if k % 2 == 0 { 60.0 } else { 45.0 } }, est, most=200.0)
+  let laid = fn(in_page : Bool, est : Double, its_card : Bool) -> Int {
+    let (most, card_most) = if its_card { (None, Some(200.0)) } else { (Some(200.0), None) }
+    let (t, s, stands) = srb_list_over_foot(in_page, signals::signal(keys), fn(k : Int) { if k % 2 == 0 { 60.0 } else { 45.0 } }, est, most?=most, card_most?=card_most)
     let from = flex::computes()
     for i in 0..<20 {
       s.put(i.to_double() * 40.0)
@@ -666,9 +671,11 @@ test "scroll boundary: a list as tall as its own most is laid out no more often 
     flex::computes() - from
   }
   for est in [30.0, 160.0] {
-    let out = laid(false, est)
-    let within = laid(true, est)
-    srb_check(within == out, "counted \{est}: laid out \{within} times in a page, \{out} out of one")
+    for its_card in [false, true] {
+      let out = laid(false, est, its_card)
+      let within = laid(true, est, its_card)
+      srb_check(within == out, "counted \{est}, the most \{if its_card { "its card's" } else { "its own" }}: laid out \{within} times in a page, \{out} out of one")
+    }
   }
 }
 
