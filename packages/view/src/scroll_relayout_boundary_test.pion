@@ -587,10 +587,11 @@ test "scroll boundary: hugging outer scrolls with grow/basis=0 scrolls_window ex
 }
 
 ///|
-/// A list of `keys`, each row `tall`, counted `est` tall before it is made, `most` tall at the most where said, in a card
-/// `card_most` tall at the most where said, over a foot, in a page that scrolls (`in_page`) or straight in the window:
-/// the tree, what scrolls the list, and how tall it is laid and where the foot stands.
-fn srb_list_over_foot(in_page : Bool, keys : signals::Signal[Array[Int]], tall : (Int) -> Double, est : Double, most? : Double, card_most? : Double) -> (Tree, Scroll, () -> (Double, Double)) {
+/// A list of `keys`, each row `tall`, counted `est` tall before it is made, `most` tall at the most where said, taking
+/// what room there is where it `fills`, in a card `card_most` tall at the most where said, over a foot, in a page that
+/// scrolls (`in_page`) or straight in the window: the tree, what scrolls the list, and how tall it is laid and where the
+/// foot stands.
+fn srb_list_over_foot(in_page : Bool, keys : signals::Signal[Array[Int]], tall : (Int) -> Double, est : Double, most? : Double, fills~ : Bool = false, card_most? : Double) -> (Tree, Scroll, () -> (Double, Double)) {
   let s = Scroll::list()
   let list = ref_new(-1)
   let foot = ref_new(-1)
@@ -599,6 +600,9 @@ fn srb_list_over_foot(in_page : Bool, keys : signals::Signal[Array[Int]], tall :
       card.max_height(card_most)
       .box(fn(v : View) {
         list.v = v.at
+        if fills {
+          v.fill() |> ignore
+        }
         v.max_height(most)
         .scrolls_window(s, fn() { keys.get() }, fn(row : View, k : Int) { row.height(fn() { Some(tall(k)) }) |> ignore }, est~, at_once=true)
         |> ignore
@@ -624,29 +628,32 @@ fn srb_list_over_foot(in_page : Bool, keys : signals::Signal[Array[Int]], tall :
 
 ///|
 test "scroll boundary: a list in a page that scrolls is as tall as its rows come out, not as they were counted" {
-  // (the page holds it to no height: as tall as its rows, first known as they are made)
+  // (the page holds it to no height, nor has it any left for one that fills: as tall as its rows, first known as they
+  // are made)
   for est in [20.0, 60.0, 160.0] {
-    let keys = signals::signal([1, 2, 3])
-    let tall = signals::signal(60.0)
-    let (t, _, stands) = srb_list_over_foot(true, keys, fn(_k : Int) { tall.get() }, est)
-    let mut now = 0.0
-    let stand = fn(want : Double, what : String) {
-      t.frame(200.0, 300.0, now~)
-      now = now + 16.0
-      let (h, under) = stands()
-      srb_check(h == want && under == want, "counted \{est}, \{what}: \{h} tall, the foot at \{under}, not \{want}")
+    for fills in [false, true] {
+      let keys = signals::signal([1, 2, 3])
+      let tall = signals::signal(60.0)
+      let (t, _, stands) = srb_list_over_foot(true, keys, fn(_k : Int) { tall.get() }, est, fills~)
+      let mut now = 0.0
+      let stand = fn(want : Double, what : String) {
+        t.frame(200.0, 300.0, now~)
+        now = now + 16.0
+        let (h, under) = stands()
+        srb_check(h == want && under == want, "counted \{est}, fills \{fills}, \{what}: \{h} tall, the foot at \{under}, not \{want}")
+      }
+      stand(180.0, "made")
+      tall.set(80.0)
+      stand(240.0, "every row grown")
+      keys.set([1, 2, 3, 4])
+      stand(320.0, "a row come")
+      tall.set(20.0)
+      stand(80.0, "every row shrunk")
+      keys.set([2])
+      stand(20.0, "all but one gone")
+      srb_as_cold(t, 200.0, 300.0, now, "a list in a page, counted \{est}")
+      t.dispose()
     }
-    stand(180.0, "made")
-    tall.set(80.0)
-    stand(240.0, "every row grown")
-    keys.set([1, 2, 3, 4])
-    stand(320.0, "a row come")
-    tall.set(20.0)
-    stand(80.0, "every row shrunk")
-    keys.set([2])
-    stand(20.0, "all but one gone")
-    srb_as_cold(t, 200.0, 300.0, now, "a list in a page, counted \{est}")
-    t.dispose()
   }
 }
 
