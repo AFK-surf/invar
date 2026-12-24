@@ -65,9 +65,10 @@ function restore(script, cache, stage, deadline) {
         if (child.pid > 1) process.kill(-child.pid, "SIGKILL");
       } catch {} // (it has just ended)
     }, Math.max(0, deadline - Date.now()));
-    // (Each line is prefixed, so that a restore's own ::warning:: is only text here.)
+    // (Each line is prefixed, so that a restore's own ::warning:: is only text here. What it hides and its debug lines,
+    // the signed address of its cache among them, go to the runner as they are: it hides the one, leaves out the others.)
     for (const stream of [child.stdout, child.stderr]) {
-      require("node:readline").createInterface({ input: stream }).on("line", (line) => console.log(`[${cache.id}] ${line}`));
+      require("node:readline").createInterface({ input: stream }).on("line", (line) => console.log(/^::(add-mask|debug)::/.test(line) ? line : `[${cache.id}] ${line}`));
     }
     child.on("error", (error) => console.log(`[${cache.id}] ${error.message}`));
     child.on("close", (code) => {
