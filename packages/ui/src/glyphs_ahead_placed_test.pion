@@ -281,3 +281,107 @@ test "one text out of sight longer than the host keeps waiting is not laid out t
   fake_ahead.v = None
   t.dispose()
 }
+
+///|
+test "view_exact_ahead plain and rich zoom fallback checks glyph_draw_scale slot rather than zoomed bucket slot" {
+  let look = view::WordsLook::of(14.0, weight=400, wrap=false)
+  let plain_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let rich_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        let p = col.box(fn(b : view::View) {
+          b.width(120.0).height(40.0).shrink(0.0).offset((0.125, 0.0)).scale(2.0, about=view::Pivot::At(0.0, 0.0)).words("Z", look=look)
+        })
+        let r = col.box(fn(b : view::View) {
+          b.width(120.0).height(40.0).shrink(0.0).offset((0.125, 0.0)).scale(2.0, about=view::Pivot::At(0.0, 0.0)).words_runs([text::plain("Z")], ink=0x222222FFL, look=look)
+        })
+        plain_id.v = Some(p.id())
+        rich_id.v = Some(r.id())
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=2.0,
+  )
+  guard view_app.v is Some(tree) else {
+    debug_assert(false, "expected live view_app")
+    t.dispose()
+    return
+  }
+  let node_s = 2.0
+  let bucket = glyph_zoom_bucket(node_s)
+  debug_assert(bucket > 1.0, "expected bucket > 1.0 for node_s=2.0")
+  let draw_sc = glyph_draw_scale()
+  let sc = g().scale * bucket
+  let wrong_sc = draw_sc * bucket
+  let slot_right = glyph_scale_slot_try(draw_sc)
+  let slot_wrong = glyph_scale_slot_try(wrong_sc)
+  debug_assert(slot_right >= 0 && slot_wrong >= 0 && slot_right != slot_wrong, "distinct slots for draw_sc vs wrong_sc")
+
+  // Force zoomed_keys("Z", ...) to return None (and rich_zoomed_keys to fall back to -1) via mismatched cluster count.
+  let plain_style = view_words_style_for(Option::None, look)
+  let eff_style = shape_style(plain_style, 0.0)
+  let mismatch = shape("XY", 14.0 * bucket, 400, style=plain_style)
+  debug_assert(mismatch.count() == 2, "expected mismatch shape count 2")
+  let z_shapes = font_shapes(14.0 * bucket, 400, eff_style, 0.0, 0, 100, 0, false)
+  let prev_z_entry = z_shapes.get("Z")
+  z_shapes.set("Z", mismatch)
+
+  let base_z_shape = shape("Z", 14.0, 400, style=plain_style)
+  let saved_zoom_probe = words_zoom.v
+  words_zoom.v = bucket
+  debug_assert(zoomed_keys("Z", base_z_shape, 14.0, 400, plain_style, 0.0) is Option::None, "expected zoomed_keys fallback to None")
+  words_zoom.v = saved_zoom_probe
+  let base_k = base_z_shape.keys[0]
+  let dummy_right = Glyph::{ u: 0.0, v: 0.0, gw: 8.0, gh: 10.0, ox: 0.0, oy: 8.0, color: false, plot: 0, in_colour: false, sc: draw_sc }
+  let dummy_wrong = Glyph::{ u: 0.0, v: 0.0, gw: 8.0, gh: 10.0, ox: 0.0, oy: 8.0, color: false, plot: 0, in_colour: false, sc: wrong_sc }
+
+  let check_fallback = fn(label : String, cid : view::NodeId) {
+    match tree.drawn_one(cid) {
+      Some((c, _, _, _, s_got, ux, _, _)) => {
+        debug_assert(s_got == node_s, "\{label}: expected node scale \{node_s}, got \{s_got}")
+        let (tx, _, _, _, _) = words_box_of(tree, cid, c.w, c.h)
+        let pk_want = glyph_sub_at(base_k, ux - glyphs_carried[0] + tx, sc, 1.0)
+        debug_assert(((pk_want >> 26) & 3) != 0, "\{label}: expected non-zero subpixel phase for ux=\{ux} tx=\{tx} at sc=\{sc}, got \{(pk_want >> 26) & 3}")
+        let ck_right = (pk_want & glyph_key_mask) | (slot_right << 28)
+        let ck_wrong = (pk_want & glyph_key_mask) | (slot_wrong << 28)
+
+        // 1. Populating only wrong slot (draw_sc * bucket) must NOT suppress enqueueing.
+        text_cache.glyphs.clear()
+        text_cache.glyphs.set(ck_wrong, dummy_wrong)
+        glyphs_laid.clear()
+        let n_w = view_exact_ahead_one(tree, cid, 320.0, 200.0, true, 0.0)
+        debug_assert(n_w == 1, "\{label}: expected 1 glyph processed with wrong slot only, got \{n_w}")
+        debug_assert(glyphs_laid.length() == 1 && glyphs_laid[0] == pk_want, "\{label}: wrong slot must enqueue exact fallback key \{pk_want} (base=\{pk_want & 0x03FFFFFF}, ph=\{(pk_want >> 26) & 3}), got len=\{glyphs_laid.length()} key=\{if glyphs_laid.is_empty() { -1 } else { glyphs_laid[0] }} (base=\{if glyphs_laid.is_empty() { -1 } else { glyphs_laid[0] & 0x03FFFFFF }}, ph=\{if glyphs_laid.is_empty() { -1 } else { (glyphs_laid[0] >> 26) & 3 }})")
+
+        // 2. Populating only right slot (glyph_draw_scale()) MUST hit cache and enqueue 0.
+        text_cache.glyphs.clear()
+        text_cache.glyphs.set(ck_right, dummy_right)
+        glyphs_laid.clear()
+        let n_r = view_exact_ahead_one(tree, cid, 320.0, 200.0, true, 0.0)
+        debug_assert(n_r == 1, "\{label}: expected 1 glyph processed with right slot only, got \{n_r}")
+        debug_assert(glyphs_laid.is_empty(), "\{label}: right slot must hit cache and enqueue 0, got \{glyphs_laid.length()}")
+      }
+      Option::None => debug_assert(false, "\{label}: expected node in drawn_one")
+    }
+  }
+
+  let saved_defer = text_cache.defer_glyphs
+  text_cache.defer_glyphs = true
+  match (plain_id.v, rich_id.v) {
+    (Some(pid), Some(rid)) => {
+      check_fallback("plain", pid)
+      check_fallback("rich", rid)
+    }
+    _ => debug_assert(false, "expected plain and rich node ids")
+  }
+  text_cache.defer_glyphs = saved_defer
+  glyphs_laid.clear()
+  text_cache.glyphs.clear()
+  match prev_z_entry {
+    Some(orig) => z_shapes.set("Z", orig)
+    Option::None => z_shapes.remove("Z")
+  }
+  t.dispose()
+}

@@ -1897,6 +1897,7 @@ fn view_exact_ahead_one(tree : view::Tree, id : view::NodeId, w : Double, h : Do
     words_zoom.v = z * bucket
     let zoomed = rich_zoomed_keys(r, lay)
     words_zoom.v = z
+    let draw_sc = glyph_draw_scale()
     for i in 0..<lay.keys.length() {
       if glyphs_laid.length() >= glyphs_ahead_most { break }
       if lay.keys[i] < 0 { continue }
@@ -1906,7 +1907,7 @@ fn view_exact_ahead_one(tree : view::Tree, id : view::NodeId, w : Double, h : Do
       }
       let l = if lay.line_of.is_empty() { 0 } else { lay.line_of[i] }
       let dx = if l < lay.lines.length() { words_line_dx(center, lay.lines[l].w) } else { 0.0 }
-      laid_ahead_enqueue(key, lay.xs[i] + (if lay.pre.is_empty() { 0.0 } else { lay.pre[i] }), ox + dx, sc, at_zoom)
+      laid_ahead_enqueue(key, lay.xs[i] + (if lay.pre.is_empty() { 0.0 } else { lay.pre[i] }), ox + dx, sc, at_zoom, draw_sc)
     }
     laid_ahead_finish()
     return lay.keys.length()
@@ -1924,6 +1925,7 @@ fn view_exact_ahead_one(tree : view::Tree, id : view::NodeId, w : Double, h : Do
   words_zoom.v = z * bucket
   let keys = zoomed_keys(tl.shaped.text, tl.shaped, view_sp(scale, k.size), k.weight, view_words_style_for(c.words_tabular, k, face=c.words_face), view_spacing(scale, k))
   words_zoom.v = z
+  let draw_sc = glyph_draw_scale()
   let at_zoom = if keys is Some(_) { z * bucket } else { 1.0 }
   let mut xc = 0.0
   for i in 0..<tl.shaped.count() {
@@ -1933,7 +1935,7 @@ fn view_exact_ahead_one(tree : view::Tree, id : view::NodeId, w : Double, h : Do
     let l = tl.line_of_at(i)
     let dx = if l < tl.line_count() { words_line_dx(center, tl.line_w_of(l)) } else { 0.0 }
     let key = keys.unwrap_or(tl.shaped.keys)[i]
-    if key >= 0 { laid_ahead_enqueue(key, pen, ox + dx, sc, at_zoom) }
+    if key >= 0 { laid_ahead_enqueue(key, pen, ox + dx, sc, at_zoom, draw_sc) }
   }
   laid_ahead_finish()
   tl.shaped.count()

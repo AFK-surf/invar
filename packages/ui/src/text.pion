@@ -4574,10 +4574,9 @@ fn laid_ahead_enabled() -> Bool {
 }
 
 ///|
-fn laid_ahead_enqueue(k : Int, pen_x : Double, ox : Double, sc : Double, z : Double) -> Unit {
+fn laid_ahead_enqueue(k : Int, pen_x : Double, ox : Double, sc : Double, z : Double, draw_sc : Double) -> Unit {
   let pk = glyph_sub_at(k, ox + pen_x, sc, z)
-  let gsc = if z == 1.0 || z <= 0.0 { sc } else { sc / z }
-  let sl = glyph_scale_slot_peek(gsc)
+  let sl = glyph_scale_slot_peek(draw_sc)
   if sl < 0 || !text_cache.glyphs.contains(if pk < 0 { pk } else { (pk & glyph_key_mask) | (sl << 28) }) {
     glyphs_laid.push(pk)
   }
@@ -4602,6 +4601,7 @@ fn laid_ahead(keys : Array[Int], x : (Int) -> Double) -> Bool {
   }
   let sc = g().scale
   let z = words_zoom.v
+  let draw_sc = glyph_draw_scale()
   let ox = measuring_origin_x.v
   let mut complete = true
   for c in 0..<keys.length() {
@@ -4611,7 +4611,7 @@ fn laid_ahead(keys : Array[Int], x : (Int) -> Double) -> Bool {
     }
     let k = keys[c]
     if k >= 0 {
-      laid_ahead_enqueue(k, x(c), ox, sc, z)
+      laid_ahead_enqueue(k, x(c), ox, sc, z, draw_sc)
     }
   }
   laid_ahead_finish()
@@ -4625,6 +4625,7 @@ fn laid_ahead_rich(keys : Array[Int], xs : Array[Double], pre : Array[Double]) -
   }
   let sc = g().scale
   let z = words_zoom.v
+  let draw_sc = glyph_draw_scale()
   let ox = measuring_origin_x.v
   let has_pre = !pre.is_empty()
   let mut complete = true
@@ -4636,7 +4637,7 @@ fn laid_ahead_rich(keys : Array[Int], xs : Array[Double], pre : Array[Double]) -
     let k = keys[c]
     if k >= 0 {
       let pen = if has_pre { xs[c] + pre[c] } else { xs[c] }
-      laid_ahead_enqueue(k, pen, ox, sc, z)
+      laid_ahead_enqueue(k, pen, ox, sc, z, draw_sc)
     }
   }
   laid_ahead_finish()
@@ -4651,6 +4652,7 @@ fn laid_ahead_layout(keys : Array[Int], tl : TextLayout) -> Bool {
   }
   let sc = g().scale
   let z = words_zoom.v
+  let draw_sc = glyph_draw_scale()
   let ox = measuring_origin_x.v
   let mut complete = true
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
@@ -4667,7 +4669,7 @@ fn laid_ahead_layout(keys : Array[Int], tl : TextLayout) -> Bool {
     }
     let k = keys[c]
     if k >= 0 {
-      laid_ahead_enqueue(k, tl.pen_x_at(c, xc), ox, sc, z)
+      laid_ahead_enqueue(k, tl.pen_x_at(c, xc), ox, sc, z, draw_sc)
     }
   }
   laid_ahead_finish()
@@ -4683,6 +4685,7 @@ fn laid_ahead_single(s : Shaped, max_w~ : Double = 1.0e9, resume~ : Bool = false
   }
   let sc = g().scale
   let z = words_zoom.v
+  let draw_sc = glyph_draw_scale()
   let ox = measuring_origin_x.v
   let keys = s.keys
   let pad = s.extra.pad
@@ -4713,7 +4716,7 @@ fn laid_ahead_single(s : Shaped, max_w~ : Double = 1.0e9, resume~ : Bool = false
     let k = keys[c]
     if k >= 0 {
       // (TextLayout::pen_x_at's, with no room left out before any cluster: no line starts after another)
-      laid_ahead_enqueue(k, xc + pad + s.shift_at(c), ox, sc, z)
+      laid_ahead_enqueue(k, xc + pad + s.shift_at(c), ox, sc, z, draw_sc)
     }
   }
   laid_ahead_finish()
