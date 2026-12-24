@@ -334,6 +334,7 @@ $pendingTests = [System.Collections.Generic.List[object]]::new()
 $readyTargets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 $failedTargets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 $skippedTests = [System.Collections.Generic.List[object]]::new()
+$failedTests = [System.Collections.Generic.List[object]]::new()
 $buildWeights = @{}
 $testFailed = $false
 $testsRan = $false
@@ -349,12 +350,13 @@ if ($OverlapTests) {
     if (-not $spec.ContainsKey('Deps') -or $spec.Deps.Count -eq 0) {
       throw "${jobName}: test spec '$($spec.Name)' has no Deps metadata"
     }
+    $afterBuilds = $spec.ContainsKey('AfterBuilds') -and $spec.AfterBuilds
     $est = if ($spec.ContainsKey('EstSec')) { [double]$spec.EstSec } else { 0.5 }
     foreach ($dep in $spec.Deps) {
       if (-not $targetNames.Contains($dep)) {
         throw "${jobName}: test spec '$($spec.Name)' depends on unknown build target '$dep'"
       }
-      if (-not $maxChildEst.ContainsKey($dep) -or $est -gt $maxChildEst[$dep]) {
+      if (-not $afterBuilds -and (-not $maxChildEst.ContainsKey($dep) -or $est -gt $maxChildEst[$dep])) {
         $maxChildEst[$dep] = $est
       }
     }
@@ -370,7 +372,8 @@ if ($OverlapTests) {
     $pendingBuilds.Add($d)
   }
   foreach ($spec in $suiteRun.Specs) { $pendingTests.Add($spec) }
-  Write-Host "${jobName}: overlapping $($pendingBuilds.Count) build(s) and $($pendingTests.Count) test(s) ($($readyTargets.Count) target(s) cached, maxProcs=$maxProcs)"
+  $afterBuildsCount = @($pendingTests | Where-Object { $_.ContainsKey('AfterBuilds') -and $_.AfterBuilds }).Count
+  Write-Host "${jobName}: overlapping $($pendingBuilds.Count) build(s) and $($pendingTests.Count) test(s) ($($readyTargets.Count) target(s) cached, $afterBuildsCount after builds, maxProcs=$maxProcs)"
 }
 # --- Runner load while the builds run (only when there is something to build) ---------------------------------
 # Every 3 s: the processor queue length, and the processes whose CPU time grew most since the previous sample.
@@ -483,6 +486,7 @@ if ($OverlapTests) {
       }
     }
     $desktopBusy = @($running | Where-Object { $_.Kind -eq 'test' -and $_.Desktop }).Count -gt 0
+    $buildsBusy = ($pendingBuilds.Count -gt 0) -or (@($running | Where-Object { $_.Kind -eq 'build' }).Count -gt 0)
     while ($running.Count -lt $maxProcs) {
       $bestKind = $null
       $bestIdx = -1
@@ -499,6 +503,8 @@ if ($OverlapTests) {
         $spec = $pendingTests[$ti]
         $desk = $spec.ContainsKey('Desktop') -and $spec.Desktop
         if ($desk -and $desktopBusy) { continue }
+        $afterBuilds = $spec.ContainsKey('AfterBuilds') -and $spec.AfterBuilds
+        if ($afterBuilds -and $buildsBusy) { continue }
         $depsReady = $true
         foreach ($dep in $spec.Deps) {
           if (-not $readyTargets.Contains($dep)) { $depsReady = $false; break }
@@ -546,9 +552,17 @@ if ($OverlapTests) {
             $buildFailed = $true
           }
         } else {
-          Write-TestResult $r
-          if ($r.Proc.ExitCode -ne 0) { $testFailed = $true }
-          if (-not (Test-InvarWinSpecPostCheck $r $Suite $jobName $suiteRun.Pass2CacheDir)) { $testFailed = $true }
+          $res = Write-TestResult $r
+          $failedHere = $false
+          if ($r.Proc.ExitCode -ne 0) { $failedHere = $true }
+          if (-not (Test-InvarWinSpecPostCheck $r $Suite $jobName $suiteRun.Pass2CacheDir)) {
+            $res.Note = 'post-check failed'
+            $failedHere = $true
+          }
+          if ($failedHere) {
+            $failedTests.Add($res)
+            $testFailed = $true
+          }
         }
         $running.RemoveAt($i)
         $exited = $true
@@ -633,6 +647,7 @@ if ($testsRan) {
     Write-Host "${jobName}: skipped $($skippedTests.Count) test(s) due to failed dependency builds: $skipSummary"
   }
   Write-Host "${jobName}: $($completed.Count) built ($skipped cached), $($suiteRun.Specs.Count) tests ($($skippedTests.Count) skipped), step ends at +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s"
+  Write-FailedTestsSummary $jobName $failedTests
 } else {
   Write-Host "${jobName}: $($completed.Count) built ($skipped cached), step ends at +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s"
 }

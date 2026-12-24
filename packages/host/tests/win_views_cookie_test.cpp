@@ -853,9 +853,10 @@ static bool download_bytes(const std::wstring &path, const char *want) {
   return ok;
 }
 
-static void answer_download(View *v, int id, const std::wstring &dir = L"") {
+static void answer_download(View *v, int id, const std::wstring &dir = L"",
+                            const std::wstring &leaf = L"item.bin") {
   std::wstring text = std::to_wstring(id);
-  if (!dir.empty()) text += L"\n" + dir + L"\nitem.bin";
+  if (!dir.empty()) text += L"\n" + dir + L"\n" + leaf;
   moonbit_string_t m = mstr(text);
   mb_host_view_tell(v->vid, 11, m);
   free((uint32_t *)m - 2);
@@ -867,8 +868,61 @@ static int download_lines(View *v, const std::wstring &needle) {
   return count;
 }
 
+static int download_event_lines(View *v, int id, const std::wstring &needle = L"") {
+  std::wstring prefix = L"\"download_event\":" + std::to_wstring(id) + L",";
+  int count = 0;
+  for (const auto &line : v->said) {
+    if (line.find(prefix) != std::wstring::npos &&
+        (needle.empty() || line.find(needle) != std::wstring::npos))
+      ++count;
+  }
+  return count;
+}
+
+static int download_id_terminals(View *v, int id) {
+  return download_event_lines(v, id) - download_event_lines(v, id, L"\"state\":\"progress\"");
+}
+
 static int download_terminals(View *v) {
   return download_lines(v, L"\"download_event\":") - download_lines(v, L"\"state\":\"progress\"");
+}
+
+static bool download_check_all_terminals(View *v, bool all_completed, int expected_terminals) {
+  if (!all_completed) return true;
+  return download_terminals(v) == expected_terminals;
+}
+
+static void test_download_late_duplicate_terminal(void) {
+  View *v = new View();
+  v->vid = 99899;
+  v->closed = false;
+
+  // Positive control: two rounds with progress events and one terminal each.
+  v->said.clear();
+  download_event(v, 1, L"progress", 500, L"");
+  download_event(v, 1, L"completed", 0, L"");
+  CHECK(download_id_terminals(v, 1) == 1);
+  download_event(v, 2, L"progress", 500, L"");
+  download_event(v, 2, L"completed", 0, L"");
+  CHECK(download_id_terminals(v, 2) == 1);
+  CHECK(download_check_all_terminals(v, true, 2));
+
+  // Negative control: A finishes, then a late duplicate terminal for A arrives while waiting for B.
+  // B must still wait for its own terminal, and retaining events across rounds must fail the total check.
+  v->said.clear();
+  download_event(v, 1, L"completed", 0, L"");
+  CHECK(download_id_terminals(v, 1) == 1);
+  download_event(v, 1, L"completed", 0, L"");
+  CHECK(download_id_terminals(v, 2) == 0);
+  download_event(v, 2, L"completed", 0, L"");
+  CHECK(download_id_terminals(v, 2) == 1);
+  CHECK(download_id_terminals(v, 1) == 2);
+  int dup_total = download_terminals(v);
+  CHECK(dup_total == 3);
+  CHECK(!download_check_all_terminals(v, true, 2));
+  CHECK(download_check_all_terminals(v, false, 2));
+  printf("  WebView2 download late duplicate guard (failed=%d, dup_total=%d)\n", g_failed, dup_total);
+  delete v;
 }
 
 // A real browser controller, with only the network responses supplied by
@@ -911,48 +965,110 @@ static void test_live_downloads(View *v) {
           }).Get(), &request)));
   const char *want[] = {"attach", "blob", "data", "cancel"};
   const wchar_t *scheme[] = {L"https", L"blob", L"data", L"https"};
+  bool timed_out[4] = {};
+  bool aborted = false;
   ULONGLONG t_dl_start = GetTickCount64();
+  auto stage_ms = [](ULONGLONG start, ULONGLONG end) -> std::string {
+    return (start && end && end >= start) ? (std::to_string(end - start) + "ms") : "pending";
+  };
+  // Clear once so late duplicate terminals from earlier rounds stay visible through cleanup.
+  v->said.clear();
   for (int i = 0; i < 4; ++i) {
-    v->said.clear();
     int id = v->download_seq + 1;
+    std::wstring leaf = L"item-" + std::to_wstring(i) + L".bin";
+    std::wstring file = dir + L"\\" + leaf;
     std::wstring url = L"https://dl" + std::to_wstring(i) + L".example.invalid/" +
                        (i == 1 ? L"page-blob" : i == 2 ? L"page-data" : L"attachment");
+    ULONGLONG t0 = GetTickCount64();
     CHECK(SUCCEEDED(v->web->Navigate(url.c_str())));
+    ULONGLONG t_nav = GetTickCount64();
     bool asked = download_wait([&] { return v->downloads.count(id) != 0; }, 12000);
+    ULONGLONG t_ask = GetTickCount64();
     CHECK(asked);
-    if (!asked) { fprintf(stderr, "no DownloadStarting for %s\n", want[i]); break; }
+    if (!asked) {
+      aborted = true;
+      fprintf(stderr, "no DownloadStarting for %s (id=%d, nav=%llums, ask=TIMEOUT(%llums), total=%llums)\n",
+              want[i], id, t_nav - t0, t_ask - t_nav, t_ask - t0);
+      break;
+    }
     CHECK(download_lines(v, L"\"download_ask\":" + std::to_wstring(id) + L",\"scheme\":\"" + scheme[i] + L"\"") == 1);
-    answer_download(v, id, dir);
+    auto item = v->downloads.at(id);
+    answer_download(v, id, dir, leaf);
+    ULONGLONG t_ans = GetTickCount64();
+    ULONGLONG t_ready = 0, t_cancel = 0, t_detach = 0;
     if (i == 3) {
       // Dispatch the worker's reply, then cancel before the next STA
       // message can deliver completion, even for a small in-memory file.
-      auto item = v->downloads.at(id);
       ULONGLONG end = GetTickCount64() + 6000;
       while (item->deferred && !item->detached && GetTickCount64() < end) {
         if (!run_app_call()) Sleep(1);
       }
+      t_ready = GetTickCount64();
       CHECK(!item->deferred && !item->detached && item->target &&
             GetFileAttributesW(item->target->stage.c_str()) != INVALID_FILE_ATTRIBUTES);
       answer_download(v, id);
+      t_cancel = GetTickCount64();
     }
-    CHECK(download_wait([&] { return download_terminals(v) > 0; }, 12000));
-    CHECK(download_terminals(v) == 1 && v->downloads.empty());
-    std::wstring file = dir + L"\\item.bin";
+    bool done = download_wait([&] {
+      ULONGLONG now = GetTickCount64();
+      if (!t_ready && (!item->deferred || item->detached)) t_ready = now;
+      if (!t_detach && v->downloads.count(id) == 0) t_detach = now;
+      return download_id_terminals(v, id) > 0;
+    }, 12000);
+    ULONGLONG t_term = GetTickCount64();
+    if (!done) {
+      timed_out[i] = true;
+      CHECK(done);
+      // Cancel this timed-out download so it cannot linger into later rounds or teardown.
+      answer_download(v, id);
+      if (i == 3) {
+        printf("  WebView2 download %s id=%d (failed=%d, nav=%llums ask=%llums ready=%s cancel=%s detach=%s done=%s total=%llums, TIMEOUT)\n",
+               want[i], id, g_failed, t_nav - t0, t_ask - t_nav,
+               stage_ms(t_ans, t_ready).c_str(), stage_ms(t_ready, t_cancel).c_str(),
+               stage_ms(t_cancel, t_detach).c_str(), stage_ms(t_detach, t_term).c_str(), t_term - t0);
+      } else {
+        printf("  WebView2 download %s id=%d (failed=%d, nav=%llums ask=%llums ready=%s detach=%s done=%s total=%llums, TIMEOUT)\n",
+               want[i], id, g_failed, t_nav - t0, t_ask - t_nav,
+               stage_ms(t_ans, t_ready).c_str(), stage_ms(t_ready, t_detach).c_str(),
+               stage_ms(t_detach, t_term).c_str(), t_term - t0);
+      }
+      continue;
+    }
+    CHECK(download_id_terminals(v, id) == 1 && v->downloads.count(id) == 0);
     if (i == 3) {
-      CHECK(download_lines(v, L"\"state\":\"cancelled\"") == 1);
+      CHECK(download_event_lines(v, id, L"\"state\":\"cancelled\"") == 1);
       CHECK(GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES);
+      printf("  WebView2 download %s id=%d (failed=%d, nav=%llums ask=%llums ready=%s cancel=%s detach=%s done=%s total=%llums)\n",
+             want[i], id, g_failed, t_nav - t0, t_ask - t_nav,
+             stage_ms(t_ans, t_ready).c_str(), stage_ms(t_ready, t_cancel).c_str(),
+             stage_ms(t_cancel, t_detach).c_str(), stage_ms(t_detach, t_term).c_str(), t_term - t0);
     } else {
-      CHECK(download_lines(v, L"\"state\":\"completed\"") == 1);
+      CHECK(download_event_lines(v, id, L"\"state\":\"completed\"") == 1);
       CHECK(download_bytes(file, want[i]));
       CHECK(DeleteFileW(file.c_str()));
+      printf("  WebView2 download %s id=%d (failed=%d, nav=%llums ask=%llums ready=%s detach=%s done=%s total=%llums)\n",
+             want[i], id, g_failed, t_nav - t0, t_ask - t_nav,
+             stage_ms(t_ans, t_ready).c_str(), stage_ms(t_ready, t_detach).c_str(),
+             stage_ms(t_detach, t_term).c_str(), t_term - t0);
     }
-    printf("  WebView2 download %s (failed=%d)\n", want[i], g_failed);
   }
   v->web->remove_WebResourceRequested(request);
   v->web->remove_NavigationStarting(nav);
   // Wait for the detached worker and reject any hidden staging directory.
-  CHECK(download_wait([&] { return stopping_downloads.empty() && RemoveDirectoryW(dir.c_str()); }));
-  printf("  WebView2 download cleanup (failed=%d, total %llu ms)\n", g_failed, GetTickCount64() - t_dl_start);
+  CHECK(download_wait([&] {
+    if (!v->downloads.empty() || !stopping_downloads.empty()) return false;
+    for (int i = 0; i < 4; ++i) {
+      if (timed_out[i]) DeleteFileW((dir + L"\\item-" + std::to_wstring(i) + L".bin").c_str());
+    }
+    return RemoveDirectoryW(dir.c_str()) != FALSE;
+  }));
+  bool all_completed = !aborted;
+  for (int i = 0; i < 4; ++i) {
+    if (timed_out[i]) all_completed = false;
+  }
+  CHECK(download_check_all_terminals(v, all_completed, 4));
+  printf("  WebView2 download cleanup (failed=%d, terminals=%d, total %llu ms)\n",
+         g_failed, download_terminals(v), GetTickCount64() - t_dl_start);
 }
 
 static int g_cookie_test_env_args_reads = 0;
@@ -4143,8 +4259,19 @@ extern "C" __declspec(dllexport) int win_views_exit_dll_run(int mode) {
   }
 
   LPWSTR ver = NULL;
-  if (FAILED(GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver)) || !ver || !*ver) {
+  HRESULT ver_hr = GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver);
+  if (FAILED(ver_hr) || !ver || !*ver) {
     if (ver) CoTaskMemFree(ver);
+    const char *req_env = getenv("INVAR_REQUIRE_WEBVIEW2");
+    if (req_env && strcmp(req_env, "1") == 0) {
+      fprintf(stderr, "exit_dll(mode=%d): INVAR_REQUIRE_WEBVIEW2=1 but WebView2 runtime lookup failed hr=0x%08lx\n",
+              mode, (unsigned long)ver_hr);
+      fflush(stderr);
+      return 23;
+    }
+    printf("exit_dll(mode=%d): WebView2 runtime not installed (hr=0x%08lx); skipping probe\n",
+           mode, (unsigned long)ver_hr);
+    fflush(stdout);
     return 0;
   }
   CoTaskMemFree(ver);
@@ -4372,6 +4499,7 @@ int main(int argc, char **argv) {
   CHECK(SUCCEEDED(hr));
   test_download_target();
   test_download_decisions();
+  test_download_late_duplicate_terminal();
   test_site_unbridged_urls();
   printf("win_views_cookie_test: running Part 1 (COM doubles)...\n");
   test_com_double_invariants();
