@@ -6218,6 +6218,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     prewarmPlan = { items: PREWARM_PLAN, cursor: 0, checked: false, wheelUntil: 0 };
     // (as many layers as the context's arrays take, asked once before any shader compile queues behind it)
     atlasLayersMost = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) | 0 || 256;
+    // (what draws it likewise: asked after the first draws, it waits for the GPU process to make all their pipelines.
+    // A context given back may be another GPU's)
+    glNames.delete(gl);
+    try {
+      const name = askRendererName();
+      if (name) glNames.set(gl, name);
+    } catch (e) { /* asked as it is wanted, webglRenderInfo */ }
     cv = null;
     cv2 = null;
     cvOk = false;
@@ -7393,9 +7400,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let y = 0; y < h; y++) out.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
     return { w, h, px: out };
   }
-  function webglRenderInfo() {
+  // What draws each window's context, by its own words: asked once, as the context is made (setupGL).
+  const glNames = new WeakMap();
+  function askRendererName() {
     const x = gl.getExtension('WEBGL_debug_renderer_info');
     return x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+  }
+  function webglRenderInfo() {
+    return (!webglIsLost() && glNames.get(gl)) || askRendererName();
   }
   function webglDrive(kind) {
     if (kind === 11) return contextAnew;

@@ -175,7 +175,7 @@ test('expanded WebGL2 shaderSource inputs avoid Mali S0032', () => {
 const VERTEX_SHADER = 0x8b31;
 const FRAGMENT_SHADER = 0x8b30;
 
-function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, completionStatus = null, syncStatus = null, fenceReturnsNull = null }) {
+function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, completionStatus = null, syncStatus = null, fenceReturnsNull = null, gpu = null }) {
   let nextId = 1;
   let lost = false;
   let queuedErr = 0;
@@ -218,6 +218,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
     PACK_ALIGNMENT: 0x0d05,
     MAX_TEXTURE_SIZE: 0x0d33,
     MAX_ARRAY_TEXTURE_LAYERS: 0x88ff,
+    RENDERER: 0x1f01,
     FRAMEBUFFER_COMPLETE: 0x8cd5,
     FRAMEBUFFER_UNSUPPORTED: 0x8cdd,
     FRAMEBUFFER_BINDING: 0x8ca6,
@@ -266,6 +267,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
             if (ext === 'KHR_parallel_shader_compile') return parallel ? { COMPLETION_STATUS_KHR } : null;
             if (ext === 'WEBGL_lose_context') return { loseContext() {}, restoreContext() {} };
             if (ext === 'EXT_color_buffer_float') return f16 ? {} : null;
+            if (ext === 'WEBGL_debug_renderer_info') return gpu?.told ? { UNMASKED_RENDERER_WEBGL: 0x9246 } : null;
             return null;
           };
         }
@@ -285,6 +287,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
         if (name === 'getParameter') {
           return (p) => {
             ops.push(['getParameter', p]);
+            if (gpu && (p === 0x9246 || p === 0x1f01)) return lost ? null : gpu.name(p === 0x9246);
             if (p === 0x0d33) return 4096;
             if (p === 0x88ff) return 256;
             if (p === 0x0d05) return f16?.packAlign ?? 4;
@@ -374,7 +377,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
   };
 }
 
-function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null, ctx2d = null, besideParallel = parallel, separateIdlePrewarm = true } = {}, hostSource = source) {
+function makeBrowser({ parallel = true, gpu = null, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null, ctx2d = null, besideParallel = parallel, separateIdlePrewarm = true } = {}, hostSource = source) {
   const element = () => ({
     style: {},
     attributes: [],
@@ -386,7 +389,7 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
     removeEventListener(name, f) { this.listeners.set(name, (this.listeners.get(name) || []).filter((x) => x !== f)); },
     dispatch(name, e = {}) { for (const f of [...(this.listeners.get(name) || [])]) f(e); },
   });
-  const main = makeMockGl({ parallel, fenceSync, failLink, f16, completionStatus, syncStatus, fenceReturnsNull });
+  const main = makeMockGl({ parallel, fenceSync, failLink, f16, completionStatus, syncStatus, fenceReturnsNull, gpu });
   const canvas = {
     ...element(),
     width: 0,
@@ -643,6 +646,60 @@ test('setupGL queries MAX_ARRAY_TEXTURE_LAYERS first and starts only rect + flat
   const [instVs, instVsAd] = [...b.gl.createdVs];
   assert.ok(!b.gl.deletedShaders.has(instVs), 'the instances\' vertex shader is kept for programs linked later');
   assert.ok(!b.gl.deletedShaders.has(instVsAd), 'the adaptive instances\' vertex shader is kept for programs linked later');
+});
+
+// Where, among all it asked of the driver, the page asked what draws it.
+const nameAsks = (b) => b.gl.ops.map((op, i) => (op[0] === 'getParameter' && (op[1] === 0x9246 || op[1] === 0x1f01) ? i : -1)).filter((i) => i >= 0);
+
+test('the GPU is asked its name as the context is made, before any compile, and not again', async () => {
+  const b = makeBrowser({ gpu: { told: true, name: (own) => (own ? 'ANGLE (Mock GPU)' : 'WebKit WebGL') } });
+  assert.equal(nameAsks(b).length, 1, 'asked once as the page starts');
+  assert.ok(nameAsks(b)[0] < b.gl.ops.findIndex((op) => op[0] === 'compileShader'), 'before anything is compiled');
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  await flushMicrotasks();
+  b.drainTasks(400);
+  assert.deepEqual(b.gl.oneKinds(), PREWARM_KINDS, 'the prewarm that wants the name has run');
+  assert.equal(b.H.renderInfo(), 'ANGLE (Mock GPU)');
+  assert.equal(b.H.backendInfo().renderer, 'ANGLE (Mock GPU)');
+  assert.equal(nameAsks(b).length, 1, 'nothing after the first draw waits for it');
+});
+
+test('a context given back is asked its name anew', async () => {
+  let name = 'ANGLE (Mock GPU)';
+  const b = makeBrowser({ gpu: { told: true, name: () => name } });
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  b.gl.setLost(true);
+  b.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+  assert.equal(b.H.backendInfo().renderer, '', 'a lost context has no name, not the one before');
+  name = 'ANGLE (Google, Vulkan (SwiftShader Device), SwiftShader driver)';
+  b.gl.setLost(false);
+  b.canvas.dispatch('webglcontextrestored');
+  assert.equal(b.H.renderInfo(), name, 'the name of what draws it now');
+  const linked = b.gl.count('linkProgram'), asked = nameAsks(b).length;
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  await flushMicrotasks();
+  b.drainTasks(400);
+  assert.equal(b.gl.count('linkProgram'), linked, 'the software renderer it is now gets no idle prewarm');
+  assert.equal(nameAsks(b).length, asked, 'and is not asked again');
+});
+
+test('a GPU that does not tell its name is taken as before: an unknown one prewarms, a software one does not', async () => {
+  for (const [what, gpu, name, kinds] of [
+    ['no extension, a general name', { told: false, name: () => 'WebKit WebGL' }, 'WebKit WebGL', PREWARM_KINDS],
+    ['no extension, a software name', { told: false, name: () => 'Mesa llvmpipe' }, 'Mesa llvmpipe', []],
+    ['the extension, a general name', { told: true, name: () => 'Generic Renderer' }, 'Generic Renderer', PREWARM_KINDS],
+    ['an empty name', { told: true, name: () => '' }, '', PREWARM_KINDS],
+    ['no name at all', { told: true, name: () => null }, '', PREWARM_KINDS],
+    ['asking throws', { told: true, name() { throw new Error('no name'); } }, '', []],
+  ]) {
+    const b = makeBrowser({ gpu });
+    b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+    await flushMicrotasks();
+    b.drainTasks(400);
+    assert.equal(b.H.backendKind(), 'webgl2', `${what}: the page starts`);
+    assert.equal(b.H.backendInfo().renderer, name, what);
+    assert.deepEqual(b.gl.oneKinds(), kinds, what);
+  }
 });
 
 test('non-blocking async shader compile defers Frame 1 via COMPLETION_STATUS_KHR until ready without blocking LINK_STATUS', () => {
