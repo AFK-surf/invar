@@ -1,10 +1,20 @@
 // Included by gles_render.h. Only the rendering thread owns these tables and GL names.
+#include "gl_aside.h"
 #include "gpu3d_exec.h"
 
 static mb_gpu3d_exec gl3d;
 static EGLContext gl3d_context;
 static mb_gpu3d_id_map gl3d_mips, gl3d_warnings;
 static int gl3d_top_count;
+#ifdef MB_GL3D_ASYNC
+// the pipelines started whose end the app's thread was not told yet
+static int32_t *gl3d_started;
+static size_t gl3d_started_n, gl3d_started_cap;
+#endif
+#ifndef MB_GL3D_WAKE
+void mb_host_wake_now(void);
+#define MB_GL3D_WAKE mb_host_wake_now
+#endif
 #ifdef MB_GL3D_SYNC
 static atomic_int gl3d_cached_caps;
 static pthread_mutex_t gl3d_pending_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -48,8 +58,169 @@ static void gl3d_layer_written_2d(MBOffLayer *l) {
   mb_gpu3d_exec_invalidate_layer(&gl3d, l->id);
 }
 
+// ---- Pipelines compiled aside ----
+// One thread, in a context of its own that shares the objects of the one that draws, one batch after the other: some
+// drivers compile for one context of a share group at a time anyway. Made with the first pipeline.
+
+typedef struct gl3d_work {
+  struct gl3d_work *next;
+  void (*fn)(void *arg);
+  void *arg;
+  int64_t job;
+} gl3d_work;
+
+typedef struct {
+  pthread_mutex_t mu;
+  pthread_cond_t cv;
+  // (under mu)
+  gl3d_work *first, **last;
+  int64_t running;
+  int end;
+  int up;  // 1: its context is current. -1: it cannot be, and the thread ends
+  void (*drop)(int64_t job);
+  EGLDisplay dpy;
+  EGLContext ctx, share;
+  EGLSurface surf;
+} gl3d_worker;
+
+static gl3d_worker *gl3d_aside;
+static int gl3d_aside_tried;  // for this device
+
+static void gl3d_worker_run(void *arg) {
+  gl3d_worker *w = (gl3d_worker *)arg;
+  eglBindAPI(EGL_OPENGL_ES_API);
+  int up = eglMakeCurrent(w->dpy, w->surf, w->surf, w->ctx);
+  if (!up) LOG("3D pipelines: no context to compile in (0x%x)", eglGetError());
+  pthread_mutex_lock(&w->mu);
+  w->up = up ? 1 : -1;
+  pthread_cond_signal(&w->cv);
+  while (up) {
+    while (!w->first && !w->end) pthread_cond_wait(&w->cv, &w->mu);
+    gl3d_work *it = w->first;
+    if (!it) break;
+    // (every one is run, one dropped too: it returns at once, and lets go of what it holds)
+    w->first = it->next;
+    if (!w->first) w->last = &w->first;
+    w->running = it->job;
+    pthread_mutex_unlock(&w->mu);
+    it->fn(it->arg);
+    free(it);
+    pthread_mutex_lock(&w->mu);
+    w->running = 0;
+  }
+  pthread_mutex_unlock(&w->mu);
+  eglMakeCurrent(w->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+  if (w->surf != EGL_NO_SURFACE) eglDestroySurface(w->dpy, w->surf);
+  eglDestroyContext(w->dpy, w->ctx);
+  eglReleaseThread();
+}
+
+// (any thread) nothing more is wanted of it: the process exits
+static void gl3d_worker_stop(void *arg) {
+  gl3d_worker *w = (gl3d_worker *)arg;
+  pthread_mutex_lock(&w->mu);
+  w->end = 1;
+  if (w->running) w->drop(w->running);
+  for (gl3d_work *it = w->first; it; it = it->next) w->drop(it->job);
+  pthread_cond_signal(&w->cv);
+  pthread_mutex_unlock(&w->mu);
+}
+
+static int gl3d_spawn(void (*fn)(void *), void *arg) {
+  gl3d_worker *w = gl3d_aside;
+  gl3d_work *it = w ? (gl3d_work *)malloc(sizeof *it) : NULL;
+  if (!it) return 0;
+  *it = (gl3d_work){.fn = fn, .arg = arg, .job = ((const mb_gpu3d_run *)arg)->job};
+  pthread_mutex_lock(&w->mu);
+  int ok = !w->end;
+  if (ok) {
+    *w->last = it;
+    w->last = &it->next;
+    pthread_cond_signal(&w->cv);
+  }
+  pthread_mutex_unlock(&w->mu);
+  if (!ok) free(it);
+  return ok;
+}
+
+static void gl3d_say(const char *line) { LOG("%s", line); }
+
+// The worker of a context that is gone, or going: it ends by itself, its jobs let go of already.
+static void gl3d_worker_leave(void) {
+  gl3d.ways = (mb_gpu3d_ways){0};
+  gl3d_aside_tried = 0;
+  gl3d_worker *w = gl3d_aside;
+  gl3d_aside = NULL;
+  if (!w) return;
+  pthread_mutex_lock(&w->mu);
+  w->end = 1;
+  pthread_cond_signal(&w->cv);
+  pthread_mutex_unlock(&w->mu);
+}
+
+// Makes the worker, in the context that draws. Where it has none (the driver makes no second context, or none that is
+// current without a window or on another thread), pipelines are compiled by the calling thread, as they are for a picture
+// (film).
+static void gl3d_worker_make(void) {
+  EGLContext share = eglGetCurrentContext();
+  if (gl3d_aside && gl3d_aside->share != share) gl3d_worker_leave();
+  if (gl3d_aside_tried) return;
+  gl3d_aside_tried = 1;
+  if (!mb_gpu3d_api_has_jobs(gl3d.api)) return;
+  EGLDisplay dpy = eglGetCurrentDisplay();
+  EGLSurface draw = eglGetCurrentSurface(EGL_DRAW), read = eglGetCurrentSurface(EGL_READ);
+  EGLConfig cfg = (EGLConfig)0;  // (a context made with no config: EGL_NO_CONFIG_KHR)
+  EGLint config_id = 0, n = 0;
+  if (eglQueryContext(dpy, share, EGL_CONFIG_ID, &config_id) && config_id) {
+    const EGLint pick[] = {EGL_CONFIG_ID, config_id, EGL_NONE};
+    if (!eglChooseConfig(dpy, pick, &cfg, 1, &n) || n < 1) cfg = (EGLConfig)0;
+  }
+  const EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+  EGLContext ctx = eglCreateContext(dpy, cfg, share, attrs);
+  EGLSurface surf = EGL_NO_SURFACE;
+  int ok = ctx != EGL_NO_CONTEXT;
+  // (tried here, where another way is still open: the thread that draws has its own back at once)
+  if (ok && !eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
+    const EGLint one[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+    surf = cfg ? eglCreatePbufferSurface(dpy, cfg, one) : EGL_NO_SURFACE;
+    ok = surf != EGL_NO_SURFACE && eglMakeCurrent(dpy, surf, surf, ctx);
+  }
+  EGLint why = ok ? EGL_SUCCESS : eglGetError();
+  if (eglGetCurrentContext() != share && !eglMakeCurrent(dpy, draw, read, share)) {
+    LOG("Failed to restore EGL context after making another");
+    ok = 0;
+  }
+  gl3d_worker *w = ok ? (gl3d_worker *)calloc(1, sizeof *w) : NULL;
+  if (w) {
+    pthread_mutex_init(&w->mu, NULL);
+    pthread_cond_init(&w->cv, NULL);
+    w->last = &w->first;
+    w->drop = gl3d.api->pipeline_job_drop;
+    w->dpy = dpy, w->ctx = ctx, w->share = share, w->surf = surf;
+    if (gl_aside_start(gl3d_worker_run, gl3d_worker_stop, w)) {
+      pthread_mutex_lock(&w->mu);
+      while (!w->up) pthread_cond_wait(&w->cv, &w->mu);
+      int up = w->up > 0;
+      pthread_mutex_unlock(&w->mu);
+      if (up) {
+        gl3d_aside = w;
+        gl3d.ways = (mb_gpu3d_ways){gl3d_spawn, MB_GL3D_WAKE, gl3d_say};
+      } else {
+        LOG("3D pipelines are compiled by the thread that draws");
+      }
+      return;  // (its thread lets go of the context)
+    }
+    free(w);
+  }
+  if (surf != EGL_NO_SURFACE) eglDestroySurface(dpy, surf);
+  if (ctx != EGL_NO_CONTEXT) eglDestroyContext(dpy, ctx);
+  LOG("3D pipelines are compiled by the thread that draws (0x%x)", why);
+}
+
 static void gl3d_reset(int lost) {
   mb_gpu3d_exec_reset(&gl3d);
+  if (lost) gl3d_worker_leave();
+  gl3d_aside_tried = gl3d_aside != NULL;
   if (!lost) {
     for (size_t i = 0; i < gl3d_mips.cap; i++) {
       if (gl3d_mips.slots[i].state != 1) continue;
@@ -65,7 +236,10 @@ static void gl3d_reset(int lost) {
 static void gl3d_lost(void) {
   GL3D_CLEAR_CAPS();
   gl3d_top_count = 0;
-  if (!gl3d.dev) return;
+  if (!gl3d.dev) {
+    gl3d_worker_leave();
+    return;
+  }
   // device_close releases CPU handles without issuing GL deletes on a different context.
   // If EGL recycled the context pointer, temporarily unbind it to force the same path.
   EGLContext ctx = eglGetCurrentContext();
@@ -185,11 +359,37 @@ static int gl3d_lookup(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
 #endif
 }
 
-static int gl3d_pass(int id, int w, int h, int flags, const uint8_t *data, int64_t len) {
+// Whether there is a texture `tid`, with nothing done to it as `gl3d_lookup` may.
+static int gl3d_there(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
+  (void)ctx, (void)out;
+  if (tid <= 0 || tid >= MB_LAYER_DEPTH_TEX) return 0;
+  if (tid > MB_LAYER_TEX) {
+    MBOffLayer *l = gl_layer_find(tid - MB_LAYER_TEX);
+    return l && l->tex;
+  }
+#ifdef MB_GL3D_IMAGE_DIMS
+  int iw = 0, ih = 0;
+  return tid < MB_STREAM_TEX && MB_GL3D_IMAGE_DIMS(tid, &iw, &ih);
+#elif defined(MB_GL3D_IMAGES)
+  extern int32_t mb_host_image_info(int32_t, double *);
+  double dims[4];
+  return tid < MB_STREAM_TEX && mb_host_image_info(tid, dims) == 1;
+#else
+  return 0;
+#endif
+}
+
+// `waits`: set for a pass refused only because its pipelines are still compiling.
+static int gl3d_pass(int id, int w, int h, int flags, const uint8_t *data, int64_t len, int *waits) {
   if (id <= 0 || id >= MB_LAYER_DEPTH_TEX - MB_LAYER_TEX || w <= 0 || h <= 0 ||
       w > gl3d.caps.max_texture_dim || h > gl3d.caps.max_texture_dim || (flags & ~15)) return 0;
   int depth = flags & MB_GPU3D_TARGET_DEPTH ? MB_GPU3D_FMT_DEPTH24_STENCIL8 : MB_GPU3D_FMT_NONE;
   int samples = flags & MB_GPU3D_TARGET_MSAA_4X ? 4 : 1;
+  int st = mb_gpu3d_exec_pass_waits(&gl3d, data, len, w, h, depth, samples, MB_LAYER_TEX + id, gl3d_there, NULL);
+  if (st) {
+    *waits = st > 0;
+    return 0;
+  }
   int has_clear = 0;
   if (!mb_gpu3d_pass_scan(data, len, w, h, depth, samples, MB_LAYER_TEX + id, &has_clear, NULL, NULL)) return 0;
   int f16 = !!(flags & MB_GPU3D_TARGET_FLOAT16);
@@ -318,18 +518,20 @@ fail:
 // Synchronous requests borrow caller memory only until gl_sync returns. Only
 // destruction (kind and id, never pointers) can outlive a missing surface.
 typedef enum {
-  G3_CAPS, G3_NAME, G3_BUFFER, G3_UPDATE, G3_TEXTURE, G3_SAMPLER, G3_PIPE, G3_BATCH, G3_PASS,
+  G3_CAPS, G3_NAME, G3_STATUS, G3_BUFFER, G3_UPDATE, G3_TEXTURE, G3_SAMPLER, G3_PIPE, G3_BATCH, G3_PASS,
   G3_COUNTS, G3_MEMORY, G3_DROP_BUFFER, G3_DROP_TEXTURE, G3_DROP_SAMPLER, G3_DROP_PIPE, G3_RESET
 } GL3DOp;
 
 typedef struct {
   GL3DOp op;
-  int id, w, h, fmt, mips, usage, flags;
+  int id, w, h, fmt, mips, usage;
+  int flags;  // of a pass; 1 for G3_PIPE and G3_BATCH: compiled aside
   int wrap_s, wrap_t, mag, min_filter, cmp;
   const int32_t *ids;
   const uint8_t *data;
   int64_t offset, len;
   void *out;
+  int waits;  // said of a pass: refused only for its pipelines, no error
 } GL3DRequest;
 
 static const mb_gpu3d_host_api *gl3d_api;
@@ -386,12 +588,15 @@ static void gl3d_missing_shader(const uint8_t *desc, size_t len) {
 }
 
 static int gl3d_pipelines(const GL3DRequest *a) {
+  if (a->flags) gl3d_worker_make();
   if (a->op == G3_PIPE) {
-    if (mb_gpu3d_exec_pipeline_create(&gl3d, a->id, a->data, a->len)) return 1;
+    if (a->flags ? mb_gpu3d_exec_pipeline_start(&gl3d, a->id, a->data, a->len)
+                 : mb_gpu3d_exec_pipeline_create(&gl3d, a->id, a->data, a->len)) return 1;
     if (a->data && a->len > 0) gl3d_missing_shader(a->data, (size_t)a->len);
     return 0;
   }
-  if (mb_gpu3d_exec_pipelines_create_batch(&gl3d, a->ids, a->w, a->data, a->len)) return 1;
+  if (a->flags ? mb_gpu3d_exec_pipelines_start(&gl3d, a->ids, a->w, a->data, a->len)
+               : mb_gpu3d_exec_pipelines_create_batch(&gl3d, a->ids, a->w, a->data, a->len)) return 1;
   if (!a->data || a->len < 4 || a->len > MB_GPU3D_MAX_BATCH_BYTES || a->w > MB_GPU3D_MAX_BATCH_PIPELINES) return 0;
   size_t pos = 4;
   for (int i = 0; i < a->w; i++) {
@@ -402,7 +607,45 @@ static int gl3d_pipelines(const GL3DRequest *a) {
   return 0;
 }
 
-static int gl3d_run(const GL3DRequest *a) {
+#ifdef MB_GL3D_ASYNC
+// What the app's thread was told is compiling, told again once it is not.
+static int gl3d_note_started(const GL3DRequest *a) {
+  int n = a->op == G3_PIPE ? 1 : a->w;
+  if (n <= 0 || MB_GL3D_IS_ONE_THREAD()) return 1;
+  if (gl3d_started_n + (size_t)n > gl3d_started_cap) {
+    size_t cap = (gl3d_started_n + (size_t)n) * 2;
+    int32_t *more = (int32_t *)realloc(gl3d_started, cap * sizeof *more);
+    if (!more) {
+      // (never left waiting: gone, and failed)
+      for (int i = 0; i < n; i++) mb_gpu3d_exec_pipeline_destroy(&gl3d, a->op == G3_PIPE ? a->id : a->ids[i]);
+      return 0;
+    }
+    gl3d_started = more, gl3d_started_cap = cap;
+  }
+  for (int i = 0; i < n; i++) gl3d_started[gl3d_started_n++] = a->op == G3_PIPE ? a->id : a->ids[i];
+  return 1;
+}
+
+// The next of them that is done with, and how; 0: none. `*at` begins at 0. (ui gives no pipeline an id used before: what
+// is said of one is never taken for another.)
+static int32_t gl3d_next_done(size_t *at, int8_t *status) {
+  while (*at < gl3d_started_n) {
+    int32_t id = gl3d_started[*at];
+    int st = mb_gpu3d_exec_pipeline_status(&gl3d, id);
+    if (!st) {
+      (*at)++;
+      continue;
+    }
+    gl3d_started_n--;
+    memmove(gl3d_started + *at, gl3d_started + *at + 1, (gl3d_started_n - *at) * sizeof *gl3d_started);
+    *status = (int8_t)st;
+    return id;
+  }
+  return 0;
+}
+#endif
+
+static int gl3d_run(GL3DRequest *a) {
   EGLContext ctx = eglGetCurrentContext();
   if (!ctx || (gl3d.dev && ctx != gl3d_context)) return 0;
   GL3D_PEND_LOCK();
@@ -420,6 +663,8 @@ static int gl3d_run(const GL3DRequest *a) {
     gl3d_drop(a->op, a->id);
     return 1;
   }
+  // (as it is, and 2, for 0 is a call that was not made)
+  if (a->op == G3_STATUS) return 2 + (gl3d.dev ? mb_gpu3d_exec_pipeline_status(&gl3d, a->id) : -1);
   if (!gl3d.dev) {
     const mb_gpu3d_host_api *api = gl3d_api_load();
     if (!api || !mb_gpu3d_exec_init(&gl3d, api, MB_GPU3D_HOST_GLES3, eglGetCurrentDisplay(),
@@ -441,12 +686,18 @@ static int gl3d_run(const GL3DRequest *a) {
     case G3_SAMPLER:
       return mb_gpu3d_exec_sampler_create(&gl3d, a->id, a->wrap_s, a->wrap_t, a->mag, a->min_filter, a->cmp);
     case G3_PIPE:
-    case G3_BATCH: return gl3d_pipelines(a);
+    case G3_BATCH: {
+      int ok = gl3d_pipelines(a);
+#ifdef MB_GL3D_ASYNC
+      ok = ok && gl3d_note_started(a);
+#endif
+      return ok;
+    }
     case G3_PASS:
 #ifdef MB_GL3D_IMAGES
       mb_images_upload();
 #endif
-      return gl3d_pass(a->id, a->w, a->h, a->flags, a->data, a->len);
+      return gl3d_pass(a->id, a->w, a->h, a->flags, a->data, a->len, &a->waits);
     case G3_MEMORY: *(uint64_t *)a->out = mb_gpu3d_exec_rt_mem_bytes(&gl3d); return 1;
     case G3_COUNTS: {
       mb_gpu3d_live_counts c = mb_gpu3d_exec_live_counts(&gl3d);
@@ -477,13 +728,13 @@ static int gl3d_call(GL3DRequest a) {
     int sync_ok = MB_GL3D_SYNC(12, 0, &a, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
     gl3d_last_err = sync_ok ? 0 : 2;
     if (sync_ok && (a.op == G3_PIPE || a.op == G3_BATCH)) {
-      MB_GL3D_ASYNC_MARK_PIPES_READY(&a);
+      MB_GL3D_ASYNC_MARK_PIPES_STARTED(&a);
     }
     return sync_ok;
   }
 #endif
   int ok = MB_GL3D_SYNC(12, 0, &a, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
-  gl3d_last_err = ok ? 0 : (a.op == G3_CAPS ? 3 : 2);
+  gl3d_last_err = ok || a.waits ? 0 : (a.op == G3_CAPS ? 3 : 2);
   return ok;
 #else
 #ifdef MB_GL3D_IMAGES
@@ -493,7 +744,7 @@ static int gl3d_call(GL3DRequest a) {
   }
 #endif
   int ok = gl3d_run(&a);
-  gl3d_last_err = ok ? 0 : 2;
+  gl3d_last_err = ok || a.waits ? 0 : 2;
   return ok;
 #endif
 }
@@ -589,12 +840,11 @@ int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t l
 int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t n, const uint8_t *frame, int64_t len) {
   return gl3d_call((GL3DRequest){.op=G3_BATCH, .ids=ids, .w=n, .data=frame, .len=len});
 }
-// (no thread of its own yet: made before these return, or by the GL thread before the passes queued after it)
 int32_t mb_host_gpu3d_pipeline_start(int32_t id, const uint8_t *desc, int64_t len) {
-  return mb_host_gpu3d_pipeline_create(id, desc, len);
+  return gl3d_call((GL3DRequest){.op=G3_PIPE, .id=id, .data=desc, .len=len, .flags=1});
 }
 int32_t mb_host_gpu3d_pipelines_start(const int32_t *ids, int32_t n, const uint8_t *frame, int64_t len) {
-  return mb_host_gpu3d_pipelines_create(ids, n, frame, len);
+  return gl3d_call((GL3DRequest){.op=G3_BATCH, .ids=ids, .w=n, .data=frame, .len=len, .flags=1});
 }
 int32_t mb_host_gpu3d_pass_run(int32_t id, int32_t w, int32_t h, int32_t flags, const uint8_t *pass, int64_t len) {
   return gl3d_call((GL3DRequest){.op=G3_PASS, .id=id, .w=w, .h=h, .flags=flags, .data=pass, .len=len});
@@ -628,6 +878,10 @@ int32_t mb_host_gpu3d_pipeline_status(int32_t id) {
 #ifdef MB_GL3D_ASYNC
   if (!MB_GL3D_IS_ONE_THREAD()) return MB_GL3D_ASYNC_PIPE_STATUS(id);
 #endif
-  (void)id;
-  return 1;
+  // (nothing the app drew: the error of its last call stays)
+  int32_t err = gl3d_last_err;
+  int st = gl3d_api_load() ? gl3d_call((GL3DRequest){.op=G3_STATUS, .id=id}) : 1;
+  gl3d_last_err = err;
+  // (asked again in the next frame where the context could not be had)
+  return st ? st - 2 : 0;
 }

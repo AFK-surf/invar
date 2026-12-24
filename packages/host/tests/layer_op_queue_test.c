@@ -354,6 +354,11 @@ static void test_gpu3d_pipe_table(void) {
   assert(mb_gpu3d_pipe_finish(&t, 1, 2, 1) && !mb_gpu3d_pipe_finish(&t, 1, 2, -1));
   assert(mb_gpu3d_pipe_finish(&t, 2, 2, -1) && !mb_gpu3d_pipe_finish(&t, 2, 2, 1));
   assert(mb_gpu3d_pipe_get(&t, 1, 2) == 1 && mb_gpu3d_pipe_get(&t, 2, 2) == -1);
+  assert(!mb_gpu3d_pipe_any_pending(&t));
+  mb_gpu3d_pipe_set(&t, 3, 2, 0);
+  assert(mb_gpu3d_pipe_any_pending(&t));
+  mb_gpu3d_pipe_remove(&t, 3);
+  assert(!mb_gpu3d_pipe_any_pending(&t));
   mb_gpu3d_pipe_remove(&t, 1);
   assert(mb_gpu3d_pipe_get(&t, 1, 2) == -1 && mb_gpu3d_pipe_get(&t, 2, 2) == -1);
   assert(!mb_gpu3d_pipe_finish(&t, 1, 2, 1) && mb_gpu3d_pipe_get(&t, 1, 2) == -1);

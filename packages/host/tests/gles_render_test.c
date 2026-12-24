@@ -731,9 +731,26 @@ static void checked_use_program(GLuint p) {
 #define MB_GS_COVER_TIMED 1
 #define MB_GLES_TEST_HOOKS 1
 #ifdef MB_TEST_GPU3D
+#include <pthread.h>
 #include <stdatomic.h>
 static int sync3(int kind, int id, const void *request, ...);
 #define MB_GL3D_SYNC sync3
+static atomic_int wakes3;
+static void wake3(void) { atomic_fetch_add(&wakes3, 1); }
+#define MB_GL3D_WAKE wake3
+static int no_context3;  // 1: no second context. 2: one that no other thread can make current
+static pthread_t drawing3;
+static EGLContext create_context3(EGLDisplay d, EGLConfig c, EGLContext share, const EGLint *attrs) {
+  return no_context3 == 1 ? EGL_NO_CONTEXT : epoxy_eglCreateContext(d, c, share, attrs);
+}
+static EGLBoolean make_current3(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext c) {
+  if (no_context3 == 2 && c != EGL_NO_CONTEXT && !pthread_equal(pthread_self(), drawing3)) return EGL_FALSE;
+  return epoxy_eglMakeCurrent(d, draw, read, c);
+}
+#undef eglCreateContext
+#define eglCreateContext create_context3
+#undef eglMakeCurrent
+#define eglMakeCurrent make_current3
 #endif
 #include "gles_render.h"
 #ifdef MB_PROGS_AHEAD
@@ -5899,6 +5916,8 @@ int main(int argc, char **argv) {
   gl_setup();
 
 #ifdef MB_TEST_GPU3D
+  if (getenv("INVAR_TEST_GPU3D_EXIT")) return exit3(atoi(getenv("INVAR_TEST_GPU3D_EXIT")));
+  if (getenv("INVAR_TEST_GPU3D_COST")) return cost3(atoi(getenv("INVAR_TEST_GPU3D_COST")));
   if (getenv("INVAR_TEST_GPU3D")) return test_gpu3d(dpy, cfg, ctx, ctx_attrs);
 #endif
 

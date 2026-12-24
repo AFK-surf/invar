@@ -590,13 +590,15 @@ static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r
 static int32_t gl3d_async_submit(const void *req_ptr, int32_t *err_out);
 static int32_t gl3d_async_take_failures(int32_t *out_pairs, int32_t max_pairs);
 static int32_t gl3d_async_pipe_status(int32_t id);
-static void gl3d_async_mark_pipes_ready(const void *req_ptr);
+static void gl3d_async_mark_pipes_started(const void *req_ptr);
+static void gl3d_aside_wake(void);
+#define MB_GL3D_WAKE gl3d_aside_wake
 #define MB_GL3D_ASYNC 1
 #define MB_GL3D_IS_ONE_THREAD() (one_thread)
 #define MB_GL3D_ASYNC_SUBMIT gl3d_async_submit
 #define MB_GL3D_ASYNC_TAKE_FAILS gl3d_async_take_failures
 #define MB_GL3D_ASYNC_PIPE_STATUS gl3d_async_pipe_status
-#define MB_GL3D_ASYNC_MARK_PIPES_READY gl3d_async_mark_pipes_ready
+#define MB_GL3D_ASYNC_MARK_PIPES_STARTED gl3d_async_mark_pipes_started
 void mb_images_upload(void);
 #define MB_GL3D_IMAGES 1
 #define MB_GL3D_IMAGE_DIMS image_gl_dims
@@ -688,12 +690,11 @@ static double ahead_ms(void) {
   return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
 }
 
-static void *progs_ahead_run(void *arg) {
+static void progs_ahead_run(void *arg) {
   ahead_job j = *(ahead_job *)arg;
-  free(arg);
   // (the surface gone, or the context made anew, before this thread ran: no context made for programs not wanted, the
   // one it would share perhaps destroyed by now)
-  if (!gl_progs_ahead_live(j.gen)) return NULL;
+  if (!gl_progs_ahead_live(j.gen)) return;
   // (behind the app's and the GL thread's: what it makes is wanted soon, not before the next frame)
   setpriority(PRIO_PROCESS, 0, 10);
   double t0 = ahead_ms();
@@ -702,13 +703,13 @@ static void *progs_ahead_run(void *arg) {
   EGLint n = 0;
   if (!aegl.choose_config(j.dpy, pick, &cfg, 1, &n) || n < 1) {
     LOG("programs ahead: no config (0x%x)", aegl.get_error());
-    return NULL;
+    return;
   }
   const EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
   EGLContext ctx = aegl.create_context(j.dpy, cfg, j.share, attrs);
   if (ctx == EGL_NO_CONTEXT) {
     LOG("programs ahead: no context (0x%x)", aegl.get_error());
-    return NULL;
+    return;
   }
   EGLSurface surf = EGL_NO_SURFACE;
   if (!aegl.make_current(j.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
@@ -719,7 +720,7 @@ static void *progs_ahead_run(void *arg) {
       if (surf != EGL_NO_SURFACE) aegl.destroy_surface(j.dpy, surf);
       aegl.destroy_context(j.dpy, ctx);
       aegl.release_thread();
-      return NULL;
+      return;
     }
   }
   int made = gl_progs_ahead(j.gen);
@@ -728,7 +729,11 @@ static void *progs_ahead_run(void *arg) {
   aegl.destroy_context(j.dpy, ctx);
   aegl.release_thread();
   LOG("programs ahead: %d made in %.0f ms", made, ahead_ms() - t0);
-  return NULL;
+}
+
+static void progs_ahead_stop(void *arg) {
+  (void)arg;
+  gl_progs_ahead_fence();
 }
 
 // (GL thread, the surface's context current: its first frame drawn)
@@ -745,12 +750,7 @@ static void progs_ahead_start(unsigned gen) {
     free(j);
     return;
   }
-  pthread_t t;
-  pthread_attr_t at;
-  pthread_attr_init(&at);
-  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-  if (pthread_create(&t, &at, progs_ahead_run, j) != 0) free(j);
-  pthread_attr_destroy(&at);
+  if (!gl_aside_start(progs_ahead_run, progs_ahead_stop, j)) free(j);
 }
 #endif
 
@@ -808,6 +808,30 @@ static int app_in_frame;
 static int gl_ops_only_frame;
 static int fm_last_pub_had_3d;
 static atomic_int gl_max_tex_cached;
+// (any thread) a pipeline ended compiling: the GL thread is to be asked which, by the next frame that wants to know
+static atomic_int gl3d_aside_done;
+
+static void gl3d_aside_wake(void) {
+  atomic_store(&gl3d_aside_done, 1);
+  mb_host_wake_now();
+}
+
+static int gl3d_pass_pending(void *ctx, int kind, int32_t id) {
+  if (kind == MB_GPU3D_SCAN_PIPELINE && mb_gpu3d_pipe_get(&gpu3d_pipes, id, app_ctx_gen) == 0) *(int *)ctx = 1;
+  return 1;
+}
+
+// (under layer_op_mu) Whether a pass only waits for a pipeline still being compiled: it is refused with no error, for
+// the GL thread would come to it before the pipeline, and ui keeps it. (What is wrong with one the GL thread finds as it
+// draws it, and says then, as of any pass.)
+static int gl3d_pass_waits(const GL3DRequest *a) {
+  int found = 0;
+  if (!mb_gpu3d_pipe_any_pending(&gpu3d_pipes)) return 0;
+  int depth = a->flags & MB_GPU3D_TARGET_DEPTH ? MB_GPU3D_FMT_DEPTH24_STENCIL8 : MB_GPU3D_FMT_NONE;
+  int fine = mb_gpu3d_pass_scan(a->data, a->len, a->w, a->h, depth, a->flags & MB_GPU3D_TARGET_MSAA_4X ? 4 : 1,
+                                MB_LAYER_TEX + a->id, NULL, gl3d_pass_pending, &found);
+  return fine && found;
+}
 
 static int gl3d_op_to_layer_kind(GL3DOp op) {
   switch (op) {
@@ -921,6 +945,11 @@ static int32_t gl3d_async_submit(const void *req_ptr, int32_t *err_out) {
     st = mb_layer_op_reset_adopt_gen(&layer_ops, &app_ctx_gen, fm_published_layer_seq);
     mb_gpu3d_pipe_clear(&gpu3d_pipes);
   } else {
+    if (a->op == G3_PASS && gl3d_pass_waits(a)) {
+      pthread_mutex_unlock(&layer_op_mu);
+      if (err_out) *err_out = 0;
+      return 0;
+    }
     int is_work = mb_layer_op_is_3d_work(kind);
     int was_has_work = is_work ? mb_layer_op_has_work_after(&layer_ops, fm_published_layer_seq) : 1;
     uint64_t expect_gen = mb_layer_op_is_g3d_drop_or_reset(kind) ? 0 : app_ctx_gen;
@@ -971,24 +1000,37 @@ static int32_t gl3d_async_take_failures(int32_t *out_pairs, int32_t max_pairs) {
 }
 
 static int32_t gl3d_async_pipe_status(int32_t id) {
+  int need_wake = 0;
   pthread_mutex_lock(&layer_op_mu);
   int32_t st = mb_gpu3d_pipe_get(&gpu3d_pipes, id, app_ctx_gen);
+  if (st == 0 && atomic_exchange(&gl3d_aside_done, 0)) {
+    int was_has_work = mb_layer_op_has_work_after(&layer_ops, fm_published_layer_seq);
+    MBG3dOpMeta none = {0};
+    int put = mb_layer_op_push_g3d(&layer_ops, MB_LAYER_OP_G3_POLL, 0, &none, NULL, NULL, 0, app_ctx_gen,
+                                   fm_published_layer_seq);
+    // (no room: asked for again in the next frame)
+    if (put == MB_LAYER_OP_FULL) atomic_store(&gl3d_aside_done, 1);
+    need_wake = put == MB_LAYER_OP_FULL || (put == MB_LAYER_OP_OK && !was_has_work && !app_in_frame);
+  }
   pthread_mutex_unlock(&layer_op_mu);
+  if (need_wake) mb_host_request_frame();
   return st;
 }
 
-static void gl3d_async_mark_pipes_ready(const void *req_ptr) {
+static void gl3d_async_mark_pipes_started(const void *req_ptr) {
   const GL3DRequest *a = (const GL3DRequest *)req_ptr;
   if (!a) return;
   pthread_mutex_lock(&layer_op_mu);
   if (a->op == G3_PIPE) {
-    mb_gpu3d_pipe_set(&gpu3d_pipes, a->id, app_ctx_gen, 1);
+    mb_gpu3d_pipe_set(&gpu3d_pipes, a->id, app_ctx_gen, 0);
   } else if (a->op == G3_BATCH && a->ids) {
     for (int i = 0; i < a->w; ++i) {
-      if (a->ids[i] > 0) mb_gpu3d_pipe_set(&gpu3d_pipes, a->ids[i], app_ctx_gen, 1);
+      if (a->ids[i] > 0) mb_gpu3d_pipe_set(&gpu3d_pipes, a->ids[i], app_ctx_gen, 0);
     }
   }
   pthread_mutex_unlock(&layer_op_mu);
+  // (it may have ended before it was in the table)
+  atomic_store(&gl3d_aside_done, 1);
 }
 
 static void discard_context_layer_ops_keep_gen(void) {
@@ -1062,9 +1104,13 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
   int32_t *lost_layers = NULL;
   size_t lost_n = 0, lost_cap = 0;
   int has_3d_fail = 0;
-  int has_pipe_done = 0;
+  int has_pipe_done = 0, asked_pipes = 0;
   for (size_t i = 0; i < n; ++i) {
     MBLayerOp *op = &ops[i];
+    if (op->kind == MB_LAYER_OP_G3_POLL) {
+      asked_pipes = 1;
+      continue;
+    }
     if (op->kind == MB_LAYER_OP_DESTROY) {
       gl_layer_destroy(op->id);
       continue;
@@ -1141,7 +1187,9 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
         if (fevts_n < fevts_cap) fevts[fevts_n++] = ev;
       } else if (op->kind == MB_LAYER_OP_G3_PIPE) {
         // Pipelines report exclusively via pipeline_status (-1 failed, 1 ready), never by that event.
-        MBG3dFailEvt ev = {.op = 3, .status = r ? 1 : -1, .id = op->id, .ctx_gen = op->ctx_gen};
+        asked_pipes = 1;
+        if (r) continue;
+        MBG3dFailEvt ev = {.op = 3, .status = -1, .id = op->id, .ctx_gen = op->ctx_gen};
         if (fevts_n == fevts_cap) {
           size_t nc = fevts_cap ? fevts_cap * 2 : 16;
           MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
@@ -1149,8 +1197,8 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
         }
         if (fevts_n < fevts_cap) fevts[fevts_n++] = ev;
       } else if (op->kind == MB_LAYER_OP_G3_BATCH) {
-        int cnt = req.w;
-        int8_t pst = r ? 1 : -1;
+        asked_pipes = 1;
+        int cnt = r ? 0 : req.w;
         for (int k = 0; k < cnt; ++k) {
           int32_t pid = req.ids ? req.ids[k] : 0;
           if (pid <= 0) continue;
@@ -1160,7 +1208,7 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
             if (g) { fevts = g; fevts_cap = nc; }
             else break;
           }
-          fevts[fevts_n++] = (MBG3dFailEvt){.op = 3, .status = pst, .id = pid, .ctx_gen = op->ctx_gen};
+          fevts[fevts_n++] = (MBG3dFailEvt){.op = 3, .status = -1, .id = pid, .ctx_gen = op->ctx_gen};
         }
       } else if (!r) {
         if (op->kind == MB_LAYER_OP_G3_PASS) {
@@ -1189,6 +1237,24 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
       flush_text_on_render = 0;
     }
     if (!gl_layer_render(op->id, op->pw, op->ph, op->scale, op->inst_copy, op->count) || encode_missing) ok = 0;
+  }
+  // Those that ended compiling since (one not aside has already), each once.
+  size_t at = 0;
+  int8_t done_st = 0;
+  while (asked_pipes) {
+    if (fevts_n == fevts_cap) {
+      size_t nc = fevts_cap ? fevts_cap * 2 : 16;
+      MBG3dFailEvt *g = (MBG3dFailEvt *)realloc(fevts, nc * sizeof *g);
+      if (g) { fevts = g; fevts_cap = nc; }
+      else {
+        // (none is taken off the list that the app is not told of)
+        atomic_store(&gl3d_aside_done, 1);
+        break;
+      }
+    }
+    int32_t id = gl3d_next_done(&at, &done_st);
+    if (!id) break;
+    fevts[fevts_n++] = (MBG3dFailEvt){.op = 3, .status = done_st, .id = id};
   }
   pthread_mutex_lock(&layer_op_mu);
   uint64_t cur_gen = layer_ops.ctx_gen;
@@ -2008,7 +2074,7 @@ static int32_t gl_sync_run_args(int kind, int id, const void *in, int32_t count,
                                 int32_t w, int32_t h, int32_t x, int32_t y,
                                 double r, double g, double b, double scale, void *out) {
   switch (kind) {
-    case 12: return gl3d_run((const GL3DRequest *)in);
+    case 12: return gl3d_run((GL3DRequest *)in);
     case 1: return gles_drawn_pixels(x, y, w, h, out);
     case 2: {
       // Only inline one-thread mode calls MBText.flush() here; two-thread mode snapshots and
@@ -3485,6 +3551,7 @@ int32_t mb_host_bench_mode(void) {
 }
 
 void mb_host_exit(int32_t code) {
+  gl_aside_end();
   JNIEnv *env = env_();
   (*env)->CallStaticVoidMethod(env, host_cls, m_exit, code);
 }

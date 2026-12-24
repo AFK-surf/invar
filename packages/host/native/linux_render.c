@@ -684,6 +684,8 @@ int mb_render_init_offscreen(double w, double h, double scale) {
   return 1;
 }
 
+void mb_render_end_asides(void) { gl_aside_end(); }
+
 void mb_render_draw_timed(const float *inst, int32_t count, double r, double g, double b, double *out) {
   double t0 = mb_host_now();
   mb_host_present((float *)inst, count, r, g, b);

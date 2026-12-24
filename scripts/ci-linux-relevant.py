@@ -111,6 +111,7 @@ LINUX_NATIVE_EXTRA = (
 # headers on its include path, the script that builds and runs it and the CI that decides the skip.
 GLES_RENDER = (
     "packages/host/native/gpu3d_exec.h",
+    "packages/host/native/gl_aside.h",
     "packages/host/tests/gles_*",
     "packages/host/native/gles_*",
     "packages/host/native/linux_render.c",

@@ -4374,6 +4374,7 @@ void mb_host_exit(int32_t code) {
   roles_on_quit();
   linux_display_watch_cleanup();
   if (code == 0) update_on_quit();
+  mb_render_end_asides();
   exit(code);
 }
 

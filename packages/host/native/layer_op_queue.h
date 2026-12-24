@@ -49,14 +49,15 @@ enum {
   MB_LAYER_OP_SHADER_RUN = 14,   // a custom shader into layer `id`
   MB_LAYER_OP_MESH = 15,         // a mesh batch into layer `id`
   MB_LAYER_OP_SHADER_DROP = 16,  // shader `id` let go
+  MB_LAYER_OP_G3_POLL = 17,      // which pipelines are no longer compiling
 };
 
 static inline int mb_layer_op_is_3d_work(int kind) {
-  return kind >= MB_LAYER_OP_G3_BUFFER && kind <= MB_LAYER_OP_G3_PASS;
+  return (kind >= MB_LAYER_OP_G3_BUFFER && kind <= MB_LAYER_OP_G3_PASS) || kind == MB_LAYER_OP_G3_POLL;
 }
 
 static inline int mb_layer_op_is_3d(int kind) {
-  return kind >= MB_LAYER_OP_G3_BUFFER && kind <= MB_LAYER_OP_G3_RESET;
+  return (kind >= MB_LAYER_OP_G3_BUFFER && kind <= MB_LAYER_OP_G3_RESET) || kind == MB_LAYER_OP_G3_POLL;
 }
 
 // A 2D shader's or mesh's write into a layer, sampling others.
@@ -897,6 +898,13 @@ static inline void mb_gpu3d_pipe_remove(MBGpu3dPipeTable *t, int32_t id) {
     }
     idx = (idx + 1u) & mask;
   }
+}
+
+static inline int mb_gpu3d_pipe_any_pending(const MBGpu3dPipeTable *t) {
+  for (size_t i = 0; i < t->cap; ++i) {
+    if (t->slots[i].state == 1 && t->slots[i].status == 0) return 1;
+  }
+  return 0;
 }
 
 static inline void mb_gpu3d_pipe_clear(MBGpu3dPipeTable *t) {

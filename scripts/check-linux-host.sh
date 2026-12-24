@@ -248,6 +248,12 @@ fi
     LP_NUM_THREADS="${INVAR_GLES_LP_NUM_THREADS:-${LP_NUM_THREADS:-1}}"
     "$OUT_DIR/gles_render_test")
   INVAR_TEST_GPU3D=1 "${GLES_RUN[@]}"
+  # A process that exits while a 3D pipeline is compiled on another thread waits for the driver (gl_aside.h), whose own
+  # exit handler takes its compiler down: at 12 moments of a compile.
+  if ! seq 5000 5000 60000 | xargs -P "$GLES_SHARDS" -I{} env INVAR_TEST_GPU3D_EXIT={} "${GLES_RUN[@]}"; then
+    echo "ERROR: gles_render_test: a process that exited while a 3D pipeline compiled did not end well" >&2
+    exit 1
+  fi
   # (a count of parts the program cannot make refused before any is started)
   if ! "$OUT_DIR/gles_render_test" --list-parts="$GLES_SHARDS" > /dev/null; then
     echo "ERROR: INVAR_GLES_TEST_SHARDS=$GLES_SHARDS: gles_render_test cannot run in that many parts" >&2

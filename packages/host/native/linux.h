@@ -37,6 +37,8 @@ extern mb_callbacks mb_cb;
 // ---- the renderer (linux_render.c), in the GtkGLArea's context: only while it renders (a frame) ----
 // the context's GL made ready (its programs, atlases); again for a new context, whose textures the images make again
 void mb_render_setup(void);
+// Ends the threads the renderer compiles on (gl_aside.h): before exit
+void mb_render_end_asides(void);
 // what the frame is drawn into: the framebuffer bound, pw × ph pixels, w × h points at `scale`
 void mb_render_target(int pw, int ph, double w, double h, double scale);
 void mb_render_present(const float *inst, int32_t count, double r, double g, double b);

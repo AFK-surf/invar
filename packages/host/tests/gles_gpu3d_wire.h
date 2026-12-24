@@ -1,9 +1,11 @@
 // Run in a separate process with the renderer fixture and the locked gpu host ABI.
 #include <pion_gpu_host.h>
 
+// (ends at once: `exit` would wait for a compile this test itself holds)
 #define REQUIRE3(expr) do { if (!(expr)) { \
   fprintf(stderr, "GLES3 line %d: %s (GL error %#x)\n", __LINE__, #expr, glGetError()); \
-  exit(1); \
+  fflush(stdout); \
+  _Exit(1); \
 } } while (0)
 
 enum { SIDE3 = 32, BYTES3 = SIDE3 * SIDE3 * 4 };
@@ -22,7 +24,7 @@ static void str3(Wire3 *b, const char *s) {
 }
 
 enum { BANDS3 = 1, GREEN3, COPY3, NEAR3, FAR3, HALF3 };
-static void pipe3(int id) {
+static void desc3(Wire3 *b, int id) {
   int depth = id == NEAR3 || id == FAR3;
   char vs[512], fs[512];
   snprintf(vs, sizeof vs, "#version 300 es\nlayout(location=0) in vec2 pos; out vec2 uv;\n"
@@ -32,19 +34,23 @@ static void pipe3(int id) {
            "void main(){col=%s;}", id == COPY3 ? "uniform sampler2D u_tex;" : "",
            id == COPY3 ? "texture(u_tex,uv)" : id == GREEN3 || id == FAR3 ? "vec4(0,1,0,1)" :
            "uv.y<.5 ? vec4(1,0,0,1) : vec4(0,0,1,1)");
-  Wire3 b = {0};
-  str3(&b, vs);
-  str3(&b, fs);
-  INTS3(&b, 0,0,0, 0,id == COPY3);
+  str3(b, vs);
+  str3(b, fs);
+  INTS3(b, 0,0,0, 0,id == COPY3);
   if (id == COPY3) {
-    INTS3(&b, 0,0);
-    str3(&b, "u_tex");
+    INTS3(b, 0,0);
+    str3(b, "u_tex");
   }
-  INTS3(&b, 8,1,0,1,0, id == HALF3 ? 3 : 0,depth,depth ? 4 : 1,0,0,0,depth,depth,2,0,1,0,0,1,0,0);
+  INTS3(b, 8,1,0,1,0, id == HALF3 ? 3 : 0,depth,depth ? 4 : 1,0,0,0,depth,depth,2,0,1,0,0,1,0,0);
+}
+
+static void pipe3(int id) {
+  Wire3 b = {0};
+  desc3(&b, id);
   REQUIRE3(mb_host_gpu3d_pipeline_create(id, b.bytes, b.n));
 }
 
-static void pass3(int layer, int pipe, int source) {
+static int try_pass3(int layer, int pipe, int source) {
   int depth = pipe == NEAR3, keep = pipe == GREEN3;
   int flags = depth ? MB_GPU3D_TARGET_DEPTH | MB_GPU3D_TARGET_MSAA_4X :
               pipe == HALF3 ? MB_GPU3D_TARGET_FLOAT16 | MB_GPU3D_TARGET_MIPMAPS : 0;
@@ -55,7 +61,11 @@ static void pass3(int layer, int pipe, int source) {
     if (source) INTS3(&b, 0,0,MB_LAYER_TEX+source,1);
     INTS3(&b, keep,0,0,4,4);
   }
-  REQUIRE3(mb_host_gpu3d_pass_run(layer, SIDE3, SIDE3, flags, b.bytes, b.n));
+  return mb_host_gpu3d_pass_run(layer, SIDE3, SIDE3, flags, b.bytes, b.n);
+}
+
+static void pass3(int layer, int pipe, int source) {
+  REQUIRE3(try_pass3(layer, pipe, source));
 #ifdef MB_GLES_RENDER
   REQUIRE3(gl_layer_find(layer)->top_down);
 #endif
