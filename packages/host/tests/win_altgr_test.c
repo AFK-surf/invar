@@ -1,0 +1,303 @@
+// AltGr typing on Windows (win_altgr.h): what a key with it says to the app, on layouts said here and, on Windows, on
+// the system's own and with keys sent through the system.
+//   cc -std=c99 -Wall -Wextra -Werror -Ipackages/host/native packages/host/tests/win_altgr_test.c -o target/win_altgr_test
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include <windows.h>
+#pragma comment(lib, "user32.lib")
+#endif
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "win_altgr.h"
+
+static int failed;
+#define CHECK(c)                                                       \
+  do {                                                                 \
+    if (!(c)) {                                                        \
+      fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);     \
+      failed = 1;                                                      \
+    }                                                                  \
+  } while (0)
+
+enum { SHIFT = 1, CTRL = 2, ALT = 4, WIN = 8 };
+
+// A key as the host has it: the layout asked only where AltGr may be held, then what it says.
+static MbWinKeySay say(uint32_t vk, int mods, int ralt, uint32_t layout_types, int field) {
+  uint32_t base = vk >= 'A' && vk <= 'Z' ? vk + 32 : vk >= '0' && vk <= '9' ? vk : 0;
+  return mb_win_key_say(vk, mods, mb_win_altgr_asks(mods, ralt) ? layout_types : 0, base, field);
+}
+static int is(MbWinKeySay s, int code, int mods, int paste) { return s.code == code && s.mods == mods && s.paste == paste; }
+
+static void rules(void) {
+  static const struct { uint32_t vk, types; } typed[] = {
+    {'B', '{'}, {'V', '@'}, {'X', '#'},                          // Czech
+    {'A', 0x105}, {'C', 0x107}, {'X', 0x17A}, {'V', '@'},        // Polish (V: none there; a layout that types one)
+    {'Q', '@'}, {'E', 0x20AC},                                   // German
+  };
+  for (size_t i = 0; i < sizeof typed / sizeof typed[0]; i++) {
+    uint32_t vk = typed[i].vk, c = typed[i].types;
+    CHECK(is(say(vk, CTRL | ALT, 1, c, 1), 0, 0, 0));                            // a field: its WM_CHAR alone
+    CHECK(is(say(vk, CTRL | ALT, 1, c, 0), 1000 + (int)c, 0, 0));                // none: the character typed
+    CHECK(is(say(vk, CTRL | ALT | SHIFT, 1, c, 1), 0, SHIFT, 0));
+    CHECK(is(say(vk, CTRL | ALT | SHIFT, 1, c, 0), 1000 + (int)c, SHIFT, 0));
+  }
+  // left Ctrl and left Alt: a shortcut, whatever the layout types with them
+  CHECK(is(say('B', CTRL | ALT, 0, '{', 1), 1000 + 'b', CTRL | ALT, 0));
+  CHECK(is(say('Q', CTRL | ALT, 0, '@', 0), 1000 + 'q', CTRL | ALT, 0));
+  // a US layout: the right Alt with Ctrl types nothing, a shortcut; so is AltGr with a key it types nothing with
+  CHECK(is(say('B', CTRL | ALT, 1, 0, 1), 1000 + 'b', CTRL | ALT, 0));
+  CHECK(is(say('B', CTRL | ALT | SHIFT, 1, 0, 1), 1000 + 'b', CTRL | ALT | SHIFT, 0));
+  // Win held too: no typing
+  CHECK(is(say('Q', CTRL | ALT | WIN, 1, '@', 1), 1000 + 'q', CTRL | ALT | WIN, 0));
+  // Ctrl's own, as ever
+  CHECK(is(say('A', CTRL, 0, 0, 1), 12, CTRL, 0));
+  CHECK(is(say('C', CTRL, 0, 0, 1), 13, CTRL, 0));
+  CHECK(is(say('X', CTRL, 0, 0, 1), 14, CTRL, 0));
+  CHECK(is(say('V', CTRL, 0, 0, 1), 0, CTRL, 1));
+  CHECK(is(say('Z', CTRL | SHIFT, 0, 0, 1), 1000 + 'z', CTRL | SHIFT, 0));
+  CHECK(is(say('B', 0, 0, 0, 0), 0, 0, 0));
+  // an input method's key (VK_PROCESSKEY), an arrow: nothing here
+  CHECK(is(say(0xE5, CTRL | ALT, 1, 0, 1), 0, CTRL | ALT, 0));
+  CHECK(is(say(0x25, CTRL | ALT, 1, 0, 1), 0, CTRL | ALT, 0));
+}
+
+static void chars(void) {
+  const uint16_t brace[] = {'{'}, dead[] = {'~', '~'}, ctrl[] = {2}, del[] = {0x7F}, pair[] = {0xD83D, 0xDE00}, half[] = {0xDE00};
+  CHECK(mb_win_typed_char(brace, 1) == '{');
+  CHECK(mb_win_typed_char(brace, 0) == 0);
+  CHECK(mb_win_typed_char(dead, -1) == '~');  // a dead key types too: no shortcut
+  CHECK(mb_win_typed_char(dead, 2) == '~');
+  CHECK(mb_win_typed_char(ctrl, 1) == 0);     // Ctrl+B's control character is no typing
+  CHECK(mb_win_typed_char(del, 1) == 0);
+  CHECK(mb_win_typed_char(pair, 2) == 0x1F600);
+  CHECK(mb_win_typed_char(pair, 1) == 0);
+  CHECK(mb_win_typed_char(half, 1) == 0);
+}
+
+static void told(void) {
+  // AltGr once its Alt is down, and as the system lets go of it: its Ctrl first. No Ctrl or Alt told.
+  CHECK(mb_win_mods_told(CTRL | ALT, 1, 0, 0, 1, 1) == 0);
+  CHECK(mb_win_mods_told(CTRL | ALT | SHIFT, 1, 0, 0, 1, 1) == SHIFT);
+  CHECK(mb_win_mods_told(ALT, 0, 0, 0, 1, 1) == 0);
+  // a layout with none: both as they are
+  CHECK(mb_win_mods_told(CTRL | ALT, 1, 0, 0, 1, 0) == (CTRL | ALT));
+  // the left two, on a layout with AltGr; a Ctrl or an Alt beside AltGr
+  CHECK(mb_win_mods_told(CTRL, 1, 0, 0, 0, 1) == CTRL);
+  CHECK(mb_win_mods_told(CTRL | ALT, 1, 0, 1, 0, 1) == (CTRL | ALT));
+  CHECK(mb_win_mods_told(CTRL | ALT, 1, 1, 0, 1, 1) == CTRL);
+  CHECK(mb_win_mods_told(CTRL | ALT, 1, 0, 1, 1, 1) == ALT);
+}
+
+#ifdef _WIN32
+static HKL layout(const wchar_t *id, WORD lang) {
+  HKL h = LoadKeyboardLayoutW(id, KLF_NOTELLSHELL);
+  if (!h || LOWORD((DWORD_PTR)h) != lang) {
+    fprintf(stderr, "FAIL layout %ls not loaded (%p)\n", id, (void *)h);
+    failed = 1;
+    return NULL;
+  }
+  return h;
+}
+
+static uint32_t altgr_on(HKL h, UINT vk, int shift) {
+  BYTE keys[256] = {0};
+  mb_win_altgr_keys(keys);
+  if (shift) keys[VK_SHIFT] = keys[VK_LSHIFT] = 0x80;
+  return mb_win_layout_char(h, vk, keys);
+}
+
+static void layouts(HKL cz, HKL pl, HKL de, HKL us) {
+  if (cz) {
+    CHECK(mb_win_layout_has_altgr(cz));
+    CHECK(altgr_on(cz, 'B', 0) == '{');
+  }
+  if (pl) {
+    CHECK(mb_win_layout_has_altgr(pl));
+    CHECK(altgr_on(pl, 'A', 0) == 0x105 && altgr_on(pl, 'C', 0) == 0x107 && altgr_on(pl, 'X', 0) == 0x17A);
+    CHECK(altgr_on(pl, 'A', 1) == 0x105);  // (lower case, Shift said beside it)
+    CHECK(altgr_on(pl, 'V', 0) == 0);
+  }
+  if (de) {
+    CHECK(altgr_on(de, 'Q', 0) == '@' && altgr_on(de, 'E', 0) == 0x20AC);
+    CHECK(altgr_on(de, 'B', 0) == 0);
+    // a dead key waiting for its letter still waits once the layout was asked: ^, asked, a gives â
+    BYTE none[256] = {0};
+    WCHAR u[8];
+    CHECK(ToUnicodeEx(VK_OEM_5, 0, none, u, 8, 0, de) == -1);
+    CHECK(mb_win_layout_has_altgr(de) && altgr_on(de, 'Q', 0));
+    CHECK(ToUnicodeEx('A', 0, none, u, 8, 0, de) == 1 && u[0] == 0xE2);
+  }
+  if (us) {
+    CHECK(!mb_win_layout_has_altgr(us));
+    for (UINT vk = 'A'; vk <= 'Z'; vk++) CHECK(altgr_on(us, vk, 0) == 0);
+  }
+}
+
+// ---- keys sent through the system to a window that takes them as the host does ----
+
+static int32_t told_of[32];
+static int told_n, alt_at, keys_n, chars_n, ups_n;  // (alt_at: the first told as an Alt went down, or later)
+static MbWinKeySay last_say;
+static WCHAR last_char;
+
+static int32_t held(void) {
+  return (GetKeyState(VK_SHIFT) < 0 ? SHIFT : 0) | (GetKeyState(VK_CONTROL) < 0 ? CTRL : 0) | (GetKeyState(VK_MENU) < 0 ? ALT : 0);
+}
+
+static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  int down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN, up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+  ups_n += up;
+  if ((down || up) && (wp == VK_CONTROL || wp == VK_MENU || wp == VK_SHIFT)) {
+    if (down && wp == VK_MENU && alt_at < 0) alt_at = told_n;
+    if (told_n < 32) told_of[told_n++] = mb_win_mods_told_now(held());
+    return 0;
+  }
+  if (down) {
+    int32_t mods = held();
+    last_say = mb_win_key_say((uint32_t)wp, mods, mb_win_altgr_char((UINT)wp, mods), wp >= 'A' && wp <= 'Z' ? (uint32_t)wp + 32 : 0, 1);
+    keys_n++;
+    return 0;
+  }
+  if (msg == WM_CHAR && wp >= 32) {
+    last_char = (WCHAR)wp;
+    chars_n++;
+    return 0;
+  }
+  return DefWindowProcW(h, msg, wp, lp);
+}
+
+static void send_half(const WORD *vks, int n, int up) {
+  INPUT in[8];
+  memset(in, 0, sizeof in);
+  for (int i = 0; i < n; i++) {
+    WORD vk = vks[up ? n - 1 - i : i];
+    in[i].type = INPUT_KEYBOARD;
+    in[i].ki.wVk = vk;
+    in[i].ki.wScan = (WORD)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+    in[i].ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (vk == VK_RMENU || vk == VK_RCONTROL ? KEYEVENTF_EXTENDEDKEY : 0);
+  }
+  CHECK(SendInput((UINT)n, in, sizeof(INPUT)) == (UINT)n);
+}
+
+static void pump(int ups) {
+  // (till that many are up, and a moment more for what comes with the last)
+  ULONGLONG until = GetTickCount64() + 2000;
+  for (int quiet = 0; quiet < 3 && GetTickCount64() < until; quiet = ups_n >= ups ? quiet + 1 : 0) {
+    MSG m;
+    while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&m);
+      DispatchMessageW(&m);
+    }
+    MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
+  }
+}
+
+// The keys pressed in order and let go of in the other: all before the window sees the first, or `held` a while.
+static void send_keys(const WORD *vks, int n, int held_down) {
+  told_n = keys_n = chars_n = ups_n = 0;
+  alt_at = -1;
+  memset(&last_say, 0, sizeof last_say);
+  last_char = 0;
+  send_half(vks, n, 0);
+  if (held_down) pump(0);
+  send_half(vks, n, 1);
+  pump(n);
+}
+
+static int32_t told_from(int at) {
+  int32_t all = 0;
+  for (int i = at < 0 ? 0 : at; i < told_n; i++) all |= told_of[i];
+  return all & (CTRL | ALT);
+}
+
+static void print_keys(const char *what) {
+  fprintf(stderr, "%s: keys %d (code %d, mods %d, paste %d), chars %d (last %04x), held %d, Alt down at %d, told", what, keys_n,
+          (int)last_say.code, (int)last_say.mods, last_say.paste, chars_n, (unsigned)last_char, (int)held(), alt_at);
+  for (int i = 0; i < told_n; i++) fprintf(stderr, " %d", (int)told_of[i]);
+  fprintf(stderr, "\n");
+}
+
+// AltGr with a key that types: its character once and no shortcut; from its Alt's going down on no Ctrl or Alt told, the
+// Ctrl let go of before it included, and none left at the end. (How many are told is the system's: turning to another
+// layout, it lets go of a Ctrl of its own.)
+static void altgr_types(const char *what, WORD vk, WCHAR c, int held_down) {
+  const WORD vks[] = {VK_RMENU, vk};
+  send_keys(vks, 2, held_down);
+  int ok = keys_n == 1 && last_say.code == 0 && !last_say.paste && last_say.mods == 0 && chars_n == 1 && last_char == c &&
+           alt_at >= 0 && !told_from(alt_at) && told_n > 0 && told_of[told_n - 1] == 0 && held() == 0;
+  if (!ok) print_keys(what);
+  CHECK(ok);
+}
+
+// Ctrl, an Alt and B that are no AltGr: the app's shortcut.
+static void ctrl_alt_b(const char *what, WORD alt) {
+  const WORD vks[] = {VK_LCONTROL, alt, 'B'};
+  send_keys(vks, 3, 0);
+  int ok = told_from(0) == (CTRL | ALT) && keys_n == 1 && last_say.code == 1000 + 'b' && last_say.mods == (CTRL | ALT) &&
+           chars_n == 0 && held() == 0;
+  if (!ok) print_keys(what);
+  CHECK(ok);
+}
+
+static void sent(HKL cz, HKL pl, HKL de, HKL us) {
+  WNDCLASSW wc = {0};
+  wc.lpfnWndProc = proc;
+  wc.hInstance = GetModuleHandleW(NULL);
+  wc.lpszClassName = L"invar.altgr.test";
+  RegisterClassW(&wc);
+  HWND h = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"altgr", WS_POPUP | WS_VISIBLE, 10, 10, 80, 60, NULL, NULL, wc.hInstance, NULL);
+  SetForegroundWindow(h);
+  SetFocus(h);
+  if (!h || GetForegroundWindow() != h || GetFocus() != h) {
+    printf("win_altgr_test: keys through the system NOT TESTED (its window is not in front)\n");
+    if (h) DestroyWindow(h);
+    return;
+  }
+  // (each let go of at once, and held a while)
+  if (cz) {
+    ActivateKeyboardLayout(cz, 0);
+    for (int i = 0; i < 40; i++) altgr_types("Czech AltGr+B", 'B', L'{', i & 1);
+  }
+  if (pl) {
+    ActivateKeyboardLayout(pl, 0);
+    for (int i = 0; i < 2; i++) {
+      altgr_types("Polish AltGr+A", 'A', 0x105, i);
+      altgr_types("Polish AltGr+C", 'C', 0x107, i);
+      altgr_types("Polish AltGr+X", 'X', 0x17A, i);
+    }
+    ctrl_alt_b("Polish left Ctrl+Alt+B", VK_LMENU);
+  }
+  if (de) {
+    ActivateKeyboardLayout(de, 0);
+    for (int i = 0; i < 2; i++) altgr_types("German AltGr+Q", 'Q', L'@', i);
+  }
+  if (us) {
+    ActivateKeyboardLayout(us, 0);
+    ctrl_alt_b("US Ctrl+right Alt+B", VK_RMENU);
+  }
+  DestroyWindow(h);
+  printf("win_altgr_test: keys through the system tested\n");
+}
+#endif
+
+int main(void) {
+  rules();
+  chars();
+  told();
+#ifdef _WIN32
+  HKL was = GetKeyboardLayout(0);
+  HKL cz = layout(L"00000405", 0x0405), pl = layout(L"00000415", 0x0415), de = layout(L"00000407", 0x0407);
+  HKL us = layout(L"00000409", 0x0409);
+  layouts(cz, pl, de, us);
+  sent(cz, pl, de, us);
+  ActivateKeyboardLayout(was, 0);
+  if (cz && cz != was) UnloadKeyboardLayout(cz);
+  if (pl && pl != was) UnloadKeyboardLayout(pl);
+  if (de && de != was) UnloadKeyboardLayout(de);
+#endif
+  if (!failed) printf("win_altgr_test: ok\n");
+  return failed;
+}

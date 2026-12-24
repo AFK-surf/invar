@@ -2225,6 +2225,9 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             // character keys are the page's alone and never offered here)
             view->last_input_ms = (double)GetTickCount64();
             view->has_input = true;
+            // (a character the page is typed with AltGr: its own, no shortcut of the app's)
+            int32_t mods = 0;
+            if (mb_win_key_types(key, &mods)) return S_OK;
             int code = key == VK_LEFT ? 3 : key == VK_RIGHT ? 4 : key == VK_UP ? 5 : key == VK_DOWN ? 6 :
                        key == VK_RETURN ? 7 : key == VK_ESCAPE ? 17 : 0;
             if (!code) {
@@ -2232,7 +2235,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
               if (ch >= 32) code = 1000 + (int)ch;
             }
-            if (code && mb_host_window_key(code, mb_host_mods_held())) a->put_Handled(TRUE);
+            if (code && mb_host_window_key(code, mods)) a->put_Handled(TRUE);
             return S_OK;
           }).Get(),
       &tok);
