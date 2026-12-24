@@ -665,6 +665,19 @@ check("#a11y root container sets contain:strict;", () => {
   assert.match(root().style.cssText, /(?:^|;)contain:strict(?:;|$)/);
 });
 
+check("#a11y mirror nodes set contain:layout style; without paint/strict clipping", () => {
+  send(tree(true, [
+    node(0, "Region", { kids: [1] }),
+    node(1, "Group", { label: "list", kids: [2] }),
+    node(2, "Button", { label: "Go" }),
+  ]));
+  for (const el of [elOf(1), elOf(2)]) {
+    const css = el.style.cssText;
+    assert.match(css, /(?:^|;)contain:layout style(?:;|$)/);
+    assert.doesNotMatch(css, /(?:^|;)contain:(?:strict|paint)(?:;|$)/);
+  }
+});
+
 check("trailing debounce: 500ms of 60fps scroll performs 0 writes, then flushes parent once at +250ms", () => {
   withFakeClock(({ advanceBy, pendingCount }) => {
     send(tree(true, [

@@ -350,9 +350,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
     ) {
       return;
     }
+    // contain:layout style establishes a stacking context and isolates layout/style
+    // without clipping overflow (avoiding contain:paint), preventing full-subtree
+    // PrePaint/Paint invalidation when an ancestor moves.
     el.style.cssText =
       `position:absolute;left:${node.x}px;top:${node.y}px;width:${node.w}px;height:${node.h}px;` +
-      "margin:0;padding:0;border:0;background:transparent;pointer-events:none;";
+      "margin:0;padding:0;border:0;background:transparent;pointer-events:none;contain:layout style;";
     if (last) {
       last.x = node.x;
       last.y = node.y;
