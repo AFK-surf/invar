@@ -550,6 +550,9 @@ API_AVAILABLE(ios(18.0))
 // The tabs that carry a dot, drawn over the bar (the system's own badge is a far larger disc), and the views that draw
 // them.
 @property(nonatomic, copy) NSSet<NSString *> *dotTabIds;
+// What stands over the bar now was put there for: these dots, the bar up or away (settleOverBar).
+@property(nonatomic, copy) NSSet<NSString *> *placedDotIds;
+@property(nonatomic) BOOL placedBarUp;
 @property(nonatomic, strong) CADisplayLink *dotLink;
 @property(nonatomic) CFTimeInterval dotLinkUntil;
 - (void)selectWantedTab;
@@ -565,6 +568,7 @@ API_AVAILABLE(ios(18.0))
 - (void)openOverflowFromTab;
 - (void)refreshMoreTab;
 - (void)dotsSaid:(NSSet<NSString *> *)tabIds;
+- (void)settleOverBar;
 - (NSDictionary *)overflowShownPlace;
 - (void)animateMoreSlotTransitionToSelected:(BOOL)toSelected place:(NSDictionary *)place;
 - (void)cancelMoreSlotTransition;
@@ -1703,6 +1707,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   slot.navigationItem.rightBarButtonItems = nil;
   [nav setNavigationBarHidden:YES animated:NO];
   if (slot) nav_put(slot);
+#ifdef __IPHONE_26_0
+  [self settleOverBar];
+#endif
 }
 - (void)apply:(NSDictionary *)b {
   // the places: the items of the groups not folded (the card's own are its page's); the one most wanted apart
@@ -1833,6 +1840,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     }
   }
   [self selectWantedTab];
+#ifdef __IPHONE_26_0
+  [self settleOverBar];
+#endif
 }
 - (BOOL)tabBarController:(UITabBarController *)c shouldSelectTab:(UITab *)tab {
   // Our own overflow tab opens a native popover listing the hidden places instead of UIKit's full-screen More table.

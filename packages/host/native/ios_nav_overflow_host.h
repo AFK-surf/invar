@@ -1243,8 +1243,19 @@ static const CGFloat mbo_dot_reach = 13;
 }
 // The app said which tabs carry a dot.
 - (void)dotsSaid:(NSSet<NSString *> *)tabIds {
-  if (self.dotTabIds == tabIds || [self.dotTabIds isEqualToSet:tabIds]) return;
   self.dotTabIds = tabIds;
+  [self settleOverBar];
+}
+// What stands over the system's bar, its dots and the overflow slot's menu, made right for the dots said and for the
+// bar being up or away, whichever of them changed: asked where the dots are said and as each of the app's bars has been
+// applied, so what is said before the bar is up is put there once it is.
+- (void)settleOverBar {
+  BOOL up = self.shown && !self.tabBarHidden;
+  BOOL upChanged = up != self.placedBarUp;
+  if (!mb_ios_nav_dots_stale(self.placedDotIds, self.placedBarUp, self.dotTabIds, up)) return;
+  self.placedDotIds = self.dotTabIds;
+  self.placedBarUp = up;
+  if (upChanged) [self syncOverflowMenu];
   if (@available(iOS 26.0, *)) {
     if (!self.menu.isActive) self.restingBadges = [self probeBadges];
   }
