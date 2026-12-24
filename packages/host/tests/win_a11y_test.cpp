@@ -20,12 +20,17 @@ struct TestDeferredCall {
   void *arg;
 };
 static int g_test_listening = 0;
+static uint64_t g_test_now_ms = 0;
+static int g_test_wakes = 0;
 static int g_defer_flush = 0;
 static int g_struct_events = 0;
+static int g_uia_events = 0;
 static std::vector<TestPropEvent> g_prop_events;
 static std::vector<TestDeferredCall> g_deferred_calls;
 
 #define MB_A11Y_CLIENTS_LISTENING() (g_test_listening)
+#define MB_A11Y_NOW_MS() (g_test_now_ms)
+#define MB_A11Y_RETURN_RAW_PROVIDER(hwnd, wp, lp, root) ((void)(hwnd), (void)(wp), (void)(lp), (void)(root), (LRESULT)1)
 #define MB_A11Y_RAISE_PROP(prov, prop, was, now)                                                           \
   do {                                                                                                     \
     g_prop_events.push_back(TestPropEvent{                                                                 \
@@ -37,7 +42,7 @@ static std::vector<TestDeferredCall> g_deferred_calls;
     (void)(prov), (void)(kind), (void)(rid), (void)(len);                                                  \
     g_struct_events++;                                                                                     \
   } while (0)
-#define MB_A11Y_RAISE_EVENT(prov, ev) ((void)(prov), (void)(ev))
+#define MB_A11Y_RAISE_EVENT(prov, ev) ((void)(prov), (void)(ev), (void)(++g_uia_events))
 
 typedef const uint16_t *moonbit_string_t;
 static size_t g_test_str_len = 0;
@@ -74,7 +79,7 @@ static void flush_deferred(void) {
     for (const TestDeferredCall &c : batch) c.fn(c.arg);
   }
 }
-void mb_app_wake(void) {}
+void mb_app_wake(void) { g_test_wakes++; }
 }
 
 #include "win_a11y.cpp"
@@ -1059,7 +1064,13 @@ int main() {
         g_posted[3] != "a11y:{\"id\":205,\"wid\":2,\"action\":\"set_text\",\"text\":\"\"}")
       return fail("test 12: posted a11y action payloads mismatch");
 
-    // Forgetting wid=2 emits empty snapshot and turns off host_enabled (even if callback tries to re-enable!)
+    // Forgetting wid=2 emits empty snapshot and turns off host_enabled (even if callback tries to re-enable or re-enter WM_GETOBJECT!)
+    static int cap_reenter_rc = -1;
+    static intptr_t cap_reenter_res = -1;
+    static int cap_reenter_wake_delta = -1;
+    cap_reenter_rc = -1;
+    cap_reenter_res = -1;
+    cap_reenter_wake_delta = -1;
     mb_embed_set_a11y_callback([](int32_t wid, int32_t focused_id, const MbEmbedA11yNode *nodes, int32_t count) {
       cap_wid = wid;
       cap_focus = focused_id;
@@ -1075,9 +1086,16 @@ int main() {
             nodes[i].offscreen, nodes[i].controls_id});
       }
       if (count == 0) {
-        // Nested forget + re-enable inside forget callback must stay idempotent and blocked.
+        // Nested forget + re-enable + WM_GETOBJECT re-entry inside forget callback must stay idempotent and blocked.
         mb_a11y_forget(wid);
         mb_embed_set_a11y_enabled(wid, 1);
+        int prev_wid = g_test_wid;
+        int wakes_before = g_test_wakes;
+        g_test_wid = wid;
+        cap_reenter_res = 99;
+        cap_reenter_rc = mb_a11y_object(NULL, 0, (intptr_t)UiaRootObjectId, &cap_reenter_res);
+        cap_reenter_wake_delta = g_test_wakes - wakes_before;
+        g_test_wid = prev_wid;
       }
     });
     // Replacing callback on an already-enabled static window immediately delivers the current snapshot!
@@ -1088,6 +1106,10 @@ int main() {
     mb_a11y_forget(2);
     if (cap_calls != 3 || cap_wid != 2 || cap_focus != 0 || !cap_nodes.empty() || mb_host_a11y_on() != 0)
       return fail("test 12: forget must emit empty snapshot once and block nested forget + re-entrant re-enable");
+    if (cap_reenter_rc != 0 || cap_reenter_res != 99 || cap_reenter_wake_delta != 0 || slot_of(2).root != NULL ||
+        slot_of(2).asked || slot_of(2).has_query_ms || slot_of(2).last_query_ms != 0 || slot_of(2).tree_active ||
+        slot_of(2).wake_pending)
+      return fail("test 12: re-entrant mb_a11y_object during forget must return 0 and leave slot cleared");
 
     mb_embed_set_a11y_callback(NULL);
     mb_embed_set_a11y_enabled(2, 1);
@@ -1330,6 +1352,245 @@ int main() {
     btn->Release();
   }
 
-  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale + paint-order z-index + ScrollArea clip + IsOffscreen viewport clipping + headless embed a11y export + tree/grid roles, roledescription, current, haspopup)\n");
+  // test 15: pull-only UIA clients (UiaClientsAreListening() == 0) still build & read the tree while active,
+  //          emit zero UIA events, renew the idle TTL on provider queries, sleep after kA11yPullIdleMs,
+  //          preserve listener-connected residency, and clear query state on mb_a11y_forget.
+  {
+    mb_a11y_forget(0);
+    mb_a11y_forget(1);
+    g_test_wid = 0;
+    g_test_listening = 0;
+    g_test_now_ms = 0;
+    g_test_wakes = 0;
+    g_prop_events.clear();
+    g_struct_events = 0;
+    g_uia_events = 0;
+
+    auto pull_tree = [&sep](const std::wstring &label, int focus_id) {
+      return L"T" + sep + L"1" + sep + std::to_wstring(focus_id) + L"\n" +
+             L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"300" + sep + L"200" + sep +
+             sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"80\n" +
+             L"N" + sep + L"80" + sep + L"Button" + sep + L"f" + sep + L"10" + sep + L"20" + sep + L"100" + sep +
+             L"30" + sep + label + sep + sep + sep + sep + sep + sep + L"af" + sep + L"800" + sep + L"\n";
+    };
+
+    // Non-UIA WM_GETOBJECT lParam must not activate the slot or wake the app.
+    intptr_t raw_res = 0;
+    if (mb_a11y_object(NULL, 0, 0, &raw_res) != 0)
+      return fail("test 15: non-UIA WM_GETOBJECT must return 0");
+    if (mb_host_a11y_on() != 0 || g_test_wakes != 0)
+      return fail("test 15: non-UIA WM_GETOBJECT must leave a11y_on=0 and wakes=0");
+
+    // 15a. WM_GETOBJECT(UiaRootObjectId) at timestamp 0 with listening=0 activates tree generation and wakes once;
+    //      repeat queries before the woken frame checks a11y_on() coalesce without extra wakes.
+    if (mb_a11y_object(NULL, 0, (intptr_t)UiaRootObjectId, &raw_res) != 1 || raw_res != 1)
+      return fail("test 15a: WM_GETOBJECT(UiaRootObjectId) must return 1");
+    if (mb_a11y_object(NULL, 0, (intptr_t)UiaRootObjectId, &raw_res) != 1 || g_test_wakes != 1)
+      return fail("test 15a: repeated WM_GETOBJECT before frame must coalesce wake");
+    if (mb_host_a11y_on() != 1 || g_test_wakes != 1)
+      return fail("test 15a: WM_GETOBJECT with listening=0 must turn a11y_on=1 and wake once");
+
+    // Multi-window isolation: wid=0 query must not enable wid=1.
+    g_test_wid = 1;
+    if (mb_host_a11y_on() != 0)
+      return fail("test 15a: wid=0 WM_GETOBJECT must not enable wid=1");
+    g_test_wid = 0;
+
+    // Tree updates build the live tree and stay readable, while emitting zero UIA events when listening=0.
+    send_tree(pull_tree(L"FirstLabel", 80));
+    send_tree(
+        L"T" + sep + L"0" + sep + L"80\n" +
+        L"N" + sep + L"80" + sep + L"Button" + sep + L"f" + sep + L"10" + sep + L"20" + sep + L"100" + sep +
+        L"30" + sep + L"UpdatedLabel" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"800" + sep + L"\n");
+    flush_deferred();
+    if (!g_prop_events.empty() || g_struct_events != 0 || g_uia_events != 0)
+      return fail("test 15a: listening=0 must raise zero UIA prop/struct/automation events");
+
+    Root *pull_root = slot_of(0).root;
+    if (!pull_root) return fail("test 15a: mb_a11y_object must create Root");
+    pull_root->AddRef();
+    IRawElementProviderFragment *child = NULL;
+    if (FAILED(pull_root->Navigate(NavigateDirection_FirstChild, &child)) || !child)
+      return fail("test 15a: Root::Navigate must return button 80 while listening=0");
+    IRawElementProviderSimple *child_s = NULL;
+    if (FAILED(child->QueryInterface(IID_PPV_ARGS(&child_s))) || !child_s)
+      return fail("test 15a: child must implement IRawElementProviderSimple");
+    // Update cached item's name and focus while listening=0: readable via provider, zero UIA events broadcast.
+    send_tree(
+        L"T" + sep + L"0" + sep + L"0\n" +
+        L"N" + sep + L"80" + sep + L"Button" + sep + L"f" + sep + L"10" + sep + L"20" + sep + L"100" + sep +
+        L"30" + sep + L"CachedLabel" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"800" + sep + L"\n");
+    send_tree(
+        L"T" + sep + L"0" + sep + L"80\n" +
+        L"N" + sep + L"80" + sep + L"Button" + sep + L"f" + sep + L"10" + sep + L"20" + sep + L"100" + sep +
+        L"30" + sep + L"UpdatedLabel" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"800" + sep + L"\n");
+    flush_deferred();
+    if (!g_prop_events.empty() || g_struct_events != 0 || g_uia_events != 0)
+      return fail("test 15a: cached-item updates while listening=0 must raise zero UIA events");
+    VARIANT name_v;
+    VariantInit(&name_v);
+    if (FAILED(child_s->GetPropertyValue(UIA_NamePropertyId, &name_v)) || name_v.vt != VT_BSTR ||
+        wcscmp(name_v.bstrVal, L"UpdatedLabel") != 0)
+      return fail("test 15a: pull-only client must read UpdatedLabel while listening=0");
+    VariantClear(&name_v);
+
+    // 15b. Idle TTL boundary: stays 1 up to kA11yPullIdleMs - 1, drops to 0 at kA11yPullIdleMs.
+    g_test_now_ms = kA11yPullIdleMs - 1;
+    if (mb_host_a11y_on() != 1)
+      return fail("test 15b: a11y_on must remain 1 at kA11yPullIdleMs - 1");
+    g_test_now_ms = kA11yPullIdleMs;
+    if (mb_host_a11y_on() != 0)
+      return fail("test 15b: a11y_on must drop to 0 at kA11yPullIdleMs without new queries");
+
+    // 15c. Querying after idle expiry wakes the app and restores a11y_on=1.
+    if (mb_a11y_object(NULL, 0, (intptr_t)UiaRootObjectId, &raw_res) != 1)
+      return fail("test 15c: re-query WM_GETOBJECT must return 1");
+    if (mb_host_a11y_on() != 1 || g_test_wakes != 2)
+      return fail("test 15c: WM_GETOBJECT after expiry must restore a11y_on=1 and wake again");
+
+    // Renewing before expiry via Navigate, GetPropertyValue, ElementProviderFromPoint, GetFocus,
+    // get_BoundingRectangle, and GetPatternProvider keeps a11y_on=1 past the previous deadline
+    // without extra wakes, using a strictly monotonic clock.
+    uint64_t anchor = g_test_now_ms;
+    auto check_renewal = [&](const char *label, auto &&query_fn) -> int {
+      uint64_t query_at = anchor + kA11yPullIdleMs - 1000;
+      uint64_t old_deadline = anchor + kA11yPullIdleMs;
+      g_test_now_ms = query_at;
+      if (query_fn() != 0) return fail(label);
+      g_test_now_ms = old_deadline;
+      if (mb_host_a11y_on() != 1 || g_test_wakes != 2) return fail(label);
+      anchor = query_at;
+      return 0;
+    };
+
+    if (check_renewal("test 15c: Item::Navigate must renew TTL without extra wake", [&]() {
+          IRawElementProviderFragment *parent_f = NULL;
+          if (FAILED(child->Navigate(NavigateDirection_Parent, &parent_f)) || !parent_f) return 1;
+          parent_f->Release();
+          return 0;
+        }))
+      return 1;
+    if (check_renewal("test 15c: Item::GetPropertyValue must renew TTL without extra wake", [&]() {
+          VariantInit(&name_v);
+          HRESULT hr = child_s->GetPropertyValue(UIA_NamePropertyId, &name_v);
+          VariantClear(&name_v);
+          return FAILED(hr) ? 1 : 0;
+        }))
+      return 1;
+    if (check_renewal("test 15c: Root::ElementProviderFromPoint must renew TTL without extra wake", [&]() {
+          IRawElementProviderFragment *pt_hit = NULL;
+          if (FAILED(pull_root->ElementProviderFromPoint(25.0, 30.0, &pt_hit)) || !pt_hit) return 1;
+          pt_hit->Release();
+          return 0;
+        }))
+      return 1;
+    if (check_renewal("test 15c: Root::GetFocus must renew TTL without extra wake", [&]() {
+          IRawElementProviderFragment *foc_f = NULL;
+          if (FAILED(pull_root->GetFocus(&foc_f)) || !foc_f) return 1;
+          foc_f->Release();
+          return 0;
+        }))
+      return 1;
+    if (check_renewal("test 15c: Item::get_BoundingRectangle must renew TTL without extra wake", [&]() {
+          UiaRect br = {};
+          return FAILED(child->get_BoundingRectangle(&br)) ? 1 : 0;
+        }))
+      return 1;
+    if (check_renewal("test 15c: Item::GetPatternProvider must renew TTL without extra wake", [&]() {
+          IUnknown *inv_unk = NULL;
+          if (FAILED(child_s->GetPatternProvider(UIA_InvokePatternId, &inv_unk)) || !inv_unk) return 1;
+          inv_unk->Release();
+          return 0;
+        }))
+      return 1;
+
+    // Provider method query after expiry wakes and re-activates the slot too.
+    g_test_now_ms = anchor + kA11yPullIdleMs;
+    if (mb_host_a11y_on() != 0)
+      return fail("test 15c: a11y_on must expire again after last renewal");
+    VariantInit(&name_v);
+    if (FAILED(child_s->GetPropertyValue(UIA_NamePropertyId, &name_v)) || name_v.vt != VT_BSTR)
+      return fail("test 15c: GetPropertyValue after expiry failed");
+    VariantClear(&name_v);
+    if (mb_host_a11y_on() != 1 || g_test_wakes != 3)
+      return fail("test 15c: provider query after expiry must restore a11y_on=1 and wake");
+
+    // 15d. Event listener (listening=1) connecting after pull TTL expiry must wake from both WM_GETOBJECT
+    //      and retained provider entrypoints, stay active past TTL, deliver events, and sleep once listening=0.
+    g_test_now_ms += kA11yPullIdleMs;
+    if (mb_host_a11y_on() != 0)
+      return fail("test 15d: a11y_on must expire before simulating late listener attach");
+    g_test_listening = 1;
+    int wakes_before_listen_obj = g_test_wakes;
+    if (mb_a11y_object(NULL, 0, (intptr_t)UiaRootObjectId, &raw_res) != 1 ||
+        g_test_wakes != wakes_before_listen_obj + 1)
+      return fail("test 15d: WM_GETOBJECT after expiry with listening=1 must wake the app");
+    if (mb_a11y_object(NULL, 0, (intptr_t)UiaRootObjectId, &raw_res) != 1 ||
+        g_test_wakes != wakes_before_listen_obj + 1)
+      return fail("test 15d: repeat WM_GETOBJECT before frame must coalesce wake");
+    g_test_now_ms += kA11yPullIdleMs * 5;
+    if (mb_host_a11y_on() != 1)
+      return fail("test 15d: listening=1 must keep a11y_on=1 past pull idle TTL");
+    g_prop_events.clear();
+    send_tree(
+        L"T" + sep + L"0" + sep + L"80\n" +
+        L"N" + sep + L"80" + sep + L"Button" + sep + L"f" + sep + L"10" + sep + L"20" + sep + L"100" + sep +
+        L"30" + sep + L"ListenerLabel" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"800" + sep + L"\n");
+    flush_deferred();
+    if (g_prop_events.empty())
+      return fail("test 15d: listening=1 must still deliver UIA property events");
+    g_test_listening = 0;
+    if (mb_host_a11y_on() != 0)
+      return fail("test 15d: listening=0 after expired pull TTL must immediately drop a11y_on to 0");
+
+    // Existing retained provider entrypoint when listening=1 attaches after TTL expiry must also wake once.
+    g_test_listening = 1;
+    int wakes_before_listen_prov = g_test_wakes;
+    VariantInit(&name_v);
+    if (FAILED(child_s->GetPropertyValue(UIA_NamePropertyId, &name_v)) || name_v.vt != VT_BSTR)
+      return fail("test 15d: retained provider GetPropertyValue with listening=1 failed");
+    VariantClear(&name_v);
+    if (g_test_wakes != wakes_before_listen_prov + 1)
+      return fail("test 15d: retained provider query after expiry with listening=1 must wake the app");
+    IRawElementProviderFragment *coalesced_child = NULL;
+    if (FAILED(pull_root->Navigate(NavigateDirection_FirstChild, &coalesced_child)) || !coalesced_child)
+      return fail("test 15d: Root::Navigate during pending wake failed");
+    coalesced_child->Release();
+    if (g_test_wakes != wakes_before_listen_prov + 1)
+      return fail("test 15d: repeat provider query before frame must coalesce wake");
+    if (mb_host_a11y_on() != 1)
+      return fail("test 15d: a11y_on must be 1 with listening=1");
+    g_test_listening = 0;
+    g_test_now_ms += kA11yPullIdleMs;
+    if (mb_host_a11y_on() != 0)
+      return fail("test 15d: a11y_on must sleep once listening=0 and renewed TTL elapsed");
+
+    // 15e. mb_a11y_forget clears asked, has_query_ms, and last_query_ms; stale refs must not re-activate or wake.
+    if (mb_a11y_object(NULL, 0, (intptr_t)UiaRootObjectId, &raw_res) != 1 || mb_host_a11y_on() != 1)
+      return fail("test 15e: re-enable before forget failed");
+    int wakes_before_forget = g_test_wakes;
+    mb_a11y_forget(0);
+    if (mb_host_a11y_on() != 0)
+      return fail("test 15e: mb_a11y_forget must clear asked and pull-query timestamp");
+    VariantInit(&name_v);
+    if (child_s->GetPropertyValue(UIA_NamePropertyId, &name_v) != UIA_E_ELEMENTNOTAVAILABLE)
+      return fail("test 15e: stale Item::GetPropertyValue after forget must return UIA_E_ELEMENTNOTAVAILABLE");
+    VariantClear(&name_v);
+    IRawElementProviderFragment *stale_child = NULL;
+    if (pull_root->Navigate(NavigateDirection_FirstChild, &stale_child) != UIA_E_ELEMENTNOTAVAILABLE || stale_child)
+      return fail("test 15e: stale Root::Navigate after forget must return UIA_E_ELEMENTNOTAVAILABLE");
+    if (mb_host_a11y_on() != 0 || g_test_wakes != wakes_before_forget)
+      return fail("test 15e: stale provider calls after forget must not re-activate or wake");
+
+    child_s->Release();
+    child->Release();
+    pull_root->Release();
+    g_test_listening = 0;
+    g_test_now_ms = 0;
+    g_test_wakes = 0;
+    g_test_wid = 0;
+  }
+
+  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale + paint-order z-index + ScrollArea clip + IsOffscreen viewport clipping + headless embed a11y export + tree/grid roles, roledescription, current, haspopup + pull-only UIA TTL)\n");
   return 0;
 }
