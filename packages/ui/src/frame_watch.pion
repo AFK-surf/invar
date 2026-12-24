@@ -1617,6 +1617,7 @@ fn frame_draw_pass(
     nodes_run.whole = bench_whole.v && bench_measuring.v
     let t0 = watch.read(fn() { frame_body_drawn(c, t) })
     frame_looked(c, w, h, scale, t, 0, false)
+    native_view_hook_sites_after_frame()
     return t0
   }
   typed_frame_last.v = -1
@@ -1673,6 +1674,9 @@ fn frame_draw_pass(
   }
   let t0 = if paint_why != "" { paint_frame(c, t) } else { looks_frame(c, t) }
   frame_looked(c, w, h, scale, t, if paint_why != "" { 1 } else { 2 }, list_scrolled)
+  if paint_why != "" {
+    native_view_hook_sites_after_frame()
+  }
   t0
 }
 

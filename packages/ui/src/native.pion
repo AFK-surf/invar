@@ -272,6 +272,7 @@ fn ensure_native_view_hooks() -> Unit {
     view_stood: view_stood,
     views_arrive: views_arrive,
     sites_arrive: sites_arrive,
+    sites_after_frame: sites_after_frame,
   })
 }
 
@@ -2815,8 +2816,7 @@ fn views_arrive() -> Unit {
 /// As a frame begins, before it is decided what it does again (frame_watch.pion), with views_arrive: what each page or
 /// site's host has said since the last frame taken (take_site: what its page said to the app, its requests), so that
 /// what a node of the window's tree binds of it (a visualization's height as its page says it) is laid out and drawn
-/// by this frame. Taken only after the paint (sync_views, which still takes what came meanwhile), what it set was read
-/// by no frame till the next, and a Tester's frame painted alone parted from the same built whole.
+/// by this frame. What comes meanwhile is the next one's (sites_after_frame).
 fn sites_arrive() -> Unit {
   if open_views.length() == 0 {
     return
@@ -2863,10 +2863,20 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
       v.tell_covers(self)
     }
     v.tell_place(self, shown, z)
-    if v.hears() {
+    v.take_reads()
+  }
+}
+
+///|
+/// Once a painted frame is over (frame_draw_pass), after what looks at it has: what each of the window's pages and
+/// sites said since it began (sites_arrive), a view opened in it among them, taken for the next frame. Not as its paint
+/// ends (sync_views): the frame was drawn without it, and a Tester building the same frame whole again
+/// (tester_looks.pion) would build it from what this one never had.
+fn sites_after_frame() -> Unit {
+  for v in open_views.copy() {
+    if !v.closed && v.wid == window_now.now && v.hears() {
       v.take_site()
     }
-    v.take_reads()
   }
 }
 
@@ -3241,7 +3251,7 @@ fn rects_less(a : (Double, Double, Double, Double), cut : Array[(Double, Double,
 fn NativeView::take_site(self : NativeView) -> Unit {
   let v = self
   let mut heard = false
-  // (what it heard told as one, as stood tells it: sync_views' take_site too)
+  // (what it heard told as one, as stood tells it: sites_after_frame's take_site too)
   signals::start_batch()
   for _ in 0..<64 {
     let said = h_view_site_next(v.id)
