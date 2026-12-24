@@ -1,0 +1,89 @@
+#!/usr/bin/env node
+// scripts/ci-restore-caches with a stand-in for actions/cache/restore, in a directory laid out like a runner's.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const action = path.join(import.meta.dirname, "ci-restore-caches", "index.js");
+
+// Unpacks what the key says relative to its workspace, as tar does with a cache's ../../_temp/... names.
+const standIn = `
+const fs = require("node:fs"), path = require("node:path");
+const { INPUT_KEY: key, INPUT_PATH: paths, GITHUB_OUTPUT: output } = process.env;
+if (process.env.INPUT_CACHES) throw new Error("the action's own input leaked");
+const put = (name, text) => {
+  const to = path.resolve(process.env.GITHUB_WORKSPACE, "../../_temp", name);
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  fs.writeFileSync(to, text);
+};
+const say = (name, value) => fs.appendFileSync(output, name + "<<ghadelimiter_1\\n" + value + "\\nghadelimiter_1\\n");
+say("cache-primary-key", key);
+if (!paths.startsWith(path.join(process.env.RUNNER_TEMP, "cas"))) throw new Error("the paths asked for changed: " + paths);
+if (key === "full") {
+  put("cas/obj/a.o", "full"); put("cas/obj/b.o", "full"); say("cache-matched-key", key); say("cache-hit", "true");
+} else if (key === "stub") {
+  put("cas/obj/b.o", "stub"); put("cas/obj/c.o", "stub"); say("cache-matched-key", process.env["INPUT_RESTORE-KEYS"].split("\\n")[1]); say("cache-hit", "false");
+} else if (key === "hang") {
+  put("cas/obj/half.o", "ha");
+  require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit" });
+  setTimeout(() => {}, 60000);
+} else if (key === "crash") {
+  put("cas/obj/half.o", "ha"); process.exitCode = 1;
+}
+`;
+
+function run(keys, { seconds = 30, installed = true } = {}) {
+  const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "restore-caches-test-")));
+  try {
+    const temp = path.join(work, "_temp");
+    const workspace = path.join(work, "repo", "repo");
+    const script = path.join(work, "_actions/actions/cache/0123/dist/restore-only/index.js");
+    for (const dir of [temp, workspace]) fs.mkdirSync(dir, { recursive: true });
+    if (installed) {
+      fs.mkdirSync(path.dirname(script), { recursive: true });
+      fs.writeFileSync(script, standIn);
+    }
+    const caches = keys.map((key, i) => ({ id: `c${i}`, path: [path.join(temp, "cas")], key, "restore-keys": ["x-", "y-"] }));
+    const output = path.join(work, "output");
+    const started = Date.now();
+    const ran = spawnSync(process.execPath, [action], {
+      env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_WORKSPACE: workspace, RUNNER_TEMP: temp, INPUT_CACHES: JSON.stringify(caches), INPUT_SECONDS: String(seconds) },
+      encoding: "utf8",
+    });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    const obj = path.join(temp, "cas/obj");
+    const files = fs.existsSync(obj) ? Object.fromEntries(fs.readdirSync(obj).sort().map((f) => [f, fs.readFileSync(path.join(obj, f), "utf8")])) : {};
+    const outputs = Object.fromEntries(fs.readFileSync(output, "utf8").trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), JSON.parse(l.slice(l.indexOf("=") + 1))]));
+    assert.deepEqual(fs.readdirSync(temp).filter((f) => f !== "cas"), [], "nothing left beside");
+    return { ...outputs, files, log: ran.stdout, seconds: (Date.now() - started) / 1000 };
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+// Together in one place; where two hold a file, the first one's stays.
+let r = run(["full", "stub"]);
+assert.deepEqual(r.files, { "a.o": "full", "b.o": "full", "c.o": "stub" });
+assert.deepEqual([r.matched, r.exact], [{ c0: "full", c1: "y-" }, { c0: true, c1: false }]);
+
+// One that hangs is cut off with what it started, leaves no half file, and the others still count.
+r = run(["hang", "stub", "none"], { seconds: 2 });
+assert.deepEqual(r.files, { "b.o": "stub", "c.o": "stub" });
+assert.deepEqual([r.matched, r.exact], [{ c0: "", c1: "y-", c2: "" }, { c0: false, c1: false, c2: false }]);
+assert.match(r.log, /::warning title=Cache c0 not restored::cut off at the deadline/);
+assert.doesNotMatch(r.log, /::warning title=Cache c2/, "a cache that is not there is no failure");
+assert.ok(r.seconds < 15, `took ${r.seconds} s`);
+
+// One that fails leaves no half file either.
+r = run(["crash"]);
+assert.deepEqual([r.files, r.matched], [{}, { c0: "" }]);
+assert.match(r.log, /c0 not restored::failed \(1\)/);
+
+// Without actions/cache the job goes on, and says why it is slow.
+r = run(["full"], { installed: false });
+assert.deepEqual([r.files, r.matched, r.exact], [{}, { c0: "" }, { c0: false }]);
+assert.match(r.log, /::warning title=No caches restored/);
+
+console.log("ci-restore-caches: ok");
