@@ -190,6 +190,7 @@ struct WebView {
   bool browser_focused = false;
   bool browser_fullscreen = false;
   bool pending_focus = false;
+  bool focus_back = false;  // the keyboard was in it as its window went out of use: its again as the window has it back
   EventRegistrationToken got_focus_tok = {}, lost_focus_tok = {}, fs_tok = {}, src_tok = {};
   bool got_focus_watched = false, lost_focus_watched = false, fs_watched = false, src_watched = false;
   bool user_muted = false;

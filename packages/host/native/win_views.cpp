@@ -456,10 +456,15 @@ static void apply_visibility(View *v) {
       v->ctl->put_IsVisible(TRUE);
       v->is_visible = true;
     }
-    if (on_screen) browser_try_apply_pending_focus(v);
+    if (on_screen) {
+      browser_try_apply_pending_focus(v);
+      // (its window in use again before it was seen)
+      if (v->focus_back && GetFocus() == (HWND)mb_app_hwnd_of(v->wid)) browser_take_focus(v);
+    }
     return;
   }
   if (v->placed && v->pending_focus) v->pending_focus = false;
+  if (!v->shown) v->focus_back = false;
   v->handoff_due = false;
   v->handoff_tries = 0;
   clear_hover_view(v);
@@ -915,7 +920,7 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
     if (v->closed) return;
     // (the app's own focus moved to something it draws: a request still queued is let go of)
     if (value != 0.0) {
-      v->pending_focus = false;
+      v->pending_focus = v->focus_back = false;
       return;
     }
     browser_focus_elsewhere(v);
@@ -926,8 +931,7 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
     if (!v->ctl || !v->placed || v->hidden_parent_hwnd) {
       v->pending_focus = true;  // (done as it is made, first placed, or moved into its window)
     } else if (browser_is_visible_now(v)) {
-      v->pending_focus = false;
-      if (mb_app_may_focus()) v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+      browser_take_focus(v);
     }
     return;
   }
@@ -1305,7 +1309,7 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
     captured = v->vid;
     captured_buttons |= mb_views_button_of(msg, wp);
     // (not on a non-activating embedded surface: the press the page's, the keys left where the host has them)
-    if (mb_app_may_focus()) {
+    if (mb_app_may_focus(v->wid)) {
       browser_focus_elsewhere(v);
       v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
     }
@@ -1322,6 +1326,19 @@ extern "C" int mb_views_input(unsigned msg, uintptr_t wp, intptr_t lp) {
 
 // The canvas pressed at (x, y) of the window in place, and given the keys: a focus still queued for a browser is let go
 // of, unless the press is where that browser is about to show (none there yet to take it).
+extern "C" void mb_views_window_left(int wid) {
+  for (auto &kv : views)
+    if (kv.second->wid == wid && kv.second->browser_focused) kv.second->focus_back = true;
+}
+extern "C" void mb_views_focus_back(int wid) {
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (!v->focus_back || v->wid != wid || !v->ctl || !browser_is_visible_now(v)) continue;
+    browser_take_focus(v);
+    return;
+  }
+}
+
 extern "C" void mb_views_canvas_pressed(double x, double y) {
   const View *on = NULL;
   for (auto &kv : views) {

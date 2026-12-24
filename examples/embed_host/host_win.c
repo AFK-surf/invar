@@ -876,6 +876,19 @@ static int run_gate9_loop(const WNDCLASSEXW *wc, attach_fn guest_attach, detach_
   return 0;
 }
 
+// Window `h` in front, where the system sends the keys: refused to a program that had no input last, so an empty mouse
+// input first.
+static int to_front(HWND h) {
+  for (DWORD t0 = GetTickCount(); GetForegroundWindow() != h && GetTickCount() - t0 < 10000;) {
+    INPUT none = {0};
+    none.type = INPUT_MOUSE;
+    SendInput(1, &none, sizeof none);
+    SetForegroundWindow(h);
+    pump_ms(20);
+  }
+  return GetForegroundWindow() == h;
+}
+
 int main(int argc, const char **argv) {
   DWORD gate_t0 = GetTickCount();
   int skip_gate9_pump1 = 0;
@@ -1283,6 +1296,8 @@ int main(int argc, const char **argv) {
     frames_fn page_focused = (frames_fn)GetProcAddress(lib, "guest_embed_page_focused");
     frames_fn asked = (frames_fn)GetProcAddress(lib, "guest_embed_key_down_count");
     frames_fn last_key = (frames_fn)GetProcAddress(lib, "guest_embed_last_key");
+    poke_fn focus_page = (poke_fn)GetProcAddress(lib, "guest_embed_focus_page");
+    void (*set_flags)(int32_t, int32_t) = (void (*)(int32_t, int32_t))GetProcAddress(lib, "mb_embed_set_flags");
     // (Ctrl+L, F5, Ctrl+Page Up: code * 16 + mods as the app has them)
     static const struct { WORD vk; int ctrl, want; } keys[] = {
         {'L', 1, (1000 + 'l') * 16 + 2}, {VK_F5, 0, 46 * 16}, {VK_PRIOR, 1, 15 * 16 + 2}};
@@ -1300,17 +1315,8 @@ int main(int argc, const char **argv) {
       }
     }
     for (int i = 0; i < 2; i++) {
-      // (in front, where the system sends the keys: refused to a program that had no input last, so an empty mouse
-      // input first)
       DWORD t0 = GetTickCount();
-      while (GetForegroundWindow() != winK[i] && GetTickCount() - t0 < 10000) {
-        INPUT none = {0};
-        none.type = INPUT_MOUSE;
-        SendInput(1, &none, sizeof none);
-        SetForegroundWindow(winK[i]);
-        pump_ms(20);
-      }
-      if (GetForegroundWindow() != winK[i]) {
+      if (!to_front(winK[i])) {
         fprintf(stderr, "FAIL: Gate 7b window %d could not be brought to the front\n", i);
         return 1;
       }
@@ -1357,6 +1363,42 @@ int main(int argc, const char **argv) {
       guest_detach(widK[i]);
       DestroyWindow(winK[i]);
     }
+    // A non-activating surface's page asked for the keyboard outside its frames, before its web view is made and after:
+    // never given it. Its flag taken off, given it as any.
+    HWND winN = CreateWindowExW(0, wc.lpszClassName, L"Host N", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 80, 420, 320, NULL,
+                                NULL, wc.hInstance, NULL);
+    int widN = winN ? guest_attach((void *)winN, "PageKeys", 0) : -1;
+    if (widN <= 0) {
+      fprintf(stderr, "FAIL: Gate 7b non-activating attach failed (wid=%d)\n", widN);
+      return 1;
+    }
+    set_flags(widN, 1);  // (embed_flags.h MB_EMBED_NON_ACTIVATING)
+    if (!to_front(winN)) {
+      fprintf(stderr, "FAIL: Gate 7b window N could not be brought to the front\n");
+      return 1;
+    }
+    int took = 0;
+    for (DWORD t0 = GetTickCount(); !took && GetTickCount() - t0 < 1500;) {
+      guest_poke(widN);
+      focus_page(widN);
+      pump_ms(50);
+      took = page_focused(widN);
+    }
+    if (took) {
+      fprintf(stderr, "FAIL: Gate 7b a non-activating surface's page took the keyboard\n");
+      return 1;
+    }
+    set_flags(widN, 0);
+    for (DWORD t0 = GetTickCount(); !page_focused(widN) && GetTickCount() - t0 < 10000;) {
+      guest_poke(widN);
+      pump_ms(50);
+    }
+    if (!page_focused(widN)) {
+      fprintf(stderr, "FAIL: Gate 7b surface %d's page, activating again, was not given the keyboard in 10 s\n", widN);
+      return 1;
+    }
+    guest_detach(widN);
+    DestroyWindow(winN);
     pump_ms(60);
     printf("Gate 7b a page's keys asked of its own surface: %d each (in front after %lu and %lu ms, its page focused after %lu "
            "and %lu)\n",

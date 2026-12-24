@@ -367,10 +367,23 @@ static void browser_page_gone(View *v, bool browser_process) {
   }
 }
 
-// The keys go to `to` (NULL: the app's canvas): a focus still queued for any other browser is let go of.
+// The keys go to `to` (NULL: the app's canvas): a focus still queued for any other browser, or kept for it till its
+// window is back in use, is let go of.
 static void browser_focus_elsewhere(const View *to) {
   for (auto &kv : views)
-    if (kv.second != to) kv.second->pending_focus = false;
+    if (kv.second != to) kv.second->pending_focus = kv.second->focus_back = false;
+}
+
+// Browser `v` given the keyboard, where its own window may have it (whichever is in place: asked between frames too).
+static void browser_take_focus(View *v) {
+  v->pending_focus = v->focus_back = false;
+  if (mb_app_may_focus(v->wid)) v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+}
+
+// Whether window `wid` is not the one in use now, itself or the one it is a surface in.
+static bool window_out_of_use(int wid) {
+  HWND h = (HWND)mb_app_hwnd_of(wid);
+  return h && GetForegroundWindow() != GetAncestor(h, GA_ROOT);
 }
 
 static bool browser_is_visible_now(const View *v) {
@@ -391,10 +404,7 @@ static void browser_try_apply_pending_focus(View *v) {
     v->pending_focus = false;
     return;
   }
-  if (v->ctl && browser_is_visible_now(v)) {
-    v->pending_focus = false;
-    if (mb_app_may_focus()) v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
-  }
+  if (v->ctl && browser_is_visible_now(v)) browser_take_focus(v);
 }
 
 static void fail(View *v, const char *why, HRESULT hr) {
@@ -1552,6 +1562,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                   View *v = find(vid);
                   if (!v || v->closed) return S_OK;
                   browser_focus_elsewhere(v);
+                  v->focus_back = false;
                   if (!v->browser_focused) {
                     v->browser_focused = true;
                     said_push(v, L"{\"focus\":true}");
@@ -1570,6 +1581,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                   if (!v || v->closed) return S_OK;
                   if (v->browser_focused) {
                     v->browser_focused = false;
+                    if (window_out_of_use(v->wid)) v->focus_back = true;
                     said_push(v, L"{\"focus\":false}");
                     mb_host_request_frame();
                   }

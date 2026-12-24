@@ -891,7 +891,9 @@ fn site_start_ok(start : String) -> Bool {
 ///   WebKitGTK 6.0's script messages say neither the frame nor the origin of the document that sent them.
 /// Any script in a frame of that origin can post as well (a frame's origin is the line of trust, not its scripts).
 /// `on_focus`, where given, reports keyboard focus transitions (`true` gained, `false` lost) on the UI thread with
-/// duplicate states suppressed and no callbacks after `close()`. Calling `NativeView::focus()` while hidden or closed
+/// duplicate states suppressed and no callbacks after `close()`. Its window going out of use (another window or app in
+/// front) is a loss as well, once; as the window is in use again the page that had the keyboard has it back, and is told
+/// so, unless the app gave it elsewhere meanwhile. Calling `NativeView::focus()` while hidden or closed
 /// is a no-op and emits no callback; calling it while visible before the underlying web view finishes creating queues
 /// the focus request until ready (cancelled if focus moves elsewhere, another browser, a press on the app's canvas or a
 /// field of the app's taking the focus, or the view hides/closes). Supported on Windows
@@ -3540,6 +3542,8 @@ fn NativeView::take_site(self : NativeView) -> Unit {
           }
           Option::Some(.False) => if !v.closed && v.focused {
             v.focused = false
+            // (its host may keep it for the page till its window is in use again: let go of as a focus still queued is)
+            v.focus_asked = true
             match v.on_focus { Some(f) => f(false), Option::None => () }
           }
           _ => ()

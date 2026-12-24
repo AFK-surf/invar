@@ -107,8 +107,8 @@ double mb_app_scale_for(int wid) { return wid == 1 ? 1.5 : 1.0; }
 int mb_app_top_inset_px(int) { return 0; }
 int mb_app_wid(void) { return g_stub_wid; }
 // (whether a press on the window in place gives it the keys: win_app.c's, a non-activating embedded surface's 0)
-static int g_stub_may_focus = 1;
-int mb_app_may_focus(void) { return g_stub_may_focus; }
+static int g_stub_may_focus[2] = {1, 1};
+int mb_app_may_focus(int wid) { return wid >= 0 && wid < 2 && g_stub_may_focus[wid]; }
 // (the run's first frame begun: a view opened here is made at once, as one opened after it)
 static int g_stub_first_frame_begun = 1;
 int mb_app_first_frame_begun(void) { return g_stub_first_frame_begun; }
@@ -5660,6 +5660,168 @@ static void test_page_keys(void) {
   g_side_under = NULL;
 }
 
+// Runs the app's calls and the messages for `ms`, or until `done`.
+static bool pump_until(ULONGLONG ms, const std::function<bool()> &done) {
+  for (ULONGLONG t0 = GetTickCount64(); !done(); Sleep(5)) {
+    if (GetTickCount64() - t0 > ms) return false;
+    drain_calls_and_messages();
+  }
+  return true;
+}
+// A browser page and its window's place in use: a loss told once as another window comes to the front, the keyboard the
+// page's again and told once as its own does; not where the app gave the keyboard elsewhere meanwhile, nor to a page that
+// had none.
+static LRESULT CALLBACK focus_window_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  // (as win_app.c's)
+  if (m == WM_ACTIVATE && LOWORD(w) == WA_INACTIVE && h == g_stub_hwnds[0]) mb_views_window_left(0);
+  if (m == WM_SETFOCUS && h == g_stub_hwnds[0]) {
+    mb_views_focus_back(0);
+    return 0;
+  }
+  return DefWindowProcW(h, m, w, l);
+}
+static View *focus_view(int wid) {
+  int saved = g_stub_wid, saved_env_state = env_state;
+  env_state = 1;
+  g_stub_wid = wid;
+  int32_t vid = mb_host_view_open(5, U16Arg(std::string("http://127.0.0.1:9/")).ptr());
+  mb_host_view_place(vid, 0, 0, 160, 120, 0, 0, 160, 120, 0, 0, 0, 0, 1);
+  g_stub_wid = saved;
+  env_state = saved_env_state;
+  return find(vid);
+}
+static void test_browser_focus_and_its_window(void) {
+  if (!env) return;
+  printf("win_views_cookie_test: running live focus and its window...\n");
+  FakeDComp dcomp;
+  FakeVisual root, side;
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  g_side_under = static_cast<IDCompositionVisual *>(&side);
+  WNDCLASSW wc = {};
+  wc.lpfnWndProc = focus_window_proc;
+  wc.hInstance = GetModuleHandleW(NULL);
+  wc.lpszClassName = L"InvarFocusTest";
+  RegisterClassW(&wc);
+  int was_wid = g_stub_wid;
+  HWND was[2] = {g_stub_hwnds[0], g_stub_hwnds[1]};
+  for (int i = 0; i < 2; i++)
+    g_stub_hwnds[i] = CreateWindowExW(0, wc.lpszClassName, L"focus", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40 + 300 * i, 40, 280,
+                                      220, NULL, NULL, wc.hInstance, NULL);
+  HWND hw = g_stub_hwnds[0], side_h = g_stub_hwnds[1];
+  g_stub_wid = 0;
+  // (another program's window, as far as this thread knows: one of a thread of its own)
+  std::atomic<HWND> far_h(NULL);
+  std::thread other([&]() {
+    far_h = CreateWindowExW(0, L"InvarFocusTest", L"far", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 300, 280, 200, NULL, NULL,
+                            GetModuleHandleW(NULL), NULL);
+    MSG m;
+    while (GetMessageW(&m, NULL, 0, 0) > 0) DispatchMessageW(&m);
+    DestroyWindow(far_h);
+  });
+  CHECK(pump_until(5000, [&] { return far_h.load() != NULL; }));
+  mb_views_window_visible(0, 1);
+  mb_views_window_visible(1, 1);
+  auto focus_said = [](View *v) {
+    std::string s;
+    for (auto &e : v->said) {
+      if (e == L"{\"focus\":true}") s += "true ";
+      if (e == L"{\"focus\":false}") s += "false ";
+    }
+    v->said.clear();
+    return s;
+  };
+  View *v = focus_view(0);
+  make_web(v);
+  CHECK(pump_until(20000, [&] { return v->web && !v->loading; }));
+  bool ok = false;
+  auto page_has = [&] { return page_number(v, L"document.hasFocus()?1:0", &ok) == 1; };
+  CHECK(bring_front(hw));
+  mb_host_view_control(v->vid, 40, 0);
+  CHECK(pump_until(5000, [&] { return v->browser_focused && page_has(); }));
+  pump_until(300, [] { return false; });
+  CHECK(focus_said(v) == "true ");
+  struct { HWND h; const char *what; } away[] = {{far_h.load(), "another thread's window"}, {side_h, "another window of ours"}};
+  for (auto &a : away) {
+    // (gone and back; then gone, the keyboard given to the canvas, and back)
+    for (int given = 0; given < 2; given++) {
+      CHECK(bring_front(a.h));
+      pump_until(2000, [&] { return !v->browser_focused; });
+      pump_until(300, [] { return false; });
+      std::string lost = focus_said(v);
+      if (given) mb_host_view_control(v->vid, 40, 1);
+      CHECK(bring_front(hw));
+      pump_until(given ? 700 : 3000, [&] { return !given && v->browser_focused; });
+      pump_until(300, [] { return false; });
+      std::string back = focus_said(v);
+      bool has = page_has();
+      if (lost != "false " || back != (given ? "" : "true ") || has != !given) {
+        fprintf(stderr, "FAILED: focus and its window: %s%s: told \"%s\" as it left, \"%s\" as it came back, the page %s\n",
+                a.what, given ? ", the canvas given the keyboard meanwhile" : "", lost.c_str(), back.c_str(),
+                has ? "has the keyboard" : "has none");
+        g_failed++;
+      }
+    }
+    mb_host_view_control(v->vid, 40, 0);
+    CHECK(pump_until(3000, [&] { return v->browser_focused; }));
+    focus_said(v);
+  }
+  // (at once, before the page says it lost it)
+  SetForegroundWindow(side_h);
+  SetForegroundWindow(hw);
+  pump_until(1500, [] { return false; });
+  CHECK(v->browser_focused && page_has());
+  focus_said(v);
+
+  // Whether a page may take the keyboard is its own window's to say, not the one's in place as it is asked: a focus asked
+  // before its web view is made, then one after. `may` its window's, the other's the contrary.
+  for (int may = 0; may < 2; may++) {
+    g_stub_may_focus[1] = may;
+    g_stub_may_focus[0] = !may;
+    CHECK(bring_front(side_h));
+    SetFocus(side_h);
+    View *q = focus_view(1);
+    int32_t qid = q->vid;
+    g_stub_wid = 1;
+    mb_host_view_control(qid, 40, 0);
+    CHECK(q->pending_focus);
+    g_stub_wid = 0;
+    make_web(q);
+    CHECK(pump_until(20000, [&] { return q->web && !q->loading; }));
+    pump_until(may ? 3000 : 700, [&] { return may && q->browser_focused; });
+    if (q->browser_focused != (may != 0)) {
+      fprintf(stderr, "FAILED: focus queued for a page whose window %s: the page %s it\n", may ? "takes it" : "does not take it",
+              q->browser_focused ? "has" : "has not");
+      g_failed++;
+    }
+    SetFocus(side_h);
+    CHECK(pump_until(3000, [&] { return !q->browser_focused; }));
+    mb_host_view_control(qid, 40, 0);
+    pump_until(may ? 3000 : 700, [&] { return may && q->browser_focused; });
+    if (q->browser_focused != (may != 0)) {
+      fprintf(stderr, "FAILED: focus asked for a page whose window %s: the page %s it\n", may ? "takes it" : "does not take it",
+              q->browser_focused ? "has" : "has not");
+      g_failed++;
+    }
+    mb_host_view_close(qid);
+    drain_calls_and_messages();
+  }
+  g_stub_may_focus[0] = g_stub_may_focus[1] = 1;
+
+  mb_host_view_close(v->vid);
+  drain_calls_and_messages();
+  PostMessageW(far_h, WM_NULL, 0, 0);
+  PostThreadMessageW(GetWindowThreadProcessId(far_h, NULL), WM_QUIT, 0, 0);
+  other.join();
+  for (int i = 0; i < 2; i++) {
+    DestroyWindow(g_stub_hwnds[i]);
+    g_stub_hwnds[i] = was[i];
+  }
+  g_stub_wid = was_wid;
+  g_stub_dcomp = g_stub_under = NULL;
+  g_side_under = NULL;
+}
+
 static void test_browser_mute_order_and_parent_handoff(void) {
   struct MuteEventLog {
     std::vector<std::string> events;
@@ -6549,6 +6711,7 @@ static const struct {
     TEST(test_live_env, '3'),
     TEST(test_page_altgr, '3'),
     TEST(test_page_keys, '3'),
+    TEST(test_browser_focus_and_its_window, '3'),
     TEST(test_exit_shutdown_subprocesses, '1'),
     // (what is left of a part's tests let go of)
     TEST(test_shutdown_temp_ctrl, 0),

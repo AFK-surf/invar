@@ -524,9 +524,13 @@ void mb_views_capture_lost(void);
 int mb_views_clear_pointer(int wid);
 // the button (embed_flags.h MB_EMBED_BTN_*) a mouse message's press or release is of, 0 none
 int mb_views_button_of(unsigned msg, uintptr_t wp);
-// whether a press on the window in place gives it the keys (not a non-activating embedded surface's, embed_flags.h):
+// Window `wid` going out of use, and it having the keyboard again: the system gives it to the window itself, so a page of
+// its that had it is given it back.
+void mb_views_window_left(int wid);
+void mb_views_focus_back(int wid);
+// whether a press on window `wid` gives it the keys (not a non-activating embedded surface's, embed_flags.h):
 // a web view's press moves the keys to its page only where it does
-int mb_app_may_focus(void);
+int mb_app_may_focus(int wid);
 // notify the host app that native views changed layout/covers/visibility in window `wid`, so canvas hover
 // can be reconciled asynchronously outside frame callbacks
 void mb_app_sync_canvas_hover(int wid);

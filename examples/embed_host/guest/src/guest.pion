@@ -18,6 +18,7 @@ let last_key_by_wid : Map[Int, Int] = Map::new()
 let key_down_by_wid : Map[Int, Int] = Map::new()
 let key_up_by_wid : Map[Int, Int] = Map::new()
 let page_focused_by_wid : Map[Int, Bool] = Map::new()
+let pages_by_wid : Map[Int, ui::NativeView] = Map::new()
 let space_on_by_wid : Map[Int, Int] = Map::new()
 let space_off_by_wid : Map[Int, Int] = Map::new()
 let btn_pressed_by_wid : Map[Int, Int] = Map::new()
@@ -630,6 +631,7 @@ fn ensure_started() -> Unit {
           })
           let page = ui::NativeView::browser("http://127.0.0.1:9/", on_focus=fn(on : Bool) -> Unit { page_focused_by_wid[wid] = on })
           root.fill()
+          pages_by_wid[wid] = page
           ui::native(root, page).fill()
           root.reacts(fn() -> Int { pokes.get() }, fn(_n : Int) -> Unit { page.focus() })
           return
@@ -1059,6 +1061,8 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
   last_key_by_wid.remove(wid)
   key_down_by_wid.remove(wid)
   key_up_by_wid.remove(wid)
+  page_focused_by_wid.remove(wid)
+  pages_by_wid.remove(wid)
   space_on_by_wid.remove(wid)
   space_off_by_wid.remove(wid)
   btn_pressed_by_wid.remove(wid)
@@ -1246,6 +1250,12 @@ pub extern "C" fn guest_embed_has_label(wid : Int, expected_cstr : Ptr) -> Int {
 
 pub extern "C" fn guest_embed_last_key(wid : Int) -> Int {
   match last_key_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
+/// A "PageKeys" surface's page given the keyboard at once, from outside its frames and events (another window's button,
+/// a call the app's host makes).
+pub extern "C" fn guest_embed_focus_page(wid : Int) -> Unit {
+  match pages_by_wid.get(wid) { Some(page) => page.focus(); None => () }
 }
 
 /// Whether a "PageKeys" surface's page has the keyboard, as its host last said.
