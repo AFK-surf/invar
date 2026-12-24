@@ -253,6 +253,14 @@ fi
     LP_NUM_THREADS="${INVAR_GLES_LP_NUM_THREADS:-${LP_NUM_THREADS:-1}}"
     "$OUT_DIR/gles_render_test")
   INVAR_TEST_GPU3D=1 "${GLES_RUN[@]}"
+  # A process that exits while programs are made ahead waits for the one the driver is making (Mesa's exit handlers take
+  # its compiler down, and a thread in it crashes), up to 300 ms, then ends without them: at 4 moments, and with a thread
+  # that ends soon or never.
+  if ! printf '%s\n' 5000 20000 35000 50000 quick stuck unsaid |
+    xargs -P "$GLES_SHARDS" -I{} env INVAR_TEST_AHEAD_EXIT={} "${GLES_RUN[@]}"; then
+    echo "ERROR: gles_render_test: a process that exited while programs were made ahead did not end well" >&2
+    exit 1
+  fi
   # (a count of parts the program cannot make refused before any is started)
   if ! "$OUT_DIR/gles_render_test" --list-parts="$GLES_SHARDS" > /dev/null; then
     echo "ERROR: INVAR_GLES_TEST_SHARDS=$GLES_SHARDS: gles_render_test cannot run in that many parts" >&2
