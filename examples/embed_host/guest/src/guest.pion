@@ -64,6 +64,58 @@ let import_b_wid : signals::Ref[Int] = signals::ref_new(-1)
 let import_loop_detached_wid : signals::Ref[Int] = signals::ref_new(0)
 let import_loop_post_frames : signals::Ref[Int] = signals::ref_new(0)
 let started : signals::Ref[Bool] = signals::ref_new(false)
+// a "HiddenPage" surface's: how often its tree was made, its web page, what the page last said its width is, how many
+// words it has said; and any surface's: how many frames were handed to the host for it, and whether the first of them
+// was the whole of it
+let made_by_wid : Map[Int, Int] = Map::new()
+let page_by_wid : Map[Int, ui::NativeView] = Map::new()
+let page_width_by_wid : Map[Int, Int] = Map::new()
+let page_said_by_wid : Map[Int, Int] = Map::new()
+let presents_by_wid : Map[Int, Int] = Map::new()
+let first_whole_by_wid : Map[Int, Bool] = Map::new()
+let dirty_whole : signals::Ref[Bool] = signals::ref_new(false)
+
+// (says its width as it is laid out and as that changes; `chat(ms)`: a word every 5 ms for so long, off a message
+// channel, whose turns a page out of sight has as often as one in sight, its timers held back)
+let hidden_page_html : String =
+"<!doctype html><body>page<script>\n" +
+"const say = t => invarHost.post(t), size = () => say(innerWidth);\n" +
+"addEventListener('resize', size); size();\n" +
+"const ch = new MessageChannel(); let until = 0, last = 0;\n" +
+"ch.port1.onmessage = () => { const n = performance.now(); if (n - last >= 5) { last = n; say('word'); }\n" +
+"  if (n < until) ch.port2.postMessage(0); };\n" +
+"window.chat = ms => { until = performance.now() + ms; ch.port2.postMessage(0); };\n" +
+"</script>"
+
+fn count_of(m : Map[Int, Int], wid : Int) -> Int {
+  match m.get(wid) { Some(n) => n; None => 0 }
+}
+
+fn digits(s : String) -> Int {
+  let mut n = 0
+  for i in 0..<s.length() {
+    n = n * 10 + s.code_unit_at(i).to_int() - 48
+  }
+  n
+}
+
+/// What each surface's frames hand the host, counted (presents_by_wid, first_whole_by_wid).
+fn watch_presents() -> Unit {
+  let h = hostapi::host()
+  let dirty_was = h.rn_dirty
+  h.rn_dirty = fn(x, y, w, height) {
+    dirty_whole.v = w < 0.0
+    dirty_was(x, y, w, height)
+  }
+  let present_was = h.present
+  h.present = fn(buf, n, r, g, b) {
+    let wid = ui::current_window_id()
+    let was = count_of(presents_by_wid, wid)
+    if was == 0 { first_whole_by_wid[wid] = dirty_whole.v }
+    presents_by_wid[wid] = was + 1
+    present_was(buf, n, r, g, b)
+  }
+}
 
 fn add_before_frame_for(wid : Int, f : () -> Unit) -> Unit {
   let id = ui::on_before_frame(f)
@@ -128,6 +180,7 @@ fn ensure_started() -> Unit {
   }
   started.v = true
   host::install()
+  watch_presents()
   let _ = ui::on_before_frame(fn() -> Unit {
     if import_loop_detached_wid.v > 0 {
       import_loop_post_frames.v = import_loop_post_frames.v + 1
@@ -167,6 +220,24 @@ fn ensure_started() -> Unit {
             .fill()
             .ground(fn() { if composed_sig.get() { 0x29251effL } else { 0xedeae5ffL } })
             .radius(fn() { if composed_sig.get() { 18.0 } else { 0.0 } })
+          })
+          return
+        }
+        if what == "HiddenPage" {
+          made_by_wid[wid] = count_of(made_by_wid, wid) + 1
+          root.ground(ui::rgba(16, 16, 16, 255))
+          add_before_frame_for(wid, fn() -> Unit { count_frame(wid) })
+          let page = ui::NativeView::page(hidden_page_html, said=fn(text) {
+            page_said_by_wid[wid] = count_of(page_said_by_wid, wid) + 1
+            if text != "word" { page_width_by_wid[wid] = digits(text) }
+          })
+          page_by_wid[wid] = page
+          let _ = root.fill().box(fn(col : view::View) -> Unit {
+            col.fill()
+            let _ = col.box(fn(b : view::View) -> Unit {
+              b.height(24.0).width(fn() { Some(40.0 + pokes.get().to_double() * 10.0) }).ground(ui::rgba(90, 160, 240, 255))
+            })
+            let _ = ui::native(col, page).fill()
           })
           return
         }
@@ -1052,6 +1123,12 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
     snap_cross_src_wid.v = 0
   }
   frames_by_wid.remove(wid)
+  made_by_wid.remove(wid)
+  page_by_wid.remove(wid)
+  page_width_by_wid.remove(wid)
+  page_said_by_wid.remove(wid)
+  presents_by_wid.remove(wid)
+  first_whole_by_wid.remove(wid)
   motion_at_by_wid.remove(wid)
   motion_mids_by_wid.remove(wid)
   motion_first_by_wid.remove(wid)
@@ -1222,6 +1299,31 @@ pub extern "C" fn guest_embed_poke(wid : Int) -> Unit {
       None => ()
     }
   })
+}
+
+/// Of a "HiddenPage" surface: how often its tree was made, how wide its page last said it is, how many words it said.
+pub extern "C" fn guest_embed_made(wid : Int) -> Int { count_of(made_by_wid, wid) }
+pub extern "C" fn guest_embed_page_width(wid : Int) -> Int { count_of(page_width_by_wid, wid) }
+pub extern "C" fn guest_embed_page_said(wid : Int) -> Int { count_of(page_said_by_wid, wid) }
+
+/// Its page told to say a word every 5 ms for `ms`.
+pub extern "C" fn guest_embed_page_chat(wid : Int, ms : Int) -> Unit {
+  match page_by_wid.get(wid) {
+    Some(p) => p.script("chat(\{ms})")
+    None => ()
+  }
+}
+
+extern "C" fn c_putenv(said : Ptr) -> Int = "putenv"
+
+/// `NAME=value` in the environment of the C runtime this library reads its switches with, which on Windows is not the
+/// host program's (`NAME=`: not said any more). Windows only: elsewhere the text is not copied.
+pub extern "C" fn guest_embed_put_env(said : Ptr) -> Int { unsafe { c_putenv(said) } }
+
+/// How many frames of surface `wid` were handed to the host, and whether the first was the whole of it.
+pub extern "C" fn guest_embed_presents(wid : Int) -> Int { count_of(presents_by_wid, wid) }
+pub extern "C" fn guest_embed_first_whole(wid : Int) -> Int {
+  match first_whole_by_wid.get(wid) { Some(true) => 1; _ => 0 }
 }
 
 pub extern "C" fn guest_embed_has_ime_text(wid : Int, expected_cstr : Ptr) -> Int {

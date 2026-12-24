@@ -851,6 +851,76 @@ int main(int argc, const char **argv) {
       [winA orderFront:nil];
     }
 
+    // Gate 4h: a surface its host keeps out of sight from the start, a web page in it: its tree made and the page up,
+    // sized and heard with nothing asking, nothing presented and nothing built at rest; a page that does not stop
+    // talking building no more often than away_frames.h has it; what it shows changed there, its size too, then shown:
+    // its first frame presented whole, the page told its size. In a window not shown, and in one of no size.
+    {
+      frames_fn guest_made = (frames_fn)dlsym(lib, "guest_embed_made");
+      frames_fn guest_page_width = (frames_fn)dlsym(lib, "guest_embed_page_width");
+      frames_fn guest_page_said = (frames_fn)dlsym(lib, "guest_embed_page_said");
+      focus_fn guest_page_chat = (focus_fn)dlsym(lib, "guest_embed_page_chat");
+      frames_fn guest_presents = (frames_fn)dlsym(lib, "guest_embed_presents");
+      frames_fn guest_first_whole = (frames_fn)dlsym(lib, "guest_embed_first_whole");
+      if (!guest_made || !guest_page_width || !guest_page_said || !guest_page_chat || !guest_presents || !guest_first_whole) {
+        fprintf(stderr, "FAIL: Gate 4h — missing guest_embed_page_* symbols\n");
+        return 1;
+      }
+      NSWindow *winH = [[NSWindow alloc] initWithContentRect:NSMakeRect(780, 100, 320, 400) styleMask:style
+                                                     backing:NSBackingStoreBuffered defer:NO];
+      winH.releasedWhenClosed = NO;
+      NSView *none = [[NSView alloc] initWithFrame:NSZeroRect];
+      int widH = guest_attach((__bridge void *)winH.contentView, "HiddenPage", 0);
+      int widN = guest_attach((__bridge void *)none, "HiddenPage", 0);
+      if (widH <= 0 || widN <= 0) {
+        fprintf(stderr, "FAIL: Gate 4h — attach out of sight failed (%d, %d)\n", widH, widN);
+        return 1;
+      }
+      BOOL up = pump_until(15000.0, ^BOOL { return guest_page_width(widH) == 320 && guest_page_width(widN) == 240; });
+      if (!up || guest_made(widH) != 1 || guest_made(widN) != 1 || guest_presents(widH) + guest_presents(widN) != 0) {
+        fprintf(stderr, "FAIL: Gate 4h — out of sight: trees made %d, %d (want 1, 1), pages %d, %d wide (want 320, 240), "
+                "frames %d, %d, presented %d, %d (want 0)\n", guest_made(widH), guest_made(widN), guest_page_width(widH),
+                guest_page_width(widN), guest_frames(widH), guest_frames(widN), guest_presents(widH), guest_presents(widN));
+        return 1;
+      }
+      pump_runloop_ms(300);
+      int restH = guest_frames(widH), restN = guest_frames(widN);
+      pump_runloop_ms(300);
+      if (guest_frames(widH) != restH || guest_frames(widN) != restN) {
+        fprintf(stderr, "FAIL: Gate 4h — at rest out of sight, built %d and %d frames more (want 0)\n",
+                guest_frames(widH) - restH, guest_frames(widN) - restN);
+        return 1;
+      }
+      int saidH = guest_page_said(widH);
+      NSTimeInterval talk0 = NSProcessInfo.processInfo.systemUptime;
+      guest_page_chat(widH, 2000);
+      pump_runloop_ms(2300);
+      double talked = NSProcessInfo.processInfo.systemUptime - talk0;
+      int builtH = guest_frames(widH) - restH, wordsH = guest_page_said(widH) - saidH;
+      if (wordsH < 100 || builtH > 62 + (int)(10.0 * talked) || guest_frames(widN) != restN ||
+          guest_presents(widH) != 0) {
+        fprintf(stderr, "FAIL: Gate 4h — a page talking for %.1f s: %d words heard (want 100 at least), %d frames built "
+                "(at most %d), %d of the other surface's (want 0), %d presented (want 0)\n", talked, wordsH, builtH,
+                62 + (int)(10.0 * talked), guest_frames(widN) - restN, guest_presents(widH));
+        return 1;
+      }
+      guest_poke(widH);
+      [winH setContentSize:NSMakeSize(420, 460)];
+      pump_runloop_ms(60);
+      [winH orderFront:nil];
+      BOOL shown = pump_until(8000.0, ^BOOL { return guest_presents(widH) > 0 && guest_page_width(widH) == 420; });
+      if (!shown || !guest_first_whole(widH)) {
+        fprintf(stderr, "FAIL: Gate 4h — shown: %d presented (want 1 at least), the first %s, the page %d wide (want 420)\n",
+                guest_presents(widH), guest_first_whole(widH) ? "whole" : "a part only", guest_page_width(widH));
+        return 1;
+      }
+      guest_detach(widN);
+      guest_detach(widH);
+      [winH close];
+      printf("Gate 4h out of sight ok (pages 320 and 240 wide, %d words in %d frames, first presented whole at 420)\n",
+             wordsH, builtH);
+    }
+
     // Gate 5: 100 consecutive attach/detach cycles in a loop (slot recycling + leak/crash check).
     for (int i = 0; i < 100; i++) {
       int w = guest_attach((__bridge void *)winA.contentView, "Cycle", i % 2);

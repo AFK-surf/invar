@@ -3858,6 +3858,138 @@ int main(int argc, const char **argv) {
            (unsigned long)c_ms, reoffer_ok, (unsigned long)g22_ms);
   }
   log_gate_ms("22", &gate_t0);
+  // Gate 23: a surface its host keeps out of sight from the start, a web page in it (host.m's Gate 4h): its tree made
+  // and the page up, sized and heard with nothing asking, nothing presented and nothing built at rest; a page that does
+  // not stop talking building no more often than away_frames.h has it, and no frame of the others; what it shows changed
+  // there, its size too, then shown: its first frame presented whole, the page told its size. In a window not shown, in
+  // one of no size, and a texture hidden as it is attached (its tree alone: a texture has no window to make a web view
+  // in, in sight or out of it). And in a window at 1.5 of its points, at 2 as it is shown, no word of it to the surface
+  // (INVAR_SCALE stands in for the monitor's: no display of a runner's has another).
+  {
+    frames_fn guest_made = (frames_fn)GetProcAddress(lib, "guest_embed_made");
+    frames_fn guest_page_width = (frames_fn)GetProcAddress(lib, "guest_embed_page_width");
+    frames_fn guest_page_said = (frames_fn)GetProcAddress(lib, "guest_embed_page_said");
+    focus_fn guest_page_chat = (focus_fn)GetProcAddress(lib, "guest_embed_page_chat");
+    frames_fn guest_presents = (frames_fn)GetProcAddress(lib, "guest_embed_presents");
+    frames_fn guest_first_whole = (frames_fn)GetProcAddress(lib, "guest_embed_first_whole");
+    focus_fn tex_visible = (focus_fn)GetProcAddress(lib, "mb_embed_set_texture_visible");
+    int (*guest_put_env)(const char *) = (int (*)(const char *))GetProcAddress(lib, "guest_embed_put_env");
+    if (!guest_put_env || !guest_made || !guest_page_width || !guest_page_said || !guest_page_chat || !guest_presents ||
+        !guest_first_whole || !tex_visible) {
+      fprintf(stderr, "FAIL: Gate 23 missing guest_embed_page_* exports\n");
+      return 1;
+    }
+    HWND winH = CreateWindowExW(0, wc.lpszClassName, L"Host H", WS_POPUP, 800, 80, 320, 400, NULL, NULL, wc.hInstance, NULL);
+    HWND winN = CreateWindowExW(0, wc.lpszClassName, L"Host N", WS_POPUP, 800, 80, 0, 0, NULL, NULL, wc.hInstance, NULL);
+    int widH = winH ? guest_attach((void *)winH, "HiddenPage", 0) : -1;
+    int widN = winN ? guest_attach((void *)winN, "HiddenPage", 0) : -1;
+    int widT = guest_attach_tex_mode("HiddenPage");
+    if (widH <= 0 || widN <= 0 || widT <= 0) {
+      fprintf(stderr, "FAIL: Gate 23 attach out of sight failed (%d, %d, %d)\n", widH, widN, widT);
+      return 1;
+    }
+    tex_visible(widT, 0);
+    // (a page's pixels are the window's at its scale)
+    HDC dc = GetDC(winH);
+    int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
+    if (dc) ReleaseDC(winH, dc);
+    int wantH = MulDiv(320, 96, dpi), wantN = MulDiv(240, 96, dpi), wantShown = MulDiv(420, 96, dpi);
+#define G23_NEAR(a, b) ((a) - (b) <= 1 && (b) - (a) <= 1)
+    DWORD dl23 = GetTickCount() + 20000;
+    while ((LONG)(dl23 - GetTickCount()) > 0 && !g_quit_seen &&
+           !(G23_NEAR(guest_page_width(widH), wantH) && G23_NEAR(guest_page_width(widN), wantN) &&
+             guest_made(widT) == 1))
+      pump_ms(10);
+    if (!G23_NEAR(guest_page_width(widH), wantH) || !G23_NEAR(guest_page_width(widN), wantN) ||
+        guest_made(widH) != 1 || guest_made(widN) != 1 || guest_made(widT) != 1 ||
+        guest_presents(widH) + guest_presents(widN) + guest_presents(widT) != 0) {
+      fprintf(stderr,
+              "FAIL: Gate 23 out of sight: trees made %d, %d, %d (want 1 each), pages %d and %d wide (want %d and %d), "
+              "frames %d, %d, %d, presented %d, %d, %d (want 0)\n",
+              guest_made(widH), guest_made(widN), guest_made(widT), guest_page_width(widH), guest_page_width(widN),
+              wantH, wantN, guest_frames(widH), guest_frames(widN), guest_frames(widT),
+              guest_presents(widH), guest_presents(widN), guest_presents(widT));
+      return 1;
+    }
+    pump_ms(300);
+    int restH = guest_frames(widH), restN = guest_frames(widN), restT = guest_frames(widT);
+    pump_ms(300);
+    if (guest_frames(widH) != restH || guest_frames(widN) != restN || guest_frames(widT) != restT) {
+      fprintf(stderr, "FAIL: Gate 23 at rest out of sight, built %d, %d, %d frames more (want 0)\n",
+              guest_frames(widH) - restH, guest_frames(widN) - restN, guest_frames(widT) - restT);
+      return 1;
+    }
+    int saidH = guest_page_said(widH);
+    DWORD talk0 = GetTickCount();
+    guest_page_chat(widH, 2000);
+    pump_ms(2300);
+    double talked = (GetTickCount() - talk0) / 1000.0;
+    int builtH = guest_frames(widH) - restH, wordsH = guest_page_said(widH) - saidH;
+    int most23 = 62 + (int)(10.0 * talked);
+    if (wordsH < 100 || builtH > most23 || guest_frames(widN) != restN || guest_frames(widT) != restT ||
+        guest_presents(widH) != 0) {
+      fprintf(stderr,
+              "FAIL: Gate 23 a page talking for %.1f s: %d words heard (want 100 at least), %d frames built (at most %d), "
+              "%d and %d of the others' (want 0), %d presented (want 0)\n",
+              talked, wordsH, builtH, most23, guest_frames(widN) - restN, guest_frames(widT) - restT, guest_presents(widH));
+      return 1;
+    }
+    guest_poke(widH);
+    SetWindowPos(winH, NULL, 0, 0, 420, 460, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos((HWND)guest_view(widH), NULL, 0, 0, 420, 460, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    pump_ms(60);
+    ShowWindow(winH, SW_SHOWNOACTIVATE);
+    guest_poke(widT);
+    tex_visible(widT, 1);
+    dl23 = GetTickCount() + 8000;
+    while ((LONG)(dl23 - GetTickCount()) > 0 && !g_quit_seen &&
+           !(guest_presents(widH) > 0 && guest_presents(widT) > 0 && G23_NEAR(guest_page_width(widH), wantShown)))
+      pump_ms(10);
+    if (guest_presents(widH) <= 0 || guest_presents(widT) <= 0 || !guest_first_whole(widH) || !guest_first_whole(widT) ||
+        !G23_NEAR(guest_page_width(widH), wantShown)) {
+      fprintf(stderr,
+              "FAIL: Gate 23 shown: %d and %d presented (want 1 at least), the first whole %d and %d (want 1), the page %d "
+              "wide (want %d)\n",
+              guest_presents(widH), guest_presents(widT), guest_first_whole(widH), guest_first_whole(widT),
+              guest_page_width(widH), wantShown);
+      return 1;
+    }
+    guest_detach(widT);
+    guest_detach(widN);
+    guest_detach(widH);
+    DestroyWindow(winN);
+    DestroyWindow(winH);
+    guest_put_env("INVAR_SCALE=1.5");
+    HWND winS = CreateWindowExW(0, wc.lpszClassName, L"Host S", WS_POPUP, 800, 80, 330, 450, NULL, NULL, wc.hInstance, NULL);
+    int widS = winS ? guest_attach((void *)winS, "HiddenPage", 0) : -1;
+    dl23 = GetTickCount() + 20000;
+    while (widS > 0 && (LONG)(dl23 - GetTickCount()) > 0 && !g_quit_seen && !G23_NEAR(guest_page_width(widS), 220))
+      pump_ms(10);
+    int outS = guest_page_width(widS), presentsS = guest_presents(widS);
+    guest_put_env("INVAR_SCALE=2");
+    ShowWindow(winS, SW_SHOWNOACTIVATE);
+    dl23 = GetTickCount() + 8000;
+    while (widS > 0 && (LONG)(dl23 - GetTickCount()) > 0 && !g_quit_seen &&
+           !(guest_presents(widS) > 0 && G23_NEAR(guest_page_width(widS), 165)))
+      pump_ms(10);
+    if (widS <= 0 || !G23_NEAR(outS, 220) || presentsS != 0 || guest_presents(widS) <= 0 || !guest_first_whole(widS) ||
+        !G23_NEAR(guest_page_width(widS), 165)) {
+      fprintf(stderr,
+              "FAIL: Gate 23 at 1.5, shown at 2: surface %d, the page %d wide out of sight (want 220), presented %d (want 0); "
+              "shown, %d presented (want 1 at least), the first whole %d (want 1), the page %d wide (want 165)\n",
+              widS, outS, presentsS, guest_presents(widS), guest_first_whole(widS), guest_page_width(widS));
+      return 1;
+    }
+    guest_put_env("INVAR_SCALE=");
+#undef G23_NEAR
+    guest_detach(widS);
+    DestroyWindow(winS);
+    pump_ms(60);
+    printf("Gate 23 out of sight ok (pages %d and %d wide, %d words in %d frames, first presented whole at %d; 220 at 1.5, whole and 165 "
+           "at 2)\n",
+           wantH, wantN, wordsH, builtH, wantShown);
+  }
+  log_gate_ms("23", &gate_t0);
   DestroyWindow(winA);
   DestroyWindow(winB);
   pump_ms(60);

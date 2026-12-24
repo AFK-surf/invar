@@ -302,6 +302,7 @@ const char *mb_views_touch_at(double x, double y, double *slop) {
 void mb_views_snap_all(void) {}
 int mb_views_snapping(void) { return 0; }
 int mb_views_count(void) { return 0; }
+int mb_views_said_count(int32_t wid) { return (void)wid, 0; }
 
 static int failed;
 #define CHECK(c)                                                      \

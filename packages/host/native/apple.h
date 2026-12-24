@@ -307,6 +307,9 @@ void mb_host_outside(int32_t kind, int32_t id, int32_t state);
 // microphone's or MIDI's input), on the main thread: the Mac builds it while no window is on the screen too, its frame
 // not presented (mac_app.m's away_frame), as Windows does; iOS asks it as any frame (ios_app.m).
 void mb_host_outside_frame(void);
+// the same, by a native view in window `wid` (-1 in none): an embedded surface's page is that surface's to take, no
+// other's
+void mb_host_outside_frame_in(int32_t wid);
 
 // whether a native view's picture for snapshots is being taken (apple_views.m): a snapshot waits for it
 int mb_views_snapping(void);
@@ -355,6 +358,8 @@ const char *mb_views_touch_at(double x, double y, double *slop);
 // how many views are open; their current content drawn into ctx (a bitmap of
 // the canvas's size in pixels, scale pixels per point), for snapshots
 int mb_views_count(void);
+// what the views in window `wid` said that the app has not taken: more than one frame takes, a frame more (mac_app.m)
+int mb_views_said_count(int32_t wid);
 void mb_views_draw_under(CGContextRef ctx, double scale);
 // whether a view was put elsewhere on the screen of the window in place (mb_views_use; moved, shown, hidden, closed,
 // gone to or from it) since this was last asked for that window: the frame presented now shows its hole there, so it

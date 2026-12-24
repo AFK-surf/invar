@@ -2664,6 +2664,14 @@ void mb_views_set_app_hidden(int hidden) {
 
 int mb_views_count(void) { return views ? (int)views.count : 0; }
 
+// what the views in window `wid` said that the app has not taken
+int mb_views_said_count(int32_t wid) {
+  NSUInteger n = 0;
+  for (MBNative *v in views.objectEnumerator)
+    if (v.wid == wid) n += v.said.count;
+  return (int)n;
+}
+
 // (the window's in place: its frame the one presented now)
 int mb_views_take_moved(void) {
   int wid = current_wid();

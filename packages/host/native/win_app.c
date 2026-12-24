@@ -31,6 +31,7 @@
 #include "embed_flags.h"
 #include "win_reveal.h"
 #include "win_suspend.h"
+#include "away_frames.h"
 #include "win_fg_take.h"
 #include "win_key_trace.h"
 #include "win_backdrop.h"
@@ -326,6 +327,13 @@ typedef struct WinSlot {
   int ext_ph;
   int ext_visible;
   int ext_focused;
+  // an embedded surface's size in pixels as it was attached: what its first frame is built at while it has none
+  // (draw_frame_here), its own or its host's window's
+  int attached_pw, attached_ph;
+  // an embedded surface's: a frame asked for from outside that it has not built (outside_owe), and how often it builds
+  // them while off the screen (away_frames.h)
+  int outside_owed;
+  MbAwayFrames away_frames;
   uint64_t live_gen;
   // the host's receipt of its next frame presented (mb_embed_request_presented, an embedded child's: embed_receipt.h)
   MbReceipt receipt;
@@ -730,8 +738,15 @@ static int win_can_hide_to_tray(void);
 // page's words, a site's request, a view's word: mb_views_waiting),
 // its frame built at the window's last size and nothing presented: what to show then is the app's (a notification of
 // what the core said); what it asks for itself (a motion's frames, its timers) waits till it is shown again, when
-// what is owed is drawn at once.
+// what is owed is drawn at once. An embedded surface's are asked of it alone (outside_owed: another's frame does not
+// take them), and it is built once with none asked: a host may keep one hidden from the start, its web page to be ready
+// as it is shown.
 static int outside_asked;  // a frame asked for from outside since the last one
+// what comes from outside is being told the app (outside_cb): a frame it asks an embedded surface for is from outside
+static int outside_telling;
+static void outside_owe(WinSlot *w) {
+  if (embed_mode && outside_telling) w->outside_owed = 1;
+}
 
 // What came from outside told the app between frames (ui's messages_between, streams_said): it takes what changes
 // nothing drawn as it comes, and asks for a frame (as from outside: one built while the window is away) only where
@@ -755,7 +770,9 @@ static void told_between(int kind, int id) {
   }
   int was = ws->want_frame;
   ws->want_frame = 0;
+  outside_telling++;
   outside_cb(kind, id, 0);
+  outside_telling--;
   // re-arm frame if posted events remain pending
   if (kind == MB_OUTSIDE_POSTED && mb_post_pending()) {
     ws->want_frame = 1;
@@ -775,7 +792,9 @@ static void picks_between(void) {
   }
   int was = ws->want_frame;
   ws->want_frame = 0;
+  outside_telling++;
   pick_tell(outside_cb);
+  outside_telling--;
   if (ws->want_frame) outside_asked = 1;
   ws->want_frame |= was;
 }
@@ -980,9 +999,11 @@ static void draw_frame_here(void) {
   ws->paced_margin = 0.0;
   // (what a page or a site said, a view's word: from outside too, as a message posted; its words are taken as the
   // frame begins, so a frame is built for them while the window is away)
-  int views_said = mb_views_waiting();  // (asked every frame: it keeps what it saw for the next)
+  // (asked every frame: it keeps what it saw for the next)
+  int views_said = embed_mode ? mb_views_said_in(win_active) : mb_views_waiting();
   int outside = outside_asked || views_said;
   outside_asked = 0;
+  outside_telling++;
   mb_images_tell(outside_cb);
   mb_marks_tell(outside_cb);
   mb_views_tell(outside_cb);
@@ -990,17 +1011,45 @@ static void draw_frame_here(void) {
   update_tell(outside_cb);
   mb_mic_tell(outside_cb);
   mb_midi_tell(outside_cb);
+  outside_telling--;
   int away = pw <= 0 || ph <= 0 || win_slot_away(ws);
   // (one the host asks at once, mb_embed_present_now, drawn out of sight too, its root window minimized among it)
   if (ws->present_now && pw > 0 && ph > 0 && !iconic && !win_render_suspended()) away = 0;
   if (away) {
     if (window_hidden) update_commit_health_once();
-    // (none drawn yet: nothing to build at)
-    if ((!outside && !mb_post_pending()) || ws->frame_w <= 0) {
+    int embedded = embed_mode && ws->is_embedded_child;
+    int first = ws->frame_w <= 0 || ws->frame_h <= 0;
+    if (embedded) {
+      outside = ws->outside_owed || views_said;
+      ws->outside_owed = 0;
+      ws->want_frame = 0;  // (what was told just now asked for: this one)
+    }
+    int build = outside || mb_post_pending() || (first && embedded);
+    // (none built yet: at the size it has, an embedded surface of none at the one it was attached at; a window with
+    // none, minimized from the start, has nothing to build at)
+    if (build && first) {
+      if (pw <= 0 || ph <= 0) pw = ws->attached_pw, ph = ws->attached_ph;
+      build = pw > 0 && ph > 0;
+    }
+    if (build && embedded && !mb_away_frame_take(&ws->away_frames, mb_now_ms())) {
+      ws->outside_owed = 1;
+      build = 0;
+    }
+    if (!build) {
       ws->deferred_frame = 1;
       ws->last_begin = -1.0;
       receipt_probe_while_away(ws);
       return;
+    }
+    if (first) {
+      if (!ws->is_embedded_texture) ws->scale = win_scale(ws->h);
+      if (ws->scale <= 0.0) ws->scale = 1.0;
+      ws->frame_w = pw / ws->scale;
+      ws->frame_h = ph / ws->scale;
+      // (painted, where its native views are is read from what it paints, and presented nowhere: its words at its own
+      // scale; the frames after it paint nothing, and leave the text the windows shown have as it is)
+      mb_text_window(&ws->refusals);
+      mb_text_set_scale(ws->scale * ws->window_content_zoom);
     }
     frame_late = 0.0;
     ws->last_begin = -1.0;
@@ -1015,6 +1064,7 @@ static void draw_frame_here(void) {
     mb_wake_slots_frame_begun(&wakes, win_active);
     mb_cb.frame(win_active, ws->frame_w, ws->frame_h, ws->scale, mb_now_ms());
     if (--frame_depth == 0 && presented_deferred) presented_post();
+    if (first) mb_text_window(NULL);
     presenting = 1;
     after_first_frame();
     // (only that same window, still open: away again as it is now, or brought back by the app in it, win_suspend.h)
@@ -1023,10 +1073,14 @@ static void draw_frame_here(void) {
       mb_win_after_away_frame(win_slot_away(aw), &aw->want_frame, &aw->paced_at, &aw->paced_margin,
                               &aw->deferred_frame);
       receipt_probe_while_away(aw);
+      // (a frame takes so many of a page's words at most: the rest, the next's)
+      if (embedded && mb_views_said_in(away_wid)) aw->want_frame = aw->outside_owed = 1;
     }
     frame_counted();
     return;
   }
+  ws->outside_owed = 0;
+  ws->away_frames.due = 0.0;
   // (as many of its frames in flight as it may have, win_flight.h: this one not built, the app's frame not run for a
   // frame that would not be drawn; asked again a beat on, what changed meanwhile drawn then)
   if (!ws->present_now && frame_waits_for_flight()) {
@@ -1101,9 +1155,12 @@ static void draw_frame_here(void) {
 // again by a WM_SIZE drawing at once, win_size_sync)
 static int draw_depth;
 static void draw_frame(void) {
+  int telling = outside_telling;
+  outside_telling = 0;
   draw_depth++;
   draw_frame_here();
   draw_depth--;
+  outside_telling = telling;
 }
 
 // The window held out of sight as it opens (@hostapi.window_hold, said before mb_host_run): cloaked (DWM's: shown, its
@@ -2488,7 +2545,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           InterlockedExchange(&embed_outside_wake_posted, 0);
           outside_asked = 1;
           for (int k = 1; k < MB_WINS; k++) {
-            if (win_slot_live(&win_slots[k])) win_slots[k].want_frame = 1;
+            if (win_slot_live(&win_slots[k])) win_slots[k].want_frame = win_slots[k].outside_owed = 1;
           }
         } else {
           mb_win_embed_on_wm_app_zero(&embed_sched);
@@ -3907,6 +3964,7 @@ void mb_host_request_frame(void) {
     if (embed_mode && k == 0) continue;
     if (k == 0 || (win_slot_live(&win_slots[k]) && !win_slots[k].closing)) {
       win_slots[k].want_frame = 1;
+      outside_owe(&win_slots[k]);
       marked = 1;
     }
   }
@@ -3936,6 +3994,7 @@ void mb_host_request_frame_win(int wid) {
   if (wid >= 0 && wid < MB_WINS && !(embed_mode && wid == 0) &&
       (wid == 0 || (win_slot_live(&win_slots[wid]) && !win_slots[wid].closing))) {
     win_slots[wid].want_frame = 1;
+    outside_owe(&win_slots[wid]);
     if (embed_mode) embed_schedule_wake();
   }
 }
@@ -4089,6 +4148,9 @@ static double embed_deadlines(int *slot_live, double *paced) {
     // (a frame owed off the screen: when it is looked at again)
     double o = win_slots[k].owed_look_at;
     if (o > 0.0 && (p < 0.0 || o < p)) p = o;
+    // (one it is to build off the screen, put off: away_frames.h)
+    double a = win_slots[k].away_frames.due;
+    if (a > 0.0 && (p < 0.0 || a < p)) p = a;
     paced[k] = p;
   }
   double wake_at = mb_wake_slots_next(&wakes);
@@ -4217,6 +4279,8 @@ static void embed_tick_internal(int from_host) {
         any_pending_deadline = 1;
       }
     }
+    if (mb_away_frame_due(&win_slots[k].away_frames, now)) win_slots[k].want_frame = 1;
+    else if (win_slots[k].away_frames.due > 0.0) any_pending_deadline = 1;
     if (win_slots[k].paced_at < 0.0) continue;
     if (win_slot_away(&win_slots[k])) {
       mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
@@ -4554,6 +4618,8 @@ int32_t mb_embed_attach_ex(void *parent_hwnd, int32_t clear_bg, int32_t flags) {
   w->embed_flags = mb_embed_flags_sanitize(flags);
   w->clear = clear_bg != 0;
   w->inset = 0;
+  w->attached_pw = rc.right - rc.left;
+  w->attached_ph = rc.bottom - rc.top;
 
   // WS_EX_NOREDIRECTIONBITMAP is for top-level windows; keep ex=0 for WS_CHILD
   // so CreateWindowExW succeeds on both DComp desktops and headless WARP CI.
@@ -4689,6 +4755,8 @@ int32_t mb_embed_attach_texture(int32_t pw, int32_t ph, double scale, int32_t cl
   w->scale = scale;
   w->ext_pw = pw;
   w->ext_ph = ph;
+  w->attached_pw = pw;
+  w->attached_ph = ph;
   w->ext_visible = 1;
   if (!mb_render_open_texture(wid, pw, ph, clear_bg)) {
     win_slot_fresh(w);
@@ -6061,6 +6129,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       int target = mb_win_embed_resolve_op6_target(embed_mode, wid, win_active, MB_WINS, slot_live);
       if (target < 0) return 0;
       win_slots[target].want_frame = 1;
+      outside_owe(&win_slots[target]);
       if (embed_mode) embed_schedule_wake();
       return 1;
     }

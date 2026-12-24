@@ -7,6 +7,8 @@
 //     host (mb_host_present) draws nothing: no GL draw or clear call is made while it is built;
 //   - what the app asks of itself (mb_host_request_frame: a motion; mb_host_wake_after: a timer, met with nothing built,
 //     its frame kept for the window's frame clock) and a telling that asks nothing build no frame;
+//   - a first window kept hidden from the start, no frame of it drawn yet: built too, at the size it is to have, what
+//     its web pages say reaching the app before it is ever shown; one of no size builds none;
 //   - a wake while such a frame turns a nested main loop builds no frame inside it, and that frame stays unpresented;
 //   - a window of the run on the screen again: every window's frame asked at once (what was built out of sight owes
 //     its paint); and then the frame is its frame clock's, none built here.
@@ -60,6 +62,7 @@ extern void mb_host_request_frame(void);
 extern void mb_host_wake_now(void);
 extern void mb_host_wake_after(double ms);
 extern void mb_linux_test_wake_due(void);
+extern void mb_linux_test_start_hidden(int hidden, int w, int h);
 extern int32_t mb_linux_test_owed(int32_t wid);
 extern void mb_linux_test_drop_owed(int32_t wid);
 extern void mb_linux_test_bind_window_slot(int32_t wid, GtkWidget *win);
@@ -321,6 +324,23 @@ int main(void) {
   mb_cb.frame = frame;
   mb_host_set_outside(outside);
   pump(50);
+  frames = unpresented = gl_draws = 0;
+
+  // 0. kept hidden from the start, none drawn: with no size yet, nothing; with one, a page's word built for at it, once
+  mb_linux_test_start_hidden(1, 0, 0);
+  mb_app_outside_frame();
+  pump(100);
+  CHECK(frames == 0);
+  mb_linux_test_start_hidden(1, 320, 240);
+  pump(100);
+  CHECK(frames == 0);
+  mb_app_outside_frame();
+  pump(100);
+  CHECK(frames == 1);
+  CHECK(unpresented == 1);
+  CHECK(frame_w == 320 && frame_h == 240);
+  CHECK(gl_draws == 0);
+  mb_linux_test_start_hidden(0, 320, 240);
   frames = unpresented = gl_draws = 0;
 
   // 1. a worker's wake from its own thread: one frame, at the window's last size, put on no screen, nothing drawn

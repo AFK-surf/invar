@@ -1251,7 +1251,7 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
       )
       if wr >= 2 {
         perf_budget_record_whole_damage(owner="journal", reason=pb_dmg_whole_reason_name(wr))
-      } else if wr == 0 && presented_once.v {
+      } else if wr == 0 && painted_once.v {
         perf_budget_mark_whole_damage_measured()
       }
     }

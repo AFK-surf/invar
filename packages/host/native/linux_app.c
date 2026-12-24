@@ -808,6 +808,14 @@ static int run_away(void) {
   return 1;
 }
 static void away_frame_soon(void);
+static double first_monitor_scale(void) {
+  GdkDisplay *d = gdk_display_get_default();
+  GListModel *ms = d ? gdk_display_get_monitors(d) : NULL;
+  GdkMonitor *m = ms && g_list_model_get_n_items(ms) ? g_list_model_get_item(ms, 0) : NULL;
+  double k = m ? gdk_monitor_get_scale(m) : 1;
+  if (m) g_object_unref(m);
+  return k > 0 ? k : 1;
+}
 static gboolean away_frame(gpointer data) {
   (void)data;
   away_source = 0;
@@ -817,10 +825,17 @@ static gboolean away_frame(gpointer data) {
   }
   WinSlot *o = &win_slots[0];
   if (!mb_cb.frame || !o->want_frame || !o->area || !gtk_widget_get_realized(o->area)) return G_SOURCE_REMOVE;
-  // (none drawn yet: nothing to build at; a window held as it opens is held_frame's; a scripted or recorded run's
-  // frames are its own)
-  if (o->frame_w <= 0 || o->frame_h <= 0 || (window_held && !window_shown) || looked_at_run() || !run_away())
-    return G_SOURCE_REMOVE;
+  // (a window held as it opens is held_frame's; a scripted or recorded run's frames are its own)
+  if ((window_held && !window_shown) || looked_at_run() || !run_away()) return G_SOURCE_REMOVE;
+  // (none drawn yet, the first window kept hidden from the start (window_hidden): at the size it is to have, the
+  // display's first monitor's scale; else nothing to build at)
+  int first = o->frame_w <= 0 || o->frame_h <= 0;
+  if (first) {
+    if (!window_hidden || held_w <= 0 || held_h <= 0) return G_SOURCE_REMOVE;
+    o->frame_w = held_w;
+    o->frame_h = held_h;
+    o->scale = first_monitor_scale();
+  }
   int back = win_active;
   win_use(0);
   gtk_gl_area_make_current(GTK_GL_AREA(o->area));
@@ -828,6 +843,11 @@ static gboolean away_frame(gpointer data) {
   if (!gtk_gl_area_get_error(GTK_GL_AREA(o->area))) {
     o->want_frame = 0;
     building++;
+    // (painted, where its native views are is read from what it paints, and put on no screen: its words at its scale)
+    if (first) {
+      mb_text_window(&o->refusals);
+      mb_text_set_scale(o->scale);
+    }
     // (what came meanwhile made ready and told as any frame tells it, on_render)
     mb_images_upload();
     mb_streams_upload();
@@ -848,6 +868,7 @@ static gboolean away_frame(gpointer data) {
     mb_cb.frame(0, o->frame_w, o->frame_h, o->scale, building_for);
     building_for = prev_building;
     presenting = was_presenting;
+    if (first) mb_text_window(NULL);
     after_first_frame();
     away_built = 1;
     building--;
@@ -2563,15 +2584,10 @@ static gboolean held_frame(gpointer data) {
   held_source = 0;
   WinSlot *o = &win_slots[0];
   if (window_shown || !o->want_frame || !o->area || !gtk_widget_get_realized(o->area)) return G_SOURCE_REMOVE;
-  GdkDisplay *d = gdk_display_get_default();
-  GListModel *ms = d ? gdk_display_get_monitors(d) : NULL;
-  GdkMonitor *m = ms && g_list_model_get_n_items(ms) ? g_list_model_get_item(ms, 0) : NULL;
-  double k = m ? gdk_monitor_get_scale(m) : 1;
-  if (m) g_object_unref(m);
   int back = win_active;
   win_use(0);
   held_drawn_us = g_get_monotonic_time();
-  canvas_draw(o->area, held_w, held_h, k > 0 ? k : 1);
+  canvas_draw(o->area, held_w, held_h, first_monitor_scale());
   win_put_back(back);
   return G_SOURCE_REMOVE;
 }
@@ -4993,6 +5009,14 @@ GtkWidget *mb_linux_test_canvas(int32_t wid, double w, double h) {
   o->frame_w = w;
   o->frame_h = h;
   return o->area;
+}
+
+// (a test's: the first window as one kept hidden from the start is, none of its frames drawn, `w` x `h` the size it is
+// to have; `hidden` 0: as before)
+void mb_linux_test_start_hidden(int hidden, int w, int h) {
+  window_hidden = hidden;
+  held_w = w, held_h = h;
+  if (hidden) win_slots[0].frame_w = win_slots[0].frame_h = 0;
 }
 
 // (a test's: the app's wake met as the run's loop meets it; what window `wid` is owed, 1 a frame asked for, | 2 its

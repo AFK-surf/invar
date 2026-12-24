@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "away_frames.h"
 #include "win_embed_sched.h"
 #include "win_suspend.h"
 
@@ -662,8 +663,31 @@ static void test_owed_look(void) {
   assert(mb_win_embed_owed_look(0, 0, 0, 1500.0, &at) == MB_EMBED_OWED_NONE && at == 0.0);
 }
 
+// How often a surface out of sight builds for what comes from outside: at once while little does, so many a second
+// where it never stops, and the one put off told once as it is due.
+static void test_away_frames(void) {
+  MbAwayFrames a = {};
+  for (int i = 0; i < MB_AWAY_FRAMES_AT_ONCE; i++) assert(mb_away_frame_take(&a, 5000.0) == 1);
+  assert(mb_away_frame_take(&a, 5000.0) == 0 && a.due > 5000.0 && a.due <= 5100.0 + 1e-6);
+  double due = a.due;
+  assert(mb_away_frame_due(&a, due - 1.0) == 0 && a.due == due);
+  assert(mb_away_frame_due(&a, due) == 1 && mb_away_frame_due(&a, due) == 0);
+  assert(mb_away_frame_take(&a, due) == 1);
+  // (a word every 4 ms for a minute: ten a second after the first of them)
+  MbAwayFrames b = {};
+  int built = 0;
+  for (double t = 1000.0; t < 61000.0; t += 4.0) built += mb_away_frame_take(&b, t);
+  assert(built >= MB_AWAY_FRAMES_AT_ONCE + 595 && built <= MB_AWAY_FRAMES_AT_ONCE + 601);
+  // (then quiet a while: as many at once again; one a second for ever: each)
+  for (int i = 0; i < MB_AWAY_FRAMES_AT_ONCE; i++) assert(mb_away_frame_take(&b, 70000.0) == 1);
+  assert(mb_away_frame_take(&b, 70000.0) == 0);
+  MbAwayFrames c = {};
+  for (int i = 0; i < 1000; i++) assert(mb_away_frame_take(&c, i * 1000.0) == 1);
+}
+
 int main(void) {
   test_owed_look();
+  test_away_frames();
   test_views_said_new();
   test_burst_coalescing();
   test_in_tick_suppression_and_rearm();

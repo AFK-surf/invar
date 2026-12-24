@@ -1131,8 +1131,8 @@ let frame_unseen : signals::Ref[Bool] = signals::ref_new(false)
 // (the window's, frames built and not painted since its last painted: its next presented painted whole, on_frame_body)
 let unseen_owed : signals::Ref[Bool] = signals::ref_new(false)
 
-// (the window's, a frame of its presented: before one is, every frame is painted, unpresented or not)
-let presented_once : signals::Ref[Bool] = signals::ref_new(false)
+// (the window's, a frame of its painted, presented or not: its first is, whatever the host does with it, on_frame_body)
+let painted_once : signals::Ref[Bool] = signals::ref_new(false)
 
 let frame_built : signals::Ref[Bool] = signals::ref_new(false)
 

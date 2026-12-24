@@ -52,6 +52,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include "non_mod_keys.h"
 #include "late_event.h"  // an event of a window that has closed: dropped
 #include "hit_rects.h"
+#include "away_frames.h"    // how often an embedded surface out of sight builds for what comes from outside
 #include "embed_receipt.h"  // the host's receipt of an embedded view's next frame presented
 #include "notice_front.h"
 #include "apple_app_info.h"  // data_root, preferred_languages, web_view_available, app_version_string
@@ -197,6 +198,8 @@ static NSView *the_box;
   // an embedded view's receipt of its next frame presented (mb_embed_request_presented): its slot's own, gone
   // with it
   MbReceipt receipt;
+  // an embedded surface's frames built out of sight (embed_away_frame)
+  MbAwayFrames awayFrames;
 }
 @property(nonatomic) int wid;
 @property(nonatomic, strong) NSWindow *win;
@@ -280,6 +283,13 @@ static NSView *the_box;
 // an embedded surface's flags (embed_flags.h: MB_EMBED_NON_ACTIVATING, MB_EMBED_CLICK_THROUGH), known ones only; 0 for
 // every window of the app's own (mb_embed_attach_ex, mb_embed_set_flags)
 @property(nonatomic) int32_t embedFlags;
+// an embedded surface's frames built out of sight (embed_away_frame): whether it has built any, seen or not; the size
+// of its last, as attached before one (one squeezed to nothing is built at it); a frame asked for from outside it has
+// not built; the one put off to come (away_frames.h)
+@property(nonatomic) BOOL framed;
+@property(nonatomic) NSSize framedSize;
+@property(nonatomic) BOOL outsideOwed;
+@property(nonatomic) BOOL awayTimed;
 // Synchronous single-surface present requested by mb_embed_present_now(); isolated from DisplayLink frames.
 @property(nonatomic) BOOL presentNow;
 @property(nonatomic) BOOL presentNowOk;
@@ -899,6 +909,8 @@ static int window_seen = 1;
 // not given back, 1 given back hidden (kept-warm windows kept), 2 given back with the displays off (all of it).
 static int hidden_trimmed_level;
 static BOOL outside_frame_asked;
+// what comes from outside is being told the app: a frame it asks an embedded surface for is from outside (outsideOwed)
+static BOOL outside_telling;
 static uint64_t put_away_at;  // CLOCK_MONOTONIC's ns as the window was closed (0: it is out)
 // the first closed by its person and put away (op 8's | 4): set as it is ordered out, let go of as it is brought back
 // or seen shown again; apart from put_away_at, whose time is say_shown's (cleared as any window of the run shows)
@@ -1724,6 +1736,8 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
     BOOL frame = v.embedSeenFrame;
     v.embedSeenFrame = NO;
     if (frame && win_slot_of(v.wid) == slot) [v requestFrame];
+    // (out of sight with a frame asked for from outside not drawn yet, or none ever: built there)
+    away_frame_soon();
   });
 }
 
@@ -1992,6 +2006,12 @@ static double record_t0 = -1;
   uint64_t outer_armed = receipt_slot ? receipt_slot->receipt.armed : 0;
   if (receipt_slot) receipt_slot->receipt.armed = 0;
   NSSize s = self.bounds.size;
+  if (slot.embedded && self.wid > 0) {
+    if ((s.width <= 0 || s.height <= 0) && !view_window_shown_slot(self, slot)) s = slot.framedSize;
+    else if (s.width > 0 && s.height > 0) slot.framedSize = s;
+    slot.framed = YES;
+    slot.outsideOwed = NO;
+  }
   double scale = self.window.backingScaleFactor ?: 2.0;
   CAMetalLayer *ml = (CAMetalLayer *)self.layer;
   if (ml.contentsScale != scale) ml.contentsScale = scale;
@@ -7429,6 +7449,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       MBWinSlot *slot = win_slot_of(win_active);
       MBView *v = slot ? slot.view : the_view;
       if (!v) return 0;
+      if (outside_telling) slot.outsideOwed = YES;
       [v requestFrame];
       return 1;
     }
@@ -9846,6 +9867,7 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
   slot.box = box;
   slot.view = v;
   slot.embedded = YES;
+  slot.framedSize = r.size;
   slot.embedFlags = flags;
   slot.clearWindow = clear_bg != 0;
   slot.zoom = 1.0;
@@ -9891,6 +9913,8 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
       [v requestFrame];
     }
   }
+  // (its first frame, where nothing shows it: embed_away_frame, once the host's own step is done)
+  away_frame_soon();
   for (NSNotificationName name in @[ NSWindowDidResignKeyNotification, NSWindowWillCloseNotification,
                                      NSWindowWillMiniaturizeNotification,
                                      NSApplicationWillResignActiveNotification, NSApplicationWillHideNotification ]) {
@@ -10348,11 +10372,14 @@ void mb_host_frame_awaiting(int32_t n, moonbit_string_t what) {
 static void away_frame_soon(void);
 void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
   BOOL was = outside_frame_asked;
+  BOOL telling = outside_telling;
   outside_frame_asked = NO;
+  outside_telling = YES;
   if (outside_cb) outside_cb(kind, id, state);
   if (!outside_cb || (kind == MB_OUTSIDE_IMAGE && settle && awaiting > 0)) {
     mb_host_request_frame();
   }
+  outside_telling = telling;
   if (outside_frame_asked) away_frame_soon();
   outside_frame_asked |= was;
 }
@@ -10376,6 +10403,7 @@ void mb_host_request_frame(void) {
   }
   for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
     (void)k;
+    if (outside_telling) slot.outsideOwed = YES;
     [slot.view requestFrame];
   });
 }
@@ -10396,8 +10424,13 @@ void mb_host_gpu_failed(void) {
 // nothing presented (drawFrameHere, mb_host_present; the app's hostapi::frame_unpresented), as win_app.c's draw_frame
 // builds one asked from outside (outside_asked): one for each telling, so what a frame asks of itself (a motion's
 // frames, its timers) still waits till a window is shown.
+static void embed_away_frames(void);
 static void away_frame(BOOL asked) {
-  if (!asked || embed_mode || !mb_cb.frame) return;
+  if (embed_mode) {
+    embed_away_frames();
+    return;
+  }
+  if (!asked || !mb_cb.frame) return;
   MBView *v = win_slot_of(0).view ?: the_view;
   if (in_app_frame) {
     away_frame_after = YES;
@@ -10424,11 +10457,69 @@ static void away_frame_soon(void) {
   });
 }
 
+// An embedded surface out of sight (its host's window not shown, or it in none), as away_frame has the first window:
+// each its own, whatever the others are. Its first frame is built with nothing asked, as soon as it is attached: a host
+// may keep one hidden from the start, its web page to be ready as it is shown. After it, one for what comes from
+// outside for it (outsideOwed), no more often than away_frames.h has it.
+static void embed_away_frame(MBWinSlot *slot) {
+  MBView *v = slot.view;
+  if (!slot.embedded || slot.wid <= 0 || !v || (slot.framed && !slot.outsideOwed) || slot.awayTimed) return;
+  if (view_window_shown_slot(v, slot)) return;
+  double now = MB_HOST_MEDIA_TIME() * 1000.0;
+  if (!mb_away_frame_take(&slot->awayFrames, now)) {
+    slot.awayTimed = YES;
+    __weak MBWinSlot *weak = slot;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((slot->awayFrames.due - now) * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), ^{
+                     weak.awayTimed = NO;
+                     away_frame_soon();
+                   });
+    return;
+  }
+  slot.outsideOwed = NO;
+  frame_late = 0;
+  v.lastTick = -1.0;
+  int waiting = mb_views_said_count(slot.wid);
+  [v drawFrame];
+  // (a frame takes so many of a page's words at most: the rest, the next's; not words nobody takes)
+  int left = mb_views_said_count(slot.wid);
+  if (left > 0 && left < waiting) {
+    slot.outsideOwed = YES;
+    away_frame_soon();
+  }
+}
+
+static void embed_away_frames(void) {
+  if (!mb_cb.frame || settle || record_dir || looked_at_run()) return;
+  if (in_app_frame || present_now_depth > 0) {
+    away_frame_after = YES;
+    return;
+  }
+  for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
+    (void)k;
+    embed_away_frame(slot);
+  });
+}
+
 // A frame asked for by what comes from outside the app on the main thread (a native view's page said something or
 // asks the site, a microphone's or MIDI's input came): as any (mb_host_request_frame), and built where no window is
 // shown (away_frame_soon), not left until one is.
 void mb_host_outside_frame(void) {
+  BOOL telling = outside_telling;
+  outside_telling = YES;
   mb_host_request_frame();
+  outside_telling = telling;
+  away_frame_soon();
+}
+
+// (what a view in window `wid` said: that window's alone to take, the other embedded surfaces' frames only asked)
+void mb_host_outside_frame_in(int32_t wid) {
+  if (!embed_mode) {
+    mb_host_outside_frame();
+    return;
+  }
+  mb_host_request_frame();
+  win_slot_of(wid).outsideOwed = YES;
   away_frame_soon();
 }
 
@@ -10439,7 +10530,9 @@ void mb_host_wake_now(void) {
   if (atomic_exchange_explicit(&wake_now_pending, 1, memory_order_acq_rel)) return;
   dispatch_async(dispatch_get_main_queue(), ^{
     atomic_store_explicit(&wake_now_pending, 0, memory_order_release);
+    outside_telling = YES;
     mb_host_request_frame();
+    outside_telling = NO;
     away_frame(YES);
   });
 }
@@ -10457,8 +10550,10 @@ static void mb_post_wake(void) {
   dispatch_async(dispatch_get_main_queue(), ^{
     atomic_store_explicit(&post_woken, 0, memory_order_release);
     outside_frame_asked = NO;
+    outside_telling = YES;
     if (outside_cb) outside_cb(MB_OUTSIDE_POSTED, 0, 0);
     else mb_host_request_frame();
+    outside_telling = NO;
     BOOL asked = outside_frame_asked;
     outside_frame_asked = NO;
     away_frame(asked);
