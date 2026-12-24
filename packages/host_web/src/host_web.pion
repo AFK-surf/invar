@@ -424,6 +424,7 @@ extern "C" fn mb_web_cl_read() -> Int = "mb_web_cl_read"
 extern "C" fn mb_web_cl_state(id : Int) -> Int = "mb_web_cl_state"
 extern "C" fn mb_web_cl_picture(id : Int) -> Int = "mb_web_cl_picture"
 extern "C" fn mb_web_cl_text(id : Int) -> Ptr = "mb_web_cl_text"
+extern "C" fn mb_web_cl_html(id : Int) -> Ptr = "mb_web_cl_html"
 extern "C" fn mb_web_cl_png(id : Int) -> Ptr = "mb_web_cl_png"
 extern "C" fn mb_web_cl_files(id : Int) -> Int = "mb_web_cl_files"
 extern "C" fn mb_web_cl_file_name(id : Int, i : Int) -> Ptr = "mb_web_cl_file_name"
@@ -949,6 +950,7 @@ pub fn web_host() -> hostapi::Host {
   h.cl_state = fn(id : Int) -> Int { mb_web_cl_state(id) }
   h.cl_picture = fn(id : Int) -> Int { mb_web_cl_picture(id) }
   h.cl_text = fn(id : Int) -> String { take_c_str(mb_web_cl_text(id)) }
+  h.cl_html = fn(id : Int) -> String { take_c_str(mb_web_cl_html(id)) }
   h.cl_png = fn(id : Int) -> Bytes { take_raw_bytes(mb_web_cl_png(id)) }
   h.cl_files = fn(id : Int) -> Int { mb_web_cl_files(id) }
   h.cl_file_name = fn(id : Int, i : Int) -> String { take_c_str(mb_web_cl_file_name(id, i)) }

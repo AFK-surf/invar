@@ -154,6 +154,31 @@ public final class ImeSessionTest {
             expectBool("same kind again no restart", s.willRestartSameEpochEditorForActionChange(same), false);
         }
 
+        // 4e. A document's whose paste takes HTML (ime_action 8) has a plain field's keyboard: nothing started again
+        //     between the two, the kind taken all the same; another kind's change still starts it again.
+        {
+            ImeSession s = new ImeSession();
+            s.apply(new ImeSession.Snapshot(true, false, 0, 1, false, "ab", 2, 2, 0),
+                    0, false, false, false, false, false, true);
+            int[] kinds = {8, 0, 8};
+            for (int kind : kinds) {
+                ImeSession.Snapshot next = new ImeSession.Snapshot(true, false, kind, 1, false, "ab", 2, 2, 0);
+                expectBool("plain keyboard kept, kind " + kind, s.willRestartSameEpochEditorForActionChange(next), false);
+                ImeSession.Decision d = s.apply(next, 0, true, true, false, false, false, true);
+                expectBool("input not restarted, kind " + kind, d.action == ImeSession.Action.RESTART_INPUT, false);
+                expectInt("kind taken", s.mainImeAction, kind);
+            }
+            ImeSession.Snapshot search = new ImeSession.Snapshot(true, false, 1, 1, false, "ab", 2, 2, 0);
+            expectBool("a search's keyboard from a document's", s.willRestartSameEpochEditorForActionChange(search), true);
+        }
+
+        // 4f. A paste reads the clipboard's HTML in a document alone, where there is some, never as plain text.
+        for (int kind = 0; kind <= 9; kind++) {
+            expectBool("HTML pasted, kind " + kind, ImeSession.pasteReadsHtml(kind, true, false), kind == 8);
+            expectBool("no HTML there, kind " + kind, ImeSession.pasteReadsHtml(kind, false, false), false);
+            expectBool("as plain text, kind " + kind, ImeSession.pasteReadsHtml(kind, true, true), false);
+        }
+
         // 5. Enter/exit secret mode (ime_action == 4) and unfocus clears mainText immediately.
         {
             ImeSession s = new ImeSession();

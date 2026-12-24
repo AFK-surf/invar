@@ -4127,7 +4127,7 @@ static void test_mac_non_mod_keys_held(MBView *v0, MBWinSlot *s0) {
 
   // Empty-clipboard Cmd+V chord entirely inside Cmd hold:
   // Cmd down -> performKeyEquivalent:(Cmd+V) -> V up -> Cmd up.
-  // Even when paste_now emits no key/text callback and non_mod_keys_held() returns to 0 before Cmd up,
+  // Even when paste_from emits no key/text callback and non_mod_keys_held() returns to 0 before Cmd up,
   // non_mod_key_down_seq() advances by exactly +1 (not +2) so modifier-tap detection rejects the chord.
   {
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
@@ -9737,6 +9737,129 @@ static void test_clip_folders(void) {
   [pb releaseGlobally];
 }
 
+// HTML written and read back beside its words, as another program put it there, and what is none (private pasteboards).
+static void test_clip_html(void) {
+  NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+  NSString *page = @"<meta charset=\"utf-8\"><b onclick=\"x()\">café 你好 😀</b>\r\n";
+  NSData *utf8 = [page dataUsingEncoding:NSUTF8StringEncoding];
+  NSMutableData *marked = [NSMutableData dataWithBytes:"\xEF\xBB\xBF" length:3], *ended = [utf8 mutableCopy];
+  [marked appendData:utf8];
+  [ended appendBytes:"\0" length:1];
+  NSMutableData *le = [NSMutableData dataWithBytes:"\xFF\xFE" length:2], *be = [NSMutableData dataWithBytes:"\xFE\xFF" length:2];
+  [le appendData:[page dataUsingEncoding:NSUTF16LittleEndianStringEncoding]];
+  [be appendData:[page dataUsingEncoding:NSUTF16BigEndianStringEncoding]];
+  NSMutableData *most = [NSMutableData dataWithLength:clip_source_max];
+  memset(most.mutableBytes, 'a', most.length);
+  NSMutableData *over = [most mutableCopy];
+  [over appendBytes:"a" length:1];
+  struct {
+    NSData *html;
+    NSString *words, *want;
+  } cases[] = {
+      {utf8, @"café", page},
+      {utf8, nil, page},
+      {marked, @"w", page},
+      {ended, @"w", page},
+      {le, @"w", page},
+      {be, @"w", page},
+      {nil, @"w", @""},
+      {[NSData dataWithBytes:"<b>\xC3" length:4], @"w", @""},
+      {most, @"w", nil},
+      {over, @"w", @""},
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+    [pb clearContents];
+    NSPasteboardItem *item = [NSPasteboardItem new];
+    if (cases[i].words) [item setString:cases[i].words forType:NSPasteboardTypeString];
+    if (cases[i].html) [item setData:cases[i].html forType:NSPasteboardTypeHTML];
+    CHECK([pb writeObjects:@[ item ]]);
+    int32_t id = clip_read_of(pb);
+    CHECK(wait_until(^BOOL { return mb_host_clip_state(id) == 1; }, MB_TEST_WAIT_MOST, "the clipboard's HTML read",
+                     ^NSString * { return @""; }));
+    NSString *html = mb_ns_from_string(mb_host_clip_html(id)), *words = mb_ns_from_string(mb_host_clip_text(id));
+    if (cases[i].want ? ![html isEqualToString:cases[i].want] : html.length != clip_source_max) {
+      fprintf(stderr, "FAIL clipboard HTML case %zu: %lu characters\n", i, (unsigned long)html.length);
+      failed = 1;
+    }
+    CHECK([words isEqualToString:cases[i].words ?: @""]);
+    mb_host_clip_end(id);
+    CHECK(mb_ns_from_string(mb_host_clip_html(id)).length == 0);
+  }
+  [pb releaseGlobally];
+}
+
+static NSMutableArray<NSString *> *paste_told;
+static void paste_told_key(int32_t wid, int32_t code, int32_t mods) {
+  [paste_told addObject:[NSString stringWithFormat:@"%d key %d %d", wid, code, mods]];
+}
+static void paste_told_text(int32_t wid, int32_t kind, moonbit_string_t s, int32_t a, int32_t b) {
+  (void)a, (void)b;
+  [paste_told addObject:[NSString stringWithFormat:@"%d text %d %@", wid, kind, mb_ns_from_string(s)]];
+}
+
+// ⌘V with HTML on the clipboard: the app's key in the window whose focus is a document's that takes it, words at once
+// in the other, whichever said its field last.
+static void test_mac_paste_html_per_window(MBView *v0) {
+  int saved_active = win_active;
+  mb_callbacks saved_cb = mb_cb;
+  BOOL saved_ime = v0.imeActive;
+  NSRect r = NSMakeRect(0, 0, 240, 180);
+  MBView *v1 = [[MBView alloc] initWithFrame:r];
+  v1.wid = 11;
+  MBWinSlot *s1 = [MBWinSlot new];
+  s1.wid = 11;
+  s1.view = v1;
+  s1.a11yNodes = [NSMutableDictionary new];
+  s1.a11yElements = [NSMutableDictionary new];
+  win_slot_set(11, s1);
+  mb_cb.key = paste_told_key;
+  mb_cb.text = paste_told_text;
+  v0.imeActive = v1.imeActive = YES;
+
+  NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName], *only = [NSPasteboard pasteboardWithUniqueName],
+               *plain = [NSPasteboard pasteboardWithUniqueName];
+  NSPasteboardItem *both = [NSPasteboardItem new], *alone = [NSPasteboardItem new];
+  [both setString:@"w" forType:NSPasteboardTypeString];
+  [both setString:@"<b>w</b>" forType:NSPasteboardTypeHTML];
+  [alone setString:@"<b>w</b>" forType:NSPasteboardTypeHTML];
+  [pb clearContents], [only clearContents], [plain clearContents];
+  CHECK([pb writeObjects:@[ both ]] && [only writeObjects:@[ alone ]]);
+  CHECK([plain setString:@"p" forType:NSPasteboardTypeString]);
+  NSArray<NSString *> * (^paste)(MBView *, int, NSPasteboard *, int) = ^(MBView *v, int wid, NSPasteboard *from, int mods) {
+    paste_told = [NSMutableArray new];
+    paste_from(v, wid, from, mods);
+    return [paste_told copy];
+  };
+  NSString *key0 = [NSString stringWithFormat:@"0 key %d 8", 1000 + 'v'], *key1 = [NSString stringWithFormat:@"11 key %d 8", 1000 + 'v'];
+  // the document in one window, an ordinary field in the other; then the other way round
+  for (int turn = 0; turn < 2; turn++) {
+    win_use(turn ? 0 : 11);
+    mb_host_ime_action(8);
+    win_use(turn ? 11 : 0);
+    mb_host_ime_action(0);
+    MBView *doc = turn ? v0 : v1, *field = turn ? v1 : v0;
+    int dw = turn ? 0 : 11, fw = turn ? 11 : 0;
+    NSArray *key = @[ turn ? key0 : key1 ];
+    CHECK([paste(doc, dw, pb, 8) isEqual:key] && [paste(doc, dw, only, 8) isEqual:key]);
+    // an ordinary field's words at once; none for HTML alone
+    CHECK([paste(field, fw, pb, 8) isEqual:@[ ([NSString stringWithFormat:@"%d text 8 w", fw]) ]]);
+    CHECK(paste(field, fw, only, 8).count == 0);
+    // in the document too: words alone on the clipboard, and ⇧⌘V (as plain text)
+    CHECK([paste(doc, dw, plain, 8) isEqual:@[ ([NSString stringWithFormat:@"%d text 8 p", dw]) ]]);
+    CHECK([paste(doc, dw, pb, 9) isEqual:@[ ([NSString stringWithFormat:@"%d text 8 w", dw]) ]]);
+  }
+  // its field let go of, not said of the window any more
+  win_use(0);
+  mb_host_ime_action(0);
+  CHECK([paste(v0, 0, pb, 8) isEqual:@[ @"0 text 8 w" ]]);
+
+  mb_cb = saved_cb;
+  v0.imeActive = saved_ime;
+  win_slot_remove(11);
+  win_use(saved_active);
+  [pb releaseGlobally], [only releaseGlobally], [plain releaseGlobally];
+}
+
 static void test_mac_edit_can_and_fullscreen_level_restore(MBView *v0, MBWinSlot *s0) {
   int saved_active = win_active;
   int32_t saved_can0 = s0.editCan;
@@ -12984,6 +13107,7 @@ int main(int argc, char **argv) {
     }
     test_clip_files();
     test_clip_folders();
+    test_clip_html();
     if (argc == 2 && !strcmp(argv[1], "--clipboard-files-only")) return failed;
     crash_stage = 1;
     [NSApplication sharedApplication];
@@ -14001,6 +14125,7 @@ int main(int argc, char **argv) {
       test_role_sizes();
       test_primary_window_placement();
       test_secondary_window_restore_screen();
+      test_mac_paste_html_per_window(v0);
       test_mac_edit_can_and_fullscreen_level_restore(v0, s0);
       test_mac_host_settings_and_corner_caches(v0, s0);
       test_mac_wave5_caches_and_fast_paths(v0, s0);

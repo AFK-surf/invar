@@ -93,6 +93,7 @@ static int go_back(int wid);
 @property(nonatomic) int32_t imeFieldSession;
 @property(nonatomic) BOOL imeFocusRecoveryPending;
 @property(nonatomic) int keyCatching;
+@property(nonatomic) BOOL pasteTakesHtml;  // the field focused is a document's whose paste takes HTML (mb_host_ime_action)
 @property(nonatomic) NSRect caretRect;
 @property(nonatomic, copy) NSString *mirror;  // the field's text, for the input method
 @property(nonatomic) NSRange sel;
@@ -1128,12 +1129,15 @@ static void send_text(int wid, int kind, NSString *s, int a, int b) {
 
 // ⌘V (the key, or the menu bar's 粘贴): files on the clipboard (copied in Finder, or by an app that copies a picture as
 // its file) or a picture are the app's ⌘V (1000 + v), which reads the clipboard for them (@hostapi.clip_read), as a
-// page's paste takes the clipboard's files; else its words, pasted (text kind 8: put in as typed, a step of its own
-// to undo)
-static void paste_now(int wid, int mods) {
-  NSPasteboard *pb = [NSPasteboard generalPasteboard];
+// page's paste takes the clipboard's files; so is HTML on it with ⌘V alone in a document that takes it (hostapi
+// ime_action_rich); else its words, pasted (text kind 8: put in as typed, a step of its own to undo)
+static BOOL paste_reads_html(MBView *v, NSPasteboard *pb, int mods) {
+  return v.imeActive && v.pasteTakesHtml && mods == 8 && [pb availableTypeFromArray:@[ NSPasteboardTypeHTML ]] != nil;
+}
+static void paste_from(MBView *v, int wid, NSPasteboard *pb, int mods) {
   BOOL files = [pb canReadObjectForClasses:@[ NSURL.class ] options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
-  if (files || [pb canReadItemWithDataConformingToTypes:@[ NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.image" ]]) {
+  if (files || paste_reads_html(v, pb, mods) ||
+      [pb canReadItemWithDataConformingToTypes:@[ NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.image" ]]) {
     mac_send_key(wid, 1000 + 'v', mods);
   } else {
     NSString *s = [pb stringForType:NSPasteboardTypeString];
@@ -2819,7 +2823,7 @@ static void mac_tap_key(int wid, int32_t code, int32_t mods) {
     mac_tap_key(wid, 1000 + 'v', 8);
     return;
   }
-  paste_now(wid, 8);
+  paste_from(self, wid, NSPasteboard.generalPasteboard, 8);
 }
 - (void)selectAll:(id)sender {
   int wid = view_wid(self);
@@ -2972,7 +2976,7 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
     else if ([c isEqualToString:@"a"]) mac_send_key(wid, 12, mods);
     else if ([c isEqualToString:@"c"]) mac_send_key(wid, 13, mods);
     else if ([c isEqualToString:@"x"]) mac_send_key(wid, 14, mods);
-    else if ([c isEqualToString:@"v"]) paste_now(wid, mods);
+    else if ([c isEqualToString:@"v"]) paste_from(self, wid, NSPasteboard.generalPasteboard, mods);
     else if (c.length == 1) {
       // any other ⌘ key: the app's shortcut (1000 + the character)
       mac_send_key(wid, 1000 + [c characterAtIndex:0], mods);

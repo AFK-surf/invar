@@ -19815,8 +19815,10 @@ void main() {
   // whether the keyboard corrects, spells or capitalises. A keyboard up for another field takes them only as it comes up
   // again, so the textarea focused is let go and focused again by setIme after (the tap that moved the field still
   // handled, frameInGesture: iOS keeps its keyboard up).
+  // (a document's whose paste takes HTML, 8: the plain keyboard itself, only `pasted` looks at it)
+  const plainKeyboard = {}, imeRich = 8;
   const imeKinds = [
-    {},
+    plainKeyboard,
     { inputmode: 'search', enterkeyhint: 'search' },
     { inputmode: 'url', enterkeyhint: 'go', autocorrect: 'off' },
     { inputmode: 'numeric', enterkeyhint: 'done', autocorrect: 'off' },
@@ -19824,11 +19826,14 @@ void main() {
     { inputmode: 'email', autocorrect: 'off' },
     { autocorrect: 'off' },
     { inputmode: 'decimal', enterkeyhint: 'done', autocorrect: 'off' },
+    plainKeyboard,
   ];
   let imeKind = 0, imeRefocus = false;
   H.imeAction = (k) => {
     const kind = imeKinds[k] ? k : 0;
     if (kind === imeKind) return;
+    // (the same keyboard: nothing of the field let go or focused again)
+    if (imeKinds[kind] === imeKinds[imeKind]) { imeKind = kind; return; }
     const prevEl = imeEl();
     imeKind = kind;
     const nextEl = imeEl();
@@ -20391,12 +20396,18 @@ void main() {
     });
     // ⌘V (the browser's paste): files on the clipboard (copied in Finder, a screenshot's picture) are the app's ⌘V
     // (1000 + v), which reads the clipboard for them (H.clipRead: this paste's, as the page may not read files off the
-    // clipboard itself), as the Mac's host's paste_now; else its words, put in as typed
+    // clipboard itself), as the Mac's host's paste_from; so is HTML in a document that takes it (H.imeAction's 8; a
+    // paste as plain text has none, the browser's own doing); else its words, put in as typed
     const pasted = (e) => {
       const files = [...(e.clipboardData?.files || [])];
-      if (files.length) {
-        pasteHeld = { files, text: e.clipboardData.getData('text/plain') || '' };
+      const rich = imeKind === imeRich && imeActive && isImeEl(e.target);
+      const html = files.length || rich ? clipHtmlKept(e.clipboardData?.getData('text/html')) : '';
+      if (files.length || html) {
+        const held = { files, html, text: e.clipboardData.getData('text/plain') || '' };
+        pasteHeld = held;
         tapKey(1000 + 'v'.charCodeAt(0), keysCmd());
+        // (a document reads it within the key, if it reads at all: never kept for another paste)
+        if (!files.length && pasteHeld === held) pasteHeld = null;
       } else {
         const t = e.clipboardData?.getData('text/plain') || '';
         if (t && isImeEl(e.target)) cb.text(0, t, 0, 0);
@@ -23907,7 +23918,9 @@ void main() {
   const PNG_MAX = 1 << 30, SOURCE_MAX = 32 << 20, PIXELS_MAX = 16 * 1024 * 1024;
   const clips = new Map();
   let clipNext = 1;
-  // what the browser's last paste had of files, for the app's read of the clipboard it set off (setupInput's `pasted`)
+  // (HTML past what is read of the clipboard is none)
+  const clipHtmlKept = (s) => (s && s.length <= SOURCE_MAX ? s : '');
+  // what the browser's last paste had of files and HTML, for the app's read of the clipboard it set off (setupInput's `pasted`)
   let pasteHeld = null;
   // the command key of the system the page is on, as the app's ⌘V is said (@hostapi.keys_platform: ⌘ on Apple's)
   const keysCmd = () => (/mac|iphone|ipad|ipod|ios/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '') ? 8 : 2);
@@ -23930,7 +23943,7 @@ void main() {
   }
   H.clipRead = () => {
     const id = clipNext++;
-    const r = { state: 0, text: '', picture: 0, png: new Uint8Array(0), files: [] };
+    const r = { state: 0, text: '', html: '', picture: 0, png: new Uint8Array(0), files: [] };
     clips.set(id, r);
     const held = pasteHeld;
     pasteHeld = null;
@@ -23941,6 +23954,7 @@ void main() {
           // the paste's own files (the browser's paste event: H's `pasted`), read whole up to the most a file is read
           // (@hostapi.clip_file_max); its words beside them
           r.text = held.text;
+          r.html = held.html;
           for (const f of held.files) {
             if (f.size > 1024 * 1024 * 1024) continue;
             r.files.push([f.name || (f.type.startsWith('image/') ? 'image.png' : 'file'), new Uint8Array(await f.arrayBuffer())]);
@@ -23948,6 +23962,14 @@ void main() {
         } else if (cl && cl.read) {
           for (const item of await cl.read()) {
             if (item.types.includes('text/plain')) r.text = await (await item.getType('text/plain')).text();
+            if (item.types.includes('text/html')) {
+              try {
+                const b = await item.getType('text/html');
+                if (b.size <= SOURCE_MAX) r.html = await b.text();
+              } catch (e) {
+                // (its words and its picture still read)
+              }
+            }
             const t = item.types.find((x) => x.startsWith('image/'));
             if (t) {
               try {
@@ -23983,6 +24005,7 @@ void main() {
   H.clipState = (id) => (clips.has(id) ? clips.get(id).state : -1);
   H.clipPicture = (id) => (clips.get(id) || {}).picture || 0;
   H.clipText = (id) => (clips.get(id) || {}).text || '';
+  H.clipHtml = (id) => (clips.get(id) || {}).html || '';
   H.clipPng = (id) => (clips.get(id) || {}).png || new Uint8Array(0);
   // (a page reads files off the clipboard only in a paste: the browser's paste event has them, not navigator.clipboard)
   H.clipFiles = (id) => (clips.get(id) || {}).files?.length || 0;

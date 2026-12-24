@@ -17,6 +17,8 @@ int32_t mb_host_copy_shown(void) { return 0; }
 
 // ---- the clipboard read ----
 
+#include "win_cf_html.h"
+
 // Its words, a picture (a PNG under "PNG", as browsers and Office put it there; else a bitmap, CF_DIB, made a PNG) and
 // its files (Explorer's copied ones, CF_HDROP: each read whole, a folder left out, over 1 GB too): what is the
 // clipboard's taken as it is read (it is the window thread's to open), then the bitmap made a PNG and the files read on
@@ -25,6 +27,7 @@ enum { CLIP_NONE = 0, CLIP_PNG = 1, CLIP_TOO_LARGE = 2, CLIP_UNREADABLE = 3 };
 #define CLIP_READS 8
 // A pasted picture is an attachment, as a copied picture file is. A screen's transport checks its own bound.
 #define CLIP_PNG_MOST FILE_MOST
+#define CLIP_HTML_MOST ((size_t)32 << 20)  // hostapi clip_source_max
 typedef struct {
   int32_t id;
   volatile LONG done;    // all of it read
@@ -33,6 +36,8 @@ typedef struct {
   int picture;
   WCHAR *text;
   int text_len;
+  WCHAR *html;  // its HTML's fragment (win_cf_html.h)
+  int html_len;
   unsigned char *png;
   size_t png_len;
   unsigned char *dib;  // a bitmap's, to be made a PNG
@@ -47,6 +52,7 @@ static int32_t clip_next = 1;
 static void clip_let_go(clip_read *r) {
   if (InterlockedDecrement(&r->owners) != 0) return;
   free(r->text);
+  free(r->html);
   free(r->png);
   free(r->dib);
   for (int i = 0; i < r->npaths; i++) free(r->paths[i]);
@@ -124,6 +130,7 @@ int32_t mb_host_clip_read(void) {
       r->text_len = r->text ? k : 0;
       GlobalUnlock(h);
     }
+    r->html = win_cf_html_read(GetClipboardData(RegisterClipboardFormatW(L"HTML Format")), CLIP_HTML_MOST, &r->html_len);
     // its files: their paths, read after (a folder left out there)
     HANDLE hd = GetClipboardData(CF_HDROP);
     HDROP drop = hd ? (HDROP)GlobalLock(hd) : NULL;
@@ -212,6 +219,14 @@ moonbit_string_t mb_host_clip_text(int32_t id) {
   int n = r && r->told ? r->text_len : 0;
   moonbit_string_t s = moonbit_make_string_raw(n);
   if (n) memcpy(s, r->text, (size_t)n * sizeof(WCHAR));
+  return s;
+}
+
+moonbit_string_t mb_host_clip_html(int32_t id) {
+  clip_read *r = clip_of(id);
+  int n = r && r->told ? r->html_len : 0;
+  moonbit_string_t s = moonbit_make_string_raw(n);
+  if (n) memcpy(s, r->html, (size_t)n * sizeof(WCHAR));
   return s;
 }
 

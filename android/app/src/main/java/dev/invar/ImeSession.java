@@ -355,13 +355,27 @@ final class ImeSession {
         return imeSent != epochSentBase && taken != imeSent;
     }
 
+    /** hostapi ime_action_rich: a document's whose paste takes HTML. */
+    static final int RICH = 8;
+
+    /** The kind the keyboard is asked for: a document's is a plain field's (ImeKinds), nothing started again between. */
+    static int keyboardKind(int action) {
+        return action == RICH ? 0 : action;
+    }
+
+    /** Whether a paste is the app's Ctrl+V, reading the clipboard's HTML with its words: in a document that takes it,
+     * with some there, and not a paste as plain text. */
+    static boolean pasteReadsHtml(int action, boolean hasHtml, boolean plain) {
+        return action == RICH && hasHtml && !plain;
+    }
+
     boolean willRestartSameEpochEditorForActionChange(Snapshot snap) {
         if (snap.viewGen != currentViewGen) return false;
         if (pendingViewSyncGen != 0) return false;
         if (!snap.active || !mainActive || snap.catching || mainCatching) return false;
         if (snap.session != mainSession || snap.letGo) return false;
         boolean secretBoundary = (mainImeAction == 4) != (snap.imeAction == 4);
-        return !secretBoundary && snap.imeAction != mainImeAction;
+        return !secretBoundary && keyboardKind(snap.imeAction) != keyboardKind(mainImeAction);
     }
 
     void syncFromEditable(String text, int selStart, int selEnd) {
@@ -472,7 +486,7 @@ final class ImeSession {
         boolean wasActive = mainActive;
         boolean sessionChanged = snap.session != mainSession;
         boolean catchingChanged = snap.catching != mainCatching;
-        boolean actionChanged = snap.imeAction != mainImeAction;
+        boolean actionChanged = keyboardKind(snap.imeAction) != keyboardKind(mainImeAction);
         boolean secretBoundary = (mainImeAction == 4) != (snap.imeAction == 4);
         boolean retryShowOnTap = wasActive && ImeRequest.retryOnTap(lifted, imeVisible);
 
@@ -515,8 +529,8 @@ final class ImeSession {
         }
 
         boolean inFlightInEpoch = isInFlightInEpoch(imeSent, snap.taken);
+        mainImeAction = snap.imeAction;
         if (actionChanged) {
-            mainImeAction = snap.imeAction;
             if (!snap.catching && !preserveLocalOnActionChange) {
                 mainText = snap.text;
                 mainSelStart = snap.selStart;

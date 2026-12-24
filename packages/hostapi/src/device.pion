@@ -20,12 +20,15 @@ pub fn ClipRead::id(self : ClipRead) -> Int {
 }
 
 ///|
-/// What the clipboard held: its words ("" none), what of a picture it held (`clip_none`, `clip_png`: `png` its bytes,
+/// What the clipboard held: its words ("" none), its HTML as the clipboard has it ("" none, one past
+/// `clip_source_max` or unreadable: never cleaned or parsed here, a page's scripts and all; Windows: the fragment copied,
+/// its header left out), what of a picture it held (`clip_none`, `clip_png`: `png` its bytes,
 /// `clip_too_large`, `clip_unreadable`), the files on it (copied in macOS's Finder, or by an app that copies a picture
 /// as its file: each its name and bytes; a picture's icon beside them is not its picture), the folders on it (each its
 /// path, never read: macOS's Finder; none from a host that does not say them).
 pub struct ClipGot {
   pub text : String
+  pub html : String
   pub picture : Int
   pub png : Bytes
   pub files : Array[(String, Bytes)]
@@ -95,13 +98,13 @@ pub fn ClipRead::got(self : ClipRead) -> Option[ClipGot] {
         if path == "" { break }
         folders.push(path)
       }
-      let got = ClipGot::{ text: cl_text(self.id), picture: cl_picture(self.id), png: cl_png(self.id), files: files, folders: folders }
+      let got = ClipGot::{ text: cl_text(self.id), html: cl_html(self.id), picture: cl_picture(self.id), png: cl_png(self.id), files: files, folders: folders }
       cl_end(self.id)
       Some(got)
     }
     _ => {
       cl_end(self.id)
-      Some(ClipGot::{ text: "", picture: clip_unreadable, png: collections::bytes_make(0, 0.to_byte()), files: [], folders: [] })
+      Some(ClipGot::{ text: "", html: "", picture: clip_unreadable, png: collections::bytes_make(0, 0.to_byte()), files: [], folders: [] })
     }
   }
 }
@@ -167,7 +170,7 @@ pub fn haptic(kind : Int) -> Unit {
 }
 
 ///|
-/// What the input method's action key does for the field it is about to type in (`ime_action_*`, 0 to 7): Android's
+/// What the input method's action key does for the field it is about to type in (`ime_action_*`, 0 to 8): Android's
 /// EditorInfo action and input type (IME_ACTION_SEARCH, _GO, _DONE: its Enter that key, the field one line), iOS's
 /// keyboard and return key, the web page's textarea's inputmode and Enter key's word (host.js imeAction); nothing on a
 /// desktop. Said before the field takes the keyboard; Enter comes as a key, as
@@ -228,6 +231,21 @@ pub fn ime_let_go() -> Unit {
 /// TYPE_NUMBER_FLAG_DECIMAL with IME_ACTION_DONE, a page's inputmode=decimal), nothing corrected; elsewhere as
 /// ime_action_number. The separator typed is the keyboard's locale's ("," in many): what the field takes is its own.
 // moved to 00_init_order.pion: ime_action_decimal
+
+///|
+/// A document's whose paste takes HTML (DocSurface). It changes nothing of the keyboard: its kind, its Enter key,
+/// corrections, spelling and the input method are as ime_action_none's on every host. It says one thing: where the
+/// clipboard holds HTML, a paste comes as the app's ⌘V (Ctrl+V), read with clip_read, not as words alone; a paste as
+/// plain text comes as words as ever. (So a kind is never compared by size, nor `!= 0` taken for "has a key of its
+/// own": ime_action_own_key.)
+// moved to 00_init_order.pion: ime_action_rich
+
+///|
+/// Whether a field of this kind (`ime_action_*`) is said to the keyboard as other than a plain one: none's and a
+/// document's (ime_action_rich) are not.
+pub fn ime_action_own_key(kind : Int) -> Bool {
+  kind != ime_action_none && kind != ime_action_rich
+}
 
 ///|
 /// A long press taking something (Android LONG_PRESS, Compose's HapticFeedbackType.LongPress).

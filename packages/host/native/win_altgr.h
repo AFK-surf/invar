@@ -56,6 +56,13 @@ static inline MbWinKeySay mb_win_key_say(uint32_t vk, int32_t mods, uint32_t typ
   return r;
 }
 
+// Whether a paste of the app's Ctrl+V (a key that types with AltGr is none) is the app's to read for the clipboard's
+// HTML: in a document that takes it (`field` taking the keys, its `kind` hostapi's ime_action_rich), with some there, and
+// Ctrl alone held (with Shift it is words).
+static inline int mb_win_paste_reads_html(int32_t mods, int field, int32_t kind, int has_html) {
+  return mods == 2 && field && kind == 8 && has_html;
+}
+
 // The modifiers held, as the app is told of them without a key: AltGr held on a layout that has it is neither Ctrl nor
 // Alt, nor is its Alt while the system lets go of the Ctrl first. A Ctrl or an Alt held beside AltGr stays: the right
 // Ctrl, the left Alt.

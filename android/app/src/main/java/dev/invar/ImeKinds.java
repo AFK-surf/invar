@@ -6,7 +6,7 @@ import android.view.inputmethod.EditorInfo;
 /**
  * The keyboard an input method is asked for, for the kind of field the app says is about to type (hostapi
  * ime_action: 0 none, 1 a search's, 2 an address's, 3 a number's, 4 a secret's, 5 an email address's, 6 words taken
- * as typed, 7 a number with a fraction's), as MBView.onCreateInputConnection puts it in its EditorInfo. Constants
+ * as typed, 7 a number with a fraction's, 8 a document's whose paste takes HTML: the keyboard as none's), as MBView.onCreateInputConnection puts it in its EditorInfo. Constants
  * alone, read from android.jar as it is compiled: android/ime/ImeKindsTest runs it on a JVM
  * (scripts/check-android-host.sh).
  */

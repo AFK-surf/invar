@@ -96,6 +96,7 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_badge_sched.h",
     "packages/host/native/win_browser_download.h",
     "packages/host/native/win_browser_login.c",
+    "packages/host/native/win_cf_html.h",
     "packages/host/native/win_clipboard_files.h",
     "packages/host/native/win_closing.h",
     "packages/host/native/win_cookie_buf.h",

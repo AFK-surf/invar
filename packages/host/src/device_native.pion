@@ -5,6 +5,7 @@ extern "C" fn c_cl_read() -> Int = "mb_host_clip_read"
 extern "C" fn c_cl_state(id : Int) -> Int = "mb_host_clip_state"
 extern "C" fn c_cl_picture(id : Int) -> Int = "mb_host_clip_picture"
 extern "C" fn c_cl_text(id : Int) -> Ptr = "pion_host_clip_text"
+extern "C" fn c_cl_html(id : Int) -> Ptr = "pion_host_clip_html"
 extern "C" fn c_cl_png(id : Int) -> Ptr = "pion_host_clip_png"
 extern "C" fn c_cl_files(id : Int) -> Int = "mb_host_clip_files"
 extern "C" fn c_cl_file_name(id : Int, i : Int) -> Ptr = "pion_host_clip_file_name"
@@ -33,6 +34,7 @@ fn cl_read() -> Int { c_cl_read() }
 fn cl_state(id : Int) -> Int { c_cl_state(id) }
 fn cl_picture(id : Int) -> Int { c_cl_picture(id) }
 fn cl_text(id : Int) -> String { take_c_str(c_cl_text(id)) }
+fn cl_html(id : Int) -> String { take_c_str(c_cl_html(id)) }
 fn cl_png(id : Int) -> Bytes { take_mb_bytes(c_cl_png(id)) }
 fn cl_files(id : Int) -> Int { c_cl_files(id) }
 fn cl_file_name(id : Int, i : Int) -> String { take_c_str(c_cl_file_name(id, i)) }

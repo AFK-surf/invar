@@ -90,7 +90,9 @@ pub struct DocModel {
   pub on_delete : (DocDelete) -> Unit
   /// Called on Enter (block split).
   pub on_split : () -> Unit
-  /// Unified native & Web clipboard paste: `(plain_text, html, files)`.
+  /// Unified native & Web clipboard paste: `(plain_text, html, files)`. `html` is what the clipboard holds, neither
+  /// cleaned nor parsed ("" none, also of a paste as plain text); `plain_text` is "" where only HTML or
+  /// files are there (iOS gives the HTML's own words).
   pub on_paste : (String, String, Array[(String, Bytes)]) -> Unit
   /// Optional custom copy/cut serialization returning `(plain_text, html)`.
   /// When `None`, `DocSurface` joins selected block slices with `"\n"` and empty HTML.
@@ -225,6 +227,8 @@ pub struct DocSurface {
   priv mut app_edit_rev : Int
   priv mut cut_token : Int
   priv mut paste_rev : Option[Int]
+  /// Whether the clipboard read under way is a paste as plain text: its words alone, never their HTML.
+  priv mut paste_plain : Bool
   priv mut paste_seq : Int
   priv mut retell : Bool
   priv mut let_go : Bool
@@ -434,6 +438,7 @@ pub fn DocSurface::new(model : DocModel) -> DocSurface {
     app_edit_rev: 0,
     cut_token: 0,
     paste_rev: Option::None,
+    paste_plain: false,
     paste_seq: 0,
     retell: false,
     let_go: false,
@@ -2185,10 +2190,11 @@ fn doc_surface_focus_went(was : Int) -> Unit {
 
 ///|
 fn doc_surface_sync_ime(c : Ctx, focus : Int, ds : DocSurface, next_ime_seq : () -> Int) -> Unit {
-  let action_changed = c.ime_action_told != 0
+  // (its paste takes HTML: a native host asks for a clipboard read where there is some)
+  let action_changed = c.ime_action_told != hostapi::ime_action_rich
   if action_changed {
-    c.ime_action_told = 0
-    h_ime_action(0)
+    c.ime_action_told = hostapi::ime_action_rich
+    h_ime_action(hostapi::ime_action_rich)
   }
   // Keep ONE continuous IME field session across all blocks of this DocSurface (never reset on cross-block navigation
   // or virtualized block unmount). Only advance session when entering this DocSurface or after an authoritative external edit.
@@ -3198,11 +3204,14 @@ fn doc_surface_copy(ds : DocSurface) -> Bool {
 }
 
 ///|
-fn doc_surface_start_paste(ds : DocSurface, said : Int) -> Unit {
+/// Reads the clipboard for a paste. `plain`: as plain text, its words without their HTML (what is there without words,
+/// files or a picture, as ever).
+fn doc_surface_start_paste(ds : DocSurface, said : Int, plain : Bool) -> Unit {
   match clipboard_read() {
     Some(r) => {
       ds.paste_seq = ds.paste_seq + 1
       ds.paste_rev = Some(ds.app_edit_rev)
+      ds.paste_plain = plain
       desk_start_pasting(said, r)
     }
     Option::None => ()
@@ -3413,7 +3422,7 @@ fn doc_surface_edit_now(said : Int, what : Int) -> Bool {
     ds.touch_sel_handles = false
     ds.touch_caret_handle = false
     if !(ds.read_only)() {
-      doc_surface_start_paste(ds, said)
+      doc_surface_start_paste(ds, said, false)
     }
     ds.redraw()
     true
@@ -3446,12 +3455,14 @@ fn doc_surface_apply_clipboard(said : Int, got : Clipboard) -> Bool {
     ds.let_go = true
     ds.bump_marked()
   }
+  let html = if ds.paste_plain { "" } else { got.html }
   match (got.files, got.picture) {
-    (fs, _) if fs.length() >= 1 => (ds.model.on_paste)(got.text, "", fs)
-    (arr, Png(png)) if arr.length() == 0 => (ds.model.on_paste)(got.text, "", [(pasted_picture_name, png)])
+    _ if ds.paste_plain && got.text != "" => (ds.model.on_paste)(got.text, "", [])
+    (fs, _) if fs.length() >= 1 => (ds.model.on_paste)(got.text, html, fs)
+    (arr, Png(png)) if arr.length() == 0 => (ds.model.on_paste)(got.text, html, [(pasted_picture_name, png)])
     _ =>
-    if got.text != "" {
-      (ds.model.on_paste)(got.text, "", [])
+    if got.text != "" || html != "" {
+      (ds.model.on_paste)(got.text, html, [])
     }
   }
   ds.app_edit_rev = ds.app_edit_rev + 1
@@ -3687,14 +3698,14 @@ fn doc_surface_key(c : Ctx, ds : DocSurface, code : Int, mods : Int) -> Bool {
     doc_surface_invoke_cut(ds) |> ignore
     return true
   }
-  if primary_held && !shift && code == key_of_char('v') {
+  if primary_held && code == key_of_char('v') {
     ds.touch_menu = false
     ds.touch_sel_handles = false
     ds.touch_caret_handle = false
     if !ro {
       let said = doc_surface_said_of(ds)
       if said != 0 {
-        doc_surface_start_paste(ds, said)
+        doc_surface_start_paste(ds, said, shift)
       }
     }
     ds.redraw()

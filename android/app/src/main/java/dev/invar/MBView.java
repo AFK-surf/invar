@@ -2060,7 +2060,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                     return true;
                 }
                 // as the input method's own (MBInput.performContextMenuAction): the keys and the paste the field takes
-                if (id == android.R.id.paste) paste(boundEpoch);
+                if (id == android.R.id.paste) paste(boundEpoch, false);
                 else if (id == android.R.id.selectAll) toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; Native.key(12, 0); });
                 else if (id == android.R.id.copy) toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; Native.key(13, 0); });
                 else if (id == android.R.id.cut) toApp(() -> { if (!ImeSession.allowsTextMenuAction(Host.activeViewGen, vgen, Host.appImeEpoch, boundEpoch)) return; typedNow(); Native.key(14, 0); });
@@ -2092,11 +2092,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         return cm != null && cm.hasPrimaryClip();
     }
 
-    void paste() {
-        paste(Host.imeSession.mainSession);
+    /** {@code plain}: as plain text, words alone. */
+    void paste(boolean plain) {
+        paste(Host.imeSession.mainSession, plain);
     }
 
-    void paste(int targetEpoch) {
+    void paste(int targetEpoch, boolean plain) {
         final int vgen = this.viewGen;
         if (targetEpoch == 0 || vgen == 0 || vgen != Host.activeViewGen) return;
         android.content.ClipboardManager cm = (android.content.ClipboardManager)
@@ -2104,6 +2105,16 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (cm == null) return;
         android.content.ClipData clip = cm.getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0) return;
+        String html = clip.getItemAt(0).getHtmlText();
+        if (ImeSession.pasteReadsHtml(Host.imeSession.mainImeAction, html != null && !html.isEmpty(), plain)) {
+            // (the app's Ctrl+V, which reads the clipboard for its HTML and its words: hostapi clip_read)
+            toApp(() -> {
+                if (Host.appImeEpoch != targetEpoch || Host.activeViewGen != vgen) return;
+                typedNow();
+                tapNativeKey(1000 + 'v', 2);
+            });
+            return;
+        }
         CharSequence t = clip.getItemAt(0).coerceToText(getContext());
         if (t == null || t.length() == 0) return;
         String s = t.toString();
@@ -2178,7 +2189,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (code == KeyEvent.KEYCODE_PASTE || (code == KeyEvent.KEYCODE_V && e.isCtrlPressed())) {
             if (Host.imeSession.mainActive) {
                 if (hwKey) Host.hardwareKeyActive();
-                paste();
+                // (Ctrl+Shift+V: as plain text)
+                paste(code == KeyEvent.KEYCODE_V && (e.isShiftPressed() || e.isAltPressed()));
             }
             return true;
         }
@@ -2535,7 +2547,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 view.catchKey(e, false);
                 return true;
             }
-            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(); return true; }
+            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(false); return true; }
             final int epoch = this.sessionEpoch;
             final int vgen = this.viewGen;
             int k = keyCode(e.getKeyCode());
@@ -2565,7 +2577,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         public boolean performContextMenuAction(int id) {
             if (isStale()) return false;
             if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) {
-                view.paste();
+                view.paste(id == android.R.id.pasteAsPlainText);
                 return true;
             }
             // a key catcher has no text of its own to select, copy or cut
@@ -2942,7 +2954,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         public boolean sendKeyEvent(KeyEvent e) {
             if (isStale()) return false;
             if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
-            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(); return true; }
+            if (e.getKeyCode() == KeyEvent.KEYCODE_PASTE) { view.paste(false); return true; }
             if ((e.getKeyCode() == KeyEvent.KEYCODE_DEL || e.getKeyCode() == KeyEvent.KEYCODE_FORWARD_DEL)
                     && !e.isShiftPressed() && !e.isCtrlPressed() && !e.isAltPressed()) {
                 deleteKey(e.getKeyCode() == KeyEvent.KEYCODE_DEL);
@@ -2964,7 +2976,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             if (isStale()) return false;
             final int epoch = this.sessionEpoch;
             final int vgen = this.viewGen;
-            if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) view.paste();
+            if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) view.paste(id == android.R.id.pasteAsPlainText);
             else if (id == android.R.id.selectAll) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; Native.key(12, 0); });
             else if (id == android.R.id.copy) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; Native.key(13, 0); });
             else if (id == android.R.id.cut) view.toApp(() -> { if (Host.appImeEpoch != epoch || Host.activeViewGen != vgen) return; view.typedNow(); Native.key(14, 0); });

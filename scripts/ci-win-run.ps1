@@ -237,6 +237,7 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
       @{ Name = 'embed_flags_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('embed_flags_test'); Env = @{} }
       @{ Name = 'win_embed_key_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('win_embed_key_test'); Env = @{} }
       @{ Name = 'win_altgr_test'; Deps = @('small_tests_b'); EstSec = 2.0; Exe = "$binDir\small_tests_b.exe"; Args = @('win_altgr_test'); Env = @{}; Desktop = $true }
+      @{ Name = 'win_cf_html_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('win_cf_html_test'); Env = @{} }
       @{ Name = 'wake_slots_test'; Deps = @('small_tests_b'); EstSec = 0.2; Exe = "$binDir\small_tests_b.exe"; Args = @('wake_slots_test'); Env = @{} }
       @{ Name = 'win_midi_test'; Deps = @('win_midi_test'); EstSec = 0.8; Exe = "$binDir\win_midi_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_ime_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_ime_test'); Env = @{} }

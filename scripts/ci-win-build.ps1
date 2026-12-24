@@ -70,7 +70,7 @@ if ($Suite -eq 'shaders-bake') {
   # that starts a compiler or a linker costs seconds of waiting on a slow runner's disk whatever it compiles.
   $smallGroups = [ordered]@{
     'small_tests_a' = @{ Tests = @('win_ime_test','win_pointer_route_test','win_keep_stage_test','win_idle_test','win_put_away_test','first_window_test','win_logs_test','win_stepdown_test','win_handover_test','win_occlusion_test','win_overlay_test','win_capture_owner_test'); Flags = @('/nologo','/O2','/W4','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @('user32.lib','shell32.lib','ole32.lib','dwmapi.lib') }
-    'small_tests_b' = @{ Tests = @('bands_test','raw_premul_test','mic_dsp_test','midi_buf_test','hotkey_and_single_instance_test','window_place_test','locale_parse_test','embed_flags_test','win_embed_key_test','win_altgr_test','wake_slots_test'); Flags = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @() }
+    'small_tests_b' = @{ Tests = @('bands_test','raw_premul_test','mic_dsp_test','midi_buf_test','hotkey_and_single_instance_test','window_place_test','locale_parse_test','embed_flags_test','win_embed_key_test','win_altgr_test','win_cf_html_test','wake_slots_test'); Flags = @('/nologo','/O2','/W4','/WX','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native'); Libs = @() }
   }
   $smallTargets = @()
   foreach ($g in $smallGroups.Keys) {

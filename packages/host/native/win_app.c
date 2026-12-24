@@ -1921,9 +1921,11 @@ static void win_emit_key(int32_t code, int32_t mods) {
 
 // A paste by key (`mods` the app's Ctrl with what else is held): files on it (Explorer's copied ones) or a picture (PNG,
 // or a bitmap): the app's Ctrl+V (1000 + v), which reads the clipboard for them (@hostapi.clip_read), as a page's paste
-// takes them as files; else its words
+// takes them as files; so is HTML with Ctrl alone in a document that takes it (hostapi ime_action_rich); else its words
 static void paste_key(int mods) {
-  if (IsClipboardFormatAvailable(CF_HDROP) ||
+  if (mb_win_paste_reads_html(mods, ws->ime_active, ws->ime_action,
+                              IsClipboardFormatAvailable(RegisterClipboardFormatW(L"HTML Format"))) ||
+      IsClipboardFormatAvailable(CF_HDROP) ||
       IsClipboardFormatAvailable(RegisterClipboardFormatW(L"PNG")) || IsClipboardFormatAvailable(CF_DIB) ||
       IsClipboardFormatAvailable(CF_DIBV5) || IsClipboardFormatAvailable(CF_BITMAP)) {
     win_emit_key(1000 + 'v', mods);
@@ -6893,31 +6895,11 @@ static int clipboard_dword(const WCHAR *format, DWORD v) {
   return 1;
 }
 
-// `html` (UTF-8, a fragment) on the open clipboard as "HTML Format" (CF_HTML): a header of byte offsets, then the
-// fragment between its marks in a page of its own, as browsers put what is copied of a page. 1: put there.
+// `html` (UTF-8, a fragment) on the open clipboard as "HTML Format" (win_cf_html.h). 1: put there.
 static int clipboard_html(const char *html) {
-  static const char pre[] = "<html><head><meta charset=\"utf-8\"></head><body>\r\n<!--StartFragment-->";
-  static const char post[] = "<!--EndFragment-->\r\n</body></html>";
-  static const char head[] = "Version:0.9\r\nStartHTML:%010d\r\nEndHTML:%010d\r\nStartFragment:%010d\r\nEndFragment:%010d\r\n";
-  // (the header as long whatever its numbers: ten digits each)
-  int head_len = (int)strlen(head) - 4 * (int)strlen("%010d") + 4 * 10;
-  int frag_from = head_len + (int)(sizeof pre - 1);
-  int frag_to = frag_from + (int)strlen(html);
-  int end = frag_to + (int)(sizeof post - 1);
   UINT f = RegisterClipboardFormatW(L"HTML Format");
-  HGLOBAL h = f ? GlobalAlloc(GMEM_MOVEABLE, (size_t)end + 1) : NULL;
+  HGLOBAL h = f ? win_cf_html_block(html) : NULL;
   if (!h) return 0;
-  char *p = (char *)GlobalLock(h);
-  if (!p) {
-    GlobalFree(h);
-    return 0;
-  }
-  snprintf(p, (size_t)head_len + 1, head, head_len, end, frag_from, frag_to);
-  memcpy(p + head_len, pre, sizeof pre - 1);
-  memcpy(p + frag_from, html, (size_t)(frag_to - frag_from));
-  memcpy(p + frag_to, post, sizeof post - 1);
-  p[end] = 0;
-  GlobalUnlock(h);
   if (!SetClipboardData(f, h)) {
     GlobalFree(h);
     return 0;

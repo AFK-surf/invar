@@ -33,8 +33,10 @@ public final class ImeKindsTest {
             {5, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, none},
             {6, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, none},
             {7, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, EditorInfo.IME_ACTION_DONE | shown},
-            // (a kind it does not know: none's)
+            // (a document's whose paste takes HTML: the keyboard as none's)
             {8, multi, none},
+            // (a kind it does not know: none's)
+            {9, multi, none},
             {-1, multi, none},
         };
         for (int[] w : want) {

@@ -1120,4 +1120,83 @@ function bubble(type, el, init = {}) {
   }
 }
 
-console.log("test-host-ime: OK (16 cases)");
+// ---- the clipboard's HTML in a paste (H.imeAction's 8, a document that takes it: @hostapi.ime_action_rich) ----
+{
+  const V = [1000 + 118, 8];
+  const data = (o, files = []) => ({ files, getData: (t) => o[t] || "" });
+  const both = { "text/plain": "w", "text/html": "<meta charset='utf-8'><b onclick=\"x()\">w</b>" };
+  // what the app reads as the key comes, as a document does (none: an app that does not read)
+  let reads = true, id = 0;
+  H.onAskKey = (code) => { if (code === V[0] && reads) id = H.clipRead(); };
+  const paste = (clip, files) => {
+    told.length = keys.length = id = 0;
+    const e = ta.dispatch("paste", { clipboardData: data(clip, files) });
+    assert.ok(e.defaultPrevented, "a paste is the app's");
+    return { told: told.filter((t) => t[0] === 0).map((t) => t[1]), keys: keys.filter((k) => k[0] === V[0]) };
+  };
+  const got = async () => {
+    for (let i = 0; i < 20 && H.clipState(id) !== 1; i++) await new Promise((r) => setImmediate(r));
+    const r = [H.clipText(id), H.clipHtml(id), H.clipFiles(id)];
+    H.clipEnd(id);
+    return r;
+  };
+  H.imeAction(0);
+  H.setIme(true, 10, 10, 2, 20, "", 0, 0);
+  ta.focus();
+  // an ordinary field: its words at once, as ever; nothing for HTML alone
+  assert.deepEqual(paste(both), { told: ["w"], keys: [] }, "an ordinary field's words at once");
+  assert.deepEqual(paste({ "text/html": "<b>w</b>" }), { told: [], keys: [] }, "nothing of HTML alone in an ordinary field");
+
+  // a document: the same keyboard (nothing let go or focused again, no attribute of the field's changed)
+  const attrs = () => JSON.stringify(ta.attributes);
+  const was = attrs();
+  let blurred = 0;
+  ta.addEventListener("blur", () => blurred++);
+  H.imeAction(8);
+  assert.equal(attrs(), was, "a document's keyboard is a plain field's");
+  assert.equal(blurred, 0, "the field kept its focus");
+  assert.equal(doc.activeElement, ta);
+  assert.deepEqual(paste(both), { told: [], keys: [V] }, "a document's paste with HTML is the app's key");
+  assert.deepEqual(await got(), ["w", both["text/html"], 0], "read with its words, untouched");
+  assert.deepEqual(paste({ "text/html": "<b>only</b>" }), { told: [], keys: [V] }, "HTML alone too");
+  assert.deepEqual(await got(), ["", "<b>only</b>", 0]);
+  // as plain text the browser gives the words alone: at once, as ever
+  assert.deepEqual(paste({ "text/plain": "w" }), { told: ["w"], keys: [] }, "a paste as plain text is words");
+  // past what is read of the clipboard: its words
+  assert.deepEqual(paste({ "text/plain": "w", "text/html": "a".repeat((32 << 20) + 1) }), { told: ["w"], keys: [] }, "HTML too large is none");
+  // files beside it
+  const file = { name: "a.txt", type: "text/plain", size: 1, arrayBuffer: async () => new ArrayBuffer(1) };
+  assert.deepEqual(paste(both, [file]), { told: [], keys: [V] });
+  assert.deepEqual(await got(), ["w", both["text/html"], 1], "files with the HTML beside them");
+  // a document that does not read (read only) leaves nothing for the next paste to find
+  reads = false;
+  paste(both);
+  id = H.clipRead();
+  assert.deepEqual(await got(), ["", "", 0], "a paste not read is not kept");
+  reads = true;
+
+  // the app's own menu: the browser's clipboard read, its HTML with it
+  const blob = (s) => ({ size: s.length, text: async () => s });
+  const clipItem = (o) => ({ types: Object.keys(o), getType: async (t) => { if (o[t] === null) throw new Error("no"); return blob(o[t]); } });
+  win.navigator.clipboard = { read: async () => [clipItem({ "text/plain": "m", "text/html": "<i>m</i>" })] };
+  id = H.clipRead();
+  assert.deepEqual(await got(), ["m", "<i>m</i>", 0], "a menu's paste has the HTML");
+  win.navigator.clipboard = { read: async () => [clipItem({ "text/plain": "m", "text/html": null })] };
+  id = H.clipRead();
+  assert.deepEqual(await got(), ["m", "", 0], "HTML refused leaves the words");
+  delete win.navigator.clipboard;
+
+  // back to an ordinary field, still no blur; to a kind with a keyboard of its own as ever
+  H.imeAction(0);
+  assert.equal(blurred, 0);
+  assert.deepEqual(paste(both), { told: ["w"], keys: [] }, "an ordinary field again");
+  H.imeAction(8);
+  H.imeAction(1);
+  assert.equal(ta.getAttribute("inputmode"), "search");
+  assert.equal(blurred, 1, "another keyboard is asked for");
+  H.onAskKey = undefined;
+  H.imeAction(0);
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+}
+
+console.log("test-host-ime: OK (17 cases)");
