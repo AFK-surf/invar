@@ -218,7 +218,8 @@ pub fn WorkerCtx::run_loop[Cmd, Ev](
 /// `run_loop` for a handler that starts tasks of its own: `s` is handed to it with each command, as a closure may not
 /// capture a `Scope`. The tasks it spawns belong to `s`: `Worker::close` only ends the loop, it neither waits for them
 /// nor cancels them, and the `scope` call returns once they have all ended. A task answers through the `WorkerReply` it is
-/// handed: its events carry the command's `CauseId`, also after the loop ended.
+/// handed: its events carry the command's `CauseId`, also after the loop ended. After `Worker::close` only `drain` /
+/// `take_events` get them (`bind` is undone).
 pub fn WorkerCtx::run_loop_in[Cmd, Ev](
   self : WorkerCtx[Cmd, Ev],
   s : Scope,
@@ -406,6 +407,8 @@ pub fn Worker::bind_in[Cmd, Ev](
 }
 
 /// Unbind any `on_before_frame` hook and close the command channel so `WorkerCtx::run_loop` exits.
+/// An event emitted afterwards (by a command still being handled, or a task of `run_loop_in`) is queued, but nothing
+/// bound receives it: take it with `drain` / `take_events`, or it goes with the worker.
 pub fn Worker::close[Cmd, Ev](self : Worker[Cmd, Ev]) -> Unit {
   self.unbind()
   if !self.closed {
