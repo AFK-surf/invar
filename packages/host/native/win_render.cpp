@@ -7993,6 +7993,19 @@ int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const 
   return mb_gpu3d_exec_pipelines_create_batch(&win_gpu3d_exec, ids, count, descs_frame, frame_len);
 }
 
+int32_t mb_host_gpu3d_pipeline_start(int32_t id, const uint8_t *desc, int64_t len) {
+  if (!win_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_pipeline_start(&win_gpu3d_exec, id, desc, len);
+}
+
+int32_t mb_host_gpu3d_pipelines_start(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
+                                      int64_t frame_len) {
+  if (!win_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_pipelines_start(&win_gpu3d_exec, ids, count, descs_frame, frame_len);
+}
+
+int32_t mb_host_gpu3d_pipeline_status(int32_t id) { return mb_gpu3d_exec_pipeline_status(&win_gpu3d_exec, id); }
+
 void mb_host_gpu3d_pipeline_destroy(int32_t id) {
   if (win_gpu3d_exec.dev <= 0) return;
   mb_gpu3d_exec_pipeline_destroy(&win_gpu3d_exec, id);
@@ -8107,7 +8120,6 @@ void mb_host_gpu3d_reset(void) {
   win_gpu3d_teardown();
 }
 
-int32_t mb_host_gpu3d_pipeline_status(int32_t id) { (void)id; return 1; }
 int32_t mb_host_gpu3d_last_error(void) { return 0; }
 int32_t mb_host_gpu3d_take_failures(int32_t *out_pairs, int32_t max_pairs) {
   (void)out_pairs;

@@ -91,12 +91,40 @@ fn assert_f16_rgba_exact(got : FixedArray[Byte], expected_f16 : Bytes, label : S
 
 // Returns `false` on platforms without host-adopted 3D support (e.g. Linux CI) so tests skip cleanly.
 fn setup_host_gpu3d() -> Bool {
+  h3d_page[0] = Some(ui::Tester::tree(fn(_root : view::View) {}, w=16.0, h=16.0))
   host::install()
   let _ = host::init_offscreen(128.0, 128.0, 1.0)
   if !install() {
     return false
   }
   ui::gpu3d_supported()
+}
+
+/// The empty page whose frames `h3d_ready` draws.
+let h3d_page : Array[Option[ui::Tester]] = [None]
+
+/// Draws frames until the host is done compiling `pipe` (off this thread: `ui::Gpu3dPipelineStatus`).
+fn h3d_ready(pipe : ui::Gpu3dPipeline) -> ui::Gpu3dPipeline {
+  let page = match h3d_page[0] {
+    Some(t) => t
+    None => panic("no page")
+  }
+  h3d_check(h3d_frames_until(page, fn() { pipe.status() != Some(ui::Gpu3dPipelineStatus::Pending) }), "pipeline still pending")
+  h3d_check(pipe.status() == Some(ui::Gpu3dPipelineStatus::Ready), "pipeline failed")
+  pipe
+}
+
+/// Draws a frame every few milliseconds until `done`, for 20 seconds at most.
+fn h3d_frames_until(t : ui::Tester, done : () -> Bool) -> Bool {
+  let began = hostapi::host().now()
+  while hostapi::host().now() - began < 20000.0 {
+    t.frame()
+    if done() {
+      return true
+    }
+    host::pump_main_loop(2.0)
+  }
+  false
 }
 
 let color_vs : String =
@@ -327,7 +355,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
     has_depth: true,
     depth_state: ui::Gpu3dDepthState::less(),
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("u_pipe1")
   }
   h3d_check(
@@ -437,7 +465,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
     sample_count: 4,
     depth_state: ui::Gpu3dDepthState::less(),
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("u_pipe4")
   }
   h3d_check(
@@ -613,7 +641,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
       ],
     }),
   ) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("u_pipe_inst")
   }
   let u_t_inst = ui::ShaderTarget::new(w, h)
@@ -767,7 +795,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
       ],
     },
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("u_pipe_tex")
   }
   let u_t_dst = ui::ShaderTarget::new(w, h)
@@ -891,7 +919,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
     vertex_layout: color_3d_layout(),
     color_format: ui::Gpu3dTargetFormat::Rgba16Float,
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("u_pipe_f16")
   }
   h3d_check(
@@ -939,7 +967,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
     texture_bindings: [(0, 0, "u_tex")],
     vertex_layout: quad_uv_layout(),
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("u_pipe_rg")
   }
   let u_pipe_ba = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
@@ -948,7 +976,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
     texture_bindings: [(0, 0, "u_tex")],
     vertex_layout: quad_uv_layout(),
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("u_pipe_ba")
   }
   let u_t_rg = ui::ShaderTarget::new(w, h)
@@ -1102,7 +1130,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
     vertex_layout: color_3d_layout(),
     blend_state: ui::Gpu3dBlendState::premul_alpha(),
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("u_pipe_bl")
   }
   let u_t_bl = ui::ShaderTarget::new(w, h)
@@ -1162,7 +1190,7 @@ test "host_gpu3d: fresh target without clear_color clears outside geometry to tr
     shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("pipe")
   }
   let target = ui::ShaderTarget::new(w, h)
@@ -1238,7 +1266,7 @@ test "host_gpu3d: mipmap ShaderTarget keeps mip levels and generates level 1+" {
     shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("pipe")
   }
   let mip_target = ui::ShaderTarget::new(4, 4, mipmaps=true)
@@ -1311,7 +1339,7 @@ test "host_gpu3d: failure leaves target untouched (missing pipe, OOB buffer, sel
     shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d),
     vertex_layout: color_3d_layout(),
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("pipe")
   }
   let target = ui::ShaderTarget::new(w, h)
@@ -1569,7 +1597,7 @@ test "host_gpu3d: native GPU reset clears native tables and rebuild renders byte
     sample_count: 4,
     depth_state: ui::Gpu3dDepthState::less(),
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("pipe1")
   }
   let t1 = ui::ShaderTarget::new(w, h)
@@ -1631,7 +1659,7 @@ test "host_gpu3d: native GPU reset clears native tables and rebuild renders byte
     sample_count: 4,
     depth_state: ui::Gpu3dDepthState::less(),
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("pipe2 after reset")
   }
   h3d_check(
@@ -1699,7 +1727,7 @@ test "host_gpu3d: input texture replaced under same tid samples new texture cont
     texture_bindings: [(0, 0, "u_tex")],
     vertex_layout: quad_uv_layout(),
   }) {
-    Some(p) => p
+    Some(p) => h3d_ready(p)
     None => panic("pipe")
   }
 
@@ -1763,6 +1791,119 @@ test "host_gpu3d: input texture replaced under same tid samples new texture cont
     }
     None => panic("dst read 2 failed")
   }
+  ui::shader_clear_all()
+}
+
+test "host_gpu3d: passes drawn once, as their pipelines are made, show once those are compiled" {
+  if !setup_host_gpu3d() {
+    return
+  }
+  let page = match h3d_page[0] {
+    Some(t) => t
+    None => panic("no page")
+  }
+  let quad : Array[Float] = [
+    -1.0, -1.0, 0.0, 1.0,
+    1.0, -1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 0.0,
+    -1.0, -1.0, 0.0, 1.0,
+    1.0, 1.0, 1.0, 0.0,
+    -1.0, 1.0, 0.0, 0.0,
+  ]
+  let solid : Array[Float] = []
+  for i in 0..<6 {
+    for v in [quad[i * 4], quad[i * 4 + 1], 0.0f, 0.0f, 1.0f, 0.0f, 1.0f] {
+      solid.push(v)
+    }
+  }
+  let (solid_vb, quad_vb) = match (
+    ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, pack_f32s(solid)),
+    ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, pack_f32s(quad)),
+  ) {
+    (Some(a), Some(b)) => (a, b)
+    _ => panic("buffers")
+  }
+  let samp = match ui::Gpu3dSampler::new(ui::Gpu3dSamplerDesc::{
+    wrap_s: ui::Gpu3dAddressMode::ClampToEdge,
+    wrap_t: ui::Gpu3dAddressMode::ClampToEdge,
+    mag_filter: ui::Gpu3dFilterMode::Nearest,
+    min_filter: ui::Gpu3dFilterMode::Nearest,
+    compare: ui::Gpu3dCompareFunc::None,
+  }) {
+    Some(s) => s
+    None => panic("samp")
+  }
+  // (each source is this run's own, so that no library compiled before answers for it)
+  let (paint_pipe, copy_pipe) = match (
+    ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+      ..ui::Gpu3dPipelineDesc::default(),
+      shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=color_vs, glsl_fragment=color_fs, msl=msl_color_3d + "// once\n"),
+      vertex_layout: color_3d_layout(),
+    }),
+    ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+      ..ui::Gpu3dPipelineDesc::default(),
+      shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=quad_vs, glsl_fragment=sample_fs, msl=msl_sample_tex + "// once\n"),
+      texture_bindings: [(0, 0, "u_tex")],
+      vertex_layout: quad_uv_layout(),
+    }),
+  ) {
+    (Some(a), Some(b)) => (a, b)
+    _ => panic("pipes")
+  }
+
+  // Green into `scene`, then `scene` into `copy`, and a simulation of ten steps out of it: each drawn once, no status
+  // read, and all they are made with released at once
+  let scene = ui::ShaderTarget::new(8, 8)
+  let copy = ui::ShaderTarget::new(8, 8)
+  let sim = ui::PingPongTarget::new(8, 8, float16=false)
+  let step = match ui::CustomShader::compile(ui::ShaderSource::portable(
+    "vec4 invar_frag(vec2 uv) { return invar_tex0(uv) + vec4(0.0, 0.0, 10.0 / 255.0, 0.0); }\n",
+  )) {
+    Some(s) => s
+    None => panic("shader")
+  }
+  let scene_ok = scene.draw_3d(ui::Gpu3dPassDesc::{
+    ..ui::Gpu3dPassDesc::default(),
+    clear_color: Some((1.0, 0.0, 0.0, 1.0)),
+    draws: [ui::Gpu3dDrawCall::{ ..ui::Gpu3dDrawCall::default(), pipeline: paint_pipe, vertex_buffers: [solid_vb], count: 6 }],
+  })
+  let copy_ok = copy.draw_3d(ui::Gpu3dPassDesc::{
+    ..ui::Gpu3dPassDesc::default(),
+    clear_color: Some((0.0, 0.0, 1.0, 1.0)),
+    draws: [ui::Gpu3dDrawCall::{
+      ..ui::Gpu3dDrawCall::default(),
+      pipeline: copy_pipe,
+      vertex_buffers: [quad_vb],
+      count: 6,
+      textures: [(0, 0, scene.texture_id(), samp)],
+    }],
+  })
+  h3d_check(scene_ok && copy_ok && ui::gpu3d_last_error() is None, "a pass that waits is accepted")
+  let _ = sim.read().draw_3d(ui::Gpu3dPassDesc::{
+    ..ui::Gpu3dPassDesc::default(),
+    clear_color: Some((0.0, 0.0, 1.0, 1.0)),
+    draws: [ui::Gpu3dDrawCall::{ ..ui::Gpu3dDrawCall::default(), pipeline: paint_pipe, vertex_buffers: [solid_vb], count: 6 }],
+  })
+  for _ in 0..<10 {
+    h3d_check(sim.step(step), "so is a step")
+  }
+  step.destroy()
+  paint_pipe.release()
+  copy_pipe.release()
+  solid_vb.release()
+  quad_vb.release()
+  samp.release()
+  let shows = fn(t : ui::ShaderTarget, blue : Int) -> Bool {
+    match t.read_rgba() {
+      Some((_, _, px)) => px[0].to_int() == 0 && px[1].to_int() == 255 && px[2].to_int() == blue
+      None => false
+    }
+  }
+  h3d_check(
+    h3d_frames_until(page, fn() { shows(scene, 0) && shows(copy, 0) && shows(sim.read(), 100) }),
+    "the passes never showed, or a step was made twice",
+  )
+  h3d_check(shows(sim.write(), 90), "ten steps, no more")
   ui::shader_clear_all()
 }
 

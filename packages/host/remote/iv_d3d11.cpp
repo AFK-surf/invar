@@ -824,7 +824,7 @@ extern "C" iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
             : NULL;
     if (raw_api && mb_gpu3d_api_valid(raw_api)) {
       g->g3d_real_api = raw_api;
-      g->g3d_api = *raw_api;
+      mb_gpu3d_api_copy_without_jobs(&g->g3d_api, raw_api);
       g->g3d_api.buffer_new = g3d_wrap_buffer_new;
       g->g3d_api.sampler_new = g3d_wrap_sampler_new;
       g->g3d_api.pipeline_new = g3d_wrap_pipeline_new;

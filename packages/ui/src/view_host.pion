@@ -2471,6 +2471,7 @@ pub fn view_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   }
   publish_frame_environment(c, initial_tree, w, h, scale, z)
   run_before_frame_hooks()
+  gpu_owed_draw()
   match initial_tree {
     Some(tree) => tree.defer_drawing_clock_end(was_deferred)
     None => ()

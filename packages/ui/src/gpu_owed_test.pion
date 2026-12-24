@@ -1,0 +1,1549 @@
+// Draws that wait for a 3D pipeline (gpu_owed.pion), against a host that refuses a pass while its pipeline compiles, and
+// that keeps for each layer a number standing for everything drawn there, in order.
+
+import "shader_source"
+
+fn god_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("gpu_owed_test failed: " + msg)
+  }
+}
+
+struct GodHost {
+  // pipeline id -> what the host says of it; not in here: compiling
+  said : Map[Int, Int]
+  // layer id -> what it shows
+  shows : Map[Int, Int]
+  mut passes : Int
+  mut refused : Int
+  mut runs : Int
+  // what the host refuses every pass with, if not `gpu3d_err_none`
+  mut err : Int
+  // layer id -> the width it was last drawn at
+  wide : Map[Int, Int]
+  // buffer id -> what it holds
+  holds : Map[Int, Int]
+  // the buffers, samplers, pipelines, textures (by texture id), shaders and layers (by the keys below) the host was told
+  // to let go of -> how often
+  gone : Map[Int, Int]
+  // how often it was asked for something with one of those, or to let go of one again
+  mut dead : Int
+  // the last pass was refused only for its pipelines
+  mut waits : Bool
+  // it does not say why it refuses
+  mut mute : Bool
+  // how often it was asked how far a pipeline is
+  mut asked : Int
+}
+
+fn god_mix(a : Int, b : Int) -> Int {
+  (a * 71 + b + 17) % 30011
+}
+
+/// What a draw finds in texture `tid`. (No test samples one its app destroyed before.)
+fn GodHost::shown(self : GodHost, tid : Int) -> Int {
+  self.any_gone([god_layer_key + gpu_owed_layer(tid)]) |> ignore
+  match self.shows.get(gpu_owed_layer(tid)) {
+    Some(v) => v
+    None => 0
+  }
+}
+
+/// What a layer that showed `was` shows after a draw with `mark` out of `inputs`.
+fn god_after(was : Int, whole : Bool, mark : Int, inputs : Array[Int]) -> Int {
+  let mut v = god_mix(if whole { 1 } else { was }, mark)
+  for i in inputs {
+    v = god_mix(v, i)
+  }
+  v
+}
+
+// (what stands for shader programs and layers among the ids of `GodHost::gone`)
+let god_shader_key : Int = 1000000000
+let god_layer_key : Int = 1500000000
+
+fn GodHost::let_go(self : GodHost, id : Int) -> Unit {
+  if self.gone.contains(id) {
+    self.dead = self.dead + 1
+  }
+  self.gone.set(id, 1)
+}
+
+fn GodHost::any_gone(self : GodHost, ids : Array[Int]) -> Bool {
+  for id in ids {
+    if self.gone.contains(id) {
+      self.dead = self.dead + 1
+      return true
+    }
+  }
+  false
+}
+
+fn god_word(b : Bytes, at : Int) -> Int {
+  let i = at * 4
+  b[i].to_int() | (b[i + 1].to_int() << 8) | (b[i + 2].to_int() << 16) | (b[i + 3].to_int() << 24)
+}
+
+fn god_install() -> GodHost {
+  let h = GodHost::{ said: Map::new(), shows: Map::new(), passes: 0, refused: 0, runs: 0, err: hostapi::gpu3d_err_none, wide: Map::new(), holds: Map::new(), gone: Map::new(), dead: 0, waits: false, mute: false, asked: 0 }
+  let drop = fn(id : Int) { h.let_go(id) }
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_destroy = fn(id) {
+    h.shows.remove(id) |> ignore
+    h.let_go(god_layer_key + id)
+  }
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_depth_sample },
+    fn(id, _, data) {
+      h.holds.set(id, data[0].to_int())
+      true
+    },
+    fn(id, at, data) {
+      if h.err != hostapi::gpu3d_err_none || h.any_gone([id]) {
+        return false
+      }
+      if at == 0 {
+        h.holds.set(id, data[0].to_int())
+      }
+      true
+    },
+    drop,
+    fn(_, _, _, _, _, _) { true },
+    drop,
+    fn(_, _) { true },
+    drop,
+    fn(lid, w, _, _, blob) {
+      if h.any_gone([god_layer_key + lid]) {
+        return false
+      }
+      h.waits = false
+      if h.err != hostapi::gpu3d_err_none {
+        return false
+      }
+      // (one draw, one vertex buffer, no uniforms)
+      let whole = god_word(blob, 0) == 1
+      let pipe = god_word(blob, 12)
+      let vb = god_word(blob, 14)
+      let used = [pipe, vb]
+      let inputs : Array[Int] = []
+      for i in 0..<god_word(blob, 21) {
+        let tid = god_word(blob, 24 + i * 4)
+        used.push(god_word(blob, 25 + i * 4))
+        if tid > hostapi::gpu3d_tex_base {
+          used.push(tid)
+        } else if tid > hostapi::layer_depth_tex_base && h.shown(tid) == 0 {
+          // (a target no pass was drawn on has no depth to sample)
+          return false
+        }
+        inputs.push(h.shown(tid))
+      }
+      if h.any_gone(used) {
+        return false
+      }
+      if h.said.get(pipe) != Some(hostapi::gpu3d_pipeline_ready) {
+        h.refused = h.refused + 1
+        h.waits = h.said.get(pipe) is None
+        return false
+      }
+      let mark = god_word(blob, 17) + match h.holds.get(vb) {
+        Some(v) => v
+        None => 0
+      }
+      h.shows.set(lid, god_after(h.shown(hostapi::layer_tex_base + lid), whole, mark, inputs))
+      h.passes = h.passes + 1
+      h.wide.set(lid, w)
+      true
+    },
+    fn() { () },
+    pipeline_status=Some(fn(id : Int) -> Int {
+      h.asked = h.asked + 1
+      match h.said.get(id) {
+        Some(s) => s
+        None => hostapi::gpu3d_pipeline_pending
+      }
+    }),
+    texture_create=Some(fn(_, _, _, _, _, _) { true }),
+    texture_destroy=Some(fn(id : Int) { h.let_go(hostapi::gpu3d_tex_base + id) }),
+    last_error=Some(fn() {
+      if h.mute {
+        hostapi::gpu3d_err_none
+      } else if h.err != hostapi::gpu3d_err_none || h.waits { h.err } else { hostapi::gpu3d_err_invalid }
+    }),
+  )
+  hostapi::set_shader_hooks(
+    fn(_, _, _, _) { true },
+    fn(pid) { h.let_go(god_shader_key + pid) },
+    fn(pid, lid, w, _, us, _, tids, nt, _) {
+      if h.err != hostapi::gpu3d_err_none || h.any_gone([god_shader_key + pid, god_layer_key + lid]) {
+        return false
+      }
+      let inputs : Array[Int] = []
+      for i in 0..<nt {
+        if h.any_gone([tids[i]]) {
+          return false
+        }
+        inputs.push(h.shown(tids[i]))
+      }
+      h.shows.set(lid, god_after(0, true, us[0].to_int(), inputs))
+      h.runs = h.runs + 1
+      h.wide.set(lid, w)
+      true
+    },
+  )
+  // (its texture is in the layer in its order among what is drawn there, said to be only later)
+  let imports = [0]
+  hostapi::set_layer_import_hooks(fn() { true }, fn(frame, lid, _, _, _) {
+    h.shows.set(lid, frame)
+    imports[0] += 1
+    imports[0]
+  })
+  hostapi::set_layer_upload_hook(fn(lid, w, _, rgba) {
+    if h.any_gone([god_layer_key + lid]) {
+      return false
+    }
+    h.wide.set(lid, w)
+    h.shows.set(lid, rgba[0].to_int())
+    true
+  })
+  hostapi::set_mesh_hook(fn(lid, _, _, clear, verts, _, _, _, cmds, n) {
+    if h.err != hostapi::gpu3d_err_none {
+      return false
+    }
+    let inputs : Array[Int] = []
+    for i in 0..<n {
+      inputs.push(h.shown(cmds[i * hostapi::mesh_cmd_stride + 3].to_double().to_int()))
+      inputs.push(h.shown(cmds[i * hostapi::mesh_cmd_stride + 4].to_double().to_int()))
+    }
+    h.shows.set(lid, god_after(h.shown(hostapi::layer_tex_base + lid), clear, verts[0].to_double().to_int(), inputs))
+    true
+  })
+  h
+}
+
+fn GodHost::ready(self : GodHost, p : Gpu3dPipeline) -> Unit {
+  self.said.set(p.id(), hostapi::gpu3d_pipeline_ready)
+}
+
+fn god_pipe() -> Gpu3dPipeline {
+  match Gpu3dPipeline::new(Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(msl="vertex void v() {}"),
+  }) {
+    Some(p) => p
+    None => panic("gpu_owed_test: pipeline refused")
+  }
+}
+
+fn god_shader() -> CustomShader {
+  match CustomShader::compile(shader_source::ShaderSource::portable("return vec4(1.0);")) {
+    Some(s) => s
+    None => panic("gpu_owed_test: shader refused")
+  }
+}
+
+fn god_bytes(n : Int, first : Int) -> Bytes {
+  let b = Bytes::new(n)
+  b[0] = first.to_byte()
+  b
+}
+
+/// An upload whose picture is `mark`.
+fn god_upload(target : ShaderTarget, mark : Int, w~ : Int = 16) -> Bool {
+  let px = god_bytes(w * w * 4, mark)
+  let ok = target.upload_rgba(px, w, w)
+  // (the caller's to use again)
+  px[0] = 0.to_byte()
+  ok
+}
+
+/// A pass whose picture is `mark`.
+fn god_pass(pipe : Gpu3dPipeline, mark : Int, whole : Bool, reads : Array[ShaderTarget]) -> Gpu3dPassDesc {
+  let ids : Array[Int] = []
+  for t in reads {
+    ids.push(t.texture_id())
+  }
+  god_pass_of(pipe, mark, whole, ids)
+}
+
+fn god_pass_of(pipe : Gpu3dPipeline, mark : Int, whole : Bool, reads : Array[Int]) -> Gpu3dPassDesc {
+  let vb = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(36)) {
+    Some(b) => b
+    None => panic("gpu_owed_test: buffer refused")
+  }
+  let samp = match Gpu3dSampler::new(Gpu3dSamplerDesc::{
+    min_filter: Gpu3dFilterMode::Nearest,
+    mag_filter: Gpu3dFilterMode::Nearest,
+    wrap_s: Gpu3dAddressMode::ClampToEdge,
+    wrap_t: Gpu3dAddressMode::ClampToEdge,
+    compare: Gpu3dCompareFunc::None,
+  }) {
+    Some(s) => s
+    None => panic("gpu_owed_test: sampler refused")
+  }
+  let textures : Array[(Int, Int, Int, Gpu3dSampler)] = []
+  for i in 0..<reads.length() {
+    textures.push((i, i, reads[i], samp))
+  }
+  Gpu3dPassDesc::{
+    ..Gpu3dPassDesc::default(),
+    clear_color: if whole { Some((0.0, 0.0, 0.0, 1.0)) } else { None },
+    draws: [Gpu3dDrawCall::{ ..Gpu3dDrawCall::default(), pipeline: pipe, vertex_buffers: [vb], count: mark, textures }],
+  }
+}
+
+fn god_mesh(target : ShaderTarget, mark : Int, whole : Bool, tex : Int) -> Bool {
+  let verts : FixedArray[Float] = FixedArray::make(hostapi::mesh_vert_stride * 3, 0.0)
+  verts[0] = Float::from_double(mark.to_double())
+  let cmds : FixedArray[Float] = FixedArray::make(hostapi::mesh_cmd_stride, 0.0)
+  hostapi::mesh_write_cmd(cmds, 0, 0, 3, 0, tex, 0, 0, 0, 1.0, 0.0, 0.0, 1.0, 1.0) |> ignore
+  let ok = target.draw_mesh_batch(whole, verts, 3, FixedArray::make(3, 0), 3, cmds, 1)
+  // (the caller's to use again)
+  verts[0] = 0.0
+  cmds[3] = 0.0
+  ok
+}
+
+fn GodHost::on(self : GodHost, t : ShaderTarget) -> Int {
+  match self.shows.get(t.layer_id()) {
+    Some(v) => v
+    None => 0
+  }
+}
+
+/// Lets go of all a pass uses but its pipeline and what it samples.
+fn god_release(pass : Gpu3dPassDesc) -> Unit {
+  for d in pass.draws {
+    for b in d.vertex_buffers {
+      b.release()
+    }
+    for t in d.textures {
+      t.3.release()
+    }
+  }
+}
+
+// Frames as a window at rest gets them: only while one is asked for.
+fn god_rest(t : Tester) -> Int {
+  let mut n = 0
+  while t.frame_requested() && n < 8 {
+    t.set_frame_requested(false)
+    t.frame()
+    n = n + 1
+  }
+  god_check(n < 8, "comes to rest")
+  n
+}
+
+test "ui: gpu3d owed: a scene drawn once, by an app that never reads status, shows once its pipeline is compiled" {
+  let drawn : Array[Bool] = []
+  let targets : Array[ShaderTarget] = []
+  let pipes : Array[Gpu3dPipeline] = []
+  let mount = signals::signal(false)
+  let t = Tester::tree(fn(root) {
+    root.width(100.0).height(100.0)
+    root.show(fn() { mount.get() }, fn(b) {
+      let target = ShaderTarget::new(16, 16)
+      target.bind(b)
+      let pipe = god_pipe()
+      pipe.bind(b)
+      targets.push(target)
+      pipes.push(pipe)
+      drawn.push(target.draw_3d(god_pass(pipe, 5, true, [])))
+      let _ = shader_view(b.width(16.0).height(16.0), target)
+    })
+  })
+  let h = god_install()
+  mount.set(true)
+  t.frame()
+  god_rest(t) |> ignore
+  god_check(drawn.length() == 1 && drawn[0] && h.passes == 0 && targets[0].rev() == 0, "accepted, the target as it was")
+  t.frame()
+  t.frame()
+  god_check(h.refused == 1, "not tried again while it compiles")
+  god_check(!t.frame_requested(), "waiting asks for no frame of its own")
+  h.ready(pipes[0])
+  // (the frame the host asks for as a compile ends)
+  t.frame()
+  god_check(drawn.length() == 1 && h.passes == 1, "drawn once, by nobody's call")
+  god_check(h.on(targets[0]) == god_after(0, true, 5, []) && targets[0].rev() == 1, "and shown")
+  god_check(targets[0].rendered_w == 16 && !targets[0].cleared_empty, "with what a draw says of its target")
+  god_check(gpu_owed.v.is_empty(), "nothing owed any more")
+  god_check(!t.frame_requested(), "in this very frame: none asked for after it")
+  t.frame()
+  god_check(h.passes == 1, "never drawn again")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: a scene drawn every frame waits as one pass, and is drawn once a frame when it can be" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let target = ShaderTarget::new(16, 16)
+  let glow = ShaderTarget::new(16, 16)
+  let pipe = god_pipe()
+  let blur = god_shader()
+  let n : signals::Ref[Int] = signals::ref_new(0)
+  let hook = on_before_frame(fn() {
+    n.v = n.v + 1
+    target.draw_3d(god_pass(pipe, n.v, true, [])) |> ignore
+    blur.run(glow, uniforms=[n.v.to_double()], inputs=[target.texture_id()]) |> ignore
+  })
+  for _ in 0..<20 {
+    t.frame()
+    god_check(gpu_owed.v.length() == 2, "the last frame's alone, got \{gpu_owed.v.length()}")
+  }
+  god_check(h.runs == 0 && h.passes == 0, "what is made of the scene waits for it")
+  h.ready(pipe)
+  t.frame()
+  god_check(h.passes <= 2 && h.runs <= 2 && gpu_owed.v.is_empty(), "the frame hook's own draws replace what was owed")
+  t.frame()
+  let (passes, runs) = (h.passes, h.runs)
+  t.frame()
+  god_check(h.passes == passes + 1 && h.runs == runs + 1, "from then on once a frame")
+  let seen = god_after(0, true, n.v, [])
+  god_check(h.on(target) == seen && h.on(glow) == god_after(0, true, n.v, [seen]), "and are what shows")
+  remove_before_frame(hook)
+
+  // With nothing made of it, not once more than it is drawn by the hook, even in the frame it can first be drawn in.
+  let pipe = god_pipe()
+  let hook = on_before_frame(fn() { target.draw_3d(god_pass(pipe, 7, true, [])) |> ignore })
+  t.frame()
+  h.ready(pipe)
+  let passes = h.passes
+  t.frame()
+  god_check(h.passes == passes + 1 && gpu_owed.v.is_empty(), "drawn by the hook alone")
+  remove_before_frame(hook)
+  t.dispose()
+}
+
+test "ui: gpu3d owed: however long an app waits, no more is kept, and it goes on from its last frame" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let new = fn() { ShaderTarget::new(16, 16) }
+  let (video, shared, scene, glow, other, all) = (new(), new(), new(), new(), new(), new())
+  let slow = god_pipe()
+  let sh = god_shader()
+  let pass = god_pass(slow, 5, true, [video, shared])
+  let over = god_pass(slow, 6, false, [video])
+  let vb = pass.draws[0].vertex_buffers[0]
+  let n : signals::Ref[Int] = signals::ref_new(0)
+  let mut most = 0
+  let hook = on_before_frame(fn() {
+    n.v = n.v + 1
+    let i = n.v
+    let ok = god_upload(video, i % 200) &&
+    sh.run(shared, uniforms=[i.to_double()]) &&
+    vb.update(0, god_bytes(4, i % 100)) &&
+    vb.update(8, Bytes::new(4)) &&
+    scene.draw_3d(pass) &&
+    scene.draw_3d(over) &&
+    sh.run(glow, uniforms=[i.to_double()], inputs=[scene.texture_id()]) &&
+    sh.run(other, uniforms=[i.to_double()], inputs=[shared.texture_id(), video.texture_id()]) &&
+    god_mesh(all, 7, true, scene.texture_id()) &&
+    god_mesh(all, 8, false, glow.texture_id())
+    god_check(ok && gpu3d_last_error() is None, "all of frame \{i} accepted")
+  })
+  for i in 0..<1000 {
+    t.frame()
+    let owed = gpu_owed.v.length()
+    if owed > most {
+      god_check(i < 5, "\{owed} kept after \{i} frames, \{most} before")
+      most = owed
+    }
+  }
+  god_check(most <= 12 && h.passes == 0, "a frame's draws alone: \{most}")
+  remove_before_frame(hook)
+  h.ready(slow)
+  t.frame()
+  let v = n.v % 200
+  let (s0, base) = (god_after(0, true, n.v, []), 5 + n.v % 100)
+  let s1 = god_after(god_after(0, true, base, [v, s0]), false, 6, [v])
+  let g = god_after(0, true, n.v, [s1])
+  god_check(gpu_owed.v.is_empty() && h.passes == 2, "the last frame, once")
+  god_check(h.on(scene) == s1 && h.on(glow) == g && h.on(other) == god_after(0, true, n.v, [s0, v]), "each as it was drawn")
+  god_check(h.on(all) == god_after(god_after(0, true, 7, [s1, 0]), false, 8, [g, 0]), "and all out of them")
+  god_check(h.dead == 0, "with what is there")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: a simulation ends the same whatever of it had to wait" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let sh = god_shader()
+  // (as a list, in the order drawn, so that a step too many or missing shows)
+  for steps in [1, 2, 3, 10, 60] {
+    // what waits: nothing, the scene it starts from, each step's own pass, both
+    let ends : Array[Int] = []
+    for how in 0..<4 {
+      for frames in [0, 1, 7] {
+        let (scene, own) = (god_pipe(), god_pipe())
+        if how % 2 == 0 {
+          h.ready(scene)
+        }
+        if how < 2 {
+          h.ready(own)
+        }
+        t.frame()
+        let sim = PingPongTarget::new(16, 16, float16=false)
+        let first = god_pass(scene, 3, true, [])
+        // one buffer for all steps, written before each
+        let step = god_pass(own, 1, true, [])
+        let vb = step.draws[0].vertex_buffers[0]
+        let samp = god_pass(own, 1, true, [sim.read()]).draws[0].textures[0].3
+        god_check(sim.read().draw_3d(first), "the scene")
+        let draws = h.passes + h.runs
+        for i in 0..<steps {
+          if frames > 0 && i % frames == 0 {
+            t.frame()
+          }
+          god_check(sim.step(sh, uniforms=[(i + 10).to_double()]), "step \{i}")
+          god_check(vb.update(0, god_bytes(1, i + 1)), "its number")
+          let d = Gpu3dDrawCall::{ ..step.draws[0], textures: [(0, 0, sim.read().texture_id(), samp)] }
+          god_check(sim.write().draw_3d(Gpu3dPassDesc::{ ..step, draws: [d] }), "and its pass")
+          sim.swap()
+        }
+        if how == 0 {
+          god_check(gpu_owed.v.is_empty() && h.passes + h.runs == draws + 2 * steps, "nothing waited")
+        }
+        h.ready(own)
+        h.ready(scene)
+        t.frame()
+        god_check(gpu_owed.v.is_empty() && h.dead == 0, "all drawn")
+        ends.push(h.on(sim.read()))
+        ends.push(h.on(sim.write()))
+        sim.destroy()
+      }
+    }
+    let mut v = god_after(0, true, 3, [])
+    let mut before = 0
+    for i in 0..<steps {
+      before = god_after(0, true, i + 10, [v])
+      v = god_after(0, true, i + 2, [before])
+    }
+    for i in 0..<ends.length() {
+      god_check(ends[i] == (if i % 2 == 0 { v } else { before }), "\{steps} steps, the \{i / 6} way: \{ends[i]}")
+    }
+  }
+  t.dispose()
+}
+
+test "ui: gpu3d owed: what came after a pass that waits comes after it, and what replaced it ends it" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let sh = god_shader()
+  let fast = god_pipe()
+  h.ready(fast)
+  t.frame()
+  let (a, b, c) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16), ShaderTarget::new(8, 8))
+
+  // A blur and a composite out of it, a mesh over it.
+  let slow = god_pipe()
+  god_check(a.draw_3d(god_pass(slow, 1, true, [])), "waits")
+  god_check(sh.run(b, uniforms=[2.0], inputs=[a.texture_id()]), "out of it")
+  god_check(c.draw_3d(god_pass(fast, 3, true, [b])), "out of that")
+  god_check(god_mesh(a, 4, false, 0), "over it")
+  god_check(gpu3d_last_error() is None && h.on(a) + h.on(b) + h.on(c) == 0, "none before it")
+  let d = ShaderTarget::new(16, 16)
+  let (us, ins) = ([10.0], [a.texture_id()])
+  let g = ShaderTarget::new(16, 16)
+  sh.run(g, uniforms=us, inputs=ins) |> ignore
+  us[0] = 0.0
+  ins[0] = 0
+  sh.run(d, uniforms=[8.0]) |> ignore
+  god_check(god_mesh(d, 9, false, a.texture_id()), "added to another out of it")
+  god_check(h.on(d) == god_after(0, true, 8, []), "not before it")
+  a.resize(32, 32)
+  h.ready(slow)
+  t.frame()
+  let v1 = god_after(0, true, 1, [])
+  let v2 = god_after(0, true, 2, [v1])
+  god_check(h.on(b) == v2, "the blur has it")
+  god_check(h.on(c) == god_after(0, true, 3, [v2]), "what was drawn out of the blur too")
+  god_check(h.on(a) == god_after(v1, false, 4, [0, 0]), "the mesh is over it")
+  god_check(h.on(d) == god_after(god_after(0, true, 8, []), false, 9, [h.on(a), 0]), "added once")
+  god_check(h.on(g) == god_after(0, true, 10, [h.on(a)]), "with the values it was drawn with")
+  god_check(h.wide.get(a.layer_id()) == Some(16) && a.rendered_w == 16 && a.width() == 32, "drawn at the size the app drew it")
+
+  // Out of its depth alone.
+  let slow = god_pipe()
+  let e = ShaderTarget::new(16, 16)
+  e.draw_3d(Gpu3dPassDesc::{ ..god_pass(slow, 1, true, []), has_depth: true, clear_depth: Some(1.0) }) |> ignore
+  let depth = e.depth_texture_id()
+  god_check(b.draw_3d(god_pass_of(fast, 2, true, [depth])), "accepted: it will have one")
+  h.ready(slow)
+  t.frame()
+  god_check(h.on(b) == god_after(0, true, 2, [h.shown(depth)]) && h.shown(depth) > 0, "and drawn after it")
+
+  // Two that wait, the later one ready first: it replaces what the earlier one samples.
+  let (late, soon) = (god_pipe(), god_pipe())
+  sh.run(e, uniforms=[5.0]) |> ignore
+  let before = h.on(e)
+  b.draw_3d(god_pass(late, 6, true, [e])) |> ignore
+  e.draw_3d(god_pass(soon, 7, true, [])) |> ignore
+  h.ready(soon)
+  t.frame()
+  god_check(h.on(e) == before && gpu_owed.v.length() == 2, "not before the draw that samples what was there")
+  h.ready(late)
+  t.frame()
+  god_check(h.on(b) == god_after(0, true, 6, [before]) && h.on(e) == god_after(0, true, 7, []), "one after the other")
+
+  // The same target used for one step after another.
+  let slow = god_pipe()
+  a.draw_3d(god_pass(slow, 1, true, [])) |> ignore
+  sh.run(b, uniforms=[2.0], inputs=[a.texture_id()]) |> ignore
+  a.draw_3d(god_pass(fast, 3, true, [])) |> ignore
+  sh.run(c, uniforms=[4.0], inputs=[a.texture_id()]) |> ignore
+  h.ready(slow)
+  t.frame()
+  let first = h.on(a)
+  god_check(h.on(b) == god_after(0, true, 2, [god_after(0, true, 1, [])]), "each step has its own")
+  god_check(h.on(a) == first && first == god_after(0, true, 3, []), "the target shows the last")
+  god_check(h.on(c) == god_after(0, true, 4, [first]), "and so what was made of it")
+
+  // Replaced before it could be drawn.
+  let slow = god_pipe()
+  for how in 0..<6 {
+    let waits = god_pass(slow, 1, true, [])
+    a.draw_3d(waits) |> ignore
+    god_check(gpu_owed.v.length() == 1, "owed")
+    match how {
+      0 => a.draw_3d(god_pass(fast, 2, true, [])) |> ignore
+      1 => sh.run(a, uniforms=[2.0]) |> ignore
+      2 => god_mesh(a, 2, true, 0) |> ignore
+      3 =>
+      a.apply_capture(hostapi::DisplayCaptureResult::{ id: 1, layer_id: a.layer_id(), ok: true, width: 16, height: 16 })
+      4 => a.upload_rgba(Bytes::new(16 * 16 * 4), 16, 16) |> ignore
+      _ => a.destroy()
+    }
+    god_check(how == 5 || gpu_owed.v.is_empty(), "ended by \{how}, and not drawn again itself")
+    t.frame()
+    god_check(gpu_owed.v.is_empty(), "ended by \{how}")
+  }
+  let c = ShaderTarget::new(16, 16)
+  c.draw_3d(god_pass(slow, 1, true, [])) |> ignore
+  god_check(
+    c.draw_mesh_batch(true, FixedArray::make(0, 0.0), 0, FixedArray::make(0, 0), 0, FixedArray::make(0, 0.0), 0),
+    "cleared",
+  )
+  god_check(gpu_owed.v.is_empty(), "ended by a clear of a target nothing was drawn on")
+  let none = ShaderTarget::new(16, 16).depth_texture_id()
+  c.draw_3d(god_pass(slow, 1, true, [])) |> ignore
+  god_check(!c.draw_3d(god_pass_of(fast, 2, true, [none])), "refused by the host")
+  h.ready(slow)
+  t.frame()
+  god_check(h.on(c) == god_after(0, true, 1, []), "which ends nothing")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: an upload and a buffer's new bytes keep their place among the draws" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let sh = god_shader()
+  t.frame()
+  let new = fn() { ShaderTarget::new(16, 16) }
+  let (pic, a, b, c) = (new(), new(), new(), new())
+  let slow = god_pipe()
+  god_check(god_upload(pic, 40) && h.on(pic) == 40, "nothing to wait for")
+  let pass = god_pass(slow, 1, true, [pic])
+  let vb = pass.draws[0].vertex_buffers[0]
+  vb.update(0, god_bytes(1, 100)) |> ignore
+  a.draw_3d(pass) |> ignore
+  god_check(vb.update(0, god_bytes(1, 50)) && gpu3d_last_error() is None && h.holds.get(vb.id()) == Some(100), "waits")
+  b.draw_3d(pass) |> ignore
+  let bytes = god_bytes(1, 25)
+  vb.update(0, bytes) |> ignore
+  bytes[0] = 0.to_byte()
+  god_check(god_upload(pic, 41, w=8) && gpu3d_last_error() is None && h.on(pic) == 40, "waits too")
+  god_check(pic.width() == 8 && pic.rendered_w == 16, "its size the app's already")
+  pic.resize(4, 4)
+  c.draw_3d(pass) |> ignore
+  sh.run(pic, uniforms=[9.0]) |> ignore
+  god_check(!vb.update(36, Bytes::new(1)) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "out of it, said at once")
+  god_check(!pic.upload_rgba(Bytes::new(3), 1, 1) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "too little, too")
+  god_check(gpu_owed.v.length() == 7, "all kept: \{gpu_owed.v.length()}")
+  h.ready(slow)
+  t.frame()
+  god_check(h.on(a) == god_after(0, true, 101, [40]), "drawn with what they held then")
+  god_check(h.on(b) == god_after(0, true, 51, [40]), "between the two")
+  god_check(h.on(c) == god_after(0, true, 26, [41]), "after both")
+  god_check(h.on(pic) == god_after(0, true, 9, []) && h.wide.get(pic.layer_id()) == Some(4), "and the last over it")
+  god_check(pic.width() == 4, "at the size the app gave it last")
+
+  // Bytes nobody read before others came are not kept; those beside them are.
+  let slow = god_pipe()
+  let gone = vb.id()
+  a.draw_3d(Gpu3dPassDesc::{ ..pass, draws: [Gpu3dDrawCall::{ ..pass.draws[0], pipeline: slow }] }) |> ignore
+  for i in 0..<100 {
+    vb.update(0, god_bytes(4, i)) |> ignore
+    vb.update(4, Bytes::new(4)) |> ignore
+    vb.update(2, Bytes::new(2)) |> ignore
+  }
+  t.frame()
+  god_check(gpu_owed.v.length() == 4, "the last of each: \{gpu_owed.v.length()}")
+  vb.release()
+  t.frame()
+  god_check(gpu_owed.v.length() == 1 && !h.gone.contains(gone), "none for a buffer nobody can use again")
+  h.said.set(slow.id(), hostapi::gpu3d_pipeline_failed)
+  t.frame()
+  god_check(gpu_owed.v.is_empty() && h.gone.contains(gone) && h.dead == 0, "which goes with the draw")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: what a draw uses stays until it is drawn, and goes once then" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  t.frame()
+  // 0: drawn, 1: its pipeline fails, 2: replaced by another, 3: the GPU is lost, 4: the run ends
+  for how in 0..<5 {
+    let sh = god_shader()
+    let (pic, a, b, c) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16), ShaderTarget::new(16, 16), ShaderTarget::new(16, 16))
+    let (slow, fast) = (god_pipe(), god_pipe())
+    h.ready(fast)
+    t.frame()
+    let tex = match Gpu3dTexture::new(1, 1, Gpu3dTextureFormat::Rgba8Unorm, Bytes::new(4)) {
+      Some(x) => x
+      None => panic("gpu_owed_test: texture refused")
+    }
+    god_upload(pic, 30) |> ignore
+    let pass = god_pass_of(slow, 1, true, [pic.texture_id(), tex.texture_id()])
+    let ids = [
+      slow.id(), fast.id(), pass.draws[0].vertex_buffers[0].id(), pass.draws[0].textures[0].3.id(),
+      pass.draws[0].textures[1].3.id(), tex.texture_id(), god_shader_key + sh.pid, god_layer_key + pic.layer_id(),
+      god_layer_key + b.layer_id(),
+    ]
+    let all = [a.draw_3d(pass), sh.run(b, uniforms=[2.0], inputs=[a.texture_id()]), c.draw_3d(god_pass(fast, 3, true, [b]))]
+    slow.release()
+    fast.release()
+    god_release(pass)
+    tex.release()
+    sh.destroy()
+    pic.destroy()
+    b.destroy()
+    let gone = fn() {
+      let mut n = 0
+      for id in ids {
+        if h.gone.contains(id) {
+          n = n + 1
+        }
+      }
+      n
+    }
+    for _ in 0..<3 {
+      t.frame()
+    }
+    god_check(!all.contains(false) && gone() == 0 && gpu_owed.v.length() == 3, "kept, with all of it: \{gone()}")
+    match how {
+      0 => h.said.set(ids[0], hostapi::gpu3d_pipeline_ready)
+      1 => h.said.set(ids[0], hostapi::gpu3d_pipeline_failed)
+      2 => god_mesh(c, 4, true, 0) |> ignore
+      3 => on_outside(outside_gpu_reset, 0, 0)
+      _ => t.dispose()
+    }
+    if how < 4 {
+      t.frame()
+    }
+    // (one more whose turn never comes: nobody sees it)
+    a.destroy()
+    let end = match how {
+      0 => god_after(0, true, 3, [god_after(0, true, 2, [god_after(0, true, 1, [30, 0])])])
+      2 => god_after(0, true, 4, [0, 0])
+      _ => 0
+    }
+    god_check(how > 2 || h.on(c) == end, "\{how}: \{h.on(c)}")
+    god_check(gone() == ids.length() && gpu_owed.v.is_empty() && gpu_owed_held.v.is_empty(), "\{how}: all gone: \{gone()}")
+    god_check(h.dead == 0, "\{how}: once, and nothing drawn with it after")
+    god_check(b.rev() == 0 && b.rendered_w == 0, "\{how}: nor is a target destroyed said to show anything")
+  }
+}
+
+test "ui: gpu3d owed: a draw that fails after all ends with those that need it, and is said" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let sh = god_shader()
+  let new = fn() { ShaderTarget::new(16, 16) }
+  let e = new()
+  let (a, b, c, d) = (new(), new(), new(), new())
+  let (bad, good) = (god_pipe(), god_pipe())
+  for x in [a, b, c, d] {
+    sh.run(x, uniforms=[1.0]) |> ignore
+  }
+  let was = h.on(a)
+  let ok = a.draw_3d(god_pass(bad, 1, true, [])) &&
+  sh.run(b, uniforms=[2.0], inputs=[a.texture_id()]) &&
+  god_mesh(a, 9, false, 0) &&
+  god_mesh(d, 4, false, b.texture_id()) &&
+  sh.run(d, uniforms=[5.0]) &&
+  c.draw_3d(god_pass(good, 3, true, []))
+  god_check(ok, "accepted")
+  h.said.set(bad.id(), hostapi::gpu3d_pipeline_failed)
+  let refused = h.refused
+  t.frame()
+  god_check(bad.status() == Some(Gpu3dPipelineStatus::Failed), "the pipeline says so")
+  god_check(h.on(a) == was && h.on(b) == was && h.refused == refused, "nothing made out of what is missing")
+  god_check(h.on(d) == god_after(0, true, 5, []), "but what needs none of it")
+  god_check(gpu_owed.v.length() == 1 && gpu_owed.v[0].lid == c.layer_id(), "the other goes on waiting")
+  god_check(!a.draw_3d(god_pass(bad, 1, true, [])) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "the app is told")
+  god_check(sh.run(a, uniforms=[6.0]) && h.on(a) == god_after(0, true, 6, []), "once")
+  god_check(!god_mesh(b, 7, false, 0) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "of the other too")
+  god_check(god_mesh(b, 7, false, 0) && sh.run(d, uniforms=[8.0]), "once, and never of one whose picture is whole")
+  h.ready(good)
+  t.frame()
+  god_check(h.on(c) == god_after(0, true, 3, []) && gpu_owed.v.is_empty(), "and is drawn")
+  // A host that refuses it and does not say why, once nothing waits: no draw to try for ever.
+  let done = god_pipe()
+  h.ready(done)
+  t.frame()
+  h.mute = true
+  h.err = hostapi::gpu3d_err_lost
+  god_check(!a.draw_3d(god_pass(done, 1, true, [])) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "an error")
+  h.mute = false
+  h.err = hostapi::gpu3d_err_none
+  // One known to have failed is refused at once, whatever waits.
+  let slow = god_pipe()
+  a.draw_3d(god_pass(slow, 1, true, [])) |> ignore
+  god_check(!b.draw_3d(god_pass(bad, 2, true, [a])) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "refused")
+  god_check(gpu_owed.v.length() == 1, "not kept")
+  // A layer the host lost by itself (short of memory) is another thing: made again as its `rev` changes, at once.
+  shader_target_mark_lost(c, [])
+  god_check(sh.run(c, uniforms=[2.0]) && c.pass_failed, "said by a 3D pass alone")
+  // What replaces all of it needs nothing of it, nor does an upload.
+  b.draw_3d(god_pass(slow, 2, true, [])) |> ignore
+  h.said.set(slow.id(), hostapi::gpu3d_pipeline_failed)
+  t.frame()
+  god_check(god_upload(a, 9) && god_mesh(a, 9, false, 0), "an upload makes up for it")
+
+  // The GPU lost: a pass of the time before is not drawn with what came after.
+  let p = god_pipe()
+  e.draw_3d(god_pass(p, 1, true, [])) |> ignore
+  let f = ShaderTarget::new(16, 16)
+  sh.run(f, uniforms=[2.0], inputs=[e.texture_id()]) |> ignore
+  let runs = h.runs
+  on_outside(outside_gpu_reset, 0, 0)
+  t.frame()
+  god_check(gpu_owed.v.is_empty() && h.on(e) == 0 && h.runs == runs, "lost with the GPU")
+  god_check(p.status() is None && !e.draw_3d(god_pass(p, 1, true, [])), "and so is its pipeline: refused")
+  god_check(gpu3d_last_error() == Some(Gpu3dError::Invalid), "and said")
+
+  let p = god_pipe()
+  e.draw_3d(god_pass(p, 1, true, [])) |> ignore
+  t.dispose()
+  god_check(gpu_owed.v.is_empty(), "nothing left once the run is over")
+}
+
+test "ui: gpu3d owed: a pass refused with an error is the app's to draw again, one that waits has none" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let a = ShaderTarget::new(16, 16)
+  let pipe = god_pipe()
+  for case in [(hostapi::gpu3d_err_full, Gpu3dError::QueueFull), (hostapi::gpu3d_err_lost, Gpu3dError::ContextLost)] {
+    let (code, err) = case
+    h.err = code
+    god_check(!a.draw_3d(god_pass(pipe, 1, false, [])) && gpu3d_last_error() == Some(err), "the app is told")
+    god_check(gpu_owed.v.is_empty(), "and it is not kept: drawn again by the app, it would add twice")
+  }
+  h.err = hostapi::gpu3d_err_none
+  god_check(a.draw_3d(god_pass(pipe, 1, false, [])) && gpu3d_last_error() is None, "a pass that waits is no error")
+  god_check(a.draw_3d(god_pass(pipe, 2, false, [])) && gpu3d_last_error() is None, "nor one that waits for it")
+  god_check(gpu_owed.v.length() == 2, "both kept")
+  h.ready(pipe)
+  t.frame()
+  god_check(h.on(a) == god_after(god_after(0, false, 1, []), false, 2, []), "each drawn once, in order")
+
+  // Nor one that needs what a pass that waits is to make: this host has no depth of a target before its first pass.
+  let (first, out) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16))
+  let (soon, fast) = (god_pipe(), god_pipe())
+  h.ready(fast)
+  t.frame()
+  first.draw_3d(god_pass(soon, 1, true, [])) |> ignore
+  let deep = god_pass_of(fast, 2, true, [first.depth_texture_id()])
+  god_check(out.draw_3d(deep) && gpu3d_last_error() is None && gpu_owed.v.length() == 2, "kept without its input")
+  h.ready(soon)
+  t.frame()
+  let made = god_after(0, true, 1, [])
+  god_check(h.on(first) == made && h.on(out) == god_after(0, true, 2, [made]), "and drawn with it")
+
+  // Refused by the host while its pipeline is not done, for something else: that is what is said.
+  let late = god_pipe()
+  let none = god_pass_of(late, 2, true, [ShaderTarget::new(16, 16).depth_texture_id()])
+  god_check(!out.draw_3d(none) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "waiting does not hide it")
+  god_check(gpu_owed.v.is_empty() && h.on(out) == god_after(0, true, 2, [made]), "nor is it kept")
+
+  // Refused as it is drawn at last: no error of the app's last call, but of its next one there.
+  let late = god_pipe()
+  a.draw_3d(god_pass(late, 3, true, [])) |> ignore
+  h.ready(late)
+  h.err = hostapi::gpu3d_err_lost
+  t.frame()
+  god_check(gpu_owed.v.is_empty() && gpu3d_last_error() is None, "not the app's last call")
+  h.err = hostapi::gpu3d_err_none
+  god_check(!god_mesh(a, 4, false, 0) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "its next one")
+
+  // With its pipelines ready, a refusal is an error as ever.
+  h.said.set(late.id(), hostapi::gpu3d_pipeline_ready)
+  h.err = hostapi::gpu3d_err_invalid
+  god_check(!a.draw_3d(god_pass(late, 4, true, [])) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "invalid")
+  h.err = hostapi::gpu3d_err_none
+
+  // A shader and a mesh say it the same way, whether anything waits or not: no error only for what is kept.
+  let (sh, gone) = (god_shader(), god_shader())
+  gone.destroy()
+  let (b, wide) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16, float16=true))
+  let still = god_pipe()
+  for owed in [false, true] {
+    if owed {
+      a.draw_3d(god_pass(still, 5, true, [])) |> ignore
+    }
+    let n = gpu_owed.v.length()
+    god_check(!gone.run(b) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "a shader destroyed")
+    god_check(sh.run(b, uniforms=[6.0]) && gpu3d_last_error() is None, "one that is not")
+    god_check(!god_mesh(wide, 7, false, 0) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "a mesh on floats")
+    god_check(god_mesh(b, 7, false, 0) && gpu3d_last_error() is None, "one that can be drawn")
+    h.err = hostapi::gpu3d_err_invalid
+    god_check(!sh.run(b, uniforms=[6.0]) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "refused by the host")
+    gpu3d_clear_error()
+    god_check(!god_mesh(b, 7, false, 0) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "and a mesh")
+    h.err = hostapi::gpu3d_err_none
+    god_check(gpu_owed.v.length() == n, "none of them is kept")
+  }
+  gone.run(b) |> ignore
+  god_check(god_mesh(a, 8, false, 0) && gpu3d_last_error() is None && gpu_owed.v.length() == 2, "a mesh that waits")
+  let pair = PingPongTarget::new(16, 16)
+  god_check(pair.step(sh, uniforms=[1.0]) && !pair.step(gone), "a step")
+  god_check(gpu3d_last_error() == Some(Gpu3dError::Invalid), "that cannot be made")
+  gpu3d_clear_error()
+  pair.destroy()
+  god_check(!pair.step(sh) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "nor one on nothing")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: a step made in answer to a draw comes after it, and what is kept has a limit" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let sh = god_shader()
+  let fast = god_pipe()
+  h.ready(fast)
+  t.frame()
+  let (a, b, c) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16), ShaderTarget::new(16, 16))
+  let slow = god_pipe()
+  a.draw_3d(god_pass(slow, 1, true, [])) |> ignore
+  // (an effect runs at once, inside the draw that changes what it reads)
+  let on = signals::signal(false)
+  let stop = signals::effect(fn() {
+    b.src() |> ignore
+    if on.get() {
+      signals::untracked(fn() { sh.run(c, uniforms=[3.0], inputs=[b.texture_id()]) |> ignore })
+    }
+  })
+  on.set(true)
+  b.draw_3d(god_pass(fast, 2, true, [a])) |> ignore
+  h.ready(slow)
+  t.frame()
+  let v2 = god_after(0, true, 2, [god_after(0, true, 1, [])])
+  god_check(h.on(b) == v2 && h.on(c) == god_after(0, true, 3, [v2]), "the step has what was drawn")
+  stop()
+
+  // The same, the step waiting for a pipeline of its own and adding to what is there: added once.
+  let (slow, late) = (god_pipe(), god_pipe())
+  sh.run(c, uniforms=[4.0]) |> ignore
+  let was = h.on(c)
+  b.draw_3d(god_pass(slow, 1, true, [])) |> ignore
+  let steps : signals::Ref[Bool] = signals::ref_new(false)
+  let stop = signals::effect(fn() {
+    b.src() |> ignore
+    if steps.v {
+      signals::untracked(fn() { c.draw_3d(god_pass(late, 5, false, [b])) |> ignore })
+    }
+  })
+  steps.v = true
+  b.draw_3d(god_pass(fast, 6, true, [])) |> ignore
+  h.ready(slow)
+  h.ready(late)
+  t.frame()
+  god_check(h.on(c) == god_after(was, false, 5, [god_after(0, true, 6, [])]), "added once, to what replaced the rest")
+  stop()
+
+  // Many scenes waiting at once.
+  let slow = god_pipe()
+  for i in 0..<306 {
+    let ok = ShaderTarget::new(16, 16).draw_3d(god_pass(slow, 1, true, []))
+    let err = if i < 256 { None } else { Some(Gpu3dError::TooManyWaiting) }
+    god_check(ok == (i < 256) && gpu3d_last_error() == err, "kept, or refused and said")
+  }
+  god_check(gpu_owed.v.length() == 256, "so many kept")
+  h.ready(slow)
+  t.frame()
+  god_check(gpu_owed.v.is_empty(), "and all drawn")
+  god_rest(t) |> ignore
+
+  // A simulation stepped from a scene that never compiles.
+  let slow = god_pipe()
+  let sim = PingPongTarget::new(16, 16, float16=false)
+  sim.read().draw_3d(god_pass(slow, 1, true, [])) |> ignore
+  let mut v = god_after(0, true, 1, [])
+  for i in 0..<400 {
+    let ok = sim.step(sh, uniforms=[(i + 2).to_double()])
+    god_check(ok == (i < 255), "steps on while its steps can be kept")
+    if ok {
+      v = god_after(0, true, i + 2, [v])
+    } else {
+      god_check(gpu3d_last_error() == Some(Gpu3dError::TooManyWaiting), "and says when they cannot")
+      god_check(!t.frame_requested(), "asking for no frame in which they still could not")
+    }
+  }
+  god_check(gpu_owed.v.length() == 256 && h.on(sim.read()) == 0, "no more than that kept, and none made too early")
+  h.ready(slow)
+  t.frame()
+  god_check(t.frame_requested(), "there is room again")
+  god_check(gpu_owed.v.is_empty() && h.on(sim.read()) == v, "from the scene on, every step it said it made")
+  god_check(sim.step(sh, uniforms=[1.0]) && h.on(sim.read()) == god_after(0, true, 1, [v]), "and goes on from there")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: with no room for another, what replaces a draw still does, and what adds is refused" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let sh = god_shader()
+  let (a, b, c) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16), ShaderTarget::new(16, 16))
+  sh.run(a, uniforms=[1.0]) |> ignore
+  sh.run(b, uniforms=[2.0]) |> ignore
+  sh.run(c, uniforms=[3.0]) |> ignore
+  let (b0, c0) = (h.on(b), h.on(c))
+  let slow = god_pipe()
+  b.draw_3d(god_pass(slow, 4, true, [])) |> ignore
+  a.draw_3d(god_pass(slow, 5, true, [])) |> ignore
+  let others : Array[ShaderTarget] = []
+  for _ in 0..<254 {
+    let o = ShaderTarget::new(16, 16)
+    o.draw_3d(god_pass(slow, 6, true, [])) |> ignore
+    others.push(o)
+  }
+  god_check(gpu_owed.v.length() == 256, "full")
+
+  god_check(sh.run(b, uniforms=[7.0], inputs=[a.texture_id()]), "in the place of what it replaces")
+  god_check(h.on(b) == b0 && gpu_owed.v.length() == 256, "not drawn before its input")
+  god_check(!sh.run(c, uniforms=[8.0], inputs=[a.texture_id()]), "nothing to take the place of")
+  god_check(gpu3d_last_error() == Some(Gpu3dError::TooManyWaiting) && h.on(c) == c0, "said, and not drawn with an old input")
+  for over in [a, b, others[0]] {
+    god_check(!god_mesh(over, 9, false, 0) && gpu3d_last_error() == Some(Gpu3dError::TooManyWaiting), "refused, and said")
+  }
+  god_check(!c.draw_3d(god_pass(slow, 9, true, [])) && gpu3d_last_error() == Some(Gpu3dError::TooManyWaiting), "one that waits too")
+  god_check(others[3].draw_3d(god_pass(slow, 10, true, [])) && gpu3d_last_error() is None, "but not in its own place")
+  god_check(sh.run(others[1], uniforms=[11.0]) && gpu_owed.v.length() == 255, "what needs nothing ends what was owed there")
+  // (nor does what nobody can see any more take up room)
+  sh.run(c, uniforms=[3.0]) |> ignore
+  god_check(god_mesh(a, 12, false, 0) && gpu3d_last_error() is None && gpu_owed.v.length() == 256, "the room left")
+  others[2].destroy()
+  god_check(god_mesh(a, 13, false, 0) && gpu3d_last_error() is None, "and that of a target destroyed")
+
+  h.ready(slow)
+  t.frame()
+  let a1 = god_after(0, true, 5, [])
+  god_check(gpu_owed.v.is_empty() && h.on(b) == god_after(0, true, 7, [a1]), "the later draw shows, with its input")
+  god_check(h.on(a) == god_after(god_after(a1, false, 12, [0, 0]), false, 13, [0, 0]), "what was kept is added once")
+  god_check(h.on(c) == c0 && h.on(others[0]) == god_after(0, true, 6, []), "what was refused is not there")
+  god_check(h.on(others[1]) == god_after(0, true, 11, []), "nor what was replaced")
+  god_check(h.on(others[3]) == god_after(0, true, 10, []), "but what replaced it")
+  // A draw that fails for good is not kept, nor does it end anything.
+  let late = god_pipe()
+  b.draw_3d(god_pass(late, 14, true, [])) |> ignore
+  h.err = hostapi::gpu3d_err_invalid
+  god_check(!b.draw_3d(god_pass(slow, 15, true, [])) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "said")
+  h.err = hostapi::gpu3d_err_none
+  h.ready(late)
+  t.frame()
+  god_check(h.on(b) == god_after(0, true, 14, []), "the one before it still shows")
+  // No room in the host's own queue as it is drawn at last: in the next frame, and what is to come after it too.
+  let busy = god_pipe()
+  b.draw_3d(god_pass(busy, 6, true, [])) |> ignore
+  god_mesh(b, 7, false, 0) |> ignore
+  god_rest(t) |> ignore
+  h.ready(busy)
+  h.err = hostapi::gpu3d_err_full
+  t.frame()
+  god_check(gpu_owed.v.length() == 2 && t.frame_requested() && gpu3d_last_error() is None, "kept, and a frame asked for")
+  h.err = hostapi::gpu3d_err_none
+  t.frame()
+  god_check(h.on(b) == god_after(god_after(0, true, 6, []), false, 7, [0, 0]), "each once, in order")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: what is kept has a limit in bytes too, and one draw is kept however large" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let sh = god_shader()
+  let most = 64L * 1024L * 1024L
+  let frame = 1920L * 1080L * 4L
+  // What brings a full HD picture into every step of a simulation whose scene is still compiling: an upload, a texture
+  // released right after, a target destroyed right after, a mesh, a buffer released right after.
+  for how in 0..<5 {
+    let slow = god_pipe()
+    let video = ShaderTarget::new(1920, 1080)
+    let sim = PingPongTarget::new(16, 16, float16=false)
+    let px = Bytes::new(1920 * 1080 * 4)
+    // (what the last target of the two is to show at the end)
+    let mut v = 0
+    let mut kept = 0
+    let mut stopped = false
+    for i in 0..<160 {
+      let old = sim.read().texture_id()
+      let mark = i % 50 + 1
+      let (ok, input) = match how {
+        0 => {
+          px[0] = mark.to_byte()
+          let ok = video.upload_rgba(px, 1920, 1080)
+          (ok && sim.write().draw_3d(god_pass_of(slow, 5, true, [old, video.texture_id()])), mark)
+        }
+        1 => {
+          guard Gpu3dTexture::new(1920, 1080, Gpu3dTextureFormat::Rgba8Unorm, px) is Some(tex) else { panic("texture refused") }
+          let ok = sim.write().draw_3d(god_pass_of(slow, 5, true, [old, tex.texture_id()]))
+          tex.release()
+          (ok, 0)
+        }
+        2 => {
+          let one = ShaderTarget::new(1920, 1080)
+          sh.run(one, uniforms=[mark.to_double()]) |> ignore
+          let ok = sim.write().draw_3d(god_pass_of(slow, 5, true, [old, one.texture_id()]))
+          one.destroy()
+          (ok, god_after(0, true, mark, []))
+        }
+        3 => {
+          sim.write().draw_3d(god_pass_of(slow, 5, true, [old])) |> ignore
+          let verts : FixedArray[Float] = FixedArray::make(1920 * 1080, 0.0)
+          let cmds : FixedArray[Float] = FixedArray::make(hostapi::mesh_cmd_stride, 0.0)
+          hostapi::mesh_write_cmd(cmds, 0, 0, 3, 0, 0, 0, 0, 0, 1.0, 0.0, 0.0, 1.0, 1.0) |> ignore
+          (sim.write().draw_mesh_batch(false, verts, 3, FixedArray::make(3, 0), 3, cmds, 1), 0)
+        }
+        _ => {
+          let pass = god_pass_of(slow, 5, true, [old])
+          guard Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, px) is Some(vb) else { panic("buffer refused") }
+          let ok = sim.write().draw_3d(Gpu3dPassDesc::{
+            ..pass,
+            draws: [Gpu3dDrawCall::{ ..pass.draws[0], vertex_buffers: [vb] }],
+          })
+          vb.release()
+          (ok, 0)
+        }
+      }
+      if ok {
+        god_check(!stopped, "\{how}: none kept after one that was not, with nothing gone")
+        kept = kept + 1
+        v = if how == 3 {
+          god_after(god_after(0, true, 5, [v]), false, 0, [0, 0])
+        } else if how == 4 {
+          god_after(0, true, 5, [v])
+        } else {
+          god_after(0, true, 5, [v, input])
+        }
+        sim.swap()
+      } else {
+        stopped = true
+        god_check(gpu3d_last_error() == Some(Gpu3dError::TooManyWaiting), "\{how}: said")
+      }
+      let held = gpu_owed_bytes(gpu_owed.v)
+      god_check(held <= most + frame + 65536L, "\{how}: \{held} bytes after \{i} frames")
+      // (what the app says goes on in the meantime)
+      if i % 40 == 0 {
+        t.frame()
+      }
+    }
+    god_check(kept == 9, "\{how}: as many as there is room for: \{kept}")
+    god_rest(t) |> ignore
+    god_check(!t.frame_requested(), "\{how}: no frame in which there is still no room")
+    h.ready(slow)
+    t.frame()
+    god_check(t.frame_requested() && gpu_owed.v.is_empty() && gpu_owed_held.v.is_empty(), "\{how}: there is room again")
+    god_check(h.on(sim.read()) == v && h.dead == 0, "\{how}: every step it said it made: \{h.on(sim.read())}, not \{v}, \{h.dead}")
+    god_rest(t) |> ignore
+  }
+
+  // One larger than all of the room, which waits behind a pass that is small.
+  let (slow, late) = (god_pipe(), god_pipe())
+  let (pic, a, b) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16), ShaderTarget::new(16, 16))
+  a.draw_3d(god_pass(slow, 1, true, [pic])) |> ignore
+  god_check(god_upload(pic, 7, w=5000) && gpu_owed_bytes(gpu_owed.v) > most, "kept")
+  god_check(!b.draw_3d(god_pass(late, 2, true, [])), "and no other with it")
+  god_check(gpu3d_last_error() == Some(Gpu3dError::TooManyWaiting), "said")
+  god_rest(t) |> ignore
+  // (the room is back before all of them are drawn)
+  let c = ShaderTarget::new(16, 16)
+  god_check(sh.run(pic, uniforms=[3.0]), "in the place of the large one")
+  god_check(t.frame_requested(), "there is room")
+  god_check(b.draw_3d(god_pass(late, 2, true, [])) && c.draw_3d(god_pass(late, 2, true, [pic])), "for these")
+  h.ready(slow)
+  h.ready(late)
+  t.frame()
+  god_check(gpu_owed.v.is_empty() && h.on(pic) == god_after(0, true, 3, []), "all drawn")
+
+  // A scene drawn anew every frame out of a picture as large: what goes with the one replaced is not in the way.
+  let slow = god_pipe()
+  let px = Bytes::new(5000 * 5000 * 4)
+  for _ in 0..<5 {
+    guard Gpu3dTexture::new(5000, 5000, Gpu3dTextureFormat::Rgba8Unorm, px) is Some(tex) else { panic("texture refused") }
+    god_check(a.draw_3d(god_pass_of(slow, 1, true, [tex.texture_id()])), "in the place of the last")
+    tex.release()
+    t.frame()
+    god_check(gpu_owed.v.length() == 1 && gpu_owed_held.v.length() == 1, "which is gone, with its picture")
+  }
+  t.dispose()
+}
+
+test "ui: gpu3d owed: the host is asked once a frame how far a pipeline is, however many draws wait for it" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let slow = god_pipe()
+  let pass = god_pass(slow, 1, true, [])
+  let many = Gpu3dPassDesc::{ ..pass, draws: Array::make(100, pass.draws[0]) }
+  let a = ShaderTarget::new(16, 16)
+  a.draw_3d(many) |> ignore
+  god_check(gpu_owed.v.length() == 1 && gpu_owed.v[0].pipes.length() == 1, "one pipeline")
+  for _ in 0..<100 {
+    ShaderTarget::new(16, 16).draw_3d(pass) |> ignore
+  }
+  let id = slow.id()
+  for released in [false, true] {
+    if released {
+      slow.release()
+    }
+    for _ in 0..<3 {
+      h.asked = 0
+      t.frame()
+      god_check(h.asked == 1, "asked \{h.asked} times")
+    }
+  }
+  h.said.set(id, hostapi::gpu3d_pipeline_ready)
+  t.frame()
+  god_check(gpu_owed.v.is_empty() && h.passes == 101 && h.gone.contains(id), "all drawn")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: an embedder's texture takes the place of what was drawn before it was asked for, and of no more" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let sh = god_shader()
+  let req = [0]
+  // 0: nothing after it, 1: a pass over it, 2: one in its place, 3: an upload in its place
+  for after in 0..<4 {
+    // whether what was drawn before it could be drawn while it is on its way
+    for early in [false, true] {
+      // whether it comes, does not, or its target goes first
+      for came in 0..<3 {
+        let (first, second) = (god_pipe(), god_pipe())
+        let (a, b) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16))
+        sh.run(a, uniforms=[1.0]) |> ignore
+        let old = h.on(a)
+        a.draw_3d(god_pass(first, 2, true, [])) |> ignore
+        b.draw_3d(god_pass(first, 6, true, [a])) |> ignore
+        let done : Array[Bool] = []
+        god_check(texture_import_to_target(900, 40, 30, a, fn(ok) { done.push(ok) }), "asked for")
+        req[0] += 1
+        if came == 1 {
+          // (never there)
+          h.shows.set(a.layer_id(), old)
+        }
+        let rev = a.rev()
+        match after {
+          0 => ()
+          1 => god_check(a.draw_3d(god_pass(second, 3, false, [])), "accepted")
+          2 => god_check(a.draw_3d(god_pass(second, 3, true, [])), "accepted")
+          _ => god_check(god_upload(a, 3, w=8), "accepted")
+        }
+        if early {
+          h.ready(first)
+        }
+        t.frame()
+        t.frame()
+        god_check(a.rev() == rev && h.on(b) == 0, "nothing drawn over it while it is on its way")
+        god_rest(t) |> ignore
+        if came == 2 {
+          a.destroy()
+        } else {
+          on_outside(hostapi::outside_layer_import, req[0], if came == 0 { 1 } else { 0 })
+        }
+        god_check(done.length() == 1 && done[0] == (came == 0), "said once")
+        if came == 0 {
+          let size = if after == 0 { 40 } else if after == 3 { 8 } else { 16 }
+          god_check(a.rev() == rev + 1 && a.rendered_w == 40 && a.width() == size, "shown, \{a.width()} wide to the app")
+        }
+        if early {
+          god_check(t.frame_requested(), "a frame for what waited for this alone")
+          t.frame()
+        }
+        h.ready(first)
+        h.ready(second)
+        t.frame()
+        god_check(gpu_owed.v.is_empty() && h.dead == 0, "all drawn")
+        let one = god_after(0, true, 2, [])
+        let under = if came == 0 { 900 } else { one }
+        let on_a = match after {
+          0 => under
+          1 => god_after(under, false, 3, [])
+          2 => god_after(0, true, 3, [])
+          _ => 3
+        }
+        god_check(came == 2 || h.on(a) == on_a, "\{after}, \{early}, \{came}: \{h.on(a)}, not \{on_a}")
+        god_check(h.on(b) == god_after(0, true, 6, [under]), "\{after}, \{early}, \{came}: what samples it has what was there")
+      }
+    }
+  }
+  // The last one accepted before it is held back; one after it is drawn as soon as it can be.
+  let (first, second) = (god_pipe(), god_pipe())
+  let (a, b) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16))
+  let done : Array[Bool] = []
+  a.draw_3d(god_pass(first, 2, true, [])) |> ignore
+  for x in [a, b] {
+    texture_import_to_target(900, 40, 30, x, fn(ok) { done.push(ok) }) |> ignore
+    req[0] += 1
+  }
+  b.draw_3d(god_pass(second, 3, false, [])) |> ignore
+  h.ready(first)
+  h.ready(second)
+  t.frame()
+  let over = god_after(900, false, 3, [])
+  god_check(a.rev() == 0 && b.rev() == 1 && h.on(b) == over && gpu_owed.v.length() == 1, "the later one alone")
+  on_outside(hostapi::outside_layer_import, req[0] - 1, 1)
+  on_outside(hostapi::outside_layer_import, req[0], 1)
+  t.frame()
+  god_check(done.length() == 2 && gpu_owed.v.is_empty() && h.on(a) == 900 && a.width() == 40, "in the place of the first")
+  god_check(h.on(b) == over && b.rev() == 1 && b.width() == 16, "under the other")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: each window's targets are drawn in whichever window's frame comes first" {
+  let t = Tester::tree(fn(_r : view::View) { () }, w=200.0, h=160.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { root.width(120.0).height(80.0) |> ignore }
+  })
+  let wid_b = window_open_here("secondary")
+  let h = god_install()
+  let theirs : Array[ShaderTarget] = []
+  let pipe = god_pipe()
+  as_window(wid_b, fn() {
+    let target = ShaderTarget::new(16, 16)
+    target.draw_3d(god_pass(pipe, 1, true, [])) |> ignore
+    theirs.push(target)
+  })
+  t.frame()
+  let req_for : Array[Int] = []
+  let host = hostapi::host()
+  let prev_req_for = host.request_frame_for
+  host.request_frame_for = Some(fn(wid : Int) { req_for.push(wid) })
+  h.ready(pipe)
+  t.frame()
+  host.request_frame_for = prev_req_for
+  god_check(h.on(theirs[0]) == god_after(0, true, 1, []), "drawn in the first window's frame")
+  god_check(req_for.contains(wid_b), "and its own window owes a frame")
+
+  // One refused there for want of room: that window has a frame to draw it again in, once there is.
+  let slow = god_pipe()
+  gpu_owed_max.v = 1
+  ShaderTarget::new(16, 16).draw_3d(god_pass(slow, 1, true, [])) |> ignore
+  as_window(wid_b, fn() {
+    god_check(!theirs[0].draw_3d(god_pass(slow, 2, true, [])), "no room")
+    god_check(gpu3d_last_error() == Some(Gpu3dError::TooManyWaiting), "said")
+  })
+  t.frame()
+  req_for.clear()
+  host.request_frame_for = Some(fn(wid : Int) { req_for.push(wid) })
+  t.frame()
+  god_check(!req_for.contains(wid_b), "none while there is not")
+  h.ready(slow)
+  t.frame()
+  host.request_frame_for = prev_req_for
+  gpu_owed_max.v = 256
+  god_check(req_for.contains(wid_b) && h.on(theirs[0]) == god_after(0, true, 1, []), "asked for")
+
+  // What goes with that window, and what this one releases, while a draw here still uses it: counted as kept.
+  let slow = god_pipe()
+  let ids : Array[Int] = []
+  as_window(wid_b, fn() {
+    guard Gpu3dTexture::new(64, 32, Gpu3dTextureFormat::Rgba16Float, Bytes::new(64 * 32 * 8), mipmaps=true) is Some(tex) else {
+      panic("gpu_owed_test: texture refused")
+    }
+    let one = ShaderTarget::new(100, 50, float16=true)
+    god_shader().run(one, uniforms=[1.0]) |> ignore
+    let never = ShaderTarget::new(100, 50)
+    ids.extend([tex.texture_id(), one.texture_id(), never.texture_id()])
+  })
+  let shot = register_snapshot_layer(700001, 30.0, 20.0, 60, 40, 2.0, complete=true)
+  ids.push(hostapi::layer_tex_base + 700001)
+  let pass = god_pass_of(slow, 1, true, ids)
+  god_check(ShaderTarget::new(16, 16).draw_3d(pass), "waits")
+  let n = gpu_owed_bytes(gpu_owed.v)
+  on_outside(outside_window, wid_b, 0)
+  god_check(gpu_owed_bytes(gpu_owed.v) - n == 21845L + 40000L, "\{gpu_owed_bytes(gpu_owed.v) - n} bytes of that window")
+  shot.release()
+  god_check(gpu_owed_bytes(gpu_owed.v) - n == 21845L + 40000L + 9600L, "and a snapshot")
+  h.ready(slow)
+  t.frame()
+  god_check(gpu_owed_held.v.is_empty() && h.dead == 0, "let go of")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: whatever is drawn, and whenever its pipelines come, it ends as if they had never been waited for" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let sh = god_shader()
+  let rnd : signals::Ref[Int] = signals::ref_new(12345)
+  let pick = fn(n : Int) -> Int {
+    rnd.v = (rnd.v * 75 + 74) % 65537
+    rnd.v / 7 % n
+  }
+  let mut most = 0
+  let mut waited = 0
+  let mut refused = 0
+  let mut failed = 0
+  for round in 0..<400 {
+    // (with little room too: what is refused then, and said to be, is as if never asked for)
+    gpu_owed_max.v = if round % 2 == 0 { 256 } else { 1 + pick(5) }
+    let targets : Array[ShaderTarget] = []
+    let want : Array[Int] = []
+    for _ in 0..<4 {
+      targets.push(ShaderTarget::new(16, 16))
+      want.push(0)
+    }
+    // the same for each: which of the pipelines not done yet, as bits, it is there only with
+    let need = [0, 0, 0, 0]
+    // the app is to be told that a draw there failed
+    let told = [false, false, false, false]
+    let pipes : Array[Gpu3dPipeline] = [god_pipe(), god_pipe(), god_pipe()]
+    let ids = [pipes[0].id(), pipes[1].id(), pipes[2].id()]
+    // what one pipeline draws with, its first byte written over now and then
+    let vb = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(36)) {
+      Some(b) => b
+      None => panic("gpu_owed_test: buffer refused")
+    }
+    let mut holds = 0
+    let mut bad = 0
+    let frame = fn() {
+      t.frame()
+      for i in 0..<4 {
+        if (need[i] & bad) != 0 {
+          // (what shows then is not said, only that something is missing)
+          told[i] = true
+          want[i] = -1
+          need[i] = 0
+        }
+      }
+    }
+    for step in 0..<40 {
+      let what = pick(11)
+      if what == 0 {
+        frame()
+        continue
+      }
+      if what == 1 {
+        let i = pick(3)
+        if !h.said.contains(ids[i]) {
+          if round % 3 == 0 && pick(2) == 0 {
+            h.said.set(ids[i], hostapi::gpu3d_pipeline_failed)
+            bad = bad | (1 << i)
+          } else {
+            h.ready(pipes[i])
+          }
+        }
+        continue
+      }
+      let at = pick(4)
+      let mark = 3 + step
+      if what == 10 {
+        if vb.update(0, god_bytes(1, mark)) {
+          holds = mark
+        } else {
+          god_check(gpu3d_last_error() == Some(Gpu3dError::TooManyWaiting), "new bytes only ever refused for want of room")
+          refused = refused + 1
+        }
+        continue
+      }
+      let whole = what < 5 || pick(3) > 0
+      let from = (at + 1 + pick(3)) % 4
+      let reads = what != 2 && pick(2) == 0
+      let which = pick(3)
+      let mut own = 0
+      let mut v = mark
+      let owed = gpu_owed.v.length()
+      let drawn = h.passes + h.runs
+      let ok = if what == 2 {
+        god_upload(targets[at], mark)
+      } else if what < 5 {
+        v = god_after(0, true, mark, if reads { [want[from]] } else { [] })
+        // (released as soon as it has run)
+        let one = god_shader()
+        let ok = one.run(targets[at], uniforms=[mark.to_double()], inputs=if reads { [targets[from].texture_id()] } else { [] })
+        let err = gpu3d_last_error()
+        one.destroy()
+        gpu3d_err_state.v = err
+        ok
+      } else if what == 5 {
+        v = god_after(want[at], whole, mark, [if reads { want[from] } else { 0 }, 0])
+        god_mesh(targets[at], mark, whole, if reads { targets[from].texture_id() } else { 0 })
+      } else {
+        own = 1 << which
+        let pass = god_pass(pipes[which], mark, whole, if reads { [targets[from]] } else { [] })
+        let sent = if which == 0 {
+          Gpu3dPassDesc::{ ..pass, draws: [Gpu3dDrawCall::{ ..pass.draws[0], vertex_buffers: [vb] }] }
+        } else {
+          pass
+        }
+        v = god_after(want[at], whole, if which == 0 { mark + holds } else { mark }, if reads { [want[from]] } else { [] })
+        let ok = targets[at].draw_3d(sent)
+        let err = gpu3d_last_error()
+        god_release(pass)
+        gpu3d_err_state.v = err
+        ok
+      }
+      if !whole && want[at] < 0 || reads && want[from] < 0 {
+        v = -1
+      }
+      if ok {
+        god_check(gpu3d_last_error() is None && (what == 2 || !told[at]), "accepted, with nothing left to say")
+        told[at] = false
+        want[at] = v
+        need[at] = own | (if whole { 0 } else { need[at] }) | (if reads { need[from] } else { 0 })
+        if h.passes + h.runs == drawn && gpu_owed.v.length() > 0 {
+          waited = waited + 1
+        }
+      } else if gpu3d_last_error() == Some(Gpu3dError::Invalid) {
+        god_check(told[at] || (own & bad) != 0, "refused for a pipeline that failed, or one that did there")
+        failed = failed + 1
+        if told[at] {
+          told[at] = false
+        }
+      } else {
+        god_check(gpu3d_last_error() == Some(Gpu3dError::TooManyWaiting) && owed > 0, "or for want of room")
+        refused = refused + 1
+      }
+      god_check(gpu_owed.v.length() <= gpu_owed_max.v, "never more than there is room for")
+      if gpu_owed.v.length() > most {
+        most = gpu_owed.v.length()
+      }
+    }
+    // (released before all is drawn, now and then)
+    if round % 4 > 1 {
+      for p in pipes {
+        p.release()
+      }
+      vb.release()
+    }
+    for id in ids {
+      if !h.said.contains(id) {
+        h.said.set(id, hostapi::gpu3d_pipeline_ready)
+      }
+    }
+    frame()
+    god_check(gpu_owed.v.is_empty() && gpu_owed_held.v.is_empty(), "nothing left waiting in round \{round}")
+    god_check(h.dead == 0, "nothing used that is gone, in round \{round}")
+    for i in 0..<4 {
+      god_check(want[i] < 0 || h.on(targets[i]) == want[i], "round \{round}, target \{i}: \{h.on(targets[i])} != \{want[i]}")
+      god_check(targets[i].owed_failed == told[i], "round \{round}, target \{i}: said, or not")
+      targets[i].destroy()
+    }
+    for p in pipes {
+      p.release()
+    }
+    vb.release()
+  }
+  gpu_owed_max.v = 256
+  god_check(waited > 1000 && most >= 6, "something was waited for: \{waited} draws, up to \{most} at once")
+  god_check(refused > 300 && failed > 100, "and refused: \{refused} draws, \{failed} for a pipeline")
+  t.dispose()
+}

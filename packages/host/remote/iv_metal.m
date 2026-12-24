@@ -563,7 +563,7 @@ iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
             ? (const mb_gpu3d_host_api *)d->gpu3d_api : NULL;
     if (raw_api && mb_gpu3d_api_valid(raw_api)) {
       service->g3d_real_api = raw_api;
-      service->g3d_wrapped_api = *raw_api;
+      mb_gpu3d_api_copy_without_jobs(&service->g3d_wrapped_api, raw_api);
       service->g3d_wrapped_api.buffer_new = g3d_wrap_buffer_new;
       service->g3d_wrapped_api.buffer_destroy = g3d_wrap_buffer_destroy;
       service->g3d_wrapped_api.sampler_new = g3d_wrap_sampler_new;

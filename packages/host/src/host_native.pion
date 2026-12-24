@@ -299,8 +299,10 @@ extern "C" fn c_gpu3d_sampler_create(id : Int, ws : Int, wt : Int, mag : Int, mi
 extern "C" fn c_gpu3d_sampler_destroy(id : Int) -> Unit = "mb_host_gpu3d_sampler_destroy"
 extern "C" fn c_gpu3d_pipeline_create(id : Int, desc : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pipeline_create"
 extern "C" fn c_gpu3d_pipelines_create(ids : Ptr, count : Int, frame : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pipelines_create"
-extern "C" fn c_gpu3d_pipeline_destroy(id : Int) -> Unit = "mb_host_gpu3d_pipeline_destroy"
+extern "C" fn c_gpu3d_pipeline_start(id : Int, desc : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pipeline_start"
+extern "C" fn c_gpu3d_pipelines_start(ids : Ptr, count : Int, frame : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pipelines_start"
 extern "C" fn c_gpu3d_pipeline_status(id : Int) -> Int = "mb_host_gpu3d_pipeline_status"
+extern "C" fn c_gpu3d_pipeline_destroy(id : Int) -> Unit = "mb_host_gpu3d_pipeline_destroy"
 extern "C" fn c_gpu3d_pass_run(lid : Int, pw : Int, ph : Int, flags : Int, pass : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pass_run"
 extern "C" fn c_gpu3d_reset() -> Unit = "mb_host_gpu3d_reset"
 extern "C" fn c_gpu3d_last_error() -> Int = "mb_host_gpu3d_last_error"
@@ -1452,15 +1454,40 @@ pub fn gpu3d_sampler_destroy(id : Int) -> Unit {
   c_gpu3d_sampler_destroy(id)
 }
 
-/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dPipeline`.
+/// Framework-internal entry point (`film` hook: compiled before it returns); applications must use `ui::Gpu3dPipeline`.
 pub fn gpu3d_pipeline_create(id : Int, desc : Bytes) -> Bool {
   let ok = c_gpu3d_pipeline_create(id, bytes_data_ptr(desc), desc.length().to_int64()) != 0
   let _ = desc.length()
   ok
 }
 
-/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dPipeline::new_batch`.
+/// Framework-internal entry point (`hostapi` hook: compiled off this thread where the host can, followed with
+/// `gpu3d_pipeline_status`); applications must use `ui::Gpu3dPipeline`.
+pub fn gpu3d_pipeline_start(id : Int, desc : Bytes) -> Bool {
+  let ok = c_gpu3d_pipeline_start(id, bytes_data_ptr(desc), desc.length().to_int64()) != 0
+  let _ = desc.length()
+  ok
+}
+
+/// Framework-internal entry point (`hostapi` hook): -1 failed, 0 pending, 1 ready; applications must use
+/// `ui::Gpu3dPipeline::status`.
+pub fn gpu3d_pipeline_status(id : Int) -> Int {
+  c_gpu3d_pipeline_status(id)
+}
+
+/// Framework-internal entry point (`film` hook: compiled before it returns); applications must use
+/// `ui::Gpu3dPipeline::new_batch`.
 pub fn gpu3d_pipelines_create(ids : Array[Int], batch_blob : Bytes) -> Bool {
+  gpu3d_pipelines_given(ids, batch_blob, false)
+}
+
+/// Framework-internal entry point (`hostapi` hook, as `gpu3d_pipeline_start`); applications must use
+/// `ui::Gpu3dPipeline::new_batch`.
+pub fn gpu3d_pipelines_start(ids : Array[Int], batch_blob : Bytes) -> Bool {
+  gpu3d_pipelines_given(ids, batch_blob, true)
+}
+
+fn gpu3d_pipelines_given(ids : Array[Int], batch_blob : Bytes, aside : Bool) -> Bool {
   let n = ids.length()
   if n == 0 {
     return batch_blob.length() == 4 &&
@@ -1479,12 +1506,14 @@ pub fn gpu3d_pipelines_create(ids : Array[Int], batch_blob : Bytes) -> Bool {
     }
     raw_ids[i] = ids[i]
   }
-  let ok = c_gpu3d_pipelines_create(
-    array_data_ptr(raw_ids),
-    n,
-    bytes_data_ptr(batch_blob),
-    batch_blob.length().to_int64(),
-  ) != 0
+  let ids_at = array_data_ptr(raw_ids)
+  let blob_at = bytes_data_ptr(batch_blob)
+  let blob_len = batch_blob.length().to_int64()
+  let ok = if aside {
+    c_gpu3d_pipelines_start(ids_at, n, blob_at, blob_len) != 0
+  } else {
+    c_gpu3d_pipelines_create(ids_at, n, blob_at, blob_len) != 0
+  }
   let _ = raw_ids.length()
   let _ = batch_blob.length()
   ok
@@ -1512,11 +1541,6 @@ pub fn gpu3d_pass_run(target_layer_id : Int, phys_w : Int, phys_h : Int, target_
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must not call directly.
 pub fn gpu3d_reset() -> Unit {
   c_gpu3d_reset()
-}
-
-/// Framework-internal entry point (`hostapi` hook); returns pipeline status (-1 failed, 0 pending, 1 ready).
-pub fn gpu3d_pipeline_status(id : Int) -> Int {
-  c_gpu3d_pipeline_status(id)
 }
 
 /// Framework-internal entry point (`hostapi` hook); applications must use `ui::gpu3d_last_error`.

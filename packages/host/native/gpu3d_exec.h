@@ -16,8 +16,12 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,6 +50,8 @@ extern "C" {
 #define MB_GPU3D_MAX_INSTANCES (1 << 24)
 #define MB_GPU3D_MAX_BINDINGS 16
 #define MB_GPU3D_MAX_BATCH_PIPELINES 256
+#define MB_GPU3D_MAX_JOB_TRIES 100  // frames
+#define MB_GPU3D_E_OUT_OF_MEMORY (-7)  // the bridge's; what too many jobs at once are refused with too
 #define MB_GPU3D_MAX_BATCH_BYTES (256u * 1024u * 1024u)
 
 #ifndef MB_LAYER_DEPTH_TEX
@@ -129,7 +135,15 @@ typedef struct mb_gpu3d_host_api {
                        char **err);
   void (*pipeline_destroy)(int64_t dev, int64_t pipe);
   int (*render_pass_host)(int64_t dev, int64_t rt, const void *pass, int64_t len, void *host_cmd, char **err);
+  // Not in every table: read only where `mb_gpu3d_api_has_jobs` says so.
+  int64_t (*pipeline_job_new)(int64_t dev, const void *descs, int64_t len, char **err);
+  int (*pipeline_job_run)(int64_t job);
+  int (*pipeline_job_finish)(int64_t dev, int64_t job, int64_t *out, int64_t cap, int32_t *failed_index, char **err);
+  void (*pipeline_job_drop)(int64_t job);
 } mb_gpu3d_host_api;
+
+// A table made before the pipeline jobs ends here.
+#define MB_GPU3D_HOST_API_MIN_SIZE offsetof(mb_gpu3d_host_api, pipeline_job_new)
 
 #if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(offsetof(mb_gpu3d_host_device, struct_size) == 0 &&
@@ -189,6 +203,53 @@ typedef struct {
   int64_t extra_vbs[MB_GPU3D_MAX_VERTEX_BUFFERS - 1];
 } mb_gpu3d_draw_tail;
 
+// ---- Pipelines compiled on another thread ----
+//
+// The render thread alone touches the executor and its batches. A worker is given one `mb_gpu3d_run` and nothing else:
+// it runs the job, says so in `over` and wakes the host. The executor asks for the result when it is asked about a
+// pipeline, so a result nobody wants any more, or one made for a device since closed, has nowhere to go.
+
+#if defined(_MSC_VER)
+typedef volatile long mb_gpu3d_flag;
+static inline void mb_gpu3d_flag_set(mb_gpu3d_flag *f) { (void)_InterlockedExchange(f, 1); }
+static inline int mb_gpu3d_flag_get(mb_gpu3d_flag *f) { return _InterlockedOr(f, 0) != 0; }
+static inline int mb_gpu3d_flag_sub(mb_gpu3d_flag *f) { return (int)_InterlockedDecrement(f); }
+#else
+typedef int mb_gpu3d_flag;
+static inline void mb_gpu3d_flag_set(mb_gpu3d_flag *f) { __atomic_store_n(f, 1, __ATOMIC_RELEASE); }
+static inline int mb_gpu3d_flag_get(mb_gpu3d_flag *f) { return __atomic_load_n(f, __ATOMIC_ACQUIRE); }
+static inline int mb_gpu3d_flag_sub(mb_gpu3d_flag *f) { return __atomic_sub_fetch(f, 1, __ATOMIC_ACQ_REL); }
+#endif
+
+typedef struct mb_gpu3d_run {
+  mb_gpu3d_flag refs;      // the executor's and the worker's
+  mb_gpu3d_flag over;      // the job has run
+  mb_gpu3d_flag unwanted;  // dropped: the worker need wake nobody
+  int64_t job;
+  int (*run)(int64_t job);
+  void (*wake)(void);
+} mb_gpu3d_run;
+
+// The pipelines of one `mb_gpu3d_exec_pipelines_start` the host has no result for yet.
+typedef struct mb_gpu3d_batch {
+  struct mb_gpu3d_batch *next;
+  mb_gpu3d_run *run;  // NULL while held (`mb_gpu3d_exec_jobs_hold`), or while there is no room for it
+  int32_t *ids;       // 0: released meanwhile
+  int32_t count;
+  int32_t left;   // ids not released
+  int32_t tries;  // times there was no room for it, and no job of this executor to make some
+  uint8_t *frame;
+  size_t frame_len;
+} mb_gpu3d_batch;
+
+// What the host does for them. `spawn` runs `fn(arg)` on another thread, never on this one, or returns 0;
+// `wake`, from any thread, brings a frame of every window; `say` logs one line.
+typedef struct mb_gpu3d_ways {
+  int (*spawn)(void (*fn)(void *arg), void *arg);
+  void (*wake)(void);
+  void (*say)(const char *line);
+} mb_gpu3d_ways;
+
 typedef struct mb_gpu3d_exec {
   const mb_gpu3d_host_api *api;
   int64_t dev;
@@ -199,10 +260,17 @@ typedef struct mb_gpu3d_exec {
   int32_t layer_tex_base;
   int32_t layer_depth_tex_base;
 
+  // Set by the host before it makes pipelines, kept across resets. All NULL: pipelines are made by the calling thread.
+  mb_gpu3d_ways ways;
+  int held;
+
   mb_gpu3d_id_map buffers;
   mb_gpu3d_id_map samplers;
   mb_gpu3d_id_map pipelines;
   mb_gpu3d_id_map textures;
+  // id -> the `mb_gpu3d_batch *` that compiles it. An id is in here or in `pipelines`, never in both.
+  mb_gpu3d_id_map waiting;
+  mb_gpu3d_batch *batches;  // the oldest first
 
   // Wrapped render targets are cached per layer (owning MSAA/depth attachments); if a layer's
   // backing texture is replaced by another path, the stale wrapper is evicted on the next 3D
@@ -409,7 +477,7 @@ static inline int mb_gpu3d_put_f32(mb_gpu3d_exec *ex, size_t *wpos, float f) {
 
 static inline int mb_gpu3d_api_valid(const mb_gpu3d_host_api *api) {
   if (!api) return 0;
-  if (api->struct_size < (uint32_t)sizeof(mb_gpu3d_host_api)) return 0;
+  if (api->struct_size < (uint32_t)MB_GPU3D_HOST_API_MIN_SIZE) return 0;
   if (api->version < 1u) return 0;
   if (!api->device_adopt || !api->device_caps || !api->device_close) return 0;
   if (!api->buffer_new || !api->buffer_update || !api->buffer_destroy) return 0;
@@ -421,8 +489,66 @@ static inline int mb_gpu3d_api_valid(const mb_gpu3d_host_api *api) {
   return 1;
 }
 
+static inline int mb_gpu3d_api_has_jobs(const mb_gpu3d_host_api *api) {
+  return api && api->struct_size >= (uint32_t)sizeof(mb_gpu3d_host_api) && api->pipelines_new &&
+         api->pipeline_job_new && api->pipeline_job_run && api->pipeline_job_finish && api->pipeline_job_drop;
+}
+
+// Copies a table for a host that wraps some of its functions, which then compiles every pipeline itself: the copy has
+// no jobs, whether or not `api` does.
+static inline void mb_gpu3d_api_copy_without_jobs(mb_gpu3d_host_api *out, const mb_gpu3d_host_api *api) {
+  memset(out, 0, sizeof(*out));
+  memcpy(out, api, MB_GPU3D_HOST_API_MIN_SIZE);
+  out->struct_size = (uint32_t)MB_GPU3D_HOST_API_MIN_SIZE;
+}
+
+static inline void mb_gpu3d_run_release(mb_gpu3d_run *r) {
+  if (r && mb_gpu3d_flag_sub(&r->refs) == 0) free(r);
+}
+
+// The worker's part.
+static inline void mb_gpu3d_run_work(void *arg) {
+  mb_gpu3d_run *r = (mb_gpu3d_run *)arg;
+  (void)r->run(r->job);
+  mb_gpu3d_flag_set(&r->over);
+  // (whether it compiled or not: what waits for it has to be told either way)
+  if (!mb_gpu3d_flag_get(&r->unwanted) && r->wake) r->wake();
+  mb_gpu3d_run_release(r);
+}
+
+// Lets go of a batch's job, which ends by itself: nothing here waits for it.
+static inline void mb_gpu3d_batch_stop(mb_gpu3d_exec *ex, mb_gpu3d_batch *b) {
+  if (!b->run) return;
+  mb_gpu3d_flag_set(&b->run->unwanted);
+  ex->api->pipeline_job_drop(b->run->job);
+  mb_gpu3d_run_release(b->run);
+  b->run = NULL;
+}
+
+static inline void mb_gpu3d_batch_free(mb_gpu3d_exec *ex, mb_gpu3d_batch *b) {
+  for (mb_gpu3d_batch **p = &ex->batches; *p; p = &(*p)->next) {
+    if (*p == b) {
+      *p = b->next;
+      break;
+    }
+  }
+  mb_gpu3d_run_release(b->run);
+  free(b->frame);
+  free(b->ids);
+  free(b);
+}
+
+static inline void mb_gpu3d_exec_drop_batches(mb_gpu3d_exec *ex) {
+  while (ex->batches) {
+    mb_gpu3d_batch_stop(ex, ex->batches);
+    mb_gpu3d_batch_free(ex, ex->batches);
+  }
+  mb_gpu3d_map_free(&ex->waiting);
+}
+
 static inline void mb_gpu3d_exec_reset(mb_gpu3d_exec *ex) {
   if (!ex) return;
+  mb_gpu3d_exec_drop_batches(ex);
   if (ex->api && ex->dev > 0) {
     // Closing the adopted device frees all bridge objects cleanly; drop our tables too.
     ex->api->device_close(ex->dev);
@@ -519,7 +645,7 @@ static inline mb_gpu3d_live_counts mb_gpu3d_exec_live_counts(const mb_gpu3d_exec
   if (!ex) return c;
   c.buffers = (int32_t)ex->buffers.count;
   c.samplers = (int32_t)ex->samplers.count;
-  c.pipelines = (int32_t)ex->pipelines.count;
+  c.pipelines = (int32_t)(ex->pipelines.count + ex->waiting.count);
   c.rts = (int32_t)ex->rt_len;
   c.texs = (int32_t)ex->textures.count;
   return c;
@@ -899,6 +1025,45 @@ static inline int mb_gpu3d_strip_pipeline_v05(const uint8_t *p, size_t len, size
   return 1;
 }
 
+// Logs what the bridge said of pipelines it was given, and frees it. `id` is the first of them.
+static inline void mb_gpu3d_said(mb_gpu3d_exec *ex, int32_t id, int ok, char *err) {
+  if (ex->ways.say && (err || !ok)) {
+    char line[1024];
+    snprintf(line, sizeof(line), "3D pipeline %d: %s%s", (int)id, ok ? "" : "failed: ", err ? err : "no reason given");
+    ex->ways.say(line);
+  }
+  if (err && ex->api->free_fn) ex->api->free_fn(err);
+}
+
+// Makes room for `n` more ids, so that setting them cannot fail.
+static inline int mb_gpu3d_map_reserve(mb_gpu3d_id_map *m, size_t n) {
+  if (m->slots && (m->used + n) * 10u < m->cap * 7u) return 1;
+  size_t nc = m->cap ? m->cap : 32u;
+  while ((m->count + n) * 10u >= nc * 7u) {
+    if (nc > SIZE_MAX / 2u) return 0;
+    nc *= 2u;
+  }
+  return mb_gpu3d_map_grow(m, nc);
+}
+
+static inline void mb_gpu3d_exec_feed(mb_gpu3d_exec *ex, int32_t n);
+
+// Takes a pipeline still being compiled away from its batch, and ends the batch with its last one. 0: not one.
+static inline int mb_gpu3d_exec_unwait(mb_gpu3d_exec *ex, int32_t id) {
+  mb_gpu3d_batch *b = (mb_gpu3d_batch *)(intptr_t)mb_gpu3d_map_del(&ex->waiting, id);
+  if (!b) return 0;
+  for (int32_t i = 0; i < b->count; i++) {
+    if (b->ids[i] == id) b->ids[i] = 0;
+  }
+  if (--b->left == 0) {
+    int had_job = b->run != NULL;
+    mb_gpu3d_batch_stop(ex, b);
+    mb_gpu3d_batch_free(ex, b);
+    if (had_job) mb_gpu3d_exec_feed(ex, 1);
+  }
+  return 1;
+}
+
 static inline int mb_gpu3d_exec_pipeline_create(mb_gpu3d_exec *ex, int32_t id, const void *desc, int64_t len) {
   if (!ex || !ex->api || ex->dev <= 0 || id <= 0 || !desc || len <= 0) return 0;
   const uint8_t *src = (const uint8_t *)desc;
@@ -930,7 +1095,7 @@ static inline int mb_gpu3d_exec_pipeline_create(mb_gpu3d_exec *ex, int32_t id, c
   char *err = NULL;
   int64_t h = ex->api->pipeline_new(ex->dev, to_pass, (int64_t)pass_len, &err);
   free(patched);
-  if (err && ex->api->free_fn) ex->api->free_fn(err);
+  mb_gpu3d_said(ex, id, h > 0, err);
   if (h <= 0) return 0;
   int64_t old = 0;
   if (!mb_gpu3d_map_set(&ex->pipelines, id, h, &old)) {
@@ -938,12 +1103,17 @@ static inline int mb_gpu3d_exec_pipeline_create(mb_gpu3d_exec *ex, int32_t id, c
     return 0;
   }
   if (old > 0) ex->api->pipeline_destroy(ex->dev, old);
+  (void)mb_gpu3d_exec_unwait(ex, id);
   return 1;
 }
 
-static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const int32_t *ids, int32_t count,
-                                                       const void *descs_frame, int64_t frame_len) {
-  if (!ex || !ex->api || ex->dev <= 0) return 0;
+// Checks a batch and gives the frame to pass on for it, without what the bridge does not know and in the host's own
+// 8-bit format: `*out`, `*out_len`, and where each descriptor is in it (`offs`, `lens`, room for a whole batch).
+// `*own` is NULL, or the memory `*out` is in, to be freed.
+static inline int mb_gpu3d_batch_frame(const mb_gpu3d_exec *ex, const int32_t *ids, int32_t count,
+                                       const void *descs_frame, int64_t frame_len, uint8_t **own, const void **out,
+                                       size_t *out_len, size_t *use_offs, size_t *use_dlens) {
+  *own = NULL;
   if (count < 0 || count > MB_GPU3D_MAX_BATCH_PIPELINES) return 0;
   if (!descs_frame || frame_len < 4 || (uint64_t)frame_len > (uint64_t)MB_GPU3D_MAX_BATCH_BYTES) return 0;
 
@@ -952,8 +1122,7 @@ static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const 
   size_t pos = 0;
   int32_t frame_count = 0;
   if (!mb_gpu3d_read_i32(in, flen, &pos, &frame_count) || frame_count != count) return 0;
-  if (count == 0) return pos == flen ? 1 : 0;
-  if (!ids) return 0;
+  if (count > 0 && !ids) return 0;
 
   for (int32_t i = 0; i < count; i++) {
     if (ids[i] <= 0) return 0;
@@ -981,8 +1150,6 @@ static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const 
   }
   if (pos != flen) return 0;
 
-  size_t use_offs[MB_GPU3D_MAX_BATCH_PIPELINES];
-  size_t use_dlens[MB_GPU3D_MAX_BATCH_PIPELINES];
   uint8_t *patched = NULL;
   const void *to_pass = descs_frame;
   size_t pass_flen = flen;
@@ -1054,6 +1221,25 @@ static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const 
       if (patched) to_pass = patched;
     }
   }
+  *own = patched;
+  *out = to_pass;
+  *out_len = pass_flen;
+  return 1;
+}
+
+static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const int32_t *ids, int32_t count,
+                                                       const void *descs_frame, int64_t frame_len) {
+  if (!ex || !ex->api || ex->dev <= 0) return 0;
+  size_t use_offs[MB_GPU3D_MAX_BATCH_PIPELINES];
+  size_t use_dlens[MB_GPU3D_MAX_BATCH_PIPELINES];
+  uint8_t *patched = NULL;
+  const void *to_pass = NULL;
+  size_t pass_flen = 0;
+  if (!mb_gpu3d_batch_frame(ex, ids, count, descs_frame, frame_len, &patched, &to_pass, &pass_flen, use_offs,
+                            use_dlens)) {
+    return 0;
+  }
+  if (count == 0) return 1;
 
   int64_t out_handles[MB_GPU3D_MAX_BATCH_PIPELINES];
   memset(out_handles, 0, (size_t)count * sizeof(out_handles[0]));
@@ -1065,7 +1251,7 @@ static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const 
                                     &err);
     free(patched);
     patched = NULL;
-    if (err && ex->api->free_fn) ex->api->free_fn(err);
+    mb_gpu3d_said(ex, ids[0], rc == count, err);
     if (rc != count) return 0;
     for (int32_t i = 0; i < count; i++) {
       if (out_handles[i] <= 0) {
@@ -1080,7 +1266,7 @@ static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const 
     for (int32_t i = 0; i < count; i++) {
       char *err = NULL;
       int64_t h = ex->api->pipeline_new(ex->dev, base + use_offs[i], (int64_t)use_dlens[i], &err);
-      if (err && ex->api->free_fn) ex->api->free_fn(err);
+      mb_gpu3d_said(ex, ids[i], h > 0, err);
       if (h <= 0) {
         for (int32_t j = 0; j < i; j++) ex->api->pipeline_destroy(ex->dev, out_handles[j]);
         free(patched);
@@ -1095,20 +1281,9 @@ static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const 
   // Reserve enough room in `ex->pipelines` up front so inserting all `count` handles cannot fail
   // mid-way (leaves existing entries untouched on OOM and destroys overwritten old handles only
   // after every new handle has been installed).
-  if (!ex->pipelines.slots || (ex->pipelines.used + (size_t)count) * 10u >= ex->pipelines.cap * 7u) {
-    size_t nc = ex->pipelines.cap ? ex->pipelines.cap : 32u;
-    size_t need = ex->pipelines.count + (size_t)count;
-    while (need * 10u >= nc * 7u) {
-      if (nc > SIZE_MAX / 2u) {
-        for (int32_t i = 0; i < count; i++) ex->api->pipeline_destroy(ex->dev, out_handles[i]);
-        return 0;
-      }
-      nc *= 2u;
-    }
-    if (!mb_gpu3d_map_grow(&ex->pipelines, nc)) {
-      for (int32_t i = 0; i < count; i++) ex->api->pipeline_destroy(ex->dev, out_handles[i]);
-      return 0;
-    }
+  if (!mb_gpu3d_map_reserve(&ex->pipelines, (size_t)count)) {
+    for (int32_t i = 0; i < count; i++) ex->api->pipeline_destroy(ex->dev, out_handles[i]);
+    return 0;
   }
 
   int64_t old_handles[MB_GPU3D_MAX_BATCH_PIPELINES];
@@ -1118,14 +1293,192 @@ static inline int mb_gpu3d_exec_pipelines_create_batch(mb_gpu3d_exec *ex, const 
   }
   for (int32_t i = 0; i < count; i++) {
     if (old_handles[i] > 0) ex->api->pipeline_destroy(ex->dev, old_handles[i]);
+    (void)mb_gpu3d_exec_unwait(ex, ids[i]);
   }
   return 1;
 }
 
 static inline void mb_gpu3d_exec_pipeline_destroy(mb_gpu3d_exec *ex, int32_t id) {
   if (!ex || !ex->api || ex->dev <= 0 || id <= 0) return;
+  if (mb_gpu3d_exec_unwait(ex, id)) return;
   int64_t h = mb_gpu3d_map_del(&ex->pipelines, id);
   if (h > 0) ex->api->pipeline_destroy(ex->dev, h);
+}
+
+// The first pipeline of a batch that was not released.
+static inline int32_t mb_gpu3d_batch_first(const mb_gpu3d_batch *b) {
+  int32_t i = 0;
+  while (i < b->count - 1 && !b->ids[i]) i++;
+  return b->ids[i];
+}
+
+// Hands a batch to a worker. 1: it has one. 0: no room for it now. -1: the bridge refuses it for good, `*err` says why.
+static inline int mb_gpu3d_batch_run(mb_gpu3d_exec *ex, mb_gpu3d_batch *b, char **err) {
+  mb_gpu3d_run *r = (mb_gpu3d_run *)calloc(1, sizeof(*r));
+  if (!r) return 0;
+  r->job = ex->api->pipeline_job_new(ex->dev, b->frame, (int64_t)b->frame_len, err);
+  if (r->job <= 0) {
+    int full = r->job == MB_GPU3D_E_OUT_OF_MEMORY;
+    free(r);
+    return full ? 0 : -1;
+  }
+  r->refs = 2;
+  r->run = ex->api->pipeline_job_run;
+  r->wake = ex->ways.wake;
+  if (ex->ways.spawn(mb_gpu3d_run_work, r)) {
+    b->run = r;
+    return 1;
+  }
+  ex->api->pipeline_job_drop(r->job);
+  free(r);
+  return 0;
+}
+
+static inline int mb_gpu3d_exec_any_run(const mb_gpu3d_exec *ex) {
+  const mb_gpu3d_batch *b = ex->batches;
+  while (b && !b->run) b = b->next;
+  return b != NULL;
+}
+
+// Gives up to `n` of the batches that have no worker one each, the oldest first. The calling thread never compiles one:
+// a batch there is no room for (the bridge takes only so many jobs at once) goes on waiting. The end of one of this
+// executor's own jobs makes room; where it has none, the host is woken, to ask again in its next frame, so many times.
+static inline void mb_gpu3d_exec_feed(mb_gpu3d_exec *ex, int32_t n) {
+  if (ex->held) return;
+  int wake = 0;
+  for (mb_gpu3d_batch *b = ex->batches, *next; b && n > 0; b = next) {
+    next = b->next;
+    if (b->run) continue;
+    char *err = NULL;
+    int rc = mb_gpu3d_batch_run(ex, b, &err);
+    if (rc == 0 && !mb_gpu3d_exec_any_run(ex)) {
+      wake = 1;
+      if (++b->tries >= MB_GPU3D_MAX_JOB_TRIES) rc = -1;
+    }
+    if (rc < 0) {
+      mb_gpu3d_said(ex, mb_gpu3d_batch_first(b), 0, err);
+      for (int32_t i = 0; i < b->count; i++) {
+        if (b->ids[i]) (void)mb_gpu3d_map_del(&ex->waiting, b->ids[i]);
+      }
+      mb_gpu3d_batch_free(ex, b);
+      wake = 1;
+      continue;
+    }
+    if (err && ex->api->free_fn) ex->api->free_fn(err);
+    if (rc == 0) break;
+    n--;
+  }
+  if (wake && ex->ways.wake) ex->ways.wake();
+}
+
+// Ends a batch whose job has run with its result: all of its pipelines, or none.
+static inline void mb_gpu3d_batch_end(mb_gpu3d_exec *ex, mb_gpu3d_batch *b) {
+  int64_t handles[MB_GPU3D_MAX_BATCH_PIPELINES];
+  int32_t failed = -1;
+  char *err = NULL;
+  int rc = ex->api->pipeline_job_finish(ex->dev, b->run->job, handles, b->count, &failed, &err);
+  mb_gpu3d_said(ex, mb_gpu3d_batch_first(b), rc == b->count, err);
+  int room = rc == b->count && mb_gpu3d_map_reserve(&ex->pipelines, (size_t)b->left);
+  for (int32_t i = 0; i < b->count; i++) {
+    if (b->ids[i]) (void)mb_gpu3d_map_del(&ex->waiting, b->ids[i]);
+    if (rc != b->count) continue;
+    // (nor is a released one, 0, set)
+    if (!room || !mb_gpu3d_map_set(&ex->pipelines, b->ids[i], handles[i], NULL)) {
+      ex->api->pipeline_destroy(ex->dev, handles[i]);
+    }
+  }
+  mb_gpu3d_batch_free(ex, b);
+}
+
+// `mb_gpu3d_exec_pipelines_create_batch`, compiled by a worker where the host and the bridge have a way to:
+// `mb_gpu3d_exec_pipeline_status` then says when it is done. Returns 0 if the batch is refused.
+static inline int mb_gpu3d_exec_pipelines_start(mb_gpu3d_exec *ex, const int32_t *ids, int32_t count,
+                                                const void *descs_frame, int64_t frame_len) {
+  if (!ex || !ex->api || ex->dev <= 0) return 0;
+  if (count <= 0 || !ex->ways.spawn || !mb_gpu3d_api_has_jobs(ex->api)) {
+    return mb_gpu3d_exec_pipelines_create_batch(ex, ids, count, descs_frame, frame_len);
+  }
+  size_t offs[MB_GPU3D_MAX_BATCH_PIPELINES];
+  size_t lens[MB_GPU3D_MAX_BATCH_PIPELINES];
+  uint8_t *own = NULL;
+  const void *frame = NULL;
+  size_t len = 0;
+  if (!mb_gpu3d_batch_frame(ex, ids, count, descs_frame, frame_len, &own, &frame, &len, offs, lens)) return 0;
+  if (!own) {
+    own = (uint8_t *)malloc(len);
+    if (own) memcpy(own, frame, len);
+  }
+  mb_gpu3d_batch *b = (mb_gpu3d_batch *)calloc(1, sizeof(*b));
+  int32_t *b_ids = (int32_t *)calloc((size_t)count, sizeof(int32_t));
+  if (!own || !b || !b_ids || !mb_gpu3d_map_reserve(&ex->waiting, (size_t)count)) {
+    free(own);
+    free(b);
+    free(b_ids);
+    return 0;
+  }
+  memcpy(b_ids, ids, (size_t)count * sizeof(int32_t));
+  b->ids = b_ids;
+  b->count = b->left = count;
+  b->frame = own;
+  b->frame_len = len;
+  for (int32_t i = 0; i < count; i++) mb_gpu3d_exec_pipeline_destroy(ex, ids[i]);
+  for (int32_t i = 0; i < count; i++) (void)mb_gpu3d_map_set(&ex->waiting, ids[i], (int64_t)(intptr_t)b, NULL);
+  // (after those before it: nothing to ask the bridge for while one of them has no room)
+  int behind = 0;
+  mb_gpu3d_batch **end = &ex->batches;
+  for (; *end; end = &(*end)->next) behind |= !(*end)->run;
+  *end = b;
+  if (!behind) mb_gpu3d_exec_feed(ex, 1);
+  return mb_gpu3d_map_get(&ex->waiting, ids[0]) != 0;
+}
+
+static inline int mb_gpu3d_exec_pipeline_start(mb_gpu3d_exec *ex, int32_t id, const void *desc, int64_t len) {
+  if (!ex || !ex->ways.spawn || !mb_gpu3d_api_has_jobs(ex->api)) return mb_gpu3d_exec_pipeline_create(ex, id, desc, len);
+  if (!desc || len <= 0 || len > (int64_t)MB_GPU3D_MAX_BATCH_BYTES - 8) return 0;
+  uint8_t *frame = (uint8_t *)malloc((size_t)len + 8u);
+  if (!frame) return 0;
+  for (int i = 0; i < 4; i++) {
+    frame[i] = i == 0 ? 1 : 0;
+    frame[4 + i] = (uint8_t)(((uint32_t)len >> (8 * i)) & 0xFFu);
+  }
+  memcpy(frame + 8, desc, (size_t)len);
+  int ok = mb_gpu3d_exec_pipelines_start(ex, &id, 1, frame, len + 8);
+  free(frame);
+  return ok;
+}
+
+// 1: can be drawn with. 0: being compiled. -1: could not be compiled, released, or never made.
+// Reads this executor's own tables and one flag. The bridge is called, which takes its locks, only by the first ask
+// after a batch's end, and once a frame while there is room for none.
+static inline int mb_gpu3d_exec_pipeline_status(mb_gpu3d_exec *ex, int32_t id) {
+  if (!ex || id <= 0) return -1;
+  mb_gpu3d_batch *b = (mb_gpu3d_batch *)(intptr_t)mb_gpu3d_map_get(&ex->waiting, id);
+  if (b) {
+    if (b->run) {
+      if (!mb_gpu3d_flag_get(&b->run->over)) return 0;
+      mb_gpu3d_batch_end(ex, b);
+      mb_gpu3d_exec_feed(ex, 1);
+    } else if (b == ex->batches && mb_gpu3d_batch_first(b) == id) {
+      mb_gpu3d_exec_feed(ex, 1);
+    }
+    if (mb_gpu3d_map_get(&ex->waiting, id)) return 0;
+  }
+  return mb_gpu3d_map_get(&ex->pipelines, id) > 0 ? 1 : -1;
+}
+
+// While the system may stop this process at any moment (iOS in the background): lets go of every job that has not
+// ended, whose connection to the compiler may not outlive the stop, and starts none. Their pipelines go on waiting.
+static inline void mb_gpu3d_exec_jobs_hold(mb_gpu3d_exec *ex) {
+  ex->held = 1;
+  for (mb_gpu3d_batch *b = ex->batches; b; b = b->next) {
+    if (b->run && !mb_gpu3d_flag_get(&b->run->over)) mb_gpu3d_batch_stop(ex, b);
+  }
+}
+
+// Compiles what was held from the start again.
+static inline void mb_gpu3d_exec_jobs_resume(mb_gpu3d_exec *ex) {
+  ex->held = 0;
+  mb_gpu3d_exec_feed(ex, INT32_MAX);
 }
 
 // Drops all cached render target wrappers associated with `layer_id`.
@@ -1561,6 +1914,7 @@ static inline void mb_gpu3d_exec_tables_restore(mb_gpu3d_exec *ex, mb_gpu3d_tabl
 // attachments are never retained across a logical reset.
 static inline void mb_gpu3d_exec_clear(mb_gpu3d_exec *ex) {
   if (!ex) return;
+  mb_gpu3d_exec_drop_batches(ex);
   if (ex->api && ex->dev > 0) {
     for (size_t i = 0; i < ex->buffers.cap; i++) {
       if (ex->buffers.slots[i].state == 1 && ex->buffers.slots[i].val > 0) {
@@ -1595,6 +1949,9 @@ static inline void mb_gpu3d_exec_clear(mb_gpu3d_exec *ex) {
   ex->rt_len = 0;
   ex->rt_mem_bytes = 0;
 }
+
+// What `mb_host_gpu3d_last_error` says (hostapi's `gpu3d_err_*`).
+enum { MB_GPU3D_ERR_NONE = 0, MB_GPU3D_ERR_FULL = 1, MB_GPU3D_ERR_INVALID = 2, MB_GPU3D_ERR_LOST = 3 };
 
 enum {
   MB_GPU3D_SCAN_PIPELINE = 1,
@@ -1720,6 +2077,50 @@ static inline int mb_gpu3d_pass_scan(const void *pass_bytes, int64_t pass_len,
   if (rpos != len) return 0;
   if (out_has_cc) *out_has_cc = (int)has_cc;
   return 1;
+}
+
+typedef struct {
+  const mb_gpu3d_exec *ex;
+  mb_gpu3d_lookup_tex_fn lookup_tex;
+  void *lookup_ctx;
+  int found;
+} mb_gpu3d_waits_ctx;
+
+static inline int mb_gpu3d_waits_cb(void *ctx, int kind, int32_t id) {
+  mb_gpu3d_waits_ctx *c = (mb_gpu3d_waits_ctx *)ctx;
+  const mb_gpu3d_exec *ex = c->ex;
+  if (kind == MB_GPU3D_SCAN_BUFFER) return mb_gpu3d_map_get(&ex->buffers, id) > 0;
+  if (kind == MB_GPU3D_SCAN_SAMPLER) return mb_gpu3d_map_get(&ex->samplers, id) > 0;
+  if (kind == MB_GPU3D_SCAN_TEXTURE) {
+    if (id > MB_GPU3D_TEX_BASE) return mb_gpu3d_map_get(&ex->textures, id - MB_GPU3D_TEX_BASE) > 0;
+    if (ex->layer_depth_tex_base > 0 && id >= ex->layer_depth_tex_base) {
+      for (size_t i = 0; i < ex->rt_len; i++) {
+        if (ex->rts[i].layer_id == id - ex->layer_depth_tex_base) return ex->rts[i].depth_fmt != MB_GPU3D_FMT_NONE;
+      }
+      return 0;
+    }
+    mb_gpu3d_host_texture t;
+    memset(&t, 0, sizeof(t));
+    t.struct_size = (uint32_t)sizeof(t);
+    return c->lookup_tex && c->lookup_tex(c->lookup_ctx, id, &t);
+  }
+  if (!mb_gpu3d_map_get(&ex->waiting, id)) return mb_gpu3d_map_get(&ex->pipelines, id) > 0;
+  c->found = 1;
+  return 1;
+}
+
+// 1: the pass draws with a pipeline still being compiled, and could be drawn but for that. -1: with one, and there is
+// something else against it (a resource the host does not have, bytes that do not validate). 0: with none.
+// `mb_gpu3d_exec_pass` refuses the first two anyway: a host asks first, so as not to make a target or start a command
+// buffer for it, frame after frame, and to say no error of the first (`mb_host_gpu3d_last_error`).
+static inline int mb_gpu3d_exec_pass_waits(const mb_gpu3d_exec *ex, const void *pass_bytes, int64_t pass_len,
+                                           int target_w, int target_h, int depth_fmt, int samples, int32_t target_tid,
+                                           mb_gpu3d_lookup_tex_fn lookup_tex, void *lookup_ctx) {
+  if (!ex || ex->waiting.count == 0) return 0;
+  mb_gpu3d_waits_ctx c = {ex, lookup_tex, lookup_ctx, 0};
+  int fine = mb_gpu3d_pass_scan(pass_bytes, pass_len, target_w, target_h, depth_fmt, samples, target_tid, NULL,
+                                mb_gpu3d_waits_cb, &c);
+  return !c.found ? 0 : fine ? 1 : -1;
 }
 
 #ifdef __cplusplus

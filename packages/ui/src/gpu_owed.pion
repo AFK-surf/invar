@@ -1,0 +1,406 @@
+// Draws that wait for a 3D pipeline.
+//
+// A host that compiles pipelines on another thread refuses a pass whose pipeline is not done. The pass is kept here and
+// drawn as soon as it can be, so an app that draws a scene once, and never reads `Gpu3dPipeline::status()`, shows it all
+// the same.
+//
+// Every draw is made once: at once, or, kept, later. One is kept after another that is if either has to find what the
+// other leaves or replaces: it reads what the other writes, writes what the other reads, or writes where the other does.
+// A layer and a buffer are read and written alike, so an upload and `Gpu3dBuffer::update` are draws here too. So each
+// finds what it would have found had nothing waited, and all of them end the same. What they use stays with the host until
+// then, released by the app or not. One that cannot be made after all (its pipeline fails) ends with those that need what
+// it was to draw, and the next draw on their targets says so.
+//
+// What is replaced before anything read it is not kept, so a scene drawn every frame waits as one draw, not as one a
+// frame. A simulation is kept step by step, while there is room (`gpu_owed_room`).
+
+import "hostapi"
+import "collections"
+import "signals"
+
+struct GpuOwedDraw {
+  // (none: it writes a buffer)
+  target : Option[ShaderTarget]
+  // what it writes: a layer's id, or a buffer's, negated
+  lid : Int
+  // whether it replaces all of the layer
+  whole : Bool
+  // which bytes of the buffer it replaces
+  bytes : (Int, Int)
+  // the layers and buffers it reads, as `lid` (0: another texture)
+  reads : Array[Int]
+  // what else it uses of what an app can release
+  uses : Array[(Gpu3dResKind, Int)]
+  // the pipelines it draws with that were compiling, each with its id
+  pipes : Array[(Gpu3dPipeline, Int)]
+  // the bytes copied to draw it later: its pixels, meshes, pass
+  size : Int64
+  // its place among all ever kept (`gpu_owed_last`)
+  mut n : Int
+  // (`target` may be destroyed by then, its layer kept for a draw that samples it)
+  draw : () -> Bool
+}
+
+// invar-process-global: draws waiting for a 3D pipeline, in the order the app made them
+let gpu_owed : signals::Ref[Array[GpuOwedDraw]] = signals::ref_new([])
+// invar-process-global: the `n` of the last draw kept
+let gpu_owed_last : signals::Ref[Int] = signals::ref_new(0)
+// invar-process-global: what the app has released and a draw waiting still uses, each with its bytes
+let gpu_owed_held : signals::Ref[Array[(Gpu3dResKind, Int, Int64)]] = signals::ref_new([])
+// invar-process-global: the windows whose draws were refused for want of room here since there last was some
+let gpu_owed_refused : signals::Ref[Array[Int]] = signals::ref_new([])
+// No more than these are kept. One more that would have to be is refused, never drawn with what is not its input: a
+// simulation stepped every frame from a scene that takes long to compile stops at the last step kept, and goes on after.
+// invar-process-global: a constant, but in tests
+let gpu_owed_max : signals::Ref[Int] = signals::ref_new(256)
+// Nor one more once those kept hold this many bytes. So all of it is never more than this and one draw, however large that
+// one is: a draw larger than all of this can still wait. Two frames of 4K video fit, the one a scene waits with and the
+// one that takes its place, and it is a small part of what a phone lets an app in front use.
+let gpu_owed_max_bytes : Int64 = 64L * 1024L * 1024L
+
+/// Whether one more draw can be kept with `left`, whichever it is.
+fn gpu_owed_room(left : Array[GpuOwedDraw]) -> Bool {
+  left.length() < gpu_owed_max.v && gpu_owed_bytes(left) < gpu_owed_max_bytes
+}
+
+/// What `left` keep in memory: what was copied for them, and what the app has released but for them.
+fn gpu_owed_bytes(left : Array[GpuOwedDraw]) -> Int64 {
+  let mut n = 0L
+  for e in left {
+    n = n + e.size
+  }
+  for r in gpu_owed_held.v {
+    let (kind, id, size) = r
+    if size > 0L && gpu_owed_use(left, kind, id) {
+      n = n + size
+    }
+  }
+  n
+}
+
+/// The bytes of a picture, its smaller copies included.
+fn gpu_picture_bytes(w : Int, h : Int, px : Int, mipmaps : Bool) -> Int64 {
+  let n = w.to_int64() * h.to_int64() * px.to_int64()
+  if mipmaps { n + n / 3L } else { n }
+}
+
+/// The layer whose color or depth texture `tid` is, or 0.
+fn gpu_owed_layer(tid : Int) -> Int {
+  if tid > hostapi::gpu3d_tex_base {
+    0
+  } else if tid > hostapi::layer_depth_tex_base {
+    tid - hostapi::layer_depth_tex_base
+  } else if tid > hostapi::layer_tex_base {
+    tid - hostapi::layer_tex_base
+  } else {
+    0
+  }
+}
+
+/// Adds what a draw uses of texture `tid`, if it is not a layer.
+fn gpu_owed_use_texture(uses : Array[(Gpu3dResKind, Int)], tid : Int) -> Unit {
+  if tid > hostapi::gpu3d_tex_base {
+    uses.push((Gpu3dResKind::Texture, tid - hostapi::gpu3d_tex_base))
+  }
+}
+
+/// `Gpu3dBuffer::update` while something is owed.
+fn gpu_owed_update(id : Int, offset : Int, data : Bytes) -> Bool {
+  let bytes = Bytes::new(data.length())
+  data.blit_to(bytes, 0, 0, bytes.length())
+  gpu_draw_or_owe(GpuOwedDraw::{
+    target: Option::None,
+    lid: -id,
+    whole: false,
+    bytes: (offset, offset + bytes.length()),
+    reads: [],
+    uses: [],
+    pipes: [],
+    size: bytes.length().to_int64(),
+    n: 0,
+    draw: fn() { gpu3d_run_update(id, offset, bytes) },
+  })
+}
+
+/// Whether one of the two has to come after the other.
+fn GpuOwedDraw::meets(self : GpuOwedDraw, other : GpuOwedDraw) -> Bool {
+  self.lid == other.lid || self.reads.contains(other.lid) || other.reads.contains(self.lid)
+}
+
+/// Makes `d` now, or keeps it if it waits for a pipeline or for a draw that does. `true`: one or the other. (Needed only
+/// while something is owed, or if one of its pipelines is compiling.)
+fn gpu_draw_or_owe(d : GpuOwedDraw) -> Bool {
+  // (one batch: what reads the target runs, and draws with it, once this one is over)
+  signals::batch(fn() {
+    // What is still owed once `d` is on its target: there may be less, and room for it.
+    let left = gpu_owed_seen(if d.whole { d.lid } else { 0 })
+    for e in left {
+      if d.meets(e) {
+        return gpu_owe(left, d)
+      }
+    }
+    if (d.draw)() {
+      gpu_owed_set(left)
+      return true
+    }
+    match gpu3d_err_state.v {
+      // (only its pipelines are not done)
+      None => gpu_owe(left, d)
+      Some(_) => false
+    }
+  })
+}
+
+/// Keeps `d` after the draws `left`, if there is room. If not, it is the app's to make again, in the frame asked for once
+/// there is.
+fn gpu_owe(left : Array[GpuOwedDraw], d : GpuOwedDraw) -> Bool {
+  if !gpu_owed_room(left) {
+    gpu3d_err_state.v = Some(Gpu3dError::TooManyWaiting)
+    if !gpu_owed_refused.v.contains(window_now.now) {
+      gpu_owed_refused.v.push(window_now.now)
+    }
+    return false
+  }
+  gpu_owed_last.v = gpu_owed_last.v + 1
+  d.n = gpu_owed_last.v
+  left.push(d)
+  gpu_owed_set(left)
+  true
+}
+
+/// `left` are the draws owed now. What only the others still used goes, if the app has released it.
+fn gpu_owed_set(left : Array[GpuOwedDraw]) -> Unit {
+  gpu_owed.v = left
+  if !gpu_owed_held.v.is_empty() {
+    let held = gpu_owed_held.v
+    gpu_owed_held.v = []
+    for r in held {
+      gpu_let_go(r.0, r.1, r.2)
+    }
+  }
+  if !gpu_owed_refused.v.is_empty() && gpu_owed_room(left) {
+    for wid in gpu_owed_refused.v {
+      h_request_frame_for(wid)
+    }
+    gpu_owed_refused.v = []
+  }
+}
+
+fn gpu_owed_use(owed : Array[GpuOwedDraw], kind : Gpu3dResKind, id : Int) -> Bool {
+  for e in owed {
+    let used = match kind {
+      // (a draw left on a layer let go of is there for one that samples it)
+      Layer => e.reads.contains(id)
+      Buffer => e.lid == -id || e.reads.contains(-id)
+      _ => e.uses.contains((kind, id))
+    }
+    if used {
+      return true
+    }
+  }
+  false
+}
+
+/// Has the host let go of `id`, `size` bytes that the app released: at once, or when the last draw owed that uses it is
+/// over.
+fn gpu_let_go(kind : Gpu3dResKind, id : Int, size : Int64) -> Unit {
+  if gpu_owed_use(gpu_owed.v, kind, id) {
+    gpu_owed_held.v.push((kind, id, size))
+  } else {
+    gpu3d_destroy_native(kind, id)
+  }
+}
+
+/// Whether a draw owed still uses `id`, which the app has released.
+fn gpu_owed_holds(kind : Gpu3dResKind, id : Int) -> Bool {
+  for r in gpu_owed_held.v {
+    if r.0 == kind && r.1 == id {
+      return true
+    }
+  }
+  false
+}
+
+/// The same for a layer, whose target or snapshot is gone: what was owed there is not, but for a draw that samples it.
+fn gpu_layer_let_go(id : Int, size : Int64) -> Unit {
+  if !gpu_owed.v.is_empty() {
+    gpu_owed_set(gpu_owed_seen(0))
+  }
+  gpu_let_go(Gpu3dResKind::Layer, id, size)
+}
+
+/// The draws owed that somebody would still see with all of layer `replaced` (0: none) drawn anew: not those replaced by a
+/// later one, or on a target destroyed, before any draw read them.
+fn gpu_owed_seen(replaced : Int) -> Array[GpuOwedDraw] {
+  let owed = gpu_owed.v
+  // From the last draw to the first: whether what a layer or a buffer holds at that point is seen. Not in here: at the
+  // end.
+  let seen : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  // The bytes of a buffer replaced after that point, before anything read them.
+  let anew : collections::OrderedMap[Int, Array[(Int, Int)]] = collections::ordered_map_new()
+  seen.set(replaced, false)
+  let kept : Array[GpuOwedDraw] = []
+  let mut i = owed.length() - 1
+  while i >= 0 {
+    let e = owed[i]
+    let mut is_seen = match (seen.get(e.lid), e.target) {
+      (Some(s), _) => s
+      (None, Some(target)) => target.alive
+      (None, None) => !gpu_owed_holds(Gpu3dResKind::Buffer, -e.lid)
+    }
+    let later = match anew.get(e.lid) {
+      Some(l) => l
+      None => []
+    }
+    for b in later {
+      if b.0 <= e.bytes.0 && e.bytes.1 <= b.1 {
+        is_seen = false
+      }
+    }
+    if is_seen {
+      kept.push(e)
+      if e.whole {
+        seen.set(e.lid, false)
+      }
+      if e.target is None {
+        later.push(e.bytes)
+        anew.set(e.lid, later)
+      }
+      for lid in e.reads {
+        seen.set(lid, true)
+        anew.remove(lid)
+      }
+    }
+    i = i - 1
+  }
+  let left : Array[GpuOwedDraw] = Array::with_capacity(kept.length() + 1)
+  let mut k = kept.length() - 1
+  while k >= 0 {
+    left.push(kept[k])
+    k = k - 1
+  }
+  left
+}
+
+/// Layer `lid` holds something else now, that came from outside whenever it did (a capture, an embedder's texture): what
+/// was to be drawn there up to the draw `last` is not any more, and what samples it finds that. `true`: a later draw is
+/// still to come there.
+fn gpu_owed_forget(lid : Int, last : Int) -> Bool {
+  if gpu_owed.v.is_empty() {
+    return false
+  }
+  let left : Array[GpuOwedDraw] = []
+  let mut later = false
+  for e in gpu_owed.v {
+    if e.lid != lid || e.n > last {
+      left.push(e)
+      later = later || e.lid == lid
+    }
+  }
+  gpu_owed_set(left)
+  later
+}
+
+/// How far a pipeline is that the app may have released since.
+fn gpu_owed_pipe_status(p : Gpu3dPipeline, id : Int) -> Option[Gpu3dPipelineStatus] {
+  if p.alive {
+    p.state.untracked()
+  } else if gpu_owed_holds(Gpu3dResKind::Pipeline, id) {
+    Some(gpu3d_ids_status([id]))
+  } else {
+    None
+  }
+}
+
+/// Whether `target` lacks a draw it had accepted: said once, by the next draw on it.
+fn gpu_owed_failed(target : ShaderTarget) -> Bool {
+  if target.owed_failed {
+    target.owed_failed = false
+    gpu3d_fail_invalid()
+    return true
+  }
+  false
+}
+
+/// Draws what no longer waits, as a frame begins: after `on_before_frame`, so that what the app draws anew there is not
+/// drawn twice.
+fn gpu_owed_draw() -> Unit {
+  if gpu_owed.v.is_empty() {
+    return
+  }
+  // (as a frame hook of this window: its targets need no frame after this one)
+  let prev_wid = before_frame_wid.v
+  // (what the app reads there is about its own calls)
+  let prev_err = gpu3d_err_state.v
+  before_frame_wid.v = current_window_id()
+  before_frame_depth.v = before_frame_depth.v + 1
+  signals::batch(fn() {
+    let left : Array[GpuOwedDraw] = []
+    // the layers that lack a draw at this point, each with its target
+    let lack : collections::OrderedMap[Int, Option[ShaderTarget]] = collections::ordered_map_new()
+    // how far each pipeline is: the host is asked once a frame, however many draws wait for it
+    let far : collections::OrderedMap[Int, Option[Gpu3dPipelineStatus]] = collections::ordered_map_new()
+    for e in gpu_owed_seen(0) {
+      // (an embedder's texture is on its way there, asked for after this draw: this is not to come over it)
+      let mut waits = texture_import_after(e.lid, e.n)
+      let mut gone = !e.whole && lack.contains(e.lid)
+      for lid in e.reads {
+        if lack.contains(lid) {
+          gone = true
+        }
+      }
+      for q in e.pipes {
+        let status = match far.get(q.1) {
+          Some(s) => s
+          None => {
+            let s = gpu_owed_pipe_status(q.0, q.1)
+            far.set(q.1, s)
+            s
+          }
+        }
+        match status {
+          Some(Gpu3dPipelineStatus::Pending) => waits = true
+          Some(Gpu3dPipelineStatus::Ready) => ()
+          // (failed, or lost with the GPU)
+          _ => gone = true
+        }
+      }
+      if gone {
+        lack.set(e.lid, e.target)
+        continue
+      }
+      if e.whole {
+        lack.remove(e.lid)
+      }
+      for k in left {
+        if e.meets(k) {
+          waits = true
+        }
+      }
+      if waits {
+        left.push(e)
+        continue
+      }
+      gpu3d_clear_error()
+      if !(e.draw)() {
+        match gpu3d_err_state.v {
+          // (no room in the host's queue: in the next frame, asked for with the error)
+          Some(Gpu3dError::QueueFull) => left.push(e)
+          _ => lack.set(e.lid, e.target)
+        }
+      }
+    }
+    let it = collections::ordered_map_iter_lazy(lack)
+    while (it.next)() is Some((_, target)) {
+      match target {
+        Some(target) => target.owed_failed = true
+        None => ()
+      }
+    }
+    // (before what reads the targets runs, at the end of this batch, and draws with them)
+    gpu_owed_set(left)
+  })
+  before_frame_depth.v = before_frame_depth.v - 1
+  before_frame_wid.v = prev_wid
+  gpu3d_err_state.v = prev_err
+}
