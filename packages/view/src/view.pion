@@ -13614,6 +13614,9 @@ fn Node::prop_is_live_bound(self : Node, ord : Int) -> Bool {
 }
 
 fn Node::prop_set_bound(self : Node, ord : Int, b : Bound) -> Unit {
+  if ord == alpha_ord || ord == group_alpha_ord {
+    alpha_binds.v = alpha_binds.v + 1
+  }
   let life = self.life_mut()
   if ord >= 0 && ord <= node_life_prop0_max && (life.prop0_ord() < 0 || life.prop0_ord() == ord) {
     life.set_prop0_ord(ord)
@@ -13665,6 +13668,9 @@ fn View::prop_replace(self : View, n : Node, ord : Int) -> Bool {
 ///|
 /// What stops the binding of its property `ord` (Prop::ord) now `stop`, in the place of any it had.
 fn Node::prop_set(self : Node, ord : Int, stop : () -> Unit) -> Unit {
+  if ord == alpha_ord || ord == group_alpha_ord {
+    alpha_binds.v = alpha_binds.v + 1
+  }
   if self.prop_has(ord) {
     if self.life.prop0_ord() == ord {
       self.life.prop0_stop = stop

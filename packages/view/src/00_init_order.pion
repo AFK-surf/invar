@@ -387,6 +387,14 @@ pub let runs_picker : Lent[(View) -> Live[(Int, Int)]] = Lent::new()
 
 pub let ink_theme : Int64 = -1L
 
+// Prop::Alpha's and Prop::GroupAlpha's ordinals (Prop::ord).
+let alpha_ord : Int = 7
+
+let group_alpha_ord : Int = 119
+
+// invar-process-global: counts how many times an opacity was bound, on any tree; read only to tell that one was since
+let alpha_binds : signals::Ref[Int] = signals::ref_new(0)
+
 // What properties are being said again now (View::prop_replace): (tree, node, its generation, property).
 let prop_replacing_now : signals::Ref[Array[(Int, Int, Int, Int)]] = signals::ref_new([])
 

@@ -869,6 +869,9 @@ fn Ctx::words_over_details(
   let mut lens_y0 = 0.0
   let mut lens_x1 = 0.0
   let mut lens_y1 = 0.0
+  // (who drew the glyph before, and its number: a line's glyphs follow one another)
+  let mut last_by : InstBy = Nobody
+  let mut last_o = -1
   let layers_has = !layers.push.is_empty()
   let tree_opt = view_app.v
   let has_particles = match tree_opt {
@@ -958,20 +961,27 @@ fn Ctx::words_over_details(
           _ => ()
         }
       }
-      let o = match by {
-        .Nobody => -1
-        InstBy::Old(i) => i
-        InstBy::Node(id) =>
-        match tree_nodes.get(id) {
-          Some(o) => o
-          Option::None => {
-            let o = -2 - tree_nodes.length()
-            tree_nodes.set(id, o)
-            o
+      let o = if by == last_by {
+        last_o
+      } else {
+        let o = match by {
+          .Nobody => -1
+          InstBy::Old(i) => i
+          InstBy::Node(id) =>
+          match tree_nodes.get(id) {
+            Some(o) => o
+            Option::None => {
+              let o = -2 - tree_nodes.length()
+              tree_nodes.set(id, o)
+              o
+            }
           }
         }
+        who.set(o, by)
+        last_by = by
+        last_o = o
+        o
       }
-      who.set(o, by)
       ks.push(k)
       rs.push((x0, y0, x1, y1))
       os.push(o)

@@ -2786,19 +2786,34 @@ pub fn Tester::sizes_steady_stats(self : Tester) -> (Int, Int, Int) {
 }
 
 ///|
+/// Whether the frame just drawn is the one judged before again (Ctx::sizes_try_skip_steady): nothing of it to judge, the
+/// room between its lines (gaps_steady) told so too.
+fn Tester::sizes_same_steady(self : Tester, c : Ctx) -> Bool {
+  let before = sizes_steady.judged
+  if !c.sizes_try_skip_steady(self.fake.time, self.motion_period()) {
+    return false
+  }
+  if gaps_steady.held && !gaps_steady_same(before, self.fake.time) {
+    self.hold_gaps_steady()
+  }
+  true
+}
+
+///|
 /// The rule held on the frame just drawn: a fault not found before by this Tester, past its file's bar, fails the test
-/// at once, with what and where.
-fn Tester::hold_sizes_steady(self : Tester) -> Unit {
+/// at once, with what and where. True where the room between its lines needs no judging more (Tester::sizes_same_steady).
+fn Tester::hold_sizes_steady(self : Tester) -> Bool {
   if !sizes_steady.held {
     sizes_steady.unheld_skipped = sizes_steady.unheld_skipped + 1
-    return
+    return false
   }
   sizes_steady.counts = self.motion == MotionJudged::Count
   let c = g()
-  if c.sizes_try_skip_steady(self.fake.time, self.motion_period()) {
-    return
+  if self.sizes_same_steady(c) {
+    return true
   }
   self.report_sizes_steady(c.sizes_faults(self.fake.time, self.motion_period()))
+  false
 }
 
 ///|

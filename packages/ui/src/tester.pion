@@ -1984,9 +1984,8 @@ fn Tester::hold_frame_motion(self : Tester) -> Unit {
         gaps_tree_words_buf.clear()
         self.hold_seen_whole_now()
         self.report_corners(corner_faults)
-      } else if c.sizes_try_skip_steady(self.fake.time, self.motion_period()) {
+      } else if self.sizes_same_steady(c) {
         let corner_faults = c.with_tree_nodes(fn() { c.corner_faults() })
-        self.hold_gaps_steady()
         gaps_tree_words_capture.v = false
         gaps_tree_words_valid.v = false
         gaps_tree_words_buf.clear()
@@ -2006,8 +2005,9 @@ fn Tester::hold_frame_motion(self : Tester) -> Unit {
         self.report_corners(corner_faults)
       }
     } else {
-      self.hold_sizes_steady()
-      self.hold_gaps_steady()
+      if !self.hold_sizes_steady() {
+        self.hold_gaps_steady()
+      }
       gaps_tree_words_capture.v = false
       gaps_tree_words_valid.v = false
       gaps_tree_words_buf.clear()
