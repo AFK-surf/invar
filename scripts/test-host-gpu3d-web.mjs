@@ -108,45 +108,62 @@ const IFRAME_WRAP_HTML = `<!doctype html>
 <script>
 (() => {
   const rejectProbe = new URLSearchParams(location.search).get('REJECT_PROBE') === '1';
+  const maskF32Filter = new URLSearchParams(location.search).get('MASK_F32_FILTER') === '1';
   window.__probeIntercepted = false;
   window.__releaseProbe = null;
+  window.__f32Masked = false;
   if (navigator.gpu && typeof navigator.gpu.requestAdapter === 'function') {
     const origReqAd = navigator.gpu.requestAdapter.bind(navigator.gpu);
     navigator.gpu.requestAdapter = async (...args) => {
       const ad = await origReqAd(...args);
       if (!ad) return ad;
+      if (maskF32Filter) {
+        const origHas = ad.features && ad.features.has ? ad.features.has.bind(ad.features) : () => false;
+        const fakeFeatures = { has: (feat) => feat === 'float32-filterable' ? false : origHas(feat) };
+        Object.defineProperty(ad, 'features', { value: fakeFeatures, configurable: true });
+        window.__f32Masked = true;
+      }
       const origReqDev = ad.requestDevice.bind(ad);
       ad.requestDevice = async (...dArgs) => {
+        if (maskF32Filter && dArgs[0] && Array.isArray(dArgs[0].requiredFeatures)) {
+          dArgs[0] = Object.assign({}, dArgs[0], {
+            requiredFeatures: dArgs[0].requiredFeatures.filter((x) => x !== 'float32-filterable'),
+          });
+        }
         const dev = await origReqDev(...dArgs);
-        let armed = false;
-        let popDelayLeft = 0;
-        const origCrp = dev.createRenderPipeline.bind(dev);
-        const origPop = dev.popErrorScope.bind(dev);
-        dev.createRenderPipeline = (desc) => {
-          if (!window.__probeIntercepted && desc && desc.label === 'invar-gpu3d-depth-resolve-4x') {
-            armed = true;
-            popDelayLeft = 3;
-          }
-          return origCrp(desc);
-        };
-        window.__lastDevice = dev;
-        dev.popErrorScope = () => {
-          const p = origPop();
-          if (armed && popDelayLeft > 0) {
-            popDelayLeft--;
-            if (popDelayLeft === 0) {
-              armed = false;
-              window.__probeIntercepted = true;
-              return new Promise((res, rej) => {
-                window.__releaseProbe = () => {
-                  if (rejectProbe) rej(new Error('synthetic probe reject'));
-                  else p.then(res, rej);
-                };
-              });
+        if (rejectProbe || !maskF32Filter) {
+          let armed = false;
+          let popDelayLeft = 0;
+          const origCrp = dev.createRenderPipeline.bind(dev);
+          const origPop = dev.popErrorScope.bind(dev);
+          dev.createRenderPipeline = (desc) => {
+            if (!window.__probeIntercepted && desc && desc.label === 'invar-gpu3d-depth-resolve-4x') {
+              armed = true;
+              popDelayLeft = 3;
             }
-          }
-          return p;
-        };
+            return origCrp(desc);
+          };
+          window.__lastDevice = dev;
+          dev.popErrorScope = () => {
+            const p = origPop();
+            if (armed && popDelayLeft > 0) {
+              popDelayLeft--;
+              if (popDelayLeft === 0) {
+                armed = false;
+                window.__probeIntercepted = true;
+                return new Promise((res, rej) => {
+                  window.__releaseProbe = () => {
+                    if (rejectProbe) rej(new Error('synthetic probe reject'));
+                    else p.then(res, rej);
+                  };
+                });
+              }
+            }
+            return p;
+          };
+        } else {
+          window.__lastDevice = dev;
+        }
         return dev;
       };
       return ad;
@@ -1668,6 +1685,219 @@ void main() { o = vec4(1.0, 0.0, 0.0, 1.0); }\`,
     const batchC = await presentBatch(batchCLids);
     for (const fn of afterBatchC) fn(batchC);
 
+    // ---- Test 9b: Gap 1b gpu3dBackendName() + gpu3dTextureCreate/Destroy (5 formats, CPU mipmaps, top-left, isolation) ----
+    {
+      const GPU3D_TEX_BASE = 20971520;
+      const bname = H.gpu3dBackendName();
+      const expectName = isWgpu ? 'webgpu' : 'webgl2';
+      const f32ToF16 = (val) => {
+        const f32 = new Float32Array([val]);
+        const u32 = new Uint32Array(f32.buffer)[0];
+        const s = (u32 >>> 16) & 0x8000;
+        const e = ((u32 >>> 23) & 0xff) - 127 + 15;
+        const m = u32 & 0x007fffff;
+        if (e <= 0) return s;
+        if (e >= 31) return s | 0x7c00;
+        return s | (e << 10) | (m >>> 13);
+      };
+      const glslTexVs = \`#version 300 es
+layout(location=0) in vec2 a_pos;
+layout(location=1) in vec2 a_uv;
+out vec2 v_uv;
+void main() { v_uv = a_uv; gl_Position = vec4(a_pos, 0.0, 1.0); }\`;
+      const glslTexFs = \`#version 300 es
+precision highp float;
+uniform sampler2D u_tex;
+in vec2 v_uv;
+out vec4 o;
+void main() { o = texture(u_tex, v_uv); }\`;
+      const glslTexM1Fs = \`#version 300 es
+precision highp float;
+uniform sampler2D u_tex;
+in vec2 v_uv;
+out vec4 o;
+void main() { o = textureLod(u_tex, v_uv, 1.0); }\`;
+      const wgslTexSample = \`
+@group(0) @binding(16) var t0: texture_2d<f32>;
+@group(0) @binding(32) var s0: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VOut {
+  var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); o.uv = uv; return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return textureSample(t0, s0, v.uv); }
+@fragment fn fs_m1(v: VOut) -> @location(0) vec4<f32> { return textureSampleLevel(t0, s0, v.uv, 1.0); }\`;
+      const texStreams = [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }];
+      const pT0Ok = H.gpu3dPipelineCreate(90, encPipeline({
+        glslVs: glslTexVs, glslFs: glslTexFs, wgsl: wgslTexSample, wgslFs: 'fs_main',
+        textureBindings: [[0, 0, 'u_tex']], streams: texStreams,
+      }));
+      const pT1Ok = H.gpu3dPipelineCreate(91, encPipeline({
+        glslVs: glslTexVs, glslFs: glslTexM1Fs, wgsl: wgslTexSample, wgslFs: 'fs_m1',
+        textureBindings: [[0, 0, 'u_tex']], streams: texStreams,
+      }));
+      // Top-left (-1,+1)->uv(0,0), bottom-right (+1,-1)->uv(1,1)
+      const fsqUv = new Float32Array([
+        -1,  1, 0, 0,  -1, -1, 0, 1,   1, -1, 1, 1,
+        -1,  1, 0, 0,   1, -1, 1, 1,   1,  1, 1, 0,
+      ]);
+      H.gpu3dBufferCreate(90, 0, new Uint8Array(fsqUv.buffer));
+      H.gpu3dSamplerCreate(90, 0, 0, 0, 0, 0); // nearest
+      H.gpu3dSamplerCreate(91, 0, 0, 1, 2, 0); // linear + mip linear
+
+      const tb = new Uint8Array([255, 0, 0, 255,  255, 0, 0, 255,  0, 0, 255, 255,  0, 0, 255, 255]);
+      const srgbGray = new Uint8Array([128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255]);
+      const srgbHalf = new Uint8Array([255, 0, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255]);
+      const rg16 = new Uint16Array([f32ToF16(0.5), f32ToF16(0.75), f32ToF16(0.5), f32ToF16(0.75),
+                                    f32ToF16(0.5), f32ToF16(0.75), f32ToF16(0.5), f32ToF16(0.75)]);
+      const rgba16 = new Uint16Array([
+        f32ToF16(0.25), f32ToF16(0.5), f32ToF16(0.75), f32ToF16(1.0),
+        f32ToF16(0.25), f32ToF16(0.5), f32ToF16(0.75), f32ToF16(1.0),
+        f32ToF16(0.25), f32ToF16(0.5), f32ToF16(0.75), f32ToF16(1.0),
+        f32ToF16(0.25), f32ToF16(0.5), f32ToF16(0.75), f32ToF16(1.0),
+      ]);
+      const rgba32 = new Float32Array([
+        0.2, 0.4, 0.6, 1.0,  0.2, 0.4, 0.6, 1.0,
+        0.2, 0.4, 0.6, 1.0,  0.2, 0.4, 0.6, 1.0,
+      ]);
+      const tc1 = H.gpu3dTextureCreate(1, 2, 2, 0, true, tb);
+      const tc2 = H.gpu3dTextureCreate(2, 2, 2, 1, false, srgbGray);
+      const tc3 = H.gpu3dTextureCreate(3, 2, 2, 1, true, srgbHalf);
+      const tc4 = H.gpu3dTextureCreate(4, 2, 2, 2, true, new Uint8Array(rg16.buffer));
+      const tc5 = H.gpu3dTextureCreate(5, 2, 2, 3, true, new Uint8Array(rgba16.buffer));
+      const tc6RejMip = H.gpu3dTextureCreate(6, 2, 2, 6, true, new Uint8Array(rgba32.buffer));
+      const tc6 = H.gpu3dTextureCreate(6, 2, 2, 6, false, new Uint8Array(rgba32.buffer));
+      const tcBadLen = H.gpu3dTextureCreate(7, 2, 2, 0, false, tb.subarray(0, 12));
+      const tcBadId = H.gpu3dTextureCreate(4194304, 2, 2, 0, false, tb);
+
+      const r1 = H.gpu3dPassRun(90, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 1, 90]] }] }));
+      const r1m = H.gpu3dPassRun(91, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 91, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 1, 91]] }] }));
+      const r2 = H.gpu3dPassRun(92, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 2, 90]] }] }));
+      const r3m = H.gpu3dPassRun(93, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 91, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 3, 91]] }] }));
+      const r4 = H.gpu3dPassRun(94, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 4, 91]] }] }));
+      const r5 = H.gpu3dPassRun(95, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 5, 91]] }] }));
+      const r6 = H.gpu3dPassRun(96, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 6, 90]] }] }));
+      const r6RejLin = H.gpu3dPassRun(96, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 6, 91]] }] }));
+      const rBase0Rej = H.gpu3dPassRun(96, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE, 90]] }] }));
+      const rOverRej = H.gpu3dPassRun(96, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 4194304, 90]] }] }));
+
+      // 2D path must ignore/reject GPU3D_TEX_BASE (draws blank instead of sampling Gpu3dTexture).
+      const inst2d = new Float64Array(INST);
+      inst2d[0] = 0; inst2d[1] = 0; inst2d[2] = W; inst2d[3] = Hpx;
+      inst2d[20] = GPU3D_TEX_BASE + 1;
+      inst2d[32] = 0;
+      H.present(inst2d, 1, 0, 1, 0);
+      const px2d = await readCanvas(H, isWgpu, W, Hpx);
+      const twoDIsolated = pxAt(px2d, W, 32, 12)[0] < 32;
+
+      // Cross-slot sampler pairing & duplicate-sslot conflict validation (matches native pion_gpu.c).
+      const glslCrossFs = \`#version 300 es
+precision highp float;
+uniform sampler2D u_t0;
+uniform sampler2D u_t1;
+in vec2 v_uv;
+out vec4 o;
+void main() { o = vec4(texture(u_t0, v_uv).rgb, texture(u_t1, v_uv).a); }\`;
+      const wgslCross = \`
+@group(0) @binding(16) var t0: texture_2d<f32>;
+@group(0) @binding(17) var t1: texture_2d<f32>;
+@group(0) @binding(32) var s0: sampler;
+@group(0) @binding(33) var s1: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VOut {
+  var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); o.uv = uv; return o;
+}
+@fragment fn fs_cross(v: VOut) -> @location(0) vec4<f32> {
+  return vec4<f32>(textureSample(t0, s1, v.uv).rgb, textureSample(t1, s0, v.uv).a);
+}\`;
+      const wgslShared = \`
+@group(0) @binding(16) var t0: texture_2d<f32>;
+@group(0) @binding(17) var t1: texture_2d<f32>;
+@group(0) @binding(32) var s0: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VOut {
+  var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); o.uv = uv; return o;
+}
+@fragment fn fs_shared(v: VOut) -> @location(0) vec4<f32> {
+  return vec4<f32>(textureSample(t0, s0, v.uv).rgb, textureSample(t1, s0, v.uv).a);
+}\`;
+      const pCrossOk = H.gpu3dPipelineCreate(92, encPipeline({
+        glslVs: glslTexVs, glslFs: glslCrossFs, wgsl: wgslCross, wgslFs: 'fs_cross',
+        textureBindings: [[0, 1, 'u_t0'], [1, 0, 'u_t1']], streams: texStreams,
+      }));
+      const pSharedOk = H.gpu3dPipelineCreate(93, encPipeline({
+        glslVs: glslTexVs, glslFs: glslCrossFs, wgsl: wgslShared, wgslFs: 'fs_shared',
+        textureBindings: [[0, 0, 'u_t0'], [1, 0, 'u_t1']], streams: texStreams,
+      }));
+      // Draw binds (t0,s0,F32,nearest) + (t1,s1,RGBA8,linear), pipeline pairs (t0,s1) + (t1,s0) -> F32+linear rejected!
+      const crossBad = H.gpu3dPassRun(97, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 92, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 6, 90], [1, 1, GPU3D_TEX_BASE + 1, 91]] }] }));
+      // Draw binds (t0,s0,F32,linear) + (t1,s1,RGBA8,nearest), pipeline pairs (t0,s1) + (t1,s0) -> F32+nearest allowed!
+      const crossGood = H.gpu3dPassRun(97, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 92, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 6, 91], [1, 1, GPU3D_TEX_BASE + 1, 90]] }] }));
+      // Same sslot with conflicting sid rejected; same sslot with identical sid accepted.
+      const dupConflict = H.gpu3dPassRun(98, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 93, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 1, 90], [1, 0, GPU3D_TEX_BASE + 2, 91]] }] }));
+      const dupSame = H.gpu3dPassRun(98, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 93, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 1, 90], [1, 0, GPU3D_TEX_BASE + 2, 90]] }] }));
+
+      // WebGL2 UNPACK_ROW_LENGTH / UNPACK_SKIP_ROWS / UNPACK_SKIP_PIXELS save/zero/restore isolation.
+      let unpackIsolated = true;
+      if (!isWgpu) {
+        const gl = w.document.getElementById('c').getContext('webgl2');
+        const oldRL = gl.getParameter(gl.UNPACK_ROW_LENGTH);
+        const oldSR = gl.getParameter(gl.UNPACK_SKIP_ROWS);
+        const oldSP = gl.getParameter(gl.UNPACK_SKIP_PIXELS);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 4);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 1);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 1);
+        const tcSkip = H.gpu3dTextureCreate(8, 2, 2, 0, false, tb);
+        const keptRL = gl.getParameter(gl.UNPACK_ROW_LENGTH);
+        const keptSR = gl.getParameter(gl.UNPACK_SKIP_ROWS);
+        const keptSP = gl.getParameter(gl.UNPACK_SKIP_PIXELS);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, oldRL);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, oldSR);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, oldSP);
+        const rSkip = H.gpu3dPassRun(99, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 8, 90]] }] }));
+        unpackIsolated = tcSkip === 1 && keptRL === 4 && keptSR === 1 && keptSP === 1 && rSkip === 1;
+      }
+
+      const tBatch = await presentBatch(isWgpu ? [90, 91, 92, 93, 94, 95, 96, 97, 98] : [90, 91, 92, 93, 94, 95, 96, 97, 98, 99]);
+      const pTop = pxAt(tBatch.get(90), W, 32, 12);
+      const pBot = pxAt(tBatch.get(90), W, 32, 52);
+      const pMip = pxAt(tBatch.get(91), W, 32, 32);
+      const pSrgb = pxAt(tBatch.get(92), W, 32, 32);
+      const pSrgbM1 = pxAt(tBatch.get(93), W, 32, 32);
+      const pRg16 = pxAt(tBatch.get(94), W, 32, 32);
+      const pRgba16 = pxAt(tBatch.get(95), W, 32, 32);
+      const pRgba32 = pxAt(tBatch.get(96), W, 32, 32);
+      const pCross = pxAt(tBatch.get(97), W, 32, 32);
+      const pSharedTop = pxAt(tBatch.get(98), W, 32, 12);
+      const pSkipTop = isWgpu ? [255, 0, 0, 255] : pxAt(tBatch.get(99), W, 32, 12);
+      if (!isWgpu) H.gpu3dTextureDestroy(8);
+
+      // Destroy fails closed.
+      H.gpu3dTextureDestroy(1);
+      const r1AfterDel = H.gpu3dPassRun(90, W, Hpx, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 90, vbs: [90], count: 6, inst: 1, textures: [[0, 0, GPU3D_TEX_BASE + 1, 90]] }] }));
+
+      record('gap1b_backend_name_and_textures',
+        bname === expectName && pT0Ok === 1 && pT1Ok === 1 && pCrossOk === 1 && pSharedOk === 1 &&
+        tc1 === 1 && tc2 === 1 && tc3 === 1 && tc4 === 1 && tc5 === 1 &&
+        tc6RejMip === 0 && tc6 === 1 && tcBadLen === 0 && tcBadId === 0 &&
+        r1 === 1 && r1m === 1 && r2 === 1 && r3m === 1 && r4 === 1 && r5 === 1 && r6 === 1 &&
+        r6RejLin === 0 && rBase0Rej === 0 && rOverRej === 0 && r1AfterDel === 0 && twoDIsolated &&
+        crossBad === 0 && crossGood === 1 && dupConflict === 0 && dupSame === 1 && unpackIsolated &&
+        near(pTop, [255, 0, 0, 255], 6) && near(pBot, [0, 0, 255, 255], 6) &&
+        near(pMip, [128, 0, 128, 255], 8) &&
+        pSrgb[0] >= 48 && pSrgb[0] <= 64 &&
+        pSrgbM1[0] >= 118 && pSrgbM1[0] <= 138 &&
+        pRg16[0] >= 120 && pRg16[0] <= 136 && pRg16[1] >= 184 && pRg16[1] <= 198 &&
+        pRgba16[0] >= 58 && pRgba16[0] <= 70 && pRgba16[1] >= 120 && pRgba16[1] <= 136 && pRgba16[2] >= 184 && pRgba16[2] <= 198 &&
+        pRgba32[0] >= 45 && pRgba32[0] <= 58 && pRgba32[1] >= 96 && pRgba32[1] <= 108 && pRgba32[2] >= 146 && pRgba32[2] <= 160 &&
+        pCross[0] >= 45 && pCross[0] <= 58 && pCross[1] >= 96 && pCross[1] <= 108 && pCross[2] >= 146 && pCross[2] <= 160 &&
+        near(pSharedTop, [255, 0, 0, 255], 6) && near(pSkipTop, [255, 0, 0, 255], 6),
+        { bname, expectName, pT0Ok, pT1Ok, pCrossOk, pSharedOk, tc1, tc2, tc3, tc4, tc5, tc6RejMip, tc6, tcBadLen, tcBadId,
+          r1, r1m, r2, r3m, r4, r5, r6, r6RejLin, rBase0Rej, rOverRej, r1AfterDel, twoDIsolated,
+          crossBad, crossGood, dupConflict, dupSame, unpackIsolated,
+          pTop, pBot, pMip, pSrgb, pSrgbM1, pRg16, pRgba16, pRgba32, pCross, pSharedTop, pSkipTop }
+      );
+    }
+
     // ---- Test 10: WebGL2 full GL state preservation (success + fail) & subsequent 2D rendering ----
     if (!isWgpu) {
       const cv = w.document.getElementById('c');
@@ -1933,7 +2163,9 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
 
   async function runWgpuRejectProbeGate() {
     mark('cap-gates:load-probe-true');
-    const f = await loadIframe('/iframe-wrap?INVAR_WEB_BACKEND=webgpu&INVAR_WEBGPU_TIMEOUT_MS=45000&REJECT_PROBE=1');
+    // Share the 2nd WebGPU iframe with the masked float32-filterable check so CI stays within its timeout
+    // without paying for a 3rd cold SwiftShader WebGPU device initialization.
+    const f = await loadIframe('/iframe-wrap?INVAR_WEB_BACKEND=webgpu&INVAR_WEBGPU_TIMEOUT_MS=45000&REJECT_PROBE=1&MASK_F32_FILTER=1');
     const w = f.contentWindow;
     const H = w.__mbhost;
     let capsDuringPending = -1;
@@ -1948,23 +2180,70 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
     });
     await H.renderInitAsync(64, 64, 1);
     const actual = H.backendKind();
-    let check;
+    let rejCheck;
+    let nf32Check;
     if (actual !== 'webgpu') {
-      check = { name: 'wgpu_depth_resolve_cap_reject_stays_zero', ok: false, detail: { actual } };
+      rejCheck = { name: 'wgpu_depth_resolve_cap_reject_stays_zero', ok: false, detail: { actual } };
+      nf32Check = { name: 'wgpu_no_float32_filterable_rgba32f_nearest', ok: false, detail: { actual } };
     } else {
       await waitUntil(() => logs.some((l) => /depth resolve 4x unavailable/i.test(l)), 15000, 15);
       const capsAfter = H.gpu3dCaps();
       const probeIntercepted = !!w.__probeIntercepted;
       const logged = logs.some((l) => /depth resolve 4x unavailable/i.test(l));
-      check = {
+      rejCheck = {
         name: 'wgpu_depth_resolve_cap_reject_stays_zero',
         ok: probeIntercepted && (capsDuringPending & CAP_DEPTH_RESOLVE_4X) === 0 && (capsAfter & CAP_DEPTH_RESOLVE_4X) === 0 && logged,
         detail: { probeIntercepted, capsDuringPending, capsAfter, logged },
       };
+      mark('cap-gates:wgpu_depth_resolve_cap_reject_stays_zero');
+
+      const nf32LogStart = logs.length;
+      const devHasF32 = !!(w.__lastDevice && w.__lastDevice.features && w.__lastDevice.features.has('float32-filterable'));
+      const bname = H.gpu3dBackendName();
+      const fsq = new Float32Array([-1, 1, 0, 0, -1, -1, 0, 1, 1, -1, 1, 1, -1, 1, 0, 0, 1, -1, 1, 1, 1, 1, 1, 0]);
+      H.gpu3dBufferCreate(1, 0, new Uint8Array(fsq.buffer));
+      H.gpu3dSamplerCreate(1, 0, 0, 0, 0, 0); // nearest
+      H.gpu3dSamplerCreate(2, 0, 0, 1, 2, 0); // linear
+      const wgsl = \`
+@group(0) @binding(16) var t0: texture_2d<f32>;
+@group(0) @binding(32) var s0: sampler;
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(@location(0) p: vec2<f32>, @location(1) uv: vec2<f32>) -> VOut {
+  var o: VOut; o.pos = vec4<f32>(p, 0.0, 1.0); o.uv = uv; return o;
+}
+@fragment fn fs_main(v: VOut) -> @location(0) vec4<f32> { return textureSample(t0, s0, v.uv); }\`;
+      const pipeOk = H.gpu3dPipelineCreate(1, encPipeline({
+        wgsl, wgslFs: 'fs_main', textureBindings: [[0, 0, 'u_tex']],
+        streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
+      }));
+      const f32Data = new Float32Array([0.2, 0.4, 0.6, 1.0, 0.2, 0.4, 0.6, 1.0, 0.2, 0.4, 0.6, 1.0, 0.2, 0.4, 0.6, 1.0]);
+      const texOk = H.gpu3dTextureCreate(1, 2, 2, 6, false, new Uint8Array(f32Data.buffer));
+      const linRej = H.gpu3dPassRun(1, 64, 64, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 1, vbs: [1], count: 6, inst: 1, textures: [[0, 0, 20971521, 2]] }] }));
+      const runOk = H.gpu3dPassRun(1, 64, 64, 0, encPass({ clearColor: [0, 0, 0, 1], draws: [{ pipe: 1, vbs: [1], count: 6, inst: 1, textures: [[0, 0, 20971521, 1]] }] }));
+      const inst = new Float64Array(INST);
+      setLayerImage(inst, 0, 0, 64, 64, 1);
+      let out = null;
+      let lastPres = '';
+      const deadline = performance.now() + 15000;
+      while (!out && performance.now() < deadline) {
+        lastPres = String(H.present(inst, 1, 0, 0, 0));
+        if (lastPres !== 'deferred') out = await readCanvas(H, true, 64, 64);
+        if (!out) await new Promise((r) => setTimeout(r, 50));
+      }
+      await new Promise((r) => setTimeout(r, 30));
+      const px = pxAt(out, 64, 32, 32);
+      const nf32Logs = logs.slice(nf32LogStart);
+      const noScopeErr = !nf32Logs.some((l) => /scope error|unfilterable variant error/i.test(l));
+      nf32Check = {
+        name: 'wgpu_no_float32_filterable_rgba32f_nearest',
+        ok: !!w.__f32Masked && !devHasF32 && bname === 'webgpu' && pipeOk === 1 && texOk === 1 && linRej === 0 && runOk === 1 &&
+            noScopeErr && px[0] >= 45 && px[0] <= 58 && px[1] >= 96 && px[1] <= 108 && px[2] >= 146 && px[2] <= 160,
+        detail: { f32Masked: !!w.__f32Masked, devHasF32, bname, pipeOk, texOk, linRej, runOk, noScopeErr, lastPres, gotOut: !!out, backendNow: H.backendKind(), capsNow: H.gpu3dCaps(), px, logs: nf32Logs },
+      };
+      mark('cap-gates:wgpu_no_float32_filterable_rgba32f_nearest');
     }
-    mark('cap-gates:wgpu_depth_resolve_cap_reject_stays_zero');
     f.remove();
-    return check;
+    return { rejCheck, nf32Check };
   }
 
   async function runWebgl2HalfFloatGate() {
@@ -2042,15 +2321,20 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
         let hfCheck;
         try { hfCheck = await runWebgl2HalfFloatGate(); }
         catch (e) { hfCheck = { name: 'webgl2_half_float_only_f16_target', ok: false, detail: { err: String(e && e.stack || e) } }; }
-        // Run the 2nd WebGPU probe-reject iframe after WebGL2 finishes so it overlaps the tail of the main WebGPU suite.
-        let rejCheck;
-        try { rejCheck = await runWgpuRejectProbeGate(); }
-        catch (e) { rejCheck = { name: 'wgpu_depth_resolve_cap_reject_stays_zero', ok: false, detail: { err: String(e && e.stack || e) } }; }
-        return { res, hfCheck, rejCheck };
+        // Run the 2nd WebGPU iframe (probe-reject + masked float32-filterable) after WebGL2 finishes.
+        let rejCheck, nf32Check;
+        try { ({ rejCheck, nf32Check } = await runWgpuRejectProbeGate()); }
+        catch (e) {
+          const err = String(e && e.stack || e);
+          rejCheck = { name: 'wgpu_depth_resolve_cap_reject_stays_zero', ok: false, detail: { err } };
+          nf32Check = { name: 'wgpu_no_float32_filterable_rgba32f_nearest', ok: false, detail: { err } };
+        }
+        return { res, hfCheck, rejCheck, nf32Check };
       })(),
     ]);
     if (wgpuLane.capChecks) capChecks.push(...wgpuLane.capChecks);
     capChecks.push(glLane.rejCheck);
+    capChecks.push(glLane.nf32Check);
     capChecks.push(glLane.hfCheck);
     const results = [
       wgpuLane,

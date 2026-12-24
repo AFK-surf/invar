@@ -321,6 +321,17 @@ extern "C" fn web_mesh_draw_batch(
   n_cmds : Int,
 ) -> Int = "mb_web_mesh_draw_batch"
 extern "C" fn web_gpu3d_caps() -> Int = "mb_web_gpu3d_caps"
+extern "C" fn web_gpu3d_backend_name(out : Ptr, cap : Int) -> Int = "mb_web_gpu3d_backend_name"
+extern "C" fn web_gpu3d_texture_create(
+  id : Int,
+  w : Int,
+  h : Int,
+  fmt : Int,
+  mipmaps : Int,
+  data : Ptr,
+  len : Int,
+) -> Int = "mb_web_gpu3d_texture_create"
+extern "C" fn web_gpu3d_texture_destroy(id : Int) -> Unit = "mb_web_gpu3d_texture_destroy"
 extern "C" fn web_gpu3d_buffer_create(id : Int, usage : Int, data : Ptr, len : Int) -> Int = "mb_web_gpu3d_buffer_create"
 extern "C" fn web_gpu3d_buffer_update(id : Int, offset : Int, data : Ptr, len : Int) -> Int = "mb_web_gpu3d_buffer_update"
 extern "C" fn web_gpu3d_buffer_destroy(id : Int) -> Unit = "mb_web_gpu3d_buffer_destroy"
@@ -1519,6 +1530,34 @@ pub fn install() -> Unit {
       ok
     }),
     batch_group_set=Some(fn(group_id : Int) -> Unit { web_gpu3d_batch_group_set(group_id) }),
+    texture_create=Some(fn(id : Int, w : Int, h : Int, fmt : Int, mipmaps : Bool, data : Bytes) -> Bool {
+      let ok = web_gpu3d_texture_create(
+        id,
+        w,
+        h,
+        fmt,
+        if mipmaps { 1 } else { 0 },
+        bytes_data_ptr(data),
+        data.length(),
+      ) != 0
+      let _ = data.length()
+      ok
+    }),
+    texture_destroy=Some(fn(id : Int) -> Unit {
+      if id > 0 {
+        web_gpu3d_texture_destroy(id)
+      }
+    }),
+    backend_name=Some(fn() -> String {
+      let buf = FixedArray::make(32, 0 as Byte)
+      let n = web_gpu3d_backend_name(array_data_ptr(buf), buf.length())
+      if n <= 0 || n >= buf.length() {
+        return ""
+      }
+      let s = bytes_from_ptr(array_data_ptr(buf), n).to_string()
+      let _ = buf.length()
+      s
+    }),
   )
   hostapi::set_mic_hooks(
     fn(bands : Int) -> Bool { web_mic_start(bands) != 0 },

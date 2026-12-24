@@ -100,9 +100,13 @@ int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, c
 
 int32_t mb_host_gpu3d_set_api(const void *api_ptr);
 int32_t mb_host_gpu3d_caps(void);
+int32_t mb_host_gpu3d_backend_name(char *buf, int32_t cap);
 int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len);
 int32_t mb_host_gpu3d_buffer_update(int32_t id, int64_t offset, const uint8_t *data, int64_t len);
 void mb_host_gpu3d_buffer_destroy(int32_t id);
+int32_t mb_host_gpu3d_texture_create(int32_t id, int32_t w, int32_t h, int32_t fmt, int32_t mipmaps,
+                                     const uint8_t *data, int64_t len);
+void mb_host_gpu3d_texture_destroy(int32_t id);
 int32_t mb_host_gpu3d_sampler_create(int32_t id, int32_t wrap_s, int32_t wrap_t, int32_t mag_f, int32_t min_f,
                                      int32_t cmp_f);
 void mb_host_gpu3d_sampler_destroy(int32_t id);
@@ -865,7 +869,125 @@ static int run_tests(void) {
     free(pr4.p);
   }
 
+  // ---- Gap 1b: backend_name + standalone Gpu3dTexture (5 formats, CPU mipmaps, top-left, destroy/reset) ----
+  {
+    char bname[32] = {0};
+    int32_t bn = mb_host_gpu3d_backend_name(bname, (int32_t)sizeof(bname));
+    CHECK_EQ(bn, 5);
+    CHECK(strcmp(bname, "d3d11") == 0);
+
+    static const char *kTexSampleHlsl =
+        "Texture2D t0 : register(t0); SamplerState s0 : register(s0);\n"
+        "struct VIn { float2 p : ATTR0; float2 uv : ATTR1; };\n"
+        "struct VOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };\n"
+        "VOut vs(VIn v) { VOut o; o.pos = float4(v.p, 0.0, 1.0); o.uv = v.uv; return o; }\n"
+        "float4 fs(VOut v) : SV_Target { return t0.Sample(s0, v.uv); }\n"
+        "float4 fs_m1(VOut v) : SV_Target { return t0.SampleLevel(s0, v.uv, 1.0); }\n";
+
+    auto enc_tex_pipe = [](const char *fs_entry) -> WBuf {
+      WBuf b = {NULL, 0, 0};
+      wstr(&b, ""); wstr(&b, ""); wstr(&b, ""); wstr(&b, ""); wstr(&b, "");
+      w32(&b, 0); // uniforms
+      w32(&b, 1); w32(&b, 0); w32(&b, 0); wstr(&b, "t0");
+      w32(&b, 16); w32(&b, 2);
+      w32(&b, 0); w32(&b, PION_GPU_VF_FLOAT32X2); w32(&b, 0);
+      w32(&b, 1); w32(&b, PION_GPU_VF_FLOAT32X2); w32(&b, 8);
+      w32(&b, MB_GPU3D_FMT_RGBA8_UNORM);
+      w32(&b, 0); w32(&b, 1);
+      w32(&b, PION_GPU_TOPO_TRIANGLES); w32(&b, PION_GPU_CULL_NONE); w32(&b, PION_GPU_FRONT_CCW);
+      w32(&b, 0); w32(&b, 0); w32(&b, PION_GPU_CMP_ALWAYS);
+      w32(&b, 0);
+      w32(&b, PION_GPU_BLEND_ONE); w32(&b, PION_GPU_BLEND_ZERO); w32(&b, PION_GPU_OP_ADD);
+      w32(&b, PION_GPU_BLEND_ONE); w32(&b, PION_GPU_BLEND_ZERO); w32(&b, PION_GPU_OP_ADD);
+      w32(&b, 0); wf32(&b, 0.0f); wf32(&b, 0.0f);
+      w32(&b, 1); w32(&b, 16); w32(&b, 0); w32(&b, 0); w32(&b, 0);
+      wstr(&b, kTexSampleHlsl); wstr(&b, "vs"); wstr(&b, fs_entry);
+      return b;
+    };
+    WBuf pt0 = enc_tex_pipe("fs");
+    WBuf pt1 = enc_tex_pipe("fs_m1");
+    CHECK_EQ(mb_host_gpu3d_pipeline_create(70, pt0.p, (int64_t)pt0.n), 1);
+    CHECK_EQ(mb_host_gpu3d_pipeline_create(71, pt1.p, (int64_t)pt1.n), 1);
+    free(pt0.p); free(pt1.p);
+
+    float fsq[24] = {
+        -1.0f,  1.0f, 0.0f, 0.0f,  -1.0f, -1.0f, 0.0f, 1.0f,   1.0f, -1.0f, 1.0f, 1.0f,
+        -1.0f,  1.0f, 0.0f, 0.0f,   1.0f, -1.0f, 1.0f, 1.0f,   1.0f,  1.0f, 1.0f, 0.0f,
+    };
+    CHECK_EQ(mb_host_gpu3d_buffer_create(70, PION_GPU_BUF_VERTEX, (const uint8_t *)fsq, sizeof(fsq)), 1);
+    CHECK_EQ(mb_host_gpu3d_sampler_create(70, 0, 0, 0, 0, 0), 1); // nearest
+    CHECK_EQ(mb_host_gpu3d_sampler_create(71, 0, 0, 1, 2, 0), 1); // linear + mip linear
+
+    uint8_t tb[16] = {255, 0, 0, 255,  255, 0, 0, 255,  0, 0, 255, 255,  0, 0, 255, 255};
+    CHECK_EQ(mb_host_gpu3d_texture_create(1, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM, 1, tb, sizeof(tb)), 1);
+    uint8_t srgb_gray[16] = {128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255};
+    CHECK_EQ(mb_host_gpu3d_texture_create(2, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM_SRGB, 0, srgb_gray, sizeof(srgb_gray)), 1);
+    uint8_t srgb_half[16] = {255, 0, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255};
+    CHECK_EQ(mb_host_gpu3d_texture_create(3, 2, 2, MB_GPU3D_FMT_RGBA8_UNORM_SRGB, 1, srgb_half, sizeof(srgb_half)), 1);
+    uint16_t h025 = mb_gpu3d_f32_to_f16(0.25f), h05 = mb_gpu3d_f32_to_f16(0.5f);
+    uint16_t h075 = mb_gpu3d_f32_to_f16(0.75f), h1 = mb_gpu3d_f32_to_f16(1.0f);
+    uint16_t rg[8] = {h05, h075, h05, h075, h05, h075, h05, h075};
+    CHECK_EQ(mb_host_gpu3d_texture_create(4, 2, 2, MB_GPU3D_FMT_RG16_FLOAT, 1, (const uint8_t *)rg, sizeof(rg)), 1);
+    uint16_t f16[16] = {h025, h05, h075, h1, h025, h05, h075, h1, h025, h05, h075, h1, h025, h05, h075, h1};
+    CHECK_EQ(mb_host_gpu3d_texture_create(5, 2, 2, MB_GPU3D_FMT_RGBA16_FLOAT, 1, (const uint8_t *)f16, sizeof(f16)), 1);
+    float f32[16] = {0.2f, 0.4f, 0.6f, 1.0f, 0.2f, 0.4f, 0.6f, 1.0f,
+                     0.2f, 0.4f, 0.6f, 1.0f, 0.2f, 0.4f, 0.6f, 1.0f};
+    CHECK_EQ(mb_host_gpu3d_texture_create(6, 2, 2, MB_GPU3D_FMT_RGBA32_FLOAT, 1, (const uint8_t *)f32, sizeof(f32)), 0);
+    CHECK_EQ(mb_host_gpu3d_texture_create(6, 2, 2, MB_GPU3D_FMT_RGBA32_FLOAT, 0, (const uint8_t *)f32, sizeof(f32)), 1);
+
+    int32_t lc[5] = {0};
+    mb_host_gpu3d_live_counts(lc);
+    CHECK_EQ(lc[4], 6);
+
+    const float bg0[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    int32_t vb70[1] = {70};
+    uint8_t out32[32 * 32 * 4];
+    auto draw_and_read = [&](int32_t pipe_id, int32_t tid, int32_t samp_id) -> int {
+      WBuf pr = encode_pass_1draw(32, 32, 1, bg0, 0, 1.0f, pipe_id, 1, vb70, 6, 1, 0, tid, samp_id);
+      int ok = mb_host_gpu3d_pass_run(70, 32, 32, 0, pr.p, (int64_t)pr.n);
+      free(pr.p);
+      if (!ok) return 0;
+      return mb_host_layer_read_rgba(70, out32, (int32_t)sizeof(out32)) == (int32_t)sizeof(out32);
+    };
+
+    CHECK_EQ(draw_and_read(70, MB_GPU3D_TEX_BASE + 1, 70), 1);
+    CHECK(out32[(4 * 32 + 16) * 4 + 0] >= 250 && out32[(4 * 32 + 16) * 4 + 2] <= 5);
+    CHECK(out32[(28 * 32 + 16) * 4 + 2] >= 250 && out32[(28 * 32 + 16) * 4 + 0] <= 5);
+    CHECK_EQ(draw_and_read(71, MB_GPU3D_TEX_BASE + 1, 71), 1);
+    CHECK(out32[(16 * 32 + 16) * 4 + 0] >= 122 && out32[(16 * 32 + 16) * 4 + 0] <= 133);
+    CHECK_EQ(draw_and_read(70, MB_GPU3D_TEX_BASE + 2, 70), 1);
+    CHECK(out32[(16 * 32 + 16) * 4 + 0] >= 48 && out32[(16 * 32 + 16) * 4 + 0] <= 62);
+    CHECK_EQ(draw_and_read(71, MB_GPU3D_TEX_BASE + 3, 71), 1);
+    CHECK(out32[(16 * 32 + 16) * 4 + 0] >= 120 && out32[(16 * 32 + 16) * 4 + 0] <= 136);
+    CHECK_EQ(draw_and_read(70, MB_GPU3D_TEX_BASE + 4, 71), 1);
+    CHECK(out32[(16 * 32 + 16) * 4 + 0] >= 122 && out32[(16 * 32 + 16) * 4 + 0] <= 133);
+    CHECK(out32[(16 * 32 + 16) * 4 + 1] >= 186 && out32[(16 * 32 + 16) * 4 + 1] <= 196);
+    CHECK_EQ(draw_and_read(70, MB_GPU3D_TEX_BASE + 5, 71), 1);
+    CHECK(out32[(16 * 32 + 16) * 4 + 0] >= 59 && out32[(16 * 32 + 16) * 4 + 0] <= 69);
+    CHECK(out32[(16 * 32 + 16) * 4 + 1] >= 122 && out32[(16 * 32 + 16) * 4 + 1] <= 133);
+    CHECK(out32[(16 * 32 + 16) * 4 + 2] >= 186 && out32[(16 * 32 + 16) * 4 + 2] <= 196);
+    CHECK_EQ(draw_and_read(70, MB_GPU3D_TEX_BASE + 6, 70), 1);
+    CHECK(out32[(16 * 32 + 16) * 4 + 0] >= 46 && out32[(16 * 32 + 16) * 4 + 0] <= 56);
+    CHECK(out32[(16 * 32 + 16) * 4 + 1] >= 97 && out32[(16 * 32 + 16) * 4 + 1] <= 107);
+    CHECK(out32[(16 * 32 + 16) * 4 + 2] >= 148 && out32[(16 * 32 + 16) * 4 + 2] <= 158);
+    // Linear sampler on RGBA32_FLOAT rejected.
+    CHECK_EQ(draw_and_read(70, MB_GPU3D_TEX_BASE + 6, 71), 0);
+    // Out-of-range GPU3D_TEX_BASE rejected.
+    CHECK_EQ(draw_and_read(70, MB_GPU3D_TEX_BASE, 70), 0);
+    CHECK_EQ(draw_and_read(70, MB_GPU3D_TEX_BASE + MB_GPU3D_TEX_MAX_ID + 1, 70), 0);
+    // Destroy fails closed.
+    mb_host_gpu3d_texture_destroy(1);
+    mb_host_gpu3d_live_counts(lc);
+    CHECK_EQ(lc[4], 5);
+    CHECK_EQ(draw_and_read(70, MB_GPU3D_TEX_BASE + 1, 70), 0);
+  }
+
   mb_host_gpu3d_reset();
+  {
+    int32_t lc[5] = {-1, -1, -1, -1, -1};
+    mb_host_gpu3d_live_counts(lc);
+    CHECK_EQ(lc[4], 0);
+  }
   if (g_failed) {
     fprintf(stderr, "win_gpu3d_test: %d of %d checks FAILED\n", g_failed, g_checks);
     return 1;

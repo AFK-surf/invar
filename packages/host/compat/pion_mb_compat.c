@@ -2266,6 +2266,16 @@ void mb_backdrop_warp_close(int32_t handle) { (void)handle; }
 #if !defined(__APPLE__) && !defined(_WIN32)
 int32_t mb_host_gpu3d_set_api(const void *api_ptr) { (void)api_ptr; return 0; }
 int32_t mb_host_gpu3d_caps(void) { return 0; }
+int32_t mb_host_gpu3d_backend_name(char *buf, int32_t cap) {
+  (void)buf; (void)cap;
+  return 0;
+}
+int32_t mb_host_gpu3d_texture_create(int32_t id, int32_t w, int32_t h, int32_t fmt, int32_t mipmaps,
+                                     const uint8_t *data, int64_t len) {
+  (void)id; (void)w; (void)h; (void)fmt; (void)mipmaps; (void)data; (void)len;
+  return 0;
+}
+void mb_host_gpu3d_texture_destroy(int32_t id) { (void)id; }
 int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len) {
   (void)id; (void)usage; (void)data; (void)len;
   return 0;

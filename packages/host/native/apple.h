@@ -147,6 +147,7 @@ int mb_stream_grab(int sid, mb_stream_grabbed_fn done, void *arg);
 // offscreen physical-pixel tile layers (apple_render.m): an instance's image MB_LAYER_TEX + id is layer `id`
 #define MB_LAYER_TEX 12582912
 #define MB_LAYER_DEPTH_TEX 16777216
+#define MB_GPU3D_TEX_BASE 20971520
 int32_t mb_host_layer_supported(void);
 int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, double scale, const float *inst, int32_t count);
 void mb_host_layer_destroy(int32_t layer_id);
@@ -169,9 +170,13 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t
                                 const float *cmds, int32_t n_cmds);
 int32_t mb_host_gpu3d_set_api(const void *api_ptr);
 int32_t mb_host_gpu3d_caps(void);
+int32_t mb_host_gpu3d_backend_name(char *buf, int32_t cap);
 int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len);
 int32_t mb_host_gpu3d_buffer_update(int32_t id, int64_t offset, const uint8_t *data, int64_t len);
 void mb_host_gpu3d_buffer_destroy(int32_t id);
+int32_t mb_host_gpu3d_texture_create(int32_t id, int32_t w, int32_t h, int32_t fmt, int32_t mipmaps,
+                                     const uint8_t *data, int64_t len);
+void mb_host_gpu3d_texture_destroy(int32_t id);
 int32_t mb_host_gpu3d_sampler_create(int32_t id, int32_t wrap_s, int32_t wrap_t, int32_t mag_f, int32_t min_f,
                                      int32_t cmp_f);
 void mb_host_gpu3d_sampler_destroy(int32_t id);
