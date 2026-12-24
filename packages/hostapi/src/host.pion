@@ -42,6 +42,7 @@ pub fn NativeHandle::as_ptr(self : NativeHandle) -> Ptr {
 pub struct Host {
   pub mut set_window_zoom : (Double) -> Unit
   pub mut set_window_key : ((Int, Int, Int) -> Int) -> Unit
+  pub mut set_key_physical : ((Int, Int, Int, Int, Int, Int, Int, String) -> Unit) -> Unit
   pub mut set_pinch : ((Int, Int, Double, Double, Double, Int) -> Bool) -> Unit
   pub mut wheel_kept : (Bool) -> Unit
   pub mut menu_kept : (Bool) -> Unit
@@ -492,6 +493,7 @@ pub fn Host::noop() -> Host {
   Host::{
     set_window_zoom: local_unit_double,
     set_window_key: fn(_) { () },
+    set_key_physical: fn(_) { () },
     set_pinch: fn(_) { () },
     wheel_kept: local_unit_bool,
     menu_kept: local_unit_bool,
@@ -1580,6 +1582,34 @@ pub fn set_window_zoom(zoom : Double) -> Unit {
 pub fn set_window_key(f : (Int, Int, Int) -> Int) -> Unit {
   (current.v.set_window_key)(f)
 }
+
+///|
+/// The keys as the keyboard has them, told only while key_catch_mode has key_catch_physical: `(wid, flags, scan, native,
+/// mods, plain, ch, names)`. `flags`: key_physical_* with the host's kind (key_physical_mac ...) over the low byte.
+/// `scan`: the keyboard's own code of the key (macOS its virtual key code, which is the key's place; Windows the scan
+/// code, 0xE000 with an extended one's; Linux and Android evdev's; iOS the HID usage), -1 none. `native`: the
+/// system's own virtual code, 0 none. `mods`: Shift 1, Ctrl 2, Alt 4, ⌘ or Win 8, Caps Lock on 16, Num Lock on 32.
+/// `plain`: the character the key types in the layout in use with nothing held, 0 none. `ch`: what it types now, 0
+/// none, -1 a dead key, -2 AltGr itself. `names`: the browser's `code` and `key` on two lines (`scan` then its
+/// `location`), "" elsewhere.
+pub fn set_key_physical(f : (Int, Int, Int, Int, Int, Int, Int, String) -> Unit) -> Unit {
+  (current.v.set_key_physical)(f)
+}
+
+///|
+pub let key_physical_down : Int = 1
+pub let key_physical_repeat : Int = 2
+pub let key_physical_composing : Int = 4
+/// Every key held is let go of (the window lost the keyboard).
+pub let key_physical_all_up : Int = 8
+/// A release nobody was told of, made up by the host.
+pub let key_physical_made_up : Int = 16
+pub let key_physical_mac : Int = 0x100
+pub let key_physical_windows : Int = 0x200
+pub let key_physical_linux : Int = 0x300
+pub let key_physical_ios : Int = 0x400
+pub let key_physical_android : Int = 0x500
+pub let key_physical_web : Int = 0x600
 
 ///|
 /// A staged pinch gesture at `(wx, wy)` in the window (`phase`: 1 Began, 2 Changed, 3 Ended, 4 Cancelled;

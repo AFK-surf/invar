@@ -4,10 +4,16 @@
 // before its keys (its area, ime_active, marked_len, mods_of, schedule above).
 
 #include "linux_keep_awake_bus.h"
+#include "key_physical.h"
 
 // ---- a key catcher (@hostapi.key_catch) ----
 
-void mb_host_key_catch(int32_t on) { ws->key_catching = on != 0; }
+void mb_host_key_catch(int32_t on) {
+  ws->key_catching = (on & ~MB_KEY_CATCH_PHYSICAL) != 0;
+  ws->key_physical = (on & MB_KEY_CATCH_PHYSICAL) != 0;
+  // (the app let go of what its catcher held as the keyboard left it)
+  if (!ws->key_physical) mb_non_mod_keys_clear(&ws->phys_told);
+}
 
 // The framework's code of a named key (packages/ui/src/desktop.pion), 0 for another.
 static int named_key(guint keyval) {

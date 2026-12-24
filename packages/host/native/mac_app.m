@@ -95,6 +95,7 @@ static int go_back(int wid);
 @property(nonatomic) int32_t imeFieldSession;
 @property(nonatomic) BOOL imeFocusRecoveryPending;
 @property(nonatomic) int keyCatching;
+@property(nonatomic) BOOL keyPhysical;  // that catcher asks for the keys as the keyboard has them (mac_key_physical.h)
 @property(nonatomic) BOOL pasteTakesHtml;  // the field focused is a document's whose paste takes HTML (mb_host_ime_action)
 @property(nonatomic) NSRect caretRect;
 @property(nonatomic, copy) NSString *mirror;  // the field's text, for the input method
@@ -323,6 +324,7 @@ static NSView *the_box;
 @property(nonatomic, strong) NSColor *savedBgColor;
 // Hardware keyCode -> exact framework key code dispatched to mb_cb.key on keyDown (paired for MB_OUTSIDE_KEY_UP).
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *heldKeys;
+@property(nonatomic, strong) NSMutableOrderedSet<NSNumber *> *physHeld;  // the keys told down, as pressed (mac_key_physical.h)
 // Tracks whether MB_OUTSIDE_SPACE=1 was delivered to this surface so keyUp pairs
 // back to the exact originating surface even if firstResponder moved within the same window.
 @property(nonatomic) BOOL spaceHeld;
@@ -793,7 +795,10 @@ static int32_t mac_held_take(MBWinSlot *slot, unsigned short kc) {
   [slot.heldKeys removeObjectForKey:@(kc)];
   return n.intValue;
 }
+#include "mac_key_physical.h"
+
 static void mac_held_release_all(MBWinSlot *slot) {
+  mac_phys_all_up(slot);
   if (!slot || !slot.heldKeys.count) return;
   NSArray<NSNumber *> *codes = [slot.heldKeys.allValues copy];
   [slot.heldKeys removeAllObjects];
@@ -1212,6 +1217,7 @@ void mb_host_set_window_zoom(double zoom) {
 }
 
 void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
+void mb_host_set_key_physical(mb_key_physical_fn f) { key_physical = f; }
 void mb_host_set_pinch(mb_pinch_fn f) { pinch_cb = f; }
 
 static MBPinchEmit mac_pinch_emit(int wid) {
@@ -2817,6 +2823,7 @@ static NSCursor *cursor_of(int kind) {
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+  mac_phys_flags(self, win_slot_of(wid), e);
   // (this view's window's, as its keys are: one that has closed, dropped, late_event.h)
   mb_cb.key(wid, 0, mods);
 }
@@ -3009,6 +3016,7 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
                          (uint32_t)e.keyCode);
     (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
   }
+  mac_phys_down(self, cur_key_down_slot, e);
   [self handleKeyDown:e];
   key_down_offered = prevOffered;
   cur_key_down_active = prevActive;
@@ -3436,6 +3444,8 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin) {
   for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
     mb_non_mod_keys_up(&slot->physNonModKeys, (uint32_t)e.keyCode);
     if (!slot.view) return;
+    mac_phys_up(slot, e);
+    if (win_slots[k] != slot || !slot.view) return;
     BOOL hasSpace = (e.keyCode == 49 && slot.spaceHeld);
     int32_t code = mac_held_take(slot, e.keyCode);
     if (!hasSpace && !code) return;

@@ -39,8 +39,40 @@ final class Device {
     /** What a picture on the clipboard is (device.mbt's clip_*). */
     static final int NONE = 0, PNG = 1, TOO_LARGE = 2, UNREADABLE = 3;
 
-    static void keyCatch(boolean on) {
-        catching = on;
+    /** That catcher asks for a keyboard's keys as the keyboard has them (native key_physical.h; MBView.tellPhysical). */
+    static volatile boolean physical;
+
+    /** key_physical.h's MB_KEY_CATCH_PHYSICAL, over the mode itself. */
+    private static final int CATCH_PHYSICAL = 4;
+
+    static void keyCatch(int mode) {
+        catching = (mode & ~CATCH_PHYSICAL) != 0;
+        physical = (mode & CATCH_PHYSICAL) != 0;
+    }
+
+    /** key_physical.h's flags. */
+    static final int PHYS_DOWN = 1, PHYS_REPEAT = 2, PHYS_COMPOSING = 4, PHYS_ALL_UP = 8;
+
+    /** What a keyboard's key types with `meta` held: 0 nothing, -1 a dead key. */
+    private static int typed(KeyEvent e, int meta) {
+        int c = e.getUnicodeChar(meta);
+        return (c & android.view.KeyCharacterMap.COMBINING_ACCENT) != 0 ? -1 : c < 32 || c == 127 ? 0 : c;
+    }
+
+    /** A keyboard's key as native keyPhysical is told it: scan (evdev's code; -1 none), Android's key code, the
+     * modifiers (keyMods', Caps Lock 16 and Num Lock 32 lit), what it types with nothing held, and now (with Ctrl,
+     * which types nothing, what it does without). */
+    static int[] physicalKey(KeyEvent e) {
+        int meta = e.getMetaState();
+        int plain = typed(e, 0);
+        int typing = meta & ~(KeyEvent.META_CTRL_MASK | KeyEvent.META_META_MASK);
+        return new int[] {
+                e.getScanCode() != 0 ? e.getScanCode() : -1,
+                e.getKeyCode(),
+                keyMods(e) | (e.isCapsLockOn() ? 16 : 0) | (e.isNumLockOn() ? 32 : 0),
+                Math.max(plain, 0),
+                typed(e, typing),
+        };
     }
 
     /** The soft keyboard over the view's foot, in points (MainActivity's keyboardAt). */

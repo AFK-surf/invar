@@ -99,6 +99,7 @@ pub struct DocModel {
   pub copy_text : Option[(DocSelection) -> (String, String)]
   /// Optional pre-hook before default key handling (e.g. `Shift+Enter`, code-block `Enter`,
   /// `Cmd+Enter`, `Cmd+B`, `Cmd+Z`, `Tab`). Return `true` to consume the key.
+  /// `false` for one it acted on hands it on: to the surface's own keys, then to `set_window_key_left_handler`.
   pub on_key : Option[(Int, Int) -> Bool]
   /// Optional reveal hook called when editing or navigation targets a virtualized block not currently mounted.
   pub on_reveal : Option[(String) -> Unit]

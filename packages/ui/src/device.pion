@@ -331,6 +331,7 @@ struct FakeDevice {
   mut copy_shown : Bool
   mut ime_inset : Double
   mut key_catch : Bool
+  mut key_catch_physical : Bool
   mut ime_action : Int
   mut ime_let_go : Int
   mut ime_field_session : Int
@@ -361,6 +362,7 @@ fn FakeDevice::new(copy_shown : Bool) -> FakeDevice {
     copy_shown: copy_shown,
     ime_inset: 0.0,
     key_catch: false,
+    key_catch_physical: false,
     ime_action: 0,
     ime_let_go: 0,
     ime_field_session: 0,
@@ -816,6 +818,9 @@ struct Catcher {
   mut paste_told : Option[(String) -> Unit]
   mut catch_close : Bool
   held : collections::OrderedMap[Int, (String, String)]
+  // the keys as the keyboard has them, where asked for (key_physical.pion), and those down, in the order pressed
+  mut physical : Option[(KeyPhysical) -> Unit]
+  physical_held : Array[PhysHeld]
 }
 
 ///|
@@ -844,6 +849,8 @@ fn Ctx::catcher_of(self : Ctx, id : Int) -> Catcher {
         paste_told: Option::None,
         catch_close: false,
         held: collections::ordered_map_new(),
+        physical: Option::None,
+        physical_held: [],
       }
       self.dev.catchers.set(id, st)
       self.typed_in_put(id)
@@ -1058,7 +1065,7 @@ fn Catcher::up(self : Catcher, code : Int, mods : Int) -> Bool {
 /// in the same frame or unmounting `st` never loses or mis-targets the release), then emits
 /// `KeyIn::Key(false, key, dom_code, 0)` immediately when outside `building.v` or via `after_frame`.
 fn catcher_release_safe(st : Catcher) -> Unit {
-  if st.held.is_empty() {
+  if st.held.is_empty() && st.physical_held.is_empty() {
     return
   }
   let entries : Array[(String, String)] = []
@@ -1066,6 +1073,7 @@ fn catcher_release_safe(st : Catcher) -> Unit {
   st.held.clear()
   let cb = st.told
   let emit = fn() {
+    physical_release(st)
     for pair in entries {
       let ev = KeyIn::Key(false, pair.0, pair.1, 0)
       match cb {
@@ -1130,7 +1138,7 @@ fn catcher_commit_composing(c : Ctx) -> Unit {
 fn catcher_release_unfocused(c : Ctx, focus : Int) -> Unit {
   let to_release : Array[Catcher] = []
   c.dev.catchers.each(fn(id, st) {
-    if id != focus && !st.held.is_empty() {
+    if id != focus && !(st.held.is_empty() && st.physical_held.is_empty()) {
       to_release.push(st)
     }
   })

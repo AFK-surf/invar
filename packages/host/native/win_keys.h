@@ -4,12 +4,18 @@
 
 #include "win_altgr.h"
 #include "win_key_codes.h"
+#include "win_key_physical.h"
 
 #ifndef KEYS_CATCHING
 static int key_catching;
 #define KEYS_CATCHING(h) ((void)(h), key_catching)
 #define KEYS_SET_CATCHING(on) (key_catching = (on) != 0)
 #endif
+// Whether that catcher asks for the keys as the keyboard has them (win_key_physical.h)
+#ifndef KEYS_PHYSICAL
+#define KEYS_PHYSICAL(h) ((void)(h), 0)
+#endif
+static HWND catch_win_hwnd[3];  // the window each Win key went down in (by its bit)
 static HHOOK catch_hook;
 static int catch_win_held;
 static unsigned char catch_pressed[256];
@@ -57,6 +63,23 @@ static HWND catch_window(void) {
 }
 static int catch_canvas(void) { return catch_window() != NULL; }
 
+// A key kept from the shell, told `target` as its message would have been (WM_MB_CAUGHT_PHYS): the modifiers held where a
+// message counts repeats.
+static void catch_physical(HWND target, const KBDLLHOOKSTRUCT *key, int down, int mods) {
+#ifdef WM_MB_CAUGHT_KEY_UP
+  if (!target || !KEYS_PHYSICAL(target)) return;
+  uint32_t lp = (uint32_t)(mods & 0xF) | ((key->scanCode & 0xFFu) << 16) | ((key->flags & LLKHF_EXTENDED) ? 1u << 24 : 0) |
+                (down ? 0 : 3u << 30);
+  PostMessageW(target, WM_MB_CAUGHT_PHYS, (WPARAM)key->vkCode, (LPARAM)(LONG)lp);
+#else
+  (void)target, (void)key, (void)down, (void)mods;
+#endif
+}
+static int catch_mods_held(void) {
+  return (catch_win_held ? 8 : 0) | (GetAsyncKeyState(VK_SHIFT) < 0 ? 1 : 0) | (GetAsyncKeyState(VK_CONTROL) < 0 ? 2 : 0) |
+         (GetAsyncKeyState(VK_MENU) < 0 ? 4 : 0);
+}
+
 static LRESULT CALLBACK catch_keyboard(int n, WPARAM kind, LPARAM data) {
   if (n != HC_ACTION) return CallNextHookEx(catch_hook, n, kind, data);
   const KBDLLHOOKSTRUCT *key = (const KBDLLHOOKSTRUCT *)data;
@@ -67,6 +90,8 @@ static LRESULT CALLBACK catch_keyboard(int n, WPARAM kind, LPARAM data) {
   int win = vk == VK_LWIN ? 1 : vk == VK_RWIN ? 2 : 0;
   if (win && up && (catch_win_held & win)) {
     catch_win_held &= ~win;
+    catch_physical(catch_win_hwnd[win], key, 0, catch_mods_held());
+    catch_win_hwnd[win] = NULL;
     return 1;
   }
   if (vk < 256 && up && catch_pressed[vk]) {
@@ -77,8 +102,8 @@ static LRESULT CALLBACK catch_keyboard(int n, WPARAM kind, LPARAM data) {
     catch_pressed_hwnd[vk] = NULL;
 #ifdef WM_MB_CAUGHT_KEY_UP
     if (code && target) {
-      int mods = (catch_win_held ? 8 : 0) | (GetAsyncKeyState(VK_SHIFT) < 0 ? 1 : 0) |
-                 (GetAsyncKeyState(VK_CONTROL) < 0 ? 2 : 0) | (GetAsyncKeyState(VK_MENU) < 0 ? 4 : 0);
+      int mods = catch_mods_held();
+      catch_physical(target, key, 0, mods);
       PostMessageW(target, WM_MB_CAUGHT_KEY_UP, (WPARAM)code, (LPARAM)mods);
     }
 #else
@@ -90,6 +115,8 @@ static LRESULT CALLBACK catch_keyboard(int n, WPARAM kind, LPARAM data) {
   if (!catch_canvas()) return CallNextHookEx(catch_hook, n, kind, data);
   if (win && down) {
     catch_win_held |= win;
+    catch_win_hwnd[win] = catch_window();
+    catch_physical(catch_win_hwnd[win], key, 1, catch_mods_held());
     return 1;
   }
   if (down && catch_win_held) {
@@ -99,6 +126,7 @@ static LRESULT CALLBACK catch_keyboard(int n, WPARAM kind, LPARAM data) {
                (GetAsyncKeyState(VK_MENU) < 0 ? 4 : 0);
     int code = catch_code(vk, mods, 0);
     HWND target = catch_window();
+    if (code) catch_physical(target, key, 1, mods);
     if (code && target && PostMessageW(target, WM_MB_CAUGHT_KEY, (WPARAM)code, (LPARAM)mods)) {
       if (vk < 256) {
         catch_pressed[vk] = 1;
@@ -120,6 +148,7 @@ static void catch_keys_focus(int focused) {
     if (catch_hook) UnhookWindowsHookEx(catch_hook);
     catch_hook = NULL;
     catch_win_held = 0;
+    memset(catch_win_hwnd, 0, sizeof catch_win_hwnd);
     memset(catch_pressed, 0, sizeof catch_pressed);
     memset(catch_pressed_code, 0, sizeof catch_pressed_code);
     memset(catch_pressed_hwnd, 0, sizeof catch_pressed_hwnd);

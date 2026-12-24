@@ -1350,6 +1350,20 @@ export function attachHostBridge(rt, perfHooks = {}) {
         markStopped(new Error("host stopped during startup"));
       } else {
         attachDesktopListeners();
+        if (H && typeof H.setKeyPhysical === "function") {
+          H.setKeyPhysical((flags, location, keyCode, mods, code, key) => {
+            const exp = wasm();
+            if (!exp || !exp.web_key_physical) return;
+            const cptr = enter(rt.mkCStr, rt, [`${code}\n${key}`]);
+            if (dead) return;
+            try {
+              exp.web_key_physical(curWid(), flags | 0, location | 0, keyCode | 0, mods | 0, cptr);
+            } finally {
+              if (!dead) rt.rawFree(Number(cptr));
+            }
+            if (!dead) H.requestFrame();
+          });
+        }
         if (H && typeof H.setIdlePrewarm === "function") {
           const rawExp = rt.getExports();
           if (rawExp && typeof rawExp.web_idle_prewarm === "function") {
@@ -3082,7 +3096,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     mb_web_key_catch(on) {
       const H = host();
-      if (H && H.keyCatch) H.keyCatch(!!on);
+      if (H && H.keyCatch) H.keyCatch(on | 0);
     },
     mb_web_ime_inset() {
       const H = host();

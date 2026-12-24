@@ -3334,13 +3334,18 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
   let focus = if held { 0 } else { raw }
   // a key catcher's focus (device.pion): the host told so before its input method is, with no text (1: normal, 2: also keeps ⌘W)
   let catch_mode = match self.dev.catchers.get(focus) {
-    Option::Some(st) => if st.catch_close { 2 } else { 1 }
+    Option::Some(st) =>
+    (if st.catch_close { 2 } else { 1 }) | (if st.physical is Some(_) { hostapi::key_catch_physical } else { 0 })
     Option::None => 0
   }
   let was_mode = if self.ime_sig.starts_with("catch2 ") {
     2
   } else if self.ime_sig.starts_with("catch ") {
     1
+  } else if self.ime_sig.starts_with("catch6 ") {
+    2 | hostapi::key_catch_physical
+  } else if self.ime_sig.starts_with("catch5 ") {
+    1 | hostapi::key_catch_physical
   } else {
     0
   }
@@ -3381,7 +3386,7 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
       h_ime_field_session(next_sess)
     }
     let (x, y, h) = self.catcher_ime_place(collections::opt_unwrap(self.dev.catchers.get(focus)))
-    let tag = if catch_mode == 2 { "catch2" } else { "catch" }
+    let tag = if catch_mode == 1 { "catch" } else { "catch\{catch_mode}" }
     let sig = "\{tag} \{focus} \{x.to_string()} \{y.to_string()} \{h.to_string()} \{window_zoom_drawn.v.to_string()}"
     if sig != self.ime_sig || need_new_epoch || action_changed {
       self.ime_sig = sig
