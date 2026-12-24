@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// scripts/ci-restore-caches with a stand-in for actions/cache/restore, in a directory laid out like a runner's.
+// scripts/ci-caches with stand-ins for actions/cache/restore and /save, in a directory laid out like a runner's.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const action = path.join(import.meta.dirname, "ci-restore-caches", "index.js");
+const actions = path.join(import.meta.dirname, "ci-caches");
 
 // Unpacks what the key says relative to its workspace, as tar does with a cache's ../../_temp/... names.
 const standIn = `
@@ -53,7 +53,7 @@ function run(keys, { seconds = 30, installed = true } = {}) {
     const caches = keys.map((key, i) => ({ id: `c${i}`, path: [path.join(temp, "cas")], key, "restore-keys": ["x-", "y-"] }));
     const output = path.join(work, "output");
     const started = Date.now();
-    const ran = spawnSync(process.execPath, [action], {
+    const ran = spawnSync(process.execPath, [path.join(actions, "restore/index.js")], {
       env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_WORKSPACE: workspace, RUNNER_TEMP: temp, INPUT_CACHES: JSON.stringify(caches), INPUT_SECONDS: String(seconds) },
       encoding: "utf8",
     });
@@ -108,4 +108,57 @@ r = run(["full"], { installed: false });
 assert.deepEqual([r.files, r.matched, r.exact], [{}, { c0: "" }, { c0: false }]);
 assert.match(r.log, /::warning title=No caches restored/);
 
-console.log("ci-restore-caches: ok");
+// Saving: what is to be saved and the key go on as they are; one cut off or failed says so and fails its step.
+const saver = `
+const { INPUT_KEY: key, INPUT_PATH: paths } = process.env;
+if (process.env.INPUT_SECONDS) throw new Error("the action's own input leaked");
+if (key === "hang") {
+  require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit" });
+  setTimeout(() => {}, 60000);
+} else if (key === "crash") process.exitCode = 1;
+else console.log("saved " + JSON.stringify([key, paths]));
+`;
+
+function save(key, { seconds = 30, installed = true } = {}) {
+  const work = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "save-cache-test-")));
+  try {
+    const script = path.join(work, "_actions/actions/cache/0123/dist/save-only/index.js");
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    if (installed) fs.writeFileSync(script, saver);
+    const started = Date.now();
+    const ran = spawnSync(process.execPath, [path.join(actions, "save/index.js")], {
+      env: { ...process.env, RUNNER_TEMP: path.join(work, "_temp"), INPUT_KEY: key, INPUT_PATH: "a\nb", INPUT_SECONDS: String(seconds) },
+      encoding: "utf8",
+    });
+    return { status: ran.status, log: ran.stdout + ran.stderr, seconds: (Date.now() - started) / 1000 };
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+r = save("k");
+assert.deepEqual([r.status, r.log], [0, '[save] saved ["k","a\\nb"]\n']);
+r = save("hang", { seconds: 2 });
+assert.equal(r.status, 1);
+assert.match(r.log, /::warning title=Cache not saved::hang: not done in 2 s/);
+assert.ok(r.seconds < 15, `took ${r.seconds} s`);
+r = save("crash");
+assert.equal(r.status, 1);
+assert.match(r.log, /not saved::crash: failed \(1\)/);
+r = save("k", { installed: false });
+assert.equal(r.status, 1);
+assert.match(r.log, /not saved::k: actions\/cache is not where/);
+
+// A job's actions are downloaded only where a step of its own names them: each job using ours names actions/cache too, and
+// saves under a key of its run (a save cut off may keep its key taken for a day).
+const jobs = fs.readFileSync(path.join(actions, "../../.github/workflows/ci.yml"), "utf8").split(/^  (?=[\w-]+:$)/m);
+const users = jobs.filter((job) => job.includes("uses: ./scripts/ci-caches/"));
+assert.ok(users.length >= 3, `${users.length} jobs use ci-caches`);
+for (const job of users) {
+  assert.match(job, /^        uses: actions\/cache(\/\w+)?@/m, `${job.split("\n")[0]} never names actions/cache`);
+  for (const step of job.split(/^      - /m).filter((step) => step.includes("uses: ./scripts/ci-caches/save"))) {
+    assert.match(step, /key: .*\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}$/m, step);
+  }
+}
+
+console.log("ci-caches: ok");
