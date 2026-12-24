@@ -457,7 +457,10 @@ pub fn main() -> Int {
                 f.write(main_pion)
 
             if build_only:
-                subprocess.run([pionc["path"], "build", "--jobs", "4", pkg_dir,
+                raw_jobs = os.environ.get("INVAR_SHOT_BUILD_JOBS", "4").strip()
+                if not raw_jobs.isascii() or not raw_jobs.isdigit() or int(raw_jobs) <= 0:
+                    raise RuntimeError(f"FAIL: invalid INVAR_SHOT_BUILD_JOBS={raw_jobs!r}")
+                subprocess.run([pionc["path"], "build", "--jobs", raw_jobs, pkg_dir,
                                 "-o", os.path.join(td, "preview")], check=True)
                 return
 
