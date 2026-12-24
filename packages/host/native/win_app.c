@@ -334,6 +334,9 @@ typedef struct WinSlot {
   // it would be seen (win_receipt_shown) before a frame is drawn again (embed_tick_internal)
   double receipt_retry_at;
   int receipt_occluded;
+  // an embedded child off the screen that owes a frame (deferred_frame): when it is next looked at (mb_now_ms(); 0
+  // none), should nothing tell that it is back (win_embed_sched.h mb_win_embed_owed_look)
+  double owed_look_at;
   // a held window's present the renderer backed off: till when (mb_now_ms(); 0 none) its frames are held back from the
   // rounds, cleared only at the loop's pass (win_reveal.h mb_win_on_present_result_ex, mb_win_backoff_tick)
   double present_backoff_until;
@@ -443,19 +446,11 @@ static void embed_wake_met(int k, void *ctx) {
     if ((k == MB_WAKE_LOOSE || k == j) && win_slot_live(&win_slots[j])) win_slots[j].want_frame = 1;
   }
 }
-// An embedded child seen as its receipt counts it: shown with its ancestors (IsWindowVisible) and its root window not
-// minimized (a present to a child of a minimized window may still succeed).
-static int win_receipt_seen(const WinSlot *w) {
-  HWND h = w ? w->h : NULL;
-  if (!h || !IsWindowVisible(h)) return 0;
-  HWND root = GetAncestor(h, GA_ROOT);
-  return !(root && IsIconic(root));
-}
-// Whether window `wid`'s receipt frame would now be seen, asked without drawing: not where it is not
-// (win_receipt_seen), else its swap chain's test (mb_render_present_test: 1 shown, 0 occluded, -1 cannot say).
+// Whether window `wid`'s receipt frame would now be seen, asked without drawing: not while it is off the screen
+// (win_slot_away), else its swap chain's test (mb_render_present_test: 1 shown, 0 occluded, -1 cannot say).
 static int win_slot_away(const WinSlot *w);
 static int win_receipt_shown(int wid) {
-  if (win_slot_away(&win_slots[wid]) || !win_receipt_seen(&win_slots[wid])) return 0;
+  if (win_slot_away(&win_slots[wid])) return 0;
   return mb_render_present_test(wid);
 }
 // Window `wid` beside the first, open and not being closed (op 3: its tree let go of, cloaked, its WM_CLOSE to come):
@@ -468,6 +463,16 @@ static WinSlot *win_slot_open(int wid) {
 // A framework overlay window (win_open_overlay): the app's generic window APIs act on none such (as macOS).
 static int win_slot_is_overlay(int wid) { return wid > 0 && wid < MB_WINS && win_slots[wid].is_overlay; }
 
+// Window `h` minimized, itself or, a child, by its root window: that leaves the child as visible as it was
+// (IsWindowVisible), not minimized itself, and tells it nothing.
+static int win_hwnd_minimized(HWND h) {
+  if (IsIconic(h)) return 1;
+  HWND root = GetAncestor(h, GA_ROOT);
+  return root && root != h && IsIconic(root);
+}
+// Window `w` off the screen: hidden (itself or an ancestor), minimized (win_hwnd_minimized), of no size, wholly covered,
+// or the display off. The one word on it: no frame is drawn for it then, its receipt not counted, the frame it is asked
+// owed (deferred_frame) till it is back.
 static int win_slot_away(const WinSlot *w) {
   if (!win_slot_live(w)) return 1;
   if (w->is_embedded_texture) {
@@ -475,7 +480,7 @@ static int win_slot_away(const WinSlot *w) {
   }
   RECT rc;
   GetClientRect(w->h, &rc);
-  return (mb_win_window_away(rc.right, rc.bottom, IsWindowVisible(w->h) != 0, IsIconic(w->h) != 0,
+  return (mb_win_window_away(rc.right, rc.bottom, IsWindowVisible(w->h) != 0, win_hwnd_minimized(w->h),
                              win_render_suspended()) ||
           (!looked_at_run() && !w->is_embedded_child && w->occluded))
              ? 1
@@ -952,18 +957,15 @@ static void draw_frame_here(void) {
   ws->receipt.armed = 0;
   int pw = 0, ph = 0;
   int top_in = win_top_inset_now(ws);
-  int visible = 0, iconic = 0;
+  int iconic = 0;
   if (ws->is_embedded_texture) {
     pw = ws->ext_pw;
     ph = ws->ext_ph;
-    visible = ws->ext_visible != 0;
-    iconic = 0;
   } else {
     RECT rc;
     GetClientRect(ws->h, &rc);
     pw = rc.right;
     ph = rc.bottom > top_in ? rc.bottom - top_in : 0;
-    visible = IsWindowVisible(ws->h) != 0;
     iconic = IsIconic(ws->h) != 0;
   }
   ws->want_frame = 0;
@@ -981,10 +983,8 @@ static void draw_frame_here(void) {
   update_tell(outside_cb);
   mb_mic_tell(outside_cb);
   mb_midi_tell(outside_cb);
-  int away = (mb_win_window_away(pw, ph, visible, iconic, win_render_suspended()) ||
-              (!looked_at_run() && !ws->is_embedded_texture && !ws->is_embedded_child && ws->occluded))
-                 ? 1
-                 : 0;
+  int away = pw <= 0 || ph <= 0 || win_slot_away(ws);
+  // (one the host asks at once, mb_embed_present_now, drawn out of sight too, its root window minimized among it)
   if (ws->present_now && pw > 0 && ph > 0 && !iconic && !win_render_suspended()) away = 0;
   if (away) {
     if (window_hidden) update_commit_health_once();
@@ -1727,6 +1727,9 @@ static void win_sync_fg_event_hook(void);
 static void win_unhook_fg_event_hook(void);
 static void win_sync_occ_event_hook(void);
 static void win_unhook_occ_event_hooks(void);
+static void embed_sync_restore_hook(void);
+static void embed_unhook_restore(void);
+static void embed_owed_told(int k);
 static void win_occlusion_schedule_check(void);
 static void win_occlusion_refresh_all(void);
 static void win_occlusion_clear_immediate(WinSlot *w);
@@ -2545,6 +2548,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         presented_retry_at = 0.0;
         mb_win_embed_on_timer_killed(&embed_sched);
         mb_win_embed_sched_reset(&embed_sched);
+        embed_unhook_restore();
         InterlockedExchange(&embed_outside_wake_posted, 0);
         return 0;
     }
@@ -2564,6 +2568,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   win_use(k);
   LRESULT r = wndproc_here(h, msg, wp, lp);
   win_put_back(back);
+  if (embed_mode) embed_owed_told(k);
   return r;
 }
 
@@ -3987,6 +3992,75 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn whe
   }
 }
 
+// Whether a frame put off is watched for: an embedded child window's. (A texture surface is shown by a call of the
+// host's; a window of the app's own by a message.)
+static int embed_owes(const WinSlot *s) {
+  return s->h && !s->closing && s->is_embedded_child && !s->is_embedded_texture && s->deferred_frame;
+}
+
+// The frames owed by surfaces off the screen looked at (mb_win_embed_owed_look): asked where one is back, else 1, its
+// next look kept.
+static int embed_owed_looks(double now) {
+  int pending = 0, suspended = win_render_suspended();
+  for (int k = 1; k < MB_WINS; k++) {
+    WinSlot *s = &win_slots[k];
+    int owes = embed_owes(s);
+    if (!owes && s->owed_look_at <= 0.0) continue;
+    int did = mb_win_embed_owed_look(owes, suspended, owes ? win_slot_away(s) : 0, now, &s->owed_look_at);
+    if (did == MB_EMBED_OWED_DRAW) mb_win_restore_frame_on_show(&s->want_frame, &s->deferred_frame, 0);
+    else if (did == MB_EMBED_OWED_WAIT) pending = 1;
+  }
+  return pending;
+}
+
+// A message of window `k`'s over: a frame it owes since asked where it is on the screen (put under another parent, say),
+// else looked for from now on. In a tick, the tick's end has it.
+static void embed_owed_told(int k) {
+  WinSlot *s = &win_slots[k];
+  if (!embed_owes(s) || embed_sched.in_tick || win_render_suspended()) return;
+  if (!win_slot_away(s)) {
+    embed_schedule_wake();
+  } else if (s->owed_look_at <= 0.0) {
+    s->owed_look_at = mb_now_ms() + MB_WIN_EMBED_OWED_LOOK_MS;
+    embed_sync_timer(0);
+  }
+}
+
+// A window of this process restored: those of its surfaces that owe a frame looked at now, and once more just after
+// (told as it is about to be restored; its root may be another thread's). The root asked of each surface as the event
+// comes: one put under another parent since is that one's.
+static HWINEVENTHOOK embed_restore_hook;
+static void CALLBACK embed_restore_proc(HWINEVENTHOOK hook, DWORD event, HWND root, LONG id_obj, LONG id_child,
+                                        DWORD event_thread, DWORD event_time) {
+  (void)hook, (void)event, (void)event_thread, (void)event_time;
+  if (!root || id_obj != OBJID_WINDOW || id_child != CHILDID_SELF) return;
+  if (!embed_mode) return;
+  int any = 0;
+  for (int k = 1; k < MB_WINS; k++) {
+    WinSlot *s = &win_slots[k];
+    if (!embed_owes(s) || GetAncestor(s->h, GA_ROOT) != root) continue;
+    s->owed_look_at = mb_now_ms() + MB_WIN_EMBED_OWED_SOON_MS;
+    any = 1;
+  }
+  if (any) embed_schedule_wake();
+}
+static void embed_unhook_restore(void) {
+  if (embed_restore_hook) UnhookWinEvent(embed_restore_hook);
+  embed_restore_hook = NULL;
+}
+// The hook held while an embedded child window is open, let go of with the last (closed by the host's detach, or
+// destroyed with its parent). Told on this thread as it reads its messages; a host that drives the ticks itself has each
+// tick look instead.
+static void embed_sync_restore_hook(void) {
+  int need = 0;
+  for (int k = 1; embed_mode && k < MB_WINS && !need; k++)
+    need = win_slots[k].h && !win_slots[k].closing && win_slots[k].is_embedded_child;
+  if (!need) embed_unhook_restore();
+  else if (!embed_restore_hook)
+    embed_restore_hook = SetWinEventHook(EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND, NULL, embed_restore_proc,
+                                         GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+}
+
 static double embed_deadlines(int *slot_live, double *paced) {
   for (int k = 0; k < MB_WINS; k++) {
     slot_live[k] = win_slot_live(&win_slots[k]);
@@ -3999,6 +4073,9 @@ static double embed_deadlines(int *slot_live, double *paced) {
     // (a held window's backoff deadline, the same)
     double b = win_slots[k].present_backoff_until;
     if (b > 0.0 && (p < 0.0 || b < p)) p = b;
+    // (a frame owed off the screen: when it is looked at again)
+    double o = win_slots[k].owed_look_at;
+    if (o > 0.0 && (p < 0.0 || o < p)) p = o;
     paced[k] = p;
   }
   double wake_at = mb_wake_slots_next(&wakes);
@@ -4137,8 +4214,12 @@ static void embed_tick_internal(int from_host) {
       any_pending_deadline = 1;
     }
   }
+  // (a frame owed off the screen, its surface back on it: this round's)
+  (void)embed_owed_looks(now);
   int host_deferred = (!from_host && mb_win_embed_host_pump_active(&embed_sched));
   int drew = host_deferred ? 0 : frames_round();
+  // (and those this round put off)
+  if (embed_owed_looks(mb_now_ms())) any_pending_deadline = 1;
   if (!drew && !host_deferred) {
     reset_all_last_begin();
   }
@@ -4483,6 +4564,7 @@ int32_t mb_embed_attach_ex(void *parent_hwnd, int32_t clear_bg, int32_t flags) {
     return -1;
   }
   if (clear_bg) mb_render_set_clear(wid, 1);
+  embed_sync_restore_hook();
   uint64_t attached_gen = w->live_gen;
   w->want_frame = 1;
   embed_schedule_wake();
@@ -5028,6 +5110,7 @@ static void win_closed(int wid) {
   win_slot_fresh(&win_slots[wid]);
   win_sync_fg_event_hook();
   win_sync_occ_event_hook();
+  embed_sync_restore_hook();
   (void)win_sync_raw_mouse();
   if (embed_mode) {
     // If the host destroyed the parent/child HWND directly (not via mb_embed_detach),
@@ -6724,7 +6807,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   int act = orig_ws->closing ? MB_RECEIPT_NONE
                              : mb_receipt_after_present(&orig_ws->receipt, receipt, presented,
                                                         presented && mb_render_last_presented(orig_wid) &&
-                                                            win_receipt_seen(orig_ws),
+                                                            !win_slot_away(orig_ws),
                                                         must_present, &occluded);
   if (receipt && act != MB_RECEIPT_NONE) orig_ws->receipt_occluded = occluded;
   if (act == MB_RECEIPT_DUE) {

@@ -11,6 +11,9 @@
 #define UNICODE
 #define _UNICODE
 #include <windows.h>
+#define COBJMACROS
+#include <d3d11.h>
+#include <dxgi1_2.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -154,14 +157,190 @@ static int rc_count(int wid, uint64_t ticket) {
 
 static int g_quit_seen = 0;
 
+// ---- Between the library and the system ----
+// Gate 9 (3d, 3e) has the device busy, or one of what tells the library that a window is back kept from it, without a
+// switch in the library: the host stands in for the system in its own process. In the library's import table for
+// SetWinEventHook and SetTimer, in DXGI's swap chains for Present and Present1, before a child window for its messages.
+
+// The system telling that a window is restored: how often it did of `sys_event_root`, told on unless kept from it.
+static WINEVENTPROC sys_event_proc;
+static HWND sys_event_root;
+static int sys_event_mute, sys_events;
+static void CALLBACK sys_event(HWINEVENTHOOK hook, DWORD event, HWND h, LONG obj, LONG child, DWORD tid, DWORD at) {
+  if (h && h == sys_event_root && obj == OBJID_WINDOW && child == CHILDID_SELF) sys_events++;
+  if (!sys_event_mute && sys_event_proc) sys_event_proc(hook, event, h, obj, child, tid, at);
+}
+typedef HWINEVENTHOOK(WINAPI *set_event_hook_fn)(DWORD, DWORD, HMODULE, WINEVENTPROC, DWORD, DWORD, DWORD);
+static set_event_hook_fn sys_set_event_hook;
+static HWINEVENTHOOK WINAPI sys_hook(DWORD lo, DWORD hi, HMODULE m, WINEVENTPROC f, DWORD pid, DWORD tid, DWORD flags) {
+  if (lo == EVENT_SYSTEM_MINIMIZEEND && hi == EVENT_SYSTEM_MINIMIZEEND) {
+    sys_event_proc = f;
+    f = sys_event;
+  }
+  return sys_set_event_hook(lo, hi, m, f, pid, tid, flags);
+}
+
+// A timer set for later than any frame's beat (a look a second on, not a retry or the event's own look 50 ms on): how
+// often one came due, or kept from coming due at all.
+#define SYS_SLOW_MS 200u
+static HWND sys_slow_h;
+static UINT_PTR sys_slow_id;
+static int sys_timer_mute, sys_timers;
+typedef UINT_PTR(WINAPI *set_timer_fn)(HWND, UINT_PTR, UINT, TIMERPROC);
+static set_timer_fn sys_set_timer;
+static UINT_PTR WINAPI sys_timer(HWND h, UINT_PTR id, UINT ms, TIMERPROC f) {
+  if (ms > SYS_SLOW_MS) {
+    sys_slow_h = h;
+    sys_slow_id = id;
+    if (sys_timer_mute) ms = USER_TIMER_MAXIMUM;
+  } else if (h == sys_slow_h && id == sys_slow_id) {
+    sys_slow_h = NULL;
+  }
+  return sys_set_timer(h, id, ms, f);
+}
+// (one kept from coming due comes due as they no longer are: the library waits for it)
+static void sys_mute_timers(int on) {
+  if (sys_timer_mute && !on && sys_slow_h) {
+    sys_set_timer(sys_slow_h, sys_slow_id, USER_TIMER_MINIMUM, NULL);
+    sys_slow_h = NULL;
+  }
+  sys_timer_mute = on;
+}
+
+// `name` as `lib` imports it from user32 taken by `ours`: what it was, NULL where it imports none.
+static void *sys_import(HMODULE lib, const char *name, void *ours) {
+  BYTE *at = (BYTE *)lib;
+  IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(at + ((IMAGE_DOS_HEADER *)at)->e_lfanew);
+  IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  if (!dir.VirtualAddress) return NULL;
+  for (IMAGE_IMPORT_DESCRIPTOR *d = (IMAGE_IMPORT_DESCRIPTOR *)(at + dir.VirtualAddress); d->Name; d++) {
+    if (_stricmp((const char *)(at + d->Name), "user32.dll") != 0 || !d->OriginalFirstThunk) continue;
+    IMAGE_THUNK_DATA *n = (IMAGE_THUNK_DATA *)(at + d->OriginalFirstThunk);
+    IMAGE_THUNK_DATA *f = (IMAGE_THUNK_DATA *)(at + d->FirstThunk);
+    for (; n->u1.AddressOfData; n++, f++) {
+      if (IMAGE_SNAP_BY_ORDINAL(n->u1.Ordinal)) continue;
+      if (strcmp((const char *)((IMAGE_IMPORT_BY_NAME *)(at + n->u1.AddressOfData))->Name, name) != 0) continue;
+      DWORD was;
+      if (!VirtualProtect(&f->u1.Function, sizeof f->u1.Function, PAGE_READWRITE, &was)) return NULL;
+      void *had = (void *)f->u1.Function;
+      f->u1.Function = (ULONG_PTR)ours;
+      VirtualProtect(&f->u1.Function, sizeof f->u1.Function, was, &was);
+      return had;
+    }
+  }
+  return NULL;
+}
+static int sys_stand_in(HMODULE lib) {
+  sys_set_event_hook = (set_event_hook_fn)sys_import(lib, "SetWinEventHook", (void *)sys_hook);
+  sys_set_timer = (set_timer_fn)sys_import(lib, "SetTimer", (void *)sys_timer);
+  return sys_set_event_hook != NULL && sys_set_timer != NULL;
+}
+
+// The device busy for the first swap chain presented once `sys_busy` is set: each of its Presents that would not wait
+// refused (`sys_refused` of them), as DXGI does.
+static int sys_busy, sys_refused;
+static void *sys_busy_chain;
+static int sys_refuses(void *chain, UINT flags) {
+  if (!sys_busy || !(flags & DXGI_PRESENT_DO_NOT_WAIT)) return 0;
+  if (!sys_busy_chain) sys_busy_chain = chain;
+  if (chain != sys_busy_chain) return 0;
+  sys_refused++;
+  return 1;
+}
+typedef HRESULT(STDMETHODCALLTYPE *present_fn)(IDXGISwapChain1 *, UINT, UINT);
+typedef HRESULT(STDMETHODCALLTYPE *present1_fn)(IDXGISwapChain1 *, UINT, UINT, const DXGI_PRESENT_PARAMETERS *);
+static struct {
+  IDXGISwapChain1Vtbl *of;
+  present_fn present;
+  present1_fn present1;
+} sys_chains[2];  // (a composed chain's and a window's: one table, or one each)
+static int sys_chain_of(IDXGISwapChain1 *c) { return c->lpVtbl == sys_chains[0].of ? 0 : 1; }
+static HRESULT STDMETHODCALLTYPE sys_present(IDXGISwapChain1 *c, UINT sync, UINT flags) {
+  if (sys_refuses(c, flags)) return DXGI_ERROR_WAS_STILL_DRAWING;
+  return sys_chains[sys_chain_of(c)].present(c, sync, flags);
+}
+static HRESULT STDMETHODCALLTYPE sys_present1(IDXGISwapChain1 *c, UINT sync, UINT flags,
+                                              const DXGI_PRESENT_PARAMETERS *pp) {
+  if (sys_refuses(c, flags)) return DXGI_ERROR_WAS_STILL_DRAWING;
+  return sys_chains[sys_chain_of(c)].present1(c, sync, flags, pp);
+}
+static int sys_take_chain(int k, IDXGISwapChain1 *c) {
+  IDXGISwapChain1Vtbl *t = c->lpVtbl;
+  if (t->Present == sys_present) return 1;
+  DWORD was;
+  if (!VirtualProtect(t, sizeof *t, PAGE_READWRITE, &was)) return 0;
+  sys_chains[k].of = t;
+  sys_chains[k].present = t->Present;
+  sys_chains[k].present1 = t->Present1;
+  t->Present = sys_present;
+  t->Present1 = sys_present1;
+  VirtualProtect(t, sizeof *t, was, &was);
+  return 1;
+}
+// DXGI's tables found by a chain of each kind made on the library's device.
+static int sys_take_presents(ID3D11Device *dev) {
+  static const GUID iid_device = {0x54ec77fa, 0x1377, 0x44e6, {0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}};
+  static const GUID iid_factory2 = {0x50c83a1c, 0xe072, 0x4c48, {0x87, 0xb0, 0x36, 0x30, 0xfa, 0x36, 0xa6, 0xd0}};
+  static int taken;
+  if (taken || !dev) return taken;
+  IDXGIDevice *dx = NULL;
+  IDXGIAdapter *ad = NULL;
+  IDXGIFactory2 *fa = NULL;
+  IDXGISwapChain1 *composed = NULL, *windowed = NULL;
+  HWND h = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 16, 16, NULL, NULL, NULL, NULL);
+  DXGI_SWAP_CHAIN_DESC1 sd = {0};
+  sd.Width = sd.Height = 16;
+  sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  sd.SampleDesc.Count = 1;
+  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  sd.BufferCount = 2;
+  sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+  if (h && SUCCEEDED(ID3D11Device_QueryInterface(dev, &iid_device, (void **)&dx)) &&
+      SUCCEEDED(IDXGIDevice_GetAdapter(dx, &ad)) && SUCCEEDED(IDXGIAdapter_GetParent(ad, &iid_factory2, (void **)&fa)) &&
+      SUCCEEDED(IDXGIFactory2_CreateSwapChainForComposition(fa, (IUnknown *)dev, &sd, NULL, &composed)) &&
+      SUCCEEDED(IDXGIFactory2_CreateSwapChainForHwnd(fa, (IUnknown *)dev, h, &sd, NULL, NULL, &windowed)))
+    taken = sys_take_chain(0, composed) && sys_take_chain(1, windowed);
+  if (windowed) IDXGISwapChain1_Release(windowed);
+  if (composed) IDXGISwapChain1_Release(composed);
+  if (fa) IDXGIFactory2_Release(fa);
+  if (ad) IDXGIAdapter_Release(ad);
+  if (dx) IDXGIDevice_Release(dx);
+  if (h) DestroyWindow(h);
+  return taken;
+}
+
+// A child window of the library's told nothing while quiet.
+static LRESULT CALLBACK sys_quiet_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) { return DefWindowProcW(h, msg, wp, lp); }
+static WNDPROC sys_quiet(HWND h) { return (WNDPROC)SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)sys_quiet_proc); }
+static void sys_unquiet(HWND h, WNDPROC was) { SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)was); }
+
+// The first frame of a surface past `sys_watch_from`: whether it came, and how often the system had told of its root
+// restored and a slow timer had come due by then (since sys_watch).
+static frames_fn sys_watch_frames;
+static int sys_watch_wid, sys_watch_from, sys_watch_drew, sys_watch_events, sys_watch_timers;
+static void sys_watch(frames_fn frames, int wid) {
+  sys_watch_frames = frames;
+  sys_watch_wid = wid;
+  sys_watch_from = wid > 0 ? frames(wid) : 0;
+  sys_watch_drew = sys_watch_events = sys_watch_timers = sys_events = sys_timers = 0;
+}
+static void sys_watch_look(void) {
+  if (sys_watch_wid <= 0 || sys_watch_drew || sys_watch_frames(sys_watch_wid) <= sys_watch_from) return;
+  sys_watch_drew = 1;
+  sys_watch_events = sys_events;
+  sys_watch_timers = sys_timers;
+}
+
 static int pump_dispatch_one(MSG *m) {
   if (m->message == WM_QUIT) {
     g_quit_seen = 1;
     PostQuitMessage((int)m->wParam);
     return 0;
   }
+  if (m->message == WM_TIMER && m->hwnd && m->hwnd == sys_slow_h && m->wParam == sys_slow_id) sys_timers++;
   TranslateMessage(m);
   DispatchMessageW(m);
+  sys_watch_look();
   return 1;
 }
 
@@ -317,7 +496,8 @@ static int run_gate9_loop(const WNDCLASSEXW *wc, attach_fn guest_attach, detach_
                           frames_fn guest_frames, poke_fn guest_poke, tick_fn guest_tick,
                           pump_fn guest_set_host_pump, set_presented_fn set_presented,
                           request_presented_fn request_presented, cancel_presented_fn cancel_presented,
-                          int host_pump_start, int host_pump_end, int only_gate9_pump1, DWORD *gate_t0) {
+                          frames_fn guest_motion_at, frames_fn guest_motion_first, frames_fn guest_motion_mids,
+                          void *(*get_render_device)(void), int host_pump_start, int host_pump_end, int only_gate9_pump1, DWORD *gate_t0) {
   rc_detach = guest_detach;
   set_presented(rc_told);
   for (int host_pump = host_pump_start; host_pump < host_pump_end; host_pump++) {
@@ -398,20 +578,34 @@ static int run_gate9_loop(const WNDCLASSEXW *wc, attach_fn guest_attach, detach_
       int widB9 = boxB ? guest_attach((void *)boxB, "Receipt-B", 0) : -1;
       int widC9 = boxC ? guest_attach((void *)boxC, "Receipt-C", 0) : -1;
       int widK = boxK ? guest_attach((void *)boxK, "Receipt-K", 0) : -1;
+      HWND winM = create_g9_window(wc, L"Host M", 760, 60, 200, 200, only_gate9_pump1);
+      int widM = winM ? guest_attach((void *)winM, "Receipt-M", 0) : -1;
       R_UNTIL(widB9 > 0 && guest_frames(widB9) > 0 && widC9 > 0 && guest_frames(widC9) > 0 && widK > 0 &&
-                  guest_frames(widK) > 0,
+                  guest_frames(widK) > 0 && widM > 0 && guest_frames(widM) > 0,
               3000);
       if (widB9 <= 0 || guest_frames(widB9) <= 0 || widC9 <= 0 || guest_frames(widC9) <= 0 || widK <= 0 ||
-          guest_frames(widK) <= 0)
-        R_FAIL("FAIL: Gate 9(3b/3c) %s — hidden-state surfaces not attached or drew nothing (B=%d C=%d K=%d)\n",
-               clock, widB9, widC9, widK);
+          guest_frames(widK) <= 0 || widM <= 0 || guest_frames(widM) <= 0)
+        R_FAIL("FAIL: Gate 9(3b/3c/3d) %s — hidden-state surfaces not attached or drew nothing (B=%d C=%d K=%d "
+               "M=%d)\n", clock, widB9, widC9, widK, widM);
       HWND childB9 = (HWND)guest_view(widB9);
       HWND childK = (HWND)guest_view(widK);
       if (!childB9 || !childK)
         R_FAIL("FAIL: Gate 9(3b/3c) %s — missing child HWND (childB9=%p childK=%p)\n", clock, (void *)childB9,
                (void *)childK);
 
+      R_PUMP(100);
       rc_n = 0;
+      // (3d) M's receipt frame drawn, its Present refused (the device said busy), then its window minimized
+      if (!sys_take_presents((ID3D11Device *)get_render_device()))
+        R_FAIL("FAIL: Gate 9(3d) %s — DXGI's Present not taken\n", clock);
+      sys_refused = 0;
+      sys_busy_chain = NULL;
+      sys_busy = 1;
+      int fd0 = guest_frames(widM);
+      uint64_t td = request_presented(widM);
+      R_UNTIL(guest_frames(widM) > fd0, 3000);
+      int refused_drawn = guest_frames(widM) - fd0, refused_told = rc_n, refused = sys_refused;
+      ShowWindow(winM, SW_MINIMIZE);
       ShowWindow(winR, SW_MINIMIZE);
       ShowWindow(childB9, SW_HIDE);
       ShowWindow(boxC, SW_HIDE);
@@ -422,6 +616,7 @@ static int run_gate9_loop(const WNDCLASSEXW *wc, attach_fn guest_attach, detach_
                    SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
       R_PUMP(150);
       int fm0 = guest_frames(widR), fb0 = guest_frames(widB9), fc0 = guest_frames(widC9), fk0 = guest_frames(widK);
+      fd0 = guest_frames(widM);
       uint64_t tm = request_presented(widR);
       uint64_t th = request_presented(widB9);
       uint64_t tc = request_presented(widC9);
@@ -430,11 +625,15 @@ static int run_gate9_loop(const WNDCLASSEXW *wc, attach_fn guest_attach, detach_
       // receipt's 250 ms retries, in which nothing may be drawn: the retry only asks)
       R_PUMP(300);
       int fm1 = guest_frames(widR), fb1 = guest_frames(widB9), fc1 = guest_frames(widC9), fk1 = guest_frames(widK);
+      int fd1 = guest_frames(widM);
+      // (the device done with it: nothing drawn for that either)
+      sys_busy = 0;
       R_PUMP(600);
       int drawn_min = guest_frames(widR) - fm1;
       int drawn_hid = guest_frames(widB9) - fb1;
       int drawn_c = guest_frames(widC9) - fc1;
       int drawn_k = guest_frames(widK) - fk1;
+      int drawn_busy = guest_frames(widM) - fd1;
       int told_while_hidden = rc_n;
       printf("Gate 9(3) %s: root minimized, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
              fm1 - fm0, drawn_min);
@@ -444,25 +643,94 @@ static int run_gate9_loop(const WNDCLASSEXW *wc, attach_fn guest_attach, detach_
              fc1 - fc0, drawn_c);
       printf("Gate 9(3c) %s: SetWindowPos hidden, %d frame(s) in the first 300 ms, %d in the 600 ms after\n", clock,
              fk1 - fk0, drawn_k);
+      printf("Gate 9(3d) %s: present refused, then root minimized, %d frame(s) in the first 300 ms, %d in the 600 ms "
+             "after\n", clock, fd1 - fd0, drawn_busy);
       ShowWindow(winR, only_gate9_pump1 ? SW_SHOWNOACTIVATE : SW_RESTORE);
+      ShowWindow(winM, only_gate9_pump1 ? SW_SHOWNOACTIVATE : SW_RESTORE);
       ShowWindow(childB9, SW_SHOW);
       DestroyWindow(coverC);
       ShowWindow(boxC, SW_SHOW);
       SetWindowPos(childK, NULL, 0, 0, 0, 0,
                    SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-      R_UNTIL(rc_n >= 4, 3000);
+      R_UNTIL(rc_n >= 5, 3000);
       R_PUMP(150);
       if (tm == 0 || th == 0 || tc == 0 || tk == 0 || told_while_hidden != 0 || drawn_min != 0 || drawn_hid != 0 ||
-          drawn_c != 0 || drawn_k != 0 || rc_n != 4 || rc_count(widR, tm) != 1 || rc_count(widB9, th) != 1 ||
+          drawn_c != 0 || drawn_k != 0 || rc_n != 5 || rc_count(widR, tm) != 1 || rc_count(widB9, th) != 1 ||
           rc_count(widC9, tc) != 1 || rc_count(widK, tk) != 1)
         R_FAIL("FAIL: Gate 9(3/3b/3c) %s — told while hidden %d (want 0), drawn min=%d hid=%d cont=%d swp=%d "
-               "(want 0), after restore told %d (want 4), tickets R=%d B=%d C=%d K=%d (want 1 each)\n",
+               "(want 0), after restore told %d (want 5), tickets R=%d B=%d C=%d K=%d (want 1 each)\n",
                clock, told_while_hidden, drawn_min, drawn_hid, drawn_c, drawn_k, rc_n, rc_count(widR, tm),
                rc_count(widB9, th), rc_count(widC9, tc), rc_count(widK, tk));
+      if (td == 0 || refused_drawn < 1 || refused < 1 || refused_told != 0 || fd1 != fd0 || drawn_busy != 0 ||
+          rc_count(widM, td) != 1)
+        R_FAIL("FAIL: Gate 9(3d) %s — present refused, then root minimized: %d drawn, %d refused and %d told before "
+               "(want some, some, 0), %d and %d drawn while minimized (want 0, 0), told %d once restored (want 1)\n",
+               clock, refused_drawn, refused, refused_told, fd1 - fd0, drawn_busy, rc_count(widM, td));
+      guest_detach(widM);
+      DestroyWindow(winM);
       guest_detach(widK);
       guest_detach(widC9);
       guest_detach(widB9);
       DestroyWindow(winH);
+    }
+    // (3e)
+    {
+      HWND winN = create_g9_window(wc, L"Host N", 760, 300, 300, 200, only_gate9_pump1);
+      int widN = winN ? guest_attach((void *)winN, "Motion", 0) : -1;
+      R_UNTIL(widN > 0 && guest_frames(widN) > 0, 3000);
+      if (widN <= 0 || guest_frames(widN) <= 0)
+        R_FAIL("FAIL: Gate 9(3e) %s — surface N not attached or drew nothing (wid %d)\n", clock, widN);
+      // What may say that N is back, one at a time: nothing (then, 1500 ms on, a message of its own), the system's
+      // event, a look a second on. Each tick looks too, so a host that drives them itself needs none of these: there,
+      // nothing said, only that it goes on.
+      static const char *const by[] = {"nothing", "the event", "the look"};
+      HWND childN = (HWND)guest_view(widN), childR = (HWND)guest_view(widR);
+      WNDPROC procN = sys_quiet(childN), procR = sys_quiet(childR);
+      sys_event_root = winN;
+      for (int k = 0; k < (host_pump ? 1 : 3); k++) {
+        sys_event_mute = k != 1;
+        sys_mute_timers(k != 2);
+        R_PUMP(100);
+        ShowWindow(winN, SW_MINIMIZE);
+        R_PUMP(150);
+        int fn0 = guest_frames(widN), mids0 = guest_motion_mids(widN);
+        guest_poke(widN);
+        R_PUMP(500);
+        int fn1 = guest_frames(widN), unsaid = 0;
+        sys_watch(guest_frames, widN);
+        ShowWindow(winN, only_gate9_pump1 ? SW_SHOWNOACTIVATE : SW_RESTORE);
+        DWORD restored = GetTickCount();
+        if (!host_pump && k == 0) {
+          R_PUMP(1500);
+          unsaid = guest_frames(widN) - fn1;
+          sys_unquiet(childN, procN);
+          InvalidateRect(childN, NULL, FALSE);
+        }
+        R_UNTIL(guest_frames(widN) > fn1, 3000);
+        DWORD took = GetTickCount() - restored;
+        int events = sys_watch_events, timers = sys_watch_timers;
+        R_PUMP(100);
+        if (!host_pump && k == 0) procN = sys_quiet(childN);
+        int first = guest_motion_first(widN), at = guest_motion_at(widN), mids = guest_motion_mids(widN) - mids0;
+        int want_at = 100 * (k + 1);
+        int said = host_pump || (k == 0 ? unsaid == 0 && timers == 0 : k == 1 ? events > 0 && timers == 0 : timers > 0);
+        printf("Gate 9(3e) %s: no receipt, restored, told by %s: %d drawn while minimized, %d with nothing said, a frame "
+               "%lu ms after (%d event(s), %d look(s) before it), its motion first at %d px, then %d, %d times short\n",
+               clock, by[k], fn1 - fn0, unsaid, (unsigned long)took, events, timers, first, at, mids);
+        if (fn1 != fn0 || guest_frames(widN) <= fn1 || !said || first != want_at || at != want_at || mids != 0)
+          R_FAIL("FAIL: Gate 9(3e) %s — no receipt, restored, told by %s: %d drawn while minimized (want 0), %d with "
+                 "nothing said (want 0), %d after (want some), %d event(s) and %d look(s) before it, its motion first at "
+                 "%d px, then %d, %d times short of it (want %d, %d, 0)\n", clock, by[k], fn1 - fn0, unsaid,
+                 guest_frames(widN) - fn1, events, timers, first, at, mids, want_at, want_at);
+      }
+      sys_watch(guest_frames, 0);
+      sys_event_root = NULL;
+      sys_event_mute = 0;
+      sys_mute_timers(0);
+      sys_unquiet(childN, procN);
+      sys_unquiet(childR, procR);
+      guest_detach(widN);
+      DestroyWindow(winN);
     }
     // (4)
     rc_n = 0;
@@ -603,6 +871,9 @@ int main(int argc, const char **argv) {
   frames_fn guest_btn_clicks = (frames_fn)GetProcAddress(lib, "guest_embed_btn_clicks");
   frames_fn guest_btn_cx = (frames_fn)GetProcAddress(lib, "guest_embed_btn_center_x");
   frames_fn guest_btn_cy = (frames_fn)GetProcAddress(lib, "guest_embed_btn_center_y");
+  frames_fn guest_motion_at = (frames_fn)GetProcAddress(lib, "guest_embed_motion_at");
+  frames_fn guest_motion_first = (frames_fn)GetProcAddress(lib, "guest_embed_motion_first");
+  frames_fn guest_motion_mids = (frames_fn)GetProcAddress(lib, "guest_embed_motion_mids");
   focus_fn guest_focus = (focus_fn)GetProcAddress(lib, "guest_embed_focus");
   poke_fn guest_poke = (poke_fn)GetProcAddress(lib, "guest_embed_poke");
   frames_fn guest_composed = (frames_fn)GetProcAddress(lib, "guest_embed_composed");
@@ -696,11 +967,15 @@ int main(int argc, const char **argv) {
     dwm_set_attr = dwm ? (dwm_set_attr_fn)GetProcAddress(dwm, "DwmSetWindowAttribute") : NULL;
     dwm_flush = dwm ? (dwm_flush_fn)GetProcAddress(dwm, "DwmFlush") : NULL;
   }
-  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke || !guest_composed || !guest_env_matches || !guest_app_visible) {
+  if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke || !guest_composed || !guest_env_matches || !guest_app_visible || !guest_motion_at || !guest_motion_first || !guest_motion_mids) {
     fprintf(stderr, "FAIL: missing guest_embed_* exports\n");
     return 1;
   }
 
+  if (!sys_stand_in(lib)) {
+    fprintf(stderr, "FAIL: SetWinEventHook / SetTimer not found among the library's imports\n");
+    return 1;
+  }
   if (guest_init() != 1) {
     fprintf(stderr, "FAIL: guest_embed_init failed\n");
     return 1;
@@ -714,7 +989,8 @@ int main(int argc, const char **argv) {
 
   if (only_gate9_pump1) {
     return run_gate9_loop(&wc, guest_attach, guest_detach, guest_view, guest_frames, guest_poke, guest_tick,
-                          guest_set_host_pump, set_presented, request_presented, cancel_presented, 1, 2, 1, &gate_t0);
+                          guest_set_host_pump, set_presented, request_presented, cancel_presented,
+                          guest_motion_at, guest_motion_first, guest_motion_mids, get_render_device, 1, 2, 1, &gate_t0);
   }
 
   HWND winA = CreateWindowExW(0, wc.lpszClassName, L"Host A", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -964,20 +1240,23 @@ int main(int argc, const char **argv) {
   // (wid, ticket) told exactly once where it is told:
   //   (1) at rest, content unchanged: by the frame the ask asked, and no frames asked after it;
   //   (2) withdrawn at once: never; withdrawn and asked again: only the new one;
-  //   (3) its host (root) window minimized: never told while minimized (a child's present may still succeed there: it
-  //       is not seen), its retry asking without drawing (no frame in the 600 ms after the asked frame has settled);
+  //   (3) its host (root) window minimized: never told nor drawn while minimized (no frame in the 600 ms after 300 ms);
   //       told once restored, with nothing else asked; (3b) the child itself hidden: never told while hidden, told once
   //       shown; (3c) an ancestor container hidden under a sibling placeholder, then shown, and the child hidden and
   //       shown by SetWindowPos: the same. (A refused or occluded receipt frame's retry over the renderer's own present
   //       results: packages/host/tests/win_vbuf_test.cpp 16a and embed_receipt_test.c.)
+  //       (3d) minimized just as its frame's Present was refused: nothing drawn till it is restored, then told once.
+  //       (3e) no receipt asked, its content changed while minimized: nothing drawn, and once restored a frame, its motion
+  //       where the clock has it by then in the first one. Own timer: by the system's event alone, by a look a second on
+  //       alone, by a message of its own alone, and with none of them no frame. Host pump: by the tick;
   //   (4) continuous changes: once;
   //   (5) two surfaces, one detached from inside its own receipt: each told once, its own ticket;
   //   (6) a surface detached and its slot given to another: the old ticket never told, the new surface's own told once.
   //   (7) its host window closed under a ticket (before guest_detach): never told; the next surface's own told once.
   // None comes inside a call of the host's into the library (none of them runs a loop).
   if (run_gate9_loop(&wc, guest_attach, guest_detach, guest_view, guest_frames, guest_poke, guest_tick,
-                     guest_set_host_pump, set_presented, request_presented, cancel_presented,
-                     0, skip_gate9_pump1 ? 1 : 2, 0, &gate_t0) != 0) {
+                     guest_set_host_pump, set_presented, request_presented, cancel_presented, guest_motion_at,
+                     guest_motion_first, guest_motion_mids, get_render_device, 0, skip_gate9_pump1 ? 1 : 2, 0, &gate_t0) != 0) {
     return 1;
   }
 

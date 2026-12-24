@@ -641,7 +641,29 @@ static void test_sync_draw_reentry(void) {
   assert(m.draws == 0 && m.s.in_tick == 0);
 }
 
+// A frame owed by a surface off the screen: looked for, never drawn, till it is on it; no deadline with none owed.
+static void test_owed_look(void) {
+  double at = 0.0;
+  assert(mb_win_embed_owed_look(0, 0, 1, 100.0, &at) == MB_EMBED_OWED_NONE && at == 0.0);
+  assert(mb_win_embed_owed_look(0, 0, 0, 100.0, &at) == MB_EMBED_OWED_NONE && at == 0.0);
+  assert(mb_win_embed_owed_look(1, 0, 1, 100.0, &at) == MB_EMBED_OWED_WAIT);
+  assert(at == 100.0 + MB_WIN_EMBED_OWED_LOOK_MS);
+  // (ticks before its deadline leave it; at it, the next)
+  assert(mb_win_embed_owed_look(1, 0, 1, 600.0, &at) == MB_EMBED_OWED_WAIT);
+  assert(at == 100.0 + MB_WIN_EMBED_OWED_LOOK_MS);
+  assert(mb_win_embed_owed_look(1, 0, 1, 1100.0, &at) == MB_EMBED_OWED_WAIT);
+  assert(at == 1100.0 + MB_WIN_EMBED_OWED_LOOK_MS);
+  // (the display off: nothing looked for till its end is told; then again)
+  assert(mb_win_embed_owed_look(1, 1, 1, 1200.0, &at) == MB_EMBED_OWED_NONE && at == 0.0);
+  assert(mb_win_embed_owed_look(1, 0, 1, 1300.0, &at) == MB_EMBED_OWED_WAIT && at > 1300.0);
+  assert(mb_win_embed_owed_look(1, 0, 0, 1400.0, &at) == MB_EMBED_OWED_DRAW && at == 0.0);
+  // (a frame drawn meanwhile: the deadline goes with what was owed)
+  at = 9000.0;
+  assert(mb_win_embed_owed_look(0, 0, 0, 1500.0, &at) == MB_EMBED_OWED_NONE && at == 0.0);
+}
+
 int main(void) {
+  test_owed_look();
   test_views_said_new();
   test_burst_coalescing();
   test_in_tick_suppression_and_rearm();

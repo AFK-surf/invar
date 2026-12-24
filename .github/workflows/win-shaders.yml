@@ -2053,6 +2053,22 @@ jobs:
           $env:PION_WIN_ABI = "msvc"
           $env:PIONC = "$root\.pion\out\pionc_win_s3.exe"
           $env:PION_QBE = "$root\.pion\out\qbe.exe"
+          # The library is built as an app's is: nothing in it lets the environment feign a busy device or a restoring
+          # missed (host_win.c stands in for the system instead). Two names it does hold, one of bytes and one of UTF-16,
+          # show that the search finds either.
+          $dllText = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$root\build_win_embed\embed_guest.dll"))
+          function Test-DllName([string]$name) {
+            $wide = [Text.Encoding]::Latin1.GetString([Text.Encoding]::Unicode.GetBytes($name))
+            return $dllText.Contains($name, [StringComparison]::Ordinal) -or $dllText.Contains($wide, [StringComparison]::Ordinal)
+          }
+          foreach ($name in @('INVAR_FLIGHT_TRACE', 'INVAR_NO_DCOMP')) {
+            if (-not (Test-DllName $name)) { throw "embed_guest.dll: the search does not find $name" }
+          }
+          foreach ($name in @('INVAR_EMBED_TEST', 'INVAR_EMBED_BUSY_WID', 'INVAR_EMBED_RESTORE_BY')) {
+            if (Test-DllName $name) { throw "embed_guest.dll holds a test's switch: $name" }
+          }
+          Write-Host 'embed_guest.dll: no test switches'
+          $dllText = $null
           $env:PION_RT_LIB = ""
           $env:CPATH = "$root\.pion\runtime"
           $env:PION_CACHE_DIR = "$env:RUNNER_TEMP\pion-cas"

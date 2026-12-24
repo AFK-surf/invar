@@ -31,6 +31,11 @@ let cross_src_target : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new
 let cross_src_wid : signals::Ref[Int] = signals::ref_new(0)
 let cross_src_drawn : signals::Ref[Bool] = signals::ref_new(false)
 let cross_status_by_wid : Map[Int, Int] = Map::new()
+// a "Motion" surface's: where its box was last drawn (px), and how often short of where it was going
+let motion_at_by_wid : Map[Int, Int] = Map::new()
+let motion_mids_by_wid : Map[Int, Int] = Map::new()
+// and the poke it was last drawn after, with where the first frame after that one had it
+let motion_first_by_wid : Map[Int, (Int, Int)] = Map::new()
 let before_frame_hooks_by_wid : Map[Int, Array[Int]] = Map::new()
 let gpu3d_install_ok : signals::Ref[Bool] = signals::ref_new(false)
 let gpu3d_status_by_wid : Map[Int, Int] = Map::new()
@@ -64,6 +69,18 @@ fn add_before_frame_for(wid : Int, f : () -> Unit) -> Unit {
     Some(arr) => arr.push(id)
     Option::None => before_frame_hooks_by_wid[wid] = [id]
   }
+}
+
+/// A frame of surface `wid`'s own counted: a before-frame hook runs in the frames of every window.
+fn count_frame(wid : Int) -> Unit {
+  if ui::current_window_id() != wid {
+    return
+  }
+  let cur = match frames_by_wid.get(wid) {
+    Some(n) => n
+    None => 0
+  }
+  frames_by_wid[wid] = cur + 1
 }
 
 fn pack_f32s(vals : Array[Float]) -> Bytes {
@@ -141,11 +158,7 @@ fn ensure_started() -> Unit {
             if composed_sig.untracked() != now_composed {
               composed_sig.set(now_composed)
             }
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           let _ = root.box(fn(card : view::View) -> Unit {
             card
@@ -164,11 +177,7 @@ fn ensure_started() -> Unit {
             let _ = ui::shader_view(b.over_xy(16.0, 16.0).width(64.0).height(64.0), tgt)
           })
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           return
         }
@@ -178,22 +187,14 @@ fn ensure_started() -> Unit {
           tgt.bind(root)
           import_target_by_wid[wid] = tgt
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           return
         }
         if what == "EffectSwap" {
           root.ground(ui::rgba(16, 16, 16, 255))
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           let pass = ui::GpuPass::portable(rb_swap_glsl)
           let _ = root.box(fn(card : view::View) -> Unit {
@@ -383,11 +384,7 @@ fn ensure_started() -> Unit {
             let _ = ui::shader_view(b.over_xy(16.0, 16.0).width(128.0).height(128.0), t1x)
           })
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           return
         }
@@ -440,11 +437,7 @@ fn ensure_started() -> Unit {
           }
           try_prepare()
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
             if !src_drawn.v || !warp_init.v {
               try_prepare()
             }
@@ -473,11 +466,7 @@ fn ensure_started() -> Unit {
           }
           try_draw()
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
             if !cross_src_drawn.v {
               try_draw()
             }
@@ -532,11 +521,7 @@ fn ensure_started() -> Unit {
           }
           try_sync()
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) {
-              Some(n) => n
-              None => 0
-            }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
             if !dst_set.v {
               try_sync()
             }
@@ -556,8 +541,7 @@ fn ensure_started() -> Unit {
             Option::None => ()
           }
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           return
         }
@@ -585,8 +569,7 @@ fn ensure_started() -> Unit {
           }
           try_snap()
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
             if snap_cross_src.v is Option::None { try_snap() }
           })
           return
@@ -630,17 +613,44 @@ fn ensure_started() -> Unit {
           }
           try_sync()
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
             if !dst_set.v { try_sync() }
+          })
+          return
+        }
+        if what == "Motion" {
+          // (each poke takes the box 100 px on, over 300 ms of the frames' clock)
+          root.ground(ui::rgba(16, 16, 16, 255))
+          add_before_frame_for(wid, fn() -> Unit { count_frame(wid) })
+          let start = signals::signal(0.0)
+          root.reacts(fn() -> Int { pokes.get() }, fn(_n : Int) -> Unit { start.set(ui::clock_now()) })
+          let _ = root.box(fn(b : view::View) -> Unit {
+            b.over_xy(0.0, 16.0).width(40.0).height(40.0).ground(ui::rgba(230, 40, 30, 255))
+            let _ = b.moved_by(
+              fn(_w : Double, _h : Double, now : Double) {
+                let poke = pokes.get()
+                let to = 100.0 * poke.to_double()
+                let left = 1.0 - (now - start.get()) / 300.0
+                let x = if to <= 0.0 || left <= 0.0 { to } else { to - 100.0 * left }
+                let was = match motion_at_by_wid.get(wid) { Some(v) => v; None => 0 }
+                let at = x.round().to_int()
+                if x < to && at != was {
+                  motion_mids_by_wid[wid] = 1 + (match motion_mids_by_wid.get(wid) { Some(v) => v; None => 0 })
+                }
+                motion_at_by_wid[wid] = at
+                let seen = match motion_first_by_wid.get(wid) { Some(v) => v.0; None => -1 }
+                if seen != poke { motion_first_by_wid[wid] = (poke, at) }
+                (x, 0.0)
+              },
+              fn(_w : Double, _h : Double) { start.get() + 300.0 },
+            )
           })
           return
         }
         if what == "EffectWarp" {
           root.ground(ui::rgba(16, 16, 16, 255))
           add_before_frame_for(wid, fn() -> Unit {
-            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
-            frames_by_wid[wid] = cur + 1
+            count_frame(wid)
           })
           let _ = root.box(fn(card : view::View) -> Unit {
             card.over_xy(16.0, 16.0).width(128.0).height(64.0)
@@ -660,11 +670,7 @@ fn ensure_started() -> Unit {
         root.ground(fn() { lg::surface_in(root).canvas })
         // Count every rendered frame for this surface wid.
         add_before_frame_for(wid, fn() -> Unit {
-          let cur = match frames_by_wid.get(wid) {
-            Some(n) => n
-            None => 0
-          }
-          frames_by_wid[wid] = cur + 1
+          count_frame(wid)
         })
         let prev_space = signals::ref_new(false)
         root.reacts(
@@ -1027,6 +1033,9 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
     snap_cross_src_wid.v = 0
   }
   frames_by_wid.remove(wid)
+  motion_at_by_wid.remove(wid)
+  motion_mids_by_wid.remove(wid)
+  motion_first_by_wid.remove(wid)
   fields_by_wid.remove(wid)
   submits_by_wid.remove(wid)
   labels_by_wid.remove(wid)
@@ -1155,6 +1164,20 @@ pub extern "C" fn guest_embed_frames(wid : Int) -> Int {
     Some(n) => n
     None => 0
   }
+}
+
+/// A "Motion" surface's box: where it was last drawn (px), and how many times short of where it was going.
+pub extern "C" fn guest_embed_motion_at(wid : Int) -> Int {
+  match motion_at_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
+/// Where the first frame drawn after its last poke had it.
+pub extern "C" fn guest_embed_motion_first(wid : Int) -> Int {
+  match motion_first_by_wid.get(wid) { Some(v) => v.1; None => 0 }
+}
+
+pub extern "C" fn guest_embed_motion_mids(wid : Int) -> Int {
+  match motion_mids_by_wid.get(wid) { Some(n) => n; None => 0 }
 }
 
 /// The field of surface `wid` given the keyboard's focus (`on` != 0) or let go of, from outside that surface's frames
