@@ -6,7 +6,7 @@
 // - Recursive `com.apple.quarantine` xattr cleanup
 // - `SecTranslocate` original path resolution
 // - Native `NSURLSession` resumable Range HTTPS download
-// - `/usr/bin/open` launch (zero shell interpolation)
+// - LaunchServices launch of the app's one run (zero shell interpolation), and a bundle's record dropped (`lsregister -u`)
 #ifdef __APPLE__
 
 #import <AppKit/AppKit.h>
@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,9 @@
 #include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
+#include <sys/wait.h>
+#include <crt_externs.h>
+#include <spawn.h>
 #include <unistd.h>
 
 static void mac_set_err(char *buf, int64_t cap, const char *msg) {
@@ -359,7 +363,11 @@ int64_t up_mac_open_app(
   @autoreleasepool {
     NSURL *appURL = [NSURL fileURLWithPath:@(app_path)];
     NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
-    cfg.createsNewApplicationInstance = YES;
+    // LaunchServices' one run of the bundle is the only thing on the Mac that keeps the app single: an instance
+    // already running in `app_path` (opened by the person between the swap and this call) is activated and its PID
+    // answered, never a second one started beside it (two Dock and menu bar icons). That instance has none of the
+    // trial's environment: its health is told through the bundle-bound receipt (`commit-health`), not the nonce.
+    cfg.createsNewApplicationInstance = NO;
     cfg.activates = YES;
     NSMutableDictionary<NSString *, NSString *> *env =
         [NSProcessInfo.processInfo.environment mutableCopy];
@@ -404,7 +412,66 @@ int64_t up_mac_open_app(
       mac_set_err(err_buf, err_cap, errMsg ? errMsg.UTF8String : "NSWorkspace launch failed");
       return launchedPid < 0 ? launchedPid : -EIO;
     }
+    // The instance activated is another copy of the app (same bundle identifier, another path) or a quitting process of
+    // the build replaced (its executable image moved to backup during swap): this one is not running from `app_path`,
+    // so starting it is no second run of it.
+    if (!up_mac_pid_image_in_bundle(launchedPid, app_path)) {
+      cfg.createsNewApplicationInstance = YES;
+      dispatch_semaphore_t again = dispatch_semaphore_create(0);
+      __block int64_t againPid = -EIO;
+      __block NSString *againErr = nil;
+      [NSWorkspace.sharedWorkspace openApplicationAtURL:appURL
+                                          configuration:cfg
+                                      completionHandler:^(NSRunningApplication *app, NSError *error) {
+        if (error || !app || app.processIdentifier <= 0) {
+          againErr = error ? error.localizedDescription : @"NSWorkspace returned no running application PID";
+        } else {
+          againPid = (int64_t)app.processIdentifier;
+        }
+        dispatch_semaphore_signal(again);
+      }];
+      if (dispatch_semaphore_wait(again, dispatch_time(DISPATCH_TIME_NOW, wait_ms * NSEC_PER_MSEC)) != 0) return 0;
+      if (againPid <= 0) {
+        mac_set_err(err_buf, err_cap, againErr ? againErr.UTF8String : "NSWorkspace launch failed");
+        return -EIO;
+      }
+      return againPid;
+    }
     return launchedPid;
+  }
+}
+
+int32_t up_mac_ls_unregister(const char *path) {
+  if (!path || !*path) return 0;
+  static const char *tool =
+      "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/"
+      "Versions/A/Support/lsregister";
+  if (access(tool, X_OK) != 0) return 0;
+  char *const argv[] = {(char *)tool, "-u", (char *)path, NULL};
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+  pid_t child = 0;
+  int rc = posix_spawn(&child, tool, &actions, NULL, argv, *_NSGetEnviron());
+  posix_spawn_file_actions_destroy(&actions);
+  if (rc != 0) return 0;
+  int st = 0;
+  int64_t deadline = up_mono_ms() + 2000;
+  for (;;) {
+    pid_t wr = waitpid(child, &st, WNOHANG);
+    if (wr == child) return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 1 : 0;
+    if (wr < 0) {
+      if (errno == EINTR) continue;
+      return 0;
+    }
+    if (up_mono_ms() >= deadline) {
+      kill(child, SIGKILL);
+      while (waitpid(child, &st, 0) < 0 && errno == EINTR) {}
+      return 0;
+    }
+    usleep(10 * 1000);
   }
 }
 
@@ -472,6 +539,122 @@ int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
       }
     }
     return failed ? -1 : killed;
+  }
+}
+
+int32_t up_mac_pid_image_in_bundle(int64_t pid, const char *app_path) {
+  if (pid <= 1 || !app_path || !*app_path || !up_pid_alive(pid)) return 0;
+  char resolved[PATH_MAX];
+  if (!realpath(app_path, resolved)) return 0;
+  size_t blen = strlen(resolved);
+  while (blen > 1 && resolved[blen - 1] == '/') blen--;
+  char pbuf[PROC_PIDPATHINFO_MAXSIZE];
+  int rlen = proc_pidpath((pid_t)pid, pbuf, sizeof pbuf);
+  if (rlen > (int)blen && strncmp(pbuf, resolved, blen) == 0 && pbuf[blen] == '/') return 1;
+  // When macOS App Translocation runs a quarantined bundle from `/AppTranslocation/<uuid>/d/<App>.app/...`,
+  // resolve the translocated bundle prefix back to its on-disk path so we still recognize its own image.
+  const char *contents = rlen > 0 ? strstr(pbuf, "/Contents/") : NULL;
+  if (contents && strstr(pbuf, "/AppTranslocation/")) {
+    size_t bprefix = (size_t)(contents - pbuf);
+    if (bprefix > 0 && bprefix < PATH_MAX) {
+      char tbundle[PATH_MAX];
+      memcpy(tbundle, pbuf, bprefix);
+      tbundle[bprefix] = '\0';
+      int64_t orig_len = 0;
+      char *orig = up_resolve_translocated(tbundle, &orig_len);
+      if (orig) {
+        char orig_resolved[PATH_MAX];
+        const char *ob = realpath(orig, orig_resolved) ? orig_resolved : orig;
+        size_t olen = strlen(ob);
+        while (olen > 1 && ob[olen - 1] == '/') olen--;
+        int32_t match = (olen == blen && strncmp(ob, resolved, blen) == 0) ? 1 : 0;
+        free(orig);
+        return match;
+      }
+    }
+  }
+  return 0;
+}
+
+static int32_t mac_probe_helper_version(const char *helper_path, const char *needle) {
+  struct stat st;
+  if (lstat(helper_path, &st) != 0 || !S_ISREG(st.st_mode) || access(helper_path, X_OK) != 0) return 0;
+  int pfd[2];
+  if (pipe(pfd) != 0) return 0;
+  fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+  fcntl(pfd[0], F_SETFL, O_NONBLOCK);
+  fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+  char *const argv[] = {(char *)helper_path, (char *)"--version", NULL};
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_adddup2(&actions, pfd[1], STDOUT_FILENO);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+  pid_t child = 0;
+  int rc = posix_spawn(&child, helper_path, &actions, NULL, argv, *_NSGetEnviron());
+  posix_spawn_file_actions_destroy(&actions);
+  close(pfd[1]);
+  if (rc != 0) {
+    close(pfd[0]);
+    return 0;
+  }
+  char out[512];
+  size_t used = 0;
+  int wst = 0;
+  int exited = 0;
+  int64_t deadline = up_mono_ms() + 2000;
+  for (;;) {
+    ssize_t n;
+    while (used + 1 < sizeof(out) && (n = read(pfd[0], out + used, sizeof(out) - 1 - used)) > 0) {
+      used += (size_t)n;
+    }
+    if (!exited) {
+      pid_t wr = waitpid(child, &wst, WNOHANG);
+      if (wr == child) {
+        exited = 1;
+        while (used + 1 < sizeof(out) && (n = read(pfd[0], out + used, sizeof(out) - 1 - used)) > 0) {
+          used += (size_t)n;
+        }
+        break;
+      }
+      if (wr < 0 && errno != EINTR) break;
+    }
+    if (up_mono_ms() >= deadline) {
+      kill(child, SIGKILL);
+      while (waitpid(child, &wst, 0) < 0 && errno == EINTR) {}
+      break;
+    }
+    usleep(10 * 1000);
+  }
+  close(pfd[0]);
+  out[used] = '\0';
+  return (exited && WIFEXITED(wst) && WEXITSTATUS(wst) == 0 && strstr(out, needle) != NULL) ? 1 : 0;
+}
+
+int32_t up_mac_bundle_supports_non_app_names(const char *app_path) {
+  if (!app_path || !*app_path) return 0;
+  @autoreleasepool {
+    char root_real[PATH_MAX];
+    if (!realpath(app_path, root_real)) return 0;
+    size_t rlen = strlen(root_real);
+    while (rlen > 1 && root_real[rlen - 1] == '/') rlen--;
+    NSString *base = @(root_real);
+    NSString *plistPath = [base stringByAppendingPathComponent:@"Contents/Info.plist"];
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+    NSString *rel = ([info isKindOfClass:NSDictionary.class] && [info[@"InvarUpdaterHelper"] isKindOfClass:NSString.class])
+                        ? info[@"InvarUpdaterHelper"]
+                        : nil;
+    if (!rel.length) rel = @"Contents/Helpers/mbui-updater";
+    if ([rel hasPrefix:@"/"]) return 0;
+    for (NSString *comp in [rel pathComponents]) {
+      if ([comp isEqualToString:@".."]) return 0;
+    }
+    NSString *helperPath = [base stringByAppendingPathComponent:rel];
+    char helper_real[PATH_MAX];
+    if (!realpath(helperPath.fileSystemRepresentation, helper_real)) return 0;
+    if (strlen(helper_real) <= rlen || strncmp(helper_real, root_real, rlen) != 0 || helper_real[rlen] != '/')
+      return 0;
+    return mac_probe_helper_version(helperPath.fileSystemRepresentation, "caps:non-app-bundles");
   }
 }
 

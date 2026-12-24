@@ -165,8 +165,9 @@ int32_t up_mac_verify_bundle(
     int64_t err_cap);
 
 // Open a macOS .app bundle via NSWorkspace with explicit trial environment variables
-// (<env_prefix>_NONCE, <env_prefix>_BUILD, <env_prefix>_STATE_DIR) and
-// createsNewApplicationInstance = YES.
+// (<env_prefix>_NONCE, <env_prefix>_BUILD, <env_prefix>_STATE_DIR), as the app's one run
+// (createsNewApplicationInstance = NO: an instance already running in `app_path` is activated and
+// its PID returned, without the environment; another copy of the same app elsewhere is not one).
 // Returns:
 //   > 0 : launched process PID (checked in cleanly)
 //     0 : launch issued, completion callback still pending past timeout_ms (caller should keep
@@ -200,6 +201,22 @@ int64_t up_mac_bundle_build(const char *app_path);
 // Count running processes (excluding self) whose executable path lies inside `app_path/` on macOS.
 // Returns >= 0 on complete enumeration, -1 on enumeration/allocation failure (0 on non-macOS).
 int32_t up_mac_bundle_running_count(const char *app_path);
+
+// Drop LaunchServices' record of the bundle at `path` (`lsregister -u`), so a copy the updater kept beside the app
+// (a staged build, the build it replaced) is never offered as an app of its own. Returns 1 when lsregister ran and
+// exited 0, 0 otherwise (always 0 on non-macOS).
+int32_t up_mac_ls_unregister(const char *path);
+
+// Whether process `pid` runs an image inside the bundle at `app_path`: the kernel's path of its executable only
+// (`proc_pidpath`, which follows the file a swap moved elsewhere), never the bundle URL LaunchServices recorded when it
+// started. 1 if so, 0 otherwise (always 0 on non-macOS).
+int32_t up_mac_pid_image_in_bundle(int64_t pid, const char *app_path);
+
+// Whether the macOS app bundle at `app_path` bundles a configured updater helper (`InvarUpdaterHelper` in
+// Contents/Info.plist, defaulting to the host's default helper path, strictly inside `app_path`) whose `--version`
+// advertises `caps:non-app-bundles`, meaning it can identify and recover non-`.app` staged/backup bundle paths
+// (`next.bundle` / `prev.bundle`). 1 if so, 0 otherwise.
+int32_t up_mac_bundle_supports_non_app_names(const char *app_path);
 
 #ifdef __cplusplus
 }
