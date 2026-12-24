@@ -24,6 +24,9 @@
 #include <crt_externs.h>
 #include "relaunch_argv.h"  // the app run again (mac_relaunch)
 #include "invar_env.h"
+#include "single_instance_env.h"  // INVAR_NO_SINGLE_INSTANCE, INVAR_SINGLE_INSTANCE=gui
+#include "mac_life_single.h"     // the app's one run (life_ensure_single)
+#include <mach-o/dyld.h>
 // (@hostapi.relaunch's facts, mac_relaunch: asked already; the app quitting (mb_host_exit, applicationWillTerminate:);
 // an update's helper, or the app put in place and reopened, running it again as this one quits)
 static BOOL relaunch_asked, mac_quitting, update_reopens;
@@ -5312,6 +5315,50 @@ static BOOL window_run(void) {
   return w && *w;
 }
 
+// ---- once for its person (mac_life_single.h) ----
+// A run of an app's bundle (its identifier, a `.app`, this code in its own executable, not loaded into another
+// program's) is its one run: started again past LaunchServices, the run there comes to the front and this one ends,
+// before anything of the app's runs (mac_life_begin, among the program's constructors; at mb_host_run with
+// INVAR_SINGLE_INSTANCE=gui). Not for a window of the app's own (INVAR_WINDOW: beside it, as on Windows and Linux),
+// nor where INVAR_NO_SINGLE_INSTANCE says so. A link the app is opened with comes as an Apple event to the run
+// LaunchServices addresses, which is the one there: a start this ends had none to hand on.
+static int life_single_fd = -1;
+static BOOL life_single_checked;
+
+static BOOL life_single_own_executable(void) {
+  Dl_info info;
+  if (!dladdr((const void *)&life_single_own_executable, &info) || !info.dli_fbase) return NO;
+  return info.dli_fbase == (const void *)_dyld_get_image_header(0);
+}
+
+static void life_ensure_single(void) {
+  if (life_single_checked) return;
+  life_single_checked = YES;
+  @autoreleasepool {
+    NSBundle *b = NSBundle.mainBundle;
+    NSString *bid = b.bundleIdentifier, *path = b.bundlePath;
+    if (!bid.length || ![path.pathExtension isEqualToString:@"app"] || window_run()) return;
+    if (mb_single_instance_disabled_str(invar_getenv("INVAR_NO_SINGLE_INSTANCE")) || !life_single_own_executable())
+      return;
+    NSString *root = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+    int fd = mac_single_lock_take(mac_single_lock_path(root, bid, path));
+    if (fd >= 0) {
+      life_single_fd = fd;
+      return;
+    }
+    if (fd != MB_SINGLE_BUSY) return;
+    NSRunningApplication *there = mac_single_peer(bid, path, getpid());
+    [there activateWithOptions:NSApplicationActivateAllWindows];
+    fprintf(stdout, "mac: the app runs already%s: this run ends\n", there ? ", brought to the front" : "");
+    fflush(stdout);
+  }
+  _exit(0);
+}
+
+__attribute__((constructor)) static void mac_life_begin(void) {
+  if (!mb_single_instance_deferred_str(invar_getenv("INVAR_SINGLE_INSTANCE"))) life_ensure_single();
+}
+
 // Another window of the app's (@hostapi.window_open): the program run again (the bundle's executable, or this
 // program's own path run bare), its environment this one's with INVAR_WINDOW=<what>. It is an app of its own beside
 // this one (its own tile in the Dock, the same bundle's), ending as its window closes (windowShouldClose) or as this
@@ -9938,6 +9985,9 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     // the app's life (put away as its window closes, back from the Dock) and its menu bar's items: MBAppDelegate
     if (!app_delegate) app_delegate = [MBAppDelegate new];
     NSApp.delegate = app_delegate;
+    // (deferred to here by INVAR_SINGLE_INSTANCE=gui; else done before main: once only. Before the updater's startup
+    // check: a second run never hands off an update while the first still runs from the bundle.)
+    life_ensure_single();
     // Run startup updater recovery / deferred next-launch handoff BEFORE creating any window so a
     // handoff to the external updater helper never flashes a window and always runs under watchdog supervision.
     if (update_startup_check()) return;

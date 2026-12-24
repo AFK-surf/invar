@@ -596,6 +596,15 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # Lightweight tests follow once heavy tests have claimed initial slots.
   (
     set -euo pipefail
+    build_one mac_life_single_test "$OUT_DIR/mac_life_single_test" \
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/mac_life_single_test.m \
+      -framework Cocoa -o "$OUT_DIR/mac_life_single_test"
+    run_t "$OUT_DIR/mac_life_single_test"
+  ) > "$TEST_LOG_DIR/mac-life-single.log" 2>&1 &
+  PID_MAC_LIFE_SINGLE=$!
+
+  (
+    set -euo pipefail
     build_one mac_backdrop_warp_test "$OUT_DIR/mac_backdrop_warp_test" \
       cc -Wall -Werror -mmacosx-version-min=13.0 -fobjc-arc -fno-autolink -Ipackages/host/native \
       packages/host/tests/mac_backdrop_warp_test.m \
@@ -928,6 +937,7 @@ PY
   wait "$PID_EMBED_RECEIPT" || AN_FAIL=1
   wait "$PID_EMBED_FLAGS" || AN_FAIL=1
   wait "$PID_MAC_UPDATER" || AN_FAIL=1
+  wait "$PID_MAC_LIFE_SINGLE" || AN_FAIL=1
   wait "$PID_UPDATE_DELTA" || AN_FAIL=1
   wait "$PID_MAC_TRAY_PANEL" || AN_FAIL=1
   wait "$PID_MAC_BEFORE_QUIT" || AN_FAIL=1
@@ -945,7 +955,7 @@ PY
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-color-gamut.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
-    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
+    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/mac-life-single.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
   BUILD_LOGS=("$TEST_LOG_DIR"/*.log)
   if [ -d "$OUT_DIR/cc-logs" ]; then BUILD_LOGS+=("$OUT_DIR"/cc-logs/*.log); fi
   echo "==> Native targets: $(cat "${BUILD_LOGS[@]}" | grep -c '^  REBUILD ' || true) rebuilt," \
