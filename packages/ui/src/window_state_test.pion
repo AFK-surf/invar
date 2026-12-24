@@ -665,6 +665,74 @@ test "a browser's queued focus is let go of as the app's own focus comes to a fi
   t.dispose()
 }
 
+test "browser background_playback, muted/set_muted separation, and audio_playing through Tester" {
+  let audio_events : Array[Bool] = []
+  let show_a = signals::signal(true)
+  let show_b = signals::signal(true)
+  let ha : Array[Option[NativeView]] = [Option::None]
+  let hb : Array[Option[NativeView]] = [Option::None]
+  let t = Tester::tree(fn(root : view::View) {
+    let va = NativeView::browser(
+      "https://example.com/a",
+      background_playback=true,
+      muted=true,
+      on_audio_playing=fn(p) { audio_events.push(p) },
+    )
+    let vb = NativeView::browser("https://example.com/b")
+    ha[0] = Some(va)
+    hb[0] = Some(vb)
+    let _ = root.box(fn(box : view::View) {
+      box.show(fn() { show_a.get() }, fn(inner : view::View) {
+        let _ = native(inner, va, kept=true).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      }, at_once=true)
+      box.show(fn() { show_b.get() }, fn(inner : view::View) {
+        let _ = native(inner, vb, kept=true).width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      }, at_once=true)
+    })
+  })
+  debug_assert(browser_background_playback_supported() && browser_mute_supported() && browser_audio_playing_supported(), "Tester audio caps true")
+  let va = collections::opt_unwrap(ha[0])
+  let vb = collections::opt_unwrap(hb[0])
+  t.frame()
+  debug_assert(t.browser_background_playback(va.id()) && !t.browser_background_playback(vb.id()), "background_playback flag kept")
+  debug_assert(t.browser_user_muted(va.id()) && t.browser_muted(va.id()), "initial muted applied")
+  debug_assert(!t.browser_user_muted(vb.id()) && !t.browser_muted(vb.id()), "default unmuted when visible")
+
+  // Hiding vb mutes it without marking user_muted; showing restores unmuted.
+  show_b.set(false)
+  t.frame()
+  debug_assert(!t.browser_user_muted(vb.id()) && t.browser_muted(vb.id()), "default view hide-muted")
+  show_b.set(true)
+  t.frame()
+  debug_assert(!t.browser_muted(vb.id()), "default view unmuted on show")
+
+  // User mute on va stays muted across hide/show; clearing user mute while hidden stays unmuted with background_playback.
+  show_a.set(false)
+  t.frame()
+  debug_assert(t.browser_user_muted(va.id()) && t.browser_muted(va.id()), "hide keeps user mute")
+  va.set_muted(false)
+  t.frame()
+  debug_assert(!t.browser_user_muted(va.id()) && !t.browser_muted(va.id()), "background_playback stays unmuted while hidden")
+  va.set_muted(true)
+  show_a.set(true)
+  t.frame()
+  debug_assert(t.browser_user_muted(va.id()) && t.browser_muted(va.id()), "re-show never clears user mute")
+
+  // Audio playing transitions are deduplicated and suppressed after close.
+  t.browser_set_audio_playing(va.id(), true)
+  t.browser_set_audio_playing(va.id(), true)
+  t.browser_set_audio_playing(va.id(), false)
+  t.frame()
+  debug_assert(audio_events == [true, false], "audio_playing deduped")
+  let aid = va.id()
+  va.close()
+  debug_assert(t.browser_muted(aid), "closed view reports muted")
+  t.browser_set_audio_playing(aid, true)
+  t.frame()
+  debug_assert(audio_events == [true, false], "no audio callback after close")
+  t.dispose()
+}
+
 test "display_capture_to_target reactive update and orphan cleanup through Tester" {
   let holder : Array[Option[ShaderTarget]] = [Option::None]
   let t = Tester::tree(fn(root : view::View) {

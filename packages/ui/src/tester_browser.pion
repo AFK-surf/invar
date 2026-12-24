@@ -217,6 +217,58 @@ pub fn Tester::browser_focus_calls(self : Tester, id : Int) -> Int {
 }
 
 ///|
+/// Simulates an audio playing state transition callback from browser view `id`'s host.
+pub fn Tester::browser_set_audio_playing(self : Tester, id : Int, playing : Bool) -> Unit {
+  let f = self.fake
+  guard f.browsers.get(id) is Some(b) else { return }
+  b.audio_playing = playing
+  let q = match f.site_of.get(id) {
+    Some(xs) => xs
+    Option::None => {
+      let xs : Array[String] = []
+      f.site_of.set(id, xs)
+      xs
+    }
+  }
+  q.push(if playing { "{\"audio_playing\":true}" } else { "{\"audio_playing\":false}" })
+  f.wants = true
+  g().wants_frame = true
+}
+
+///|
+/// Whether browser view `id` has app-requested mute (`muted` / `set_muted`) enabled in the fake host.
+pub fn Tester::browser_user_muted(self : Tester, id : Int) -> Bool {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.user_muted
+    Option::None => true
+  }
+}
+
+///|
+/// Whether browser view `id` is effectively muted in the fake host (`user_muted` or hidden without `background_playback`).
+pub fn Tester::browser_muted(self : Tester, id : Int) -> Bool {
+  match self.fake.browsers.get(id) {
+    Some(b) => {
+      let hidden = match self.fake.view_at.get(id) {
+        Some((_, _, _, _, vis)) => !vis
+        Option::None => true
+      }
+      b.user_muted || (!b.background_playback && hidden)
+    }
+    Option::None => true
+  }
+}
+
+///|
+/// Whether browser view `id` opted into `background_playback`.
+pub fn Tester::browser_background_playback(self : Tester, id : Int) -> Bool {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.background_playback
+    Option::None => false
+  }
+}
+
+///|
 /// How many times browser view `id` was loaded again (NativeView::reload), as its fake host counts them.
 pub fn Tester::browser_reloads(self : Tester, id : Int) -> Int {
   match self.fake.browsers.get(id) {

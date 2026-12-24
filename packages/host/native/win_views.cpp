@@ -270,6 +270,16 @@ struct View {
   bool pending_focus = false;
   EventRegistrationToken got_focus_tok = {}, lost_focus_tok = {}, fs_tok = {}, src_tok = {};
   bool got_focus_watched = false, lost_focus_watched = false, fs_watched = false, src_watched = false;
+  bool user_muted = false;
+  bool audio_held = false;  // its page's own audio stopped by the host (sync_audio)
+  bool audio_playing = false;
+  bool audio_watched = false;
+  EventRegistrationToken audio_playing_tok = {};
+  // The window of its own a background_playback browser is made in while its app window is hidden; its web view moves to
+  // the app's once that shows (apply_visibility): that move wanted and not done yet, and its tries so far.
+  HWND hidden_parent_hwnd = NULL;
+  bool handoff_due = false;
+  int handoff_tries = 0;
   std::wstring icon;   // a browser's (kind 5): validated http(s) favicon URL from ICoreWebView2_15 (empty: none)
   // a browser's partition and the zones it leaves by (leave_zones); the profile it was given as it was opened and the
   // generation of its partition then (browser_gen_of: a partition dropped before its web view is made, it is made
@@ -529,13 +539,18 @@ static void eval_page_audio(View *v, const wchar_t *mode) {
   v->web->ExecuteScript(js.c_str(), NULL);
 }
 
-static void sync_audio_mute(View *v, bool mute) {
-  if (!v || !v->web || v->muted == mute) return;
-  v->muted = mute;
-  ComPtr<ICoreWebView2_8> w8;
-  if (SUCCEEDED(v->web.As(&w8))) w8->put_IsMuted(mute ? TRUE : FALSE);
-  if (v->there && !v->suspended) {
-    eval_page_audio(v, mute ? L"suspend" : L"resume");
+// `mute`: nothing of it heard. `hold`: its page's own audio stopped too, as it is out of sight; the app's mute alone
+// leaves that running (what a page times by its sound goes on, and it is still told as playing).
+static void sync_audio(View *v, bool mute, bool hold) {
+  if (!v || !v->web) return;
+  if (v->muted != mute) {
+    v->muted = mute;
+    ComPtr<ICoreWebView2_8> w8;
+    if (SUCCEEDED(v->web.As(&w8))) w8->put_IsMuted(mute ? TRUE : FALSE);
+  }
+  if (v->audio_held != hold) {
+    v->audio_held = hold;
+    if (v->there && !v->suspended) eval_page_audio(v, hold ? L"suspend" : L"resume");
   }
 }
 
@@ -790,12 +805,16 @@ static void browser_settle_url(View *v) {
   mb_host_request_frame();
 }
 
-// What a browser had going as its page's process ended, told over: its fullscreen, and with the browser's own process
-// (no controller left to say it) its focus.
+// What a browser had going as its page's process ended, told over: its fullscreen, its sound, and with the browser's own
+// process (no controller left to say it) its focus.
 static void browser_page_gone(View *v, bool browser_process) {
   if (v->browser_fullscreen) {
     v->browser_fullscreen = false;
     said_push(v, L"{\"fullscreen\":false}");
+  }
+  if (v->audio_playing) {
+    v->audio_playing = false;
+    said_push(v, L"{\"audio_playing\":false}");
   }
   if (browser_process && v->browser_focused) {
     v->browser_focused = false;
@@ -823,7 +842,8 @@ static void browser_clear_unresponsive(View *v) {
 }
 
 static void browser_try_apply_pending_focus(View *v) {
-  if (!v || v->kind != 5 || v->closed || !v->pending_focus) return;
+  // (still in its hidden parent: kept till it is moved into its window, destroy_hidden_parent)
+  if (!v || v->kind != 5 || v->closed || !v->pending_focus || v->hidden_parent_hwnd) return;
   if (v->placed && !browser_is_visible_now(v)) {
     v->pending_focus = false;
     return;
@@ -1023,7 +1043,7 @@ static void moved_here(View *v) {
   vlog("view %d: to window %d from %d", v->vid, wid, v->wid);
   v->wid = wid;
   stack(v);
-  if (v->ctl) v->ctl->put_ParentWindow((HWND)mb_app_hwnd_now());
+  if (v->ctl && !v->hidden_parent_hwnd) v->ctl->put_ParentWindow((HWND)mb_app_hwnd_now());
 }
 
 static bool win_is_visible(int wid) {
@@ -1041,9 +1061,31 @@ static bool should_be_visible(const View *v) {
   return on_screen;
 }
 
+static HWND win_cookie_create_hidden_hwnd(void);
+
+static void destroy_hidden_parent(View *v) {
+  if (v && v->hidden_parent_hwnd) {
+    DestroyWindow(v->hidden_parent_hwnd);
+    v->hidden_parent_hwnd = NULL;
+    v->handoff_due = false;
+    v->handoff_tries = 0;
+  }
+}
+
+static HWND browser_create_parent_hwnd(View *v) {
+  HWND own = v && v->wid >= 0 ? (HWND)mb_app_hwnd_of(v->wid) : (HWND)mb_app_hwnd();
+  if (v && v->kind == 5 && v->opts.background_playback && (!own || !IsWindowVisible(own))) {
+    if (!v->hidden_parent_hwnd) v->hidden_parent_hwnd = win_cookie_create_hidden_hwnd();
+    if (v->hidden_parent_hwnd) return v->hidden_parent_hwnd;
+  }
+  // (the first window, whichever it is in: `made` moves it to its own, the one it is in by then)
+  return (HWND)mb_app_hwnd();
+}
+
 // Whether a hidden WebView2 controller is idle enough to suspend its renderer process (ICoreWebView2_3::TrySuspend).
 static bool can_suspend(const View *v) {
   if (v->closed || !v->web || !v->ctl || should_be_visible(v)) return false;
+  if (v->kind == 5 && v->opts.background_playback) return false;
   if (!v->loaded || !v->told || v->loading || v->failed || v->snapping || v->still_state == 1) return false;
   if (!v->scripts.empty() || !v->reqs.empty()) return false;
   // Do not suspend a view that has not been placed yet while its window is still visible (it is about to appear).
@@ -1088,6 +1130,38 @@ static void maybe_suspend(View *v) {
   }
 }
 
+static void apply_visibility(View *v);
+
+// A web view's move out of its hidden parent that could not be done (its window told shown before Windows has it so, or
+// the move refused): tried again a second long, then as its window or its place is next told.
+#define HANDOFF_RETRY_MS 50
+#define HANDOFF_TRIES 20
+static UINT_PTR handoff_timer;
+static VOID CALLBACK handoff_timer_proc(HWND, UINT, UINT_PTR, DWORD) {
+  std::vector<int> due;
+  for (auto &kv : views)
+    if (kv.second->handoff_due) due.push_back(kv.first);
+  bool left = false;
+  for (int vid : due) {
+    View *v = find(vid);
+    if (!v) continue;
+    v->handoff_due = false;
+    if (++v->handoff_tries >= HANDOFF_TRIES) continue;
+    apply_visibility(v);
+    v = find(vid);
+    if (v && v->handoff_due) left = true;
+  }
+  if (!left && handoff_timer) {
+    KillTimer(NULL, handoff_timer);
+    handoff_timer = 0;
+  }
+}
+static void handoff_later(View *v) {
+  if (v->handoff_tries >= HANDOFF_TRIES) return;
+  v->handoff_due = true;
+  if (!handoff_timer) handoff_timer = SetTimer(NULL, 0, HANDOFF_RETRY_MS, handoff_timer_proc);
+}
+
 // Synchronize WebView2 controller visibility and renderer suspension (or native player visibility) with current state.
 static void apply_visibility(View *v) {
   if (!v || v->closed) return;
@@ -1096,26 +1170,44 @@ static void apply_visibility(View *v) {
     return;
   }
   if (!v->ctl) return;
+  bool bg_play = v->kind == 5 && v->opts.background_playback;
+  bool user_mute = v->kind == 5 && v->user_muted;
   bool audible = v->wid >= 0 && v->shown && v->placed && win_is_visible(v->wid);
   bool vis = should_be_visible(v);
   if (vis) {
+    if (v->hidden_parent_hwnd && audible) {
+      HWND target = (HWND)mb_app_hwnd_of(v->wid);
+      if (!target || !IsWindow(target) || !IsWindowVisible(target) || FAILED(v->ctl->put_ParentWindow(target))) {
+        // (kept in its hidden parent, unseen and without the focus, till a later try)
+        handoff_later(v);
+        if (v->is_visible) {
+          v->ctl->put_IsVisible(FALSE);
+          v->is_visible = false;
+        }
+        sync_audio(v, user_mute || !bg_play, !bg_play);
+        return;
+      }
+      destroy_hidden_parent(v);
+    }
     resume_view(v);
     if (!audible) clear_hover_view(v);
-    sync_audio_mute(v, !audible);
+    sync_audio(v, user_mute || (!bg_play && !audible), !bg_play && !audible);
     if (!v->is_visible) {
       v->ctl->put_IsVisible(TRUE);
       v->is_visible = true;
     }
-    browser_try_apply_pending_focus(v);
+    if (audible) browser_try_apply_pending_focus(v);
     return;
   }
   if (v->placed && v->pending_focus) v->pending_focus = false;
+  v->handoff_due = false;
+  v->handoff_tries = 0;
   clear_hover_view(v);
   if (captured == v->vid) {
     captured = 0;
     ReleaseCapture();
   }
-  sync_audio_mute(v, true);
+  sync_audio(v, user_mute || !bg_play, !bg_play);
   // A page waiting on kDrawn will draw no rAF frames while hidden: tell ready now so it does not stall.
   if (v->kind == 2 && v->loaded && !v->told) tell(v, 1);
   if (v->is_visible) {
@@ -1635,7 +1727,7 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   if (v->closed) return;
   if (ok || code > 0) {
     v->there = true;
-    if (v->muted && v->web && !v->suspended) {
+    if (v->audio_held && v->web && !v->suspended) {
       eval_page_audio(v, L"suspend");
     }
     run_scripts(v);
@@ -1902,6 +1994,7 @@ static bool browser_wants_bridge(const View *v) { return v && v->kind == 5 && v-
 // navigate), the view failed (`why`).
 static void drop_web(View *v, const char *why, HRESULT hr) {
   if (v->ctl) v->ctl->Close();
+  destroy_hidden_parent(v);
   v->ctl.Reset();
   v->comp.Reset();
   v->web.Reset();
@@ -1948,6 +2041,7 @@ static void configure_webview_core(View *v) {
               }).Get(), &v->dialog_tok);
     if (FAILED(hr)) {
       if (v->ctl) v->ctl->Close();
+      destroy_hidden_parent(v);
       v->ctl.Reset();
       v->comp.Reset();
       v->web.Reset();
@@ -2007,7 +2101,7 @@ static void configure_webview_core(View *v) {
                 said_push(v, e);
                 bool first = !v->there;
                 v->there = true;
-                if (first && v->muted && v->web && !v->suspended) {
+                if (first && v->audio_held && v->web && !v->suspended) {
                   eval_page_audio(v, L"suspend");
                 }
                 run_scripts(v);
@@ -2074,6 +2168,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   if (FAILED(cc->QueryInterface(IID_PPV_ARGS(&v->ctl))) || FAILED(v->ctl->get_CoreWebView2(&v->web)) ||
       !ensure_web_visuals(v)) {
     if (v->ctl) v->ctl->Close();
+    destroy_hidden_parent(v);
     v->ctl.Reset();
     v->comp.Reset();
     v->web.Reset();
@@ -2083,8 +2178,9 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     return;
   }
   cc->put_RootVisualTarget(v->content.Get());
-  // (made with the first window as its own: its window the one it is in, if another)
-  if (v->wid > 0) v->ctl->put_ParentWindow((HWND)mb_app_hwnd_of(v->wid));
+  // (made with the first window as its own: its window the one it is in, if another; keep hidden_parent_hwnd until
+  // apply_visibility verifies target visibility and put_ParentWindow success)
+  if (v->wid > 0 && !v->hidden_parent_hwnd) v->ctl->put_ParentWindow((HWND)mb_app_hwnd_of(v->wid));
   // Sync cached visibility with the controller's actual initial state (FALSE if the initial parent HWND was hidden).
   BOOL init_vis = TRUE;
   if (SUCCEEDED(v->ctl->get_IsVisible(&init_vis))) v->is_visible = init_vis != FALSE;
@@ -2161,6 +2257,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
   if (!watch_downloads(v)) {
     // (let go of before anything loads in it: no controller, no web view left for any path to navigate)
     if (v->ctl) v->ctl->Close();
+    destroy_hidden_parent(v);
     v->ctl.Reset();
     v->comp.Reset();
     v->web.Reset();
@@ -2192,6 +2289,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
         v->dl_watched = false;
       }
       if (v->ctl) v->ctl->Close();
+      destroy_hidden_parent(v);
       v->ctl.Reset();
       v->comp.Reset();
       v->web.Reset();
@@ -2351,6 +2449,35 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 .Get(),
             &v->fs_tok))) {
       v->fs_watched = true;
+    }
+    ComPtr<ICoreWebView2_8> w8_audio;
+    if (SUCCEEDED(v->web.As(&w8_audio)) && w8_audio) {
+      if (SUCCEEDED(w8_audio->add_IsDocumentPlayingAudioChanged(
+              Callback<ICoreWebView2IsDocumentPlayingAudioChangedEventHandler>(
+                  [vid](ICoreWebView2 *sender, IUnknown *) -> HRESULT {
+                    View *v = find(vid);
+                    if (!v || v->closed || !sender) return S_OK;
+                    ComPtr<ICoreWebView2_8> s8;
+                    BOOL playing = FALSE;
+                    if (SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&s8))) && s8 &&
+                        SUCCEEDED(s8->get_IsDocumentPlayingAudio(&playing))) {
+                      bool on = playing != FALSE;
+                      if (on != v->audio_playing) {
+                        v->audio_playing = on;
+                        said_push(v, on ? L"{\"audio_playing\":true}" : L"{\"audio_playing\":false}");
+                        mb_host_request_frame();
+                      }
+                    }
+                    return S_OK;
+                  })
+                  .Get(),
+              &v->audio_playing_tok))) {
+        v->audio_watched = true;
+        BOOL playing = FALSE;
+        if (SUCCEEDED(w8_audio->get_IsDocumentPlayingAudio(&playing))) {
+          v->audio_playing = playing != FALSE;
+        }
+      }
     }
     // (a browser's load's steps: its content coming, its document read; a new document cancels pending media prompts)
     v->web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
@@ -2607,7 +2734,7 @@ static void make_web(View *v) {
     }
     v->creating = true;
     if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
-    hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), done.Get());
+    hr = e10->CreateCoreWebView2CompositionControllerWithOptions(browser_create_parent_hwnd(v), opts.Get(), done.Get());
     if (FAILED(hr)) {
       View *cur = find(vid);
       if (cur && cur->creating && !cur->comp && !cur->closed && !cur->failed)
@@ -3137,7 +3264,8 @@ static void make_kept_web(View *v) {
   }
   v->creating = true;
   if (win_test_on_ctrl_req) win_test_on_ctrl_req(vid);
-  hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(), made_when(vid).Get());
+  hr = e10->CreateCoreWebView2CompositionControllerWithOptions(browser_create_parent_hwnd(v), opts.Get(),
+                                                               made_when(vid).Get());
   if (FAILED(hr)) {
     View *cur = find(vid);
     if (cur && cur->creating && !cur->comp && !cur->closed && !cur->failed) {
@@ -3358,6 +3486,7 @@ extern "C" int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     v->partition = partition;
     v->zones = zones;
     v->opts = bopts;
+    v->user_muted = (bopts.muted != 0);
     v->preload = preload;
     // (a partition being deleted from the device: the run's InPrivate profile of it, never the folder being deleted)
     if (v->opts.persistent && kept_being_deleted(partition)) {
@@ -3471,6 +3600,13 @@ extern "C" void mb_host_view_close(int32_t vid) {
     v->ctl->remove_LostFocus(v->lost_focus_tok);
     v->lost_focus_watched = false;
   }
+  if (v->audio_watched && v->web) {
+    ComPtr<ICoreWebView2_8> w8_audio;
+    if (SUCCEEDED(v->web.As(&w8_audio)) && w8_audio) w8_audio->remove_IsDocumentPlayingAudioChanged(v->audio_playing_tok);
+    v->audio_watched = false;
+  }
+  v->audio_playing = false;
+  if (v->web) v->muted = true;
   deny_pending_media(v, false);
   if (v->kind == 5 && v->opts.persistent && v->ctl) {
     std::string vhex = kept_hex(v->partition);
@@ -3479,6 +3615,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
     }
   }
   if (v->ctl) v->ctl->Close();
+  destroy_hidden_parent(v);
   // (a stream's layer taken off it first)
   if (v->kind == 4) mb_stream_attach(v->sid, NULL);
   release_view_visuals(v);
@@ -5202,7 +5339,7 @@ static void grab_page(View *v) {
 }
 
 extern "C" int32_t mb_host_browser_caps(void) {
-  return 3;  // bit 1: focus events (GotFocus/LostFocus); bit 2: fullscreen events (ContainsFullScreenElementChanged)
+  return 31;  // bits: 1 focus, 2 fullscreen, 4 background_playback, 8 mute, 16 audio_playing
 }
 
 extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
@@ -5232,6 +5369,12 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
     }
     return;
   }
+  if (v->kind == 5 && op == 41) {
+    if (v->closed) return;
+    v->user_muted = (value != 0.0);
+    apply_visibility(v);
+    return;
+  }
   if (v->kind == 5 && op == 40) {
     if (v->closed) return;
     // (the app's own focus moved to something it draws: a request still queued is let go of)
@@ -5244,8 +5387,8 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
       v->pending_focus = false;
       return;
     }
-    if (!v->ctl) {
-      v->pending_focus = true;
+    if (!v->ctl || !v->placed || v->hidden_parent_hwnd) {
+      v->pending_focus = true;  // (done as it is made, first placed, or moved into its window)
     } else if (browser_is_visible_now(v)) {
       v->pending_focus = false;
       if (mb_app_may_focus()) v->ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
@@ -5931,7 +6074,7 @@ extern "C" void mb_views_forget(int wid) {
     View *v = kv.second;
     if (v->wid != wid) continue;
     if (under && v->box) under->RemoveVisual(v->box.Get());
-    if (v->ctl) v->ctl->put_ParentWindow((HWND)mb_app_hwnd());
+    if (v->ctl && !v->hidden_parent_hwnd) v->ctl->put_ParentWindow((HWND)mb_app_hwnd());
     if (captured == v->vid) {
       captured = 0;
       ReleaseCapture();
@@ -5953,10 +6096,15 @@ extern "C" void mb_views_window_visible(int wid, int visible) {
   bool hidden = visible == 0;
   auto it = win_hidden.find(wid);
   bool was_hidden = it != win_hidden.end() && it->second;
-  if (was_hidden == hidden) return;
   win_hidden[wid] = hidden;
-  for (auto &kv : views)
-    if (kv.second->wid == wid) apply_visibility(kv.second);
+  // (told again with nothing changed: only what a web view still in its hidden parent waits for, as a window is told
+  // shown (WM_SHOWWINDOW) before Windows has it so, and again after)
+  for (auto &kv : views) {
+    View *v = kv.second;
+    if (v->wid != wid || (was_hidden == hidden && !v->hidden_parent_hwnd)) continue;
+    v->handoff_tries = 0;
+    apply_visibility(v);
+  }
 }
 
 extern "C" int mb_views_stream_of(int vid) {
@@ -6016,6 +6164,8 @@ extern "C" void mb_views_shutdown(void) {
   std::vector<int> vids;
   for (auto &kv : views) vids.push_back(kv.first);
   for (int vid : vids) mb_host_view_close(vid);
+  if (handoff_timer) KillTimer(NULL, handoff_timer);
+  handoff_timer = 0;
   for (auto &kv : stopping_downloads) {
     KillTimer(NULL, kv.first);
     if (kv.second) {

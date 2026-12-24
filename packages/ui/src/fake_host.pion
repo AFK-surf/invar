@@ -2600,8 +2600,11 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
       error_kind: "none",
       focused: false,
       fullscreen: false,
+      audio_playing: false,
       focus_calls: 0,
       pending_focus: false,
+      background_playback: set.background_playback,
+      user_muted: set.muted,
       reloads: 0,
       partition: set.partition,
       zones: set.zones,
@@ -2654,8 +2657,11 @@ struct FakeBrowser {
   mut error_kind : String
   mut focused : Bool
   mut fullscreen : Bool
+  mut audio_playing : Bool
   mut focus_calls : Int
   mut pending_focus : Bool
+  background_playback : Bool
+  mut user_muted : Bool
   mut reloads : Int
   partition : String
   zones : Array[String]
@@ -2741,6 +2747,8 @@ struct FakeBrowserSettings {
   download_ask : Bool
   dialog_ask : Bool
   media_ask : Bool
+  background_playback : Bool
+  muted : Bool
   background : Int64
   user_agent_app : String
   bridge : Bool
@@ -2749,7 +2757,7 @@ struct FakeBrowserSettings {
 
 ///|
 fn fake_browser_settings_none() -> FakeBrowserSettings {
-  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background: -1L, user_agent_app: "", bridge: false, preload: "" }
+  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "" }
 }
 
 ///|
@@ -2872,6 +2880,7 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
   guard flag("dialog_ask") is Some(dialog_ask) else { return None }
   guard (flag("persistent"), flag("open_tab"), flag("hover"), flag("download"), flag("media_ask")) is (Some(persistent), Some(open_tab), Some(hover), Some(download), Some(media_ask)) else { return None }
   guard flag("download_ask") is Some(download_ask) else { return None }
+  guard (flag("background_playback"), flag("muted")) is (Some(background_playback), Some(muted)) else { return None }
   let background = match m.get("bg") {
     Option::None => -1L
     Option::Some(.Number(n, _)) if n >= 0.0 && n <= 4294967295.0 && n.floor() == n && fake_bg_digits(settings) => n.to_int64()
@@ -2892,7 +2901,7 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
     }
     _ => return None
   }
-  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, download_ask: download_ask, dialog_ask: dialog_ask, media_ask: media_ask, background: background, user_agent_app: user_agent_app, bridge: bridge, preload: preload })
+  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, download_ask: download_ask, dialog_ask: dialog_ask, media_ask: media_ask, background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: bridge, preload: preload })
 }
 
 ///|
@@ -3180,6 +3189,9 @@ fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -
           b.pending_focus = true
         }
       }
+    } else if op == hostapi::view_op_browser_mute {
+      b.user_muted = value != 0.0
+      self.views.push("mute \{id} " + (if b.user_muted { "1" } else { "0" }))
     }
     Option::None => ()
   }
