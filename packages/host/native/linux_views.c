@@ -2574,6 +2574,15 @@ int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent)
   return req_id;
 }
 
+int32_t mb_host_browser_cookies_for_url_supported(void) { return 0; }
+
+int32_t mb_host_browser_get_cookies_for_url(moonbit_string_t part_s, int32_t persistent, moonbit_string_t url_s) {
+  (void)part_s;
+  (void)persistent;
+  (void)url_s;
+  return 0;
+}
+
 int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persistent, int32_t skip_existing,
                                           moonbit_string_t json_s) {
   for (int32_t i = 0; part_s && i < Moonbit_array_length(part_s); i++)
@@ -2631,17 +2640,44 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
     const char *dom = jtext(item, "domain");
     const char *path = jtext(item, "path");
     if (!*path) path = "/";
+    const jv *hov = jget(item, "hostOnly");
+    char *dom_buf = NULL;
+    if (hov) {
+      if (hov->kind != 't' && hov->kind != 'f') {
+        it->name = g_strdup(name);
+        it->domain = g_strdup(dom);
+        it->path = g_strdup(path);
+        it->status = 2;
+        it->error = g_strdup("invalid cookie hostOnly");
+        continue;
+      }
+      int ho = (hov->kind == 't');
+      if (ho && dom[0] == '.') {
+        it->name = g_strdup(name);
+        it->domain = g_strdup(dom);
+        it->path = g_strdup(path);
+        it->status = 2;
+        it->error = g_strdup("hostOnly conflicts with leading dot in domain");
+        continue;
+      }
+      if (!ho && dom[0] != '.' && *dom) {
+        dom_buf = g_strconcat(".", dom, NULL);
+        dom = dom_buf;
+      }
+    }
     it->name = g_strdup(name);
     it->domain = g_strdup(dom);
     it->path = g_strdup(path);
     const jv *perr = jget(item, "err");
     if (perr && perr->kind == 's' && perr->s && *perr->s) {
+      g_free(dom_buf);
       it->status = 2;
       it->error = g_strdup(perr->s);
       continue;
     }
     const jv *vv = jget(item, "value");
     if (!vv || vv->kind != 's') {
+      g_free(dom_buf);
       it->status = 2;
       it->error = g_strdup("invalid cookie value");
       continue;
@@ -2649,6 +2685,7 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
     const char *val = vv->s ? vv->s : "";
     if (!*name || !*dom || path[0] != '/' || linux_cookie_has_ctl(name) || linux_cookie_has_ctl(val) ||
         linux_cookie_has_ctl(dom) || linux_cookie_has_ctl(path)) {
+      g_free(dom_buf);
       it->status = 2;
       it->error = g_strdup("invalid cookie fields");
       continue;
@@ -2661,12 +2698,14 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
     if (ev && ev->kind == 'n') {
       expires = strtod(ev->s, NULL);
       if (!isfinite(expires) || expires > kBrowserCookieMaxExpires) {
+        g_free(dom_buf);
         it->status = 2;
         it->error = g_strdup("invalid cookie expires");
         continue;
       }
     }
     MbSoupSameSitePolicy ss = MB_SOUP_SAME_SITE_LAX;
+    int set_ss = 1;
     int ss_ok = 1;
     if (ssv) {
       if (ssv->kind != 's' || !ssv->s || !*ssv->s) ss_ok = 0;
@@ -2675,15 +2714,19 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
       else if (!g_ascii_strcasecmp(ssv->s, "none")) {
         if (!secure) ss_ok = 0;
         else ss = MB_SOUP_SAME_SITE_NONE;
+      } else if (!g_ascii_strcasecmp(ssv->s, "unspecified")) {
+        set_ss = 0;
       } else ss_ok = 0;
     }
     if (!ss_ok) {
+      g_free(dom_buf);
       it->status = 2;
       it->error = g_strdup("invalid cookie sameSite");
       continue;
     }
     SoupCookie *ck = op->soup->soup_cookie_new(name, val, dom, path, -1);
     if (!ck) {
+      g_free(dom_buf);
       it->status = 2;
       it->error = g_strdup("soup_cookie_new failed");
       continue;
@@ -2693,6 +2736,7 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
     if (expires > 0.0) {
       GDateTime *dt = g_date_time_new_from_unix_utc((gint64)llround(expires));
       if (!dt) {
+        g_free(dom_buf);
         op->soup->soup_cookie_free(ck);
         it->status = 2;
         it->error = g_strdup("invalid cookie expires");
@@ -2701,9 +2745,10 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
       op->soup->soup_cookie_set_expires(ck, dt);
       g_date_time_unref(dt);
     }
-    op->soup->soup_cookie_set_same_site_policy(ck, ss);
+    if (set_ss) op->soup->soup_cookie_set_same_site_policy(ck, ss);
     it->cookie = ck;
     it->slot_key = linux_cookie_slot_key(dom, path, name);
+    g_free(dom_buf);
     it->status = 0;
     valid_count++;
   }

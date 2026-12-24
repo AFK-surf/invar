@@ -4488,6 +4488,117 @@ static void test_shutdown_temp_ctrl(void) {
          job_ctrl->close_calls, def_ctrl->close_calls, calls_before, calls_after, saw_shutdown ? 1 : 0);
 }
 
+static void test_live_cookies_for_url(void) {
+  CHECK(mb_host_browser_cookies_for_url_supported() == 1);
+  // Reject invalid URLs and control characters in partition/URL.
+  U16Arg bad_u1(std::string("javascript:alert(1)"));
+  U16Arg bad_u2(std::string("https://example.com/\n"));
+  U16Arg ok_u(std::string("https://app.example.com/path/page"));
+  U16Arg empty_p(std::string(""));
+  U16Arg bad_p(std::string("bad\npart"));
+  CHECK(mb_host_browser_get_cookies_for_url(empty_p.ptr(), 0, bad_u1.ptr()) == 0);
+  CHECK(mb_host_browser_get_cookies_for_url(empty_p.ptr(), 0, bad_u2.ptr()) == 0);
+  CHECK(mb_host_browser_get_cookies_for_url(bad_p.ptr(), 0, ok_u.ptr()) == 0);
+
+  // Unit test same_site=0 ("unspecified") skips put_SameSite completely.
+  {
+    struct UnspecOps {
+      int same_site_calls = 0;
+      int commits = 0;
+      bool create(const std::wstring &, const std::wstring &, const std::wstring &, const std::wstring &) { return true; }
+      bool set_secure(bool) { return true; }
+      bool set_http_only(bool) { return true; }
+      bool set_expires(double) { return true; }
+      bool set_same_site(int) { same_site_calls++; return false; }
+      bool commit() { commits++; return true; }
+    } ops;
+    MbWinCookie unspec{L"u", L"v", L"example.com", L"/", false, false, 0.0, 0};
+    std::string uerr;
+    CHECK(mb_win_apply_one_cookie_fail_closed(unspec, ops, uerr) && ops.same_site_calls == 0 && ops.commits == 1);
+  }
+
+  // Fresh ephemeral partition and default partition "" BEFORE any write MUST return exactly one
+  // browser_cookies_for_url completion (never browser_cookies_get) with empty cookies.
+  {
+    std::string fresh_p = "win-e2e-url-empty-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg fpu(fresh_p);
+    mb_host_browser_drop_partition(fpu.ptr());
+    mb_host_browser_drop_partition(empty_p.ptr());
+    for (int which = 0; which < 2; which++) {
+      U16Arg &pu_cur = (which == 0) ? fpu : empty_p;
+      g_posted_system.clear();
+      int32_t er = mb_host_browser_get_cookies_for_url(pu_cur.ptr(), 0, ok_u.ptr());
+      std::string em;
+      CHECK(er > 0 && wait_for_msg("\"id\":" + std::to_string(er), 5000, em));
+      int count = 0;
+      for (const auto &s : g_posted_system)
+        if (s.find("\"id\":" + std::to_string(er)) != std::string::npos) count++;
+      CHECK(count == 1 && em.find("\"browser_cookies_for_url\"") != std::string::npos &&
+            em.find("\"ok\":true") != std::string::npos && em.find("\"cookies\":[]") != std::string::npos &&
+            em.find("browser_cookies_get") == std::string::npos);
+    }
+  }
+
+  if (!env) return;
+  printf("win_views_cookie_test: running live browser_cookies_for_url...\n");
+  double exp_30d = win_cookie_now_unix_sec() + 86400.0 * 30.0;
+  std::string part = "win-e2e-url-ck-" + std::to_string((unsigned)GetCurrentProcessId());
+  U16Arg pu(part);
+  // Seed host-only cookie, domain cookie, unspecified SameSite cookie, path-scoped cookie, and unrelated host cookie.
+  std::string seed =
+      "[{\"i\":0,\"name\":\"honly\",\"value\":\"VH\",\"domain\":\"app.example.com\",\"path\":\"/\","
+      "\"hostOnly\":true,\"secure\":true,\"httpOnly\":true,\"expires\":0,\"sameSite\":\"strict\"},"
+      "{\"i\":1,\"name\":\"dom\",\"value\":\"VD\",\"domain\":\"example.com\",\"path\":\"/path\","
+      "\"hostOnly\":false,\"secure\":true,\"httpOnly\":false,\"expires\":" +
+      std::to_string((long long)exp_30d) +
+      ",\"sameSite\":\"lax\"},"
+      "{\"i\":2,\"name\":\"unspec\",\"value\":\"VU\",\"domain\":\"app.example.com\",\"path\":\"/\","
+      "\"hostOnly\":true,\"secure\":false,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"unspecified\"},"
+      "{\"i\":3,\"name\":\"otherpath\",\"value\":\"VP\",\"domain\":\"app.example.com\",\"path\":\"/path2\","
+      "\"hostOnly\":true,\"secure\":true,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"lax\"},"
+      "{\"i\":4,\"name\":\"otherhost\",\"value\":\"VO\",\"domain\":\"other.example.com\",\"path\":\"/\","
+      "\"hostOnly\":true,\"secure\":true,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"lax\"},"
+      "{\"i\":5,\"name\":\"badho\",\"value\":\"VB\",\"domain\":\".example.com\",\"path\":\"/\","
+      "\"hostOnly\":true,\"secure\":true,\"httpOnly\":false,\"expires\":0,\"sameSite\":\"lax\"}]";
+  U16Arg seed_u(seed);
+  g_posted_system.clear();
+  int32_t sreq = mb_host_browser_set_cookies_async(pu.ptr(), 0, 0, seed_u.ptr());
+  std::string m_set;
+  CHECK(sreq > 0 && wait_for_msg("\"id\":" + std::to_string(sreq), 30000, m_set));
+  CHECK(m_set.find("\"written\":5") != std::string::npos && m_set.find("\"failed\":1") != std::string::npos);
+
+  // Query matching URL at 0 views: honly, dom, and unspec match; otherpath and otherhost do not.
+  g_posted_system.clear();
+  int32_t qreq = mb_host_browser_get_cookies_for_url(pu.ptr(), 0, ok_u.ptr());
+  std::string m_q;
+  CHECK(qreq > 0 && wait_for_msg("\"id\":" + std::to_string(qreq), 15000, m_q));
+  CHECK(m_q.find("\"browser_cookies_for_url\"") != std::string::npos && m_q.find("\"ok\":true") != std::string::npos);
+  CHECK(m_q.find("\"honly\"") != std::string::npos && m_q.find("\"VH\"") != std::string::npos);
+  CHECK(m_q.find("\"dom\"") != std::string::npos && m_q.find("\"VD\"") != std::string::npos);
+  CHECK(m_q.find("\"unspec\"") != std::string::npos && m_q.find("\"VU\"") != std::string::npos);
+  CHECK(m_q.find("\"hostOnly\":true") != std::string::npos && m_q.find("\"hostOnly\":false") != std::string::npos);
+  CHECK(m_q.find("otherpath") == std::string::npos && m_q.find("otherhost") == std::string::npos);
+
+  // Default partition ("") is allowed (always ephemeral) and returns cookies written to it.
+  mb_host_browser_drop_partition(pu.ptr());
+  mb_host_browser_drop_partition(empty_p.ptr());
+  std::string dseed =
+      "[{\"i\":0,\"name\":\"def\",\"value\":\"VDEF\",\"domain\":\"app.example.com\",\"path\":\"/\","
+      "\"hostOnly\":true,\"secure\":true,\"httpOnly\":true,\"expires\":0,\"sameSite\":\"lax\"}]";
+  U16Arg dseed_u(dseed);
+  g_posted_system.clear();
+  int32_t dsreq = mb_host_browser_set_cookies_async(empty_p.ptr(), 1, 0, dseed_u.ptr());
+  std::string m_ds;
+  CHECK(dsreq > 0 && wait_for_msg("\"id\":" + std::to_string(dsreq), 30000, m_ds) &&
+        m_ds.find("\"written\":1") != std::string::npos);
+  g_posted_system.clear();
+  int32_t dqreq = mb_host_browser_get_cookies_for_url(empty_p.ptr(), 1, ok_u.ptr());
+  std::string m_dq;
+  CHECK(dqreq > 0 && wait_for_msg("\"id\":" + std::to_string(dqreq), 15000, m_dq) &&
+        m_dq.find("\"ok\":true") != std::string::npos && m_dq.find("\"VDEF\"") != std::string::npos);
+  mb_host_browser_drop_partition(empty_p.ptr());
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -4511,6 +4622,7 @@ int main(int argc, char **argv) {
   test_cold_start_reentry();
   test_live_webview2_e2e();
   test_ephemeral_comp_ctrl_and_reverse_order();
+  test_live_cookies_for_url();
   test_live_secondary_window_webview_place();
   test_exit_shutdown_subprocesses();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);

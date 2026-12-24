@@ -1637,6 +1637,144 @@ static void run_browser_set_cookies(void) {
       if (!set3_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
     }
     CHECK(set3_ev != nil && ![set3_ev[@"ok"] boolValue]);
+
+    // 7e. mb_host_browser_get_cookies_for_url: RFC 6265 matching, value + HttpOnly + Secure + SameSite
+    //     ("unspecified" round-trip) + explicit hostOnly, default partition "", and 0-tab missing store.
+    CHECK(mb_host_browser_cookies_for_url_supported() == 1);
+    CHECK(mb_host_browser_get_cookies_for_url(u16(noexist), 1, u16(@"https://example.invalid/")) > 0);
+    CHECK(mb_host_browser_get_cookies_for_url(u16(@""), 0, u16(@"ftp://example.invalid/")) == 0);
+    CHECK(mb_host_browser_get_cookies_for_url(u16(@""), 0, u16(@"https://user:pass@example.invalid/")) == 0);
+
+    NSString *upart = [NSString stringWithFormat:@"cookie-url-%d", (int)getpid()];
+    long long exp30d = (long long)[NSDate date].timeIntervalSince1970 + 86400LL * 30LL;
+    NSString *useed = [NSString stringWithFormat:
+        @"[{\"i\":0,\"name\":\"h\",\"value\":\"hv=1\",\"domain\":\"example.invalid\",\"hostOnly\":true,\"path\":\"/app\","
+        @"\"secure\":true,\"httpOnly\":true,\"expires\":%lld,\"sameSite\":\"strict\"},"
+        @"{\"i\":1,\"name\":\"d\",\"value\":\"dv\",\"domain\":\"example.invalid\",\"hostOnly\":false,\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"unspecified\"},"
+        @"{\"i\":2,\"name\":\"badho\",\"value\":\"x\",\"domain\":\".example.invalid\",\"hostOnly\":true,\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":3,\"name\":\"ip\",\"value\":\"iv\",\"domain\":\"127.0.0.1\",\"hostOnly\":false,\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":4,\"name\":\"exp\",\"value\":\"ev\",\"domain\":\"example.invalid\",\"hostOnly\":true,\"path\":\"/\","
+        @"\"secure\":true,\"httpOnly\":false,\"expires\":1,\"sameSite\":\"lax\"}]",
+        exp30d];
+    int32_t uset = mb_host_browser_set_cookies_async(u16(upart), 1, 0, u16(useed));
+    CHECK(uset > 0);
+    NSDictionary *uset_ev = nil;
+    for (int i = 0; i < 250 && !uset_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == uset) uset_ev = ev[@"browser_cookies_set"];
+      }
+      if (!uset_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(uset_ev != nil && [uset_ev[@"ok"] boolValue] && [uset_ev[@"written"] intValue] == 4 &&
+          [uset_ev[@"failed"] intValue] == 1);
+
+    int32_t uget1 = mb_host_browser_get_cookies_for_url(u16(upart), 1, u16(@"https://example.invalid/app/item?q=1"));
+    int32_t uget2 = mb_host_browser_get_cookies_for_url(u16(upart), 1, u16(@"http://sub.example.invalid/apple"));
+    CHECK(uget1 > 0 && uget2 > 0);
+    NSDictionary *uget1_ev = nil, *uget2_ev = nil;
+    for (int i = 0; i < 250 && (!uget1_ev || !uget2_ev); i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_for_url"][@"id"] intValue] == uget1) uget1_ev = ev[@"browser_cookies_for_url"];
+        if ([ev[@"browser_cookies_for_url"][@"id"] intValue] == uget2) uget2_ev = ev[@"browser_cookies_for_url"];
+      }
+      if (!uget1_ev || !uget2_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(uget1_ev != nil && [uget1_ev[@"ok"] boolValue]);
+    BOOL sawH = NO, sawD = NO;
+    for (NSDictionary *m in (NSArray *)uget1_ev[@"cookies"]) {
+      if ([m[@"name"] isEqualToString:@"h"]) {
+        sawH = [m[@"value"] isEqualToString:@"hv=1"] && [m[@"hostOnly"] boolValue] && [m[@"secure"] boolValue] &&
+               [m[@"httpOnly"] boolValue] && [m[@"sameSite"] isEqualToString:@"strict"] &&
+               fabs([m[@"expires"] doubleValue] - (double)exp30d) < 5.0;
+      } else if ([m[@"name"] isEqualToString:@"d"]) {
+        sawD = [m[@"value"] isEqualToString:@"dv"] && ![m[@"hostOnly"] boolValue] &&
+               [m[@"domain"] isEqualToString:@".example.invalid"] &&
+               [m[@"sameSite"] isEqualToString:@"unspecified"] && [m[@"expires"] doubleValue] == 0.0;
+      } else {
+        CHECK(false);
+      }
+    }
+    CHECK(sawH && sawD);
+    CHECK(uget2_ev != nil && [uget2_ev[@"ok"] boolValue]);
+    NSArray *u2list = uget2_ev[@"cookies"];
+    CHECK(u2list.count == 1 && [u2list[0][@"name"] isEqualToString:@"d"]);
+    // Direct unit check on IPv4 exact-only domain rule and path boundary.
+    NSHTTPCookie *ipCk = [NSHTTPCookie cookieWithProperties:@{
+      NSHTTPCookieName : @"ip",
+      NSHTTPCookieValue : @"iv",
+      NSHTTPCookieDomain : @".127.0.0.1",
+      NSHTTPCookiePath : @"/",
+    }];
+    CHECK(ipCk != nil);
+    CHECK(apple_cookie_matches_url(ipCk, NO, @"127.0.0.1", @"/", 100.0));
+    CHECK(!apple_cookie_matches_url(ipCk, NO, @"sub.127.0.0.1", @"/", 100.0));
+    // Path normalization (dot segments, encoded slash, Unicode vs escaped) and IDN host matching.
+    {
+      BOOL https = NO;
+      NSString *ph = nil, *pp = nil;
+      CHECK(apple_cookie_parse_url(@"https://example.invalid/a/../b", &https, &ph, &pp) &&
+            https && [ph isEqualToString:@"example.invalid"] && [pp isEqualToString:@"/b"]);
+      NSHTTPCookie *ckA = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookieName : @"pa", NSHTTPCookieValue : @"1", NSHTTPCookieDomain : @"example.invalid",
+        NSHTTPCookiePath : @"/a"
+      }];
+      NSHTTPCookie *ckB = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookieName : @"pb", NSHTTPCookieValue : @"1", NSHTTPCookieDomain : @"example.invalid",
+        NSHTTPCookiePath : @"/b"
+      }];
+      CHECK(!apple_cookie_matches_url(ckA, https, ph, pp, 100.0));
+      CHECK(apple_cookie_matches_url(ckB, https, ph, pp, 100.0));
+
+      CHECK(apple_cookie_parse_url(@"https://example.invalid/a/%2F/b", &https, &ph, &pp) &&
+            [pp isEqualToString:@"/a/%2F/b"]);
+      NSHTTPCookie *ckEnc = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookieName : @"pe", NSHTTPCookieValue : @"1", NSHTTPCookieDomain : @"example.invalid",
+        NSHTTPCookiePath : @"/a/%2F"
+      }];
+      CHECK(apple_cookie_matches_url(ckEnc, https, ph, pp, 100.0));
+      CHECK(!apple_cookie_matches_url(ckB, https, ph, pp, 100.0));
+
+      NSString *pu1 = nil, *pu2 = nil;
+      CHECK(apple_cookie_parse_url(@"https://example.invalid/caf\u00e9/x", &https, &ph, &pu1));
+      CHECK(apple_cookie_parse_url(@"https://example.invalid/caf%C3%A9/x", &https, &ph, &pu2));
+      CHECK([pu1 isEqualToString:@"/caf%C3%A9/x"] && [pu1 isEqualToString:pu2]);
+
+      NSString *ih1 = nil, *ih2 = nil;
+      CHECK(apple_cookie_parse_url(@"https://b\u00fccher.example/x", &https, &ih1, &pp));
+      CHECK(apple_cookie_parse_url(@"https://xn--bcher-kva.example/x", &https, &ih2, &pp));
+      CHECK([ih1 isEqualToString:@"xn--bcher-kva.example"] && [ih1 isEqualToString:ih2]);
+      NSHTTPCookie *ckIdn = [NSHTTPCookie cookieWithProperties:@{
+        NSHTTPCookieName : @"idn", NSHTTPCookieValue : @"1", NSHTTPCookieDomain : @"xn--bcher-kva.example",
+        NSHTTPCookiePath : @"/"
+      }];
+      CHECK(apple_cookie_matches_url(ckIdn, https, ih1, pp, 100.0));
+    }
+    // Default partition "" write & read with 0 views.
+    // Note: WKHTTPCookieStore erases nil sameSitePolicy to @"none" on Secure cookies (still valid on
+    // write-back), while non-Secure @"none" is reported back as @"unspecified" (tested via "d" above).
+    int32_t dset = mb_host_browser_set_cookies_async(
+        u16(@""), 0, 0,
+        u16(@"[{\"i\":0,\"name\":\"def\",\"value\":\"dv0\",\"domain\":\"example.invalid\",\"path\":\"/\","
+            @"\"secure\":true,\"httpOnly\":true,\"sameSite\":\"unspecified\"}]"));
+    int32_t dget = mb_host_browser_get_cookies_for_url(u16(@""), 0, u16(@"https://example.invalid/"));
+    CHECK(dset > 0 && dget > 0);
+    NSDictionary *dget_ev = nil;
+    for (int i = 0; i < 250 && !dget_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_for_url"][@"id"] intValue] == dget) dget_ev = ev[@"browser_cookies_for_url"];
+      }
+      if (!dget_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(dget_ev != nil && [dget_ev[@"ok"] boolValue]);
+    NSArray *dlist = dget_ev[@"cookies"];
+    CHECK(dlist.count == 1 && [dlist[0][@"name"] isEqualToString:@"def"] &&
+          [dlist[0][@"value"] isEqualToString:@"dv0"] &&
+          ([dlist[0][@"sameSite"] isEqualToString:@"unspecified"] || [dlist[0][@"sameSite"] isEqualToString:@"none"]));
+    mb_host_browser_drop_partition(u16(upart));
+    mb_host_browser_drop_partition(u16(@""));
   }
 }
 

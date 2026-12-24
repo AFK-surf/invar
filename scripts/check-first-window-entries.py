@@ -34,6 +34,7 @@ TABLE = {
     "mb_host_a11y_tree": ("held", "its answer posted to the app"),
     "mb_host_browser_drop_partition": ("held", "its end posted to the app"),
     "mb_host_browser_get_cookies": ("held", "its answer posted to the app"),
+    "mb_host_browser_get_cookies_for_url": ("held", "its answer posted to the app"),
     "mb_host_browser_set_cookies": ("held", "its end posted to the app"),
     "mb_host_browser_set_cookies_async": ("held", "its end posted to the app"),
     "mb_host_font_scale": ("held", "a change posted to the app"),

@@ -14,7 +14,7 @@ struct MbWinCookie {
   std::wstring name, value, domain, path;
   bool secure = false, http_only = false;
   double expires = 0.0;
-  int same_site = 2;  // 1: none, 2: lax, 3: strict
+  int same_site = 2;  // 0: unspecified (do not call put_SameSite), 1: none, 2: lax, 3: strict
 };
 
 inline std::wstring mb_win_cookie_ascii_lower(const std::wstring &s) {
@@ -82,7 +82,7 @@ inline bool mb_win_apply_one_cookie_fail_closed(const MbWinCookie &c, Ops &ops, 
     err_out = "put_Expires failed";
     return false;
   }
-  if (!ops.set_same_site(c.same_site)) {
+  if (c.same_site != 0 && !ops.set_same_site(c.same_site)) {
     err_out = "put_SameSite failed";
     return false;
   }
@@ -132,7 +132,9 @@ inline bool mb_win_cookie_matches_readback(const MbWinCookie &want,
     err_out = "cookie value mismatched in post-write readback";
     return false;
   }
-  if (got.secure != want.secure || got.http_only != want.http_only || got.same_site != want.same_site) {
+  bool same_site_ok =
+      (want.same_site == 0) ? (got.same_site == 0 || got.same_site == 2) : (got.same_site == want.same_site);
+  if (got.secure != want.secure || got.http_only != want.http_only || !same_site_ok) {
     err_out = "cookie attributes mismatched in post-write readback";
     return false;
   }

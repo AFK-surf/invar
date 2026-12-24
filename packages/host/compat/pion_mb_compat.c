@@ -499,6 +499,8 @@ extern void mb_host_view_tell(int32_t id, int32_t what, moonbit_string_t text);
 extern void mb_host_browser_drop_partition(moonbit_string_t partition);
 extern int32_t mb_host_browser_set_cookies(moonbit_string_t partition, int32_t persistent, moonbit_string_t cookies_json);
 extern int32_t mb_host_browser_get_cookies(moonbit_string_t partition, int32_t persistent);
+extern int32_t mb_host_browser_cookies_for_url_supported(void);
+extern int32_t mb_host_browser_get_cookies_for_url(moonbit_string_t partition, int32_t persistent, moonbit_string_t url);
 extern int32_t mb_host_browser_set_cookies_async(moonbit_string_t partition, int32_t persistent, int32_t skip_existing, moonbit_string_t cookies_json);
 extern int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target);
 extern int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target);
@@ -1917,6 +1919,15 @@ int32_t pion_host_browser_get_cookies(const char *partition, int64_t plen, int32
   moonbit_string_t mp = pion_mb_str_from_utf8(partition, plen);
   int32_t r = mb_host_browser_get_cookies(mp, persistent);
   moonbit_decref(mp);
+  return r;
+}
+
+int32_t pion_host_browser_get_cookies_for_url(const char *partition, int64_t plen, int32_t persistent, const char *url, int64_t ulen) {
+  moonbit_string_t mp = pion_mb_str_from_utf8(partition, plen);
+  moonbit_string_t mu = pion_mb_str_from_utf8(url, ulen);
+  int32_t r = mb_host_browser_get_cookies_for_url(mp, persistent, mu);
+  moonbit_decref(mp);
+  moonbit_decref(mu);
   return r;
 }
 

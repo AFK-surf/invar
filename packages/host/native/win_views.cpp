@@ -3621,6 +3621,18 @@ static std::string win_cookie_build_get_empty(int32_t req_id) {
   return "{\"browser_cookies_get\":{\"id\":" + std::to_string(req_id) + ",\"ok\":true,\"error\":\"\",\"cookies\":[]}}";
 }
 
+static std::string win_cookie_build_for_url_err(int32_t req_id, const std::string &err) {
+  std::string o = "{\"browser_cookies_for_url\":{\"id\":" + std::to_string(req_id) + ",\"ok\":false,\"error\":";
+  mb_win_json_append_quoted(o, err.empty() ? "cookie query failed" : err);
+  o += ",\"cookies\":[]}}";
+  return o;
+}
+
+static std::string win_cookie_build_for_url_empty(int32_t req_id) {
+  return "{\"browser_cookies_for_url\":{\"id\":" + std::to_string(req_id) +
+         ",\"ok\":true,\"error\":\"\",\"cookies\":[]}}";
+}
+
 struct WinCookieObserved {
   std::string name_utf8, domain_utf8, path_utf8;
   std::wstring slot_key;
@@ -3640,7 +3652,8 @@ struct WinCookieObserved {
 //   get_Value() for keys in `*value_keys` (limiting secret read surface and preventing unrelated
 //   cookies' getter failures from aborting this batch).
 static bool win_cookie_read_list(ICoreWebView2CookieList *list, std::vector<WinCookieObserved> &out,
-                                 const std::set<std::wstring> *value_keys, std::string &err_out) {
+                                 const std::set<std::wstring> *value_keys, std::string &err_out,
+                                 bool include_all_values = false) {
   out.clear();
   if (!list) {
     err_out = "GetCookies returned null list";
@@ -3687,7 +3700,7 @@ static bool win_cookie_read_list(ICoreWebView2CookieList *list, std::vector<WinC
     HRESULT h6 = ck->get_IsSession(&sess);
     HRESULT h7 = ck->get_Expires(&exp);
     HRESULT h8 = ck->get_SameSite(&ss);
-    HRESULT h9 = value_keys ? ck->get_Value(&wv) : S_OK;
+    HRESULT h9 = (value_keys || include_all_values) ? ck->get_Value(&wv) : S_OK;
     bool ok = SUCCEEDED(h4) && SUCCEEDED(h5) && SUCCEEDED(h6) && SUCCEEDED(h7) && SUCCEEDED(h8) && SUCCEEDED(h9);
     if (!ok) {
       CoTaskMemFree(wn);
@@ -3703,7 +3716,7 @@ static bool win_cookie_read_list(ICoreWebView2CookieList *list, std::vector<WinC
     rec.domain_utf8 = wd ? utf8(wd, -1) : "";
     rec.path_utf8 = (wp && *wp) ? utf8(wp, -1) : "/";
     rec.slot_key = std::move(slot_key);
-    if (value_keys) rec.value = wv ? std::wstring(wv) : std::wstring();
+    if (value_keys || include_all_values) rec.value = wv ? std::wstring(wv) : std::wstring();
     CoTaskMemFree(wn);
     CoTaskMemFree(wd);
     CoTaskMemFree(wp);
@@ -3766,6 +3779,8 @@ struct WinCookieSetItem {
 struct WinCookieJob {
   int32_t req_id = 0;
   bool is_set = false;
+  bool is_for_url = false;
+  std::string url;
   std::string partition;
   std::string qkey;
   bool want_persistent = false;
@@ -4098,9 +4113,43 @@ static void win_cookie_finish_msg(const std::shared_ptr<WinCookieJob> &job, cons
   }
 }
 
+static std::string win_cookie_build_empty_msg(const WinCookieJob &job) {
+  return job.is_for_url ? win_cookie_build_for_url_empty(job.req_id) : win_cookie_build_get_empty(job.req_id);
+}
+
 static void win_cookie_finish_err(const std::shared_ptr<WinCookieJob> &job, const std::string &err) {
-  std::string msg = job->is_set ? win_cookie_build_set_json(*job, false, err) : win_cookie_build_get_err(job->req_id, err);
+  std::string msg = job->is_set       ? win_cookie_build_set_json(*job, false, err)
+                    : job->is_for_url ? win_cookie_build_for_url_err(job->req_id, err)
+                                      : win_cookie_build_get_err(job->req_id, err);
   win_cookie_finish_msg(job, msg);
+}
+
+static void win_cookie_append_value_json(std::string &o, const std::string &name, const std::string &value,
+                                         const std::string &dom, const std::string &path, bool secure, bool http_only,
+                                         double expires, const std::string &same_site) {
+  bool host_only = dom.empty() || dom[0] != '.';
+  if (!isfinite(expires) || expires < 0.0) expires = 0.0;
+  o += "{\"name\":";
+  mb_win_json_append_quoted(o, name);
+  o += ",\"value\":";
+  mb_win_json_append_quoted(o, value);
+  o += ",\"domain\":";
+  mb_win_json_append_quoted(o, dom);
+  o += ",\"path\":";
+  mb_win_json_append_quoted(o, path.empty() ? "/" : path);
+  o += ",\"hostOnly\":";
+  o += (host_only ? "true" : "false");
+  o += ",\"secure\":";
+  o += (secure ? "true" : "false");
+  o += ",\"httpOnly\":";
+  o += (http_only ? "true" : "false");
+  char exp_buf[64];
+  std::snprintf(exp_buf, sizeof exp_buf, "%.0f", expires);
+  o += ",\"expires\":";
+  o += exp_buf;
+  o += ",\"sameSite\":\"";
+  o += same_site;
+  o += "\"}";
 }
 
 static void win_cookie_append_meta_json(std::string &o, const std::string &name, const std::string &dom,
@@ -4235,6 +4284,39 @@ static void win_cookie_run_on_cm(const std::shared_ptr<WinCookieJob> &job, ComPt
   if (!win_cookie_commit_pending_to_cm(job->want_persistent, job->partition, job->opened_new_ephemeral_profile,
                                        cm.Get(), ferr)) {
     win_cookie_finish_err(job, ferr);
+    return;
+  }
+
+  if (!job->is_set && job->is_for_url) {
+    std::wstring uri = uri_wide(job->url);
+    HRESULT hr = cm->GetCookies(
+        uri.c_str(), Callback<ICoreWebView2GetCookiesCompletedHandler>(
+                         [job, cm](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
+                           if (job->is_dropped()) {
+                             win_cookie_finish_err(job, "partition dropped");
+                             return S_OK;
+                           }
+                           std::vector<WinCookieObserved> recs;
+                           std::string rerr;
+                           if (FAILED(r) || !win_cookie_read_list(list, recs, NULL, rerr, true)) {
+                             win_cookie_finish_err(job, rerr.empty() ? "GetCookies failed" : rerr);
+                             return S_OK;
+                           }
+                           std::string o = "{\"browser_cookies_for_url\":{\"id\":" + std::to_string(job->req_id) +
+                                           ",\"ok\":true,\"error\":\"\",\"cookies\":[";
+                           for (size_t i = 0; i < recs.size(); i++) {
+                             if (i > 0) o.push_back(',');
+                             const auto &rec = recs[i];
+                             std::string val_utf8 = utf8(rec.value.c_str(), (int)rec.value.size());
+                             win_cookie_append_value_json(o, rec.name_utf8, val_utf8, rec.domain_utf8, rec.path_utf8,
+                                                          rec.secure, rec.http_only, rec.expires,
+                                                          win_cookie_same_site_name(rec.same_site));
+                           }
+                           o += "]}}";
+                           win_cookie_finish_msg(job, o, true);
+                           return S_OK;
+                         }).Get());
+    if (FAILED(hr)) win_cookie_finish_err(job, "GetCookies failed");
     return;
   }
 
@@ -4592,7 +4674,7 @@ static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
       if (attrs == INVALID_FILE_ATTRIBUTES) {
         DWORD gle = GetLastError();
         if (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) {
-          win_cookie_finish_msg(job, win_cookie_build_get_empty(job->req_id));
+          win_cookie_finish_msg(job, win_cookie_build_empty_msg(*job));
         } else {
           win_cookie_finish_err(job, "persistent partition directory inaccessible");
         }
@@ -4651,7 +4733,7 @@ static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
     }
     if (!win_cookie_store.has_uncommitted(false, job->partition) &&
         !win_cookie_store.has_pending(false, job->partition)) {
-      win_cookie_finish_msg(job, win_cookie_build_get_empty(job->req_id));
+      win_cookie_finish_msg(job, win_cookie_build_empty_msg(*job));
       return;
     }
   }
@@ -4703,6 +4785,30 @@ extern "C" int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t 
   auto job = std::make_shared<WinCookieJob>();
   job->req_id = win_cookie_alloc_req();
   job->is_set = false;
+  job->partition = partition;
+  job->want_persistent = (persistent != 0) && !partition.empty();
+  job->req_gen = browser_gen_of(partition);
+  win_cookie_enqueue(job);
+  return job->req_id;
+}
+
+extern "C" int32_t mb_host_browser_cookies_for_url_supported(void) { return 1; }
+
+extern "C" int32_t mb_host_browser_get_cookies_for_url(moonbit_string_t part_s, int32_t persistent,
+                                                       moonbit_string_t url_s) {
+  std::wstring pw = wstr(part_s);
+  for (wchar_t c : pw)
+    if (c < 0x20 || c == 0x7f) return 0;
+  std::wstring uw = wstr(url_s);
+  for (wchar_t c : uw)
+    if (c < 0x20 || c == 0x7f) return 0;
+  if (!browser_addr_ok(uw)) return 0;
+  std::string partition = utf8(pw.c_str(), (int)pw.size());
+  auto job = std::make_shared<WinCookieJob>();
+  job->req_id = win_cookie_alloc_req();
+  job->is_set = false;
+  job->is_for_url = true;
+  job->url = utf8(uw.c_str(), (int)uw.size());
   job->partition = partition;
   job->want_persistent = (persistent != 0) && !partition.empty();
   job->req_gen = browser_gen_of(partition);
@@ -4780,8 +4886,26 @@ extern "C" int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, in
       job->items.push_back(std::move(it));
       continue;
     }
-    const jv *sv = jget(item, "secure"), *hv = jget(item, "httpOnly"), *ev = jget(item, "expires"),
-             *ssv = jget(item, "sameSite");
+    const jv *sv = jget(item, "secure"), *hv = jget(item, "httpOnly"), *hov = jget(item, "hostOnly"),
+             *ev = jget(item, "expires"), *ssv = jget(item, "sameSite");
+    bool host_only_ok = true;
+    std::string wire_dom = dom;
+    if (hov) {
+      if (hov->kind == 't') {
+        if (dom[0] == '.') host_only_ok = false;
+      } else if (hov->kind == 'f') {
+        if (dom[0] != '.') wire_dom = std::string(".") + dom;
+      } else {
+        host_only_ok = false;
+      }
+    }
+    if (!host_only_ok) {
+      it.status = 2;
+      it.error = "invalid cookie hostOnly";
+      job->items.push_back(std::move(it));
+      continue;
+    }
+    it.domain_utf8 = wire_dom;
     bool secure = sv && sv->kind == 't';
     bool http_only = hv && hv->kind == 't';
     double expires = 0.0;
@@ -4798,6 +4922,7 @@ extern "C" int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, in
     bool ss_ok = true;
     if (ssv) {
       if (ssv->kind != 's' || !ssv->s || !*ssv->s) ss_ok = false;
+      else if (!_stricmp(ssv->s, "unspecified")) ss = 0;
       else if (!_stricmp(ssv->s, "lax")) ss = 2;
       else if (!_stricmp(ssv->s, "strict")) ss = 3;
       else if (!_stricmp(ssv->s, "none")) {
@@ -4813,7 +4938,7 @@ extern "C" int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, in
     }
     it.cookie.name = uri_wide(name);
     it.cookie.value = uri_wide(val);
-    it.cookie.domain = uri_wide(dom);
+    it.cookie.domain = uri_wide(wire_dom);
     it.cookie.path = uri_wide(path);
     it.cookie.secure = secure;
     it.cookie.http_only = http_only;

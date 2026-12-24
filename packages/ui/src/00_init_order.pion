@@ -4079,9 +4079,13 @@ let pdf_opened_hook : signals::Ref[Option[(Int, Int) -> Unit]] = signals::ref_ne
 // invar-process-global: process-wide shared runtime state
 let browser_get_cookie_cbs : collections::OrderedMap[Int, (hostapi::BrowserCookieListResult) -> Unit] = collections::ordered_map_new()
 // invar-process-global: process-wide shared runtime state
+let browser_get_cookies_for_url_cbs : collections::OrderedMap[Int, (hostapi::BrowserCookieForUrlResult) -> Unit] = collections::ordered_map_new()
+// invar-process-global: process-wide shared runtime state
 let browser_set_cookie_cbs : collections::OrderedMap[Int, (hostapi::BrowserCookieSetResult) -> Unit] = collections::ordered_map_new()
 // invar-process-global: FakeHost / Tester / benchmark harness state
 let fake_browser_cookies : collections::OrderedMap[String, Array[hostapi::BrowserCookieMeta]] = collections::ordered_map_new()
+// invar-process-global: FakeHost / Tester / benchmark harness state (kept parallel so BrowserCookieMeta stays value-free)
+let fake_browser_cookie_values : collections::OrderedMap[String, collections::OrderedMap[String, String]] = collections::ordered_map_new()
 
 // origin: perf.pion: persistent post-present frame telemetry observers (zero overhead when empty)
 // invar-process-global: process-wide shared runtime state

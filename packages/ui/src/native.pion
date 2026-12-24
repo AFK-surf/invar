@@ -1448,10 +1448,11 @@ pub fn NativeView::download_answer(self : NativeView, id : Int, choice : hostapi
 
 ///|
 /// Re-exports of `hostapi` browser cookie types for `browser_set_cookies`, `browser_get_cookies`,
-/// and `browser_set_cookies_async`.
+/// `browser_cookies_for_url`, and `browser_set_cookies_async`.
 pub use hostapi::BrowserCookie
 pub use hostapi::BrowserCookieMeta
 pub use hostapi::BrowserCookieListResult
+pub use hostapi::BrowserCookieForUrlResult
 pub use hostapi::BrowserCookieItemStatus
 pub use hostapi::BrowserCookieItemResult
 pub use hostapi::BrowserCookieSetResult
@@ -1482,6 +1483,12 @@ pub fn system_browser_cookies_get(json : String) -> Option[hostapi::BrowserCooki
 }
 
 ///|
+/// Parses a `"browser_cookies_for_url"` completion event from a `system_channel` JSON payload, if present.
+pub fn system_browser_cookies_for_url(json : String) -> Option[hostapi::BrowserCookieForUrlResult] {
+  hostapi::system_browser_cookies_for_url(json)
+}
+
+///|
 /// Parses a `"browser_cookies_set"` completion event from a `system_channel` JSON payload, if present.
 pub fn system_browser_cookies_set(json : String) -> Option[hostapi::BrowserCookieSetResult] {
   hostapi::system_browser_cookies_set(json)
@@ -1491,6 +1498,16 @@ fn browser_cookies_deliver_get(res : hostapi::BrowserCookieListResult) -> Unit {
   match collections::ordered_map_get_mapkey(browser_get_cookie_cbs, res.id) {
     Some(cb) => {
       browser_get_cookie_cbs.remove(res.id)
+      cb(res)
+    }
+    Option::None => ()
+  }
+}
+
+fn browser_cookies_deliver_for_url(res : hostapi::BrowserCookieForUrlResult) -> Unit {
+  match collections::ordered_map_get_mapkey(browser_get_cookies_for_url_cbs, res.id) {
+    Some(cb) => {
+      browser_get_cookies_for_url_cbs.remove(res.id)
       cb(res)
     }
     Option::None => ()
@@ -1525,6 +1542,37 @@ pub fn browser_get_cookies(
   let req_id = hostapi::browser_get_cookies(partition, persistent.unwrap_or(false))
   if req_id > 0 {
     browser_get_cookie_cbs.set(req_id, on_done)
+  }
+  req_id
+}
+
+///|
+/// Returns whether the active host supports `browser_cookies_for_url`.
+pub fn browser_cookies_for_url_supported() -> Bool {
+  hostapi::browser_cookies_for_url_supported()
+}
+
+///|
+/// Asynchronously reads cookies (including `value`, `http_only`, `secure`, `same_site`, and
+/// `expires_unix_sec`) matching `url` from the native browser (`NativeView::browser`) partition
+/// store for `(partition, persistent)`, even when 0 browser views are open. Does not require
+/// prior declaration and allows the default partition `""`. Preserves `"unspecified"` when the
+/// native store omits an explicit SameSite policy; returned entries can be passed directly back
+/// into `browser_set_cookies_async`. Hosts never write cookie values or full URLs into logs.
+/// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` or `url` is
+/// invalid or unsupported. `on_done` runs on the UI thread.
+pub fn browser_cookies_for_url(
+  partition : String,
+  url : String,
+  on_done : (hostapi::BrowserCookieForUrlResult) -> Unit,
+  persistent? : Bool,
+) -> Int {
+  if !browser_partition_ok(partition) || !browser_url_allowed(url) {
+    return 0
+  }
+  let req_id = hostapi::browser_cookies_for_url(partition, persistent.unwrap_or(false), url)
+  if req_id > 0 {
+    browser_get_cookies_for_url_cbs.set(req_id, on_done)
   }
   req_id
 }

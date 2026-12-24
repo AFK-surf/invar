@@ -471,6 +471,75 @@ test "browser_get_cookies & browser_set_cookies_async through Tester" {
   t.dispose()
 }
 
+test "browser_cookies_for_url matching, unspecified SameSite round-trip, and default partition through Tester" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.words(view::Live::Is("cookies-url"))
+  })
+  t.draw()
+  t.set_wall(1700000000000.0)
+  debug_assert(browser_cookies_for_url_supported(), "Tester supports browser_cookies_for_url")
+
+  let c_host = hostapi::BrowserCookie::new("h", "hv", "example.com", path="/app", secure=true, http_only=true, expires_unix_sec=1900000000.0, same_site="strict")
+  let c_dom = hostapi::BrowserCookie::new("d", "dv", "example.com", path="/", host_only=false, secure=false, http_only=false, same_site="unspecified")
+  let c_exp = hostapi::BrowserCookie::new("e", "ev", "example.com", path="/", secure=true, expires_unix_sec=1600000000.0)
+  let c_other = hostapi::BrowserCookie::new("o", "ov", "other.example", path="/", secure=true)
+  let got_set : Array[Option[hostapi::BrowserCookieSetResult]] = [Option::None]
+  let sid = browser_set_cookies_async("acct-u", [c_host, c_dom, c_exp, c_other], fn(r) { got_set[0] = Some(r) }, persistent=true)
+  debug_assert(sid > 0, "seed set dispatched")
+  t.draw()
+  match got_set[0] {
+    Some(r) => debug_assert(r.ok && r.written == 4 && r.failed == 0, "all 4 incl unspecified written")
+    Option::None => debug_assert(false, "expected seed set callback")
+  }
+
+  // Exact HTTPS sub-path matches host + domain cookies (expired & other excluded); logs omit values & full URL query.
+  let got_u1 : Array[Option[hostapi::BrowserCookieForUrlResult]] = [Option::None]
+  let u1 = browser_cookies_for_url("acct-u", "https://example.com/app/page?tok=secretq", fn(r) { got_u1[0] = Some(r) }, persistent=true)
+  debug_assert(u1 > 0, "url query dispatched")
+  for entry in t.window_lifecycle() {
+    debug_assert(!entry.contains("hv") && !entry.contains("dv") && !entry.contains("secretq"), "lifecycle log omits cookie values and query")
+  }
+  t.draw()
+  match got_u1[0] {
+    Some(r) => {
+      debug_assert(r.id == u1 && r.ok && r.cookies.length() == 2, "matched host + domain only")
+      debug_assert(r.cookies[0].name == "h" && r.cookies[0].value == "hv" && r.cookies[0].host_only && r.cookies[0].http_only && r.cookies[0].secure && r.cookies[0].same_site == "strict", "host cookie full fields")
+      debug_assert(r.cookies[1].name == "d" && r.cookies[1].value == "dv" && r.cookies[1].domain == ".example.com" && !r.cookies[1].host_only && r.cookies[1].same_site == "unspecified", "domain cookie unspecified and host_only preserved")
+      // Round-trip returned cookies straight back into browser_set_cookies_async on default partition "".
+      let got_rt : Array[Option[hostapi::BrowserCookieSetResult]] = [Option::None]
+      let _ = browser_set_cookies_async("", r.cookies, fn(sr) { got_rt[0] = Some(sr) })
+      t.draw()
+      match got_rt[0] {
+        Some(sr) => debug_assert(sr.ok && sr.written == 2 && sr.failed == 0, "round-trip write succeeds")
+        Option::None => debug_assert(false, "expected round-trip callback")
+      }
+    }
+    Option::None => debug_assert(false, "expected u1 callback")
+  }
+
+  // HTTP subdomain matches only non-secure domain cookie; /apple does not match /app.
+  let got_u2 : Array[Option[hostapi::BrowserCookieForUrlResult]] = [Option::None]
+  let _ = browser_cookies_for_url("acct-u", "http://sub.example.com/apple", fn(r) { got_u2[0] = Some(r) }, persistent=true)
+  t.draw()
+  match got_u2[0] {
+    Some(r) => debug_assert(r.ok && r.cookies.length() == 1 && r.cookies[0].name == "d", "subdomain HTTP matches domain cookie only")
+    Option::None => debug_assert(false, "expected u2 callback")
+  }
+
+  // Default partition "" readable directly.
+  let got_def : Array[Option[hostapi::BrowserCookieForUrlResult]] = [Option::None]
+  let _ = browser_cookies_for_url("", "https://example.com/app", fn(r) { got_def[0] = Some(r) })
+  t.draw()
+  match got_def[0] {
+    Some(r) => debug_assert(r.ok && r.cookies.length() == 2, "default partition readable")
+    Option::None => debug_assert(false, "expected default partition callback")
+  }
+
+  browser_drop_partition("acct-u")
+  browser_drop_partition("")
+  t.dispose()
+}
+
 test "display_capture_to_target reactive update and orphan cleanup through Tester" {
   let holder : Array[Option[ShaderTarget]] = [Option::None]
   let t = Tester::tree(fn(root : view::View) {
