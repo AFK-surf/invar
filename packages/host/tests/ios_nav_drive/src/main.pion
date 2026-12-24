@@ -46,7 +46,7 @@ fn say(s : String) -> Unit {
   for i in 0..<b.length() {
     a[i] = b[i]
   }
-  probe_say(array_data_ptr(a), b.length())
+  unsafe { probe_say(array_data_ptr(a), b.length()) }
 }
 
 ///|
@@ -121,13 +121,13 @@ fn expected(h : Handover, at : Double) -> FixedArray[Float] {
 
 ///|
 fn verify(run : Run) -> Unit {
-  let count = probe_seen_count()
+  let count = unsafe { probe_seen_count() }
   let mut compared = 0
   let mut pixels = 0
   let mut i = 0
   while i < count {
-    let at = probe_seen_at(i)
-    let n = probe_seen_n(i)
+    let at = unsafe { probe_seen_at(i) }
+    let n = unsafe { probe_seen_n(i) }
     // (the hand-over it was drawn from: the last before it)
     let mut which = -1
     for j in 0..<run.handovers.length() {
@@ -141,7 +141,7 @@ fn verify(run : Run) -> Unit {
       let h = run.handovers[which]
       run.check(n == h.n, "frame \{i}: \{n} instances, handed \{h.n}")
       let got = FixedArray::make(n * 64, 0.0f)
-      let _ = probe_seen_inst(i, array_data_ptr(got), n * 64)
+      let _ = unsafe { probe_seen_inst(i, array_data_ptr(got), n * 64) }
       let want = expected(h, at)
       let mut same = n == h.n
       if same {
@@ -157,7 +157,7 @@ fn verify(run : Run) -> Unit {
       compared = compared + 1
       // (sampled: the first of each hand-over's, every 7th of all and the last of all, each drawn to pixels by the
       // renderer offscreen at 400 × 860, 1 pixel a point, the host's and the app's alike: not the device's own frames)
-      let first = i == 0 || !(run.handovers[which].at <= probe_seen_at(i - 1))
+      let first = i == 0 || !(run.handovers[which].at <= unsafe { probe_seen_at(i - 1) })
       if first || i % 7 == 0 || i + 1 == count {
         let (r, g, b) = run.bg
         let pa = FixedArray::make(400 * 860 * 4, b'\x00')
@@ -191,7 +191,7 @@ fn next(run : Run) -> Unit {
   run.phase = run.phase + 1
   run.phase_at = ui::clock_now()
   run.acted = false
-  run.seen_mark = probe_seen_count()
+  run.seen_mark = unsafe { probe_seen_count() }
   run.app_mark = run.app_at.length()
 }
 
@@ -222,7 +222,7 @@ fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int
       ctrl.push("detail", "Detail")
       run.acted = true
     } else if idle(ctrl) {
-      let drawn = probe_seen_count() - run.seen_mark
+      let drawn = unsafe { probe_seen_count() } - run.seen_mark
       say("NAVDRIVE push: \{drawn} frames drawn alone")
       run.check(drawn >= 10, "a push drawn alone: \{drawn}")
       next(run)
@@ -232,7 +232,7 @@ fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int
       let _ = ctrl.pop()
       run.acted = true
     } else if idle(ctrl) {
-      let drawn = probe_seen_count() - run.seen_mark
+      let drawn = unsafe { probe_seen_count() } - run.seen_mark
       say("NAVDRIVE pop back: \{drawn} frames drawn alone")
       run.check(drawn >= 10, "the pop back drawn alone: \{drawn}")
       next(run)
@@ -241,10 +241,10 @@ fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int
     3 =>
     if !run.acted {
       ctrl.push("detail", "Detail")
-      probe_frame_after(150.0)
+      unsafe { probe_frame_after(150.0) }
       run.acted = true
-    } else if run.app_mark >= 0 && probe_seen_count() > run.seen_mark && ctrl.mode() == nav::NavMode::Pushing {
-      let drawn = probe_seen_count() - run.seen_mark
+    } else if run.app_mark >= 0 && (unsafe { probe_seen_count() }) > run.seen_mark && ctrl.mode() == nav::NavMode::Pushing {
+      let drawn = unsafe { probe_seen_count() } - run.seen_mark
       say("NAVDRIVE turned back after \{drawn} frames drawn alone")
       let _ = ctrl.pop()
       run.app_mark = -1
@@ -257,10 +257,10 @@ fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int
     if !run.acted {
       ctrl.push("detail", "Detail")
       // (from the screen's left edge: the page taken in the hand, as the back swipe takes it)
-      probe_drag_after(150.0, 3.0, 400.0, 120.0)
+      unsafe { probe_drag_after(150.0, 3.0, 400.0, 120.0) }
       run.acted = true
     } else if idle(ctrl) {
-      let drawn = probe_seen_count() - run.seen_mark
+      let drawn = unsafe { probe_seen_count() } - run.seen_mark
       let woken = run.app_at.length() - run.app_mark
       say("NAVDRIVE a finger: \{drawn} frames drawn alone, \{woken} of the app's")
       // (the finger had the app draw, the host's frames ended: the slide handed over again after it)
@@ -282,10 +282,10 @@ fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int
     6 =>
     if !run.acted {
       ctrl.push("detail", "Detail")
-      probe_away_after(150.0, 100.0)
+      unsafe { probe_away_after(150.0, 100.0) }
       run.acted = true
     } else if idle(ctrl) {
-      let drawn = probe_seen_count() - run.seen_mark
+      let drawn = unsafe { probe_seen_count() } - run.seen_mark
       let woken = run.app_at.length() - run.app_mark
       say("NAVDRIVE away and back: \{drawn} frames drawn alone, \{woken} of the app's")
       let mut handed = 0
@@ -306,7 +306,7 @@ fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int
       ctrl.push("detail", "Detail")
       run.acted = true
     } else if idle(ctrl) {
-      let drawn = probe_seen_count() - run.seen_mark
+      let drawn = unsafe { probe_seen_count() } - run.seen_mark
       let woken = run.app_at.length() - run.app_mark
       // (refused, the app woken at once for its next frame: it goes on, handing the frames after over again)
       let mut refused_at = -1.0
@@ -332,22 +332,22 @@ fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int
     10 =>
     if !run.acted {
       ctrl.push("detail", "Detail")
-      probe_resize_after(150.0, 40.0)
+      unsafe { probe_resize_after(150.0, 40.0) }
       run.acted = true
     } else if idle(ctrl) {
-      let drawn = probe_seen_count() - run.seen_mark
+      let drawn = unsafe { probe_seen_count() } - run.seen_mark
       // (each of the app's frames on or after the host's frame drawn just before it: none back in time)
       let mut before = 0
       for i in run.app_mark..<run.app_at.length() {
         let k = run.app_seen[i]
-        if k > run.seen_mark && run.app_at[i] < probe_seen_at(k - 1) {
+        if k > run.seen_mark && run.app_at[i] < (unsafe { probe_seen_at(k - 1) }) {
           before = before + 1
         }
       }
       say("NAVDRIVE resized: \{drawn} frames drawn alone, \{before} of the app's drawn for a moment before the host's frame just before it")
       run.check(drawn >= 3, "resized: drawn alone first: \{drawn}")
       run.check(before == 0, "the app's frame never back in time: \{before}")
-      probe_resize_after(0.0, 0.0)
+      unsafe { probe_resize_after(0.0, 0.0) }
       next(run)
     }
     11 => {
@@ -388,7 +388,7 @@ fn step(run : Run, ctrl : nav::NavController[String], tick : signals::Signal[Int
 ///|
 pub fn main(_ : World) -> Int {
   host::install()
-  probe_begin()
+  unsafe { probe_begin() }
   let run = Run::{
     failed: 0,
     frames: 0,
@@ -411,7 +411,7 @@ pub fn main(_ : World) -> Int {
   let present = h.present
   h.present = fn(buf, n, r, g, b) {
     run.app_at.push(ui::clock_now())
-    run.app_seen.push(probe_seen_count())
+    run.app_seen.push(unsafe { probe_seen_count() })
     run.app_whole.push(run.dirty_whole || !run.dirty_said)
     run.dirty_whole = false
     run.dirty_said = false

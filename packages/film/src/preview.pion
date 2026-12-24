@@ -106,7 +106,7 @@ fn preview_json_escape(s : String) -> String {
   if out.length() == 0 {
     return ""
   }
-  bytes_from_ptr(array_data_ptr(out), out.length()).to_string()
+  unsafe { bytes_from_ptr(array_data_ptr(out), out.length()) }.to_string()
 }
 
 fn preview_json_str(s : String) -> String {

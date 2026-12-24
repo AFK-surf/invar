@@ -17,7 +17,7 @@ extern "C" fn c_ref_end(name : Ptr, name_len : Int64) -> Int = "pion_host_ref_en
 extern "C" fn c_ref_frame(name : Ptr, name_len : Int64) -> Int = "pion_host_ref_frame"
 
 fn ref_begin(w : Double, h : Double, scale : Double, bg : Int) -> Unit {
-  c_ref_begin(w, h, scale, bg)
+  unsafe { c_ref_begin(w, h, scale, bg) }
 }
 
 fn ref_text(
@@ -30,7 +30,7 @@ fn ref_text(
   color : Int,
   out : FixedArray[Double],
 ) -> Unit {
-  c_ref_text(
+  unsafe { c_ref_text(
     str_data_ptr(text),
     text.length().to_int64(),
     size,
@@ -40,13 +40,13 @@ fn ref_text(
     base,
     color,
     array_data_ptr(out),
-  )
+  ) }
 }
 
 fn ref_end(name : String) -> Bool {
-  c_ref_end(str_data_ptr(name), name.length().to_int64()) != 0
+  unsafe { c_ref_end(str_data_ptr(name), name.length().to_int64()) } != 0
 }
 
 fn ref_frame(name : String) -> Bool {
-  c_ref_frame(str_data_ptr(name), name.length().to_int64()) != 0
+  unsafe { c_ref_frame(str_data_ptr(name), name.length().to_int64()) } != 0
 }

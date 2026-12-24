@@ -105,7 +105,7 @@ test "tree let go: a surface embedded and let go has its tree given back as it i
   h.embed_detach = Some(fn(_) { () })
   hostapi::set_host(h)
   t.draw()
-  let wid = ui::embed_attach(ptr_null(), "sidebar")
+  let wid = ui::embed_attach(ui::NativeHandle::none(), "sidebar")
   t.draw()
   let mut seen = Weak::empty() as Weak[Int]
   ui::as_window(wid, fn() {
@@ -316,10 +316,10 @@ test "tree let go: a window closed from another's press is given back, the other
   // surface beside it; after going into the closed one first, as such a press may)
   let cases : Array[(String, Option[() -> Int], () -> Int, (Int) -> Unit, Bool)] = [
     ("the first window closing one beside it", None, fn() { ui::window_open_here("b") }, fn(w) { ui::window_close_here(w) }, false),
-    ("an embedded surface letting go of another", Some(fn() { ui::embed_attach(ptr_null(), "a") }), fn() { ui::embed_attach(ptr_null(), "b") }, fn(w) { ui::embed_detach(w) }, false),
-    ("the first window letting go of an embedded surface", None, fn() { ui::embed_attach(ptr_null(), "b") }, fn(w) { ui::embed_detach(w) }, false),
+    ("an embedded surface letting go of another", Some(fn() { ui::embed_attach(ui::NativeHandle::none(), "a") }), fn() { ui::embed_attach(ui::NativeHandle::none(), "b") }, fn(w) { ui::embed_detach(w) }, false),
+    ("the first window letting go of an embedded surface", None, fn() { ui::embed_attach(ui::NativeHandle::none(), "b") }, fn(w) { ui::embed_detach(w) }, false),
     ("the first window going into one beside it, then closing it", None, fn() { ui::window_open_here("b") }, fn(w) { ui::window_close_here(w) }, true),
-    ("an embedded surface going into another, then letting it go", Some(fn() { ui::embed_attach(ptr_null(), "a") }), fn() { ui::embed_attach(ptr_null(), "b") }, fn(w) { ui::embed_detach(w) }, true),
+    ("an embedded surface going into another, then letting it go", Some(fn() { ui::embed_attach(ui::NativeHandle::none(), "a") }), fn() { ui::embed_attach(ui::NativeHandle::none(), "b") }, fn(w) { ui::embed_detach(w) }, true),
   ]
   for c in cases {
     let (b_alive, a_alive, ran) = tlgx_case(c.1, c.2, c.3, c.4)

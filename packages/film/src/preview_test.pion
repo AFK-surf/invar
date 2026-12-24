@@ -348,8 +348,8 @@ test "preview: utf8 truncation and trailing separator helpers" {
   // P2-3: U+2028 and U+2029 must be escaped in JSON strings
   let ls_bytes : Array[Byte] = [0xE2 as Byte, 0x80 as Byte, 0xA8 as Byte]
   let ps_bytes : Array[Byte] = [0xE2 as Byte, 0x80 as Byte, 0xA9 as Byte]
-  let ls = bytes_from_ptr(array_data_ptr(ls_bytes), 3).to_string()
-  let ps = bytes_from_ptr(array_data_ptr(ps_bytes), 3).to_string()
+  let ls = unsafe { bytes_from_ptr(array_data_ptr(ls_bytes), 3) }.to_string()
+  let ps = unsafe { bytes_from_ptr(array_data_ptr(ps_bytes), 3) }.to_string()
   let esc = preview_json_escape("a" + ls + "b" + ps + "c")
   debug_assert(esc == "a\\u2028b\\u2029c", "U+2028/U+2029 must be escaped, got: \{esc}")
 

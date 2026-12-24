@@ -103,7 +103,7 @@ fn groups_put(r : Rnd, gs : damage::Groups) -> Unit {
       moves[k] = r.below(262144).to_double()
     }
     gs.set(id, a, moves, n)
-    c_group_set(id, array_data_ptr(a), array_data_ptr(moves), n)
+    unsafe { c_group_set(id, array_data_ptr(a), array_data_ptr(moves), n) }
   }
 }
 
@@ -128,7 +128,7 @@ fn frame_same(r : Rnd, gs : damage::Groups) -> Int {
     }
   }
   let bits = zeros(n * 64)
-  assert_parity(c_floats(array_data_ptr(bits), array_data_ptr(a), n) == 1, "drawn out")
+  assert_parity(unsafe { c_floats(array_data_ptr(bits), array_data_ptr(a), n) } == 1, "drawn out")
   let fs = gs.draw_out_floats(a, n)
   assert_parity(fs.length() == n * 64, "as many")
   for j in 0..<(n * 64) {
@@ -151,7 +151,7 @@ test "groups: drawn out by groups.h and by damage::Groups, every float the same 
     for _ in 0..<6 {
       let id = 1 + r.below(40)
       gs.drop(id)
-      c_group_drop(id)
+      unsafe { c_group_drop(id) }
       compared += frame_same(r, gs)
     }
   }
@@ -172,7 +172,7 @@ fn cut_foot_same(id : Int, foot : Double) -> Unit {
   let moves = zeros(1)
   let gs = damage::Groups::new()
   gs.set(id, g, moves, 1)
-  c_group_set(id, array_data_ptr(g), array_data_ptr(moves), 1)
+  unsafe { c_group_set(id, array_data_ptr(g), array_data_ptr(moves), 1) }
   let a = zeros_f(64)
   a[5] = 13.0f
   a[12] = id.to_float()
@@ -182,14 +182,14 @@ fn cut_foot_same(id : Int, foot : Double) -> Unit {
   a[18] = 150.0f
   a[19] = foot.to_float()
   let bits = zeros(64)
-  assert_parity(c_floats(array_data_ptr(bits), array_data_ptr(a), 1) == 1, "drawn out")
+  assert_parity(unsafe { c_floats(array_data_ptr(bits), array_data_ptr(a), 1) } == 1, "drawn out")
   let fs = gs.draw_out_floats(a, 1)
   for j in 0..<64 {
     if fs[j].to_bits().to_double() != bits[j] {
       panic("float " + j.to_string() + " cut to " + foot.to_string())
     }
   }
-  c_group_drop(id)
+  unsafe { c_group_drop(id) }
   let out = gs.draw_out(a, 1)
   assert_parity(out[19] == foot.to_float(), "its square cut cut to its foot")
   for j in 24..<32 {

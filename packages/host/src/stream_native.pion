@@ -28,73 +28,73 @@ extern "C" fn c_st_audio_queued(id : Int) -> Double = "mb_host_stream_audio_queu
 extern "C" fn c_st_audio_wanted(id : Int) -> Double = "mb_host_stream_audio_wanted"
 extern "C" fn c_st_audio_volume(id : Int, v : Double) -> Unit = "mb_host_stream_audio_volume"
 
-fn st_open() -> Int { c_st_open() }
+fn st_open() -> Int { unsafe { c_st_open() } }
 
 fn st_h264(id : Int, avcc : Bytes, w : Int, h : Int) -> Unit {
-  c_st_h264(id, bytes_data_ptr(avcc), avcc.length().to_int64(), w, h)
+  unsafe { c_st_h264(id, bytes_data_ptr(avcc), avcc.length().to_int64(), w, h) }
 }
 
 fn st_frame(id : Int, data : Bytes, key : Int, ts : Double) -> Unit {
-  c_st_frame(id, bytes_data_ptr(data), data.length().to_int64(), key, ts)
+  unsafe { c_st_frame(id, bytes_data_ptr(data), data.length().to_int64(), key, ts) }
 }
 
 fn st_jpeg(id : Int, data : Bytes, ts : Double) -> Unit {
-  c_st_jpeg(id, bytes_data_ptr(data), data.length().to_int64(), ts)
+  unsafe { c_st_jpeg(id, bytes_data_ptr(data), data.length().to_int64(), ts) }
 }
 
-fn st_next(id : Int) -> String { take_c_str(c_st_next(id)) }
-fn st_show(id : Int, ts : Double) -> Unit { c_st_show(id, ts) }
-fn st_close(id : Int) -> Unit { c_st_close(id) }
-fn st_h264_here() -> Int { c_st_h264_here() }
-fn st_feeds() -> Int { c_st_feeds() }
+fn st_next(id : Int) -> String { unsafe { take_c_str(c_st_next(id)) } }
+fn st_show(id : Int, ts : Double) -> Unit { unsafe { c_st_show(id, ts) } }
+fn st_close(id : Int) -> Unit { unsafe { c_st_close(id) } }
+fn st_h264_here() -> Int { unsafe { c_st_h264_here() } }
+fn st_feeds() -> Int { unsafe { c_st_feeds() } }
 
 fn st_codec(id : Int, cmd : String, data : Bytes) -> Unit {
-  c_st_codec(
+  unsafe { c_st_codec(
     id,
     str_data_ptr(cmd),
     cmd.length().to_int64(),
     bytes_data_ptr(data),
     data.length().to_int64(),
-  )
+  ) }
 }
 
-fn st_audio_here() -> Int { c_st_audio_here() }
-fn st_h265_here() -> Int { c_st_h265_here() }
+fn st_audio_here() -> Int { unsafe { c_st_audio_here() } }
+fn st_h265_here() -> Int { unsafe { c_st_h265_here() } }
 
 fn st_hevc(id : Int, hvcc : Bytes, w : Int, h : Int) -> Unit {
-  c_st_hevc(id, bytes_data_ptr(hvcc), hvcc.length().to_int64(), w, h)
+  unsafe { c_st_hevc(id, bytes_data_ptr(hvcc), hvcc.length().to_int64(), w, h) }
 }
 
-fn st_av1_here() -> Int { c_st_av1_here() }
+fn st_av1_here() -> Int { unsafe { c_st_av1_here() } }
 
 fn st_av1(id : Int, av1c : Bytes, w : Int, h : Int) -> Unit {
-  c_st_av1(id, bytes_data_ptr(av1c), av1c.length().to_int64(), w, h)
+  unsafe { c_st_av1(id, bytes_data_ptr(av1c), av1c.length().to_int64(), w, h) }
 }
 
 fn st_audio(id : Int, data : Bytes) -> Unit {
-  c_st_audio(id, bytes_data_ptr(data), data.length().to_int64())
+  unsafe { c_st_audio(id, bytes_data_ptr(data), data.length().to_int64()) }
 }
 
-fn st_layers() -> Int { c_st_layers() }
+fn st_layers() -> Int { unsafe { c_st_layers() } }
 
 fn st_pointer(id : Int, png : Bytes, w : Double, h : Double, hx : Double, hy : Double) -> Unit {
-  c_st_pointer(id, bytes_data_ptr(png), png.length().to_int64(), w, h, hx, hy)
+  unsafe { c_st_pointer(id, bytes_data_ptr(png), png.length().to_int64(), w, h, hx, hy) }
 }
 
 fn st_pointer_at(id : Int, x : Double, y : Double, shown : Int) -> Unit {
-  c_st_pointer_at(id, x, y, shown)
+  unsafe { c_st_pointer_at(id, x, y, shown) }
 }
 
 fn st_direct(id : Int, route : Double, after : Double, what : Int) -> Unit {
-  c_st_direct(id, route, after, what)
+  unsafe { c_st_direct(id, route, after, what) }
 }
 
 fn st_frame_shown(id : Int, data : Bytes, key : Int, ts : Double, show : Int) -> Int {
-  c_st_frame_shown(id, bytes_data_ptr(data), data.length().to_int64(), key, ts, show)
+  unsafe { c_st_frame_shown(id, bytes_data_ptr(data), data.length().to_int64(), key, ts, show) }
 }
 
-fn st_flush(id : Int, drain : Int) -> Unit { c_st_flush(id, drain) }
-fn st_audio_played(id : Int) -> Double { c_st_audio_played(id) }
-fn st_audio_queued(id : Int) -> Double { c_st_audio_queued(id) }
-fn st_audio_wanted(id : Int) -> Double { c_st_audio_wanted(id) }
-fn st_audio_volume(id : Int, v : Double) -> Unit { c_st_audio_volume(id, v) }
+fn st_flush(id : Int, drain : Int) -> Unit { unsafe { c_st_flush(id, drain) } }
+fn st_audio_played(id : Int) -> Double { unsafe { c_st_audio_played(id) } }
+fn st_audio_queued(id : Int) -> Double { unsafe { c_st_audio_queued(id) } }
+fn st_audio_wanted(id : Int) -> Double { unsafe { c_st_audio_wanted(id) } }
+fn st_audio_volume(id : Int, v : Double) -> Unit { unsafe { c_st_audio_volume(id, v) } }

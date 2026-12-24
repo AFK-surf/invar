@@ -146,7 +146,7 @@ test "tree_fields_pasting skips sibling reopened under the same wid without buil
           let fv = field(b, f, label="WinA", files=fn(_fs) {
             pasted_a.v = pasted_a.v + 1
             embed_detach(41)
-            let reopened = embed_attach(ptr_null(), "win_b_g2")
+            let reopened = embed_attach(hostapi::NativeHandle::none(), "win_b_g2")
             debug_assert(reopened == 41, "reopened reused wid 41")
             g2_gen_ref.v = match window_live_gen.get(41) {
               Some(g) => g
@@ -169,7 +169,7 @@ test "tree_fields_pasting skips sibling reopened under the same wid without buil
   t.draw()
 
   let wid_a = window_open_here("win_a")
-  let wid_b = embed_attach(ptr_null(), "win_b_g1")
+  let wid_b = embed_attach(hostapi::NativeHandle::none(), "win_b_g1")
   debug_assert(wid_b == 41, "embedded wid 41 opened")
   let g1_gen = match window_live_gen.get(41) {
     Some(g) => g

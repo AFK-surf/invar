@@ -78,7 +78,7 @@ test "window close dispose slot: secondary and embedded close preserves real slo
   for round in 0..<4 {
     let use_embed = round >= 2
     let sec = if use_embed {
-      embed_attach(ptr_null(), "embedded-\{round}")
+      embed_attach(hostapi::NativeHandle::none(), "embedded-\{round}")
     } else {
       window_open_here("secondary-\{round}")
     }
@@ -186,7 +186,7 @@ test "window close dispose slot: tree_opt == None still disposes parked secondar
   let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
   t.check_looks(false)
   hostapi::host().embed_attach = Some(fn(_p, _clear) { 23 })
-  let sec = embed_attach(ptr_null(), "slot-only")
+  let sec = embed_attach(hostapi::NativeHandle::none(), "slot-only")
   debug_assert(sec == 23, "embedded window opened")
   // Temporarily clear the maker so entering `sec` allocates and populates `window_slots[sec]` without building a tree.
   let saved_maker = window_tree_maker.v
@@ -420,7 +420,7 @@ test "window close dispose slot: dispose_primary_tree preserves disposing slot a
   let t2 = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
   t2.check_looks(false)
   hostapi::host().embed_attach = Some(fn(_p, _clear) { 27 })
-  let sec2 = embed_attach(ptr_null(), "reopen-gen1")
+  let sec2 = embed_attach(hostapi::NativeHandle::none(), "reopen-gen1")
   debug_assert(sec2 == 27, "expected embedded wid 27, got \{sec2}")
   let saved_maker = window_tree_maker.v
   window_tree_maker.v = Option::None
@@ -432,7 +432,7 @@ test "window close dispose slot: dispose_primary_tree preserves disposing slot a
       // Simulate the same wid being reopened under a newer generation during primary t.dispose()
       // (without calling embed_detach inside tree teardown, which the lifecycle guard forbids).
       collections::ordered_map_let_go(window_slots, sec2)
-      let reopened = embed_attach(ptr_null(), "reopen-gen2")
+      let reopened = embed_attach(hostapi::NativeHandle::none(), "reopen-gen2")
       debug_assert(reopened == sec2, "reopened same wid \{sec2}, got \{reopened}")
       in_window(sec2, fn() {
         created2b.push(wcd_install_counting_layout_watch(watch_sig2b, watch_fires2b))
@@ -513,7 +513,7 @@ test "window close dispose slot: reopen same wid inside close callback keeps gen
         fn(vis : Bool) {
           if !vis && !reopened_once.v {
             reopened_once.v = true
-            let g2 = embed_attach(ptr_null(), "reopen-in-cb", clear_bg=true)
+            let g2 = embed_attach(hostapi::NativeHandle::none(), "reopen-in-cb", clear_bg=true)
             debug_assert(g2 == 31, "expected reopened wid 31, got \{g2}")
             g2_gen_ref.v = match window_live_gen.get(g2) {
               Some(g) => g
@@ -533,7 +533,7 @@ test "window close dispose slot: reopen same wid inside close callback keeps gen
     }
   })
 
-  let sec = embed_attach(ptr_null(), "reopen-cb-gen1")
+  let sec = embed_attach(hostapi::NativeHandle::none(), "reopen-cb-gen1")
   debug_assert(sec == 31, "expected embedded wid 31, got \{sec}")
   let g1_gen = match window_live_gen.get(sec) {
     Some(g) => g
@@ -621,7 +621,7 @@ test "window close dispose slot: nested in_window closing and reopening same wid
   let saved_maker = window_tree_maker.v
   window_tree_maker.v = Option::None
 
-  let sec = embed_attach(ptr_null(), "nested-reopen-gen1")
+  let sec = embed_attach(hostapi::NativeHandle::none(), "nested-reopen-gen1")
   debug_assert(sec == 37, "expected embedded wid 37, got \{sec}")
   let g1_gen = match window_live_gen.get(sec) {
     Some(g) => g
@@ -635,7 +635,7 @@ test "window close dispose slot: nested in_window closing and reopening same wid
     created1.push(wcd_install_counting_layout_watch(watch_sig1, watch_fires1))
     in_window(0, fn() {
       embed_detach(sec)
-      let g2 = embed_attach(ptr_null(), "nested-reopen-gen2")
+      let g2 = embed_attach(hostapi::NativeHandle::none(), "nested-reopen-gen2")
       debug_assert(g2 == sec, "expected reopened wid \{sec}, got \{g2}")
       g2_gen_ref.v = match window_live_gen.get(g2) {
         Some(g) => g
@@ -718,7 +718,7 @@ test "window close dispose slot: reopen clears gen1 when_idle and clear_bg befor
         fn(vis : Bool) {
           if !vis && !reopened_once.v {
             reopened_once.v = true
-            let g2 = embed_attach(ptr_null(), "idle-clear-gen2", clear_bg=false)
+            let g2 = embed_attach(hostapi::NativeHandle::none(), "idle-clear-gen2", clear_bg=false)
             debug_assert(g2 == 39, "expected reopened wid 39, got \{g2}")
             g2_gen_ref.v = match window_live_gen.get(g2) {
               Some(g) => g
@@ -741,7 +741,7 @@ test "window close dispose slot: reopen clears gen1 when_idle and clear_bg befor
     }
   })
 
-  let sec = embed_attach(ptr_null(), "idle-clear-gen1", clear_bg=true)
+  let sec = embed_attach(hostapi::NativeHandle::none(), "idle-clear-gen1", clear_bg=true)
   debug_assert(sec == 39, "expected embedded wid 39, got \{sec}")
   let g1_gen = match window_live_gen.get(sec) {
     Some(g) => g
@@ -805,7 +805,7 @@ test "window close dispose slot: stale gen1 close skips host close or detach and
         fn(vis : Bool) {
           if !vis && !embed_reopened.v {
             embed_reopened.v = true
-            let g2 = embed_attach(ptr_null(), "host-embed-g2")
+            let g2 = embed_attach(hostapi::NativeHandle::none(), "host-embed-g2")
             debug_assert(g2 == 41, "expected embed reopen wid 41, got \{g2}")
             embed_g2_gen.v = match window_live_gen.get(g2) {
               Some(g) => g
@@ -818,7 +818,7 @@ test "window close dispose slot: stale gen1 close skips host close or detach and
       |> ignore
     }
   })
-  let sec_a = embed_attach(ptr_null(), "host-embed-g1")
+  let sec_a = embed_attach(hostapi::NativeHandle::none(), "host-embed-g1")
   debug_assert(sec_a == 41, "expected embed wid 41, got \{sec_a}")
   debug_assert(window_frame(sec_a, 320.0, 240.0, 2.0, 10.0), "embed gen1 drew")
   t1.set_window_state(sec_a, true, false)
@@ -948,7 +948,7 @@ test "window close dispose slot: mic Idle signal callback reopening gen2 preserv
   t.mic_enable()
   t.tilt_enable()
   hostapi::host().embed_attach = Some(fn(_p, _clear) { 45 })
-  let sec = embed_attach(ptr_null(), "mic-reopen-g1")
+  let sec = embed_attach(hostapi::NativeHandle::none(), "mic-reopen-g1")
   debug_assert(sec == 45, "expected embedded wid 45, got \{sec}")
   let g1_gen = match window_live_gen.get(sec) {
     Some(g) => g
@@ -970,7 +970,7 @@ test "window close dispose slot: mic Idle signal callback reopening gen2 preserv
           if !reopened_once.v {
             reopened_once.v = true
             signals::detached(fn() {
-              let g2 = embed_attach(ptr_null(), "mic-reopen-g2")
+              let g2 = embed_attach(hostapi::NativeHandle::none(), "mic-reopen-g2")
               debug_assert(g2 == 45, "expected reopened wid 45, got \{g2}")
               g2_gen_ref.v = match window_live_gen.get(g2) {
                 Some(g) => g
@@ -1078,7 +1078,7 @@ test "window close dispose slot: clipboard cancel callback reopening gen2 keeps 
     if !reopened_once.v {
       reopened_once.v = true
       signals::detached(fn() {
-        let g2 = embed_attach(ptr_null(), "clip-reopen-g2", clear_bg=true)
+        let g2 = embed_attach(hostapi::NativeHandle::none(), "clip-reopen-g2", clear_bg=true)
         debug_assert(g2 == 47, "expected reopened wid 47, got \{g2}")
         g2_gen_ref.v = match window_live_gen.get(g2) {
           Some(g) => g
@@ -1099,7 +1099,7 @@ test "window close dispose slot: clipboard cancel callback reopening gen2 keeps 
     }
   })
 
-  let sec = embed_attach(ptr_null(), "clip-reopen-g1", clear_bg=false)
+  let sec = embed_attach(hostapi::NativeHandle::none(), "clip-reopen-g1", clear_bg=false)
   debug_assert(sec == 47, "expected embedded wid 47, got \{sec}")
   let g1_gen = match window_live_gen.get(sec) {
     Some(g) => g
@@ -1197,7 +1197,7 @@ test "window close dispose slot: window_closed_by_host clipboard cancel reopenin
     if !reopened_once.v {
       reopened_once.v = true
       signals::detached(fn() {
-        let g2 = embed_attach(ptr_null(), "host-clip-reopen-g2", clear_bg=true)
+        let g2 = embed_attach(hostapi::NativeHandle::none(), "host-clip-reopen-g2", clear_bg=true)
         debug_assert(g2 == 48, "expected reopened wid 48, got \{g2}")
         g2_gen_ref.v = match window_live_gen.get(g2) {
           Some(g) => g
@@ -1218,7 +1218,7 @@ test "window close dispose slot: window_closed_by_host clipboard cancel reopenin
     }
   })
 
-  let sec = embed_attach(ptr_null(), "host-clip-reopen-g1", clear_bg=false)
+  let sec = embed_attach(hostapi::NativeHandle::none(), "host-clip-reopen-g1", clear_bg=false)
   debug_assert(sec == 48, "expected embedded wid 48, got \{sec}")
   let g1_gen = match window_live_gen.get(sec) {
     Some(g) => g
@@ -1336,7 +1336,7 @@ test "window close dispose slot: layer_read_rgba_cancel hook reopening gen2 pres
         if !reopened_once.v && req_id == g1_req_ref.v {
           reopened_once.v = true
           signals::detached(fn() {
-            let g2 = embed_attach(ptr_null(), "layer-cancel-reopen-g2", clear_bg=true)
+            let g2 = embed_attach(hostapi::NativeHandle::none(), "layer-cancel-reopen-g2", clear_bg=true)
             debug_assert(g2 == fixed_wid, "expected reopened wid \{fixed_wid}, got \{g2}")
             g2_gen_ref.v = match window_live_gen.get(g2) {
               Some(g) => g
@@ -1362,7 +1362,7 @@ test "window close dispose slot: layer_read_rgba_cancel hook reopening gen2 pres
     )
 
     let target = ShaderTarget::new(2, 2)
-    let sec = embed_attach(ptr_null(), "layer-cancel-reopen-g1", clear_bg=false)
+    let sec = embed_attach(hostapi::NativeHandle::none(), "layer-cancel-reopen-g1", clear_bg=false)
     debug_assert(sec == fixed_wid, "expected embedded wid \{fixed_wid}, got \{sec}")
     let g1_gen = match window_live_gen.get(sec) {
       Some(g) => g

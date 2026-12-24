@@ -14,7 +14,7 @@ permissions:
 
 env:
   CAS_LOCKS: packages/host_remote/tests/guest/pion.lock,packages/host_web/pion.lock,packages/lg_web/pion.lock,pion.lock,scripts/web_fail_stop_probe/pion.lock,website/app/pion.lock
-  PION_SHA: 3ce68b25c38f0c548c39889f92d0801c31f6e098
+  PION_SHA: b50e85852ecb57100de0e6ab2409bd8c8ebbb797
   GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "15"
 
@@ -844,7 +844,7 @@ jobs:
                           finished.append((label, sub_rc, dt_s))
               return finished, killed, unreaped
 
-          # pion@3ce68b25 serializes index.tsv RMW via flock(LOCK_EX) on index.tsv.lock,
+          # pionc serializes index.tsv RMW via flock(LOCK_EX) on index.tsv.lock,
           # publishes CAS objects via exclusive link()/atomic rename, and protects active
           # peers via pin files. Run all three targets in parallel at --jobs 1 (3 cores).
           steps = [
@@ -1363,7 +1363,7 @@ jobs:
           gpu_rev="$(awk '/name = "gpu"/{f=1} f && /rev =/{gsub(/"/,"",$3); print $3; exit}' pion.lock)"
           dl_ok=0
           if printf '%s' "$gpu_rev" | grep -Eq '^[0-9a-f]{40}$'; then
-            gpu_dir="$early_cache/git/checkouts/$gpu_rev/packages/gpu/native"
+            gpu_dir="$early_cache/$gpu_rev/packages/gpu/native"
             mkdir -p "$gpu_dir"
             pids=()
             for f in pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_metal.m; do
@@ -1383,7 +1383,7 @@ jobs:
             fi
           fi
           if [ "$dl_ok" -eq 1 ]; then
-            PION_CACHE_DIR="$early_cache" bash packages/host/remote/check_metal.sh &
+            IV_GPU_NATIVE_DIR="$gpu_dir" bash packages/host/remote/check_metal.sh &
             child=$!
             wait "$child"
             rc=$?

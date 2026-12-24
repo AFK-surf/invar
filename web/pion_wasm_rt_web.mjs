@@ -1,5 +1,5 @@
 // Pion WebAssembly (wasm32) Minimal Browser Runtime (Zero Node.js Dependencies)
-// Synced from AFK-surf/pion@434a5cd2cbf8 runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
+// Synced from AFK-surf/pion@b50e85852ecb runtime/pion_wasm_rt_web.mjs with zero-copy host bridge helpers preserved.
 export const PION_WASM_RT_ABI = 6;
 const TAG_STRING = 1, TAG_BYTES = 2, TAG_ARRAY = 3, TAG_MAP = 7, TAG_CHANNEL = 8, TAG_MUTEX = 9, TAG_ATOMIC = 10, TAG_STRBUF = 11, TAG_SCOPE = 12, TAG_WORLD = 13;
 const FLAG_FROZEN = 1, FLAG_IMMORTAL = 2, HDR = 24, PAGE = 65536;
@@ -510,8 +510,10 @@ export function createPionRuntime(opts = {}) {
   const pion_debug_assert = (c, m, f, l) => { if ((c | 0) === 0) fail(`assert failed at ${readCStr(f)}:${l}: ${readStr(m)}`); };
 
   function pion_str_from_cstr(cp, len) {
-    const n = Number(len), src = pNum(cp), o = pion_alloc_uninit(9 + n, TAG_STRING, 0n), d = pNum(o); sync();
-    s64(d, n); if (n > 0 && src) u8.copyWithin(d + 8, src, src + n); u8[d + 8 + n] = 0; return o;
+    const src = pNum(cp), n = src ? Math.max(0, Number(len)) : 0;
+    if (n > 0x7FFFFFEF) pionDie("container length exceeds maximum");
+    const o = pion_alloc_uninit(9 + n, TAG_STRING, 0n), d = pNum(o); sync();
+    s64(d, n); if (n > 0) u8.copyWithin(d + 8, src, src + n); u8[d + 8 + n] = 0; return o;
   }
   const pion_str_len = (s) => { const p = pNum(s); if (!p) return 0n; sync(); return g64(p); };
   function pion_str_byte_at(s, idx) {
@@ -724,8 +726,14 @@ export function createPionRuntime(opts = {}) {
     return o;
   }
   function pion_bytes_copy_to_ptr(b, off, dp0, len) {
-    const pb = pNum(b), dst = pNum(dp0), n = Math.max(0, Number(len)), o = Math.max(0, Number(off)); sync();
-    const src = Number(g64(pb + 16)); if (n && dst && src) u8.copyWithin(dst, src + o, src + o + n);
+    const pb = pNum(b), d = BigInt(dp0), n = BigInt(len), o = BigInt(off); sync();
+    const bl = pb ? g64(pb) : 0n;
+    if (o < 0n || n < 0n || o > bl || n > bl - o) pion_panic_oob(o + n, bl);
+    if (n === 0n) return;
+    if (d === 0n) pionDie("null dst in bytes_copy_to_ptr");
+    // copyWithin would count a negative dst from the end and cut a long copy short.
+    if (d < 0n || d > BigInt(u8.length) - n) pion_panic_oob(d + n, BigInt(u8.length));
+    const src = Number(g64(pb + 16) + o); u8.copyWithin(Number(d), src, src + Number(n));
   }
   function pion_bytes_blit(srcData, srcLen, srcOff, dstObj, dstOff, len) {
     const sl = BigInt(srcLen), so = BigInt(srcOff), doff = BigInt(dstOff), n = BigInt(len);
@@ -990,7 +998,7 @@ export function createPionRuntime(opts = {}) {
   }
   const pion_map_has = (m, k) => (mapSlot(pNum(m), k) >= 0 ? 1 : 0);
   function pion_map_get(m, k) {
-    const p = pNum(m), sl = mapSlot(p, k); if (sl < 0) return 0n; sync();
+    const p = pNum(m), sl = mapSlot(p, k); if (sl < 0) pionDie("map key not found"); sync();
     return g64(Number(g64(p + 24)) + sl * 32 + 16);
   }
   function pion_map_try_get(m, k, outP) {
@@ -1047,6 +1055,13 @@ export function createPionRuntime(opts = {}) {
     const o = pion_alloc(32, TAG_CHANNEL, 0n), p = pNum(o);
     sync(); s32(p + 12, elemIsObj | 0); s64(p + 24, BigInt(cap));
     return o;
+  }
+  function pion_chan_try_send(ch, val) {
+    const p = pNum(ch); if (!p) return 0; sync();
+    if (g32(p + 20) !== 0) return 0;
+    const limitCap = g64(p + 24);
+    if (limitCap > 0n && BigInt(gu32(p)) >= limitCap) return -1;
+    return pion_chan_send(ch, val);
   }
   function pion_chan_send(ch, val) {
     const p = pNum(ch); if (!p) return 0; sync();
@@ -1125,18 +1140,27 @@ export function createPionRuntime(opts = {}) {
     if (valIsObj && initVal !== 0n) pion_rc_inc(initVal); sync();
     s64(p, initVal); s32(p + 8, valIsObj | 0); s32(p + 12, 0); return o;
   }
-  const pion_mutex_lock = (m) => { const p = pNum(m); sync(); s32(p + 12, 1); return g64(p); };
-  function pion_mutex_set(m, newVal) {
-    const p = pNum(m); sync(); const isObj = g32(p + 8), old = g64(p);
+  const pion_mutex_lock = (m) => {
+    const p = pNum(m); sync();
+    if (g32(p + 12)) pionDie("mutex reentry");
+    s32(p + 12, 1); return g64(p);
+  };
+  const MUTEX_NOT_HELD = "pion panic: mutex unlock called without holding lock";
+  function mutexSet(m, newVal, unlock) {
+    const p = pNum(m); sync();
+    if (unlock && !g32(p + 12)) throw new Error(MUTEX_NOT_HELD);
+    const isObj = g32(p + 8), old = g64(p);
     if (isObj && newVal !== 0n) pion_rc_inc(newVal); sync();
-    s64(p, newVal); if (isObj && old !== 0n) pion_rc_dec(old);
+    s64(p, newVal); if (unlock) s32(p + 12, 0);
+    if (isObj && old !== 0n) pion_rc_dec(old); // last, outside the lock, as in pion_rt.c
   }
+  const pion_mutex_set = (m, v) => mutexSet(m, v, false);
   const pion_mutex_unlock = (m) => {
     const p = pNum(m); sync();
-    if (!g32(p + 12)) throw new Error("pion panic: mutex unlock called without holding lock");
+    if (!g32(p + 12)) throw new Error(MUTEX_NOT_HELD);
     s32(p + 12, 0);
   };
-  const pion_mutex_set_and_unlock = (m, v) => { pion_mutex_unlock(m); pion_mutex_set(m, v); };
+  const pion_mutex_set_and_unlock = (m, v) => mutexSet(m, v, true);
   function pion_atomic_new(initVal) { const o = pion_alloc(8, TAG_ATOMIC, 0n); sync(); s64(pNum(o), initVal); return o; }
   const pion_atomic_load = (a) => (sync(), g64(pNum(a)));
   const pion_atomic_store = (a, v) => { sync(); s64(pNum(a), v); };
@@ -1230,7 +1254,17 @@ export function createPionRuntime(opts = {}) {
         sync();
         for (let i = 0; i < n; i++) s64(p + i * 8, 0n);
       },
+      pion_rt_budget_counters: (out, count) => {
+        const p = pNum(out);
+        const n = Number(count);
+        if (p && n > 0) {
+          sync();
+          for (let i = 0; i < n; i++) s64(p + i * 8, 0n);
+        }
+        return 0;
+      },
       pion_rt_allocator_slab_classes: () => 0,
+      pion_rt_allocator_slab_sample: () => 0,
       pion_panic, pion_panic_oob, pion_debug_assert,
       pion_math_sqrt: Math.sqrt, pion_math_abs: Math.abs, pion_math_floor: Math.floor,
       pion_math_ceil: Math.ceil, pion_math_sin: Math.sin, pion_math_cos: Math.cos, pion_math_pow: c99Pow,
@@ -1265,13 +1299,14 @@ export function createPionRuntime(opts = {}) {
       pion_map_new, pion_map_new_int, pion_map_len, pion_map_set, pion_map_has,
       pion_map_get, pion_map_try_get, pion_map_remove, pion_map_clear, pion_map_copy, pion_map_keys,
       pion_scope_begin, pion_scope_spawn, pion_scope_end,
-      pion_chan_new, pion_chan_send, pion_chan_recv, pion_chan_recv_timeout, pion_chan_try_drain, pion_chan_close,
+      pion_chan_new, pion_chan_send, pion_chan_try_send, pion_chan_recv, pion_chan_recv_timeout, pion_chan_try_drain, pion_chan_close,
       pion_tcp_shutdown_write: () => -1,
       pion_tcp_write_buf_nb: () => -1,
       pion_poll_wakeup_open: () => -1n,
       pion_poll_wakeup_signal: () => 0,
       pion_poll_wakeup_drain: () => -1,
       pion_poll_wakeup_close: () => {},
+      pion_net_last_errno: () => 0,
       pion_mutex_new, pion_mutex_lock, pion_mutex_set, pion_mutex_set_and_unlock, pion_mutex_unlock,
       pion_atomic_new, pion_atomic_load, pion_atomic_store, pion_atomic_fetch_add,
       pion_world_init: () => pion_alloc(16, TAG_WORLD, 0n),

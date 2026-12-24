@@ -27,21 +27,21 @@ let gpu_timed_out : Array[Double] = [0.0, 0.0]
 fn install_sync_gpu_host() -> Unit {
   let h = host::native_host()
   h.present = fn(inst : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Unit {
-    c_gpu_draw_timed(array_data_ptr(inst), count, r, g, b, array_data_ptr(gpu_timed_out))
+    unsafe { c_gpu_draw_timed(array_data_ptr(inst), count, r, g, b, array_data_ptr(gpu_timed_out)) }
   }
   hostapi::set_host(h)
 }
 
 fn gpu_now_ms() -> Double {
-  c_gpu_now_ms()
+  unsafe { c_gpu_now_ms() }
 }
 
 fn gpu_rss_kb() -> Int64 {
-  c_gpu_rss_kb()
+  unsafe { c_gpu_rss_kb() }
 }
 
 fn renderer_name() -> String {
-  let pid = c_gpu_platform_id()
+  let pid = unsafe { c_gpu_platform_id() }
   if pid == 1 {
     "Apple Metal"
   } else if pid == 2 {
@@ -808,12 +808,12 @@ fn replay_diag_json(d : FixedArray[Double]) -> String {
 
 fn run_replay(world : World, path : String, warmup : Int, loops : Int, zero_textures : Bool, as_json : Bool) -> Int {
   let hdr = FixedArray::make(7, 0.0)
-  if c_replay_open(str_data_ptr(path), path.length().to_int64(), if zero_textures { 1 } else { 0 }, array_data_ptr(hdr)) != 0 {
+  if (unsafe { c_replay_open(str_data_ptr(path), path.length().to_int64(), if zero_textures { 1 } else { 0 }, array_data_ptr(hdr)) }) != 0 {
     return 1
   }
   let frames = hdr[4].to_int()
   if loops > 1000000 / frames {
-    c_replay_close()
+    unsafe { c_replay_close() }
     io_eprintln(world, "invar-bench-gpu: --replay: " + frames.to_string() + " frames x " + loops.to_string() + " loops is past 1000000 frames timed")
     return 2
   }
@@ -821,8 +821,8 @@ fn run_replay(world : World, path : String, warmup : Int, loops : Int, zero_text
   let cpu_buf = FixedArray::make(if total > 0 { total } else { 1 }, 0.0)
   let gpu_buf = FixedArray::make(if total > 0 { total } else { 1 }, 0.0)
   let diag = FixedArray::make(32, -1.0)
-  let n = c_replay_run(warmup, loops, array_data_ptr(cpu_buf), array_data_ptr(gpu_buf), array_data_ptr(diag))
-  c_replay_close()
+  let n = unsafe { c_replay_run(warmup, loops, array_data_ptr(cpu_buf), array_data_ptr(gpu_buf), array_data_ptr(diag)) }
+  unsafe { c_replay_close() }
   if n < 0 {
     io_eprintln(world, "invar-bench-gpu: --replay: offscreen renderer initialization failed")
     return 1

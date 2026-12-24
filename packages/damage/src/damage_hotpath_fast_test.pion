@@ -121,7 +121,7 @@ test "common instance byte offset matches the scalar comparison" {
   for slot in 0..<64 {
     for bits in [0, 0x80000000, 0x7f800001, 0x7fc01234, 0xff800000] {
       b[64 + slot] = Float::from_bits(bits)
-      let got = pair_diff_bytes(fixed_array_data_ptr(a), fixed_array_data_ptr(b), 256L)
+      let got = unsafe { pair_diff_bytes(fixed_array_data_ptr(a), fixed_array_data_ptr(b), 256L) }
       if got != d94_pair_diff_ref(a, 1, b, 1) { abort("common byte offset disagrees with scalar scan") }
       b[64 + slot] = f0
     }

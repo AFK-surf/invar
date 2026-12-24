@@ -245,7 +245,7 @@ fn color_3d_layout() -> ui::Gpu3dVertexLayout {
 test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanced mat4, sample ShaderTarget, float16, blend)" {
   host::install()
   let _ = host::init_offscreen(128.0, 128.0, 1.0)
-  let _ = host::install_gpu3d_api(ptr_null())
+  let _ = unsafe { host::install_gpu3d_api(ptr_null()) }
   h3d_check(!ui::gpu3d_supported(), "must be unsupported before host_gpu3d::install()")
 
   if !setup_host_gpu3d() {

@@ -12,6 +12,32 @@ import "halt"
 //
 // The methods without docs here are what this package's own wrappers ask (pick.pion's pk_*, keep.pion's kp_*…).
 
+/// A native view or window of the program Invar is embedded in (`NSView*` on macOS, `HWND` on Windows), as
+/// `embed_attach`, `embed_attach_ex` and `embed_set_capture_owner` take it. `from_ptr` is the one place an app says
+/// `unsafe`; `none()` where there is no such view.
+pub struct NativeHandle {
+  priv ptr : Ptr
+}
+
+/// Wraps a pointer the embedding program gave. The caller guarantees that:
+/// - `ptr` is null, or an `NSView*` (macOS) or `HWND` (Windows) of this process, and nothing else;
+/// - it stays alive as long as this handle or a copy of it is used (no call needs it alive after it returns);
+/// - calls given the handle are made on the thread that owns the view or window: the main thread on macOS, the thread
+///   that called `embed_start` on Windows.
+pub unsafe fn NativeHandle::from_ptr(ptr : Ptr) -> NativeHandle {
+  NativeHandle::{ ptr: ptr }
+}
+
+/// No view: `embed_attach` then makes a surface with no parent yet, `embed_set_capture_owner` clears the owner.
+pub fn NativeHandle::none() -> NativeHandle {
+  NativeHandle::{ ptr: ptr_null() }
+}
+
+/// The pointer, for a host to hand to its native side.
+pub fn NativeHandle::as_ptr(self : NativeHandle) -> Ptr {
+  self.ptr
+}
+
 ///|
 pub struct Host {
   pub mut set_window_zoom : (Double) -> Unit
@@ -67,8 +93,8 @@ pub struct Host {
   pub mut non_mod_key_down_seq : () -> Int
   pub mut run : (String, (Int, Double, Double, Double, Double) -> Unit, (Int, Int, Double, Double, Int) -> Unit, (Int, Double, Double, Double, Double, Int) -> Unit, (Int, Int, Int) -> Unit, (Int, Int, String, Int, Int) -> Unit) -> Unit
   pub mut embed_start : Option[((Int, Double, Double, Double, Double) -> Unit, (Int, Int, Double, Double, Int) -> Unit, (Int, Double, Double, Double, Double, Int) -> Unit, (Int, Int, Int) -> Unit, (Int, Int, String, Int, Int) -> Unit) -> Unit]
-  pub mut embed_attach : Option[(Ptr, Int) -> Int]
-  pub mut embed_attach_ex : Option[(Ptr, Int, Int) -> Int]
+  pub mut embed_attach : Option[(NativeHandle, Int) -> Int]
+  pub mut embed_attach_ex : Option[(NativeHandle, Int, Int) -> Int]
   pub mut embed_set_flags : Option[(Int, Int) -> Unit]
   pub mut embed_attach_texture : Option[(Int, Int, Double, Bool) -> Int]
   pub mut embed_detach : Option[(Int) -> Unit]
@@ -1961,7 +1987,7 @@ pub fn embed_start(frame : (Int, Double, Double, Double, Double) -> Unit, pointe
 /// unless `opaque_fallback`: then it is drawn on an opaque chain of its own meanwhile and goes back to a composed one
 /// once that can be made again (`render_composed` says which). Only Windows has this; elsewhere `opaque_fallback`
 /// changes nothing.
-pub fn embed_attach(parent_view : Ptr, clear_bg : Bool, opaque_fallback~ : Bool = false) -> Int {
+pub fn embed_attach(parent_view : NativeHandle, clear_bg : Bool, opaque_fallback~ : Bool = false) -> Int {
   match current.v.embed_attach {
     Some(f) => f(parent_view, if !clear_bg { 0 } else if opaque_fallback { 2 } else { 1 })
     None => -1
@@ -1982,7 +2008,7 @@ pub let embed_click_through : Int = 2
 ///|
 /// `embed_attach` with `flags` (`embed_non_activating`, `embed_click_through`, or'ed; others dropped): returns
 /// `wid >= 1` or `-1` (`-1` too on every host with no embedded surface: iOS, Android, Linux, a browser, a Tester).
-pub fn embed_attach_ex(parent_view : Ptr, clear_bg : Bool, flags : Int, opaque_fallback~ : Bool = false) -> Int {
+pub fn embed_attach_ex(parent_view : NativeHandle, clear_bg : Bool, flags : Int, opaque_fallback~ : Bool = false) -> Int {
   match current.v.embed_attach_ex {
     Some(f) => f(parent_view, if !clear_bg { 0 } else if opaque_fallback { 2 } else { 1 }, flags & (embed_non_activating | embed_click_through))
     None => -1
@@ -2694,7 +2720,7 @@ pub fn clipboard_cancel_image(req_id : Int) -> Unit {
 /// On Windows, lines logged before `ui::run()` (e.g. under `INVAR_SINGLE_INSTANCE=gui`) are buffered with
 /// their original timestamps and flushed in order once the host log file starts.
 pub fn log(s : String) -> Unit {
-  if c_call_native_log(str_data_ptr(s), s.length().to_int64()) != 0 {
+  if (unsafe { c_call_native_log(str_data_ptr(s), s.length().to_int64()) }) != 0 {
     return
   }
   if test_log_capture.load() != 0 {

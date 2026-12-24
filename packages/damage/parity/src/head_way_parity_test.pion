@@ -124,11 +124,11 @@ test "head way: a header's path worked out by head_way.h, every moment the app's
   let mut compared = 0
   for _ in 0..<1500 {
     let n = hw_path(r)
-    let ptr = array_data_ptr(n)
+    let ptr = unsafe { array_data_ptr(n) }
     let (_, _, _, p) = ui::head_way_of_numbers(n)
     for t in hw_moments(r, n) {
       let mine = ui::head_way_at(n, t).to_bits()
-      let host = c_way_at(ptr, t)
+      let host = unsafe { c_way_at(ptr, t) }
       if mine.to_int64() != host {
         panic(
           "header number at " + t.to_string() + " of " + hw_said(n) + ": app " + mine.to_string() + ", host " +
@@ -137,7 +137,7 @@ test "head way: a header's path worked out by head_way.h, every moment the app's
       }
       // (the path's own double too: the float is not all that may differ)
       let pd = ui::head_path_at(p, t)
-      hw_check(pd.reinterpret_as_int64() == c_path_at(ptr, t), "path at " + t.to_string() + " of " + hw_said(n))
+      hw_check(pd.reinterpret_as_int64() == unsafe { c_path_at(ptr, t) }, "path at " + t.to_string() + " of " + hw_said(n))
       compared += 1
     }
   }
@@ -154,7 +154,7 @@ test "head way: a spring flung past what a number holds, as it is let go and lon
         let mine = ui::head_path_at(p, t)
         // (the heavily damped one has hardly gone a second on)
         hw_check(ratio > 100.0 || mine == (if t == 110.0 { d } else { 0.0 }), "ratio \{ratio} at \{t}: \{mine}")
-        hw_check(mine.reinterpret_as_int64() == c_path_at(array_data_ptr(n), t), "path at " + t.to_string() + " of " + hw_said(n))
+        hw_check(mine.reinterpret_as_int64() == unsafe { c_path_at(array_data_ptr(n), t) }, "path at " + t.to_string() + " of " + hw_said(n))
       }
     }
   }
@@ -165,7 +165,7 @@ test "head way: every curve at every moment, the app's to the bit" {
     for i in 0..<20001 {
       let t = i.to_double() / 20000.0
       let mine = ui::Ease::at(ui::ease_of_number(e), t)
-      hw_check(mine.reinterpret_as_int64() == c_ease(e, t), "curve \{e} at " + t.to_string())
+      hw_check(mine.reinterpret_as_int64() == unsafe { c_ease(e, t) }, "curve \{e} at " + t.to_string())
     }
   }
 }
@@ -182,7 +182,7 @@ test "head way: a curve of its own points at every moment, the app's to the bit,
     for i in 0..<500 {
       let t = i.to_double() * 2.0 + r.below(1000).to_double() * 0.001
       let mine = ui::head_path_at(p, t)
-      hw_check(mine.reinterpret_as_int64() == c_path_at(array_data_ptr(n), t), "curve at " + t.to_string() + " of " + hw_said(n))
+      hw_check(mine.reinterpret_as_int64() == unsafe { c_path_at(array_data_ptr(n), t) }, "curve at " + t.to_string() + " of " + hw_said(n))
       hw_check(mine >= -1.0e9 && mine <= 1.0e9, "a number at " + t.to_string() + " of " + hw_said(n))
       hw_check(
         i == 0 || mine.reinterpret_as_int64() == (0.0 + 1.0 * ui::Ease::Bezier(x1, y1, x2, y2).at(ui::gone_ms(t) / 1000.0)).reinterpret_as_int64(),
@@ -210,7 +210,7 @@ test "head way: a curve where it stands still in time, or said with an infinite 
     hw_check((got - want).abs() < 1.0e-9, "\{got}, want \{want}, of " + hw_said(n))
     for i in -200..<201 {
       let t = 500.0 + i.to_double() * 1.0e-6
-      hw_check(ui::head_path_at(p, t).reinterpret_as_int64() == c_path_at(array_data_ptr(n), t), "at \{t} of " + hw_said(n))
+      hw_check(ui::head_path_at(p, t).reinterpret_as_int64() == unsafe { c_path_at(array_data_ptr(n), t) }, "at \{t} of " + hw_said(n))
     }
   }
 }
@@ -232,9 +232,9 @@ test "head way: dmath's exp, sin and cos, as head_way.h has them, the same bits"
     xs.push(r.num() * 1.0e12)
   }
   for x in xs {
-    hw_check(dmath::exp(x).reinterpret_as_int64() == c_math(0, x), "exp " + x.to_string())
-    hw_check(dmath::sin(x).reinterpret_as_int64() == c_math(1, x), "sin " + x.to_string())
-    hw_check(dmath::cos(x).reinterpret_as_int64() == c_math(2, x), "cos " + x.to_string())
+    hw_check(dmath::exp(x).reinterpret_as_int64() == unsafe { c_math(0, x) }, "exp " + x.to_string())
+    hw_check(dmath::sin(x).reinterpret_as_int64() == unsafe { c_math(1, x) }, "sin " + x.to_string())
+    hw_check(dmath::cos(x).reinterpret_as_int64() == unsafe { c_math(2, x) }, "cos " + x.to_string())
   }
 }
 
@@ -279,7 +279,7 @@ test "head way: a frame a host draws alone, the app's last with each header move
     }
     let at = r.below(100000).to_double() * 0.37
     let out = zeros_f(count * 64)
-    let wrote = c_drive(array_data_ptr(out), array_data_ptr(a), count, array_data_ptr(wa), said.length(), at + 50.0, at)
+    let wrote = unsafe { c_drive(array_data_ptr(out), array_data_ptr(a), count, array_data_ptr(wa), said.length(), at + 50.0, at) }
     if said.is_empty() {
       hw_check(wrote == -1, "no path: none of its own")
       continue
@@ -308,7 +308,7 @@ test "head way: a frame a host draws alone, the app's last with each header move
     }
     // (past its end: the app's to draw)
     hw_check(
-      c_drive(array_data_ptr(out), array_data_ptr(a), count, array_data_ptr(wa), said.length(), at + 50.0, at + 50.0) == -1,
+      unsafe { c_drive(array_data_ptr(out), array_data_ptr(a), count, array_data_ptr(wa), said.length(), at + 50.0, at + 50.0) } == -1,
       "its end the app's",
     )
   }

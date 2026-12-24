@@ -46,7 +46,7 @@ fn lsrm_run(t : Tester, push : (Array[Int]) -> Unit, place : view::ListPlace[Int
 
 ///|
 enum LsrmCmd {
-  Put(Array[Int])
+  Put(ImmArray[Int])
 }
 
 ///|
@@ -106,15 +106,15 @@ test "list sight: motion reduced, keys come at its foot by a worker's events, in
   let keys = signals::signal([0, 1, 2, 3])
   let place : view::ListPlace[Int] = view::ListPlace::new()
   place.on_sight(fn(_) { () })
-  let worker : Worker[LsrmCmd, Array[Int]] = Worker::inline(fn(cmd : LsrmCmd, emit : (Array[Int]) -> Unit) -> Unit {
+  let worker : Worker[LsrmCmd, ImmArray[Int]] = Worker::inline(fn(cmd : LsrmCmd, emit : (ImmArray[Int]) -> Unit) -> Unit {
     match cmd {
       LsrmCmd::Put(ks) => emit(ks)
     }
   })
-  worker.bind(fn(ks : Array[Int]) { view::transition(fn() { keys.set(ks) }) })
+  worker.bind(fn(ks : ImmArray[Int]) { view::transition(fn() { keys.set(ks.to_array()) }) })
   let t = lsrm_list(keys, place)
   t.set_reduce_motion(true)
-  lsrm_run(t, fn(ks) { worker.send(LsrmCmd::Put(ks)) |> ignore }, place, "worker")
+  lsrm_run(t, fn(ks) { worker.send(LsrmCmd::Put(ks.to_imm())) |> ignore }, place, "worker")
   t.dispose()
 }
 

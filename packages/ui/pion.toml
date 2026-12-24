@@ -5,7 +5,7 @@ version = "0.1.0"
 license = "MIT"
 [dependencies]
 collections = { path = "../collections" }
-utf16 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.1", subdir = "packages/utf16" }
+utf16 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.2", subdir = "packages/utf16" }
 halt = { path = "../halt" }
 dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }
 color = { path = "../color" }

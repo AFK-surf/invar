@@ -232,7 +232,7 @@ fn ensure_started() -> Unit {
           let vb_inst = ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, inst_bytes)
           let shader_src = ui::Gpu3dShaderSource::per_backend(
             glsl_vertex="#version 300 es\nlayout(location=0) in vec2 pos; layout(location=1) in vec4 off_z; layout(location=2) in vec4 col;\n" +
-              "out vec4 color; void main(){gl_Position=vec4(pos*off_z.w+off_z.xy,2.0*off_z.z-1.0,1.0); color=col;}",
+            "out vec4 color; void main(){gl_Position=vec4(pos*off_z.w+off_z.xy,2.0*off_z.z-1.0,1.0); color=col;}",
             glsl_fragment="#version 300 es\nprecision highp float; in vec4 color; out vec4 frag; void main(){frag=color;}",
             msl=gpu3d_msl_instanced,
             hlsl=gpu3d_hlsl_instanced,
@@ -765,8 +765,9 @@ pub extern "C" fn guest_embed_init() -> Int {
 
 pub extern "C" fn guest_embed_attach(parent_view : Ptr, label_cstr : Ptr, clear_bg : Int) -> Int {
   ensure_started()
-  let label = cstr_to_str(label_cstr)
-  ui::embed_attach(parent_view, label, clear_bg=clear_bg != 0, opaque_fallback=clear_bg == 2)
+  let label = unsafe { cstr_to_str(label_cstr) }
+  let parent = unsafe { ui::NativeHandle::from_ptr(parent_view) }
+  ui::embed_attach(parent, label, clear_bg=clear_bg != 0, opaque_fallback=clear_bg == 2)
 }
 
 pub extern "C" fn guest_embed_attach_texture() -> Int {
@@ -776,7 +777,7 @@ pub extern "C" fn guest_embed_attach_texture() -> Int {
 
 pub extern "C" fn guest_embed_attach_texture_mode(label_cstr : Ptr) -> Int {
   ensure_started()
-  let label = cstr_to_str(label_cstr)
+  let label = unsafe { cstr_to_str(label_cstr) }
   ui::embed_attach_texture(160, 96, 1.0, label)
 }
 
@@ -836,8 +837,8 @@ pub extern "C" fn guest_embed_effect_read_px(wid : Int, x_permille : Int, y_perm
         let tid = el.texture_id()
         let (pw, ph) = el.phys_size()
         if tid > hostapi::layer_tex_base && pw > 0 && ph > 0 &&
-            x_permille >= 0 && x_permille < 1000 && y_permille >= 0 && y_permille < 1000 &&
-            ch >= 0 && ch < 4 {
+        x_permille >= 0 && x_permille < 1000 && y_permille >= 0 && y_permille < 1000 &&
+        ch >= 0 && ch < 4 {
           let x = x_permille * pw / 1000
           let y = y_permille * ph / 1000
           if x >= 0 && x < pw && y >= 0 && y < ph {
@@ -1011,8 +1012,8 @@ pub extern "C" fn guest_embed_composed(wid : Int) -> Int {
 }
 
 pub extern "C" fn guest_embed_env_matches(name_cstr : Ptr, expected_cstr : Ptr) -> Int {
-  let name = cstr_to_str(name_cstr)
-  let expected = cstr_to_str(expected_cstr)
+  let name = unsafe { cstr_to_str(name_cstr) }
+  let expected = unsafe { cstr_to_str(expected_cstr) }
   if hostapi::env(name) == expected { 1 } else { 0 }
 }
 
@@ -1073,14 +1074,14 @@ fn ensure_cap_listener() -> Unit {
     if json.contains("\"display_capture_stream\"") {
       match hostapi::system_display_capture_stream(json) {
         Some(res) =>
-          if res.ok {
-            cap_ok_frames.v = cap_ok_frames.v + 1
-            cap_last_w.v = res.width
-            cap_last_h.v = res.height
-          } else {
-            cap_end_count.v = cap_end_count.v + 1
-            cap_last_end_id.v = res.id
-          }
+        if res.ok {
+          cap_ok_frames.v = cap_ok_frames.v + 1
+          cap_last_w.v = res.width
+          cap_last_h.v = res.height
+        } else {
+          cap_end_count.v = cap_end_count.v + 1
+          cap_last_end_id.v = res.id
+        }
         Option::None => ()
       }
     }
@@ -1089,7 +1090,8 @@ fn ensure_cap_listener() -> Unit {
 
 pub extern "C" fn guest_embed_set_capture_owner(wid : Int, hwnd : Ptr) -> Int {
   ensure_started()
-  if ui::embed_set_capture_owner(wid, hwnd) { 1 } else { 0 }
+  let owner = unsafe { ui::NativeHandle::from_ptr(hwnd) }
+  if ui::embed_set_capture_owner(wid, owner) { 1 } else { 0 }
 }
 
 pub extern "C" fn guest_embed_capture_reset_counters() -> Unit {
@@ -1203,7 +1205,7 @@ pub extern "C" fn guest_embed_poke(wid : Int) -> Unit {
 }
 
 pub extern "C" fn guest_embed_has_ime_text(wid : Int, expected_cstr : Ptr) -> Int {
-  let expected = cstr_to_str(expected_cstr)
+  let expected = unsafe { cstr_to_str(expected_cstr) }
   match fields_by_wid.get(wid) {
     Some(f) => if f.text() == expected { 1 } else { 0 }
     None => 0
@@ -1211,7 +1213,7 @@ pub extern "C" fn guest_embed_has_ime_text(wid : Int, expected_cstr : Ptr) -> In
 }
 
 pub extern "C" fn guest_embed_has_submitted_text(wid : Int, expected_cstr : Ptr) -> Int {
-  let expected = cstr_to_str(expected_cstr)
+  let expected = unsafe { cstr_to_str(expected_cstr) }
   match submits_by_wid.get(wid) {
     Some(s) => if s == expected { 1 } else { 0 }
     None => 0
@@ -1219,7 +1221,7 @@ pub extern "C" fn guest_embed_has_submitted_text(wid : Int, expected_cstr : Ptr)
 }
 
 pub extern "C" fn guest_embed_has_label(wid : Int, expected_cstr : Ptr) -> Int {
-  let expected = cstr_to_str(expected_cstr)
+  let expected = unsafe { cstr_to_str(expected_cstr) }
   match labels_by_wid.get(wid) {
     Some(s) => if s == expected { 1 } else { 0 }
     None => 0
@@ -1332,7 +1334,7 @@ pub extern "C" fn guest_embed_import_loop_start(wid : Int, frame_a : Int, frame_
           })
           import_b_accepted.v = if ok_b { 1 } else { 0 }
           import_loop_detached_wid.v = wid
-          guest_embed_detach(wid)
+          unsafe { guest_embed_detach(wid) }
         })
       }
       Option::None => ()

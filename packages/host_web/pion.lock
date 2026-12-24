@@ -18,8 +18,8 @@ subdir = "packages/dmath"
 [[package]]
 name = "ordered_collections"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:ordered_collections-v0.4.4"
-rev = "0b95a828c11f27b4aa6c4a826bf0c60f34662067"
+ref = "tag:ordered_collections-v0.4.5"
+rev = "c0d083591233b644110a32d47e8d51d6008a9580"
 subdir = "packages/ordered_collections"
 
 [[package]]
@@ -32,6 +32,6 @@ subdir = "packages/url"
 [[package]]
 name = "utf16"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:utf16-v0.1.1"
-rev = "e8fb46d3bda3f43e993c8449a67f3e4db4e0f3d4"
+ref = "tag:utf16-v0.1.2"
+rev = "c0d083591233b644110a32d47e8d51d6008a9580"
 subdir = "packages/utf16"
