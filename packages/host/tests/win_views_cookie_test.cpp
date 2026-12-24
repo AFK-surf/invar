@@ -59,7 +59,13 @@ int mb_win_key_types(uint32_t vk, int32_t *mods) {
   return mb_win_altgr_char(vk, *mods) != 0;
 }
 void mb_win_log_utf8(const char *, size_t) {}
-const wchar_t *mb_win_app_id(void) { return L"invar.win.cookie.test"; }
+// (the part of the tests this run is of, main: each keeps its data in folders of its own, as two apps would)
+static wchar_t g_stub_part = 0;
+const wchar_t *mb_win_app_id(void) {
+  static wchar_t id[] = L"invar.win.cookie.test.0";
+  if (g_stub_part) id[ARRAYSIZE(id) - 2] = g_stub_part;
+  return id;
+}
 // (the app's data folder as the host finds it without INVAR_DATA_DIR: win_life.h data_root)
 static const wchar_t *g_stub_data_said = L"";
 static int g_stub_data_dir_only = 0;
@@ -80,7 +86,10 @@ const wchar_t *mb_win_program_tag(void) {
   if (!tag[0]) {
     wchar_t path[MAX_PATH * 2];
     DWORD n = GetModuleFileNameW(NULL, path, MAX_PATH * 2);
-    if (n > 0 && n < MAX_PATH * 2) mb_program_tag(path, n, tag);
+    if (n > 0 && n < MAX_PATH * 2 - 1) {
+      if (g_stub_part) path[n++] = g_stub_part;
+      mb_program_tag(path, n, tag);
+    }
   }
   return tag;
 }
@@ -1135,10 +1144,14 @@ static ComPtr<ICoreWebView2EnvironmentOptions> make_cookie_test_env_options(void
   return Microsoft::WRL::Make<CookieTestEnvOptions>(target_ver);
 }
 
-static void test_live_webview2_e2e(void) {
+// Whether WebView2's runtime is here: failed where it has to be (INVAR_REQUIRE_WEBVIEW2=1).
+static bool live_runtime_here(void) {
   LPWSTR ver = NULL;
   HRESULT hr = GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver);
-  if (FAILED(hr) || !ver || !*ver) {
+  bool here = SUCCEEDED(hr) && ver && *ver;
+  if (here) {
+    wprintf(L"win_views_cookie_test: live WebView2 runtime %ls\n", ver);
+  } else {
     const char *req_env = getenv("INVAR_REQUIRE_WEBVIEW2");
     if (req_env && strcmp(req_env, "1") == 0) {
       fprintf(stderr, "win_views_cookie_test: INVAR_REQUIRE_WEBVIEW2=1 but WebView2 runtime is missing!\n");
@@ -1146,11 +1159,24 @@ static void test_live_webview2_e2e(void) {
     } else {
       printf("win_views_cookie_test: WebView2 runtime not installed on this machine (skipped live E2E)\n");
     }
-    if (ver) CoTaskMemFree(ver);
-    return;
   }
-  wprintf(L"win_views_cookie_test: live WebView2 runtime %ls\n", ver);
   CoTaskMemFree(ver);
+  return here;
+}
+
+// The default environment made for the live tests after it, which do nothing without one.
+static void test_live_env(void) {
+  if (!live_runtime_here()) return;
+  if (env_state == 0) make_env();
+  for (ULONGLONG dl = GetTickCount64() + 30000; env_state == 1 && GetTickCount64() < dl;) {
+    drain_calls_and_messages();
+    wait_for_ui_event(10);
+  }
+  CHECK(env_state == 2 && env != NULL);
+}
+
+static void test_live_webview2_e2e(void) {
+  if (!live_runtime_here()) return;
 
   // Disable WebView2's background component updater on the test-only default/persistent environments
   // so the 16 fresh browser launches below avoid intermittent ~5s startup stalls in
@@ -6492,6 +6518,43 @@ static void test_live_cookie_unsaid_and_ended(void) {
   printf("  SameSite left unsaid, browser process ended: %llu ms (failed=%d)\n", GetTickCount64() - t0, g_failed);
 }
 
+// Every test, in order, and the part it runs in: CI runs the parts beside each other (`--part=1` to `--part=3`), and with
+// no part said all run in one process. The keys sent to a page go to the window in front, one on the whole desktop: a
+// part of their own, which CI runs beside no other test that takes the front (Desktop in scripts/ci-win-run.ps1).
+#define TEST(name, part) {#name, name, part}
+static const struct {
+  const char *name;
+  void (*run)(void);
+  char part;
+} kTests[] = {
+    TEST(test_download_target, '1'),
+    TEST(test_download_decisions, '1'),
+    TEST(test_download_late_duplicate_terminal, '1'),
+    TEST(test_site_unbridged_urls, '1'),
+    TEST(test_com_double_invariants, '1'),
+    TEST(test_cookie_unsaid_doubles, '1'),
+    TEST(test_native_view_backing, '1'),
+    TEST(test_site_media, '1'),
+    TEST(test_cold_start_reentry, '2'),
+    TEST(test_live_webview2_e2e, '1'),
+    TEST(test_ephemeral_comp_ctrl_and_reverse_order, '1'),
+    TEST(test_live_cookies_for_url, '1'),
+    TEST(test_browser_focus_fullscreen_error_committed_url, '2'),
+    TEST(test_browser_background_playback_mute, '2'),
+    TEST(test_page_sound_out_of_sight, '2'),
+    TEST(test_reload_past_cache, '2'),
+    TEST(test_browser_mute_order_and_parent_handoff, '2'),
+    TEST(test_live_secondary_window_webview_place, '2'),
+    TEST(test_live_cookie_unsaid_and_ended, '2'),
+    TEST(test_live_env, '3'),
+    TEST(test_page_altgr, '3'),
+    TEST(test_page_keys, '3'),
+    TEST(test_exit_shutdown_subprocesses, '1'),
+    // (what is left of a part's tests let go of)
+    TEST(test_shutdown_temp_ctrl, 0),
+};
+#undef TEST
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -6499,38 +6562,26 @@ int main(int argc, char **argv) {
   if (argc >= 2 && strncmp(argv[1], "--exit-shutdown=", 16) == 0) {
     return run_exit_shutdown_child(argv[1] + 16);
   }
+  char part = 0;
+  if (argc >= 2) {
+    if (strcmp(argv[1], "--part=1") && strcmp(argv[1], "--part=2") && strcmp(argv[1], "--part=3")) {
+      fprintf(stderr, "win_views_cookie_test: no such part: %s\n", argv[1]);
+      return 2;
+    }
+    part = argv[1][7];
+    g_stub_part = (wchar_t)part;
+  }
   HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CHECK(SUCCEEDED(hr));
-  test_download_target();
-  test_download_decisions();
-  test_download_late_duplicate_terminal();
-  test_site_unbridged_urls();
-  printf("win_views_cookie_test: running Part 1 (COM doubles)...\n");
-  test_com_double_invariants();
-  test_cookie_unsaid_doubles();
-  printf("win_views_cookie_test: Part 1 done (failed=%d), running Part 3 (native view backing doubles)...\n", g_failed);
-  test_native_view_backing();
-  printf("win_views_cookie_test: Part 3 done (failed=%d), running Part 4 (site media doubles)...\n", g_failed);
-  test_site_media();
-  printf("win_views_cookie_test: Part 4 done (failed=%d), running Part 2 (live WebView2)...\n", g_failed);
-  test_cold_start_reentry();
-  test_live_webview2_e2e();
-  test_ephemeral_comp_ctrl_and_reverse_order();
-  test_live_cookies_for_url();
-  test_browser_focus_fullscreen_error_committed_url();
-  test_browser_background_playback_mute();
-  test_page_sound_out_of_sight();
-  test_reload_past_cache();
-  test_browser_mute_order_and_parent_handoff();
-  test_live_secondary_window_webview_place();
-  test_live_cookie_unsaid_and_ended();
-  test_page_altgr();
-  test_page_keys();
-  test_exit_shutdown_subprocesses();
-  printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);
+  for (const auto &t : kTests) {
+    if (part && t.part && t.part != part) continue;
+    ULONGLONG t0 = GetTickCount64();
+    printf("win_views_cookie_test: %s...\n", t.name);
+    t.run();
+    printf("win_views_cookie_test: %s: %llu ms (failed=%d)\n", t.name, GetTickCount64() - t0, g_failed);
+  }
   // Test-only teardown before CoUninitialize() (standalone quit ends via TerminateProcess).
   // Subprocess exit checks above intentionally skip mb_views_shutdown() to verify loader-lock safety.
-  test_shutdown_temp_ctrl();
   CoUninitialize();
   if (g_failed) return 1;
   printf("win_views_cookie_test: ok\n");
