@@ -1379,7 +1379,10 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             int32_t mods = 0;
             if (mb_win_key_types(key, &mods)) return S_OK;
             int32_t code = mb_win_page_key(key, mods, MapVirtualKeyW(key, MAPVK_VK_TO_CHAR));
-            if (code && mb_host_window_key(view->wid, code, mods)) a->put_Handled(TRUE);
+            // (WebView2 never says a page left a key: what is asked of a key left over is asked here too, before the page)
+            int wid = view->wid;
+            if (code && (mb_host_window_key(wid, code, mods) || mb_host_window_key(wid, code, mods | MB_KEY_LEFT_OVER)))
+              a->put_Handled(TRUE);
             return S_OK;
           }).Get(),
       &tok);

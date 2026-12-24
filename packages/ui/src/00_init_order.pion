@@ -548,6 +548,9 @@ pub let mod_cmd : Int = 8
 // MB_KEY_OFFERED (mac_app.m)
 let key_offered : Int = 65536
 
+// MB_KEY_LEFT (mac_app.m, win.h)
+let key_left_over : Int = 131072
+
 let modifiers_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(0))
 
 let no_spot : SelSpot = SelSpot::{ base: .NoSel, off: 0, at: [], row_depth: -1 }
@@ -4029,6 +4032,11 @@ let window_zoom_wanted : signals::Ref[signals::Signal[Double]] = signals::ref_ne
 let window_zoom_drawn : signals::Ref[Double] = signals::ref_new(1.0)
 
 let window_key_handler : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(None)
+
+let window_key_left_handler : signals::Ref[Option[(Int, Int) -> Bool]] = signals::ref_new(None)
+
+// invar-process-global: written by a key as it is taken, read by who handed it in (Tester::page_key)
+let key_app_took : signals::Ref[Bool] = signals::ref_new(false)
 
 let zoom_wheel_kept : signals::Ref[Bool] = signals::ref_new(false)
 

@@ -2320,6 +2320,38 @@ pub fn Tester::key(self : Tester, code : Int, mods? : Int) -> Unit {
 }
 
 ///|
+/// Press a key with the keyboard in a web page of the window, on the way it goes on this Tester's system
+/// (set_window_key_left_handler): the app's window-wide keys, the page, which keeps it where `page_takes`, then what is
+/// asked of what the page left. True where the app took it, before the page or after. What the page types, and every key
+/// of a page on a system whose page keeps its keys (any but macOS and Windows), is the page's: false.
+pub fn Tester::page_key(self : Tester, code : Int, mods? : Int, page_takes? : Bool) -> Bool {
+  let mods = mods.unwrap_or(0)
+  let (mac, windows) = (h_platform() == 0, h_platform() == 3)
+  guard (mac || windows) && page_key_asked(code, mods) else { return false }
+  posted_tell()
+  let asked = fn(said : Int) {
+    let took = signals::ref_new(false)
+    view_event(fn() { took.v = window_key_asked(code, said) }, what="key", input=view_settle_deferred())
+    took.v
+  }
+  let took = if asked(mods) {
+    true
+  } else if windows {
+    asked(mods | key_left_over)
+  } else if page_takes == Some(true) || code == key_home || code == key_end || code == key_page_up || code == key_page_down {
+    false
+  } else if (code >= key_left && code <= key_down) || ((mods & mod_cmd) == 0 && code >= 1000) {
+    // (what WebKit gives back to the canvas under the page)
+    on_key(code, mods | key_offered)
+    key_app_took.v
+  } else {
+    asked(mods | key_left_over)
+  }
+  self.draw()
+  took
+}
+
+///|
 pub fn Tester::enter(self : Tester) -> Unit {
   self.key(key_enter)
 }

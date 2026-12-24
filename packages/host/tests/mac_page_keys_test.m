@@ -33,9 +33,15 @@ static int g_failed;
 // hearing it, `canvas:code/mods` the canvas (`+` after it: told the app was asked already), `item` a menu item's action.
 static NSMutableArray<NSString *> *said;
 static BOOL app_takes;
+static BOOL app_wants_left;  // (set_window_key_left_handler set: `left<wid>:code/mods`, which it never leaves)
 static NSView *app_focuses;  // (given the keyboard as the app is asked)
 
 static int32_t app_asked(int32_t wid, int32_t code, int32_t mods) {
+  if (mods & MB_KEY_LEFT_OVER) {
+    if (code && app_wants_left)
+      [said addObject:[NSString stringWithFormat:@"left%d:%d/%d", wid, code, mods & ~MB_KEY_LEFT_OVER]];
+    return app_wants_left;
+  }
   [said addObject:[NSString stringWithFormat:@"app%d:%d/%d", wid, code, mods]];
   if (app_focuses) [app_focuses.window makeFirstResponder:app_focuses];
   return app_takes;
@@ -43,6 +49,10 @@ static int32_t app_asked(int32_t wid, int32_t code, int32_t mods) {
 static void canvas_key(int32_t wid, int32_t code, int32_t mods) {
   (void)wid;
   [said addObject:[NSString stringWithFormat:@"canvas:%d/%d%s", code, mods & 0xFFFF, mods & MB_KEY_OFFERED ? "+" : ""]];
+}
+static void nothing_typed(int32_t wid, int32_t kind, moonbit_string_t s, int32_t a, int32_t b) {
+  (void)wid, (void)kind, (void)a, (void)b;
+  if (s) moonbit_decref(s);
 }
 // (on an unlocked screen the windows' display links run, and draw)
 static void nothing_drawn(int32_t wid, double w, double h, double scale, double t) {
@@ -209,6 +219,7 @@ int main(void) {
          "if(eat)e.preventDefault()};addEventListener('keydown',e=>say('page:',e));"
          "addEventListener('keyup',e=>say('page-up:',e))</script>";
     mb_cb.frame = nothing_drawn;
+    mb_cb.text = nothing_typed;
     WKWebView *page = nil, *page2 = nil;
     NSWindow *w = window_open(KeysWindow.class, 0, html, heard, &page);
     NSWindow *panel = window_open(KeysPanel.class, 1, html, heard, &page2);
@@ -265,6 +276,49 @@ int main(void) {
       CHECK_SAID(@"app0:1116/2 page:t canvas:1116/2+ page-up:t");
       press(w, page, LEFT);
       CHECK_SAID(@"app0:3/0 page:ArrowLeft canvas:3/0+ page-up:ArrowLeft");
+      page_run(page, @"eat=1");
+
+      // …and where the app wants what is left: the keys WebKit keeps quiet about come to it, once, no view told of them
+      app_wants_left = YES;
+      page_run(page, @"eat=0");
+      struct {
+        Key k;
+        NSString *__unsafe_unretained want;
+      } lefts[] = {
+          {CMD_T, @"app0:1116/8 page:t left0:1116/8"},
+          {CMD_W, @"app0:1119/8 page:w left0:1119/8"},
+          {{24, @"=", CMD}, @"app0:1061/8 page:= left0:1061/8"},
+          {{36, @"\r", CMD}, @"app0:7/8 page:Enter left0:7/8"},
+          {{96, @"\uF708", FN}, @"app0:46/0 page:F5 left0:46/0 page-up:F5"},
+          {ESC, @"app0:17/0 page:Escape left0:17/0 page-up:Escape"},
+          {{48, @"\t", CTRL}, @"app0:18/2 page:Tab left0:18/2 page-up:Tab"},
+          // (given back to the canvas, whose ui asks of what it leaves)
+          {CTRL_T, @"app0:1116/2 page:t canvas:1116/2+ page-up:t"},
+          {LEFT, @"app0:3/0 page:ArrowLeft canvas:3/0+ page-up:ArrowLeft"},
+          // (typed: nothing asked, before or after)
+          {{0, @"a", 0}, @"page:a canvas:1097/0+ page-up:a"},
+          // (the page's own scrolling)
+          {{121, @"\uF72D", FN}, @"app0:16/0 page:PageDown page-up:PageDown"},
+      };
+      for (size_t i = 0; i < sizeof lefts / sizeof lefts[0]; i++) {
+        press(w, page, lefts[i].k);
+        CHECK_SAID(lefts[i].want);
+      }
+      press_times(w, page, CMD_T, 2);
+      CHECK_SAID(@"app0:1116/8 page:t left0:1116/8 app0:1116/8 page:t left0:1116/8");
+      page_run(page, @"eat=1");
+      press(w, page, CMD_T);
+      CHECK_SAID(@"app0:1116/8 page:t");
+      press(w, page, (Key){12, @"q", CMD});
+      CHECK_SAID(@"page:q");
+      page_run(page, @"eat=0");
+      app_takes = YES;
+      press(w, page, CMD_T);
+      CHECK_SAID(@"app0:1116/8");
+      app_takes = NO;
+      app_wants_left = NO;
+      press(w, page, CMD_T);
+      CHECK_SAID(@"app0:1116/8 page:t");
       page_run(page, @"eat=1");
 
       // which keys: with ⌘ or ⌃ any, else those that type nothing
@@ -339,7 +393,47 @@ int main(void) {
       CHECK_SAID(@"canvas:1116/8");
       press(w, nil, ESC);
       CHECK_SAID(@"canvas:17/0");
+      // (a function key, no view told of it: what is left alone, and only where the app wants that)
+      press(w, nil, (Key){103, @"\uF70E", FN});
+      CHECK_SAID(@"");
+      app_wants_left = YES;
+      press(w, nil, (Key){103, @"\uF70E", FN});
+      CHECK_SAID(@"left0:52/0");
+      press(w, nil, (Key){96, @"\uF708", FN | CMD});
+      CHECK_SAID(@"canvas:46/8");
+      // ⌘W with no Close in the menu: a key as any other
+      press(w, nil, CMD_W);
+      CHECK_SAID(with_menu ? @"app0:1119/8 canvas:1119/8" : @"canvas:1119/8");
+      // a field of the canvas: what it has no use for, not what it edits with, nor what composes
+      canvas.imeActive = YES;
+      press(w, nil, (Key){103, @"\uF70E", FN});
+      CHECK_SAID(@"left0:52/0");
+      press(w, nil, LEFT);
+      CHECK_SAID(@"canvas:3/0");
+      [canvas setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+      press(w, nil, (Key){103, @"\uF70E", FN});
+      CHECK_SAID(@"");
+      [canvas unmarkText];
+      canvas.imeActive = NO;
+      app_wants_left = NO;
     }
+
+    // The system's Close: asked before it, and it closes nothing the app takes.
+    NSMenu *window_menu = [[NSMenu alloc] initWithTitle:@"Window"];
+    NSMenuItem *window_top = [NSMenuItem new], *close = [[NSMenuItem alloc] initWithTitle:@"Close"
+                                                                                  action:@selector(performClose:)
+                                                                           keyEquivalent:@"w"];
+    [window_menu addItem:close];
+    window_top.submenu = window_menu;
+    [bar addItem:window_top];
+    NSApp.mainMenu = bar;
+    [w makeFirstResponder:canvas];
+    app_wants_left = YES;
+    press(w, nil, CMD_W);
+    CHECK_SAID(@"app0:1119/8 left0:1119/8");
+    CHECK(w.visible);
+    app_wants_left = NO;
+    [bar removeItem:window_top];
 
     // An item of a menu of AppKit's own with ⌘T: the app taking the key, not chosen; leaving it, once at most.
     NSMenu *plain = [[NSMenu alloc] initWithTitle:@"File"];

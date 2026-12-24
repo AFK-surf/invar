@@ -576,7 +576,7 @@ fn window_kept_ui_11() -> Array[WindowKept] {
       mark: [],
       own_colours: collections::ordered_set_new(),
     })
-  }), kept_array(words_over_closing_pairs), kept_by_node(tree_terminals), kept_int(tree_terminals_rev, 0), kept_bool(drive_acting, false), kept_array(over_scrim_stack), kept_ref(window_key_handler, fn() { None }), kept_ref(modal_parked_field, kept_no_focus), kept_bool(back_sync_pending, false), kept_ref(pending_focus_field, fn() { Option::None }), kept_bool(finger_ends_done, false), kept_int(back_gesture_gen, 0), kept_ref(view::tree_moment_waits_kept(), fn() { [] }), kept_ref(view::active_event_tree_kept(), fn() { Option::None }), kept_ref(view::last_key_taker_id_kept(), fn() { Option::None }), kept_struct(view::scroll_zooms_window_take, view::scroll_zooms_window_fresh), kept_map(view::scroll_notch_landed_kept())]
+  }), kept_array(words_over_closing_pairs), kept_by_node(tree_terminals), kept_int(tree_terminals_rev, 0), kept_bool(drive_acting, false), kept_array(over_scrim_stack), kept_ref(window_key_handler, fn() { None }), kept_ref(window_key_left_handler, fn() { None }), kept_ref(modal_parked_field, kept_no_focus), kept_bool(back_sync_pending, false), kept_ref(pending_focus_field, fn() { Option::None }), kept_bool(finger_ends_done, false), kept_int(back_gesture_gen, 0), kept_ref(view::tree_moment_waits_kept(), fn() { [] }), kept_ref(view::active_event_tree_kept(), fn() { Option::None }), kept_ref(view::last_key_taker_id_kept(), fn() { Option::None }), kept_struct(view::scroll_zooms_window_take, view::scroll_zooms_window_fresh), kept_map(view::scroll_notch_landed_kept())]
 }
 
 ///|

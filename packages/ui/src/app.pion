@@ -149,7 +149,7 @@ fn start_host_window(title : String) -> Unit {
   hostapi::set_window_key(fn(wid, code, mods) {
     let taken = signals::ref_new(false)
     in_host_window_id(wid, fn() {
-      view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key", input=view_settle_deferred())
+      view_event(fn() { taken.v = window_key_asked(code, mods) }, what="key", input=view_settle_deferred())
     })
     if taken.v { 1 } else { 0 }
   })
@@ -3563,20 +3563,20 @@ fn wheel_taken() -> Unit {
 }
 
 ///|
-// A key from the host. One the app's window-wide keys were asked about already, before a page that then left it
-// (packages/host/native/mac_page_keys.h), says so with `key_offered` in its modifiers and is not asked about again.
+// A key from the host. One of a web page's that it left (packages/host/native/mac_page_keys.h) says so with `key_offered`
+// in its modifiers: the app was asked about it before the page where it is, and is not again. One set_window_key_left_handler
+// was asked about already (the menu's) says so with `key_left_over`.
 fn on_key(code : Int, said : Int) -> Unit {
-  let offered = (said & key_offered) != 0
-  let mods = if offered { said - key_offered } else { said }
+  let mods = said & (key_offered - 1)
   if key_asks_menu(code, mods) {
-    menu_asked_of_app(fn() { on_key_said(code, mods, offered) })
+    menu_asked_of_app(fn() { on_key_said(code, mods, said) })
   } else {
-    on_key_said(code, mods, offered)
+    on_key_said(code, mods, said)
   }
 }
 
 ///|
-fn on_key_said(code : Int, mods : Int, offered : Bool) -> Unit {
+fn on_key_said(code : Int, mods : Int, said : Int) -> Unit {
   sync_ctx_focus_from_tree()
   // Code 0 is the host's modifier change, not a key for a field or shortcut. Ordinary keys also carry their
   // modifiers, so a key received after focus returns corrects the state before it is acted on.
@@ -3594,9 +3594,12 @@ fn on_key_said(code : Int, mods : Int, offered : Bool) -> Unit {
   rows_steady_hand()
   // (one event, at its own moment: view_host.pion)
   view_event(fn() {
-    if offered || !window_key_taken(code, mods, escape=escape) {
-      on_key_now(code, mods)
-    }
+    let paged = (said & key_offered) != 0
+    // (before anything has it: a key that ends a composition was the input method's)
+    let left = (said & key_left_over) == 0 && !keys_composing() && (!paged || page_key_asked(code, mods))
+    key_app_took.v = (!paged && window_key_taken(code, mods, escape=escape)) ||
+      on_key_now(code, mods) ||
+      (left && window_key_left_taken(code, mods))
     // (what a field of the window's tree gave up of its words by it, told at its moment: tree_field.pion)
     tree_field_said()
   }, what="key", input=view_settle_deferred())
@@ -3645,7 +3648,8 @@ fn window_key_taken(code : Int, mods : Int, escape~ : Bool = true) -> Bool {
 }
 
 ///|
-fn on_key_now(code : Int, mods : Int) -> Unit {
+/// A key handed to what has the keyboard: whether anything of the window took it.
+fn on_key_now(code : Int, mods : Int) -> Bool {
   // what the part over the field with the focus said it takes of its keys, at their moment, before the field, the
   // tree's Tab or the frame (Ctx::on_key): the one place a key is handed it or not
   if keys_taken_now(g().focus_allowed(), code, mods) {
@@ -3653,7 +3657,7 @@ fn on_key_now(code : Int, mods : Int) -> Unit {
     took_input("key", h_now(), [code.to_double(), mods.to_double()])
     hand_event()
     h_request_frame()
-    return
+    return true
   }
   // (taken by a node of the window's tree, at its moment: no input of the old views', taped alone: view_host.pion)
   in_on_key.v = true
@@ -3664,34 +3668,41 @@ fn on_key_now(code : Int, mods : Int) -> Unit {
     if taping() {
       input_taped("key", h_now(), [code.to_double(), mods.to_double()])
     }
-    return
+    return true
   }
   if code == key_escape && mods == 0 && focus_is_composing(g(), g().focus_allowed()) {
     if taping() {
       input_taped("key", h_now(), [code.to_double(), mods.to_double()])
     }
-    return
+    return true
   }
   let typed = typed_key_part(code, mods)
   took_input("key", h_now(), [code.to_double(), mods.to_double()], typed=typed)
   typed_event(typed)
-  key_in(code, mods)
+  // (typed into the field about to have the focus: on_text_now's)
+  let mut took = key_types(code, mods) && active_pending_focus_field() is Some(_)
+  took = key_in(code, mods) || took
   // (Escape to the topmost layer it dismisses, at its moment: overlay.pion; with none up that takes it, nor anything of
   // the tree's (view_key), words of the tree's picked with the pointer let go, and what stands by them (a quote's
   // pill), as a browser's selection is by Escape)
   if code == key_escape {
     let c = g()
     let layered = arr_any(c.last_layers, fn(l) { c.layer_takes(l) && (l.modal || l.escape) })
+    took = took || arr_any(c.last_layers, fn(l) { c.layer_takes(l) && l.escape })
     c.layer_keys_now()
     if !layered && mods == 0 && tree_picking() {
       select_none()
+      took = true
     }
   }
+  took
 }
 
 ///|
-/// A key, taken as it came (on_key) or as the input method's deleting stands for it (on_text).
-fn key_in(code : Int, mods : Int) -> Unit {
+/// A key, taken as it came (on_key) or as the input method's deleting stands for it (on_text). True where something
+/// here took it: a field what it edits, moves or picks with (EditorState::takes_key) and what is typed in it, no other
+/// key it is handed (⌘0, F11); a widget of an old view its own (Ctx::focus_keeps), read as its frame builds.
+fn key_in(code : Int, mods : Int) -> Bool {
   let c = g()
   // (the keys came after the pointer's latest event: Ctx::pointer_after_keys)
   c.pointer_after_keys = false
@@ -3700,13 +3711,13 @@ fn key_in(code : Int, mods : Int) -> Unit {
   // a key catcher's while it has the focus: all of it (device.pion)
   if catcher_key(c, code, mods) {
     menu_taken()
-    return
+    return true
   }
   // A focused DocSurface is already handled once in view_key before falling through to key_in.
   if doc_surface_hook_is_said(focus) {
     desk_key(code, mods, false)
     h_request_frame()
-    return
+    return key_types(code, mods)
   }
   // (a field with the focus under a layer the keys go to, modal, a menu with the focus in it, Ctx::keys_reach, or
   // disabled: its keys not its; that layer's to read as the frame takes them, Ctx::key_pressed)
@@ -3741,13 +3752,17 @@ fn key_in(code : Int, mods : Int) -> Unit {
   desk_key(code, mods, c.editors.contains(focus) && (field_key(code) || step is Some(_)))
   if under && !page_copy {
     h_request_frame()
-    return
+    return false
   }
   // ⌘V (Ctrl+V) as the app's key: the host saw files or a picture on the clipboard (mac_app.m, win_app.c), read for
   // the field focused (Ctx::editor: them where it takes files, its words where it does not)
+  let mut pasted = false
   if !field_ro && code == key_of_char('v') && (mods & (mod_cmd | mod_ctrl)) != 0 && c.editors.contains(focus) {
     match clipboard_read() {
-      Some(r) => desk_start_pasting(focus, r)
+      Some(r) => {
+        desk_start_pasting(focus, r)
+        pasted = true
+      }
       Option::None => ()
     }
   }
@@ -3766,7 +3781,7 @@ fn key_in(code : Int, mods : Int) -> Unit {
       select_none()
       h_request_frame()
     }
-    return
+    return true
   }
   // the system's menu's own items over words a finger picked of the tree's: the one chosen done by what offers it
   // (picked_menu), in the order it offers them
@@ -3780,7 +3795,7 @@ fn key_in(code : Int, mods : Int) -> Unit {
       (items[k].1)()
       h_request_frame()
     }
-    return
+    return true
   }
   // the system's menu's select all over words a finger picked: all of what they are in (finger_select.pion), all of a
   // document picked whole where they are a document's (words_select_all), as ⌘A picks it
@@ -3790,7 +3805,7 @@ fn key_in(code : Int, mods : Int) -> Unit {
       .TreeScope(_, within) if select_all_scopes.contains(within) => tree_select_all(within, finger=true) |> ignore
       _ => c.finger_select_all()
     }
-    return
+    return true
   }
   // ⌘A (Ctrl+A, Edit › Select All) where no text field has the keys (a field that has them, its own, as ever): a
   // document picked whole (tree_select_all_target)
@@ -3801,29 +3816,35 @@ fn key_in(code : Int, mods : Int) -> Unit {
   tree_select_all_target(tree) is Some(within) &&
   tree_select_all(within) {
     h_request_frame()
-    return
+    return true
   }
   match (c.editors.get(focus), step) {
     (Some(st), Some(s)) => {
       st.step(s, h_now())
       h_request_frame()
-      return
+      return true
     }
     _ => ()
   }
   if !field_key(code) {
     h_request_frame()
-    return
+    return pasted ||
+    c.focus_keeps(code, mods) ||
+    (c.editors.contains(focus) && !field_ro &&
+      (key_types(code, mods) || (code == key_of_char('v') && (mods & primary_mod) != 0 && (mods & forbid_mod) == 0)))
   }
   match c.editors.get(focus) {
     Some(st) => {
+      let took = st.takes_key(code, mods)
       st.key(code, mods, h_now())
       // (its words given up by it: told what its build said that does, now: Ctx::editor's on_submit)
       st.submit_told()
       h_request_frame()
+      took
     }
     Option::None => {
       let target = old_list_under_pointer(c)
+      let kept = c.focus_keeps(code, mods)
       // a key the focused widget takes (focus.pion) scrolls nothing under the pointer; nor one in an old view a modal
       // layer of the window's tree keeps from input (island_allows)
       if target != 0 &&
@@ -3831,13 +3852,23 @@ fn key_in(code : Int, mods : Int) -> Unit {
       !c.focus_takes(code) &&
       c.list_key(target, code) {
         h_request_frame()
+        true
       } else if target == 0 && mods == 0 && !c.focus_takes(code) && view_scroll_key(c, code) {
         // (none of the old frame's under it: a column of the window's tree's, where an old frame's layer had the keys
         // first and took none of them (@view's scroll_keys.pion))
         h_frame_owed()
+        true
+      } else {
+        kept
       }
     }
   }
+}
+
+///|
+/// Whether a key types a character where there is something to type in (with ⌥ too on Apple's keyboards).
+fn key_types(code : Int, mods : Int) -> Bool {
+  code >= 1000 && (mods & (mod_cmd | mod_ctrl)) == 0 && ((mods & mod_alt) == 0 || h_apple_keys())
 }
 
 ///|
