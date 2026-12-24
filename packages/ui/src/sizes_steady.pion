@@ -835,7 +835,7 @@ fn steady_braking_fits(grid : Double, period : Double, dtb : Double, dt0 : Doubl
 /// (rows_steady.pion's rows_steady_faults: a list node of an old view's with its state); it is said today only where a
 /// drawn box round its cause steps. A round that only prints comes before the chat's page is switched.
 ///|
-fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, turned~ : Double, set_out? : Double, reversed? : Double, corner_clamp? : Double, crest_own_turn~ : Option[view::WayTurn] = Option::None, crest_carry_turn~ : Option[view::WayTurn] = Option::None, unasked? : Bool, px? : Double, actions? : FixedArray[Int], first~ : Int = 0) -> (Option[String], Double) {
+fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, turned~ : Double, set_out? : Double, reversed? : Double, corner_clamp? : Double, crest_own_turn~ : Option[view::WayTurn] = Option::None, crest_carry_turn~ : Option[view::WayTurn] = Option::None, unasked? : Bool, px? : Double, actions? : FixedArray[Int], first~ : Int = 0, node~ : Int = -1, measure~ : Int = MEASURE_TOP) -> (Option[String], Double) {
   let set_out = set_out.unwrap_or(-1.0)
   let reversed = reversed.unwrap_or(-1.0)
   let corner_clamp = corner_clamp.unwrap_or(-1.0)
@@ -950,7 +950,8 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
             steady_whole_step(s3.2 - s2.2) && (dtb == 0.0 || steady_whole_step(s0.2 - all[all_len - 5].2))
             steady_braking_fits(if whole { 1.0 } else { px }, period, dtb, dt0, dt1, dt2, d0, d1, d2)
           }
-          if !fits {
+          // (or a way's own, put where its function says: way_placed.pion)
+          if !fits && !way_placed_tells(node, measure, all, px, period, crest_own_turn, crest_carry_turn, actions, first, dead=true) {
             return (Some("stopped dead from \{v1.to_string()} a frame (\{v0.to_string()} before; slowing \{before.to_string()} then \{d2.to_string()}) at \{s3.1.to_string()} seen=[\{steady_samples_text(all)}]"), turned)
           }
         }
@@ -981,14 +982,19 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       off_net > 0.5 * dmax(v0.abs(), v2.abs()) &&
       !(v0 * v1 < 0.0 && v1 * v2 < 0.0 &&
         (sizes_two_turns(crest_own_turn, all, off, actions, first, px) ||
-          sizes_two_turns(crest_carry_turn, all, off, actions, first, px))) {
+          sizes_two_turns(crest_carry_turn, all, off, actions, first, px))) &&
+      !way_placed_tells(node, measure, all, px, period, crest_own_turn, crest_carry_turn, actions, first) {
         return (Some("went \{v1.to_string()} a frame between \{v0.to_string()} and \{v2.to_string()} at \{at.to_string()} seen=[\{steady_samples_text(all)}]"), turned)
       }
     }
   }
   // (only its turning back: what rows_steady_fault says of a speed is the list's way's, where it set out, and of a
   // step under a way's setting out a list's row's)
-  rows_steady_fault_from(all, off, period, set_out=all[off].1 + 0.5 * period, turned=turned, faint=true)
+  match rows_steady_fault_from(all, off, period, set_out=all[off].1 + 0.5 * period, turned=turned, faint=true) {
+    // (turned once by its way, then where that way's function bends back: way_placed.pion)
+    (Some(_), at) if at > turned && way_placed_tells(node, measure, all, px, period, crest_own_turn, crest_carry_turn, actions, first, turns=(turned, at)) => (Option::None, at)
+    said => said
+  }
 }
 
 ///|
@@ -1304,7 +1310,7 @@ fn sizes_check_measure(
         -1.0
       }
       let judge = fn(seen : Array[(Double, Double, Double)]) {
-        sizes_steady_fault(seen, period, turned=turned, set_out=scratch.set_out[i], reversed=scratch.rev_at[i], corner_clamp~, crest_own_turn~, crest_carry_turn~, unasked=ns.first_unasked[slot], px=px_val, actions=ns.seen_seq, first=base)
+        sizes_steady_fault(seen, period, turned=turned, set_out=scratch.set_out[i], reversed=scratch.rev_at[i], corner_clamp~, crest_own_turn~, crest_carry_turn~, unasked=ns.first_unasked[slot], px=px_val, actions=ns.seen_seq, first=base, node=i, measure=m_kind)
       }
       if next && sizes_steady.centres.explains(i, m_kind == MEASURE_TOP, seen_arr, judge) {
         room_aside_explained(ns, slot)
@@ -1872,6 +1878,10 @@ fn Ctx::sizes_faults_from_buf(
     Some(tr) => tr.has_lifted()
     Option::None => false
   }
+  let has_placed = match tree {
+    Some(tr) => tr.has_ways_placed()
+    Option::None => false
+  }
   let centres = sizes_steady.centres
   centres.begin(tree)
   for i in 0..<k {
@@ -2130,6 +2140,10 @@ fn Ctx::sizes_faults_from_buf(
           _ => ()
         }
       }
+    }
+    // (a node a way puts where a function of its value says: way_placed.pion)
+    if has_placed && has_fid && tree is Some(tr) {
+      placed_see(tr, fat, t_x[i] - col_at[i], ya[i] * t_y[i] + yb[i] - row_at[i], now)
     }
   }
   if !puts_now.is_empty() {

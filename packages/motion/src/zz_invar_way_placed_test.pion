@@ -1,0 +1,330 @@
+import "signals"
+import "ui"
+import "view"
+
+// A way that puts a measure by a function of its value (NodeWay::drives' `place`), as a Tester's judge has it.
+
+///|
+let placed_spring : Spec = Spec::Spring(1.0, 676.0, 0.0001, 0.0)
+
+///|
+/// What is drawn, and what is said of it.
+struct PlacedRun {
+  // (where the node is drawn, from the way's value and the frame's number)
+  draw : (Double, Int) -> (Double, Double)
+  // (what is said to put it across and down; none: said to drive nothing)
+  place : Option[((Double) -> Double, (Double) -> Double)]
+  // (done as frame `k` has been drawn)
+  does : (NodeWay, view::View, Int) -> Unit
+}
+
+///|
+/// The motion faults said of a node carried by a way from 0 to `to` as `run` says, its first frame `first` ms after it
+/// set out, each other 16. `held`: drawn as what the node holds, `within` it so far across and down as frame `k` has it.
+fn placed_found(to : Double, first : Double, run : PlacedRun, held? : Bool, within? : (Int) -> Double, back? : () -> (Double, Double), around? : (Int) -> Double, frames? : Int) -> Array[String] {
+  let w = NodeWay::new(0.0)
+  let k = signals::signal(0)
+  let mut box_v : Option[view::View] = Option::None
+  let held = held.unwrap_or(false)
+  let t = crest_tester(fn(root) {
+    root.width(400.0).height(300.0).box(fn(hold) {
+      hold.width(300.0).height(250.0)
+      match around {
+        Some(f) => hold.offset(fn() { (f(k.get()), 0.0) }) |> ignore
+        Option::None => ()
+      }
+      hold.box(fn(c) {
+        box_v = Some(c)
+        c.width(30.0).height(20.0).offset(fn() { (run.draw)(w.shown(c), k.get()) })
+        if run.place is Some((x, y)) {
+          w.drives(c, view::WayAxis::TranslateX, place=x)
+          w.drives(c, view::WayAxis::TranslateY, place=y)
+        }
+        if held {
+          c.box(fn(i) {
+            match within {
+              Some(f) => i.offset(fn() { (f(k.get()), f(k.get())) }) |> ignore
+              Option::None => ()
+            }
+            match back {
+              Some(f) => i.offset(fn() {
+                w.shown(c) |> ignore
+                k.get() |> ignore
+                f()
+              }) |> ignore
+              Option::None => ()
+            }
+            i.width(8.0).height(8.0).ground(0x4488CCFFL)
+          })
+        } else { c.ground(0x4488CCFFL) }
+        |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let c = crest_view(box_v)
+  t.by_hand(fn() { w.go(c, to, placed_spring) })
+  for i in 1..<(frames.unwrap_or(30) + 1) {
+    k.set(i)
+    t.frame(ms=if i == 1 { first } else { 16.0 })
+    (run.does)(w, c, i)
+  }
+  crest_done(t)
+}
+
+///|
+/// Round a circle of radius `r`, `from` the angle its value 0 is.
+fn round_circle(r : Double, from : Double) -> ((Double) -> Double, (Double) -> Double) {
+  (fn(a) { 150.0 + r * (from + a).sin() }, fn(a) { 120.0 - r * (from + a).cos() })
+}
+
+///|
+fn placed_all(found : Array[String]) -> String {
+  found.join("\n")
+}
+
+///|
+fn placed_has(found : Array[String], what : String) -> Bool {
+  for f in found {
+    if f.contains(what) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// `found` for the same run with nothing said of what the way puts, then with it said.
+fn placed_both(to : Double, first : Double, x : (Double) -> Double, y : (Double) -> Double, turn~ : Int, held? : Bool) -> (Array[String], Array[String]) {
+  let run = fn(said : Bool) {
+    placed_found(to, first, PlacedRun::{
+      draw: fn(a, _k) { (x(a), y(a)) },
+      place: if said { Some((x, y)) } else { Option::None },
+      does: fn(w, c, k) { if k == turn { w.go(c, 0.0, placed_spring) } },
+    }, held?=held)
+  }
+  (run(false), run(true))
+}
+
+test "way placed: round a circle by an angle's spring, on or turned back, neither stops nor steps" {
+  let mut dead = 0
+  let mut went = 0
+  // (how far, from where on the circle, how long after it set out its first frame is, and the frame it is turned back in)
+  for c in [(2.0, 0.8, 12.0, 0), (2.0, 5.6, 4.0, 0), (3.0, 1.6, 12.0, 0), (3.0, 4.8, 4.0, 0), (1.2, 0.0, 4.0, 3), (2.0, 4.0, 12.0, 3), (3.0, 3.2, 4.0, 3), (3.0, 1.6, 12.0, 3)] {
+    let (to, from, first, turn) = c
+    let (x, y) = round_circle(110.0, from)
+    // (drawn itself, and as what it holds)
+    for held in [false, true] {
+      let (alone, said) = placed_both(to, first, x, y, turn~, held~)
+      if placed_has(alone, "stopped dead") { dead = dead + 1 }
+      if placed_has(alone, "went ") { went = went + 1 }
+      debug_assert(!alone.is_empty(), "to=\{to} from=\{from} first=\{first}: said with nothing told")
+      debug_assert(said.is_empty(), "to=\{to} from=\{from} first=\{first} held=\{held}: \{placed_all(said)}")
+    }
+  }
+  debug_assert(dead >= 6 && went >= 6, "both kinds: \{dead} dead, \{went} went")
+}
+
+test "way placed: turned back by the way, then by the circle's far side, is no shake; sent to and fro is" {
+  let (x, y) = round_circle(110.0, 2.4)
+  let (_, once) = placed_both(3.0, 4.0, x, y, turn=3)
+  debug_assert(once.is_empty(), "once each: \{placed_all(once)}")
+  let fro = placed_found(3.0, 4.0, PlacedRun::{
+    draw: fn(a, _k) { (x(a), y(a)) },
+    place: Some((x, y)),
+    does: fn(w, c, k) { if k % 4 == 3 { w.go(c, if k % 8 == 3 { 0.0 } else { 3.0 }, placed_spring) } },
+  })
+  debug_assert(placed_has(fro, "turned back"), "the way sent to and fro: \{placed_all(fro)}")
+  // (the way goes on, what is made of it shakes)
+  let shake = fn(a : Double) { 150.0 + 12.0 * (a * 9.0).sin() }
+  let still = fn(_ : Double) { 100.0 }
+  let (_, own) = placed_both(3.0, 4.0, shake, still, turn=0)
+  debug_assert(placed_has(own, "turned back"), "a function to and fro by itself: \{placed_all(own)}")
+}
+
+test "way placed: a clamp run into or a jump is said, however well it is told" {
+  let still = fn(_ : Double) { 100.0 }
+  let line = fn(a : Double) { 40.0 + 80.0 * a }
+  // (stopped at an end on its way: between two frames, and on one)
+  let at_frame = signals::ref_new(0.0)
+  placed_found(3.0, 8.0, PlacedRun::{ draw: fn(a, k) {
+    if k == 4 { at_frame.v = line(a) }
+    (line(a), 100.0)
+  }, place: Option::None, does: fn(w, _, k) { if k == 5 { debug_assert(at_frame.v > 60.0 && at_frame.v < 270.0 && w.end_count() == 0, "on its way") } } }) |> ignore
+  for end in [at_frame.v, at_frame.v + 3.0, at_frame.v + 9.0] {
+    let f = fn(a : Double) { if line(a) > end { end } else { line(a) } }
+    let (_, said) = placed_both(3.0, 8.0, f, still, turn=0)
+    debug_assert(placed_has(said, "stopped dead"), "kept to \{end}: \{placed_all(said)}")
+  }
+  let jump = fn(a : Double) { if line(a) > at_frame.v + 3.0 { line(a) + 40.0 } else { line(a) } }
+  let (_, said) = placed_both(3.0, 8.0, jump, still, turn=0)
+  debug_assert(placed_has(said, "went "), "a jump: \{placed_all(said)}")
+}
+
+test "way placed: what else moves it in those frames is said" {
+  let (x, y) = round_circle(110.0, 0.8)
+  let tells = Some((x, y))
+  let none = fn(_w : NodeWay, _c : view::View, _k : Int) { () }
+  // (rightly told, but a frame drawn off it, or drawn on where it was: the way goes on meanwhile)
+  for held in [false, true] {
+    let step = placed_found(2.0, 4.0, PlacedRun::{ draw: fn(a, k) { (x(a) + (if k >= 5 { 30.0 } else { 0.0 }), y(a)) }, place: tells, does: none }, held~)
+    debug_assert(placed_has(step, "went "), "held=\{held}: a jump among it: \{placed_all(step)}")
+    let at = signals::ref_new((0.0, 0.0))
+    let stop = placed_found(2.0, 4.0, PlacedRun::{ draw: fn(a, k) {
+      if k <= 4 { at.v = (x(a), y(a)) }
+      at.v
+    }, place: tells, does: none }, held~)
+    debug_assert(placed_has(stop, "stopped dead"), "held=\{held}: a stop among it: \{placed_all(stop)}")
+  }
+  // (another function than the one it is drawn by: another size, another place on the circle, another axis)
+  let (wx, wy) = round_circle(90.0, 0.8)
+  let (ox, oy) = round_circle(110.0, 1.1)
+  for wrong in [(wx, wy), (ox, oy), (y, x)] {
+    for held in [false, true] {
+      let said = placed_found(2.0, 12.0, PlacedRun::{ draw: fn(a, _k) { (x(a), y(a)) }, place: Some(wrong), does: none }, held~)
+      debug_assert(placed_has(said, "went "), "held=\{held}: a wrong function: \{placed_all(said)}")
+    }
+  }
+  // (what holds it steps as it goes)
+  let around = placed_found(2.0, 4.0, PlacedRun::{ draw: fn(a, _k) { (x(a), y(a)) }, place: tells, does: none }, around=fn(k) { if k >= 5 { 30.0 } else { 0.0 } })
+  debug_assert(placed_has(around, "went "), "its holder's step: \{placed_all(around)}")
+}
+
+test "way placed: what the node holds may go in it on a way of its own, not stop, step or shake in it" {
+  let none = fn(_w : NodeWay, _c : view::View, _k : Int) { () }
+  let run = fn(from : Double, held : Bool, told : Bool, own : (Int) -> Double) {
+    let (x, y) = round_circle(110.0, from)
+    placed_found(3.0, 4.0, PlacedRun::{
+      draw: fn(a, k) {
+        let d = if held { 0.0 } else { own(k) }
+        (x(a) + d, y(a) + d)
+      },
+      place: if told { Some((x, y)) } else { Option::None },
+      does: none,
+    }, held~, within=own)
+  }
+  // (a way of its own from rest, `far` in all, a few points a frame at its fastest, set out some frames before or after)
+  let path = view::HeadPath::new(view::HeadPathKind::Spring(1.0, 400.0), delay=0.0, from=0.0, to=1.0, v0=0.0, start=0.0, dur=900.0)
+  let mut alone = 0
+  for from in [1.6, 4.8] {
+    for far in [-20.0, 10.0, 20.0] {
+      for late in [0, 2, 4] {
+        let own = fn(k : Int) { far * ui::head_path_at(path, 16.0 * (k - late).to_double()) }
+        if !run(from, true, false, own).is_empty() { alone = alone + 1 }
+        let said = run(from, true, true, own)
+        debug_assert(said.is_empty(), "from=\{from} far=\{far} late=\{late}: \{placed_all(said)}")
+      }
+    }
+  }
+  debug_assert(alone >= 6, "said with nothing told: \{alone}")
+  // (the same of the node itself, said to be put where the way has it: not all it did)
+  let itself = run(4.8, false, true, fn(k) { 20.0 * ui::head_path_at(path, 16.0 * k.to_double()) })
+  debug_assert(!itself.is_empty(), "the node itself")
+  // (its own way, a frame of it off, or stopped on its way; the holder goes on)
+  let spike = run(4.8, true, true, fn(k) { if k == 3 { 24.0 } else { 0.0 } })
+  debug_assert(placed_has(spike, "went "), "a frame of its own: \{placed_all(spike)}")
+  let shake = run(4.8, true, true, fn(k) { if k % 4 < 2 { 0.0 } else { 40.0 } })
+  debug_assert(!shake.is_empty(), "to and fro in it: \{placed_all(shake)}")
+}
+
+test "way placed: what the node holds stopped as the node goes on is said" {
+  // (drawn where it was from frame `stop` on: what it goes in its holder is the holder's own way back)
+  for stop in 3..<6 {
+    let (x, y) = round_circle(110.0, 0.8)
+    let at = signals::ref_new((0.0, 0.0))
+    let now = signals::ref_new((0.0, 0.0))
+    let found = placed_found(2.0, 4.0, PlacedRun::{ draw: fn(a, k) {
+      now.v = (x(a), y(a))
+      if k <= stop { at.v = now.v }
+      now.v
+    }, place: Some((x, y)), does: fn(_, _, _) { () } }, held=true, back=fn() { (at.v.0 - now.v.0, at.v.1 - now.v.1) })
+    debug_assert(placed_has(found, "stopped dead"), "from frame \{stop}: \{placed_all(found)}")
+  }
+}
+
+test "way placed: put, started again, sent at a speed, late or by a tween tells nothing of what went before" {
+  let line = fn(a : Double) { 40.0 + 80.0 * a }
+  let still = fn(_ : Double) { 100.0 }
+  let run = fn(does : (NodeWay, view::View) -> Unit) {
+    let kept = signals::ref_new(-1)
+    let found = placed_found(3.0, 8.0, PlacedRun::{ draw: fn(a, _k) { (line(a), 100.0) }, place: Some((line, still)), does: fn(w, c, k) {
+      if k == 4 {
+        debug_assert(w.path.length() == 1, "on one path")
+        does(w, c)
+        kept.v = w.path.length()
+      }
+    } })
+    (found, kept.v)
+  }
+  let (put, n) = run(fn(w, _) { w.put(1.2) })
+  debug_assert(n == 0 && !put.is_empty(), "put: \{n}, \{placed_all(put)}")
+  let (again, n) = run(fn(w, c) { w.go_from(c, 2.6, 3.0, placed_spring) })
+  debug_assert(n == 0 && !again.is_empty(), "started again: \{n}, \{placed_all(again)}")
+  let (pushed, n) = run(fn(w, c) { w.go(c, 3.1, placed_spring, velocity=60.0) })
+  debug_assert(n == 0 && !pushed.is_empty(), "at a speed of its own: \{n}, \{placed_all(pushed)}")
+  for spec in [tween(120.0, ease=ui::Ease::Out), Spec::Spring(1.0, 676.0, 0.0001, 40.0)] {
+    let (_, n) = run(fn(w, c) { w.go(c, 1.0, spec) })
+    debug_assert(n == 0, "a tween, a delay: \{n}")
+  }
+  // (motion reduced: there at once)
+  let (_, n) = run(fn(w, c) {
+    ui::set_reduced_motion(Some(true))
+    w.go(c, 1.0, placed_spring)
+    ui::set_reduced_motion(Some(false))
+  })
+  debug_assert(n == 0, "motion reduced: \{n}")
+  // (on from where a tween had it: what went before that is not known)
+  let (_, n) = run(fn(w, c) {
+    w.go(c, 1.0, tween(400.0, ease=ui::Ease::Out))
+    w.go(c, 3.0, placed_spring)
+    debug_assert(w.path.length() == 1, "from there on")
+  })
+  debug_assert(n == 1, "on a spring again: \{n}")
+  // (however often it is sent on, a few)
+  let (_, n) = run(fn(w, c) {
+    for i in 0..<40 { w.path.push(view::HeadPath::{ ..w.path[0], start: w.path[0].start + 0.001 * i.to_double() }) }
+    while w.path.length() > node_way_paths_most { w.path.remove(0) |> ignore }
+    w.go(c, 2.0, placed_spring)
+  })
+  debug_assert(n == node_way_paths_most, "a few: \{n}")
+}
+
+test "way placed: told of one node and one measure alone, kept only where a function is" {
+  let (x, y) = round_circle(110.0, 0.8)
+  // (two nodes going alike: one told; the other down alone; both, both ways)
+  for told in 0..<3 {
+    let w = NodeWay::new(0.0)
+    let there = signals::signal(true)
+    let mut a_v : Option[view::View] = Option::None
+    let mut b_v : Option[view::View] = Option::None
+    let t = crest_tester(fn(root) {
+      root.width(400.0).height(300.0)
+      root.show(fn() { there.get() }, at_once=true, fn(all) {
+        all.box(fn(a) { a_v = Some(a.size(30.0, 20.0).over(true).offset(fn() { (x(w.shown(a)), y(w.shown(a))) }).ground(0x4488CCFFL)) })
+        all.box(fn(b) { b_v = Some(b.size(30.0, 20.0).over(true).offset(fn() { (x(w.shown(b)), y(w.shown(b))) }).ground(0x4488CCFFL)) }) |> ignore
+      }) |> ignore
+    })
+    let a = crest_view(a_v)
+    let b = crest_view(b_v)
+    let tree = crest_tree()
+    let bare = NodeWay::new(0.0)
+    bare.drives(a, view::WayAxis::TranslateX)
+    t.by_hand(fn() { bare.go(a, 1.0, placed_spring) })
+    debug_assert(bare.path.is_empty() && !tree.has_ways_placed(), "no function said: nothing kept")
+    // (said twice, the newer is kept)
+    w.drives(a, view::WayAxis::TranslateX, place=fn(_) { 0.0 })
+    w.drives(a, view::WayAxis::TranslateX, place=x)
+    debug_assert((match tree.ways_placed_of(a.id().at) { Some(all) => all.length(), None => 0 }) == 1, "one")
+    w.drives(a, view::WayAxis::TranslateY, place=y)
+    if told >= 1 { w.drives(b, view::WayAxis::TranslateY, place=y) }
+    if told == 2 { w.drives(b, view::WayAxis::TranslateX, place=x) }
+    t.by_hand(fn() { w.go(a, 3.0, placed_spring) })
+    t.frame(ms=12.0)
+    for _ in 0..<20 { t.frame(ms=16.0) }
+    let found = crest_found(t)
+    debug_assert(found.is_empty() == (told == 2), "told=\{told}: \{placed_all(found)}")
+    there.set(false)
+    t.frame()
+    debug_assert(!tree.has_ways_placed(), "let go with its node")
+    crest_done(t) |> ignore
+  }
+}

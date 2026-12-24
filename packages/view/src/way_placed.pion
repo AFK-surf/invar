@@ -1,0 +1,58 @@
+import "collections"
+
+// Which measure a way moves, and where it puts it, said by the way that drives it (motion's NodeWay::drives with its
+// `place`): a node carried round a circle by an angle's spring is drawn where that angle puts it, never where the spring
+// is, so how the spring goes tells nothing of how fast its left or top does. Kept here is only what was said and the
+// path that way keeps: nothing is worked out till a Tester's judge (ui's way_placed.pion) is about to say a fault.
+
+///|
+/// How a way puts a measure: where it puts it from its value (`place`, in the points that measure is in), and the paths it
+/// goes and went on, the oldest first, each going on from the one before as that had it then, at its speed: the way's own
+/// array, emptied where it goes otherwise (NodeWay::put, a speed of its own, no spring). `seen`: where the node was drawn
+/// (when, that place), its last few frames, for a move of all it holds: what a Tester's judge fills, by which it knows
+/// that the node went that way as something it holds is judged.
+pub struct WayPlaced {
+  pub way_id : Int
+  pub place : (Double) -> Double
+  pub path : Array[HeadPath]
+  pub seen : Array[(Double, Double)]
+}
+
+///|
+/// The way `way_id` puts this node's `axis` at `place`, on `path` (WayPlaced): kept, in place of what that way said of it before, till the node is let go.
+pub fn View::note_way_placed(self : View, axis : WayAxis, way_id~ : Int, place~ : (Double) -> Double, path~ : Array[HeadPath]) -> Unit {
+  guard self.live() is Some(_) else { return }
+  let tree = self.tree
+  let at = self.at
+  let all = match collections::ordered_map_get_mapkey(tree.ways_placed, at) {
+    Some(all) => all
+    Option::None => {
+      let all : Array[(WayAxis, WayPlaced)] = []
+      tree.ways_placed.set(at, all)
+      self.owns(fn() { tree.ways_placed.remove(at) })
+      all
+    }
+  }
+  for i, e in all {
+    if e.0 == axis && e.1.way_id == way_id {
+      all[i] = (axis, WayPlaced::{ way_id, place, path, seen: e.1.seen })
+      return
+    }
+  }
+  all.push((axis, WayPlaced::{ way_id, place, path, seen: [] }))
+}
+
+///|
+/// What ways said of node `at`'s measures (View::note_way_placed), each with which; none of most.
+pub fn Tree::ways_placed_of(self : Tree, at : Int) -> Option[Array[(WayAxis, WayPlaced)]] {
+  if self.ways_placed.is_empty() {
+    return Option::None
+  }
+  collections::ordered_map_get_mapkey(self.ways_placed, at)
+}
+
+///|
+/// Whether any node of the tree has such a way said.
+pub fn Tree::has_ways_placed(self : Tree) -> Bool {
+  !self.ways_placed.is_empty()
+}

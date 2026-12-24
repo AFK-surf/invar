@@ -1,0 +1,279 @@
+import "signals"
+import "view"
+
+// A way that puts a measure where a function of its value says (motion's NodeWay::drives with its `place`): what
+// sizes_steady.pion is about to call a dead stop or a spike of that measure is the way's own going where both hold:
+// - each frame seen went as far as the way, put through the function, went over it, a pixel's rounding aside: any other
+//   thing moving it in the same frames, a put, a start again, a function that is not the one it is drawn by, and it is
+//   said as ever. What the node so put holds goes with it, and may go in it meanwhile (a face that grows as its mark goes
+//   round): the node held to the same, its going is taken out of what it holds, and what is left is judged as any
+//   measure is (placed_rest_clean);
+// - what the function makes of the way is smooth: a clamp it runs into, a jump, is a stop or a step on the screen however
+//   well it was foretold, and is said as ever.
+// Turned back again soon, both have to hold and the way itself to have turned back once alone (placed_turned_once): a
+// shake is said as ever. Nothing is looked up, and no function called, before a fault is found.
+
+///|
+/// How many steps a frame is cut into to tell a function's kink from its bend, and twice that.
+let placed_steps : Int = 64
+
+///|
+/// The most a measure's speed may change at once (points a frame): what sizes_steady_fault takes for standing still. Less
+/// than that at once no eye tells, nor can it make a stop or a step of what is none: those take rows_speed_least.
+let placed_kink : Double = 0.25
+
+///|
+/// How many of its last frames a node so put is known by: the five judged, and some drawn again in the same frame.
+let placed_seen_most : Int = 12
+
+///|
+/// Where that way itself is at `t`, by the path it was on then.
+fn placed_way_at(said : view::WayPlaced, t : Double) -> Double {
+  let path = said.path
+  let mut i = path.length() - 1
+  while i > 0 && path[i].start > t {
+    i = i - 1
+  }
+  head_path_at(path[i], t)
+}
+
+///|
+/// Where the way of `said` puts its measure at `t`; None where it is not known: before the first path kept, unless that set
+/// out from rest (it stood there then), or a number that is none.
+fn placed_at(said : view::WayPlaced, t : Double) -> Option[Double] {
+  let path = said.path
+  guard path.length() > 0 && (t >= path[0].start || path[0].v0 == 0.0) else { return Option::None }
+  let at = placed_way_at(said, t)
+  let v = signals::untracked(fn() { (said.place)(at) })
+  if v - v == 0.0 { Some(v) } else { Option::None }
+}
+
+///|
+/// The most the speed changes (a frame, `period`) from one step to the one after the next, `seen`'s frames cut into `cuts`
+/// steps each, on over from frame to frame. Over two steps, for a kink inside a step is shared by the two round it.
+fn placed_bends(said : view::WayPlaced, seen : Array[(Double, Double, Double)], cuts : Int, period : Double) -> Option[Double] {
+  let mut most = 0.0
+  // (the speeds of the last two steps; NaN: none yet)
+  let nan = Double::from_bits(0x7ff8000000000000L)
+  let mut before = nan
+  let mut last = nan
+  for j in 1..<seen.length() {
+    let from = seen[j - 1].1
+    let step = (seen[j].1 - from) / cuts.to_double()
+    guard placed_at(said, from) is Some(first) else { return Option::None }
+    let mut was = first
+    for c in 1..<(cuts + 1) {
+      guard placed_at(said, if c == cuts { seen[j].1 } else { from + step * c.to_double() }) is Some(here) else { return Option::None }
+      let speed = (here - was) / step * period
+      if before == before {
+        most = dmax(most, (speed - before).abs())
+      }
+      before = last
+      last = speed
+      was = here
+    }
+  }
+  Some(most)
+}
+
+///|
+/// Whether over the frames `seen` a measure (`at` tells its place in frame `j`, drawn within half of `px`) went as far as
+/// the way of `said` had it go.
+fn placed_goes(said : view::WayPlaced, seen : Array[(Double, Double, Double)], px : Double, at : (Int) -> Option[Double]) -> Bool {
+  // (every two frames, not each and the next alone: half a pixel each, never a pixel a frame summed up)
+  let mut lo = 0.0
+  let mut hi = 0.0
+  let mut from = 0.0
+  for j, s in seen {
+    guard (j == 0 || seen[j - 1].1 < s.1) && at(j) is Some(here) && placed_at(said, s.1) is Some(put) else { return false }
+    let left = here - put
+    if j == 0 {
+      from = left
+    } else {
+      lo = dmin(lo, left - from)
+      hi = dmax(hi, left - from)
+    }
+  }
+  hi - lo <= dmax(0.0, px) + 1.0e-6
+}
+
+///|
+/// Whether the way of `said` moves its measure smoothly over the frames `seen`: no kink, no jump.
+fn placed_smooth(said : view::WayPlaced, seen : Array[(Double, Double, Double)], period : Double) -> Bool {
+  // (cut twice as fine, a bend's change from step to step halves and a kink's stays (a jump's doubles): what is left of it
+  // as the steps go to nothing)
+  guard placed_bends(said, seen, placed_steps, period) is Some(coarse) else { return false }
+  guard placed_bends(said, seen, 2 * placed_steps, period) is Some(fine) else { return false }
+  2.0 * fine - coarse <= placed_kink
+}
+
+///|
+/// Where the node so put was drawn at `t`: as last seen by then (a frame nothing moved in is not looked at).
+fn placed_seen_at(said : view::WayPlaced, t : Double) -> Option[Double] {
+  let mut i = said.seen.length() - 1
+  while i >= 0 && said.seen[i].0 > t {
+    i = i - 1
+  }
+  if i >= 0 { Some(said.seen[i].1) } else { Option::None }
+}
+
+///|
+/// Node `at` of the frame drawn at `now`, `x` across and `y` down in what it is measured in: kept where a way is said to
+/// move it with all it holds.
+fn placed_see(tr : view::Tree, at : Int, x : Double, y : Double, now : Double) -> Unit {
+  guard tr.ways_placed_of(at) is Some(all) else { return }
+  for e in all {
+    let here = match e.0 {
+      view::WayAxis::TranslateX => x
+      view::WayAxis::TranslateY => y
+      _ => continue
+    }
+    let seen = e.1.seen
+    if seen.length() >= placed_seen_most {
+      seen.remove(0) |> ignore
+    }
+    seen.push((now, here))
+  }
+}
+
+///|
+/// Whether a speed over the frames `rest` steps: changes at once by what a stop or a spike is said of (rows_speed_least,
+/// `px`'s rounding aside) and by more than stop_jerk times what it changed by the frame before. What stops still in a
+/// node that goes on is such a step of what is left as that node's going is taken out, and sets out there, no more:
+/// sizes_steady_fault lets anything set out as it likes.
+fn placed_step(rest : Array[(Double, Double, Double)], px : Double, period : Double) -> Bool {
+  for j in 3..<rest.length() {
+    let speed = fn(k : Int) { (rest[k].2 - rest[k - 1].2) / (rest[k].1 - rest[k - 1].1) * period }
+    let was = (speed(j - 1) - speed(j - 2)).abs()
+    let now = (speed(j) - speed(j - 1)).abs()
+    if now > rows_speed_least + px && now > stop_jerk * was {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Of two turns of a measure soon one after the other, at the frames `was` and `at`: whether the way of `said` itself turned
+/// back once in that time, and the measure twice: once as the way did, once where the function bends back (the far side of
+/// a circle), the way going on. A way sent to and fro turns twice itself, and a function that goes to and fro by itself
+/// turns the measure without it: both shake it, and are said.
+fn placed_turned_once(said : view::WayPlaced, was : Double, at : Double, period : Double) -> Bool {
+  // (the frame it stood furthest in is up to one off where it turned)
+  let from = was - period
+  let to = at + period
+  let steps = ((to - from) / period).ceil().to_int() * placed_steps
+  guard steps > 0 && steps <= 100 * placed_steps else { return false }
+  let turns = FixedArray::make(2, 0)
+  let last = FixedArray::make(2, 0.0)
+  let way = FixedArray::make(2, 0.0)
+  for c in 0..<(steps + 1) {
+    let t = from + (to - from) * c.to_double() / steps.to_double()
+    guard placed_at(said, t) is Some(y) else { return false }
+    let v = placed_way_at(said, t)
+    for k in 0..<2 {
+      let here = if k == 0 { v } else { y }
+      let d = here - last[k]
+      if c > 0 && d != 0.0 {
+        if d * way[k] < 0.0 {
+          turns[k] = turns[k] + 1
+        }
+        way[k] = d
+      }
+      last[k] = here
+    }
+  }
+  turns[0] == 1 && turns[1] == 2
+}
+
+///|
+/// Whether a way said to put measure `m_kind` of node `i` (of the frame being judged), or to move it or what it hangs from,
+/// out to what it is measured in, tells the fault found of the frames `seen`; the rest as sizes_steady_fault has them.
+fn way_placed_tells(
+  i : Int,
+  m_kind : Int,
+  seen : Array[(Double, Double, Double)],
+  px : Double,
+  period : Double,
+  own_turn : Option[view::WayTurn],
+  carry_turn : Option[view::WayTurn],
+  actions : Option[FixedArray[Int]],
+  first : Int,
+  turns? : (Double, Double),
+  dead~ : Bool = false,
+) -> Bool {
+  guard i >= 0 && seen.length() >= 2 && sizes_steady.centres.tree is Some(tr) && tr.has_ways_placed() else { return false }
+  let tb = sizes_tree_buf
+  let own = match m_kind {
+    0 => view::WayAxis::OwnHeight
+    2 => view::WayAxis::OwnWidth
+    3 => view::WayAxis::OwnLeft
+    _ => view::WayAxis::OwnTop
+  }
+  let mut q = i
+  let mut carried = m_kind == MEASURE_LEFT || m_kind == MEASURE_TOP
+  let moves = if m_kind == MEASURE_LEFT { view::WayAxis::TranslateX } else { view::WayAxis::TranslateY }
+  while q >= 0 && q < tb.len {
+    let p = tb.parent[q]
+    let at = tb.fid_at[q]
+    let lifted = at >= 0 && tr.lifted_at(at)
+    // (measured from where it is itself, as Ctx::sizes_faults has the turns told: none of its moves in it)
+    if !lifted && p >= 0 && (tb.tree_rows[p] || tb.scroll_held[q] || tb.kind[p] == kind_list || tb.kind[p] == kind_scroll || tb.is_scroller[p]) {
+      carried = false
+    }
+    if at >= 0 && tr.ways_placed_of(at) is Some(all) {
+      for e in all {
+        let said = e.1
+        guard !said.path.is_empty() && ((q == i && e.0 == own) || (carried && e.0 == moves)) else { continue }
+        // (it itself, all it did; or what it holds, what is left of it no fault of its own)
+        let told = if q == i {
+          placed_goes(said, seen, px, fn(j) { Some(seen[j].2) })
+        } else {
+          placed_goes(said, seen, px, fn(j) { placed_seen_at(said, seen[j].1) }) &&
+          placed_rest_clean(said, seen, px, period, own_turn, carry_turn, actions, first, dead)
+        }
+        if told && placed_smooth(said, seen, period) &&
+        (match turns {
+          Some((was, at)) => placed_turned_once(said, was, at, period)
+          Option::None => true
+        }) {
+          return true
+        }
+      }
+    }
+    if !carried || lifted {
+      break
+    }
+    q = p
+  }
+  false
+}
+
+///|
+/// Whether what is left of a measure (found to stop dead: `dead`) over the frames `seen`, the going of the way of `said` taken out, is no stop, no
+/// step and no shake by the rules any measure is judged by, nor, `dead`, steps in speed (placed_step).
+fn placed_rest_clean(
+  said : view::WayPlaced,
+  seen : Array[(Double, Double, Double)],
+  px : Double,
+  period : Double,
+  own_turn : Option[view::WayTurn],
+  carry_turn : Option[view::WayTurn],
+  actions : Option[FixedArray[Int]],
+  first : Int,
+  dead : Bool,
+) -> Bool {
+  let rest : Array[(Double, Double, Double)] = Array::with_capacity(seen.length())
+  let mut turned = -1.0e9
+  for s in seen {
+    guard placed_at(said, s.1) is Some(put) else { return false }
+    rest.push((s.0, s.1, s.2 - put))
+    // (as each frame came: turned back in one of them, and again in a later)
+    let (fault, turn) = sizes_steady_fault(rest, period, turned~, crest_own_turn=own_turn, crest_carry_turn=carry_turn, unasked=false, px~, actions?=actions, first~)
+    if fault is Some(_) {
+      return false
+    }
+    turned = turn
+  }
+  !(dead && placed_step(rest, px, period))
+}
