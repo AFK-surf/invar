@@ -1,0 +1,50 @@
+// A reader that asks between frames and waits (hostapi::outside_a11y): told at once, as the last frame left the widgets.
+
+import "hostapi"
+import "signals"
+import "view"
+
+test "a11y now: what asks between frames is told before it is answered, with no frame drawn" {
+  let shown = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.over_xy(10.0, 10.0).width(80.0).height(24.0).says(view::said(.Button, label="One")) })
+      root.show(fn() { shown.get() }, fn(p) {
+        p.box(fn(b) { b.over_xy(10.0, 50.0).width(80.0).height(24.0).says(view::said(.Button, label="Two")) })
+      })
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t.draw()
+  debug_assert(t.a11y_said() == "" || !t.a11y_said().contains("One"), "nothing told while nothing reads")
+  t.fake.a11y = true
+  on_outside(hostapi::outside_a11y, 0, 0)
+  debug_assert(t.a11y_said().contains("One"), "told at once, got:\n" + t.a11y_said())
+  // (changed, not drawn yet: the next frame tells it)
+  shown.set(true)
+  t.draw()
+  debug_assert(t.a11y_said().contains("Two"), "the frame after tells what changed, got:\n" + t.a11y_said())
+  t.dispose()
+}
+
+test "a11y now: nothing told within an event, as a window is put in place, or of a window there is none of" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b) { b.over_xy(10.0, 10.0).width(80.0).height(24.0).says(view::said(.Button, label="One")) })
+    },
+    w=200.0,
+    h=100.0,
+  )
+  t.draw()
+  t.fake.a11y = true
+  view_event(fn() { debug_assert(!a11y_now(0), "an event under way") })
+  window_switching.v = true
+  let switching = a11y_now(0)
+  window_switching.v = false
+  debug_assert(!switching, "a window being put in place")
+  debug_assert(!a11y_now(7), "no window 7")
+  debug_assert(!a11y_now(-1), "no window -1")
+  debug_assert(a11y_now(0), "between them")
+  t.dispose()
+}

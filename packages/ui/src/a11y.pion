@@ -940,6 +940,29 @@ fn Ctx::a11y_after_paint(self : Ctx) -> Unit {
 }
 
 ///|
+/// The host told of window `wid`'s widgets now, between frames, as its last frame laid them out: for a reader that asks
+/// and waits for the answer. `false` where nothing was told: a frame or an event is under way, a window is being put in
+/// place, the window has drawn no frame, or there is none such.
+fn a11y_now(wid : Int) -> Bool {
+  if wid < 0 || (wid > 0 && !windows_beside.contains(wid)) || frame_depth.v > 0 || event_depth.v > 0 ||
+  window_switching.v {
+    return false
+  }
+  let mut told = false
+  in_host_window_id(wid, fn() {
+    if !frame_running.v && !in_frame.v && presented_once.v {
+      let c = g()
+      let before = c.a11y.passes
+      c.a11y_after_paint()
+      told = c.a11y.passes != before
+      // (what an event changed since that frame is read before it is laid out: all told again once it is)
+      c.a11y.again = true
+    }
+  })
+  told
+}
+
+///|
 /// What is selected put with the node it is told with among `nodes` (this pass's, `focus` its focus's number): that one
 /// with it, every other without; where that node, or the one last told with it, is not among them (a pass that found
 /// nothing of it changed), it as the host has it, put among them with it or without.

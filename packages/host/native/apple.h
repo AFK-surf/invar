@@ -290,6 +290,9 @@ enum {
   MB_OUTSIDE_NOTICE = 24,
   MB_OUTSIDE_MIDI = 25,
   MB_OUTSIDE_CLIP_WRITE = 26,
+  // window id's widgets asked for between frames, by what waits for the answer: told now (mb_host_a11y_tree), before
+  // it returns, or not at all
+  MB_OUTSIDE_A11Y = 29,
 };
 void mb_host_outside(int32_t kind, int32_t id, int32_t state);
 // A frame asked for by what came from outside the app (a native view's page said something or asks its site, a

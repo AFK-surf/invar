@@ -691,6 +691,11 @@ pub let outside_layer_lost : Int = 27
 /// (`id` = request id, `state` = `1` applied / `0` did not apply).
 pub let outside_layer_import : Int = 28
 
+/// Outside-event kind (`29`) of a host whose accessibility client waits for window `id`'s widgets: `ui` tells them
+/// (`a11y_tree`) before it returns, as the last frame laid them out, or not at all while a frame or an event is under
+/// way or before the window's first frame.
+pub let outside_a11y : Int = 29
+
 /// Installs the active microphone amplitude & frequency-band hooks alongside `HostExt`.
 pub fn set_mic_hooks(
   start : (Int) -> Bool,

@@ -35,6 +35,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #import "apple.h"
 #include "apple_overlay_panel.h"
 #include "mac_embed.h"
+#include "apple_a11y.h"
 #include "mac_pinch_trackpad.h"
 #import "apple_share_pick.h"
 #import "url_parts.h"
@@ -153,11 +154,11 @@ static int go_back(int wid);
 static MBView *the_view;
 // the app's widgets for VoiceOver (below: mb_host_a11y_tree): the view's children, the one under a point, the one
 // focused
-static NSArray *a11y_children_of_view(void);
+static BOOL a11y_ask_once(void);
+static NSArray *a11y_top_elements(void);
 static id a11y_hit(NSPoint screen);
 static id a11y_focused_element(void);
 static id a11y_selection_focus(int wid, id focused);
-static void a11y_ask_once(void);
 static void notice_start(void);  // the system's notifications (below), before the app runs
 static int bench_mode;
 // The desktop window as the app asks for it (@hostapi.window_setup): its first size and its least, and whether its
@@ -1576,7 +1577,7 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
   if (win_slots && (win_slot_of(self.wid).view != self || win_slot_of(self.wid).overlay)) return @[];
   int back = win_active;
   win_use(self.wid);
-  NSArray *out = a11y_children_of_view();
+  NSArray *out = a11y_ask_once() ? a11y_top_elements() : @[];
   win_use(back);
   return out;
 }
@@ -1584,7 +1585,7 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
   if (win_slots && (win_slot_of(self.wid).view != self || win_slot_of(self.wid).overlay)) return nil;
   int back = win_active;
   win_use(self.wid);
-  id out = a11y_hit(p) ?: self;
+  id out = !self.window || a11y_ask_once() ? a11y_hit(p) ?: mb_a11y_holder(self) : nil;
   win_use(back);
   return out;
 }
@@ -1592,9 +1593,8 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
   if (win_slots && (win_slot_of(self.wid).view != self || win_slot_of(self.wid).overlay)) return nil;
   int back = win_active;
   win_use(self.wid);
-  // (what asks for the focus reads the widgets: they are told from the next frame on, as when it asks for them)
-  a11y_ask_once();
-  id out = a11y_selection_focus(self.wid, a11y_focused_element()) ?: self;
+  // (what asks for the focus reads the widgets: they are told as when it asks for them)
+  id out = a11y_ask_once() ? a11y_selection_focus(self.wid, a11y_focused_element()) ?: mb_a11y_holder(self) : nil;
   win_use(back);
   return out;
 }
@@ -11582,8 +11582,8 @@ int32_t mb_host_keyboard(void) { return 1; }
 // label, value, help, state and frame on the screen. What is asked of it (press, a step up or down, words put in a
 // field, focus, cancel) goes to the app on @hostapi.a11y_channel for its next frame.
 // The app tells its widgets once something asked the view for them (VoiceOver, Voice Control, Accessibility
-// Inspector); that first ask asks for a frame. As they change, the layout, the focus, a title or a value is said
-// changed. INVAR_A11Y_SELFCHECK=1 (host_contract.sh mac a11y): the view's elements walked as VoiceOver walks them once
+// Inspector): that first ask is answered at once, from the last frame (MB_OUTSIDE_A11Y), and asks for one. As they
+// change, the layout, the focus, a title or a value is said changed. INVAR_A11Y_SELFCHECK=1 (host_contract.sh mac a11y): the view's elements walked as VoiceOver walks them once
 // told, each said ("A11Y node <role> <label>"), words put in the field named "A11YCHECK field" and the button named
 // "A11YCHECK press" pressed through them.
 
@@ -11639,6 +11639,7 @@ static void a11y_swap(MBWinSlot *from, MBWinSlot *to) {
   a11y_sel = to.a11ySel;
 }
 static BOOL a11y_asked, a11y_selfcheck_done;
+static BOOL a11y_answering;  // the app tells its widgets to what asked for them just now, not as they changed
 
 static BOOL a11y_has(NSString *letters, unichar c) {
   return [letters rangeOfString:[NSString stringWithCharacters:&c length:1]].location != NSNotFound;
@@ -11699,6 +11700,10 @@ static NSRect a11y_visible_rect(MBA11yNode *n) {
   return clip;
 }
 
+// a node's words as its element's value has them: a static text's label, else its value
+static BOOL a11y_static(MBA11yNode *n) { return [mb_a11y_role(n.role) isEqualToString:NSAccessibilityStaticTextRole]; }
+static NSString *a11y_words_of(MBA11yNode *n) { return a11y_static(n) && n.label.length ? n.label : n.value; }
+
 // what node `nid` holds as elements: those of no use of their own (flags v: what a column scrolls is held in) left out,
 // what they hold in their place
 static NSArray<NSNumber *> *a11y_shown_kids(int nid) {
@@ -11719,8 +11724,10 @@ static int a11y_shown_holder(MBA11yNode *n) {
   return p ? p.nid : 0;
 }
 
+// the element of node `nid`: none of one of no use of its own
 static MBA11yElement *a11y_element(int nid) {
-  if (!a11y_nodes[@(nid)]) return nil;
+  MBA11yNode *n = a11y_nodes[@(nid)];
+  if (!n || a11y_has(n.flags, 'v')) return nil;
   if (!a11y_elements) a11y_elements = [NSMutableDictionary dictionary];
   MBWinSlot *cur = win_slot_of(win_active);
   uint64_t cur_gen = cur ? cur.a11yGen : 0;
@@ -11744,7 +11751,11 @@ static NSArray *a11y_elements_of(NSArray<NSNumber *> *ids) {
   return out;
 }
 
-static NSArray *a11y_children_of_view(void) {
+// Something asked for the widgets of the window in place: told at once where none are told yet, and from the next frame
+// on. NO where that window is no longer there after, or its view no longer its own: whatever is in place then is not
+// what was asked of, and is not to be read.
+static BOOL a11y_ask_once(void) {
+  if (a11y_asked && a11y_nodes.count) return YES;
   MBView *orig_view = the_view;
   int orig_wid = win_active;
   if (!a11y_asked) {
@@ -11757,16 +11768,33 @@ static NSArray *a11y_children_of_view(void) {
     } else {
       [the_view requestFrame];
     }
-  } else if (a11y_nodes.count == 0) {
+  } else {
     MBWinSlot *cur = win_slot_of(win_active);
     if (!cur || !cur.hiddenByApp) [the_view requestFrame];
   }
   if (win_slots) {
-    if (win_slot_of(orig_wid).view != orig_view) return @[];
+    if (win_slot_of(orig_wid).view != orig_view) return NO;
     win_use(orig_wid);
   }
-  return a11y_elements_of(a11y_shown_kids(0));
+  // (none told yet: told now, as the last frame left them, to what waits for the answer; the frame asked for above
+  // where the app cannot, one of its frames under way or none drawn)
+  if (!a11y_nodes.count && !a11y_answering && outside_cb && !win_slot_of(orig_wid).hiddenByApp) {
+    a11y_answering = YES;
+    MBWinSlot *slot = win_slot_of(orig_wid);
+    uint64_t gen = slot.a11yGen;
+    outside_cb(MB_OUTSIDE_A11Y, orig_wid, 0);
+    a11y_answering = NO;
+    // (the app may have closed the window meanwhile, opened another by its number, or left another in place)
+    if (win_slots) {
+      MBWinSlot *now = win_slot_of(orig_wid);
+      if (!now || now != slot || now.a11yGen != gen || now.view != orig_view) return NO;
+      win_use(orig_wid);
+    }
+  }
+  return YES;
 }
+
+static NSArray *a11y_top_elements(void) { return a11y_elements_of(a11y_shown_kids(0)); }
 
 // Reverse paint-order tree hit-test from node `nid` at view point `p`: later children in `kids` are painted in front
 // of earlier siblings, descendants in front of ancestors, and root viewport plus `hasClip` / non-virtual `ScrollArea`
@@ -11809,7 +11837,6 @@ static int a11y_hit_node(int nid, double ox, double oy, NSPoint p,
 
 static id a11y_hit(NSPoint screen) {
   if (!the_view.window) return nil;
-  if (!a11y_asked || !a11y_nodes.count) (void)a11y_children_of_view();
   NSPoint p = [the_view convertPoint:[the_view.window convertPointFromScreen:screen] fromView:nil];
   if (!a11y_nodes[@0]) return nil;
   int best = a11y_hit_node(0, 0.0, 0.0, p, NO, NSZeroRect, 0);
@@ -11835,13 +11862,6 @@ static int a11y_sel_node(void) {
   return a11y_sel >= 0 && a11y_nodes[@(a11y_sel)].sel ? a11y_sel : -1;
 }
 
-// Something asked for the widgets: told from the next frame on (a11y_children_of_view's ask: the first, or a window's
-// that has none told yet).
-static void a11y_ask_once(void) {
-  if (a11y_asked && a11y_nodes.count) return;
-  (void)a11y_children_of_view();
-}
-
 // Words selected before the widgets are told (or the view told none of its own): the app's words selected
 // (@hostapi.selected_text), the view's
 @interface MBA11ySelectedWords : NSAccessibilityElement
@@ -11857,7 +11877,7 @@ static void a11y_ask_once(void) {
 - (NSString *)words { return self.slot.selectedText ?: @""; }
 - (BOOL)isAccessibilityElement { return self.slot != nil; }
 - (NSAccessibilityRole)accessibilityRole { return self.slot ? NSAccessibilityGroupRole : nil; }
-- (id)accessibilityParent { return self.slot.view; }
+- (id)accessibilityParent { return mb_a11y_holder(self.slot.view); }
 - (NSRect)accessibilityFrame {
   NSView *v = self.slot.view;
   return v.window ? [v.window convertRectToScreen:[v convertRect:v.bounds toView:nil]] : NSZeroRect;
@@ -11918,7 +11938,8 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
     MBWinSlot *slot = win_slot_of(self.wid);
     if (!slot || slot.a11yGen == 0 || slot.a11yGen != self.gen) return nil;
   }
-  return a11y_nodes[@(self.nid)];
+  // (its node's as long as it is the one kept for it: once let go, never again, whatever its number is given to)
+  return a11y_elements[@(self.nid)] == self ? a11y_nodes[@(self.nid)] : nil;
 }
 - (BOOL)isAccessibilityElement {
   A11Y_USE_WIN(self.wid);
@@ -11928,44 +11949,12 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   A11Y_USE_WIN(self.wid);
   MBA11yNode *n = self.node;
   if (!n) return nil;
-  static NSDictionary<NSString *, NSString *> *roles;
-  if (!roles)
-    roles = @{
-      @"Text" : NSAccessibilityStaticTextRole, @"Status" : NSAccessibilityStaticTextRole,
-      @"Timer" : NSAccessibilityStaticTextRole, @"Alert" : NSAccessibilityGroupRole,
-      @"Option" : NSAccessibilityStaticTextRole, @"Heading" : @"AXHeading",
-      @"Button" : NSAccessibilityButtonRole, @"Link" : NSAccessibilityLinkRole,
-      @"Checkbox" : NSAccessibilityCheckBoxRole, @"Switch" : NSAccessibilityCheckBoxRole,
-      @"Radio" : NSAccessibilityRadioButtonRole, @"Tab" : NSAccessibilityRadioButtonRole,
-      @"Slider" : NSAccessibilitySliderRole, @"ProgressBar" : NSAccessibilityProgressIndicatorRole,
-      @"Meter" : NSAccessibilityLevelIndicatorRole,
-      @"TabList" : NSAccessibilityTabGroupRole, @"Tooltip" : NSAccessibilityHelpTagRole,
-      @"Menu" : NSAccessibilityMenuRole, @"MenuBar" : NSAccessibilityMenuBarRole,
-      @"MenuItem" : NSAccessibilityMenuItemRole, @"MenuItemCheckbox" : NSAccessibilityMenuItemRole,
-      @"MenuItemRadio" : NSAccessibilityMenuItemRole, @"Listbox" : NSAccessibilityListRole,
-      @"Combobox" : NSAccessibilityComboBoxRole, @"Toolbar" : NSAccessibilityToolbarRole,
-      @"Image" : NSAccessibilityImageRole, @"TextField" : NSAccessibilityTextFieldRole,
-      @"ScrollArea" : NSAccessibilityScrollAreaRole,
-      @"Table" : NSAccessibilityTableRole, @"Row" : NSAccessibilityRowRole,
-      @"ColumnHeader" : NSAccessibilityCellRole, @"Cell" : NSAccessibilityCellRole,
-      @"List" : NSAccessibilityListRole, @"ListItem" : NSAccessibilityGroupRole,
-      @"Tree" : NSAccessibilityOutlineRole, @"TreeItem" : NSAccessibilityRowRole,
-      @"Grid" : NSAccessibilityTableRole, @"GridCell" : NSAccessibilityCellRole,
-      @"RowHeader" : NSAccessibilityCellRole,
-    };
-  return roles[n.role] ?: NSAccessibilityGroupRole;
+  return mb_a11y_role(n.role);
 }
 - (NSAccessibilitySubrole)accessibilitySubrole {
   A11Y_USE_WIN(self.wid);
   MBA11yNode *n = self.node;
-  if (!n) return nil;
-  NSString *r = n.role;
-  if ([r isEqualToString:@"Switch"]) return NSAccessibilitySwitchSubrole;
-  if ([r isEqualToString:@"Tab"]) return NSAccessibilityTabButtonSubrole;
-  if ([r isEqualToString:@"Dialog"] || [r isEqualToString:@"AlertDialog"]) return NSAccessibilityDialogSubrole;
-  if ([r isEqualToString:@"Alert"]) return @"AXApplicationAlert";
-  if ([r isEqualToString:@"TreeItem"]) return NSAccessibilityOutlineRowSubrole;
-  return nil;
+  return n ? mb_a11y_subrole(n.role) : nil;
 }
 - (NSString *)accessibilityRoleDescription {
   A11Y_USE_WIN(self.wid);
@@ -12076,7 +12065,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   MBA11yNode *n = self.node;
   if (!n) return nil;
   int p = a11y_shown_holder(n);
-  return p ? (a11y_element(p) ?: (id)the_view) : (id)the_view;
+  return (p ? a11y_element(p) : nil) ?: mb_a11y_holder(the_view);
 }
 - (NSArray *)accessibilityChildren {
   A11Y_USE_WIN(self.wid);
@@ -12111,14 +12100,13 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   return out;
 }
 // what is selected, told with this node (a11y.pion's head): the words, where in its words (UTF-16), how many there are
-// and which are shown (all: what is laid out is drawn); nothing of a node not told with it
-// (its words: a static text's label, else its value, else its label; none of its own, as the view's, the words
-// selected)
-- (NSString *)a11y_words {
+// (which are shown is not said: how far a field is scrolled is not told); nothing of a node not told with it
+// (its words, as its value has them: a static text's label, else its value; a field's what is typed in it, none where
+// it is empty, never its label. As many at least as where it is selected says: a secret field tells no words)
+- (NSUInteger)a11y_word_count {
   MBA11yNode *n = self.node;
-  NSString *w = [self.accessibilityRole isEqualToString:NSAccessibilityStaticTextRole] ? (n.label.length ? n.label : n.value)
-                                                                                       : (n.value.length ? n.value : n.label);
-  return w.length ? w : (n.selText ?: @"");
+  NSUInteger held = a11y_words_of(n).length;
+  return MAX(held, n.selRange.location == NSNotFound ? n.selText.length : NSMaxRange(n.selRange));
 }
 - (NSString *)accessibilitySelectedText {
   A11Y_USE_WIN(self.wid);
@@ -12138,12 +12126,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 - (NSInteger)accessibilityNumberOfCharacters {
   A11Y_USE_WIN(self.wid);
   MBA11yNode *n = self.node;
-  return n.sel ? (NSInteger)[self a11y_words].length : 0;
-}
-- (NSRange)accessibilityVisibleCharacterRange {
-  A11Y_USE_WIN(self.wid);
-  MBA11yNode *n = self.node;
-  return n.sel ? NSMakeRange(0, [self a11y_words].length) : NSMakeRange(NSNotFound, 0);
+  return n.sel ? (NSInteger)[self a11y_word_count] : 0;
 }
 // what may be asked of it: what its node takes
 - (BOOL)isAccessibilitySelectorAllowed:(SEL)sel {
@@ -12157,9 +12140,8 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
   if (sel == @selector(setAccessibilityValue:)) return a11y_has(n.actions, 't');
   if (sel == @selector(setAccessibilityFocused:)) return a11y_has(n.actions, 'f');
   if (sel == @selector(setAccessibilityExpanded:)) return a11y_has(n.actions, 'e') || a11y_has(n.actions, 'c');
-  if (sel == @selector(accessibilitySelectedText) || sel == @selector(accessibilityNumberOfCharacters) ||
-      sel == @selector(accessibilityVisibleCharacterRange))
-    return n.sel;
+  if (sel == @selector(accessibilitySelectedText) || sel == @selector(accessibilityNumberOfCharacters)) return n.sel;
+  if (sel == @selector(accessibilityVisibleCharacterRange)) return NO;
   // (where not known, no range: what reads it takes the words alone, never an empty range for none selected)
   if (sel == @selector(accessibilitySelectedTextRange) || sel == @selector(accessibilitySelectedTextRanges))
     return n.sel && n.selRange.location != NSNotFound;
@@ -12239,7 +12221,7 @@ int32_t mb_host_a11y_on(void) {
   static int a11y_selfcheck_env = -1;
   if (!a11y_asked) {
     if (a11y_selfcheck_env < 0) a11y_selfcheck_env = invar_getenv("INVAR_A11Y_SELFCHECK") ? 1 : 0;
-    if (a11y_selfcheck_env) (void)a11y_children_of_view();
+    if (a11y_selfcheck_env) (void)a11y_ask_once();
   }
   return a11y_asked ? 1 : 0;
 }
@@ -12281,29 +12263,6 @@ int32_t mb_host_screen_reader_on(void) {
   return on;
 }
 
-static NSString *a11y_unescape(NSString *s) {
-  if (!s || [s rangeOfString:@"\\"].location == NSNotFound) return s ?: @"";
-  NSUInteger len = s.length;
-  NSMutableString *out = [NSMutableString stringWithCapacity:len];
-  for (NSUInteger i = 0; i < len; i++) {
-    unichar c = [s characterAtIndex:i];
-    if (c == '\\' && i + 1 < len) {
-      unichar nxt = [s characterAtIndex:i + 1];
-      if (nxt == '\\') { [out appendString:@"\\"]; i++; continue; }
-      if (nxt == 'n') { [out appendString:@"\n"]; i++; continue; }
-      if (nxt == 'r') { [out appendString:@"\r"]; i++; continue; }
-      if (nxt == 'u' && i + 5 < len &&
-          [[s substringWithRange:NSMakeRange(i + 2, 4)].lowercaseString isEqualToString:@"001f"]) {
-        [out appendString:@"\x1f"];
-        i += 5;
-        continue;
-      }
-    }
-    [out appendFormat:@"%C", c];
-  }
-  return out;
-}
-
 // What the widgets are now (@hostapi.a11y_tree): an update of them (a11y.pion's head: the nodes that changed, each
 // whole, and the focus), kept; one in nothing that holds it gone with what it holds; what reads them told what changed
 void mb_host_a11y_tree(moonbit_string_t s) {
@@ -12314,9 +12273,12 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   BOOL full = [head[1] isEqualToString:@"1"];
   int focus = head[2].intValue;
   if (!a11y_nodes) a11y_nodes = [NSMutableDictionary dictionary];
+  // (told whole again: what is new said by what each was, and the elements still told kept, as what reads them holds
+  // them)
+  NSMutableDictionary<NSNumber *, MBA11yNode *> *before = a11y_nodes;
+  BOOL told_before = before.count > 0;
   if (full) {
-    [a11y_nodes removeAllObjects];
-    [a11y_elements removeAllObjects];
+    a11y_nodes = [NSMutableDictionary dictionary];
     a11y_sel = -1;
   }
   NSMutableArray<MBA11yNode *> *told = [NSMutableArray array];
@@ -12324,19 +12286,21 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   NSMutableArray<NSNumber *> *let_go = [NSMutableArray array];
   NSMutableArray<MBA11yNode *> *titled = [NSMutableArray array], *valued = [NSMutableArray array],
                           *selmoved = [NSMutableArray array];
+  // (those whose element is another from here on: of another widget, or shown where it was not)
+  NSMutableSet<NSNumber *> *anew = [NSMutableSet set];
   int prev_eff_focus = a11y_focus;
   if (a11y_focus) {
-    MBA11yNode *pf = a11y_nodes[@(a11y_focus)];
-    if (pf && pf.activeDescendant > 0 && a11y_nodes[@(pf.activeDescendant)]) prev_eff_focus = pf.activeDescendant;
+    MBA11yNode *pf = before[@(a11y_focus)];
+    if (pf && pf.activeDescendant > 0 && before[@(pf.activeDescendant)]) prev_eff_focus = pf.activeDescendant;
   }
-  BOOL shape = full;
+  BOOL shape = !told_before;
   for (NSUInteger i = 1; i < lines.count; i++) {
     NSArray<NSString *> *f = [lines[i] componentsSeparatedByString:@"\x1f"];
     if (f.count < 17 || ![f[0] isEqualToString:@"N"]) continue;
     MBA11yNode *n = [MBA11yNode new];
     n.nid = f[1].intValue, n.role = f[2], n.flags = f[3];
     n.rel = NSMakeRect(f[4].doubleValue, f[5].doubleValue, f[6].doubleValue, f[7].doubleValue);
-    n.label = a11y_unescape(f[8]), n.value = a11y_unescape(f[9]), n.help = a11y_unescape(f[10]);
+    n.label = mb_a11y_unescape(f[8]), n.value = mb_a11y_unescape(f[9]), n.help = mb_a11y_unescape(f[10]);
     n.range = f[12].length > 0;
     n.low = f[11].doubleValue, n.at = f[12].doubleValue, n.high = f[13].doubleValue;
     n.actions = f[14], n.widget = f[15].intValue;
@@ -12359,7 +12323,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
         n.clipRect = NSZeroRect;
       }
     }
-    n.roleDescription = f.count > 20 ? a11y_unescape(f[20]) : @"";
+    n.roleDescription = f.count > 20 ? mb_a11y_unescape(f[20]) : @"";
     n.current = f.count > 21 ? f[21] : @"";
     n.haspopup = f.count > 22 ? f[22] : @"";
     n.sel = f.count > 24;
@@ -12368,16 +12332,25 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     if (n.sel) {
       NSArray<NSString *> *r = [f[23] componentsSeparatedByString:@","];
       if (r.count == 2) n.selRange = NSMakeRange((NSUInteger)MAX(0, r[0].intValue), (NSUInteger)MAX(0, r[1].intValue));
-      n.selText = a11y_unescape(f[24]);
+      n.selText = mb_a11y_unescape(f[24]);
     }
-    MBA11yNode *o = a11y_nodes[@(n.nid)];
+    MBA11yNode *o = before[@(n.nid)];
     if (o) {
       n.parent = o.parent;
-      for (NSNumber *k in o.kids)
-        if (![n.kids containsObject:k]) [let_go addObject:k];
-      if (![o.kids isEqualToArray:n.kids]) shape = YES;
-      if (![o.label isEqualToString:n.label]) [titled addObject:n];
-      if (![o.value isEqualToString:n.value] || ![o.flags isEqualToString:n.flags] || o.at != n.at ||
+      // (what is still held taken out below; told whole, what is not told is gone as it is)
+      if (!full) [let_go addObjectsFromArray:o.kids];
+      BOOL shown = !a11y_has(n.flags, 'v');
+      if (shown != !a11y_has(o.flags, 'v') || o.widget != n.widget) {
+        [a11y_elements removeObjectForKey:@(n.nid)];
+        if (shown) [anew addObject:@(n.nid)];
+        shape = YES;
+      }
+      if (![o.kids isEqualToArray:n.kids] || !NSEqualRects(o.rel, n.rel) || o.hasClip != n.hasClip ||
+          !NSEqualRects(o.clipRect, n.clipRect))
+        shape = YES;
+      // (as they are read: a static text's words its value, it has no title)
+      if (!a11y_static(n) && ![o.label isEqualToString:n.label]) [titled addObject:n];
+      if (![a11y_words_of(o) isEqualToString:a11y_words_of(n)] || ![o.flags isEqualToString:n.flags] || o.at != n.at ||
           o.controls != n.controls || o.activeDescendant != n.activeDescendant || ![o.current isEqualToString:n.current] ||
           ![o.haspopup isEqualToString:n.haspopup] ||
           ![o.roleDescription isEqualToString:n.roleDescription])
@@ -12409,7 +12382,10 @@ void mb_host_a11y_tree(moonbit_string_t s) {
     [a11y_elements removeObjectForKey:k];
     if (k.intValue == a11y_sel) a11y_sel = -1;
   }
-  if (a11y_asked && !full) {
+  if (full)
+    for (NSNumber *k in a11y_elements.allKeys)
+      if (!a11y_nodes[k]) [a11y_elements removeObjectForKey:k];
+  if (a11y_asked && told_before) {
     for (MBA11yNode *n in titled)
       if (a11y_elements[@(n.nid)]) NSAccessibilityPostNotification(a11y_elements[@(n.nid)], NSAccessibilityTitleChangedNotification);
     for (MBA11yNode *n in valued)
@@ -12417,21 +12393,24 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   }
   // (what is selected moved: said of the element it is told with now, else of the one it was, else of the view)
   // (those that lost it said first, then the one that has it)
-  if (a11y_asked && !full)
+  if (a11y_asked && told_before)
     for (int pass = 0; pass < 2; pass++)
       for (MBA11yNode *n in selmoved) {
         if (n.sel != (pass == 1)) continue;
+        if (a11y_has(n.flags, 'v')) continue;
         id e = a11y_elements[@(n.nid)] ?: (n.sel ? a11y_element(n.nid) : nil);
-        NSAccessibilityPostNotification(e ?: (id)the_view, NSAccessibilitySelectedTextChangedNotification);
+        NSAccessibilityPostNotification(e ?: mb_a11y_holder(the_view), NSAccessibilitySelectedTextChangedNotification);
       }
-  if (a11y_asked && shape) NSAccessibilityPostNotification(the_view, NSAccessibilityLayoutChangedNotification);
+  if (a11y_asked && shape && !a11y_answering)
+    NSAccessibilityPostNotification(mb_a11y_holder(the_view), NSAccessibilityLayoutChangedNotification);
   a11y_focus = focus;
   int next_eff_focus = focus;
   if (focus) {
     MBA11yNode *nf = a11y_nodes[@(focus)];
     if (nf && nf.activeDescendant > 0 && a11y_nodes[@(nf.activeDescendant)]) next_eff_focus = nf.activeDescendant;
   }
-  if (a11y_asked && next_eff_focus != prev_eff_focus && next_eff_focus && a11y_element(next_eff_focus))
+  if (a11y_asked && !a11y_answering && next_eff_focus && a11y_element(next_eff_focus) &&
+      (next_eff_focus != prev_eff_focus || [anew containsObject:@(next_eff_focus)]))
     NSAccessibilityPostNotification(a11y_element(next_eff_focus), NSAccessibilityFocusedUIElementChangedNotification);
   if (invar_getenv("INVAR_A11Y_SELFCHECK") && !a11y_selfcheck_done) dispatch_async(dispatch_get_main_queue(), ^{
       a11y_selfcheck();

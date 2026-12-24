@@ -124,19 +124,7 @@ pub fn embed_detach(wid : Int) -> Unit {
 /// frames and waits for the answer. `false` where nothing was told: a frame or an event is under way, or there is no
 /// such surface.
 pub fn embed_a11y_now(wid : Int) -> Bool {
-  if wid <= 0 || !windows_beside.contains(wid) || frame_depth.v > 0 || event_depth.v > 0 || frame_running.v || in_frame.v {
-    return false
-  }
-  let mut told = false
-  in_host_window_id(wid, fn() {
-    let c = g()
-    let before = c.a11y.passes
-    c.a11y_after_paint()
-    told = c.a11y.passes != before
-    // (what an event changed since that frame is read before it is laid out: all told again once it is)
-    c.a11y.again = true
-  })
-  told
+  wid > 0 && a11y_now(wid)
 }
 
 ///|

@@ -139,6 +139,15 @@ static BOOL test_listen_access(void) {
 #define AXIsProcessTrusted() false
 #define MB_TEST_AUTO_LAUNCH 1
 static id test_auto_launch_service;
+// What is said to the system's accessibility, kept here instead: "<notification> <window | the element's number>".
+static NSMutableArray<NSString *> *test_ax_said;
+static void test_ax_say(id e, NSAccessibilityNotificationName what) {
+  if (!test_ax_said) test_ax_said = [NSMutableArray array];
+  NSString *who = [e isKindOfClass:NSWindow.class] ? @"window"
+                  : [e isKindOfClass:NSView.class] ? @"view" : [[e valueForKey:@"nid"] stringValue];
+  [test_ax_said addObject:[NSString stringWithFormat:@"%@ %@", what, who]];
+}
+#define NSAccessibilityPostNotification test_ax_say
 #import "../native/mac_app.m"
 #undef AXIsProcessTrusted
 #undef CGPreflightListenEventAccess
@@ -1601,7 +1610,7 @@ static void test_mac_a11y_selection(MBView *v0, MBWinSlot *s0) {
   CHECK([[early accessibilityValue] isEqualToString:@"picked words"]);
   CHECK(NSEqualRanges([early accessibilitySelectedTextRange], NSMakeRange(0, 12)));
   CHECK(NSEqualRanges([early accessibilityVisibleCharacterRange], NSMakeRange(0, 12)));
-  CHECK([early accessibilityParent] == v0);
+  CHECK([early accessibilityParent] == (id)v0.window);
   CHECK([v0 accessibilityFocusedUIElement] == early);
   early = nil;
   // (a window asked again before it was told anything: a frame asked for again)
@@ -1628,7 +1637,8 @@ static void test_mac_a11y_selection(MBView *v0, MBWinSlot *s0) {
   CHECK([fieldEl.accessibilitySelectedText isEqualToString:@"\U0001F600"]);
   CHECK(NSEqualRanges(fieldEl.accessibilitySelectedTextRange, NSMakeRange(1, 2)));
   CHECK(fieldEl.accessibilityNumberOfCharacters == 5);
-  CHECK(NSEqualRanges(fieldEl.accessibilityVisibleCharacterRange, NSMakeRange(0, 5)));
+  // (how far it is scrolled is not told: which of its words show is not known)
+  CHECK([fieldEl isAccessibilitySelectorAllowed:@selector(accessibilityVisibleCharacterRange)] == NO);
   CHECK([fieldEl isAccessibilitySelectorAllowed:@selector(accessibilitySelectedText)] == YES);
   CHECK([fieldEl isAccessibilitySelectorAllowed:@selector(accessibilitySelectedTextRange)] == YES);
 
@@ -1684,6 +1694,209 @@ static void test_mac_a11y_selection(MBView *v0, MBWinSlot *s0) {
   embed_mode = saved_embed;
 }
 
+// 10c. The first thing asked of the widgets is answered at once: the app tells them as it is asked, before a frame. What
+// holds the view is the parent of the topmost, and what a change of layout is said on: AppKit passes the view over.
+static NSString *a11y_now_wire(NSString *title, BOOL more) {
+  NSString *w = [NSString stringWithFormat:
+      @"T\x1f" "1\x1f" "0\n"
+      @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "%@\n"
+      @"N\x1f" "1\x1f" "Button\x1f" "\x1f" "10\x1f" "10\x1f" "100\x1f" "32\x1f" "%@\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "101\x1f" "",
+      more ? @"1,2" : @"1", title];
+  return more ? [w stringByAppendingString:
+      @"\nN\x1f" "2\x1f" "Button\x1f" "\x1f" "10\x1f" "60\x1f" "100\x1f" "32\x1f" "Two\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "102\x1f" ""] : w;
+}
+static int a11y_now_asked, a11y_now_wid;
+static void a11y_now_outside(int32_t kind, int32_t id, int32_t state) {
+  (void)state;
+  if (kind != MB_OUTSIDE_A11Y) return;
+  a11y_now_asked++;
+  a11y_now_wid = id;
+  mb_host_a11y_tree(mb_string_from_ns(a11y_now_wire(@"One", NO)));
+}
+static void test_mac_a11y_first_query(MBView *v0) {
+  BOOL saved_asked = a11y_asked;
+  BOOL saved_embed = embed_mode;
+  mb_outside_fn saved_outside = outside_cb;
+  embed_mode = NO;
+  a11y_asked = NO;
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_focus = 0;
+  outside_cb = a11y_now_outside;
+  a11y_now_asked = 0;
+  a11y_now_wid = -1;
+  [test_ax_said removeAllObjects];
+
+  NSArray *kids = [v0 accessibilityChildren];
+  CHECK(kids.count == 1);
+  CHECK(a11y_now_asked == 1 && a11y_now_wid == 0);
+  // (what asked has its answer: nothing said to have changed)
+  CHECK(test_ax_said.count == 0);
+  MBA11yElement *one = kids.firstObject;
+  CHECK([one.accessibilityParent isEqual:v0.window]);
+  CHECK([[v0 accessibilityFocusedUIElement] isEqual:v0.window]);
+  CHECK([v0 accessibilityChildren].firstObject == one);
+  CHECK(a11y_now_asked == 1);
+
+  // The frame after tells all again: the element held stays the widget's, only what changed is said.
+  mb_host_a11y_tree(mb_string_from_ns(a11y_now_wire(@"One", NO)));
+  CHECK([v0 accessibilityChildren].firstObject == one);
+  CHECK(test_ax_said.count == 0);
+  mb_host_a11y_tree(mb_string_from_ns(a11y_now_wire(@"Renamed", NO)));
+  CHECK([test_ax_said isEqualToArray:@[ [NSAccessibilityTitleChangedNotification stringByAppendingString:@" 1"] ]]);
+  [test_ax_said removeAllObjects];
+  mb_host_a11y_tree(mb_string_from_ns(a11y_now_wire(@"Renamed", YES)));
+  CHECK([test_ax_said isEqualToArray:@[ [NSAccessibilityLayoutChangedNotification stringByAppendingString:@" window"] ]]);
+  CHECK([v0 accessibilityChildren].count == 2 && [v0 accessibilityChildren].firstObject == one);
+  // (one no longer told: no element)
+  MBA11yElement *two = [v0 accessibilityChildren].lastObject;
+  mb_host_a11y_tree(mb_string_from_ns(a11y_now_wire(@"Renamed", NO)));
+  CHECK(two.isAccessibilityElement == NO && a11y_elements[@2] == nil);
+
+  // Moved, and cut otherwise: a change of layout. Static text is its value; a cleared field has no words, never its label.
+  NSString *(^row)(NSString *) = ^NSString *(NSString *r) {
+    return [[@"T|0|1\nN|" stringByAppendingString:r] stringByReplacingOccurrencesOfString:@"|" withString:@"\x1f"];
+  };
+  NSArray *layout = @[ [NSAccessibilityLayoutChangedNotification stringByAppendingString:@" window"] ];
+  NSArray *value = @[ [NSAccessibilityValueChangedNotification stringByAppendingString:@" 1"] ];
+  mb_host_a11y_tree(mb_string_from_ns(row(@"1|Text||10|10|100|32|Loading|hidden||||||101|")));
+  [test_ax_said removeAllObjects];
+  mb_host_a11y_tree(mb_string_from_ns(row(@"1|Text||10|20|100|32|Loading|hidden||||||101|")));
+  CHECK([test_ax_said isEqualToArray:layout]);
+  [test_ax_said removeAllObjects];
+  mb_host_a11y_tree(mb_string_from_ns(row(@"1|Text||10|20|100|32|Loading|hidden||||||101||||0,0,50,50")));
+  CHECK([test_ax_said isEqualToArray:layout]);
+  [test_ax_said removeAllObjects];
+  mb_host_a11y_tree(mb_string_from_ns(row(@"1|Text||10|20|100|32|Ready|hidden||||||101||||0,0,50,50")));
+  CHECK([test_ax_said isEqualToArray:value] && [one.accessibilityValue isEqualToString:@"Ready"]);
+  [test_ax_said removeAllObjects];
+  mb_host_a11y_tree(mb_string_from_ns(row(@"1|Text||10|20|100|32|Ready|other||||||101||||0,0,50,50")));
+  CHECK(test_ax_said.count == 0);
+  mb_host_a11y_tree(mb_string_from_ns(row(@"1|TextField||10|20|100|32|Edit|||||||101||||||||0,0|")));
+  CHECK(one.accessibilityNumberOfCharacters == 0 && NSEqualRanges(one.accessibilitySelectedTextRange, NSMakeRange(0, 0)));
+  mb_host_a11y_tree(mb_string_from_ns(row(@"1|TextField||10|20|100|32|Edit|a\\\\n\\nb||||||101||||||||5,0|")));
+  CHECK([one.accessibilityValue isEqualToString:@"a\\n\nb"] && one.accessibilityNumberOfCharacters == 5);
+
+  // The first asked by a point, or for the focus: answered at once too.
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  NSPoint at = [v0.window convertPointToScreen:[v0 convertPoint:NSMakePoint(20, 20) toView:nil]];
+  id hit = [v0 accessibilityHitTest:at];
+  CHECK([hit isKindOfClass:MBA11yElement.class] && ((MBA11yElement *)hit).nid == 1);
+
+  outside_cb = saved_outside;
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_asked = saved_asked;
+  embed_mode = saved_embed;
+}
+
+// 10d. An element held by what reads it is its widget's alone: let go, or its number another widget's, it never answers
+// or is pressed again. One that comes to be of no use of its own, or is no longer, is a change of layout.
+static NSString *a11y_lines(NSString *lines) {
+  return [lines stringByReplacingOccurrencesOfString:@"|" withString:@"\x1f"];
+}
+static void a11y_tell(NSString *lines) {
+  [test_ax_said removeAllObjects];
+  mb_host_a11y_tree(mb_string_from_ns(a11y_lines(lines)));
+}
+static BOOL a11y_said(NSString *what) {
+  NSString *said = [test_ax_said componentsJoinedByString:@", "] ?: @"";
+  said = [said stringByReplacingOccurrencesOfString:NSAccessibilityLayoutChangedNotification withString:@"layout"];
+  said = [said stringByReplacingOccurrencesOfString:NSAccessibilityFocusedUIElementChangedNotification withString:@"focus"];
+  if (![said isEqualToString:what]) fprintf(stderr, "said: %s\n", said.UTF8String);
+  return [said isEqualToString:what];
+}
+static BOOL a11y_inert(MBA11yElement *e) {
+  return !e.isAccessibilityElement && e.accessibilityRole == nil && e.accessibilityParent == nil &&
+         e.accessibilityChildren.count == 0 && e.accessibilityLabel == nil && !e.accessibilityPerformPress &&
+         ![e isAccessibilitySelectorAllowed:@selector(accessibilityPerformPress)] && !e.isAccessibilityFocused &&
+         NSIsEmptyRect(e.accessibilityFrame);
+}
+static void test_mac_a11y_held_elements(MBView *v0) {
+  BOOL saved_asked = a11y_asked;
+  BOOL saved_embed = embed_mode;
+  embed_mode = NO;
+  a11y_asked = YES;
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_focus = 0;
+
+  NSString *root = @"N|0|Group||0|0|400|300||||||||0|%@\n";
+  NSString *top1 = [NSString stringWithFormat:root, @"1"], *top12 = [NSString stringWithFormat:root, @"1,2"];
+  NSString *one = @"N|1|Button||10|10|100|32|One||||||a|101|\n", *two = @"N|2|Button||10|60|100|32|Two||||||a|102|\n";
+  NSString *(^told)(BOOL, NSArray *) = ^NSString *(BOOL full, NSArray *nodes) {
+    return [[NSString stringWithFormat:@"T|%d|0\n", full] stringByAppendingString:[nodes componentsJoinedByString:@""]];
+  };
+  for (int full = 0; full < 2; full++) {
+    a11y_tell(told(YES, @[ top12, one, two ]));
+    MBA11yElement *kept = [v0 accessibilityChildren].firstObject, *old = [v0 accessibilityChildren].lastObject;
+    CHECK(old.nid == 2 && old.accessibilityPerformPress);
+    a11y_tell(told(full, full ? @[ top1, one ] : @[ top1 ]));
+    CHECK(a11y_inert(old) && a11y_said(@"layout window"));
+    // its number given again: another's, before and after that one is asked for
+    a11y_tell(told(full, full ? @[ top12, one, two ] : @[ top12, two ]));
+    CHECK(a11y_inert(old) && a11y_said(@"layout window"));
+    MBA11yElement *now = [v0 accessibilityChildren].lastObject;
+    CHECK(now != old && now.nid == 2 && now.accessibilityPerformPress && a11y_inert(old));
+    CHECK([v0 accessibilityChildren].firstObject == kept);
+    // told the same: the same elements, nothing said
+    a11y_tell(told(full, @[ top12, one, two ]));
+    CHECK([v0 accessibilityChildren].lastObject == now && [v0 accessibilityChildren].firstObject == kept && a11y_said(@""));
+    // its number another widget's in one update
+    NSString *other = @"N|2|Button||10|60|100|32|Two||||||a|202|\n";
+    a11y_tell(told(full, full ? @[ top12, one, other ] : @[ other ]));
+    CHECK(a11y_inert(now) && a11y_said(@"layout window"));
+    MBA11yElement *third = [v0 accessibilityChildren].lastObject;
+    CHECK(third != now && third.node.widget == 202 && third.accessibilityPerformPress);
+    CHECK([v0 accessibilityChildren].firstObject == kept && kept.accessibilityPerformPress);
+  }
+
+  // 1 scrolls 2: shown, of no use of its own, shown again.
+  NSString *shown = @"N|1|ScrollArea||0|0|200|200|List|||||||101|2\n", *passed = @"N|1|ScrollArea|v|0|0|200|200|List|||||||101|2\n";
+  for (int full = 0; full < 2; full++) {
+    a11y_tell(told(YES, @[ top1, shown, two ]));
+    MBA11yElement *list = [v0 accessibilityChildren].firstObject;
+    MBA11yElement *held = list.accessibilityChildren.firstObject;
+    CHECK(list.nid == 1 && held.nid == 2 && held.accessibilityParent == list);
+    a11y_tell(told(full, full ? @[ top1, passed, two ] : @[ passed ]));
+    CHECK(a11y_said(@"layout window"));
+    CHECK(a11y_inert(list) && a11y_element(1) == nil);
+    CHECK([v0 accessibilityChildren].count == 1 && [v0 accessibilityChildren].firstObject == held);
+    CHECK([held.accessibilityParent isEqual:v0.window]);
+    // (nothing said of it while it is none)
+    a11y_tell(told(full, full ? @[ top1, [passed stringByReplacingOccurrencesOfString:@"List" withString:@"Rows"], two ]
+                              : @[ [passed stringByReplacingOccurrencesOfString:@"List" withString:@"Rows"] ]));
+    CHECK(a11y_said(@""));
+    a11y_tell(told(full, full ? @[ top1, shown, two ] : @[ shown ]));
+    CHECK(a11y_said(@"layout window"));
+    MBA11yElement *again = [v0 accessibilityChildren].firstObject;
+    CHECK(again.nid == 1 && again != list && a11y_inert(list) && held.accessibilityParent == again);
+    CHECK(again.accessibilityChildren.firstObject == held);
+  }
+  // What is selected told with it while it is none: said of nothing.
+  a11y_tell(told(YES, @[ top1, passed, two ]));
+  a11y_tell(told(NO, @[ @"N|1|ScrollArea|v|0|0|200|200|List|||||||101|2|||||||0,2|Li\n" ]));
+  CHECK(a11y_said(@""));
+  a11y_tell(told(NO, @[ passed ]));
+  CHECK(a11y_said(@""));
+  // The focus on it all the while: said again once it is an element again.
+  a11y_tell([@"T|1|1\n" stringByAppendingString:[@[ top1, passed, two ] componentsJoinedByString:@""]]);
+  CHECK([[v0 accessibilityFocusedUIElement] isEqual:v0.window]);
+  a11y_tell([@"T|0|1\n" stringByAppendingString:shown]);
+  CHECK(a11y_said(@"layout window, focus 1") && ((MBA11yElement *)[v0 accessibilityFocusedUIElement]).nid == 1);
+
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_focus = 0;
+  a11y_asked = saved_asked;
+  embed_mode = saved_embed;
+}
+
 static void test_mac_a11y_clip_and_hit_test(MBView *v0, MBWinSlot *s0) {
   (void)s0;
   BOOL saved_asked = a11y_asked;
@@ -1710,7 +1923,7 @@ static void test_mac_a11y_clip_and_hit_test(MBView *v0, MBWinSlot *s0) {
   v0.linkAskedAt = 0;
   v0.wantFrame = NO;
   id emptyHit = [v0 accessibilityHitTest:toScreen(50, 50)];
-  CHECK(emptyHit == v0);
+  CHECK(emptyHit == (id)v0.window);
   CHECK(a11y_asked == YES);
   CHECK(v0.wantFrame == YES);
 
@@ -1758,7 +1971,7 @@ static void test_mac_a11y_clip_and_hit_test(MBView *v0, MBWinSlot *s0) {
       @"N\x1f" "11\x1f" "Button\x1f" "\x1f" "10\x1f" "120\x1f" "80\x1f" "30\x1f" "BelowFold\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "311\x1f" "";
   mb_host_a11y_tree(mb_string_from_ns(scrollWire));
   id hitBelow = [v0 accessibilityHitTest:toScreen(30, 180)];
-  CHECK(hitBelow == v0);
+  CHECK(hitBelow == (id)v0.window);
   CHECK(NSIsEmptyRect(a11y_element(11).accessibilityFrame));
 
   // 4. Orphaned node (unreachable from root 0) is neither hit nor given a non-empty frame.
@@ -1772,7 +1985,7 @@ static void test_mac_a11y_clip_and_hit_test(MBView *v0, MBWinSlot *s0) {
   orphan.kids = [NSMutableArray array];
   a11y_nodes[@99] = orphan;
   id hitOrphan = [v0 accessibilityHitTest:toScreen(20, 20)];
-  CHECK(hitOrphan == v0);
+  CHECK(hitOrphan == (id)v0.window);
   CHECK(NSIsEmptyRect(a11y_element(99).accessibilityFrame));
 
   win_use(0);
@@ -6010,6 +6223,101 @@ static MBWinSlot *make_reentry_slot(int wid, NSRect r, MockReentryView **out_vie
   slot.a11yElements = [NSMutableDictionary new];
   if (out_view) *out_view = rv;
   return slot;
+}
+
+// What a query asks the app for and does not get, or gets with its window closed under it: no elements, and the window
+// that was in place in place. A window never asked is told of itself.
+static enum { AskNothing, AskTell, AskClose, AskReopen } a11y_ask_does;
+static int a11y_ask_wid, a11y_ask_active;
+static void a11y_ask_outside(int32_t kind, int32_t id, int32_t state) {
+  (void)state;
+  if (kind != MB_OUTSIDE_A11Y) return;
+  a11y_ask_wid = id;
+  a11y_ask_active = win_active;
+  if (a11y_ask_does != AskNothing) mb_host_a11y_tree(mb_string_from_ns(a11y_now_wire(@"Beside", NO)));
+  if (a11y_ask_does == AskClose || a11y_ask_does == AskReopen) reentry_win_closed(id);
+  if (a11y_ask_does == AskReopen) {
+    win_slot_set(id, make_reentry_slot(id, NSMakeRect(0, 0, 200, 200), NULL));
+    win_use(id);
+    mb_host_a11y_tree(mb_string_from_ns(a11y_now_wire(@"Another", NO)));
+    CHECK(a11y_nodes.count == 2);
+    win_use(0);
+  }
+}
+static void test_mac_a11y_query_of_window(MBView *v0) {
+  BOOL saved_asked = a11y_asked;
+  BOOL saved_embed = embed_mode;
+  mb_outside_fn saved_outside = outside_cb;
+  embed_mode = NO;
+  a11y_asked = YES;
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_focus = 0;
+  outside_cb = a11y_ask_outside;
+
+  a11y_ask_does = AskNothing;
+  a11y_ask_wid = -1;
+  v0.linkAskedAt = 0;
+  v0.wantFrame = NO;
+  CHECK([v0 accessibilityChildren].count == 0 && a11y_ask_wid == 0 && !a11y_answering);
+  // (the frame asked for answers it, and says so)
+  CHECK(v0.wantFrame == YES);
+  a11y_tell([a11y_now_wire(@"Main", NO) stringByReplacingOccurrencesOfString:@"\x1f" withString:@"|"]);
+  CHECK(a11y_said(@"layout window") && [v0 accessibilityChildren].count == 1);
+
+  for (int does = AskTell; does <= AskReopen; does++) {
+    MockReentryView *beside = nil;
+    win_slot_set(71, make_reentry_slot(71, NSMakeRect(0, 0, 200, 200), &beside));
+    a11y_ask_does = does;
+    a11y_ask_wid = -1;
+    NSArray *kids = [beside accessibilityChildren];
+    CHECK(a11y_ask_wid == 71 && a11y_ask_active == 71 && win_active == 0 && !a11y_answering);
+    CHECK(kids.count == (does == AskTell ? 1 : 0));
+    if (does == AskTell) {
+      MBA11yElement *e = kids.firstObject;
+      CHECK(e.wid == 71 && [e.accessibilityLabel isEqualToString:@"Beside"]);
+      CHECK([((MBA11yElement *)[v0 accessibilityChildren].firstObject).accessibilityLabel isEqualToString:@"Main"]);
+      reentry_win_closed(71);
+      CHECK(a11y_inert(e));
+    }
+    if (does == AskReopen) reentry_win_closed(71);
+    CHECK(win_slot_of(71) == nil && win_active == 0);
+  }
+
+  // What is focused, or under a point, asked of a window first: never the first window's, which is the one left in
+  // place when the app closes the window asked, though a widget of its own is focused and under that point.
+  a11y_tell([[a11y_now_wire(@"Main", NO) stringByReplacingOccurrencesOfString:@"\x1f" withString:@"|"]
+      stringByReplacingOccurrencesOfString:@"T|1|0" withString:@"T|1|1"]);
+  NSPoint over = [v0.window convertPointToScreen:[v0 convertPoint:NSMakePoint(20, 20) toView:nil]];
+  CHECK(((MBA11yElement *)[v0 accessibilityFocusedUIElement]).nid == 1);
+  CHECK(((MBA11yElement *)[v0 accessibilityHitTest:over]).nid == 1);
+  for (int does = AskNothing; does <= AskReopen; does++) {
+    for (int hit = 0; hit < 2; hit++) {
+      MockReentryView *beside = nil;
+      win_slot_set(71, make_reentry_slot(71, NSMakeRect(0, 0, 200, 200), &beside));
+      NSWindow *held = beside.window;
+      CHECK(held != nil);
+      NSPoint at = does >= AskClose ? over : [held convertPointToScreen:[beside convertPoint:NSMakePoint(20, 20) toView:nil]];
+      a11y_ask_does = does;
+      a11y_ask_wid = -1;
+      id got = hit ? [beside accessibilityHitTest:at] : [beside accessibilityFocusedUIElement];
+      CHECK(a11y_ask_wid == 71 && a11y_ask_active == 71 && win_active == 0 && !a11y_answering);
+      if (does >= AskClose) CHECK(got == nil);
+      else if (does == AskTell && hit) CHECK([((MBA11yElement *)got).accessibilityLabel isEqualToString:@"Beside"]);
+      else CHECK([got isEqual:held]);
+      CHECK([((MBA11yElement *)[v0 accessibilityFocusedUIElement]).accessibilityLabel isEqualToString:@"Main"]);
+      if (win_slot_of(71)) reentry_win_closed(71);
+      CHECK(win_slot_of(71) == nil && win_active == 0);
+    }
+  }
+
+  outside_cb = saved_outside;
+  win_use(0);
+  [a11y_nodes removeAllObjects];
+  [a11y_elements removeAllObjects];
+  a11y_asked = saved_asked;
+  embed_mode = saved_embed;
 }
 
 static int g_reentry_space_down_wid;
@@ -13646,6 +13954,9 @@ int main(int argc, char **argv) {
       test_relaunch();
       test_panel_a11y_isolation(v0, s0);
       test_mac_a11y_selection(v0, s0);
+      test_mac_a11y_first_query(v0);
+      test_mac_a11y_held_elements(v0);
+      test_mac_a11y_query_of_window(v0);
       test_mac_a11y_clip_and_hit_test(v0, s0);
       test_desktop_overlay_primitives(v0, s0);
       test_double_tap_hotkeys();
