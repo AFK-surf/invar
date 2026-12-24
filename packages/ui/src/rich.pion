@@ -2283,10 +2283,12 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
   let mut own_adv = false
   let mut w_max = 0.0
   let finish = fn(start : Int, end : Int, wraps : Bool) {
-    // its width without the spaces it ends in, nor the room its end leaves out of its last cluster where it wraps or
-    // fits only so (CSS Text 4's allow-end)
+    // its width without the spaces it ends in (but for the words whole on one line: theirs are theirs, as
+    // finish_text_line counts them, so words in pieces are as wide as the same words whole), nor the room its end leaves
+    // out of its last cluster where it wraps or fits only so (CSS Text 4's allow-end)
+    let alone = n > 0 && start == 0 && end == n && !is_nl(cu[n - 1])
     let mut e = end
-    while e > start && (cu[e - 1] == 32 || is_nl(cu[e - 1])) {
+    while e > start && ((cu[e - 1] == 32 && !alone) || is_nl(cu[e - 1])) {
       e = e - 1
     }
     let lw = if e > start {
