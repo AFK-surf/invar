@@ -1,11 +1,15 @@
 param(
   [Parameter(Mandatory)][ValidateSet('shaders', 'shaders-bake', 'host')][string]$Suite,
   [Parameter(Mandatory)][string]$EnvFp,
-  [string]$BuildDir = $(switch ($Suite) { 'shaders-bake' { 'build_win_shaders_bake' } 'shaders' { 'build_win_shaders' } default { 'build_win_host' } })
+  [string]$BuildDir = $(switch ($Suite) { 'shaders-bake' { 'build_win_shaders_bake' } 'shaders' { 'build_win_shaders' } default { 'build_win_host' } }),
+  [switch]$OverlapTests
 )
 
 $jobName = switch ($Suite) { 'shaders-bake' { 'win-shaders-bake' } 'shaders' { 'win-shaders' } default { 'win-host-tests' } }
 $ErrorActionPreference = 'Stop'
+if ($OverlapTests -and $Suite -eq 'shaders-bake') {
+  throw "-OverlapTests is not supported for suite 'shaders-bake'"
+}
 $stepSw = [System.Diagnostics.Stopwatch]::StartNew()
 $root = (Get-Location).Path
 $pwshExe = (Get-Process -Id $PID).Path
@@ -293,13 +297,80 @@ function Start-BuildItem($entry) {
   $started = $stepSw.Elapsed.TotalSeconds
   $p = Start-Process -FilePath $exe -ArgumentList $t.Args -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
   $null = $p.Handle # keep the handle so ExitCode and TotalProcessorTime stay readable after exit
-  return [PSCustomObject]@{ Entry = $entry; Name = $t.Name; Proc = $p; Out = $outLog; Err = $errLog; Sw = $sw; Started = $started; Ended = 0.0 }
+  return [PSCustomObject]@{ Kind = 'build'; Entry = $entry; Name = $t.Name; Proc = $p; Out = $outLog; Err = $errLog; Sw = $sw; Started = $started; Ended = 0.0 }
 }
 $running = [System.Collections.Generic.List[object]]::new()
 $completed = [System.Collections.Generic.List[object]]::new()
 $nextIdx = 0
 # Build shaders-bake sequentially so two single-TU cl.exe processes do not thrash cold header reads on C:.
 $maxProcs = if ($Suite -eq 'shaders-bake') { 1 } else { [Math]::Max(2, [Environment]::ProcessorCount) }
+$estBuildSec = @{
+  # shaders
+  'win_vbuf_test' = 33.1
+  'win_render_test' = 28.5
+  'win_d3d_passes_test' = 19.1
+  'win_gpu3d_test' = 19.1
+  'iv_d3d11_e2e_test' = 17.5
+  'iv_d3d11_test' = 14.2
+  'win_d3d_core_test' = 4.0
+  # host
+  'remote_win_test' = 27.2
+  'win_views_cookie_test' = 23.9
+  'iv_win_text_remote_test' = 21.0
+  'win_image_test' = 17.7
+  'win_app_compile' = 15.5
+  'small_tests_b' = 13.2
+  'small_tests_a' = 12.0
+  'win_player_test' = 10.0
+  'win_text_test' = 5.3
+  'invar_live_launch' = 3.0
+  'win_updater_test' = 2.7
+  'win_files_test' = 1.4
+}
+$suiteRun = $null
+$pendingBuilds = [System.Collections.Generic.List[object]]::new()
+$pendingTests = [System.Collections.Generic.List[object]]::new()
+$readyTargets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+$failedTargets = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+$skippedTests = [System.Collections.Generic.List[object]]::new()
+$buildWeights = @{}
+$testFailed = $false
+$testsRan = $false
+if ($OverlapTests) {
+  . "$root\scripts\ci-win-run.ps1" -Suite $Suite -BuildDir $BuildDir -LoadOnly
+  $suiteRun = Initialize-InvarWinSuiteRun $Suite $root $BuildDir
+  $targetNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+  foreach ($t in $targets) { [void]$targetNames.Add($t.Name) }
+  $dirtyNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+  foreach ($d in $dirty) { [void]$dirtyNames.Add($d.Target.Name) }
+  $maxChildEst = @{}
+  foreach ($spec in $suiteRun.Specs) {
+    if (-not $spec.ContainsKey('Deps') -or $spec.Deps.Count -eq 0) {
+      throw "${jobName}: test spec '$($spec.Name)' has no Deps metadata"
+    }
+    $est = if ($spec.ContainsKey('EstSec')) { [double]$spec.EstSec } else { 0.5 }
+    foreach ($dep in $spec.Deps) {
+      if (-not $targetNames.Contains($dep)) {
+        throw "${jobName}: test spec '$($spec.Name)' depends on unknown build target '$dep'"
+      }
+      if (-not $maxChildEst.ContainsKey($dep) -or $est -gt $maxChildEst[$dep]) {
+        $maxChildEst[$dep] = $est
+      }
+    }
+  }
+  foreach ($t in $targets) {
+    if (-not $dirtyNames.Contains($t.Name)) { [void]$readyTargets.Add($t.Name) }
+  }
+  foreach ($d in $dirty) {
+    $name = $d.Target.Name
+    $base = if ($estBuildSec.ContainsKey($name)) { [double]$estBuildSec[$name] } else { 2.0 }
+    $child = if ($maxChildEst.ContainsKey($name)) { [double]$maxChildEst[$name] } else { 0.0 }
+    $buildWeights[$name] = $base + $child
+    $pendingBuilds.Add($d)
+  }
+  foreach ($spec in $suiteRun.Specs) { $pendingTests.Add($spec) }
+  Write-Host "${jobName}: overlapping $($pendingBuilds.Count) build(s) and $($pendingTests.Count) test(s) ($($readyTargets.Count) target(s) cached, maxProcs=$maxProcs)"
+}
 # --- Runner load while the builds run (only when there is something to build) ---------------------------------
 # Every 3 s: the processor queue length, and the processes whose CPU time grew most since the previous sample.
 # Started before the builds, stopped after them; printed at the end of this step.
@@ -395,29 +466,129 @@ if ($dirty.Count -gt 0) {
     $loadSampler = $null
   }
 }
-while ($nextIdx -lt $dirty.Count -or $running.Count -gt 0) {
-  while ($nextIdx -lt $dirty.Count -and $running.Count -lt $maxProcs) {
-    $running.Add((Start-BuildItem $dirty[$nextIdx]))
-    $nextIdx++
-  }
-  $exited = $false
-  for ($i = $running.Count - 1; $i -ge 0; $i--) {
-    $r = $running[$i]
-    if ($r.Proc.HasExited) {
-      $r.Sw.Stop()
-      $r.Ended = $stepSw.Elapsed.TotalSeconds
-      $completed.Add($r)
-      $running.RemoveAt($i)
-      $exited = $true
+$samplerStopped = $false
+$buildFailed = $false
+if ($OverlapTests) {
+  $testsRan = $true
+  while ($pendingBuilds.Count -gt 0 -or $pendingTests.Count -gt 0 -or $running.Count -gt 0) {
+    # Fail closed: drop any pending test whose dependency build has already failed.
+    for ($ti = $pendingTests.Count - 1; $ti -ge 0; $ti--) {
+      $spec = $pendingTests[$ti]
+      $badDeps = @($spec.Deps | Where-Object { $failedTargets.Contains($_) })
+      if ($badDeps.Count -gt 0) {
+        Write-Host "${jobName}: SKIP $($spec.Name) (dependency build failed: $($badDeps -join ', '))"
+        $skippedTests.Add([PSCustomObject]@{ Name = $spec.Name; Deps = $badDeps })
+        $pendingTests.RemoveAt($ti)
+      }
+    }
+    $desktopBusy = @($running | Where-Object { $_.Kind -eq 'test' -and $_.Desktop }).Count -gt 0
+    while ($running.Count -lt $maxProcs) {
+      $bestKind = $null
+      $bestIdx = -1
+      $bestWeight = -1.0
+      for ($bi = 0; $bi -lt $pendingBuilds.Count; $bi++) {
+        $w = [double]$buildWeights[$pendingBuilds[$bi].Target.Name]
+        if ($w -gt $bestWeight) {
+          $bestKind = 'build'
+          $bestIdx = $bi
+          $bestWeight = $w
+        }
+      }
+      for ($ti = 0; $ti -lt $pendingTests.Count; $ti++) {
+        $spec = $pendingTests[$ti]
+        $desk = $spec.ContainsKey('Desktop') -and $spec.Desktop
+        if ($desk -and $desktopBusy) { continue }
+        $depsReady = $true
+        foreach ($dep in $spec.Deps) {
+          if (-not $readyTargets.Contains($dep)) { $depsReady = $false; break }
+        }
+        if (-not $depsReady) { continue }
+        $w = if ($spec.ContainsKey('EstSec')) { [double]$spec.EstSec } else { 0.5 }
+        if ($w -gt $bestWeight) {
+          $bestKind = 'test'
+          $bestIdx = $ti
+          $bestWeight = $w
+        }
+      }
+      if ($null -eq $bestKind) { break }
+      if ($bestKind -eq 'build') {
+        $entry = $pendingBuilds[$bestIdx]
+        $pendingBuilds.RemoveAt($bestIdx)
+        $running.Add((Start-BuildItem $entry))
+      } else {
+        $spec = $pendingTests[$bestIdx]
+        $pendingTests.RemoveAt($bestIdx)
+        $r = Start-TestProc $spec $jobName $root $BuildDir $stepSw
+        $running.Add($r)
+        if ($r.Desktop) { $desktopBusy = $true }
+      }
+    }
+    if ($running.Count -eq 0 -and ($pendingBuilds.Count -gt 0 -or $pendingTests.Count -gt 0)) {
+      $stuck = @($pendingTests | ForEach-Object { "$($_.Name)[$(($_.Deps -join ','))]" })
+      throw "${jobName}: scheduler stalled with $($pendingBuilds.Count) build(s) and $($pendingTests.Count) test(s) pending: $($stuck -join ' ')"
+    }
+    foreach ($r in $running) {
+      if ($r.Kind -eq 'test' -and $r.Live -and $r.Tail) { Read-LiveLines $r $stepSw }
+    }
+    $exited = $false
+    for ($i = $running.Count - 1; $i -ge 0; $i--) {
+      $r = $running[$i]
+      if ($r.Proc.HasExited) {
+        $r.Sw.Stop()
+        $r.Ended = $stepSw.Elapsed.TotalSeconds
+        if ($r.Kind -eq 'build') {
+          $completed.Add($r)
+          if ($r.Proc.ExitCode -eq 0) {
+            [void]$readyTargets.Add($r.Name)
+          } else {
+            [void]$failedTargets.Add($r.Name)
+            $buildFailed = $true
+          }
+        } else {
+          Write-TestResult $r
+          if ($r.Proc.ExitCode -ne 0) { $testFailed = $true }
+          if (-not (Test-InvarWinSpecPostCheck $r $Suite $jobName $suiteRun.Pass2CacheDir)) { $testFailed = $true }
+        }
+        $running.RemoveAt($i)
+        $exited = $true
+      }
+    }
+    if ($null -ne $loadSampler -and -not $samplerStopped) {
+      $buildsRunning = @($running | Where-Object { $_.Kind -eq 'build' }).Count
+      if ($pendingBuilds.Count -eq 0 -and $buildsRunning -eq 0) {
+        Remove-Item -Path $loadFlag -ErrorAction SilentlyContinue
+        $samplerStopped = $true
+      }
+    }
+    if (-not $exited -and $running.Count -gt 0) {
+      Start-Sleep -Milliseconds 25
     }
   }
-  if (-not $exited -and $running.Count -gt 0) {
-    Start-Sleep -Milliseconds 25
+} else {
+  while ($nextIdx -lt $dirty.Count -or $running.Count -gt 0) {
+    while ($nextIdx -lt $dirty.Count -and $running.Count -lt $maxProcs) {
+      $running.Add((Start-BuildItem $dirty[$nextIdx]))
+      $nextIdx++
+    }
+    $exited = $false
+    for ($i = $running.Count - 1; $i -ge 0; $i--) {
+      $r = $running[$i]
+      if ($r.Proc.HasExited) {
+        $r.Sw.Stop()
+        $r.Ended = $stepSw.Elapsed.TotalSeconds
+        $completed.Add($r)
+        $running.RemoveAt($i)
+        $exited = $true
+      }
+    }
+    if (-not $exited -and $running.Count -gt 0) {
+      Start-Sleep -Milliseconds 25
+    }
   }
 }
 
 if ($null -ne $loadSampler) {
-  Remove-Item -Path $loadFlag -ErrorAction SilentlyContinue
+  if (-not $samplerStopped) { Remove-Item -Path $loadFlag -ErrorAction SilentlyContinue }
   $cores = 'n/a'
   try {
     $cpus = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
@@ -438,7 +609,6 @@ if ($null -ne $loadSampler) {
   }
 }
 
-$buildFailed = $false
 foreach ($item in $completed) {
   $rc = $item.Proc.ExitCode
   $cpu = $(try { "$([int]$item.Proc.TotalProcessorTime.TotalMilliseconds)ms" } catch { 'n/a' })
@@ -453,8 +623,18 @@ foreach ($item in $completed) {
   }
 }
 $built = if ($buildFailed) { 'false' } else { 'true' }
+$testsRanOut = if ($testsRan) { 'true' } else { 'false' }
 "built=$built" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-Write-Host "${jobName}: $($completed.Count) built ($skipped cached), step ends at +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s"
-if ($buildFailed) {
+"tests_ran=$testsRanOut" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+if ($testsRan) {
+  if ($skippedTests.Count -gt 0) {
+    $skipSummary = ($skippedTests | ForEach-Object { "$($_.Name)[$(($_.Deps -join ','))]" }) -join ', '
+    Write-Host "${jobName}: skipped $($skippedTests.Count) test(s) due to failed dependency builds: $skipSummary"
+  }
+  Write-Host "${jobName}: $($completed.Count) built ($skipped cached), $($suiteRun.Specs.Count) tests ($($skippedTests.Count) skipped), step ends at +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s"
+} else {
+  Write-Host "${jobName}: $($completed.Count) built ($skipped cached), step ends at +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s"
+}
+if ($buildFailed -or $testFailed -or $skippedTests.Count -gt 0) {
   exit 1
 }

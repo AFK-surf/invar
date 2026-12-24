@@ -1,14 +1,9 @@
 param(
   [Parameter(Mandatory)][ValidateSet('shaders', 'shaders-bake', 'host')][string]$Suite,
   [string]$BuildDir = $(switch ($Suite) { 'shaders-bake' { 'build_win_shaders_bake' } 'shaders' { 'build_win_shaders' } default { 'build_win_host' } }),
-  [switch]$SkipPass1
+  [switch]$SkipPass1,
+  [switch]$LoadOnly
 )
-
-$jobName = switch ($Suite) { 'shaders-bake' { 'win-shaders-bake' } 'shaders' { 'win-shaders' } default { 'win-host-tests' } }
-$ErrorActionPreference = 'Stop'
-$stepSw = [System.Diagnostics.Stopwatch]::StartNew()
-$root = (Get-Location).Path
-$binDir = "$root\$BuildDir\bin"
 
 # A test with a Live pattern writes its stdout and stderr straight into files (its own handles, given to it by
 # CreateProcess in scripts/ci-win-live-launch.cs), which this thread reads on (Read-LiveLines, each pass of the
@@ -20,11 +15,12 @@ $binDir = "$root\$BuildDir\bin"
 # the Process object holds its handle (exit code, Kill) before it can run, let alone end.
 # ci-win-build.ps1 precompiles scripts/ci-win-live-launch.cs into $binDir\invar_live_launch.dll so this step loads
 # it in <50 ms instead of paying ~11 s for Roslyn Add-Type before launching the first test.
-$liveLaunchCsPath = "$root\scripts\ci-win-live-launch.cs"
-$liveLaunchDllPath = "$binDir\invar_live_launch.dll"
 
-function Start-TestProc($spec) {
+function Start-TestProc($spec, $jobName, $root, $buildDir, $stepSw) {
+  $liveLaunchCsPath = "$root\scripts\ci-win-live-launch.cs"
+  $liveLaunchDllPath = "$root\$buildDir\bin\invar_live_launch.dll"
   $live = if ($spec.ContainsKey('Live')) { $spec.Live } else { $null }
+  $desk = $spec.ContainsKey('Desktop') -and $spec.Desktop
   # FileOut: its stdout and stderr go to $logPath and $errPath. Live: those lines are also read as it runs.
   $p = $null; $fileOut = $false; $tail = $null; $logPath = $null; $errPath = $null
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -42,8 +38,8 @@ function Start-TestProc($spec) {
           Add-Type -Path $liveLaunchCsPath
         }
       }
-      $logPath = "$root\$BuildDir\$($spec.Name).stdout.log"
-      $errPath = "$root\$BuildDir\$($spec.Name).stderr.log"
+      $logPath = "$root\$buildDir\$($spec.Name).stdout.log"
+      $errPath = "$root\$buildDir\$($spec.Name).stderr.log"
       $p = [InvarFileOutProcess]::Start($spec.Exe, [string[]]@($spec.Args), $root, $spec.Env, $logPath, $errPath)
       $fileOut = $true
     } catch {
@@ -88,6 +84,7 @@ function Start-TestProc($spec) {
   return [PSCustomObject]@{
     Kind = 'test'
     Name = $spec.Name
+    Desktop = $desk
     Proc = $p
     Sw = $sw
     Started = $stepSw.Elapsed.TotalSeconds
@@ -103,7 +100,7 @@ function Start-TestProc($spec) {
   }
 }
 
-function Read-LiveLines($r) {
+function Read-LiveLines($r, $stepSw) {
   $text = $r.Partial + $r.Tail.ReadToEnd()
   $cut = $text.LastIndexOf("`n")
   if ($cut -lt 0) { $r.Partial = $text; return }
@@ -135,101 +132,137 @@ function Write-TestResult($r, $context = '') {
   if ($err) { Write-Host $err.TrimEnd() }
 }
 
-# Start the longest tests first in each suite. The media clock keeps running even
-# when the player UI thread is starved, so keep that test at AboveNormal priority.
-if ($Suite -eq 'shaders-bake') {
-  New-Item -ItemType Directory -Force -Path "$root\$BuildDir\gen_cso" | Out-Null
-  $specs = @()
-  if (-not $SkipPass1) {
-    # Prioritize the 26-shader runtime D3DCompile critical path on 2-core runners.
-    $specs += @{ Name = 'win_bake_pass1'; Exe = "$binDir\win_bake_pass1.exe"; Args = @('--pass1'); Priority = 'AboveNormal'; Env = @{
-      INVAR_NO_WARM = '1'
-      INVAR_IGNORE_BAKED = '1'
-      INVAR_SHADERS = "$root\$BuildDir\gen_cso"
-      WIN_BAKE_LOG_TIMING = '1'
-    }}
+function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
+  $binDir = "$root\$buildDir\bin"
+  $pass2CacheDir = $null
+  # Start the longest tests first in each suite. The media clock keeps running even
+  # when the player UI thread is starved, so keep that test at AboveNormal priority.
+  if ($suite -eq 'shaders-bake') {
+    $specs = @()
+    if (-not $SkipPass1) {
+      # Prioritize the 26-shader runtime D3DCompile critical path on 2-core runners.
+      $specs += @{ Name = 'win_bake_pass1'; Deps = @('win_bake_pass1'); EstSec = 30.0; Exe = "$binDir\win_bake_pass1.exe"; Args = @('--pass1'); Priority = 'AboveNormal'; Env = @{
+        INVAR_NO_WARM = '1'
+        INVAR_IGNORE_BAKED = '1'
+        INVAR_SHADERS = "$root\$buildDir\gen_cso"
+        WIN_BAKE_LOG_TIMING = '1'
+      }}
+    }
+  } elseif ($suite -eq 'shaders') {
+    $pass2CacheDir = "$root\$buildDir\pass2_runtime_cache"
+    $specs = @(
+      @{ Name = 'iv_d3d11_test'; Deps = @('iv_d3d11_test'); EstSec = 20.6; Exe = "$binDir\iv_d3d11_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
+      @{ Name = 'win_vbuf_test'; Deps = @('win_vbuf_test'); EstSec = 20.1; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
+      @{ Name = 'iv_d3d11_e2e_test'; Deps = @('iv_d3d11_e2e_test'); EstSec = 19.3; Exe = "$binDir\iv_d3d11_e2e_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
+      # pass2_baked_default runs the full numerical suite (9 distinct custom PS shaders plus 2 mesh VS/PS
+      # shaders cached into pass2_runtime_cache, asserted below); atlas1024 checks INVAR_ATLAS_SIZE=1024 and
+      # keeps empty_verify at 0 .cso for baked core shaders.
+      @{ Name = 'pass2_baked_default'; Deps = @('win_render_test'); EstSec = 8.5; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2'); Env = @{
+        INVAR_NO_WARM = '1'
+        INVAR_IGNORE_BAKED = $null
+        INVAR_REQUIRE_BAKED = '1'
+        INVAR_ATLAS_SIZE = $null
+        INVAR_SHADERS = $pass2CacheDir
+      }},
+      @{ Name = 'pass2_baked_atlas1024'; Deps = @('win_render_test'); EstSec = 5.7; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2-atlas'); Env = @{
+        INVAR_NO_WARM = '1'
+        INVAR_IGNORE_BAKED = $null
+        INVAR_REQUIRE_BAKED = '1'
+        INVAR_ATLAS_SIZE = '1024'
+        INVAR_SHADERS = "$root\$buildDir\empty_verify"
+      }},
+      @{ Name = 'win_d3d_core_test'; Deps = @('win_d3d_core_test'); EstSec = 4.7; Exe = "$binDir\win_d3d_core_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
+      @{ Name = 'win_d3d_passes_test'; Deps = @('win_d3d_passes_test'); EstSec = 1.7; Exe = "$binDir\win_d3d_passes_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
+      @{ Name = 'win_gpu3d_test'; Deps = @('win_gpu3d_test'); EstSec = 0.7; Exe = "$binDir\win_gpu3d_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }}
+    )
+  } else {
+    $specs = @(
+      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test'); EstSec = 31.5; Exe = "$binDir\win_views_cookie_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }}
+      @{ Name = 'win_player_test'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 41.1; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' }
+      @{ Name = 'win_text_test'; Deps = @('win_text_test'); EstSec = 14.3; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'iv_win_text_remote_test'; Deps = @('iv_win_text_remote_test'); EstSec = 0.5; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'remote_win_test'; Deps = @('remote_win_test'); EstSec = 4.9; Exe = "$binDir\remote_win_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_image_test'; Deps = @('win_image_test'); EstSec = 3.2; Exe = "$binDir\win_image_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_updater_test'; Deps = @('win_updater_test'); EstSec = 1.0; Exe = "$binDir\win_updater_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'updater_sys_test'; Deps = @('updater_sys_test'); EstSec = 1.9; Exe = "$binDir\updater_sys_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_a11y_test'; Deps = @('win_a11y_test'); EstSec = 0.8; Exe = "$binDir\win_a11y_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_files_test'; Deps = @('win_files_test'); EstSec = 0.2; Exe = "$binDir\win_files_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_tray_menu_test'; Deps = @('win_tray_menu_test'); EstSec = 0.1; Exe = "$binDir\win_tray_menu_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_system_tip_test'; Deps = @('win_system_tip_test'); EstSec = 0.2; Exe = "$binDir\win_system_tip_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_stream_test'; Deps = @('win_stream_test'); EstSec = 0.1; Exe = "$binDir\win_stream_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_badge_sched_test'; Deps = @('win_badge_sched_test'); EstSec = 0.1; Exe = "$binDir\win_badge_sched_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'raw_premul_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('raw_premul_test'); Env = @{} }
+      @{ Name = 'bands_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('bands_test'); Env = @{} }
+      @{ Name = 'hotkey_and_single_instance_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('hotkey_and_single_instance_test'); Env = @{} }
+      @{ Name = 'window_place_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('window_place_test'); Env = @{} }
+      @{ Name = 'mic_dsp_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('mic_dsp_test'); Env = @{} }
+      @{ Name = 'win_mic_test'; Deps = @('win_mic_test'); EstSec = 0.1; Exe = "$binDir\win_mic_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'midi_buf_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('midi_buf_test'); Env = @{} }
+      @{ Name = 'locale_parse_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('locale_parse_test'); Env = @{} }
+      @{ Name = 'embed_flags_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('embed_flags_test'); Env = @{} }
+      @{ Name = 'win_embed_key_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('win_embed_key_test'); Env = @{} }
+      @{ Name = 'wake_slots_test'; Deps = @('small_tests_b'); EstSec = 0.2; Exe = "$binDir\small_tests_b.exe"; Args = @('wake_slots_test'); Env = @{} }
+      @{ Name = 'win_midi_test'; Deps = @('win_midi_test'); EstSec = 0.8; Exe = "$binDir\win_midi_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_ime_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_ime_test'); Env = @{} }
+      @{ Name = 'win_pointer_route_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_pointer_route_test'); Env = @{} }
+      @{ Name = 'win_keep_stage_test'; Deps = @('small_tests_a'); EstSec = 0.2; Exe = "$binDir\small_tests_a.exe"; Args = @('win_keep_stage_test'); Env = @{} }
+      @{ Name = 'win_role_size_test'; Deps = @('win_role_size_test'); EstSec = 0.3; Exe = "$binDir\win_role_size_test.exe"; Args = @(); Env = @{}; Desktop = $true }
+      @{ Name = 'win_place_test'; Deps = @('win_place_test'); EstSec = 0.3; Exe = "$binDir\win_place_test.exe"; Args = @(); Env = @{}; Desktop = $true }
+      @{ Name = 'win_quit_test'; Deps = @('win_quit_test'); EstSec = 0.1; Exe = "$binDir\win_quit_test.exe"; Args = @(); Env = @{}; Desktop = $true }
+      @{ Name = 'win_idle_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_idle_test'); Env = @{} }
+      @{ Name = 'win_put_away_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_put_away_test'); Env = @{}; Desktop = $true }
+      @{ Name = 'first_window_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('first_window_test'); Env = @{}; Desktop = $true }
+      @{ Name = 'win_logs_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_logs_test'); Env = @{} }
+      @{ Name = 'win_stepdown_test'; Deps = @('small_tests_a'); EstSec = 0.2; Exe = "$binDir\small_tests_a.exe"; Args = @('win_stepdown_test'); Env = @{}; Desktop = $true }
+      @{ Name = 'win_handover_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_handover_test'); Env = @{}; Desktop = $true }
+      @{ Name = 'win_occlusion_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_occlusion_test'); Env = @{}; Desktop = $true }
+      @{ Name = 'win_overlay_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_overlay_test'); Env = @{}; Desktop = $true }
+      @{ Name = 'win_capture_owner_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_capture_owner_test'); Env = @{}; Desktop = $true }
+      @{ Name = 'win_round_panel_test'; Deps = @('win_round_panel_test'); EstSec = 0.2; Exe = "$binDir\win_round_panel_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_ROUND_PANEL = '1' }; Desktop = $true }
+      @{ Name = 'remote_common_test'; Deps = @('remote_common_test'); EstSec = 0.1; Exe = "$binDir\remote_common_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'remote_ops_test'; Deps = @('remote_ops_test'); EstSec = 0.1; Exe = "$binDir\remote_ops_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_film_bridge_test'; Deps = @('win_film_bridge_test'); EstSec = 0.1; Exe = "$binDir\win_film_bridge_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_embed_sched_test'; Deps = @('win_embed_sched_test'); EstSec = 0.1; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_capture_support_test'; Deps = @('win_capture_support_test'); EstSec = 0.1; Exe = "$binDir\win_capture_support_test.exe"; Args = @(); Env = @{} }
+      @{ Name = 'win_shared_tex_test'; Deps = @('win_shared_tex_test'); EstSec = 0.1; Exe = "$binDir\win_shared_tex_test.exe"; Args = @(); Env = @{} }
+    )
   }
-} elseif ($Suite -eq 'shaders') {
-  $pass2CacheDir = "$root\$BuildDir\pass2_runtime_cache"
-  New-Item -ItemType Directory -Force -Path "$root\$BuildDir\empty_verify", $pass2CacheDir | Out-Null
-  Get-ChildItem -LiteralPath $pass2CacheDir -Filter '*.cso' -File -ErrorAction SilentlyContinue | Remove-Item -Force
-  $specs = @(
-    @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
-    @{ Name = 'win_gpu3d_test'; Exe = "$binDir\win_gpu3d_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
-    @{ Name = 'win_d3d_core_test'; Exe = "$binDir\win_d3d_core_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
-    @{ Name = 'win_d3d_passes_test'; Exe = "$binDir\win_d3d_passes_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
-    @{ Name = 'iv_d3d11_test'; Exe = "$binDir\iv_d3d11_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
-    @{ Name = 'iv_d3d11_e2e_test'; Exe = "$binDir\iv_d3d11_e2e_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
-    # pass2_baked_default runs the full numerical suite (9 distinct custom PS shaders plus 2 mesh VS/PS
-    # shaders cached into pass2_runtime_cache, asserted below); atlas1024 checks INVAR_ATLAS_SIZE=1024 and
-    # keeps empty_verify at 0 .cso for baked core shaders.
-    @{ Name = 'pass2_baked_atlas1024'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2-atlas'); Env = @{
-      INVAR_NO_WARM = '1'
-      INVAR_IGNORE_BAKED = $null
-      INVAR_REQUIRE_BAKED = '1'
-      INVAR_ATLAS_SIZE = '1024'
-      INVAR_SHADERS = "$root\$BuildDir\empty_verify"
-    }},
-    @{ Name = 'pass2_baked_default'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2'); Env = @{
-      INVAR_NO_WARM = '1'
-      INVAR_IGNORE_BAKED = $null
-      INVAR_REQUIRE_BAKED = '1'
-      INVAR_ATLAS_SIZE = $null
-      INVAR_SHADERS = $pass2CacheDir
-    }}
-  )
-} else {
-  $specs = @(
-    @{ Name = 'win_views_cookie_test'; Exe = "$binDir\win_views_cookie_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }}
-    @{ Name = 'win_player_test'; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' }
-    @{ Name = 'win_text_test'; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'iv_win_text_remote_test'; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'remote_win_test'; Exe = "$binDir\remote_win_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_image_test'; Exe = "$binDir\win_image_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_updater_test'; Exe = "$binDir\win_updater_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'updater_sys_test'; Exe = "$binDir\updater_sys_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_a11y_test'; Exe = "$binDir\win_a11y_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_files_test'; Exe = "$binDir\win_files_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_tray_menu_test'; Exe = "$binDir\win_tray_menu_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_system_tip_test'; Exe = "$binDir\win_system_tip_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_stream_test'; Exe = "$binDir\win_stream_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_badge_sched_test'; Exe = "$binDir\win_badge_sched_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'raw_premul_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('raw_premul_test'); Env = @{} }
-    @{ Name = 'bands_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('bands_test'); Env = @{} }
-    @{ Name = 'hotkey_and_single_instance_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('hotkey_and_single_instance_test'); Env = @{} }
-    @{ Name = 'window_place_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('window_place_test'); Env = @{} }
-    @{ Name = 'mic_dsp_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('mic_dsp_test'); Env = @{} }
-    @{ Name = 'win_mic_test'; Exe = "$binDir\win_mic_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'midi_buf_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('midi_buf_test'); Env = @{} }
-    @{ Name = 'locale_parse_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('locale_parse_test'); Env = @{} }
-    @{ Name = 'embed_flags_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('embed_flags_test'); Env = @{} }
-    @{ Name = 'win_embed_key_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('win_embed_key_test'); Env = @{} }
-    @{ Name = 'wake_slots_test'; Exe = "$binDir\small_tests_b.exe"; Args = @('wake_slots_test'); Env = @{} }
-    @{ Name = 'win_midi_test'; Exe = "$binDir\win_midi_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_ime_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_ime_test'); Env = @{} }
-    @{ Name = 'win_pointer_route_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_pointer_route_test'); Env = @{} }
-    @{ Name = 'win_keep_stage_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_keep_stage_test'); Env = @{} }
-    @{ Name = 'win_role_size_test'; Exe = "$binDir\win_role_size_test.exe"; Args = @(); Env = @{}; Desktop = $true }
-    @{ Name = 'win_place_test'; Exe = "$binDir\win_place_test.exe"; Args = @(); Env = @{}; Desktop = $true }
-    @{ Name = 'win_quit_test'; Exe = "$binDir\win_quit_test.exe"; Args = @(); Env = @{}; Desktop = $true }
-    @{ Name = 'win_idle_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_idle_test'); Env = @{} }
-    @{ Name = 'win_put_away_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_put_away_test'); Env = @{}; Desktop = $true }
-    @{ Name = 'first_window_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('first_window_test'); Env = @{}; Desktop = $true }
-    @{ Name = 'win_logs_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_logs_test'); Env = @{} }
-    @{ Name = 'win_stepdown_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_stepdown_test'); Env = @{}; Desktop = $true }
-    @{ Name = 'win_handover_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_handover_test'); Env = @{}; Desktop = $true }
-    @{ Name = 'win_occlusion_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_occlusion_test'); Env = @{}; Desktop = $true }
-    @{ Name = 'win_overlay_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_overlay_test'); Env = @{}; Desktop = $true }
-    @{ Name = 'win_capture_owner_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_capture_owner_test'); Env = @{}; Desktop = $true }
-    @{ Name = 'win_round_panel_test'; Exe = "$binDir\win_round_panel_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_ROUND_PANEL = '1' }; Desktop = $true }
-    @{ Name = 'remote_common_test'; Exe = "$binDir\remote_common_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'remote_ops_test'; Exe = "$binDir\remote_ops_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_film_bridge_test'; Exe = "$binDir\win_film_bridge_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_embed_sched_test'; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_capture_support_test'; Exe = "$binDir\win_capture_support_test.exe"; Args = @(); Env = @{} }
-    @{ Name = 'win_shared_tex_test'; Exe = "$binDir\win_shared_tex_test.exe"; Args = @(); Env = @{} }
-  )
+  return [PSCustomObject]@{ Specs = $specs; Pass2CacheDir = $pass2CacheDir }
 }
+
+function Initialize-InvarWinSuiteRun($suite, $root, $buildDir, [switch]$SkipPass1) {
+  $res = Get-InvarWinTestSpecs $suite $root $buildDir -SkipPass1:$SkipPass1
+  if ($suite -eq 'shaders-bake') {
+    New-Item -ItemType Directory -Force -Path "$root\$buildDir\gen_cso" | Out-Null
+  } elseif ($suite -eq 'shaders') {
+    New-Item -ItemType Directory -Force -Path "$root\$buildDir\empty_verify", $res.Pass2CacheDir | Out-Null
+    Get-ChildItem -LiteralPath $res.Pass2CacheDir -Filter '*.cso' -File -ErrorAction SilentlyContinue | Remove-Item -Force
+  }
+  return $res
+}
+
+function Test-InvarWinSpecPostCheck($r, $suite, $jobName, $pass2CacheDir) {
+  if ($suite -eq 'shaders' -and $r.Name -eq 'pass2_baked_default' -and $r.Proc.ExitCode -eq 0) {
+    $runtimeCso = @(Get-ChildItem -LiteralPath $pass2CacheDir -Filter '*.cso' -File -ErrorAction SilentlyContinue).Count
+    Write-Host "${jobName}: pass2_runtime_cache .cso count: $runtimeCso"
+    if ($runtimeCso -lt 11) {
+      Write-Host "${jobName}: FAIL: expected pass2_baked_default to write >=11 custom/mesh .cso files (got $runtimeCso)"
+      return $false
+    }
+  }
+  return $true
+}
+
+if ($LoadOnly) {
+  return
+}
+
+$jobName = switch ($Suite) { 'shaders-bake' { 'win-shaders-bake' } 'shaders' { 'win-shaders' } default { 'win-host-tests' } }
+$ErrorActionPreference = 'Stop'
+$stepSw = [System.Diagnostics.Stopwatch]::StartNew()
+$root = (Get-Location).Path
+$suiteRun = Initialize-InvarWinSuiteRun $Suite $root $BuildDir -SkipPass1:$SkipPass1
+$specs = $suiteRun.Specs
 
 $maxProcs = [Math]::Max(2, [Environment]::ProcessorCount)
 Write-Host "${jobName}: running all $($specs.Count) tests (maxProcs=$maxProcs)"
@@ -246,14 +279,13 @@ while ($pending.Count -gt 0 -or $running.Count -gt 0) {
     $t = $pending[$j]
     $desk = $t.ContainsKey('Desktop') -and $t.Desktop
     if ($desk -and $desktopBusy) { $j++; continue }
-    $r = Start-TestProc $t
-    $r | Add-Member -NotePropertyName Desktop -NotePropertyValue $desk -Force
+    $r = Start-TestProc $t $jobName $root $BuildDir $stepSw
     $running.Add($r)
     $pending.RemoveAt($j)
     if ($desk) { $desktopBusy = $true }
   }
   foreach ($r in $running) {
-    if ($r.Live -and $r.Tail) { Read-LiveLines $r }
+    if ($r.Live -and $r.Tail) { Read-LiveLines $r $stepSw }
   }
   $exited = $false
   for ($i = $running.Count - 1; $i -ge 0; $i--) {
@@ -263,14 +295,7 @@ while ($pending.Count -gt 0 -or $running.Count -gt 0) {
       $r.Ended = $stepSw.Elapsed.TotalSeconds
       Write-TestResult $r
       if ($r.Proc.ExitCode -ne 0) { $failed = $true }
-      if ($Suite -eq 'shaders' -and $r.Name -eq 'pass2_baked_default' -and $r.Proc.ExitCode -eq 0) {
-        $runtimeCso = @(Get-ChildItem -LiteralPath $pass2CacheDir -Filter '*.cso' -File -ErrorAction SilentlyContinue).Count
-        Write-Host "${jobName}: pass2_runtime_cache .cso count: $runtimeCso"
-        if ($runtimeCso -lt 11) {
-          Write-Host "${jobName}: FAIL: expected pass2_baked_default to write >=11 custom/mesh .cso files (got $runtimeCso)"
-          $failed = $true
-        }
-      }
+      if (-not (Test-InvarWinSpecPostCheck $r $Suite $jobName $suiteRun.Pass2CacheDir)) { $failed = $true }
       $running.RemoveAt($i)
       $exited = $true
     }
