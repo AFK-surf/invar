@@ -35,6 +35,8 @@ struct GpuOwedDraw {
   pipes : Array[(Gpu3dPipeline, Int)]
   // the bytes copied to draw it later: its pixels, meshes, pass
   size : Int64
+  // the bytes of the layer it writes, once it is drawn
+  makes : Int64
   // its place among all ever kept (`gpu_owed_last`)
   mut n : Int
   // (`target` may be destroyed by then, its layer kept for a draw that samples it)
@@ -78,6 +80,16 @@ fn gpu_owed_bytes(left : Array[GpuOwedDraw]) -> Int64 {
   n
 }
 
+/// The bytes of what a 3D pass keeps beside its target's picture, as the hosts make it (`mb_gpu3d_calc_rt_mem`): depth, and
+/// all four samples of both.
+fn gpu_attached_bytes(w : Int, h : Int, px : Int, depth : Bool, samples : Int, resolves : Bool) -> Int64 {
+  let mut n = if samples == 4 { px * 4 } else { 0 }
+  if depth {
+    n = n + samples * 4 + (if samples == 4 && resolves { 4 } else { 0 })
+  }
+  w.to_int64() * h.to_int64() * n.to_int64()
+}
+
 /// The bytes of a picture, its smaller copies included.
 fn gpu_picture_bytes(w : Int, h : Int, px : Int, mipmaps : Bool) -> Int64 {
   let n = w.to_int64() * h.to_int64() * px.to_int64()
@@ -117,6 +129,7 @@ fn gpu_owed_update(id : Int, offset : Int, data : Bytes) -> Bool {
     uses: [],
     pipes: [],
     size: bytes.length().to_int64(),
+    makes: 0L,
     n: 0,
     draw: fn() { gpu3d_run_update(id, offset, bytes) },
   })
@@ -186,15 +199,18 @@ fn gpu_owed_set(left : Array[GpuOwedDraw]) -> Unit {
   }
 }
 
+fn GpuOwedDraw::needs(self : GpuOwedDraw, kind : Gpu3dResKind, id : Int) -> Bool {
+  match kind {
+    // (a draw left on a layer let go of is there for one that samples it)
+    Layer => self.reads.contains(id)
+    Buffer => self.lid == -id || self.reads.contains(-id)
+    _ => self.uses.contains((kind, id))
+  }
+}
+
 fn gpu_owed_use(owed : Array[GpuOwedDraw], kind : Gpu3dResKind, id : Int) -> Bool {
   for e in owed {
-    let used = match kind {
-      // (a draw left on a layer let go of is there for one that samples it)
-      Layer => e.reads.contains(id)
-      Buffer => e.lid == -id || e.reads.contains(-id)
-      _ => e.uses.contains((kind, id))
-    }
-    if used {
+    if e.needs(kind, id) {
       return true
     }
   }
@@ -223,10 +239,17 @@ fn gpu_owed_holds(kind : Gpu3dResKind, id : Int) -> Bool {
 
 /// The same for a layer, whose target or snapshot is gone: what was owed there is not, but for a draw that samples it.
 fn gpu_layer_let_go(id : Int, size : Int64) -> Unit {
+  let mut most = size
   if !gpu_owed.v.is_empty() {
     gpu_owed_set(gpu_owed_seen(0))
+    // (it may not hold anything yet, or something smaller)
+    for e in gpu_owed.v {
+      if e.lid == id && e.makes > most {
+        most = e.makes
+      }
+    }
   }
-  gpu_let_go(Gpu3dResKind::Layer, id, size)
+  gpu_let_go(Gpu3dResKind::Layer, id, most)
 }
 
 /// The draws owed that somebody would still see with all of layer `replaced` (0: none) drawn anew: not those replaced by a
@@ -301,6 +324,41 @@ fn gpu_owed_forget(lid : Int, last : Int) -> Bool {
   later
 }
 
+/// What the app has released, by the last of the draws `owed` that needs it.
+fn gpu_owed_ends(owed : Array[GpuOwedDraw]) -> Array[Array[(Gpu3dResKind, Int)]] {
+  let ends : Array[Array[(Gpu3dResKind, Int)]] = []
+  for _ in owed {
+    ends.push([])
+  }
+  for r in gpu_owed_held.v {
+    let mut i = owed.length() - 1
+    while i >= 0 && !owed[i].needs(r.0, r.1) {
+      i = i - 1
+    }
+    if i >= 0 {
+      ends[i].push((r.0, r.1))
+    }
+  }
+  ends
+}
+
+/// The host lets go of `ends`, but for what `left` need, whose turn has not come.
+fn gpu_owed_free(ends : Array[(Gpu3dResKind, Int)], left : Array[GpuOwedDraw]) -> Unit {
+  for r in ends {
+    let (kind, id) = r
+    if !gpu_owed_use(left, kind, id) {
+      let held = gpu_owed_held.v
+      gpu_owed_held.v = []
+      for h in held {
+        if h.0 != kind || h.1 != id {
+          gpu_owed_held.v.push(h)
+        }
+      }
+      gpu3d_destroy_native(kind, id)
+    }
+  }
+}
+
 /// How far a pipeline is that the app may have released since.
 fn gpu_owed_pipe_status(p : Gpu3dPipeline, id : Int) -> Option[Gpu3dPipelineStatus] {
   if p.alive {
@@ -340,7 +398,15 @@ fn gpu_owed_draw() -> Unit {
     let lack : collections::OrderedMap[Int, Option[ShaderTarget]] = collections::ordered_map_new()
     // how far each pipeline is: the host is asked once a frame, however many draws wait for it
     let far : collections::OrderedMap[Int, Option[Gpu3dPipelineStatus]] = collections::ordered_map_new()
-    for e in gpu_owed_seen(0) {
+    let owed = gpu_owed_seen(0)
+    // What was released goes as soon as the last draw that needs it is over, not once all are: each may have a picture of
+    // its own that nobody but the next one looks at.
+    let ends = gpu_owed_ends(owed)
+    for i in 0..<owed.length() {
+      if i > 0 {
+        gpu_owed_free(ends[i - 1], left)
+      }
+      let e = owed[i]
       // (an embedder's texture is on its way there, asked for after this draw: this is not to come over it)
       let mut waits = texture_import_after(e.lid, e.n)
       let mut gone = !e.whole && lack.contains(e.lid)
