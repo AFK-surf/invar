@@ -618,30 +618,20 @@ fn doc_surface_ask_drop(id : view::NodeId) -> Unit {
 fn doc_surface_focus_node(id : view::NodeId) -> Unit {
   guard tree_doc_surfaces.get(id) is Some(ds) else { return }
   doc_surface_ask_drop(id)
-  match view_app.v {
-    Some(tree) =>
-    if tree.can_focus(id) {
-      ds.focus_asked = false
-      g().focus_moved(tree_said_id(id))
-      ds.redraw()
-      if !building.v {
-        g().sync_ime()
-      }
-    } else if tree.holds(tree.root().id(), id) && tree.presses_here(id) && !tree.in_use(id) {
-      ds.focus_asked = true
-      doc_surfaces_asked.push(id)
-    } else if !tree.holds(tree.root().id(), id) {
-      // Still being attached during tree construction.
-      ds.focus_asked = true
-      doc_surfaces_asked.push(id)
-    } else {
-      ds.focus_asked = false
+  guard view_app.v is Some(tree) else { return }
+  if tree.can_focus(id) {
+    ds.focus_asked = false
+    g().focus_moved(tree_said_id(id))
+    ds.redraw()
+    if !building.v {
+      g().sync_ime()
     }
-    Option::None => {
-      // `view_build_tree` has not wired `view_app.v` yet; retry in `doc_surfaces_asked_told`.
-      ds.focus_asked = true
-      doc_surfaces_asked.push(id)
-    }
+    return
+  }
+  // (kept asked: in a part not in use, or still being attached to the tree)
+  ds.focus_asked = !tree.holds(tree.root().id(), id) || (tree.presses_here(id) && !tree.in_use(id))
+  if ds.focus_asked {
+    doc_surfaces_asked.push(id)
   }
 }
 
@@ -687,33 +677,26 @@ fn doc_surfaces_asked_told() -> Unit {
 }
 
 ///|
-/// Give keyboard & IME focus to this document surface (or queue until mounted / in_use).
+/// Give keyboard & IME focus to this document surface (or queue until mounted / in_use). While its window is being
+/// built or windows are being switched, once the window is ready: the last asked for in it is given.
 pub fn DocSurface::focus(self : DocSurface) -> Unit {
   match (self.surface_node, self.tree) {
-    (Some(id), Some(tr)) =>
-    in_tree_window(tr, fn() {
-      if tree_doc_surfaces.contains(id) {
-        doc_surface_focus_node(id)
-      } else {
-        self.focus_asked = true
-      }
-    })
+    (Some(id), Some(tr)) => focus_ask(tr, id, fn() { doc_surface_focus_node(id) })
     _ => self.focus_asked = true
   }
 }
 
 ///|
-/// Release keyboard & IME focus if currently held by this document surface.
+/// Release keyboard & IME focus if currently held by this document surface, or asked for it and not given yet. Where the
+/// focus is elsewhere, or asked for elsewhere, it stays so.
 pub fn DocSurface::blur(self : DocSurface) -> Unit {
   self.focus_asked = false
   match (self.surface_node, self.tree) {
     (Some(id), Some(tr)) =>
-    in_tree_window(tr, fn() {
+    focus_let_go(tr, Some(id), fn() {
       doc_surface_ask_drop(id)
-      let c = g()
-      let said = tree_said_id(id)
-      if c.focus == said {
-        c.focus_moved(0, visible=false)
+      if g().focus == tree_said_id(id) {
+        g().focus_moved(0, visible=false)
       }
     })
     _ => ()
@@ -1135,7 +1118,8 @@ pub fn doc_surface(
     })
   })
   if surface.focus_asked {
-    in_tree_window(v.tree, fn() { doc_surface_focus_node(id) })
+    surface.focus_asked = false
+    surface.focus()
   }
   v
 }

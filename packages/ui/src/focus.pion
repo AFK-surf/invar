@@ -737,7 +737,14 @@ fn Ctx::focus_moved(self : Ctx, id : Int, visible? : Bool, returned? : Bool, lay
   let returned = returned.unwrap_or(false)
 
   let was = self.focus
-  if id != 0 && !tab_before.v.is_empty() { tab_before.v = [] }
+  if id != 0 {
+    if !tab_before.v.is_empty() { tab_before.v = [] }
+    // (come to something: what was asked for before it waits no more)
+    match view_app.v {
+      Some(tree) => focus_waits_drop(tree)
+      Option::None => ()
+    }
+  }
   self.set_focus_id(id, returned)
   pending_focus_field.v = Option::None
   self.focus_returned = returned && id != 0

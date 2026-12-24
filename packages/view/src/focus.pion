@@ -368,7 +368,8 @@ pub fn Tree::on_focus_asked(self : Tree, f : (NodeId, Bool) -> Unit) -> Unit {
 ///|
 /// The focus asked for by it (a menu's row the menu's keys or the pointer come to), shown or not as `visible`
 /// says: what hosts the tree moves its own focus there (Tree::on_focus_asked), the tree told back; where nothing
-/// hosts it, the tree's alone (Tree::focus_to). Whether it has it then.
+/// hosts it, the tree's alone (Tree::focus_to). Whether it has it as this returns: not a node whose window is not ready
+/// to give it yet (windows being switched), though the host may give it once that is over.
 pub fn View::ask_focus(self : View, visible? : Bool) -> Bool {
   let visible = visible.unwrap_or(false)
 

@@ -1,0 +1,150 @@
+// The keyboard's focus asked for a node whose window is not ready to give it: its tree still being built (not yet wired
+// nor view_app), or windows being switched (the globals no one window's). The last asked of each tree is kept and given
+// once, as the tree is up (focus_waits_told) or the switch is over (window_waits_told), or dropped: its tree let go of
+// (its window closed, whatever was opened since under its number), the node gone or still not able to take the focus, let
+// go of again meanwhile, or the focus come to something else. One let go of in the middle of a switch waits the same way,
+// done before what is asked of its tree is given, or dropped as the focus comes to anything meanwhile.
+// So any order of asking and letting go comes out as it would in a window that is up: let go of what another node of the
+// tree was asked for in place of, that one is still given; let go of what has no focus and waits for none, nothing.
+
+import "view"
+
+struct FocusWait {
+  tree : view::Tree
+  id : view::NodeId
+  /// What of the tree had the focus as it was asked: another by the time it is given, that one's since.
+  held : Option[view::NodeId]
+  /// Whether it is let go of, not asked for.
+  off : Bool
+  /// Gives it where it can take it (or lets it go where it has it), in the window of its tree.
+  give : () -> Unit
+}
+
+fn focus_waits_keep(keep : (FocusWait) -> Bool) -> Unit {
+  let kept : Array[FocusWait] = []
+  for w in focus_waits {
+    if keep(w) { kept.push(w) }
+  }
+  focus_waits.clear()
+  focus_waits.extend(kept)
+  // (none left: nothing owed either, whatever was to tell them, a reset's app_afters included)
+  if focus_waits.is_empty() {
+    focus_waits_owed.v = false
+  }
+}
+
+/// Node `id` of `tree` given the focus by `give` once its window is ready; or, `off`, let go of by it. Kept of each tree:
+/// the last asked for, and the other nodes let go of before or after it. Once ready, those are let go of first, then the
+/// one asked for is given:
+/// - ask B, let go of A: A let go of, B given. Letting go is only ever of its own node.
+/// - ask B, let go of A, ask C: A let go of, C given. C is in place of B for good, C not able to take it included.
+/// - ask B, let go of B: B is not given, and what had the focus keeps it, B never having had it.
+fn focus_wait(tree : view::Tree, id : view::NodeId, give : () -> Unit, off~ : Bool = false) -> Unit {
+  focus_waits_keep(fn(w) { w.tree.alive() > 0 && (!physical_equal(w.tree, tree) || (w.id != id && (off || w.off))) })
+  focus_waits.push(FocusWait::{ tree, id, held: tree.focused_now().0, off, give })
+  if window_switching.v {
+    focus_waits_owed.v = true
+  }
+}
+
+/// Window tree `t` let go of, and what waited of it with it.
+fn dispose_window_tree(t : view::Tree) -> Unit {
+  t.dispose()
+  focus_waits_trim()
+}
+
+/// What waits of a tree let go of, forgotten.
+fn focus_waits_trim() -> Unit {
+  if !focus_waits.is_empty() {
+    focus_waits_keep(fn(w) { w.tree.alive() > 0 })
+  }
+}
+
+/// Nothing asked of `tree` waits any more.
+fn focus_waits_drop(tree : view::Tree) -> Unit {
+  if !focus_waits.is_empty() {
+    focus_waits_keep(fn(w) { !physical_equal(w.tree, tree) })
+  }
+}
+
+/// Whether no window holds `tree` yet: being built, or built and not wired.
+fn focus_unwired(tree : view::Tree) -> Bool {
+  tree.alive() > 0 && window_of_tree(tree) is Option::None && !(view_app.v is Some(t) && physical_equal(t, tree))
+}
+
+/// The one way in of all that asks for the focus, for node `id` of `tree`, `give` giving it in the tree's window where
+/// it can take it: of a tree no window holds yet, the tree's own focus at once where it can take it, else waiting; in
+/// the middle of a switch, waiting; else now. Who asks looks at none of these.
+fn focus_ask(tree : view::Tree, id : view::NodeId, give : () -> Unit, visible~ : Bool = false) -> Unit {
+  if focus_unwired(tree) {
+    if tree.focus_to(Some(id), visible~) {
+      focus_waits_drop(tree)
+    } else {
+      focus_wait(tree, id, give)
+    }
+  } else if window_switching.v {
+    focus_wait(tree, id, give)
+  } else {
+    in_tree_wired(tree, give)
+  }
+}
+
+/// The one way in of all that lets go of the focus, for node `id` of `tree` (none: whichever has it), `go` letting go of
+/// it in the tree's window: as focus_ask, and what waited for it does no more.
+fn focus_let_go(tree : view::Tree, id : Option[view::NodeId], go : () -> Unit) -> Unit {
+  focus_waits_keep(fn(w) { !physical_equal(w.tree, tree) || id is Some(n) && w.id != n })
+  if focus_unwired(tree) {
+    if id is Option::None || tree.focused_now().0 == id {
+      let _ = tree.focus_to(Option::None)
+    }
+    in_tree_wired(tree, go)
+  } else if window_switching.v {
+    focus_wait(tree, id.unwrap_or(tree.root().id()), go, off=true)
+  } else {
+    in_tree_wired(tree, go)
+  }
+}
+
+/// The focus asked for what no node of a tree holds yet, which asks again (focus_ask) as one comes to: `f`, what the
+/// window in place makes of it meanwhile, but in the middle of a switch, no one window in place.
+fn focus_ask_unheld(f : () -> Unit) -> Unit {
+  if !window_switching.v {
+    f()
+  }
+}
+
+/// `tree` is up, in its window in place: what waits of it given, or dropped, what is let go of first.
+fn focus_waits_told(tree : view::Tree) -> Unit {
+  let mine : Array[FocusWait] = []
+  for w in focus_waits {
+    if physical_equal(w.tree, tree) { mine.push(w) }
+  }
+  focus_waits_drop(tree)
+  for w in mine {
+    if w.off && tree.lives(w.id) {
+      (w.give)()
+    }
+  }
+  for w in mine {
+    let now = tree.focused_now().0
+    if !w.off && tree.lives(w.id) && (now is Option::None || now == w.held) {
+      (w.give)()
+    }
+  }
+}
+
+/// Windows are no longer being switched: each that waits given in its own window; one of a tree not up yet left for that.
+fn focus_waits_all_told() -> Unit {
+  let asked = focus_waits.copy()
+  for w in asked {
+    match window_of_tree(w.tree) {
+      Some(_) => in_tree_window(w.tree, fn() {
+        if view_app.v is Some(t) && physical_equal(t, w.tree) {
+          focus_waits_told(w.tree)
+        }
+      })
+      Option::None => ()
+    }
+  }
+  focus_waits_trim()
+}

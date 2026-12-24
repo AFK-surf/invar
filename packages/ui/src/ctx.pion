@@ -179,6 +179,8 @@ pub struct EditorState {
   priv mut built_key : String
   priv mut built_id : Int
   priv mut tree_node : Option[view::NodeId]
+  // (the tree that node is of)
+  priv mut tree_in : Option[view::Tree]
   priv mut focus_asked : Bool
   priv mut placed_x : Double
   priv mut placed_y : Double

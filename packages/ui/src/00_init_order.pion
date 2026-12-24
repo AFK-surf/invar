@@ -3755,6 +3755,13 @@ let frame_depth : signals::Ref[Int] = signals::ref_new(0)
 // only while it is this one (in_tree_wired); one let go of by its window, closing but not yet disposed, never
 let building_tree : signals::Ref[Option[(Int, Int)]] = signals::ref_new(None)
 
+// invar-process-global: the focus asked for before its window is ready, the last of each tree (focus_waits.pion)
+let focus_waits : Array[FocusWait] = []
+
+// invar-process-global: whether one was asked in the middle of a switch between windows, to be told once it is over
+// (window_waits_told)
+let focus_waits_owed : signals::Ref[Bool] = signals::ref_new(false)
+
 // invar-process-global: how many windows' frames are being drawn now (on_frame_body, from frame_running set to its
 // clearing), whichever window is in place: what is told while one is (a window beside it in place in its frame) waits
 // for it (frame_drawing_any); its afters, as its tail runs, not
