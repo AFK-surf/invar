@@ -15,6 +15,16 @@ import "hostapi"
 // moved to 00_init_order.pion: window_key_handler
 
 ///|
+/// `f(code, mods)` is asked about the window's keys before anything in it, a native web page with the keyboard included:
+/// `true` takes the key, and the page hears nothing of it; `false` leaves it as it would have been. Asked once for a
+/// press (a held key's repeats each are one).
+///
+/// Before a page it is asked about shortcuts alone, typing being the page's:
+///
+/// - macOS: any key with ⌘ or ⌃, else Escape, the arrows, Home, End, Page Up, Page Down and F1 to F12. Not the system's
+///   (⌘Q, ⌘H, ⌥⌘H, ⌘M, ⌃⌘F, ⌘`), and while an input method composes only ⌘ with a character.
+/// - Windows: WebView2's accelerator keys: with Ctrl or Alt a character, an arrow, Enter or Escape; else an arrow or Escape.
+/// - Elsewhere (iOS, Android, Linux), and on macOS embedded in another app's window: not asked while a page has it.
 pub fn set_window_key_handler(f : (Int, Int) -> Bool) -> Unit {
   window_key_handler.v = Some(f)
 }

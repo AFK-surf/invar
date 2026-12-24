@@ -588,6 +588,26 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
+    build_one mac_page_keys_test "$OUT_DIR/mac_page_keys_test" \
+      cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/mac_page_keys_test.m \
+      -framework Cocoa -framework WebKit -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
+      -o "$OUT_DIR/mac_page_keys_test"
+    if [ "$BUILD_ONLY" = "1" ]; then
+      run_t "$OUT_DIR/mac_page_keys_test"
+    else
+      pk_out="$(run_t "$OUT_DIR/mac_page_keys_test")" || { printf '%s\n' "$pk_out"; exit 1; }
+      printf '%s\n' "$pk_out"
+      if ! printf '%s\n' "$pk_out" | grep -Fxq "mac_page_keys_test: OK" 7<&- 8<&-; then
+        echo "ERROR: mac_page_keys_test exited 0 without printing 'mac_page_keys_test: OK'" >&2
+        exit 1
+      fi
+    fi
+  ) > "$TEST_LOG_DIR/mac-page-keys.log" 2>&1 &
+  PID_MAC_PAGE_KEYS=$!
+
+  (
+    set -euo pipefail
     build_one mac_updater_test "$OUT_DIR/mac_updater_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_updater_test.m \
@@ -941,6 +961,7 @@ PY
   wait "$PID_MAC_TRAY_PANEL" || AN_FAIL=1
   wait "$PID_MAC_BEFORE_QUIT" || AN_FAIL=1
   wait "$PID_MAC_LINK_WATCHDOG" || AN_FAIL=1
+  wait "$PID_MAC_PAGE_KEYS" || AN_FAIL=1
   wait "$PID_MAC_BACKDROP_WARP" || AN_FAIL=1
   wait "$PID_APPLE_SHARE_PICK" || AN_FAIL=1
   wait "$PID_APPLE_MIDI" || AN_FAIL=1
@@ -954,7 +975,7 @@ PY
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-color-gamut.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
-    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
+    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-page-keys.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
   BUILD_LOGS=("$TEST_LOG_DIR"/*.log)
   if [ -d "$OUT_DIR/cc-logs" ]; then BUILD_LOGS+=("$OUT_DIR"/cc-logs/*.log); fi
   echo "==> Native targets: $(cat "${BUILD_LOGS[@]}" | grep -c '^  REBUILD ' || true) rebuilt," \
