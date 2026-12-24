@@ -47,6 +47,7 @@
 #include "win_closing.h"
 #include "late_event.h"
 #include "non_mod_keys.h"
+#include "win_key_physical.h"  // the keys as the keyboard has them, for a key catcher that asks
 #include "win_embed_key.h"
 #include "win_system_tip.h"
 #include "win_quit.h"
@@ -156,6 +157,7 @@ typedef struct WinSlot {
   // @hostapi.ime_owed): ime_active may be out of date till then (frame_before_key)
   int ime_owed;
   int key_catching;
+  WinPhys phys;  // …the keys as the keyboard has them, where that catcher asks for them (win_key_physical.h)
   // Physical VK -> exact framework key code dispatched to mb_cb.key on key-down (paired for MB_OUTSIDE_KEY_UP).
   struct {
     uint16_t vk;
@@ -621,6 +623,7 @@ void mb_host_set_window_zoom(double zoom) {
   if (zoom > 0) ws->window_content_zoom = zoom;
 }
 void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
+void mb_host_set_key_physical(mb_key_physical_fn f) { key_physical = f; }
 void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
 int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods) {
   if (!window_key || wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slot_live(&win_slots[wid]))) return 0;
@@ -647,7 +650,7 @@ enum { WM_MB_DRAG = WM_APP + 6, WM_MB_POSTED = WM_APP + 7, WM_MB_STREAMED = WM_A
        WM_MB_CAUGHT_KEY_UP = WM_APP + 13,
        WM_MB_RESIZE_PACE = WM_APP + 14,
        WM_MB_OCC_CHECK = WM_APP + 16, WM_MB_PANEL_SYNC = WM_APP + 17,
-       WM_MB_PRESENTED = WM_APP + 18 };  // (win_life.h has 1 to 5 and 15, win.h 4)
+       WM_MB_PRESENTED = WM_APP + 18, WM_MB_CAUGHT_PHYS = WM_APP + 19 };  // (win_life.h has 1 to 5 and 15, win.h 4)
 #define WM_MB_CAUGHT_KEY_UP WM_MB_CAUGHT_KEY_UP
 static void mb_app_picked(void);  // a pick read on its thread: the app told between frames (WM_MB_PICKED)
 static int frames_drawn;
@@ -1776,11 +1779,21 @@ static int keys_catching(HWND h) {
   int k = win_of(h);
   return k >= 0 && win_slots[k].key_catching;
 }
-static void keys_set_catching(int on) { ws->key_catching = on != 0; }
+static void keys_set_catching(int on) {
+  ws->key_catching = (on & ~MB_KEY_CATCH_PHYSICAL) != 0;
+  ws->phys.on = (on & MB_KEY_CATCH_PHYSICAL) != 0;
+  // (the app let go of what its catcher held as the keyboard left it)
+  if (!ws->phys.on) win_phys_clear(&ws->phys, ws->h);
+}
+static int keys_physical(HWND h) {
+  int k = win_of(h);
+  return k >= 0 && win_slots[k].phys.on;
+}
 #define KEYS_OURS(h) (win_of(h) >= 0)
 #define KEYS_TYPING(h) keys_typing(h)
 #define KEYS_CATCHING(h) keys_catching(h)
 #define KEYS_SET_CATCHING(on) keys_set_catching(on)
+#define KEYS_PHYSICAL(h) keys_physical(h)
 // (its frame the window in place's, as a test of it has its one)
 #define want_frame ws->want_frame
 #include "win_device.h"
@@ -1966,6 +1979,7 @@ static int win_held_drain(WinSlot *w, int32_t codes[32]) {
 }
 
 static void win_held_release_all(void) {
+  win_phys_all_up(&ws->phys, win_active, ws->h);
   int32_t codes[32];
   int n = win_held_drain(ws, codes);
   if (outside_cb) {
@@ -2076,6 +2090,9 @@ static void key_down(WPARAM vk) {
 }
 
 // Return whether the window procedure should consume the message.
+static void win_phys_key_message(HWND h, WPARAM wp, LPARAM lp, int down) {
+  win_phys_message(&ws->phys, win_active, h, wp, lp, down, ws->phys.on && ws->ime_active, mods_told(), ws->marked_len > 0);
+}
 static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
   if (!is_sys) {
     // (INVAR_FG_TRACE: a key at this window's procedure, its virtual key only where it is on a short list of keys
@@ -2088,6 +2105,7 @@ static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
     }
     frame_before_key();
   }
+  win_phys_key_message(h, wp, lp, 1);
   int is_mod = win_key_event_is_modifier(h, wp, lp);
   if (!is_mod) {
     mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
@@ -2133,6 +2151,7 @@ static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
 }
 
 static int win_dispatch_vk_up(WPARAM wp, LPARAM lp, int is_sys) {
+  win_phys_key_message(ws->h, wp, lp, 0);
   mb_non_mod_keys_up(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
   if (outside_cb && wp == VK_SPACE) outside_cb(MB_OUTSIDE_SPACE, 0, 0);
   if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) {
@@ -3250,6 +3269,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (h == hwnd) place_keep();
       return 0;
     case WM_TIMER:
+      if (wp == MB_PHYS_CTRL_TIMER_ID) {
+        win_phys_ctrl_due(&ws->phys, win_active, h, mods_told(), ws->marked_len > 0);
+        return 0;
+      }
       if (wp == MB_SECRET_OFF_TIMER_ID) {
         if (secret_off_pending) secret_off(0);
         return 0;
@@ -3490,6 +3513,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_MB_CAUGHT_KEY:
       if (catch_canvas()) mb_cb.key(win_active, (int32_t)wp, (int32_t)lp);
+      return 0;
+    // (a key the hook kept from the shell, as its message would have been, the modifiers held then in its repeat count)
+    case WM_MB_CAUGHT_PHYS:
+      win_phys_message(&ws->phys, win_active, h, wp, lp, !(lp & (1L << 31)), ws->phys.on && catch_canvas(),
+                       (int32_t)(lp & 0xF), ws->marked_len > 0);
       return 0;
     case WM_MB_CAUGHT_KEY_UP:
       if (outside_cb && wp) outside_cb(MB_OUTSIDE_KEY_UP, (int32_t)wp, (int32_t)lp);

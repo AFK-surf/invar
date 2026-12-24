@@ -1506,4 +1506,118 @@ function bubble(type, el, init = {}) {
   win.setTimeout = wasTimeout;
 }
 
-console.log("test-host-ime: OK (17 cases)");
+// 18. A key catcher that asks for the keys as the keyboard has them (H.setKeyPhysical, key_catch_mode's 4): each key down
+//     and up before what the app is told anyway, which stays the same; a Mac's ⌘ lets go of what it held; Windows' AltGr
+//     without its Ctrl; nothing for a page's own field, nor where the catcher does not ask.
+{
+  const said = [], timers = [];
+  const { setTimeout, clearTimeout } = win, platform = win.navigator.platform, onAskKey = H.onAskKey;
+  win.setTimeout = (f) => timers.push(f);
+  win.clearTimeout = (id) => { timers[id - 1] = null; };
+  const run = () => { for (const f of timers.splice(0)) f?.(); };
+  H.setKeyPhysical((flags, location, keyCode, mods, code, key) => said.push(flags & 8 ? "all-up" :
+    `${flags & 1 ? "+" : "-"}${code}@${location}:${key}/${mods}#${keyCode}${flags & 2 ? " again" : ""}${flags & 4 ? " composing" : ""}${flags & 16 ? " made-up" : ""}`));
+  H.setOutside((kind, id, state) => { if (kind === 19) said.push(`up ${id}/${state}`); });
+  H.onAskKey = (code, mods) => { if (code) said.push(`key ${code}/${mods}`); };
+  const lit = new Set();
+  const key = (down, code, key, keyCode, more = {}) => {
+    const init = { code, key, keyCode, location: 0, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false,
+      target: ta, getModifierState: (m) => lit.has(m), ...more };
+    win.dispatch(down ? "keydown" : "keyup", init);
+    if (down && init.target === ta) ta.dispatch("keydown", init);
+  };
+  const want = (list, why) => { assert.deepEqual(said.splice(0), list, why); };
+  const shift = { shiftKey: true }, meta = { metaKey: true }, ctrl = { ctrlKey: true };
+  H.imeAction(0);
+  H.setIme(true, 10, 20, 100, 24, "", 0, 0);
+  const ta = doc.getElementById("ime");  // (the input method field now: a new one takes its place as it lets go)
+  const some = () => {
+    key(true, "ArrowRight", "ArrowRight", 39);
+    key(true, "ArrowRight", "ArrowRight", 39, { repeat: true });
+    key(false, "ArrowRight", "ArrowRight", 39);
+    key(true, "KeyC", "c", 67, ctrl);
+    key(false, "KeyC", "c", 67, ctrl);
+  };
+  win.dispatch("blur", {});  // (what the cases above left held)
+  said.length = 0;
+  H.keyCatch(1);
+  some();
+  const before = said.splice(0);
+  assert.deepEqual(before, ["key 4/0", "key 4/0", "up 4/0", "key 1099/2", "up 1099/2"]);
+  H.keyCatch(5);
+  some();
+  assert.deepEqual(said.filter((s) => /^(key|up)/.test(s)), before, "the app's own keys the same");
+  want(["+ArrowRight@0:ArrowRight/0#39", "key 4/0", "+ArrowRight@0:ArrowRight/0#39 again", "key 4/0", "-ArrowRight@0:ArrowRight/0#39",
+    "up 4/0", "+KeyC@0:c/2#67", "key 1099/2", "-KeyC@0:c/2#67", "up 1099/2"], "each before the app's own");
+  key(true, "ShiftLeft", "Shift", 16, { location: 1, ...shift });
+  key(true, "ShiftRight", "Shift", 16, { location: 2, ...shift });
+  key(false, "ShiftLeft", "Shift", 16, { location: 1, ...shift });
+  key(false, "ShiftRight", "Shift", 16, { location: 2 });
+  want(["+ShiftLeft@1:Shift/1#16", "+ShiftRight@2:Shift/1#16", "-ShiftLeft@1:Shift/1#16", "-ShiftRight@2:Shift/0#16"], "each Shift its own");
+  lit.add("NumLock").add("CapsLock");
+  key(true, "Numpad1", "1", 97, { location: 3 });
+  key(false, "Numpad1", "1", 97, { location: 3 });
+  lit.clear();
+  want(["+Numpad1@3:1/48#97", "-Numpad1@3:1/48#97"], "the pad's, the locks lit");
+  key(true, "KeyN", "Process", 229, { isComposing: true });
+  key(false, "KeyN", "n", 78, { isComposing: true });
+  want(["+KeyN@0:Process/0#229 composing", "-KeyN@0:n/0#78 composing"], "an input method's");
+  // ⌘ on a Mac: the keys held with it let go of as it is, the last first, a Shift still held not
+  key(true, "ShiftLeft", "Shift", 16, { location: 1, ...shift });
+  key(true, "MetaLeft", "Meta", 91, { location: 1, ...meta, ...shift });
+  key(true, "KeyK", "k", 75, { ...meta, ...shift });
+  key(true, "KeyJ", "j", 74, { ...meta, ...shift });
+  said.length = 0;
+  key(false, "MetaLeft", "Meta", 91, { location: 1, ...shift });
+  want(["-KeyJ@0:j/1#74 made-up", "-KeyK@0:k/1#75 made-up", "-MetaLeft@1:Meta/1#91", "up 1107/1", "up 1106/1"], "⌘ let go of");
+  // the window left
+  win.dispatch("blur", {});
+  key(false, "ShiftLeft", "Shift", 16, { location: 1 });
+  want(["all-up"], "the window left");
+  // PrintScreen, whose release alone a browser on Windows tells of: its press said with it; both told, once each
+  key(false, "PrintScreen", "PrintScreen", 44);
+  key(true, "PrintScreen", "PrintScreen", 44);
+  key(false, "PrintScreen", "PrintScreen", 44);
+  const print = ["+PrintScreen@0:PrintScreen/0#44", "-PrintScreen@0:PrintScreen/0#44"];
+  want([...print, ...print], "PrintScreen");
+  // Windows' AltGr: its own left Ctrl dropped; a person's told, a moment later or with the next key
+  win.navigator.platform = "Win32";
+  key(true, "ControlLeft", "Control", 17, { location: 1, ...ctrl });
+  lit.add("AltGraph");
+  key(true, "AltRight", "AltGraph", 18, { location: 2 });
+  key(true, "KeyQ", "@", 81);
+  key(false, "KeyQ", "@", 81);
+  key(false, "ControlLeft", "Control", 17, { location: 1 });
+  lit.clear();
+  key(false, "AltRight", "AltGraph", 18, { location: 2 });
+  run();
+  want(["+AltRight@2:AltGraph/0#18", "+KeyQ@0:@/0#81", "-KeyQ@0:@/0#81", "-AltRight@2:AltGraph/0#18"], "AltGr");
+  key(true, "ControlLeft", "Control", 17, { location: 1, ...ctrl });
+  want([], "kept back");
+  run();
+  want(["+ControlLeft@1:Control/2#17"], "a Ctrl alone");
+  key(false, "ControlLeft", "Control", 17, { location: 1 });
+  key(true, "ControlLeft", "Control", 17, { location: 1, ...ctrl });
+  key(false, "ControlLeft", "Control", 17, { location: 1 });
+  run();
+  want(["-ControlLeft@1:Control/0#17", "+ControlLeft@1:Control/2#17", "-ControlLeft@1:Control/0#17"], "a quick one");
+  win.navigator.platform = platform;
+  // a page's own field, a field of the app's, a catcher that does not ask
+  const own = doc.createElement("input");
+  key(true, "KeyA", "a", 65, { target: own });
+  key(false, "KeyA", "a", 65, { target: own });
+  H.keyCatch(1);
+  key(true, "KeyA", "a", 65);
+  key(false, "KeyA", "a", 65);
+  H.keyCatch(0);
+  key(true, "KeyA", "a", 65);
+  key(false, "KeyA", "a", 65);
+  want([], "nobody asks");
+  H.setKeyPhysical(null);
+  H.setOutside(null);
+  H.onAskKey = onAskKey;
+  H.setIme(false, 0, 0, 0, 0, "", 0, 0);
+  Object.assign(win, { setTimeout, clearTimeout });
+}
+
+console.log("test-host-ime: OK (18 cases)");

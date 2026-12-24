@@ -4753,6 +4753,7 @@ fn FakeHost::dv_copy_shown(self : FakeHost) -> Int {
 ///|
 fn FakeHost::dv_key_catch(self : FakeHost, on : Int) -> Unit {
   self.dev.key_catch = on != 0
+  self.dev.key_catch_physical = (on & hostapi::key_catch_physical) != 0
 }
 
 ///|

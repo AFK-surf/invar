@@ -20517,7 +20517,73 @@ void main() {
     nonModKeysByWin.set(wid, physNonModKeys);
     const heldKeys = new Map();
     const modifierKey = (e) => { if (modifiers.has(e.key)) tellModifiers(modsOf(e), true); };
+    // The keys as the keyboard has them, told a key catcher that asks for them (H.setKeyPhysical, hostapi's
+    // set_key_physical: its flags 1 down, 2 a repeat, 4 composing, 8 all let go of, 16 made up) before anything is made
+    // of them; and those told down.
+    const physTold = new Map();
+    const physTell = (flags, k) => keyPhysical?.(flags, k.location, k.keyCode, k.mods, k.code, k.key);
+    const physOf = (e) => ({
+      location: e.location | 0, keyCode: e.keyCode | 0, code: e.code || '', key: e.key || 'Unidentified',
+      mods: modsOf(e) | (e.getModifierState?.('CapsLock') ? 16 : 0) | (e.getModifierState?.('NumLock') ? 32 : 0),
+    });
+    const physComposing = (e) => (e.isComposing || e.keyCode === 229 ? 4 : 0);
+    // AltGr on Windows comes as a left Ctrl of the system's own, then the right Alt: a left Ctrl there waits for the key after
+    // it, or a moment, and is dropped where that is AltGr.
+    let physCtrl = null;
+    const physCtrlDue = () => {
+      if (!physCtrl) return;
+      const { k, flags, timer } = physCtrl;
+      physCtrl = null;
+      win.clearTimeout(timer);
+      if (!catchingPhysical || !imeActive) return;
+      physTold.set(k.code, k);
+      physTell(flags, k);
+    };
+    const physDown = (e) => {
+      if (!catchingPhysical || !imeActive || !isImeEl(e.target)) return;
+      const k = physOf(e), flags = 1 | (e.repeat ? 2 : 0) | physComposing(e);
+      if (physCtrl) {
+        if (k.code === 'ControlLeft') return;
+        if (k.code === 'AltRight' && (k.key === 'AltGraph' || e.getModifierState?.('AltGraph'))) {
+          win.clearTimeout(physCtrl.timer);
+          physCtrl = null;
+        } else physCtrlDue();
+      }
+      if (k.code === 'ControlLeft' && !physTold.has(k.code) && /win/i.test(navigator.userAgentData?.platform || navigator.platform || '')) {
+        if (e.getModifierState?.('AltGraph')) return;
+        physCtrl = { k, flags, timer: win.setTimeout(() => inWin(wid, physCtrlDue), 50) };
+        return;
+      }
+      physTold.set(k.code || k.key, k);
+      physTell(flags, k);
+    };
+    const physUp = (e) => {
+      physCtrlDue();
+      const k = physOf(e);
+      if (!physTold.delete(k.code || k.key)) {
+        // (PrintScreen: a browser on Windows tells of its release alone)
+        if (k.code !== 'PrintScreen' || !catchingPhysical || !imeActive || !isImeEl(e.target)) return;
+        physTell(1, k);
+      }
+      // A Mac's browsers tell of no key let go of while ⌘ is held, and nothing says which still are: with ⌘ all are.
+      if (e.key === 'Meta' && keysCmd() === 8) {
+        for (const [at, held] of [...physTold].reverse()) {
+          if (nonModExcludedCodes.has(held.code) || nonModExcludedKeys.has(held.key)) continue;
+          physTold.delete(at);
+          physTell(16, { ...held, mods: k.mods });
+        }
+      }
+      physTell(physComposing(e), k);
+    };
+    const physAllUp = () => {
+      if (physCtrl) win.clearTimeout(physCtrl.timer);
+      physCtrl = null;
+      if (!physTold.size) return;
+      physTold.clear();
+      physTell(8, { location: 0, keyCode: 0, mods: 0, code: '', key: '' });
+    };
     onInput(win, 'keydown', (e) => {
+      physDown(e);
       if ((e.key === 'Meta' || e.key === 'OS') && keysCmd() === 8) {
         // On macOS browsers, pressing Meta suppresses keyup even for keys pressed before Meta went down.
         for (const entry of physNonModKeys.values()) entry.meta = true;
@@ -20531,7 +20597,7 @@ void main() {
       }
       modifierKey(e);
     }, true);
-    onInput(win, 'keyup', modifierKey, true);
+    onInput(win, 'keyup', (e) => { physUp(e); modifierKey(e); }, true);
     const tellSpace = (held) => outside?.(OUTSIDE_SPACE, 0, held ? 1 : 0);
     // Physical key (e.code || e.key) -> { code, meta } dispatched to cb.key on keydown.
     // Paired so keyup never leaks IME composition, DOM inputs, or browser shortcuts, and always matches keydown's code.
@@ -20560,6 +20626,7 @@ void main() {
     };
     const resetKeys = () => {
       physNonModKeys.clear();
+      physAllUp();
       tellSpace(false);
       if (heldKeys.size) {
         const pending = [...heldKeys.values()];
@@ -24330,8 +24397,10 @@ void main() {
   // A key catcher's focus (keyCatch: the textarea's keys, above); the soft keyboard's height (keyboardOver); the
   // clipboard read and written where the page may (navigator.clipboard: a picture of another kind made a PNG through a
   // canvas; refused or absent, read as empty); the screen kept on (a wake lock); no haptics.
-  let catching = false;
-  H.keyCatch = (on) => { catching = !!on; };
+  let catching = false, catchingPhysical = false, keyPhysical = null;
+  // (`mode`: hostapi's key_catch_mode, its 4 the keys as the keyboard has them too)
+  H.keyCatch = (mode) => { catching = (mode & ~4) !== 0; catchingPhysical = (mode & 4) !== 0; };
+  H.setKeyPhysical = (f) => { keyPhysical = f; };
   // How far the soft keyboard reaches over the canvas's foot, in points. A phone's browser puts it over the page and
   // leaves the page's size alone (Safari always, Chrome since 108): only the visual viewport ends above it. None while
   // the page is pinched in (less of it shown, with no keyboard), nor for less than a point (a browser zoomed to a

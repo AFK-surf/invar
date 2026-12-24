@@ -6,13 +6,16 @@
 #define _WIN32_WINNT 0x0A00
 #endif
 #include <windows.h>
+#include <imm.h>
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "imm32.lib")
 #endif
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "win_altgr.h"
 #include "win_key_codes.h"
+#include "win_key_physical.h"
 
 static int failed;
 #define CHECK(c)                                                       \
@@ -121,6 +124,15 @@ static void chars(void) {
   CHECK(mb_win_typed_char(pair, 2) == 0x1F600);
   CHECK(mb_win_typed_char(pair, 1) == 0);
   CHECK(mb_win_typed_char(half, 1) == 0);
+}
+
+// A key message's place: Chromium's scan codes, and the few Windows says another way.
+static void places(void) {
+  static const struct { uint32_t scan; int extended; int32_t place; } of[] = {
+      {0x1E, 0, 0x1E},   {0x1C, 1, 0xE01C}, {0x1D, 1, 0xE01D}, {0x36, 0, 0x36}, {0x36, 1, 0x36},
+      {0x37, 1, 0xE037}, {0x54, 0, 0xE037}, {0x45, 0, 0x45},   {0x46, 1, 0x45}, {0x45, 1, 0xE045}, {0, 0, -1}, {0, 1, -1}};
+  for (size_t i = 0; i < sizeof of / sizeof of[0]; i++)
+    CHECK(mb_win_phys_scan(1u | of[i].scan << 16 | (of[i].extended ? 1u << 24 : 0)) == of[i].place);
 }
 
 static void told(void) {
@@ -328,10 +340,140 @@ static void sent(HKL cz, HKL pl, HKL de, HKL us) {
   DestroyWindow(h);
   printf("win_altgr_test: keys through the system tested\n");
 }
+
+// ---- the keys as the keyboard has them (win_key_physical.h) ----
+
+// `+` down, `-` up, the place, `/` the modifiers, `:` what it types, `=` what it types with nothing held, `r` a repeat;
+// `^` before a dead key's, `G` AltGr's
+static char phys_said[512];
+static WinPhys phys;
+static WPARAM phys_char;  // the last character the system made
+
+static void phys_cb(int32_t wid, int32_t flags, int32_t scan, int32_t native, int32_t mods, int32_t plain, int32_t ch) {
+  CHECK(wid == 7 && (flags & 0xF00) == MB_KEY_PHYS_WINDOWS && native > 0);
+  char at[64], *p = at;
+  p += snprintf(p, 40, "%s%c%X/%d", phys_said[0] ? " " : "", flags & MB_KEY_PHYS_DOWN ? '+' : '-', (unsigned)scan, (int)(mods & 15));
+  if (ch == MB_KEY_PHYS_DEAD) *p++ = '^';
+  else if (ch == MB_KEY_PHYS_ALTGR) *p++ = 'G';
+  else if (ch) *p++ = ':', *p++ = (char)ch;
+  if (plain) *p++ = '=', *p++ = (char)plain;
+  if (flags & MB_KEY_PHYS_REPEAT) *p++ = 'r';
+  *p = 0;
+  if (strlen(phys_said) + strlen(at) < sizeof phys_said) memcpy(phys_said + strlen(phys_said), at, strlen(at) + 1);
+}
+static LRESULT CALLBACK phys_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  int down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN, up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+  if (down || up) {
+    ups_n += up;
+    win_phys_message(&phys, 7, h, wp, lp, down, phys.on, mb_win_mods_told_now(held()), 0);
+    return 0;
+  }
+  if (msg == WM_CHAR) phys_char = wp;
+  if (msg == WM_TIMER && wp == MB_PHYS_CTRL_TIMER_ID) {
+    win_phys_ctrl_due(&phys, 7, h, mb_win_mods_told_now(held()), 0);
+    return 0;
+  }
+  return DefWindowProcW(h, msg, wp, lp);
+}
+// (`scan` with 0xE000: extended)
+typedef struct { WORD vk, scan; int up; } Sent;
+static void phys_send(const Sent *keys, int n, int apart, const char *want, int line) {
+  phys_said[0] = 0;
+  int ups = 0;
+  ups_n = 0;
+  for (int i = 0; i < n; i++) {
+    INPUT in = {0};
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = keys[i].vk;
+    in.ki.wScan = (WORD)(keys[i].scan & 0xFF);
+    in.ki.dwFlags = (keys[i].up ? KEYEVENTF_KEYUP : 0) | ((keys[i].scan & 0xE000) ? KEYEVENTF_EXTENDEDKEY : 0);
+    CHECK(SendInput(1, &in, sizeof in) == 1);
+    ups += keys[i].up;
+    if (apart) pump(0);
+  }
+  pump(ups);
+  if (strcmp(phys_said, want)) {
+    fprintf(stderr, "FAIL %s:%d: \"%s\", not \"%s\"%s\n", __FILE__, line, phys_said, want, apart ? " (held a while)" : "");
+    failed = 1;
+  }
+}
+#define SENT(want, ...)                                                                                   \
+  do {                                                                                                    \
+    const Sent keys_[] = {__VA_ARGS__};                                                                   \
+    for (int apart_ = 0; apart_ < 2; apart_++) phys_send(keys_, (int)(sizeof keys_ / sizeof keys_[0]), apart_, want, __LINE__); \
+  } while (0)
+
+static void physical(HKL de, HKL us) {
+  WNDCLASSW wc = {0};
+  wc.lpfnWndProc = phys_proc;
+  wc.hInstance = GetModuleHandleW(NULL);
+  wc.lpszClassName = L"invar.phys.test";
+  RegisterClassW(&wc);
+  HWND h = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"phys", WS_POPUP | WS_VISIBLE, 10, 10, 80, 60, NULL, NULL, wc.hInstance, NULL);
+  SetForegroundWindow(h);
+  SetFocus(h);
+  if (!h || GetForegroundWindow() != h || GetFocus() != h) {
+    printf("win_altgr_test: physical keys NOT TESTED (its window is not in front)\n");
+    if (h) DestroyWindow(h);
+    return;
+  }
+  key_physical = phys_cb;
+  phys.on = 1;
+  if (de) {
+    ActivateKeyboardLayout(de, 0);
+    // AltGr: no Ctrl of the system's, nor Ctrl or Alt held
+    SENT("+E038/0G +10/0:@=q -10/0:@=q -E038/0G", {VK_RMENU, 0xE038, 0}, {'Q', 0x10, 0}, {'Q', 0x10, 1}, {VK_RMENU, 0xE038, 1});
+    // a left Ctrl of the person's, alone and with a key; the right one
+    SENT("+1D/2 -1D/0", {VK_LCONTROL, 0x1D, 0}, {VK_LCONTROL, 0x1D, 1});
+    SENT("+1D/2 +2E/2:c=c -2E/2:c=c -1D/0", {VK_LCONTROL, 0x1D, 0}, {'C', 0x2E, 0}, {'C', 0x2E, 1}, {VK_LCONTROL, 0x1D, 1});
+    SENT("+E01D/2 +2E/2:c=c -2E/2:c=c -E01D/0", {VK_RCONTROL, 0xE01D, 0}, {'C', 0x2E, 0}, {'C', 0x2E, 1}, {VK_RCONTROL, 0xE01D, 1});
+    // Z where a US keyboard has Y; a dead key, which leaves the one after it as it is
+    SENT("+15/0:z=z -15/0:z=z", {'Z', 0x15, 0}, {'Z', 0x15, 1});
+    SENT("+D/0^ -D/0^ +12/0:e=e -12/0:e=e", {VK_OEM_6, 0x0D, 0}, {VK_OEM_6, 0x0D, 1}, {'E', 0x12, 0}, {'E', 0x12, 1});
+    // (typed, the two still join)
+    CHECK(phys_char == 0xE9);
+    // a dead key made with Shift, and a key held before it let go of after it
+    SENT("+1E/0:a=a +2A/1 +D/1^ -D/1^ -2A/0 -1E/0:a=a +12/0:e=e -12/0:e=e", {'A', 0x1E, 0}, {VK_LSHIFT, 0x2A, 0},
+         {VK_OEM_6, 0x0D, 0}, {VK_OEM_6, 0x0D, 1}, {VK_LSHIFT, 0x2A, 1}, {'A', 0x1E, 1}, {'E', 0x12, 0}, {'E', 0x12, 1});
+    CHECK(phys_char == 0xE8);
+  }
+  if (us) {
+    ActivateKeyboardLayout(us, 0);
+    SENT("+1D/2 +E038/6 -E038/2 -1D/0", {VK_LCONTROL, 0x1D, 0}, {VK_RMENU, 0xE038, 0}, {VK_RMENU, 0xE038, 1}, {VK_LCONTROL, 0x1D, 1});
+    // both Shifts, each its own (the system lets go of one with the other's going: what is said of them is as they went)
+    SENT("+2A/1 +1E/1:A=a -1E/1:A=a -2A/0", {VK_LSHIFT, 0x2A, 0}, {'A', 0x1E, 0}, {'A', 0x1E, 1}, {VK_LSHIFT, 0x2A, 1});
+    // a repeat (seen one at a time: the system makes one message of those still waiting)
+    const Sent again[] = {{'A', 0x1E, 0}, {'A', 0x1E, 0}, {'A', 0x1E, 1}};
+    phys_send(again, 3, 1, "+1E/0:a=a +1E/0:a=ar -1E/0:a=a", __LINE__);
+    SENT("+36/1 -36/0", {VK_RSHIFT, 0x36, 0}, {VK_RSHIFT, 0x36, 1});
+    // the pad's 1, Num Lock on and off; an arrow and the pad's Enter
+    SENT("+4F/0:1=1 -4F/0:1=1", {VK_NUMPAD1, 0x4F, 0}, {VK_NUMPAD1, 0x4F, 1});
+    SENT("+4F/0 -4F/0", {VK_END, 0x4F, 0}, {VK_END, 0x4F, 1});
+    SENT("+E04F/0 -E04F/0 +E01C/0 -E01C/0", {VK_END, 0xE04F, 0}, {VK_END, 0xE04F, 1}, {VK_RETURN, 0xE01C, 0}, {VK_RETURN, 0xE01C, 1});
+    // let go of with the window: nothing of the real release; not asked: nothing
+    phys_said[0] = 0;
+    const WORD a[] = {'A'};
+    send_half(a, 1, 0);
+    pump(0);
+    CHECK(phys.told.count == 1);
+    win_phys_clear(&phys, h);
+    phys_said[0] = 0;
+    ups_n = 0;
+    send_half(a, 1, 1);
+    pump(1);
+    CHECK(!phys_said[0]);
+    phys.on = 0;
+    SENT("", {VK_LCONTROL, 0x1D, 0}, {'C', 0x2E, 0}, {'C', 0x2E, 1}, {VK_LCONTROL, 0x1D, 1});
+  }
+  key_physical = NULL;
+  DestroyWindow(h);
+  printf("win_altgr_test: physical keys tested\n");
+}
 #endif
 
 int main(void) {
   rules();
+  places();
   paste_html();
   codes();
   chars();
@@ -342,6 +484,7 @@ int main(void) {
   HKL us = layout(L"00000409", 0x0409);
   layouts(cz, pl, de, us);
   sent(cz, pl, de, us);
+  physical(de, us);
   ActivateKeyboardLayout(was, 0);
   if (cz && cz != was) UnloadKeyboardLayout(cz);
   if (pl && pl != was) UnloadKeyboardLayout(pl);

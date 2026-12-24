@@ -101,6 +101,8 @@ typedef struct WinSlot {
   MBNonModKeys phys_non_mod_keys;
   int ime_action;       // the kind of field taking the keys (hostapi ime_action_*, linux_device.h mb_host_ime_action)
   int key_catching;     // a key catcher's focus in this window (linux_device.h mb_host_key_catch)
+  int key_physical;     // …which asks for the keys as the keyboard has them (linux_key_physical.h), those told down
+  MBNonModKeys phys_told;
   double caret[4];  // x, y, w, h in points, from set_ime
   char *ime_words;  // the field's words (UTF-8) and its selection's ends in them, for the input method
   int ime_sel_a, ime_sel_b;
@@ -1120,7 +1122,10 @@ static int32_t linux_held_take(guint keycode) {
   return 0;
 }
 
+#include "linux_key_physical.h"
+
 static void linux_held_release_all(void) {
+  linux_phys_all_up();
   mb_non_mod_keys_clear(&ws->phys_non_mod_keys);
   if (!ws->held_key_count) return;
   int32_t codes[32];
@@ -1500,6 +1505,7 @@ static gboolean on_space_event(GtkEventControllerLegacy *controller, GdkEvent *e
   if (type != GDK_KEY_PRESS && type != GDK_KEY_RELEASE) return FALSE;
   int back = win_in(data);
   if (back < 0) return FALSE;
+  linux_phys_event(event, type == GDK_KEY_PRESS);
   guint keycode = gdk_key_event_get_keycode(event);
   if (type == GDK_KEY_RELEASE) {
     mb_non_mod_keys_up(&ws->phys_non_mod_keys, (uint32_t)keycode);
@@ -4434,6 +4440,7 @@ int32_t mb_host_system_dark(void) {
 
 void mb_host_set_window_zoom(double zoom) { (void)zoom; }
 void mb_host_set_window_key(mb_window_key_fn f) { (void)f; }
+void mb_host_set_key_physical(mb_key_physical_fn f) { key_physical = f; }
 void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
 
 // Words as the app sizes them (@hostapi.font_scale): the system's text scale (GNOME's "Large Text", its scaling

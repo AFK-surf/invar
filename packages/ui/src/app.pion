@@ -153,6 +153,9 @@ fn start_host_window(title : String) -> Unit {
     })
     if taken.v { 1 } else { 0 }
   })
+  hostapi::set_key_physical(fn(wid, flags, scan, native, mods, plain, ch, names) {
+    in_host_window_id(wid, fn() { on_key_physical(flags, scan, native, mods, plain, ch, names) })
+  })
   hostapi::set_pinch(fn(wid, phase, wx, wy, mag, mods) {
     host_pinch_window(wid, phase, wx, wy, mag, mods)
   })

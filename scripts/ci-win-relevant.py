@@ -110,6 +110,7 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_image.cpp",
     "packages/host/native/win_ime.h",
     "packages/host/native/win_key_codes.h",
+    "packages/host/native/win_key_physical.h",
     "packages/host/native/win_key_trace.h",
     "packages/host/native/win_keys.h",
     "packages/host/native/win_launch_queue.h",

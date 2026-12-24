@@ -96,6 +96,52 @@ test "a field keeps what it types, edits and composes with, and leaves the rest"
 }
 
 ///|
+test "a document keeps what it edits, moves and picks with and what its app's on_key took, each done once, and leaves the rest" {
+  for platform in [0, 3] {
+    for words in ["one two", ""] {
+      let log : Array[String] = []
+      let main = if platform == 0 { mod_cmd } else { mod_ctrl }
+      let (bold, undo, save) = (key_of_char('b'), key_of_char('z'), key_of_char('s'))
+      let h = TestDocHarness::new([("b0", words)])
+      let ds = DocSurface::new(h.make_model(on_key=fn(code, mods) {
+        h.keys_seen.push((code, mods))
+        mods == main && (code == bold || code == undo)
+      }))
+      let t = keys_left_window(platform, log, fn(root : view::View) {
+        root.box(fn(doc : view::View) -> Unit {
+          doc_surface(doc, ds) |> ignore
+          doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        })
+      })
+      t.draw()
+      ds.focus()
+      t.draw()
+      debug_assert(ds.focused(), "the document has the keys")
+      for k in [
+        (key_left, 0), (key_right, mod_shift_key), (key_up, 0), (key_down, 0), (key_home, 0), (key_end, 0),
+        (key_backspace, 0), (key_delete, 0), (key_enter, 0), (bold, main), (undo, main), (key_of_char('a'), main),
+        (key_of_char('c'), main), (key_of_char('x'), main), (key_of_char('v'), main), (key_of_char('q'), 0),
+      ] {
+        log.clear()
+        h.keys_seen.clear()
+        t.key(k.0, mods=k.1)
+        debug_assert(keys_left_of(log).is_empty(), "the document's on \{platform}, '\{words}': \{k.0}/\{k.1}: \{log.join(" ")}")
+        debug_assert(h.keys_seen.length() == 1, "its on_key asked once: \{k.0}/\{k.1}: \{h.keys_seen.length()}")
+      }
+      // (Backspace, Delete, and the cut where there was something picked)
+      let cuts = if words == "" { 0 } else { 1 }
+      debug_assert(h.deletes.length() == 2 + cuts && h.splits.v == 1, "each edit once: \{h.deletes.length()} \{h.splits.v}")
+      for k in [(save, main), (key_code_f1 + 10, 0), (key_escape, 0)] {
+        log.clear()
+        t.key(k.0, mods=k.1)
+        debug_assert(keys_left_of(log) == ["left:\{k.0}/\{k.1}"], "left on \{platform}: \{k.0}/\{k.1}: \{log.join(" ")}")
+      }
+      t.dispose()
+    }
+  }
+}
+
+///|
 test "a key catcher keeps all it is handed, and a remote screen every key" {
   for close in [false, true] {
     let log : Array[String] = []
