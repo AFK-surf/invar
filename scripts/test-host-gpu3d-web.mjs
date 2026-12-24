@@ -1613,6 +1613,34 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
       );
     });
 
+    // Preserve 3D rows when an uncleared 2D mesh touches only the top left.
+    {
+      const bands = depthSplitVerts.slice();
+      for (let i = 0; i < bands.length; i += 7) {
+        const x = bands[i];
+        bands[i] = bands[i + 1];
+        bands[i + 1] = -x;
+        bands[i + 5] = bands[i + 4];
+        bands[i + 4] = 0;
+      }
+      const made = H.gpu3dBufferCreate(145, 0, new Uint8Array(bands.buffer));
+      const drawn = H.gpu3dPassRun(145, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1,
+        draws: [{ pipe: 2, vbs: [145], count: 12, inst: 1 }],
+      }));
+      const cmd = new Float32Array(24);
+      cmd.set([0, 6, 0, 0, 0, 0, 0, 1, W / 2, Hpx / 2, 2 / W, 2 / Hpx]);
+      cmd[21] = 1;
+      const corner = new Float32Array([0,0,0,0, 8,0,1,0, 8,8,1,1, 0,8,0,1]);
+      const mesh = H.meshDrawBatch(145, W, Hpx, 0, corner, 4, new Int32Array(idx32), 6, cmd, 1);
+      const pixels = await presentLayer(145);
+      const top = pxAt(pixels, W, 32, 12), bottom = pxAt(pixels, W, 32, 52), mark = pxAt(pixels, W, 4, 4);
+      record('mesh_preserves_3d_rows', made && drawn && mesh && near(top, [255,0,0,255]) &&
+        near(bottom, [0,0,255,255]) && near(mark, [0,255,0,255]), { made, drawn, mesh, top, bottom, mark });
+      H.layerDestroy(145);
+      H.gpu3dBufferDestroy(145);
+    }
+
     // Top-vs-bottom orientation check on WebGPU (top half red z=0.25, bottom half green z=0.75)
     if (isWgpu) {
       const tbVerts = new Float32Array([

@@ -2274,6 +2274,8 @@ static GtkWidget *area_with_context(int but) {
 int mb_app_gl_current(void) {
   GtkWidget *a = area_with_context(-1);
   if (!a) return 0;
+  // A foreign EGL user can change the native context without updating GDK.
+  gdk_gl_context_clear_current();
   gtk_gl_area_make_current(GTK_GL_AREA(a));
   return gtk_gl_area_get_error(GTK_GL_AREA(a)) == NULL;
 }

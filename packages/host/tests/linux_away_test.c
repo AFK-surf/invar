@@ -158,6 +158,90 @@ static void wake_from_thread(int n) {
   pthread_join(t, NULL);
 }
 
+#include <epoxy/egl.h>
+#include "gpu3d_exec.h"
+int32_t mb_host_gpu3d_set_api(const void *api_ptr);
+int32_t mb_host_gpu3d_caps(void);
+int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len);
+int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len);
+int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
+                               const uint8_t *pass_bytes, int64_t pass_len);
+#include "gles_gpu3d_wire.h"
+
+static EGLContext canvas3;
+static GMainLoop *loop3;
+static int phase3;
+
+static void read3(void) {
+  uint8_t pixels[BYTES3];
+  REQUIRE3(mb_host_layer_read_rgba(1, pixels, sizeof pixels) == sizeof pixels);
+  REQUIRE3(eglGetCurrentContext() == canvas3);
+  REQUIRE3(pixels[(8*SIDE3+16)*4] > 250 && pixels[(24*SIDE3+16)*4+2] > 250);
+}
+
+// Switch behind GDK's back, as a foreign EGL client can do between frames.
+static gboolean between3(gpointer data) {
+  gtk_gl_area_make_current(GTK_GL_AREA(data));
+  EGLDisplay d = eglGetCurrentDisplay();
+  const EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+  EGLContext other = eglCreateContext(d, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, attrs);
+  REQUIRE3(other && eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, other));
+  REQUIRE3(mb_host_gpu3d_set_api(pion_gpu_host_api_v1()));
+  REQUIRE3(mb_host_gpu3d_caps() && eglGetCurrentContext() == canvas3);
+  triangle3();
+  REQUIRE3(eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, other));
+  pipe3(BANDS3);
+  REQUIRE3(eglGetCurrentContext() == canvas3);
+  REQUIRE3(eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, other));
+  pass3(1, BANDS3, 0);
+  REQUIRE3(eglGetCurrentContext() == canvas3);
+  REQUIRE3(eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, other));
+  read3();
+  eglDestroyContext(d, other);
+  phase3 = 2;
+  mb_host_request_frame();
+  return G_SOURCE_REMOVE;
+}
+
+static GtkWidget *area3;
+static void frame3(int32_t wid, double w, double h, double scale, double t) {
+  if (!phase3) {
+    phase3 = 1;
+    g_timeout_add(10, between3, area3);
+  } else if (phase3 == 2) {
+    REQUIRE3(eglGetCurrentContext() == canvas3);
+    pass3(1, BANDS3, 0);
+    read3();
+    phase3 = 3;
+    g_main_loop_quit(loop3);
+  }
+  float inst[60] = {0};
+  mb_host_present(inst, 1, 0, 0, 0);
+}
+
+static gboolean timeout3(gpointer data) {
+  fprintf(stderr, "GTK GLES3 timed out in phase %d\n", phase3);
+  exit(1);
+}
+
+static int gtk_gpu3d(GtkWidget *win, GtkWidget *area) {
+  canvas3 = eglGetCurrentContext();
+  if (!canvas3) {
+    puts("gtk_gpu3d: SKIP (GLX)");
+    return 0;
+  }
+  printf("gtk_gpu3d: %s\n", G_OBJECT_TYPE_NAME(gtk_native_get_renderer(GTK_NATIVE(win))));
+  area3 = area;
+  mb_render_setup();
+  mb_cb.frame = frame3;
+  loop3 = g_main_loop_new(NULL, FALSE);
+  gtk_window_present(GTK_WINDOW(win));
+  g_timeout_add_seconds(8, timeout3, NULL);
+  g_main_loop_run(loop3);
+  puts("gtk_gpu3d: first use between frames and next canvas frame passed");
+  return 0;
+}
+
 int main(void) {
   if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) {
     fprintf(stderr, "linux_away_test: SKIP (no display)\n");
@@ -179,6 +263,7 @@ int main(void) {
     fprintf(stderr, "linux_away_test: no GL context: %s\n", gtk_gl_area_get_error(GTK_GL_AREA(area))->message);
     return 1;
   }
+  if (getenv("INVAR_GTK_GPU3D")) return gtk_gpu3d(win, area);
   // (each called once first, drawing nothing, so that libepoxy has put the driver's own in its pointer: one it has not
   // resolved yet resolves through that pointer, which would be the counter's)
   glClear(0);

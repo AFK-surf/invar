@@ -64,6 +64,58 @@ fn parse_pos_int(s : String) -> Int {
   v
 }
 
+let hair_glsl_vs : String =
+"#version 300 es\n" +
+"precision highp float;\n" +
+"layout(location=0) in vec2 seg_side;\n" +
+"layout(location=1) in vec4 root_len;\n" +
+"layout(location=2) in vec4 dir_phase;\n" +
+"layout(std140) uniform Uniforms { vec4 params; } u;\n" +
+"out float strand;\n" +
+"out float shade;\n" +
+"out float hue;\n" +
+"void main() {\n" +
+"  float t = seg_side.x;\n" +
+"  float side = seg_side.y;\n" +
+"  vec3 root = root_len.xyz;\n" +
+"  float len = root_len.w;\n" +
+"  vec3 dir = normalize(dir_phase.xyz);\n" +
+"  float phase = dir_phase.w;\n" +
+"  float time = u.params.x;\n" +
+"  float aspect = u.params.y;\n" +
+"  float bend = t * t;\n" +
+"  float sway_x = sin(time * 2.4 + phase + root.x * 3.1) * 0.14 * bend;\n" +
+"  float sway_y = cos(time * 1.9 + phase * 1.3 + root.z * 2.7) * 0.06 * bend;\n" +
+"  vec3 p = root + dir * (len * t) + vec3(sway_x, sway_y - 0.18 * bend, 0.0);\n" +
+"  vec3 view_pos = p - vec3(0.0, 0.0, 2.35);\n" +
+"  float inv_z = 1.0 / max(0.35, -view_pos.z);\n" +
+"  vec2 ndc = vec2(view_pos.x * 1.65 * inv_z / aspect, view_pos.y * 1.65 * inv_z);\n" +
+"  float width = (0.0042 * (1.0 - 0.72 * t)) * inv_z;\n" +
+"  vec2 perp = normalize(vec2(-dir.y, dir.x + 0.001));\n" +
+"  ndc += perp * (side * width / vec2(aspect, 1.0));\n" +
+"  float depth = clamp((-view_pos.z - 0.5) / 4.0, 0.0, 1.0);\n" +
+"  gl_Position = vec4(ndc, depth * 2.0 - 1.0, 1.0);\n" +
+"  strand = t;\n" +
+"  shade = clamp(0.45 + 0.55 * dot(normalize(dir + vec3(0.2, 0.6, 0.8)), vec3(0.3, 0.7, 0.65)), 0.15, 1.0);\n" +
+"  hue = fract(phase * 0.15915494);\n" +
+"}\n"
+
+let hair_glsl_fs : String =
+"#version 300 es\n" +
+"precision highp float;\n" +
+"in float strand;\n" +
+"in float shade;\n" +
+"in float hue;\n" +
+"out vec4 frag;\n" +
+"void main() {\n" +
+"  float t = strand;\n" +
+"  vec3 root_col = vec3(0.16, 0.10, 0.07);\n" +
+"  vec3 tip_col = mix(vec3(0.76, 0.50, 0.28), vec3(0.92, 0.74, 0.48), hue);\n" +
+"  float spec = pow(max(0.0, 1.0 - abs(t - 0.55) * 2.4), 3.0) * 0.28;\n" +
+"  vec3 c = mix(root_col, tip_col, t) * shade + vec3(spec);\n" +
+"  frag = vec4(c, 1.0);\n" +
+"}\n"
+
 let hair_msl : String =
 "#include <metal_stdlib>\n" +
 "using namespace metal;\n" +
@@ -167,6 +219,8 @@ fn make_hair_pipeline() -> ui::Gpu3dPipeline {
     ui::Gpu3dPipelineDesc::{
       ..ui::Gpu3dPipelineDesc::default(),
       shader: ui::Gpu3dShaderSource::per_backend(
+        glsl_vertex=hair_glsl_vs,
+        glsl_fragment=hair_glsl_fs,
         msl=hair_msl,
         msl_vertex_entry="hair_vs",
         msl_fragment_entry="hair_fs",

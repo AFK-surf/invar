@@ -9980,6 +9980,9 @@ void main() {
     const f16Oom = !resized && !!L.f16Oom;
     const wantF16 = ((flags & 1) !== 0) && shaderF16Ok && !f16Oom;
     const mipmaps = (flags & 2) !== 0;
+    // A custom shader can discard, leaving the previous destination visible.
+    if (!resized && L.topDown && L.isF16 === wantF16 && !!L.mipmaps === mipmaps &&
+        !glOrientLayer(L, targetLayerId, false)) return 0;
     if (resized || L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps) {
       const levels = mipmaps ? 32 - Math.clz32(Math.max(physW, physH)) : 1;
       if (L) {
@@ -10259,6 +10262,7 @@ void main() {
       L = { tex, fb, w: physW, h: physH, isF16: false, f16Oom: false, topDown: false };
       layers.set(targetLayerId, L);
     }
+    if (!clear && !fresh && L.topDown && !glOrientLayer(L, targetLayerId, false)) return 0;
     gl.bindFramebuffer(gl.FRAMEBUFFER, L.fb);
     gl.viewport(0, 0, physW, physH);
     gl.disable(gl.SCISSOR_TEST);
@@ -11431,10 +11435,9 @@ void main() {
     return true;
   }
 
-  // Flip a bottom-up layer (L.topDown === false) vertically into a fresh top-down texture/FBO
-  // so 3D passes always sample and preserve top-down rows (v = 0 at top).
-  function glGpu3dNormalizeLayerTopDown(L, layerId) {
-    if (!L || !L.tex || !L.fb || L.topDown) return true;
+  // Preserve old pixels when switching between 3D (top-down) and 2D (bottom-up) destinations.
+  function glOrientLayer(L, layerId, topDown) {
+    if (!L || !L.tex || !L.fb || !!L.topDown === topDown) return true;
     const w = L.w | 0, h = L.h | 0;
     if (w <= 0 || h <= 0) return false;
     const levels = L.mipmaps ? mipCount(w, h) : 1;
@@ -11498,7 +11501,7 @@ void main() {
     L.tex = newTex;
     L.fb = newFb;
     L.mips = levels;
-    L.topDown = true;
+    L.topDown = topDown;
     const normTid = LAYER_TEX + layerId;
     if (winsOpen) invalidatePopupImage(normTid);
     else slotsInvalidateLayer(normTid);
@@ -11713,7 +11716,7 @@ void main() {
             saveTexUnit(0);
             const oldSrcTex = srcL.tex;
             const oldSrcFb = srcL.fb;
-            if (!glGpu3dNormalizeLayerTopDown(srcL, srcLid)) {
+            if (!glOrientLayer(srcL, srcLid, true)) {
               invalidateTarget();
               return 0;
             }
@@ -11768,7 +11771,7 @@ void main() {
         saveTexUnit(0);
         const oldTgtTex = L.tex;
         const oldTgtFb = L.fb;
-        if (!glGpu3dNormalizeLayerTopDown(L, targetLayerId)) {
+        if (!glOrientLayer(L, targetLayerId, true)) {
           invalidateTarget();
           return 0;
         }

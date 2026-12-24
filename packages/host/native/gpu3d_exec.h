@@ -27,6 +27,7 @@ extern "C" {
 
 #define MB_GPU3D_HOST_METAL 1u
 #define MB_GPU3D_HOST_D3D11 2u
+#define MB_GPU3D_HOST_GLES3 3u
 
 #define MB_GPU3D_OK 0
 
@@ -193,6 +194,7 @@ typedef struct mb_gpu3d_exec {
   int64_t dev;
   mb_gpu3d_host_caps caps;
   int caps_valid;
+  uint32_t backend;
   int target_8bit_fmt;
   int32_t layer_tex_base;
   int32_t layer_depth_tex_base;
@@ -458,6 +460,7 @@ static inline int mb_gpu3d_exec_init(mb_gpu3d_exec *ex, const mb_gpu3d_host_api 
   if (!ex || !native_dev || !mb_gpu3d_api_valid(api)) return 0;
   mb_gpu3d_exec_reset(ex);
   ex->api = api;
+  ex->backend = backend;
   ex->target_8bit_fmt = target_8bit_fmt;
   ex->layer_tex_base = layer_tex_base;
   ex->layer_depth_tex_base = (layer_tex_base >= 0 && layer_tex_base <= INT32_MAX - 4194304)
@@ -1227,7 +1230,7 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
                                      int64_t pass_len, mb_gpu3d_lookup_tex_fn lookup_tex, void *lookup_ctx,
                                      void *host_cmd) {
   if (!ex || !ex->api || ex->dev <= 0 || target_layer_id <= 0 || !target || !target->texture || !pass_bytes ||
-      pass_len <= 0 || !host_cmd) {
+      pass_len <= 0 || ((host_cmd == NULL) != (ex->backend == MB_GPU3D_HOST_GLES3))) {
     return 0;
   }
   if (samples != 1 && samples != 4) return 0;

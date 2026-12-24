@@ -230,6 +230,9 @@ fn ensure_started() -> Unit {
           let vb_tri = ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, tri_bytes)
           let vb_inst = ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, inst_bytes)
           let shader_src = ui::Gpu3dShaderSource::per_backend(
+            glsl_vertex="#version 300 es\nlayout(location=0) in vec2 pos; layout(location=1) in vec4 off_z; layout(location=2) in vec4 col;\n" +
+              "out vec4 color; void main(){gl_Position=vec4(pos*off_z.w+off_z.xy,2.0*off_z.z-1.0,1.0); color=col;}",
+            glsl_fragment="#version 300 es\nprecision highp float; in vec4 color; out vec4 frag; void main(){frag=color;}",
             msl=gpu3d_msl_instanced,
             hlsl=gpu3d_hlsl_instanced,
           )
