@@ -2203,6 +2203,14 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.gpu3dReset) H.gpu3dReset();
     },
+    mb_web_gpu3d_take_failures(outPtr, maxPairs) {
+      const H = host();
+      const p = Number(outPtr), n = maxPairs | 0;
+      if (!H || !H.gpu3dTakeFailures || !p || p < 0 || (p & 3) !== 0 || n <= 0) return 0;
+      const mem = rt.getMemory();
+      if (!mem || p > mem.buffer.byteLength || n * 8 > mem.buffer.byteLength - p) return 0;
+      return H.gpu3dTakeFailures(new Int32Array(mem.buffer, p, n * 2), n) | 0;
+    },
     mb_web_mic_start(bands) {
       const H = host();
       return H && H.micStart ? (H.micStart(bands | 0) ? 1 : 0) : 0;

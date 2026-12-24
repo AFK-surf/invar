@@ -360,6 +360,7 @@ extern "C" fn web_gpu3d_pass_run(
 extern "C" fn web_gpu3d_pipeline_status(id : Int) -> Int = "mb_web_gpu3d_pipeline_status"
 extern "C" fn web_gpu3d_last_error() -> Int = "mb_web_gpu3d_last_error"
 extern "C" fn web_gpu3d_reset() -> Unit = "mb_web_gpu3d_reset"
+extern "C" fn web_gpu3d_take_failures(out_pairs : Ptr, max_pairs : Int) -> Int = "mb_web_gpu3d_take_failures"
 extern "C" fn web_mic_start(bands : Int) -> Int = "mb_web_mic_start"
 extern "C" fn web_mic_stop() -> Unit = "mb_web_mic_stop"
 extern "C" fn web_mic_poll(out : Ptr, max_len : Int) -> Int = "mb_web_mic_poll"
@@ -1584,6 +1585,12 @@ pub fn install() -> Unit {
       let s = unsafe { bytes_from_ptr(array_data_ptr(buf), n) }.to_string()
       let _ = buf.length()
       s
+    }),
+    take_failures=Some(fn(out_pairs : FixedArray[Int], max_pairs : Int) -> Int {
+      if max_pairs <= 0 || max_pairs > out_pairs.length() / 2 {
+        return 0
+      }
+      unsafe { web_gpu3d_take_failures(array_data_ptr(out_pairs), max_pairs) }
     }),
   )
   hostapi::set_mic_hooks(

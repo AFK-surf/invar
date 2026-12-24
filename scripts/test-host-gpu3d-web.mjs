@@ -3713,6 +3713,76 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
       }
     }
 
+    // What WebGPU finds wrong after the call has answered reaches the app: a resource's failure (OUTSIDE_GPU3D_FAILED, the
+    // pairs taken), a pass's (OUTSIDE_LAYER_LOST). The device's own errors, of a usage of 0 and of a uniform over its limit.
+    if (isWgpu) {
+      const dev = w.__lastDevice;
+      const lateLogStart = logs.length;
+      const told = [];
+      H.setOutside((kind, id) => { if (kind === 27 || kind === 30) told.push([kind, id]); });
+      const take = (max = 4) => {
+        const out = new w.Int32Array(max * 2);
+        return Array.from(out.subarray(0, H.gpu3dTakeFailures(out, max) * 2));
+      };
+      const spoiled = (name, fn) => {
+        const orig = dev[name].bind(dev);
+        dev[name] = (d) => orig({ ...d, usage: 0 });
+        try { return fn(); } finally { dev[name] = orig; }
+      };
+      const bytes = new Uint8Array(new Float32Array(16));
+      const badBuffer = (id) => spoiled('createBuffer', () => H.gpu3dBufferCreate(id, 0, bytes));
+      const said = async (n) => { await waitUntil(() => told.length >= n, 10000, 10); return told.splice(0); };
+      // Not told: made well, let go of, made again as the same id, of before a reset. (The device answers in order: by the
+      // time the bad one after them is told, they have been.)
+      const quiet = [H.gpu3dBufferCreate(901, 0, bytes), badBuffer(902), badBuffer(903)];
+      H.gpu3dBufferDestroy(902);
+      quiet.push(H.gpu3dBufferCreate(903, 0, bytes), badBuffer(904), badBuffer(905));
+      const madeTold = await said(2);
+      const some = take(1), rest = take(), none = take();
+      const live = [901, 903, 904, 905].map((id) => H.gpu3dBufferUpdate(id, 0, bytes));
+      const badTex = spoiled('createTexture', () => H.gpu3dTextureCreate(906, 2, 2, 0, false, new Uint8Array(16)));
+      const texTold = await said(1);
+      const texTaken = take();
+      const badTex2 = spoiled('createTexture', () => H.gpu3dTextureCreate(907, 2, 2, 0, false, new Uint8Array(16)));
+      await said(1);
+      H.gpu3dTextureDestroy(907);  // (told, and let go of before it was taken)
+      const texGone = take();
+      record('wgpu_late_resource_failures_told',
+        quiet.every((r) => r === 1) && JSON.stringify(madeTold) === '[[30,0],[30,0]]' &&
+        some.join() === '0,904' && rest.join() === '0,905' && none.length === 0 && live.join() === '1,1,0,0' &&
+        badTex === 1 && badTex2 === 1 && JSON.stringify(texTold) === '[[30,0]]' && texTaken.join() === '3,906' &&
+        texGone.length === 0,
+        { quiet, madeTold, some, rest, none, live, badTex, badTex2, texTold, texTaken, texGone });
+
+      const over = dev.limits.maxUniformBufferBindingSize + 16;
+      const overOk = H.gpu3dBufferCreate(910, 3, new Uint8Array(over));
+      const drawWith = (lid, ub) => H.gpu3dPassRun(lid, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 1, vbs: [1, 4], ib: 2, ibU32: false, count: 6, first: 0, inst: 2, uniforms: [[0, ub]] }],
+      }));
+      const passes = [drawWith(160, 5), drawWith(161, 910)];
+      H.layerDestroy(161);
+      passes.push(drawWith(162, 910));
+      const passTold = await said(1);
+      const depthGone = H.gpu3dPassRun(163, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1], draws: [{ pipe: 4, vbs: [6], count: 6, inst: 1, textures: [[0, 0, LAYER_DEPTH_TEX + 162, 1]] }],
+      }));
+      passes.push(drawWith(162, 5));
+      await dev.queue.onSubmittedWorkDone();
+      await new Promise((r) => setTimeout(r, 30));
+      record('wgpu_late_pass_failure_told',
+        overOk === 1 && passes.every((r) => r === 1) && JSON.stringify(passTold) === '[[27,162]]' && depthGone === 0 &&
+        told.length === 0 && take().length === 0,
+        { overOk, passes, passTold, depthGone, told });
+      badBuffer(911);
+      H.gpu3dReset();
+      await dev.queue.onSubmittedWorkDone();
+      await new Promise((r) => setTimeout(r, 30));
+      record('wgpu_failure_of_before_a_reset_not_told', told.length === 0 && take().length === 0, { told });
+      H.setOutside(null);
+      markExpectedLogsFrom(lateLogStart);
+    }
+
     H.gpu3dReset();
     const afterReset = H.gpu3dPassRun(9, W, Hpx, 0, encPass({
       clearColor: [0, 0, 0, 1],

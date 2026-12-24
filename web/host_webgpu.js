@@ -38,6 +38,8 @@
       gpu3dTexFormatInfo,
       gpu3dValidateTexArgs,
       gpu3dBuildMipChain,
+      gpu3dFailed,
+      layerLost,
       MB_BLUR_2D_PX,
       MB_BLUR_2D_SG,
       MB_BLUR_7X7_SG,
@@ -11946,18 +11948,40 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       const shadow = new Uint8Array(allocSize);
       shadow.set(src);
       let buf = null;
+      let scopesPushed = false;
       try {
+        pushScopes();
+        scopesPushed = customScopes;
         buf = device.createBuffer({ size: allocSize, usage: wUsage });
         queue.writeBuffer(buf, 0, shadow, 0, allocSize);
       } catch (err) {
         H.log('invar webgpu gpu3d buffer create error: ' + err);
         if (buf) { try { buf.destroy(); } catch {} }
+        if (scopesPushed) { try { popScopesAll().catch(() => {}); } catch {} }
         return false;
       }
       const old = wgpuGpu3dBuffers.get(id);
       if (old && old.buf) { try { old.buf.destroy(); } catch {} }
-      wgpuGpu3dBuffers.set(id, { buf, usage, byteLen: data.byteLength, allocSize, shadow });
+      const rec = { buf, usage, byteLen: data.byteLength, allocSize, shadow };
+      wgpuGpu3dBuffers.set(id, rec);
+      if (scopesPushed) wgpuGpu3dMadeWatch('buffer', 0, wgpuGpu3dBuffers, id, rec, buf);
       return true;
+    }
+
+    // What was made (out of memory, say) is known to have failed only after the call: `rec` is dropped then, and the app
+    // told its handle is dead, if it is still the one of `id`. `kind`: ui's gpu3d_res_kind_code.
+    function wgpuGpu3dMadeWatch(what, kind, all, id, rec, res) {
+      const failed = (why) => {
+        if (st.lost || all.get(id) !== rec) return;
+        H.log('invar webgpu gpu3d ' + what + ' scope ' + why);
+        all.delete(id);
+        try { res.destroy(); } catch {}
+        gpu3dFailed(kind, id);
+      };
+      popScopesAll().then((errs) => {
+        const hit = errs.find(Boolean);
+        if (hit) failed('error: ' + (hit.message || hit));
+      }, (err) => failed('rejected: ' + err));
     }
 
     function wgpuGpu3dBufferUpdate(id, offset, data) {
@@ -12052,33 +12076,13 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           );
         }
         view = tex.createView();
-        rec = {
-          tex, view, w, h, fmt, levels: chain.length,
-          failed: false, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen,
-        };
+        rec = { tex, view, w, h, fmt, levels: chain.length };
         const old = wgpuGpu3dTextures.get(id);
         if (old && old.tex) { try { old.tex.destroy(); } catch {} }
         wgpuGpu3dTextures.set(id, rec);
         if (scopesPushed) {
-          const createdRec = rec;
-          const p = popScopesAll();
           scopesPushed = false;
-          p.then((errs) => {
-            const hit = errs.find(Boolean);
-            if (hit && B.deviceGen === createdRec.gen && wgpuGpu3dResetGen === createdRec.resetGen) {
-              createdRec.failed = true;
-              if (wgpuGpu3dTextures.get(id) === createdRec) wgpuGpu3dTextures.delete(id);
-              try { createdRec.tex.destroy(); } catch {}
-              H.log('invar webgpu gpu3d texture scope error: ' + (hit.message || hit));
-            }
-          }, (err) => {
-            if (!st.lost && B.deviceGen === createdRec.gen && wgpuGpu3dResetGen === createdRec.resetGen) {
-              createdRec.failed = true;
-              if (wgpuGpu3dTextures.get(id) === createdRec) wgpuGpu3dTextures.delete(id);
-              try { createdRec.tex.destroy(); } catch {}
-              H.log('invar webgpu gpu3d texture scope rejected: ' + err);
-            }
-          });
+          wgpuGpu3dMadeWatch('texture', 3, wgpuGpu3dTextures, id, rec, tex);
         }
         return true;
       } catch (err) {
@@ -12998,7 +13002,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
           if (entry.tid >= GPU3D_TEX_BASE) {
             if (entry.tid === GPU3D_TEX_BASE || entry.tid >= GPU3D_TEX_BASE + GPU3D_TEX_MAX_ID + 1) return fail();
             const tx = wgpuGpu3dTextures.get(entry.tid - GPU3D_TEX_BASE);
-            if (!tx || tx.failed || !tx.view) return fail();
+            if (!tx || !tx.view) return fail();
             entry.view = tx.view;
             if (tx.fmt === 6) {
               const tslot = entry.binding - 16;
@@ -13270,22 +13274,18 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         }
       }
       if (scopePromise) {
+        // (known only now, the call having answered that it is drawn: the app is told the target lacks it)
+        const passFailed = (why) => {
+          if (st.lost || B.deviceGen !== submitGen || wgpuGpu3dResetGen !== submitResetGen) return;
+          H.log('invar webgpu gpu3d pass scope ' + why);
+          if (layers.get(targetLayerId) !== curL) return;
+          if (curL.gpu3dWgpu === curG3 && curL.depthSubmitSeq === myDepthSeq) wgpuGpu3dDestroyAttachments(curL);
+          layerLost(targetLayerId);
+        };
         scopePromise.then((errs) => {
           const hit = errs.find(Boolean);
-          if (hit && !st.lost && B.deviceGen === submitGen && wgpuGpu3dResetGen === submitResetGen) {
-            if (layers.get(targetLayerId) === curL && curL.gpu3dWgpu === curG3 && curL.depthSubmitSeq === myDepthSeq) {
-              wgpuGpu3dDestroyAttachments(curL);
-            }
-            H.log('invar webgpu gpu3d pass scope error: ' + (hit.message || hit));
-          }
-        }, (err) => {
-          if (!st.lost && B.deviceGen === submitGen && wgpuGpu3dResetGen === submitResetGen) {
-            if (layers.get(targetLayerId) === curL && curL.gpu3dWgpu === curG3 && curL.depthSubmitSeq === myDepthSeq) {
-              wgpuGpu3dDestroyAttachments(curL);
-            }
-            H.log('invar webgpu gpu3d pass scope rejected: ' + err);
-          }
-        });
+          if (hit) passFailed('error: ' + (hit.message || hit));
+        }, (err) => passFailed('rejected: ' + err));
       }
       if (mipEncoded.length > 0) markMipmapsReady(st, mipEncoded);
       if (mipFailed.length > 0) requeueFailedMipmaps(st, mipFailed);
