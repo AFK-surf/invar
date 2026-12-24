@@ -790,7 +790,10 @@ test "shape_raster: dynamic multi-segment stroke and concave fill under View::sp
     w=220.0,
     h=220.0,
     scale=2.0,
+    time=0.0,
   )
+  // (part way through its reveal, which is over 865 ms from its start: from then on it is drawn as one never revealed)
+  t.run_for(400.0)
   shift.set(4.0)
   t.draw()
   shift.set(8.0)

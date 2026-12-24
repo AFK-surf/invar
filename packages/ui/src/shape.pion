@@ -1819,6 +1819,12 @@ fn shape_resolve_tiles(
 }
 
 ///|
+/// Whether a fill this big at `sc` is drawn as quads from its first frame, still or not, never put in the atlas.
+fn shape_fill_at_once(content : ShapeContent, sc : Double) -> Bool {
+  !content.empty && content.fill && content.bw * sc * content.bh * sc >= 65536.0
+}
+
+///|
 /// Decide whether a large shape layer should use the direct GPU path (kind 10 strokes / kind 18 convex quads)
 /// based on pixel area > threshold and consecutive geometry-change frames.
 fn shape_should_use_gpu(cid : Option[view::NodeId], content : ShapeContent, sc : Double, immediate~ : Bool = true) -> Bool {
@@ -1826,7 +1832,7 @@ fn shape_should_use_gpu(cid : Option[view::NodeId], content : ShapeContent, sc :
     return false
   }
   let area_px = content.bw * sc * content.bh * sc
-  if immediate && content.fill && area_px >= 65536.0 { return true }
+  if immediate && shape_fill_at_once(content, sc) { return true }
   if area_px <= shape_gpu_area_threshold {
     return false
   }

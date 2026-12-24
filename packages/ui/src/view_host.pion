@@ -510,6 +510,9 @@ let vb_dense_plain_glyphs : Int64 = 0x10000L
 // (its runs draw a texture of their own (`drawing_image`): each marked used as the block is composed, view_blit)
 let vb_has_inline_images : Int64 = 0x20000L
 let vb_y_sorted_glyphs : Int64 = 0x40000L
+// (a fill of it that is drawn split into quads wherever it may be was drawn from the atlas, the block made where none may
+// be split (view_made's no_split_shapes): made anew where they may again)
+let vb_fill_unsplit : Int64 = 0x80000L
 // (the three a sliding block's phases clear at once)
 let vb_slide_marks : Int64 = 0x1C0L
 // (ring_at + 1 in bits 36..49, ring_count in 50..62)
@@ -6160,8 +6163,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
         }
       }
+      // (its own reveal, while that runs; one of what holds it is rm_unveiling)
       let no_split_shapes = in_fade ||
-      reveals ||
+      (reveals && tree.spatial_reveal_of(cid, self.clock) is Some(_)) ||
       (st.rare_open & (rm_unveiling | rm_stretching | rm_particling | rm_blurring | rm_perspectiving | rm_lifting)) != 0
       let ancestor_post_xform = (st.rare_open & (rm_lifting | rm_perspectiving | rm_stretching | rm_particling)) != 0
       let prev_round = self.corners_round
@@ -7337,7 +7341,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       return no_view_rings
     }
     let block = match kept_block {
-      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
+      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && ((b.bits & vb_fill_unsplit) == 0L || no_split_shapes) && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
         block_hit = true
         b
       }
@@ -9908,6 +9912,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   // (its rounded rects under its shapes and lines: native kind 0 instances, no path banding)
   let mut shape_marks : Array[(Int, Int, Int)] = empty_shape_marks
   let mut dynamic_shapes = false
+  let mut fill_unsplit = false
   let mut lines_at = -1
   match content {
     Some(c) => {
@@ -10020,7 +10025,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                   }
                   Option::None =>
                   if (g.from & 0xFFL) != 0L {
-                    let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale, immediate=(s.stroke == 0L || s.width <= 0.0) && !no_split_shapes)
+                    let at_once = s.stroke == 0L || s.width <= 0.0
+                    let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale, immediate=at_once && !no_split_shapes)
+                    if no_split_shapes && at_once && shape_fill_at_once(sc_content, self.scale) {
+                      fill_unsplit = true
+                    }
                     if use_gpu {
                       dynamic_shapes = true
                     }
@@ -10075,7 +10084,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
               if (fc & 0xFFL) != 0L {
                 let sc_content = shape_content_intern(s.outlines, true, 0.0, s.even_odd)
                 if !sc_content.empty {
-                  let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale, immediate=(s.stroke == 0L || s.width <= 0.0) && !no_split_shapes)
+                  let at_once = s.stroke == 0L || s.width <= 0.0
+                  let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale, immediate=at_once && !no_split_shapes)
+                  if no_split_shapes && at_once && shape_fill_at_once(sc_content, self.scale) {
+                    fill_unsplit = true
+                  }
                   if use_gpu {
                     dynamic_shapes = true
                   }
@@ -10263,6 +10276,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let mut bits = 0L
   if dynamic_shapes {
     bits = bits | vb_dynamic_shapes
+  }
+  if fill_unsplit {
+    bits = bits | vb_fill_unsplit
   }
   if shares {
     bits = bits | vb_shares
