@@ -3545,6 +3545,20 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   }
   m->g.misc[0] = (float)n;
   m->g.misc[1] = (in_through(at_through_tid, at_through_n, a[20]) || ((kind == 6 || is_progressive) && at_clear_bg)) ? 1.0f : 0.0f;
+  // A progressive frost (a bar's scroll edge) over a view's hole goes through too, told by the hole itself, not by a
+  // place in through_tid: no backdrop of Core Animation's is made for it, so the view shows sharp under its veil
+  // whether the views can frost or not. Opaque, it would frost the hole's nothing: a black band over the view.
+  if (is_progressive && m->g.misc[1] < 0.5f) {
+    for (int32_t i = 0; i < start; i++) {
+      const float *b = f + i * MB_INST;
+      float r[4];
+      if ((int)(b[5] + 0.5f) == 9 && shows_of(b, r) && r[0] < cap_x1 + margin && r[2] > cap_x0 - margin &&
+          r[1] < cap_y1 + margin && r[3] > cap_y0 - margin) {
+        m->g.misc[1] = 1.0f;
+        break;
+      }
+    }
+  }
   m->g.gb[0] = x0 - 2; m->g.gb[1] = y0 - 2; m->g.gb[2] = x1 + 2; m->g.gb[3] = y1 + 2;
   float sc = (float)at_scale;
   int px0 = (int)floorf((cap_x0 - margin) * sc), py0 = (int)floorf((cap_y0 - margin) * sc);
@@ -6892,8 +6906,8 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         int merged_liquid = kind == 6 && f[start * MB_INST + 23] > 0.0f;
         int gkind = kind == 5 ? 5 : (kind == 6 ? (merged_liquid ? 6 : liquid_single_kind(f, start, end)) : -1);
         id<MTLRenderPipelineState> kp = kind_pipe(p, gkind);
-        int is_prog_clear = (kind == 5 && f[start * MB_INST + 22] < -0.5f && at_clear_bg);
-        if ((kind == 6 || is_prog_clear) && gu.misc[1] > 0.5f) {
+        int is_prog = (kind == 5 && f[start * MB_INST + 22] < -0.5f);
+        if ((kind == 6 || is_prog) && gu.misc[1] > 0.5f) {
           int32_t lim = merged_liquid ? start + 1 : end;
           float saved_through = gu.misc[1];
           for (int32_t j = start; j < lim; j++) {

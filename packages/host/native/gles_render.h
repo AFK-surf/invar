@@ -5473,7 +5473,8 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   m->px0 = px0; m->pb0 = pb0; m->w = px1 - px0; m->h = pb1 - pb0; m->top = top;
   if ((kind == 6 || is_progressive) && over_other && !in_layer_render) m->through = 1;
 #ifdef MB_VIEWS_UNDER
-  if (kind == 6) {
+  // (a progressive frost too: a view's hole is nothing in the canvas, and frosted opaque it is a black band)
+  if (kind == 6 || is_progressive) {
     float gx0 = cap_x0 - margin, gy0 = cap_y0 - margin, gx1 = cap_x1 + margin, gy1 = cap_y1 + margin;
     for (int32_t i = 0; i < start; i++) {
       const float *b = f + i * MB_INST;
@@ -12486,8 +12487,8 @@ static void draw_run(int32_t first, int32_t n) {
 }
 
 static void draw_glass_run(int32_t start, int32_t count, int kind, int merged_liquid, int gs_merged) {
-  int is_prog_clear = (kind == 5 && fbuf[start * MB_INST + 22] < -0.5f && over_other && !in_layer_render);
-  if ((kind == 6 || is_prog_clear) && gthrough > 0.5f && prog_cur && prog_cur->through >= 0) {
+  int is_prog = (kind == 5 && fbuf[start * MB_INST + 22] < -0.5f);
+  if ((kind == 6 || is_prog) && gthrough > 0.5f && prog_cur && prog_cur->through >= 0) {
     int32_t n = merged_liquid ? 1 : count;
     float saved = gthrough;
     for (int32_t i = 0; i < n; i++) {

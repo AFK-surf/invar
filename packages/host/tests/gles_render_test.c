@@ -13688,6 +13688,61 @@ int main(int argc, char **argv) {
       CHECK(nonprog_through == 0 && nonprog_a == 255);
       CHECK(sent_kept == 1 && part_diff == 0);
     }
+    // over a native view's hole in an opaque surface (a page under a bar's scroll edge): the band's veil alone stays in
+    // the canvas there, its alpha falling evenly to none at the band's foot, so the view shows under it; opaque, the
+    // hole's nothing was frosted into a black band. Beside the hole the canvas stays opaque and white, and a view the
+    // canvas draws itself (none under it) lets nothing through.
+    {
+      const int prev_over = over_other;
+      over_other = 0;
+      int top_a = -1, no_view_a = -1, foot_a = -1, below_a = -1, rise = 0, bad_premul = 0, beside_a = 255, beside_rgb = 255;
+      for (int pass = 0; pass < 2; pass++) {
+        test_under_tid = pass == 0 ? MB_VIEW_TEX + 1 : 0;
+        int nh = 0;
+        rect_at(a + nh++ * MB_INST, 0, 0, W, H, 0, 1.0, 1.0, 1.0, 0, W, H);
+        rect_at(a + nh++ * MB_INST, W / 2.0, 0, W / 2.0, H, 9, 1.0, 1.0, 1.0, MB_VIEW_TEX + 1, W, H);
+        float *gh = a + nh++ * MB_INST;
+        prog_top_at(gh, 0, W, TOP, -9, W, H);
+        gh[8] = gh[9] = gh[10] = 1.0f;
+        gh[11] = 0.5f;
+        gh[55] = (float)TOP;
+        glass_forget();
+        canvas_lost();
+        gl_present(a, nh, 1.0, 1.0, 1.0);
+        unsigned char *hp = pixels_of_fb(target_fb);
+        const int foot = PH - (int)(TOP * 3.0), hx = PW * 7 / 8;
+        if (pass) {
+          no_view_a = hp[((size_t)(PH - 1) * PW + hx) * 4 + 3];
+          free(hp);
+          break;
+        }
+        top_a = hp[((size_t)(PH - 1) * PW + hx) * 4 + 3];
+        foot_a = hp[((size_t)(foot + 1) * PW + hx) * 4 + 3];
+        below_a = hp[((size_t)(foot - 6) * PW + hx) * 4 + 3];
+        for (int y = foot; y < PH; y++) {
+          const unsigned char *q = hp + ((size_t)y * PW + hx) * 4;
+          if (q[0] > q[3] || q[1] > q[3] || q[2] > q[3]) bad_premul++;
+          if (y > foot && (int)q[3] < (int)q[3 - 4 * PW] - 1) rise++;
+          const unsigned char *b = hp + ((size_t)y * PW + PW / 16) * 4;
+          if (b[3] < beside_a) beside_a = b[3];
+          for (int c = 0; c < 3; c++)
+            if (b[c] < beside_rgb) beside_rgb = b[c];
+        }
+        free(hp);
+      }
+      test_under_tid = 0;
+      over_other = prev_over;
+      glass_forget();
+      canvas_lost();
+      printf("gles_render: prog over a view's hole alpha top=%d foot=%d below=%d rises=%d bad_premul=%d beside a=%d "
+             "rgb=%d, no view under a=%d\n", top_a, foot_a, below_a, rise, bad_premul, beside_a, beside_rgb,
+             no_view_a);
+      CHECK(no_view_a == 255);
+      CHECK(top_a >= 120 && top_a <= 136);
+      CHECK(foot_a <= 4 && below_a == 0);
+      CHECK(rise == 0 && bad_premul == 0);
+      CHECK(beside_a == 255 && beside_rgb >= 254);
+    }
     // the soft edge's halo half size as whole: a blue band just under the top bar's foot (blur 32: a 32 pt halo, the
     // capture reaching 64 pt past the foot) comes up into the bar's fading half no less than whole size's (the halo
     // mixed in by w_halo over the frosted program's lift, so that lifted it is w_halo of what shows)

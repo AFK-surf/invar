@@ -728,6 +728,19 @@ static void test_bare_veil_donor(void) {
     CHECK(g_prog_off.g.misc[1] == 0.0f);
     CHECK(grab_of_with_donors(win_passes(), &g_prog_edge, test_glass, 0, 1, 1, W, H, NULL, win_d3d_clear_surface_alpha(0.9995f)));
     CHECK(g_prog_edge.g.misc[1] == 0.0f);
+    // On an opaque surface it goes through over a native view's hole painted before it, not over one it does not reach.
+    float over_hole[2 * MB_INST];
+    memset(over_hole, 0, sizeof over_hole);
+    over_hole[0] = 20.0f; over_hole[1] = 20.0f; over_hole[2] = 40.0f; over_hole[3] = 40.0f;
+    over_hole[5] = 9.0f; over_hole[15] = 1.0f; over_hole[18] = (float)W; over_hole[19] = (float)H;
+    over_hole[20] = (float)(MB_VIEW_TEX + 7);
+    memcpy(over_hole + MB_INST, test_glass, sizeof test_glass);
+    WinD3DGrab g_prog_hole;
+    CHECK(grab_of_with_donors(win_passes(), &g_prog_hole, over_hole, 1, 2, 2, W, H, NULL, 0));
+    CHECK(g_prog_hole.g.misc[1] == 1.0f);
+    over_hole[18] = over_hole[16];
+    CHECK(grab_of_with_donors(win_passes(), &g_prog_hole, over_hole, 1, 2, 2, W, H, NULL, 0));
+    CHECK(g_prog_hole.g.misc[1] == 0.0f);
     CHECK(own.w < widened.w && widened.px0 <= 10);
   }
   uint8_t *px = read_offscreen_bgra(W, H);

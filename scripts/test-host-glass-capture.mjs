@@ -175,6 +175,21 @@ test('transparent surface auto-enables through for top-level kind==6 and progres
   assert.equal(H.layerRender(78, 240, 160, 1, new Float64Array(progFrost), 1), 1);
   assert.ok(seen.length > 0 && seen.every(x => x.kind === 5 && x.prog === true && x.through === false && x.clearBg === false), 'layerRender progressive kind==5: ' + JSON.stringify(seen));
 
+  // 1b) A native view's hole painted before it on an opaque surface: progressive kind==5 -> through=true (frosted opaque,
+  // the hole's nothing is a black band); a hole beyond its reach, or non-progressive kind==5 -> through=false.
+  const hole = (x, y) => { const a = inst(x, y, 40, 40, 9); a[20] = 8388608 + 7; return a; };
+  const throughOf = (h, g) => {
+    const got = [];
+    H.recordSlotFill = m => got.push(m.through);
+    H.setTestFrame(new Float32Array([...h, ...g]), 2);
+    H.drawFrameForTest(2, 1, 1, 1, 1, true);
+    H.recordSlotFill = null;
+    return got;
+  };
+  assert.deepEqual(throughOf(hole(40, 30), progFrost), [true], 'progressive kind==5 over a hole');
+  assert.deepEqual(throughOf(hole(195, 115), progFrost), [false], 'progressive kind==5 clear of the hole');
+  assert.deepEqual(throughOf(hole(40, 30), frost), [false], 'non-progressive kind==5 over a hole');
+
   // 2) Threshold boundary (clearA=0.9995, clearSurface=true) and opaque (clearA=1): kind==6 -> through=false.
   H.setTestFrame(liq, 1);
   seen.length = 0;
@@ -619,7 +634,7 @@ test('WebGPU prescanFrame reserves glassFills and requests destout + kind0 fallb
   assert.ok(!rFrost.asked.includes('5:bgra8unorm:destout:0:1'));
 
   // 6) Progressive frosted kind===5 (slot 22 < -0.5) on transparent surface: must reserve glassFills>=1 & request destout,
-  //    but NOT on opaque surface or internal offscreen layer (clearSurface=false).
+  //    but NOT on opaque surface with no hole or internal offscreen layer (clearSurface=false).
   const rProgClear = runPrescan({
     kinds: [{ kind: 5, tid: -13, prog: true }],
     clearAlpha: 0,
@@ -629,8 +644,18 @@ test('WebGPU prescanFrame reserves glassFills and requests destout + kind0 fallb
   assert.ok(rProgClear.scan.glassFills >= 1, `expected glassFills>=1 for progressive kind==5 on clearBg, got ${rProgClear.scan.glassFills}`);
   assert.ok(rProgClear.asked.includes('5:bgra8unorm:destout:0:1'), 'must request destout pipeline for progressive kind==5 on clearBg');
 
-  const rProgOpaque = runPrescan({
+  // (over a native view's hole on an opaque surface too)
+  const rProgHole = runPrescan({
     kinds: [{ kind: 9 }, { kind: 5, tid: -14, prog: true }],
+    clearAlpha: 1,
+    clearSurface: true,
+    readyKeys: ['5:bgra8unorm:premul:0:1', '9:bgra8unorm:destout:0:1'],
+  });
+  assert.ok(rProgHole.scan.glassFills >= 1, `expected glassFills>=1 for progressive kind==5 over a hole, got ${rProgHole.scan.glassFills}`);
+  assert.ok(rProgHole.asked.includes('5:bgra8unorm:destout:0:1'), 'must request destout pipeline for progressive kind==5 over a hole');
+
+  const rProgOpaque = runPrescan({
+    kinds: [{ kind: 5, tid: -14, prog: true }],
     clearAlpha: 1,
     clearSurface: true,
     readyKeys: ['5:bgra8unorm:premul:0:1', '9:bgra8unorm:destout:0:1'],
