@@ -950,7 +950,7 @@ fn a11y_now(wid : Int) -> Bool {
   }
   let mut told = false
   in_host_window_id(wid, fn() {
-    if !frame_running.v && !in_frame.v && presented_once.v {
+    if !frame_running.v && !in_frame.v && painted_once.v {
       let c = g()
       let before = c.a11y.passes
       c.a11y_after_paint()

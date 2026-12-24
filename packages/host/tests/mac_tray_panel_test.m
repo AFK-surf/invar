@@ -517,6 +517,8 @@ int mb_views_snapping(void) { return 0; }
 // (how many native views the run has, as apple_views.m counts them: none unless a test says)
 static int test_views_count;
 int mb_views_count(void) { return test_views_count; }
+static int test_views_said;
+int mb_views_said_count(int32_t wid) { return (void)wid, test_views_said; }
 
 static int frame_calls;
 static int close_cb_calls;
@@ -1482,6 +1484,104 @@ static void test_away_outside_wakes(MBView *v0, MBWinSlot *s0) {
   mb_cb.frame = saved_frame;
   the_view = saved_view;
   s0.win = saved_w0;
+}
+
+// 9b2. An embedded surface nobody sees (attached into no window): built once with nothing asked, at the size it was
+// attached at, nothing presented; then for what comes from outside for it alone, however little the others are asked;
+// never for what the app asks of itself; and for a page that does not stop, no more often than away_frames.h has it,
+// its last word taken all the same.
+static int embed_frames[MB_WINS], embed_presents, embed_seen, embed_ask_own;
+static double embed_w[MB_WINS], embed_h[MB_WINS];
+static void embed_counting_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)scale, (void)t;
+  embed_frames[wid]++;
+  embed_w[wid] = w, embed_h[wid] = h;
+  if (!mb_host_windows(11, 0, NULL)) embed_seen++;
+  int before = render_present_calls;
+  mb_host_present(NULL, 0, 0, 0, 0);
+  embed_presents += render_present_calls - before;
+  if (test_views_said > 0) test_views_said = test_views_said > 64 ? test_views_said - 64 : 0;
+  if (embed_ask_own) mb_host_request_frame();
+}
+static void test_embed_away_frames(void) {
+  mb_frame_fn saved_frame = mb_cb.frame;
+  mb_outside_fn saved_outside = outside_cb;
+  BOOL saved_embed = embed_mode;
+  mb_cb.frame = embed_counting_frame;
+  outside_cb = away_outside_cb;
+  away_told_asks = 0;
+  embed_mode = YES;
+  int a = mb_embed_attach_ex(NULL, 0, 0), b = mb_embed_attach_ex(NULL, 0, 0);
+  CHECK(a > 0 && b > 0 && a != b);
+  if (a > 0 && b > 0) {
+    // (not inside the host's call; then each once, nothing having asked)
+    CHECK(embed_frames[a] == 0 && embed_frames[b] == 0);
+    wait_until(^BOOL { return embed_frames[a] > 0 && embed_frames[b] > 0; }, MB_TEST_WAIT_MOST, "the first frames unseen",
+               ^NSString * { return [NSString stringWithFormat:@"%d, %d", embed_frames[a], embed_frames[b]]; });
+    pump_until(^BOOL { return NO; }, 0.3);
+    CHECK(embed_frames[a] == 1 && embed_frames[b] == 1);
+    CHECK(embed_w[a] == 240 && embed_h[a] == 600);
+    // (one page's word: its own surface's frame; what is everyone's: each one)
+    mb_host_outside_frame_in(a);
+    pump_until(^BOOL { return embed_frames[a] > 1; }, 2.0);
+    pump_until(^BOOL { return NO; }, 0.1);
+    CHECK(embed_frames[a] == 2 && embed_frames[b] == 1);
+    dispatch_sync(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ mb_host_wake_now(); });
+    pump_until(^BOOL { return embed_frames[a] > 2 && embed_frames[b] > 1; }, 2.0);
+    pump_until(^BOOL { return NO; }, 0.1);
+    CHECK(embed_frames[a] == 3 && embed_frames[b] == 2);
+    // (a telling that asks a frame: built; one that asks none, and the app's own asking: not)
+    away_told_asks = 1;
+    mb_host_outside(MB_OUTSIDE_VIEW, 7, 0);
+    pump_until(^BOOL { return embed_frames[a] > 3 && embed_frames[b] > 2; }, 2.0);
+    CHECK(embed_frames[a] == 4 && embed_frames[b] == 3);
+    away_told_asks = 0;
+    mb_host_outside(MB_OUTSIDE_VIEW, 7, 0);
+    mb_host_request_frame();
+    pump_until(^BOOL { return NO; }, 0.2);
+    CHECK(embed_frames[a] == 4 && embed_frames[b] == 3);
+    // (a motion going as one is built: that one alone)
+    embed_ask_own = 1;
+    mb_host_outside_frame_in(a);
+    pump_until(^BOOL { return NO; }, 0.2);
+    embed_ask_own = 0;
+    CHECK(embed_frames[a] == 5);
+    // (more words than a frame takes: as many frames as take them; words nobody takes, none)
+    test_views_said = 150;
+    mb_host_outside_frame_in(a);
+    pump_until(^BOOL { return test_views_said == 0; }, 2.0);
+    pump_until(^BOOL { return NO; }, 0.1);
+    CHECK(test_views_said == 0 && embed_frames[a] == 8);
+    // (squeezed to nothing by its host: built at the size it last had)
+    win_slot_of(a).box.frame = NSZeroRect;
+    mb_host_outside_frame_in(a);
+    pump_until(^BOOL { return embed_frames[a] > 8; }, 2.0);
+    CHECK(embed_frames[a] == 9 && embed_w[a] == 240 && embed_h[a] == 600);
+    // (a page that says something every few milliseconds)
+    int was = embed_frames[a];
+    double t0 = mb_now_ms();
+    pump_until(^BOOL {
+      mb_host_outside_frame_in(a);
+      return NO;
+    }, 1.5);
+    double took = mb_now_ms() - t0;
+    int most = MB_AWAY_FRAMES_AT_ONCE + (int)(MB_AWAY_FRAMES_A_SECOND * took / 1000.0) + 1;
+    int built = embed_frames[a] - was;
+    if (built > most || built < 10) fprintf(stderr, "embed away: %d frames in %.0f ms (at most %d)\n", built, took, most);
+    CHECK(built <= most && built >= 10);
+    pump_until(^BOOL { return !win_slot_of(a).outsideOwed; }, 2.0);
+    CHECK(!win_slot_of(a).outsideOwed);
+    int rest = embed_frames[a];
+    pump_until(^BOOL { return NO; }, 0.3);
+    CHECK(embed_frames[a] == rest && embed_frames[b] == 3);
+    CHECK(embed_presents == 0 && embed_seen == 0);
+  }
+  if (a > 0) mb_embed_detach(a);
+  if (b > 0) mb_embed_detach(b);
+  pump_until(^BOOL { return NO; }, 0.1);
+  embed_mode = saved_embed;
+  outside_cb = saved_outside;
+  mb_cb.frame = saved_frame;
 }
 
 // 9c. The window's own buttons asked by the app (hostapi::window_act): minimized, zoomed, closed as its close button
@@ -14074,6 +14174,7 @@ int main(int argc, char **argv) {
       test_multiwindow_phase2a(v0, s0);
       test_away_frame(v0, s0);
       test_away_outside_wakes(v0, s0);
+      test_embed_away_frames();
       test_window_act(s0);
       test_relaunch();
       test_panel_a11y_isolation(v0, s0);

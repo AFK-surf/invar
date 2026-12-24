@@ -681,7 +681,7 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
   if (!d) return;
   [self.said addObject:[[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding]];
   // (the page's, not the app's: taken as a frame begins, built where the window is out of sight too, apple.h)
-  mb_host_outside_frame();
+  mb_host_outside_frame_in(self.wid);
 }
 
 - (void)webView:(WKWebView *)wv didStartProvisionalNavigation:(WKNavigation *)n {

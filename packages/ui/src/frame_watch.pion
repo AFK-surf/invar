@@ -691,7 +691,7 @@ fn looks_reset() -> Unit {
   tree_theme_paint_cache.v = None
   frame_unseen.v = false
   unseen_owed.v = false
-  presented_once.v = false
+  painted_once.v = false
 }
 
 ///|

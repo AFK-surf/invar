@@ -586,8 +586,12 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   // done, nothing painted, no glyph drawn or put in the atlas the windows share (drawn at a scale that may not be its
   // own: a host's text scale is the last shown window's), nothing handed to the host. What it owes is painted whole
   // by its next presented frame: what only a paint reads was not read since, and the host's picture is still the one it
-  // presented last, what the next is compared with)
-  frame_unseen.v = presented_once.v && c.shots.is_empty() && hostapi::frame_unpresented()
+  // presented last, what the next is compared with). The window's first is painted all the same, where its native views
+  // are is read from what it paints (Ctx::sync_views): painted for that alone, handed to no host (`first_unseen`), and
+  // owed whole to its first presented frame as any built unseen
+  let unseen = c.shots.is_empty() && hostapi::frame_unpresented()
+  frame_unseen.v = painted_once.v && unseen
+  let first_unseen = !painted_once.v && unseen
   if !frame_unseen.v && unseen_owed.v {
     unseen_owed.v = false
     if paint_said.v == "" {
@@ -690,13 +694,17 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   !tree_clock &&
   !tree_gliding(c.clock) &&
   (c.cycling || (tree_cycle && window_visible_here()))
-  if frame_unseen.v {
+  if frame_unseen.v || first_unseen {
     // (nothing handed to the host; the groups let go of as it was built, told: what the host and what compares frames
     // hold of them goes now, not when the window is shown)
     ride_groups_told()
+    if first_unseen {
+      painted_once.v = true
+      unseen_owed.v = true
+    }
   } else {
     hostapi::work_part(fn() { "present/host" }, fn() { h_present(c.inst, c.ninst, track_step=track_step) })
-    presented_once.v = true
+    painted_once.v = true
     // (the pictures of a change of theme let go while the frame presented before drew them: this one, painted anew,
     // draws them no more, reveal.pion)
     c.reveal_presented(looks_drawn.v)

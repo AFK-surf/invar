@@ -1412,10 +1412,12 @@ extern "C" void mb_views_tell(mb_outside_fn f) {
 // What came from the views that the app has not had (win.h), asked as each frame begins: what is to be told of one (told,
 // grabs, stoods: told at every frame), and each view's words as win_suspend.h's mb_win_said_new has them (one come
 // since, or some taken and more waiting): a view whose words nobody takes makes no frame but as one comes.
-extern "C" int mb_views_waiting(void) {
+// (`wid`: that window's views alone, an embedded surface's, each building for its own; -1 every window's)
+static int views_said(int wid) {
   int said_new = 0;
   for (auto &kv : views) {
     View *v = kv.second;
+    if (wid >= 0 && v->wid != wid) continue;
     if (v->player && v->player->layer_waiting && !v->closed && !v->failed && v->wid >= 0 &&
         mb_render_device() && (mb_render_views_visual_of(v->wid) || !mb_render_views_retrying(v->wid))) {
       stack(v);
@@ -1424,8 +1426,12 @@ extern "C" int mb_views_waiting(void) {
     }
     if (!v->closed && mb_win_said_new(&v->said_seen, v->said_arrived, v->said.size())) said_new = 1;
   }
-  return said_new || !told.empty() || !grabs.empty() || !stoods.empty();
+  return said_new;
 }
+extern "C" int mb_views_waiting(void) {
+  return views_said(-1) || !told.empty() || !grabs.empty() || !stoods.empty();
+}
+extern "C" int mb_views_said_in(int wid) { return views_said(wid); }
 
 // Whether a view is still opening (neither loaded nor failed) or its picture is being taken: a scripted snapshot
 // waits for it.
