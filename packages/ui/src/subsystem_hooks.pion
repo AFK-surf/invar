@@ -68,6 +68,7 @@ struct NativeViewHooks {
   view_stood : (Int, Int) -> Unit
   views_arrive : () -> Unit
   sites_arrive : () -> Unit
+  sites_after_frame : () -> Unit
 }
 
 ///|
@@ -453,6 +454,14 @@ fn native_view_hook_views_arrive() -> Unit {
 fn native_view_hook_sites_arrive() -> Unit {
   match native_view_hooks.v {
     Some(hk) => (hk.sites_arrive)()
+    Option::None => ()
+  }
+}
+
+///|
+fn native_view_hook_sites_after_frame() -> Unit {
+  match native_view_hooks.v {
+    Some(hk) => (hk.sites_after_frame)()
     Option::None => ()
   }
 }
