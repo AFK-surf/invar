@@ -47,3 +47,44 @@ test "scroll across: a sideways scroller in a row gives way to its siblings" {
     tree.dispose()
   }
 }
+
+///|
+/// A page `w` wide: a column 220 across at its side, the rest a column with 24 of padding holding a sideways scroller made
+/// by its room, what it holds as wide as that at the least and 600 wide of itself. How often the tree is laid out for the
+/// first frame and for the one after, and how wide the scroller comes out.
+fn across_beside_a_side(w : Double) -> (Int, Int, Double, Tree) {
+  let vp : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    let _ = root.box(fn(page : View) {
+      page.row(true)
+      page.box(fn(side : View) { let _ = side.width(Some(220.0)).rigid() })
+      page.box(fn(rest : View) {
+        rest.grow(1.0).min_width(Some(0.0)).pad(24.0)
+        rest.by_room(fn(host : View, room : Room) {
+          vp.v = Some(host.scrolls(Scroll::across(), fn(row : View) {
+            row.box(fn(held : View) {
+              held.rigid().min_width(fn() { Some(room.width()) })
+              held.box(fn(b : View) { let _ = b.width(Some(600.0)).height(Some(100.0)) })
+            })
+          }))
+        })
+      })
+    })
+  })
+  tree.frame(w, 400.0, now=0.0)
+  let first = tree.work.computes
+  tree.frame(w, 400.0, now=16.0)
+  let wide = match vp.v { Some(v) => v.rect().2; None => 0.0 }
+  (first, tree.work.computes - first, wide, tree)
+}
+
+test "scroll across: made by the room beside a side column, where what it holds has room in the whole page and not in the rest of it, it comes to rest" {
+  // (the rest of the page is measured in all of it before its share is known: what the scroller holds is made as wide as
+  // that then, and narrower where it is laid out, each time it is laid out)
+  for w in [500.0, 660.0, 764.0, 860.0, 900.0] {
+    let (first, after, wide, tree) = across_beside_a_side(w)
+    debug_assert(first <= 2 && after == 0 && !tree.due, "\{w}: laid out \{first} times and \{after} more, due \{tree.due}")
+    debug_assert(wide == w - 220.0 - 48.0, "\{w}: \{wide} wide")
+    tree.dispose()
+  }
+}

@@ -1910,6 +1910,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // it laid out again by it)
   let last_whole = signals::ref_new(0.0)
   let sized_by : signals::Ref[Option[(Int, Double, Double)]] = signals::ref_new(Option::None)
+  // (what it was measured at, what it came to and what it was given as it last asked to be laid out again by that)
+  let asked_by : signals::Ref[Option[(Double, Double, Double)]] = signals::ref_new(Option::None)
   let adaptive_gen : signals::Ref[Int] = signals::ref_new(-1)
   let tucked_h = fn() -> Double {
     match s.tuck_at.get() {
@@ -2233,17 +2235,25 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
             sized_by.v = Some((gen, dmin(last_whole.v, most), most))
           } else if performing {
             // (laid out as big as what it held made it as it was measured, what it holds now another size within the
-            // most it may be: what holds it laid out again by that once all of it is (outside its room, Tree::in_room))
+            // most it may be: what holds it laid out again by that once all of it is (outside its room, Tree::in_room).
+            // Asked with the same three once and come out so again, it is measured so whatever it comes to (in another
+            // room than it is laid out in, what it holds made by that room): asked no more, or it never comes to rest)
             match sized_by.v {
               Some((g, was, most)) => {
                 sized_by.v = Option::None
                 let target = dmin(last_whole.v, most)
                 let cur = if across { w } else { h }
-                if g == flex::computes() &&
+                let asks = if g == flex::computes() &&
                 (target - was).abs() > 0.5 &&
                 (!(m is .Exactly) || (target - cur).abs() > 0.5) {
+                  Some((was, target, cur))
+                } else {
+                  Option::None
+                }
+                if asks is Some(_) && asks != asked_by.v {
                   tree.scroll_spill.push(self.id())
                 }
+                asked_by.v = asks
               }
               Option::None => ()
             }
