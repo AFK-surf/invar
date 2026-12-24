@@ -550,18 +550,18 @@ test "a list in a rounded card: a cut out of a row within it keeps the card's co
   sc.t.dispose()
 }
 
-/// Pictures that took in their box's edge (kind 4, its border in slot 6: 0.5pt, drawn a whole pixel wide, 1pt at 1x)
-/// and edge rings of that colour left drawn (kind 0, as wide, c2 #DFE0E2) among a frame's instances.
+/// Pictures that took in their box's edge (kind 4, border width 0.5 in slot 6) and edge rings of that colour left
+/// drawn (kind 0, border 0.5, c2 #DFE0E2) among a frame's instances.
 fn rcr_folds(f : (FixedArray[Float], Int)) -> (Int, Int) {
   let (a, n) = f
   let mut fused = 0
   let mut rings = 0
   for i in 0..<n {
     let b = i * inst_size
-    if a[b + 5] == 4.0f && a[b + 6] == 1.0f && a[b + 21] == 1.0f {
+    if a[b + 5] == 4.0f && a[b + 6] == 0.5f && a[b + 21] == 1.0f {
       fused += 1
     }
-    if a[b + 5] == 0.0f && a[b + 6] == 1.0f && a[b + 15] > 0.0f && (a[b + 12].to_double() - 0.8745).abs() < 0.001 {
+    if a[b + 5] == 0.0f && a[b + 6] == 0.5f && a[b + 15] > 0.0f && (a[b + 12].to_double() - 0.8745).abs() < 0.001 {
       rings += 1
     }
   }
@@ -632,7 +632,7 @@ test "a kept row's picture that took its edge in, kept again moved inside anothe
     rcr_check(c.inst[second.fused_at * inst_size + 1] == y, "where the outer row kept it: y=\{c.inst[second.fused_at * inst_size + 1]}, want \{y}")
     for i in 0..<c.ninst {
       let b = i * inst_size
-      if c.inst[b + 5] == 0.0f && c.inst[b + 6] == 1.0f {
+      if c.inst[b + 5] == 0.0f && c.inst[b + 6] == 0.5f {
         rcr_check(c.inst[b + 1] == y, "picture y=\{y}, its edge drawn again at y=\{c.inst[b + 1]}, fused=\{second.fused}")
       }
     }

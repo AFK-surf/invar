@@ -191,35 +191,3 @@ test "shape slide: uncached shapes agree with the whole frame during motion" {
   debug_assert(t.at_rest() && !t.frame_requested() && paint_base.wake < 0.0, "quiet after motion")
   t.dispose()
 }
-
-test "shape slide: an icon come to rest beside what never stops is set on its pixels a tenth of a second after" {
-  let at = signals::signal((0.25, 0.5))
-  let icon = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], fill=0x228844FFL)
-  let t = Tester::tree(fn(root) {
-    root.box(fn(v) {
-      v.size(24.0, 24.0).shapes([icon]).offset(fn() { at.get() })
-    })
-    root.box(fn(v) {
-      v.size(24.0, 24.0).ground(0x3366CCFFL).alpha(fn() { 0.5 + 0.4 * (v.drawn_while(fn(_) { true }) / 130.0).sin() }) |> ignore
-    })
-  }, time=1000.0, scale=1.0)
-  t.frame()
-  let place = fn() -> Float {
-    let c = g()
-    for k in 0..<c.ninst {
-      if c.inst[k * inst_size + 5] == 11.0f { return c.inst[k * inst_size] }
-    }
-    panic("no icon drawn")
-  }
-  t.frame(ms=16.0)
-  at.set((0.75, 0.5))
-  t.frame(ms=16.0)
-  debug_assert(place() == 1.75f, "on its way, got \{place().to_double()}")
-  for _ in 0..<6 {
-    t.frame(ms=16.0)
-  }
-  debug_assert(place() == 1.75f, "on its way yet, got \{place().to_double()}")
-  t.frame(ms=16.0)
-  debug_assert(view_slide_moving.v && place() == 1.0f, "set beside what moves on, got \{place().to_double()}")
-  t.dispose()
-}

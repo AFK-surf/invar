@@ -848,12 +848,6 @@ pub fn View::runs_set_now(self : View) -> (Array[text::Run], WordsLook, RunsLook
 }
 
 ///|
-/// Whether node `at`'s words' lines each stand in the middle of its width (View::words_centered).
-pub fn Tree::words_centered_at(self : Tree, at : Int) -> Bool {
-  at >= 0 && at < self.nodes.length() && self.nodes[at].look.words_center()
-}
-
-///|
 /// Whether its words' lines each stand in the middle of its width as it is said now (View::words_centered).
 pub fn View::words_centered_now(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
@@ -1053,7 +1047,7 @@ pub fn View::max_width(self : View, into w : Live[Option[Double]], within? : Boo
 
 fn apply_min_height(tree : Tree, at : Int, h : Option[Double]) -> Unit {
   match h {
-    Some(x) => tree.nodes[at].flex.set_style_min_height_pt(tree.line_sized(at, x, line_of_min_h))
+    Some(x) => tree.nodes[at].flex.set_style_min_height_pt(x)
     Option::None => tree.nodes[at].flex.set_style_min_height_auto()
   }
 }
@@ -1447,14 +1441,13 @@ pub fn View::wraps_at_least(self : View, into on : Live[Bool], loc~ : String = "
   self
 }
 
-fn apply_gap(tree : Tree, at : Int, said : Double) -> Unit {
+fn apply_gap(tree : Tree, at : Int, g : Double) -> Unit {
   let f = tree.nodes[at].flex
-  let g = tree.line_sized(at, said, line_of_gap_col)
   if f.style.wrap() != .NoWrap {
     // (a row that wraps: between its lines as View::wraps said (a length in points), kept; only along each line)
     f.set_style_gap_pt(f.style.gap_row_value(), g)
   } else {
-    f.set_style_gap_pt(tree.line_sized(at, said, line_of_gap_row), g)
+    f.set_style_gap_pt(g, g)
   }
 }
 
@@ -1505,15 +1498,12 @@ fn apply_wraps(tree : Tree, at : Int, lines : Option[Double], reverse : Bool) ->
     Some(g) => {
       f.set_style_wrap(if reverse { .WrapReverse } else { .Wrap })
       // (Dim::Pt(g), nothing boxed)
-      f.set_style_gap_row_raw(flex::LEN_PT, tree.line_sized(at, g, line_of_gap_row))
+      f.set_style_gap_row_raw(flex::LEN_PT, g)
     }
     Option::None => {
       f.set_style_wrap(.NoWrap)
       // (one line: its gap's, the same both ways)
       f.set_style_gap_row_raw(f.style.gap_col_kind(), f.style.gap_col_value())
-      if tree.line_sizes.get(at * line_of_whats + line_of_gap_col) is Some((gen, said)) && gen == tree.nodes[at].gen() {
-        tree.line_sizes.set(at * line_of_whats + line_of_gap_row, (gen, said))
-      }
     }
   }
 }

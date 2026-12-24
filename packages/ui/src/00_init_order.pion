@@ -3654,13 +3654,6 @@ let view_blocks : ByNode[ViewBlock] = ByNode::new()
 // slid, kept for this paint to make them again from where they were set on the pixels (Ctx::view_drawn_at); emptied
 // as the paint ends and with view_blocks
 let view_slide_lost : ByNode[ViewBlock] = ByNode::new()
-
-// where each node's box was last drawn, and how far its edges were moved onto whole pixels there (edge_set.pion)
-let edge_sets : ByNode[EdgeSet] = ByNode::new()
-// and of each line drawn between two, by the second (Ctx::lines_set)
-let line_sets : ByNode[EdgeSet] = ByNode::new()
-// the pixels a point edge_sets and the edge widths in view_blocks were worked out at
-let edge_sets_scale : signals::Ref[Double] = signals::ref_new(0.0)
 let weight_regular : Int = 400
 
 // invar-process-global: process-wide shared runtime state

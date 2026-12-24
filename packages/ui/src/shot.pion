@@ -143,7 +143,6 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
   let tree = signals::untracked(fn() {
     view::Tree::new(fn(root) {
       made.v = Some(root.tree)
-      root.tree.set_line_grid(if scale > 0.0 { scale } else { g().scale })
       root.tree.drawn_by(
         words_scale=fn() { font_scale() },
         pixel_scale=fn() { if scale > 0.0 { scale } else { g().scale } },
@@ -1007,13 +1006,6 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     if csat < 1.0 {
       saturating.push((c.id, self.ninst, csat))
     }
-    // (its box's edges on whole pixels, as the window's tree draws it at rest: edge_set.pion)
-    let set = if edges_show(view::PaintNode::of_content(c)) { self.edges_at_rest(ux, uy, c.w, c.h) } else { edge_set_none }
-    self.edges_now(set)
-    self.set_ox = 0.0
-    self.set_oy = 0.0
-    let bx = x + set.dx * s
-    let by = y + set.dy * s
     if c.blur > 0.0 || ga < 0.9999 {
       let need_fallback = gpu_layers.v >= max_gpu_layers || (c.blur <= 0.0 && tree.subtree_has_backdrop(c.id))
       if need_fallback {
@@ -1023,10 +1015,10 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       } else {
         let sigma = if c.blur > 0.0 { c.blur * s } else { -1.0 }
         let pop_alpha = dclamp(a_eff * ga, 0.0, 1.0)
-        emit_shot_blur(14.0, bx, by, (c.w + set.dw) * s, (c.h + set.dh) * s, sigma, 1.0)
+        emit_shot_blur(14.0, x, y, c.w * s, c.h * s, sigma, 1.0)
         let push_idx = self.ninst - 1
         gpu_layers.v += 1
-        blurring.push((c.id, bx, by, (c.w + set.dw) * s, (c.h + set.dh) * s, sigma, pop_alpha, push_idx, a, 1.0))
+        blurring.push((c.id, x, y, c.w * s, c.h * s, sigma, pop_alpha, push_idx, a, 1.0))
         a_eff = 1.0
       }
     }
@@ -1039,26 +1031,26 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     let turn = tree.turn_angle_of(c.id)
     // (the seam of an opaque ring flush with it sealed under it, as the window's tree does:
     // Ctx::emit_flush_outer_ring_seal)
-    self.emit_flush_outer_ring_seal(tree, c, bx, by, a_eff, s, ground_drawn, turn, dw=set.dw, dh=set.dh)
+    self.emit_flush_outer_ring_seal(tree, c, x, y, a_eff, s, ground_drawn, turn)
     let block_at = self.ninst
     let rings_drawn = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, turn, ground_drawn)
     let ring_at = view_ring_at(rings_drawn)
     let ring_count = view_ring_count(rings_drawn)
-    let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, bx, by, a_eff, s, dw=set.dw, dh=set.dh)
+    let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, x, y, a_eff, s)
     self.corners_round = prev_round
     // (as the window's tree cuts it (Ctx::view_paint): past its foot as it says, to its ground as it is drawn)
     let mut clip_simple = false
     if c.clips && !c.clips_self {
       let clips_past = tree.clips_past_of(c.id)
       let edge_w = opaque_border_clip_w(self.inst, ring_at, ring_count, c.clips_way, clips_past)
-      let ch = push_node_clip(c, ground_drawn, bx, by, dmax(0.0, c.h + set.dh + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale, dw=set.dw * s)
+      let ch = push_node_clip(c, ground_drawn, x, y, dmax(0.0, c.h + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale)
       clipping.push(c.id)
       clip_simple = c.clips_way == 0 && clips_past == 0.0 && !ground_drawn.reshaped()
       match tree.cut_across_of(c.id) {
         Some((from, to)) => {
           let from = dclamp(from, 0.0, c.w)
           let to = dclamp(to, 0.0, c.w)
-          push_clip_intersect(x + from * s, by, x + dmax(from, to) * s, by + ch)
+          push_clip_intersect(x + from * s, y, x + dmax(from, to) * s, y + ch)
           clipping.push(c.id)
           clip_simple = false
         }

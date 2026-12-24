@@ -271,7 +271,7 @@ test "scroll_looks_slide_deferred: pure hand drag defers without setting paint_b
   t.frame_at(116.0)
   debug_assert(view_slide_deferrals.v > d0, "expected text deferral during hand drag")
   debug_assert(!view_slide_clock.v && view_slide_hand_owed.v, "expected hand_owed without clock motion")
-  debug_assert(paint_base.wake == 216.0, "the hand alone moving, a paint is due only once it is held still for 100ms, got \{paint_base.wake}")
+  debug_assert(paint_base.wake < 0.0, "pure hand drag must not set paint_base.wake, got \{paint_base.wake}")
 
   // Next frame while still holding pointer must NOT be kicked out of looks_frame by paint_base.wake.
   let looks0 = t.looks_alone()

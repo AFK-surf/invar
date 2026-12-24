@@ -136,7 +136,6 @@ test "view block ride compact: 13 words in ViewBlock, 17 in RideKept, every one 
     raw_glass: Option::None,
     cut_from: 0,
     cut_to: 0,
-    lines_at: -1,
     cut_l: 0.0,
     cut_r: 0.0,
     glyph_color_locked: empty_view_marks,

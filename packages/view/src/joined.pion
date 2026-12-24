@@ -217,16 +217,9 @@ fn Tree::boxes_held(self : Tree, at : Int, out : Array[Int]) -> Unit {
 ///|
 /// The lines between each two of `parts` laid out next to each other on one line (`row` a holder's along its width), in
 /// the middle of the room between them, across that line (`line_c0` / `line_c1`: each line's extent across) less
-/// `inset` (`own`: less the line before a part where it says, View::line_before_inset), `width` thick in `ink`, one at
-/// most a point thick laid out as any line is (line_sizes.pion), as the room it is in: into `out`, and the part after it
-/// into `before`.
-fn Tree::lines_between(self : Tree, parts : Array[Int], row : Bool, line_c0 : Array[Double], line_c1 : Array[Double], ink : Int64, width : Double, inset : (Double, Double), own : Bool, out : Array[paint::Rect], before : Array[NodeId]) -> Unit {
-  // (none it is drawn in: nothing drawn)
-  if ink == 0L {
-    return
-  }
-  let width = if width <= 1.0 { line_len(width, self.line_grid) } else { width }
-
+/// `inset` (`own`: less the line before a part where it says, View::line_before_inset), `width` thick in `ink`: into
+/// `out`.
+fn Tree::lines_between(self : Tree, parts : Array[Int], row : Bool, line_c0 : Array[Double], line_c1 : Array[Double], ink : Int64, width : Double, inset : (Double, Double), own : Bool, out : Array[paint::Rect]) -> Unit {
   for i in 1..<parts.length() {
     let a = self.nodes[parts[i - 1]].flex
     let b = self.nodes[parts[i]].flex
@@ -253,8 +246,6 @@ fn Tree::lines_between(self : Tree, parts : Array[Int], row : Bool, line_c0 : Ar
     if long <= 0.0 {
       continue
     }
-    let bn = self.nodes[parts[i]]
-    before.push(NodeId::{ at: parts[i], gen: bn.gen() })
     if row {
       out.push(paint::rect(mid - width / 2.0, c0 + s0, width, long, color=ink))
     } else {
@@ -349,9 +340,8 @@ fn Tree::holder_told(self : Tree, at : Int, spec : HolderSpec) -> Unit {
   // (the lines: between each two laid out next to each other on one line, in the middle of the room between them,
   // across that line less its inset)
   let rects : Array[paint::Rect] = []
-  let before : Array[NodeId] = []
   match spec.between {
-    Some(b) if b.width > 0.0 => self.lines_between(members, row, line_c0, line_c1, b.ink, b.width, b.inset, true, rects, before)
+    Some(b) if b.width > 0.0 => self.lines_between(members, row, line_c0, line_c1, b.ink, b.width, b.inset, true, rects)
     _ => ()
   }
   // (the corners: the first's and last's outer ones of those joined, the rest square)
@@ -365,7 +355,7 @@ fn Tree::holder_told(self : Tree, at : Int, spec : HolderSpec) -> Unit {
         }
       }
       if j.seam.0 > 0.0 {
-        self.lines_between(joined, row, line_c0, line_c1, j.seam.1, j.seam.0, (0.0, 0.0), false, rects, before)
+        self.lines_between(joined, row, line_c0, line_c1, j.seam.1, j.seam.0, (0.0, 0.0), false, rects)
       }
       let r = j.radius
       let n = joined.length()
@@ -399,8 +389,8 @@ fn Tree::holder_told(self : Tree, at : Int, spec : HolderSpec) -> Unit {
     }
   }
   spec.cornered = cornered
-  if h.look.extra_part.between_rects() != rects || h.look.extra_part.between_before() != before {
-    h.set_look_between_rects(self, at, rects, before)
+  if h.look.extra_part.between_rects() != rects {
+    h.set_look_between_rects(self, at, rects)
     self.look_marked_at(at)
   }
   // (one that draws no lines and joins nothing now, its corners all taken back: nothing left to work out, until it
@@ -408,12 +398,4 @@ fn Tree::holder_told(self : Tree, at : Int, spec : HolderSpec) -> Unit {
   if spec.between is Option::None && spec.joined is Option::None && spec.cornered.is_empty() {
     self.holder_let_go(at)
   }
-}
-
-///|
-/// The lines node `at` draws between what it lays out (View::between, View::joined), as they are laid out in it, and
-/// the node after each: the last of its content's rects.
-pub fn Tree::lines_between_at(self : Tree, at : Int) -> (Array[paint::Rect], Array[NodeId]) {
-  let ext = self.nodes[at].look.extra_part
-  (ext.between_rects(), ext.between_before())
 }
