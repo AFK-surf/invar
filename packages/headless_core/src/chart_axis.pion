@@ -102,29 +102,109 @@ fn calculate_step(lo : Double, hi : Double, count : Int, allow_decimals : Bool, 
   let log = log10_floor(dnum(rough))
   let spans_zero = lo <= 0.0 && hi >= 0.0
   let mid = if spans_zero { dzero() } else { ddiv(dplus(dlo, dhi), dint(2))? }
+  let try_at = fn(correction : Int) -> StepTry {
+    match step_try(dlo, dhi, mid, hi > 0.0, rough, log, count, allow_decimals, mode, correction) {
+      Some(tried) => tried
+      None => StepTry::Throws
+    }
+  }
+  if spans_zero {
+    return step_found(try_at(first_step_try(fn(correction) { !(try_at(correction) is StepTry::Wider) })))
+  }
   for correction in 0..<step_tries_most {
-    let step = match mode {
-      Auto => adaptive_step(rough, log, allow_decimals, correction)?
-      Snap125 => snap125_step(rough, log, allow_decimals, correction)?
+    match try_at(correction) {
+      Wider => continue
+      tried => return step_found(tried)
     }
-    let middle = if spans_zero { dzero() } else { dminus(mid, dmod(mid, step)?) }
-    let mut below = dnum(ddiv(dminus(middle, dlo), step)?).ceil()
-    let mut up = dnum(ddiv(dminus(dhi, middle), step)?).ceil()
-    let n = below + up + 1.0
-    let want = count.to_double()
-    if n > want {
-      continue
-    }
-    if n < want {
-      if hi > 0.0 {
-        up = up + (want - n)
-      } else {
-        below = below + (want - n)
-      }
-    }
-    return Some((step, dminus(middle, dtimes(dec(below)?, step)), dplus(middle, dtimes(dec(up)?, step))))
   }
   None
+}
+
+///|
+/// What one widening of `calculate_step` comes to.
+enum StepTry {
+  /// More ticks than asked for: the step has to be wider.
+  Wider
+  /// The step and the first and last tick.
+  Fits(Dec, Dec, Dec)
+  /// Recharts throws.
+  Throws
+}
+
+///|
+fn step_found(tried : StepTry) -> Option[(Dec, Dec, Dec)] {
+  match tried {
+    Fits(step, first, last) => Some((step, first, last))
+    _ => None
+  }
+}
+
+///|
+/// The first widening that ends `calculate_step` where 0 is a tick (`ends`: it fits, or Recharts throws), or the last
+/// one it makes where none does. Such a domain may take thousands, or never fit, so they are not tried in turn:
+/// a widening never narrows the step, and with the middle tick held at 0 a wider step never takes more ticks, so past
+/// the first that ends all do. A step that reads as 0 throws at the very first widening, one past a Double at every
+/// later one as well.
+fn first_step_try(ends : (Int) -> Bool) -> Int {
+  if ends(0) {
+    return 0
+  }
+  // (`before` does not end; the first that does is at most `at`, or none does)
+  let mut before = 0
+  let mut at = 1
+  while at < step_tries_most - 1 && !ends(at) {
+    before = at
+    at = at * 2
+  }
+  if at > step_tries_most - 1 {
+    at = step_tries_most - 1
+  }
+  while at - before > 1 {
+    let half = (before + at) / 2
+    if ends(half) {
+      at = half
+    } else {
+      before = half
+    }
+  }
+  at
+}
+
+///|
+/// One widening of `calculate_step`, the `correction`th. None where Recharts throws.
+fn step_try(
+  dlo : Dec,
+  dhi : Dec,
+  mid : Dec,
+  above : Bool,
+  rough : Dec,
+  log : Option[Int],
+  count : Int,
+  allow_decimals : Bool,
+  mode : NiceTicks,
+  correction : Int,
+) -> Option[StepTry] {
+  let step = match mode {
+    Auto => adaptive_step(rough, log, allow_decimals, correction)?
+    Snap125 => snap125_step(rough, log, allow_decimals, correction)?
+  }
+  // (0 for a domain that spans 0: its `mid` is 0)
+  let middle = dminus(mid, dmod(mid, step)?)
+  let mut below = dnum(ddiv(dminus(middle, dlo), step)?).ceil()
+  let mut up = dnum(ddiv(dminus(dhi, middle), step)?).ceil()
+  let n = below + up + 1.0
+  let want = count.to_double()
+  if n > want {
+    return Some(StepTry::Wider)
+  }
+  if n < want {
+    if above {
+      up = up + (want - n)
+    } else {
+      below = below + (want - n)
+    }
+  }
+  Some(StepTry::Fits(step, dminus(middle, dtimes(dec(below)?, step)), dplus(middle, dtimes(dec(up)?, step))))
 }
 
 ///|
