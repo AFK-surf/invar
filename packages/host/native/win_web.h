@@ -1742,6 +1742,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 bv->loading = false;
                 mb_host_request_frame();
               } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
+                bv->browser_ended = true;
                 bv->icon.clear();
                 browser_page_gone(bv, true);
                 set_browser_error(bv, L"the browser's process ended: close the view and open it again", 4);

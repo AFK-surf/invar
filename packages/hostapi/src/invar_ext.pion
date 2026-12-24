@@ -3705,9 +3705,9 @@ pub fn browser_cookies_for_url_supported() -> Bool {
 /// includes `HttpOnly` values) without a top-level site context or HTTP method, so it does not
 /// evaluate cross-site `SameSite` delivery or CHIPS partition keys. Does not require prior
 /// declaration and allows the default partition `""` (normalized to `persistent=false`).
-/// Native metadata limitations: WebView2 reports `same_site` only as `"none"`, `"lax"`, or
-/// `"strict"`; Apple `WKHTTPCookieStore` maps unset `sameSitePolicy` (`nil`) to `"none"` internally,
-/// so non-Secure `"none"` is normalized back to `"unspecified"` for safe round-tripping through
+/// Native metadata limitations: WebView2's cookie manager reports an unset SameSite as Lax, so
+/// Windows asks DevTools which are `"unspecified"` (`"lax"` where that cannot be told); Apple
+/// `WKHTTPCookieStore` maps unset `sameSitePolicy` (`nil`) to `"none"` internally, so non-Secure `"none"` is normalized back to `"unspecified"` for safe round-tripping through
 /// `browser_set_cookies_async`. Linux, Android, and Web currently report unsupported
 /// (`browser_cookies_for_url_supported() == false`). Hosts never log cookie values or full URLs.
 /// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` or `url` is invalid
@@ -3727,7 +3727,9 @@ pub fn browser_cookies_for_url(partition : String, persistent : Bool, url : Stri
 /// partition store for `(partition, persistent)`, even when 0 browser views are currently open.
 /// Read-only queries on non-existent 0-tab persistent partitions return an empty list without
 /// creating on-disk partition directories. `same_site` reports `"none"`, `"lax"`, `"strict"`, or
-/// `"unspecified"` (when the native store omits an explicit SameSite policy, e.g. WebKit `nil`).
+/// `"unspecified"` (when the native store omits an explicit SameSite policy, e.g. WebKit `nil`; on
+/// Windows as for `browser_cookies_for_url`). `ok=false` means the store could not be asked, not
+/// that it is empty.
 /// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or the
 /// active host does not support partitioned browser cookie queries.
 /// Delivers `{"browser_cookies_get": ...}` on `system_channel` (parse with `system_browser_cookies_get`).
