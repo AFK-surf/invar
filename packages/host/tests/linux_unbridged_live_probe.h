@@ -361,17 +361,18 @@ static int live_run_site(const char *arg, int port, int full, int grace_ms, char
   return 1;
 }
 
-// What the page of live_page_sound last said: its audio clock and state, and when it came (us, monotonic; 0: nothing yet).
+// What the page of live_page_sound last said: its audio clock and state, the step it was last told (live_sound_step), and
+// when it came (us, monotonic; 0: nothing yet).
 typedef struct {
   double clock;
-  int running;
+  int running, step;
   gint64 at;
 } LiveSound;
 static void live_sound_pump(View *v, LiveSound *said, int ms) {
   static const char page[] =
       "<!doctype html><script>const c=new AudioContext(),o=c.createOscillator(),g=c.createGain();g.gain.value=0;"
-      "o.connect(g);g.connect(c.destination);o.start();"
-      "setInterval(()=>fetch('/sound?'+c.currentTime+','+(c.state=='running'?1:0)),100)</script>";
+      "o.connect(g);g.connect(c.destination);o.start();let step=0;"
+      "const say=()=>fetch('/sound?'+c.currentTime+','+(c.state=='running'?1:0)+','+step);setInterval(say,100)</script>";
   gint64 until = g_get_monotonic_time() + (gint64)ms * 1000;
   while (g_get_monotonic_time() < until) {
     while (g_main_context_iteration(NULL, FALSE)) {
@@ -384,8 +385,8 @@ static void live_sound_pump(View *v, LiveSound *said, int ms) {
         pp += 8;
         Req *q = req_of(v, rid, 1);
         if (q) {
-          LiveSound now = {0, 0, g_get_monotonic_time()};
-          if (sscanf(pp, "/sound?%lf,%d", &now.clock, &now.running) == 2) {
+          LiveSound now = {0, 0, 0, g_get_monotonic_time()};
+          if (sscanf(pp, "/sound?%lf,%d,%d", &now.clock, &now.running, &now.step) == 3) {
             *said = now;
             respond(q->request, 204, "text/plain", "", 0);
           } else {
@@ -398,6 +399,14 @@ static void live_sound_pump(View *v, LiveSound *said, int ms) {
     }
     g_usleep(5000);
   }
+}
+// The page told of a step, and the first it says after: behind whatever the host told it before. (0: nothing in 10 s.)
+static int live_sound_step(View *v, LiveSound *said, int step) {
+  char *js = g_strdup_printf("step=%d;say()", step);
+  wk.webkit_web_view_evaluate_javascript(v->web, js, -1, NULL, NULL, NULL, NULL, NULL);
+  g_free(js);
+  for (int i = 0; i < 200 && said->step != step; i++) live_sound_pump(v, said, 50);
+  return said->step == step;
 }
 // A page's sound in a real WebKitGTK: out of sight with its window it plays on, not muted, its audio not stopped; put
 // away by the app, it is. (At no volume. Where nothing plays sound the clock may stand still even shown: said, and the
@@ -412,7 +421,7 @@ static int live_page_sound(GtkWidget *win) {
     return 0;
   }
   mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
-  LiveSound s = {0, 0, 0};
+  LiveSound s = {0, 0, 0, 0};
   for (int i = 0; i < 100 && !s.at; i++) live_sound_pump(v, &s, 100);
   // (a page's sound starts at a press: what the host runs in it counts as one)
   wk.webkit_web_view_evaluate_javascript(v->web, "c.resume()", -1, NULL, NULL, NULL, NULL, NULL);
@@ -423,19 +432,23 @@ static int live_page_sound(GtkWidget *win) {
   for (int c = 0; c < CASES; c++) {
     if (c == WINDOW_AWAY) gtk_widget_set_visible(win, FALSE);
     if (c >= PUT_AWAY) mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, c == BACK);
-    // (what it said before the change let past, then a second and a half of it: a hidden page's timer is one a second)
-    LiveSound from = {0, 0, 0}, to = {0, 0, 0};
-    live_sound_pump(v, &from, 300);
-    for (from.at = 0; !from.at;) {
-      live_sound_pump(v, &from, 100);
-      if (g_get_monotonic_time() - s.at > 30 * (gint64)G_USEC_PER_SEC) break;
+    int quiet = c == PUT_AWAY, told = live_sound_step(v, &s, c + 1), done = 0;
+    LiveSound from = s;
+    // (8 s at most. To sound: until its clock is 0.2 s on, one just started standing a while first. To be quiet: until it
+    // has stopped, then half a second of it standing still; a hidden page's timer is one a second)
+    for (gint64 t0 = g_get_monotonic_time(); told && !done && g_get_monotonic_time() - t0 < 8 * (gint64)G_USEC_PER_SEC;) {
+      live_sound_pump(v, &s, 50);
+      if (quiet) {
+        if ((runs && s.running) || s.clock != from.clock) from = s;
+        done = !(runs && s.running) && s.at - from.at >= G_USEC_PER_SEC / 2;
+      } else {
+        done = (!runs || s.running) && (s.clock - from.clock >= 0.2 || (c != SHOWN && !clocked));
+      }
     }
-    live_sound_pump(v, &to, 1500);
-    double rate = from.at && to.at > from.at ? (to.clock - from.clock) / ((double)(to.at - from.at) / G_USEC_PER_SEC) : -1;
-    if (c == SHOWN) clocked = rate > 0.5;
-    int quiet = c == PUT_AWAY;
-    printf("live page sound: %s: clock %.2f, running %d, muted %d\n", said[c], rate, to.running, v->muted);
-    if (!to.at || (runs && to.running == quiet) || v->muted != quiet || (clocked && !quiet && rate <= 0.5)) ok = 0;
+    if (c == SHOWN) clocked = done;
+    printf("live page sound: %s: clock %.2f s on in %.2f s, running %d, muted %d\n", said[c], s.clock - from.clock,
+           (double)(s.at - from.at) / G_USEC_PER_SEC, s.running, v->muted);
+    if (!told || v->muted != quiet || (!done && c != SHOWN) || (runs && s.running == quiet)) ok = 0;
     if (c == WINDOW_AWAY) gtk_window_present(GTK_WINDOW(win));
   }
   mb_host_view_close(vid);

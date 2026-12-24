@@ -4968,6 +4968,31 @@ static double page_number(View *v, const wchar_t *js, bool *ok) {
   return _wtof(got->c_str());
 }
 
+static void pump_for(ULONGLONG ms) {
+  for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < ms; Sleep(5)) drain_calls_and_messages();
+}
+// How far a page's audio clock goes from here: asked until it is 0.2 s on, 8 s at most (one just started, or started
+// again, stands a while first, longer on a slow machine). Its first reading is behind whatever the host told the page
+// before it.
+static double page_clock_goes(View *v) {
+  bool ok = false;
+  double from = page_number(v, L"c.currentTime", &ok), on = 0;
+  if (!ok) return 0;
+  for (ULONGLONG t0 = GetTickCount64(); on < 0.2 && GetTickCount64() - t0 < 8000; pump_for(50)) {
+    double now = page_number(v, L"c.currentTime", &ok);
+    if (ok) on = now - from;
+  }
+  return on;
+}
+// Whether a page put away is suspended (asked of WebView2, done later: 8 s at most) and still is half a second on. (Its
+// clock is not asked: a script would have to wake it.)
+static bool page_rests(View *v) {
+  for (ULONGLONG t0 = GetTickCount64(); !v->suspended && GetTickCount64() - t0 < 8000;) pump_for(20);
+  if (!v->suspended) return false;
+  pump_for(500);
+  return v->suspended;
+}
+
 // A page's sound: out of sight with its window it plays on, WebView2 told it is not visible, nothing muted or
 // suspended; put away by the app, it is quiet. (Its audio clock read, at no volume.)
 static void test_page_sound_out_of_sight(void) {
@@ -5012,31 +5037,28 @@ static void test_page_sound_out_of_sight(void) {
   enum { SHOWN, WINDOW_AWAY, PUT_AWAY, BACK, CASES };
   const char *said[] = {"shown", "window out of sight", "put away by the app", "shown again"};
   for (int c = 0; c < CASES; c++) {
-    double at[2] = {0, 0}, to[2] = {0, 0};
-    bool ok0[2] = {false, false}, ok1[2] = {false, false}, sus[2] = {false, false};
-    ULONGLONG t0 = GetTickCount64();
-    for (int k = 0; k < 2; k++)
-      if (v[k] && v[k]->web) at[k] = page_number(v[k], L"c.currentTime", &ok0[k]);
     if (c == WINDOW_AWAY) mb_views_window_visible(0, 0);
     for (int k = 0; k < 2 && c >= PUT_AWAY; k++)
       if (v[k]) mb_host_view_place(v[k]->vid, 0, 0, 160, 120, 0, 0, 160, 120, 0, 0, 0, 0, c == BACK);
-    ULONGLONG t1 = GetTickCount64();
-    // (long enough for a suspend asked now to be done and its stopping to show)
-    for (; GetTickCount64() - t1 < 1500; Sleep(5)) drain_calls_and_messages();
+    bool quiet = c == PUT_AWAY, seen = c == SHOWN || c == BACK;
     for (int k = 0; k < 2; k++) {
       if (!v[k] || !v[k]->web) continue;
       BOOL vis = TRUE, muted = FALSE;
       ComPtr<ICoreWebView2_8> w8;
       v[k]->ctl->get_IsVisible(&vis);
       if (SUCCEEDED(v[k]->web.As(&w8))) w8->get_IsMuted(&muted);
-      sus[k] = v[k]->suspended;
-      if (!sus[k]) to[k] = page_number(v[k], L"c.currentTime", &ok1[k]);
-      double rate = ok0[k] && ok1[k] ? (to[k] - at[k]) / ((GetTickCount64() - t0) / 1000.0) : 0.0;
-      printf("  page sound: %s, %s: clock %.2f, visible %d, muted %d, suspended %d\n", kinds[k], said[c], rate, vis, muted,
-             sus[k]);
-      bool quiet = c == PUT_AWAY, seen = c == SHOWN || c == BACK;
       CHECK((vis != FALSE) == seen && (muted != FALSE) == quiet);
-      CHECK(quiet || (rate > 0.5 && !sus[k]));
+      ULONGLONG t0 = GetTickCount64();
+      double on = 0;
+      if (!quiet) {
+        on = page_clock_goes(v[k]);
+        CHECK(on >= 0.2 && !v[k]->suspended);
+      } else if (k == 0) {
+        // (a browser's page put away is muted alone: its clock goes on)
+        CHECK(page_rests(v[k]));
+      }
+      printf("  page sound: %s, %s: clock %.2f s on in %.2f s, visible %d, muted %d, suspended %d\n", kinds[k], said[c], on,
+             (GetTickCount64() - t0) / 1000.0, vis, muted, v[k]->suspended);
     }
     if (c == WINDOW_AWAY) mb_views_window_visible(0, 1);
   }
