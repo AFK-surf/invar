@@ -503,6 +503,8 @@ fn window_kept_ui_5() -> Array[WindowKept] {
         steady_skipped: 0,
         unheld_skipped: 0,
         scratch: SizesScratch::new(),
+        centres: CentreBook::new(),
+        counts: false,
       })
       sizes_steady.held = held
       sizes_steady.file = file
@@ -874,6 +876,7 @@ fn SizesSteady::window_put(self : SizesSteady, o : SizesSteady) -> Unit {
   self.steady_skipped = o.steady_skipped
   self.unheld_skipped = o.unheld_skipped
   self.scratch = o.scratch
+  self.centres = o.centres
 }
 
 ///|

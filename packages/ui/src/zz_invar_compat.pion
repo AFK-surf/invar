@@ -1189,9 +1189,9 @@ fn tester_restore_outer_host() -> Unit {
 }
 
 pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit {
+  // (first, while what it says of is still there)
+  tester_lines_over(self.fake)
   self.film_drawn = None
-  tester_diag_buf.v = []
-  tester_diag_sink.v = Option::None
   boxes_change_track.v = false
   looks_fail_catch.v = Option::None
   image_data.clear()

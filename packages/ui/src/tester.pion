@@ -84,6 +84,7 @@ pub fn run_let_go() -> Unit {
 pub fn host_let_go() -> Unit {
   match (fake.v, host_outside.v) {
     (Some(f), Some(h)) if f.drawn => {
+      tester_lines_over(f)
       finish_tester_faces(f)
       shapes_persist_pause()
       fake.v = None
@@ -172,10 +173,23 @@ fn reset_feature_switches() -> Unit {
 }
 
 ///|
+/// The one way out of a run for what its Tester says, whichever way it ends (disposed or ended, its host let go, another
+/// made over it): what waits for one more frame said as it was found, then its lines and who takes them let go. Every
+/// end asks this and nothing else of them; of a run that is not the one under way, nothing: those are another's by then.
+fn tester_lines_over(of : FakeHost) -> Unit {
+  guard fake.v is Some(now) && physical_equal(now, of) else { return }
+  sizes_steady_over()
+  tester_diag_buf.v = []
+  tester_diag_sink.v = Option::None
+}
+
+///|
 /// End this test run and restore the host that was current before it began. Release its window tree, bindings and the
 /// faces the run gave to its live host, so a later run starts with its own fonts. An older tester cannot close a newer
 /// one. A live host used here must be dedicated to the test: a face the run replaced on it cannot be restored.
 fn end_active_tester_run(restore : hostapi::Host) -> Unit {
+  // (first, while what it says of is still there)
+  if fake.v is Some(f) { tester_lines_over(f) }
   reset_feature_switches()
   run_let_go()
   shapes_persist_pause()
@@ -681,6 +695,8 @@ pub fn Tester::tree(tree : (view::View) -> Unit, w? : Double, h? : Double, dark?
 /// The Tester of Tester::new and Tester::tree: the window's tree `tree`, the old frame `around` it where there is one
 /// (set_view_app's), drawn in `theme`.
 fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, theme : Option[() -> Theme], w~ : Double, h~ : Double, dark~ : Bool, window_inset~ : Bool, env~ : Array[(String, String)], app_version~ : Int, images~ : Array[(String, Int, Int)], platform~ : Int, keys? : Int, pointing? : Pointing, native? : Pointing, keyboard? : Bool, seed? : Int, text? : String, scale~ : Double, time~ : Double, stable~ : Bool, finish~ : Bool, run? : String, h264~ : Bool, copy_shown~ : Bool, live? : Live, corners_held~ : Bool, corners_known? : Array[String], presses_held~ : Bool, window_corner~ : Double, window_corners? : FixedArray[Double], display_corners? : FixedArray[Double], words_over_held~ : Bool, nav_able~ : Bool, before? : () -> Unit, begun? : () -> Unit, keeps_sources~ : Bool, windows_beside~ : Bool, fanout_limit~ : Int, unseen_press_held~ : Bool, untracked_read_held~ : Bool, unnamed_press_held~ : Bool, scroll_each_limit~ : Int, effect_in_view_held~ : Bool, keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fonts~ : Bool = false, words_beside_held~ : Bool, list_motion_overlap_allowed~ : Bool, color_gamut_supported~ : Bool = false, loc~ : String = "") -> Tester {
+  // (the run before, not ended by its test: what it left to say said while it is still that one's)
+  if fake.v is Some(prev) { tester_lines_over(prev) }
   host_settings_given.v = ""
   fake_dues.clear()
   frames_by_clock_on.v = false
