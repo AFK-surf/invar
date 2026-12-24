@@ -57,12 +57,12 @@
       "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
     },
     {
-      "file": "packages/host/native/apple_views.m",
+      "file": "packages/host/native/apple_web.h",
       "text": "// a site's own scheme, `<the app's site name>-preview` (@hostapi.set_site_name, \"mbui\" till it says): nothing else",
       "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
     },
     {
-      "file": "packages/host/native/apple_views.m",
+      "file": "packages/host/native/apple_web.h",
       "text": "static NSString *kSiteScheme = @\"mbui-preview\";",
       "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
     },
