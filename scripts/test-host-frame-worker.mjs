@@ -222,23 +222,145 @@ test('a finger\'s moves are told by the worker\'s frames, each at its own time b
   assert.deepEqual(b.took(), []);
 });
 
+test('a finger going one way is never told a place behind the last, however seldom it is sampled', async () => {
+  for (const every of [1000 / 60, 1000 / 90, 1000 / 120, 1000 / 240]) for (const phase of [0.5, 2, 4, 6, 8]) for (const late of [0, 6]) {
+    const b = await finger();
+    // (1 px a ms, the frames a 120 Hz display's; every third sample told `late` after it was taken)
+    let i = 0, y = 100, stuck = 0;
+    for (let k = 1; k <= 40; k++) {
+      const ms = k * 1000 / 120;
+      for (;; i++) {
+        const at = phase + i * every;
+        if (at + (i % 3 === 2 ? late : 0) > ms) break;
+        b.say('pointerrawupdate', 1000 + at, 100 + at);
+      }
+      b.answer(1000 + ms);
+      const told = b.took().map(([, v]) => v), what = `${every.toFixed(1)} ms, phase ${phase}, late ${late}, frame ${k}`;
+      for (const v of told) {
+        assert.ok(v >= y - 0.02, `${what}: from ${y} back to ${v}`);
+        y = v;
+      }
+      stuck = told.length ? 0 : stuck + 1;
+      if (k > 4) assert.ok(stuck <= 1 && Math.abs(y - (100 + ms - 5)) <= (late ? 12 : 4), `${what}: told ${y}`);
+    }
+  }
+});
+
+test('a finger with a sample missed waits for the next, come and not yet due, where it is', async () => {
+  const b = await finger();
+  b.say('pointerrawupdate', 1008, 108);
+  b.say('pointerrawupdate', 1016, 116);
+  b.answer(1028);
+  assert.deepEqual(b.took().at(-1), [11, 120]);
+  b.say('pointerrawupdate', 1041, 141);
+  b.answer(1044);
+  assert.deepEqual(b.took(), []);
+  b.answer(1052);
+  assert.deepEqual(b.took(), [[11, 141]]);
+});
+
+test('a sample come late, just after the one before it, does not bring the finger back', async () => {
+  const b = await finger();
+  b.say('pointerrawupdate', 1008, 108);
+  b.say('pointerrawupdate', 1016, 116);
+  b.answer(1028);
+  assert.deepEqual(b.took().at(-1), [11, 120]);
+  b.say('pointerrawupdate', 1017, 117);
+  b.answer(1036);
+  assert.deepEqual(b.took(), []);
+  b.answer(1044);
+  assert.deepEqual(b.took(), [], 'unheard of for 22 ms');
+  b.answer(1048);
+  assert.deepEqual(b.took(), [[11, 117]], 'and for 26: at rest');
+});
+
 test('a finger placed past its newest sample rests at that sample; lifted, all it did is told first', async () => {
   const b = await finger();
   b.say('pointerrawupdate', 1008, 108);
   b.say('pointerrawupdate', 1016, 116);
   b.answer(1024);
   assert.deepEqual(b.took(), [[14, 108], [14, 116], [11, 119]]);
+  // (4 ms past it is as far as it goes: it waits there till no sample can still be on its way)
   b.answer(1032);
+  assert.deepEqual(b.took(), [[11, 120]]);
+  b.answer(1040);
+  assert.deepEqual([b.took(), b.workers[0].asked > 0], [[], true]);
+  b.answer(1048);
   assert.deepEqual(b.took(), [[11, 116]]);
   b.workers[0].asked = 0;
-  b.answer(1040);
-  assert.deepEqual([b.took(), b.workers[0].asked], [[], 0], 'and nothing more is asked for it');
-  b.say('pointerrawupdate', 1044, 130);
-  b.say('pointerrawupdate', 1048, 140, { getCoalescedEvents: () => [{ clientX: 5, clientY: 135, timeStamp: 1046 }, { clientX: 5, clientY: 140, timeStamp: 1048 }] });
-  b.say('pointerup', 1049, 141);
-  assert.deepEqual(b.took(), [[14, 130], [14, 135], [11, 140], [12, 141]]);
   b.answer(1056);
+  assert.deepEqual([b.took(), b.workers[0].asked], [[], 0], 'and nothing more is asked for it');
+  b.say('pointerrawupdate', 1060, 130);
+  b.say('pointerrawupdate', 1064, 140, { getCoalescedEvents: () => [{ clientX: 5, clientY: 135, timeStamp: 1062 }, { clientX: 5, clientY: 140, timeStamp: 1064 }] });
+  b.say('pointerup', 1065, 141);
+  assert.deepEqual(b.took(), [[14, 130], [14, 135], [11, 140], [12, 141]]);
+  b.answer(1072);
   assert.deepEqual(b.took(), []);
+});
+
+test('a press that stops near where it came down is told no further than the frame of its last sample put it', async () => {
+  const b = await finger();
+  b.say('pointerrawupdate', 1008, 102);
+  b.say('pointerrawupdate', 1016, 107);
+  b.answer(1022);
+  assert.deepEqual(b.took(), [[14, 102], [14, 107], [11, 107.63]]);
+  const told = [];
+  for (const ts of [1030, 1038, 1046, 1054]) {
+    b.answer(ts);
+    told.push(b.took());
+  }
+  assert.deepEqual(told, [[], [], [[11, 107]], []], 'under the 8 points a drag begins at throughout');
+});
+
+test('a finger gone one way is told no further the other way, where it is still near where it came down', async () => {
+  for (const across of [false, true]) {
+    const b = await finger();
+    // (from 5, 100: `far` the way it goes, `near` the other)
+    const say = (t, far, near) => b.say('pointerrawupdate', t, 100 + (across ? near : far), { clientX: 5 + (across ? far : near) });
+    const took = () => b.told.splice(0).map(([, x, y]) => [x - 5, y - 100].map((v) => Math.round(v * 100) / 100)).map(([x, y]) => (across ? [x, y] : [y, x]));
+    say(1008, 10, 2);
+    say(1016, 20, 7);
+    b.answer(1022);
+    assert.deepEqual(took(), [[10, 2], [20, 7], [21.25, 7.63]]);
+    b.answer(1030);
+    assert.deepEqual(took(), [[25, 7.63]], 'on the way it goes alone');
+    b.answer(1038);
+    assert.deepEqual(took(), []);
+    b.answer(1046);
+    assert.deepEqual(took(), [[20, 7]]);
+  }
+});
+
+test('a sample come after the finger was brought to rest is told where it was, once', async () => {
+  const rested = async () => {
+    const b = await finger();
+    b.say('pointerrawupdate', 1008, 108);
+    b.say('pointerrawupdate', 1016, 116);
+    for (const ts of [1024, 1032, 1040, 1048]) b.answer(ts);
+    assert.deepEqual(b.took().at(-1), [11, 116]);
+    b.frames = (...at) => at.map((ts) => { b.answer(ts); return b.took(); });
+    return b;
+  };
+  // (taken before the time it was brought to rest at, 1043, on its way or back)
+  for (const at of [1040, 1036, 1030]) for (const y of [125, 91]) {
+    const b = await rested();
+    b.say('pointerrawupdate', at, y);
+    assert.deepEqual(b.frames(1056, 1064, 1072, 1080, 1088), [[[11, y]], [], [], [], []], `taken at ${at}`);
+  }
+  // taken after it, and not yet due: nothing till it is
+  let b = await rested();
+  b.say('pointerrawupdate', 1055, 91);
+  assert.deepEqual(b.frames(1056, 1064, 1072, 1080), [[], [[11, 91]], [], []]);
+  // one of each
+  b = await rested();
+  b.say('pointerrawupdate', 1036, 90);
+  b.say('pointerrawupdate', 1056, 70);
+  assert.deepEqual(b.frames(1056), [[[11, 75]]], 'between the two');
+  // another finger down before its frame
+  b = await rested();
+  b.say('pointerrawupdate', 1042, 140);
+  b.say('pointerdown', 1050, 300, { pointerId: 4 });
+  assert.deepEqual([b.took(), b.frames(1056, 1064, 1072)], [[[11, 140], [10, 300]], [[], [], []]]);
 });
 
 test('another finger down leaves the first where its newest sample was', async () => {
@@ -250,9 +372,11 @@ test('another finger down leaves the first where its newest sample was', async (
   b.say('pointerdown', 1026, 300, { pointerId: 4 });
   assert.deepEqual(b.took(), [[10, 300]]);
   b.answer(1032);
+  assert.deepEqual(b.took(), [[11, 120]]);
+  b.answer(1048);
   assert.deepEqual(b.took(), [[11, 116]]);
-  b.say('pointerrawupdate', 1034, 120);
-  b.say('pointerdown', 1035, 400, { pointerId: 5 });
+  b.say('pointerrawupdate', 1050, 120);
+  b.say('pointerdown', 1051, 400, { pointerId: 5 });
   assert.deepEqual(b.took(), [[11, 120], [10, 400]], 'what it did before is told before');
 });
 
