@@ -926,6 +926,105 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       { passDsOk, dsL, dsR, expD025, expD075 }
     );
 
+    // ---- Test 3a: Binding LAYER_DEPTH_TEX to a float texture_2d<f32> slot with textureSample (1x & 4x) ----
+    {
+      const glslFsDepthFloat = \`#version 300 es
+precision highp float;
+uniform sampler2D u_tex;
+in vec2 v_uv;
+out vec4 o;
+void main() {
+  float v = texture(u_tex, v_uv).r;
+  o = vec4(v, 0.0, 0.0, 1.0);
+}\`;
+      const wgslDepthFloat = \`
+struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vs_main(@location(0) p: vec2f, @location(1) uv: vec2f) -> VOut {
+  var o: VOut;
+  o.pos = vec4f(p, 0.0, 1.0);
+  o.uv = uv;
+  return o;
+}
+@group(0) @binding(16) var t0: texture_2d<f32>;
+@group(0) @binding(32) var s0: sampler;
+@fragment fn fs_main(in: VOut) -> @location(0) vec4f {
+  let v = textureSample(t0, s0, in.uv).r;
+  return vec4f(v, 0.0, 0.0, 1.0);
+}\`;
+      const dFloatTexPipe = encPipeline({
+        glslVs: glslVsTex, glslFs: glslFsDepthFloat, wgsl: wgslDepthFloat,
+        textureBindings: [[0, 0, 'u_tex']],
+        streams: [{ stride: 16, stepMode: 0, attrs: [{ loc: 0, fmt: 1, off: 0 }, { loc: 1, fmt: 1, off: 8 }] }],
+      });
+      const p151Ok = H.gpu3dPipelineCreate(151, dFloatTexPipe) === 1;
+      const p152Ok = H.gpu3dPipelineCreate(152, dFloatTexPipe) === 1;
+      const colSrcOk = H.gpu3dPassRun(150, W, Hpx, 0, encPass({
+        clearColor: [1, 0, 0, 1], draws: [],
+      })) === 1;
+      const depth1xSrcOk = H.gpu3dPassRun(151, W, Hpx, TGT_DEPTH, encPass({
+        clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+        draws: [{ pipe: 2, vbs: [7], count: 12, inst: 1 }],
+      })) === 1;
+      const runFloatTex = (dst, tid, sid, pipeId) => H.gpu3dPassRun(dst, W, Hpx, 0, encPass({
+        clearColor: [0, 0, 0, 1],
+        draws: [{ pipe: pipeId, vbs: [6], count: 6, inst: 1, textures: [[0, 0, tid, sid]] }],
+      }));
+      // Order A (pipe 151): color first -> 1x depth -> color again
+      const colA1 = runFloatTex(152, LAYER_TEX + 150, 2, 151) === 1;
+      const depA1 = runFloatTex(153, LAYER_DEPTH_TEX + 151, 1, 151) === 1;
+      const colA2 = runFloatTex(154, LAYER_TEX + 150, 2, 151) === 1;
+      // Order B (pipe 152): 1x depth first -> color -> 1x depth again
+      const depB1 = runFloatTex(155, LAYER_DEPTH_TEX + 151, 1, 152) === 1;
+      const colB1 = runFloatTex(156, LAYER_TEX + 150, 2, 152) === 1;
+      const depB2 = runFloatTex(157, LAYER_DEPTH_TEX + 151, 1, 152) === 1;
+      // Linear sampler (id 2) with depth in float slot must fail explicitly (WebGPU).
+      const linLogStart = logs.length;
+      const linRej = isWgpu ? (runFloatTex(158, LAYER_DEPTH_TEX + 151, 2, 151) === 0) : true;
+      if (isWgpu) markExpectedLogsFrom(linLogStart);
+      // 4x MSAA depth resolve -> float slot
+      let dep4xSrcOk = true, dep4xReadOk = true, dep4xLinRej = true;
+      if (hasMsaa && hasDepthRes4x) {
+        const p4xSplit = H.gpu3dPipelineCreate(153, encPipeline({
+          glslVs: glslVsFlat, glslFs: glslFsFlat, wgsl: wgslFlat,
+          streams: [{ stride: 28, stepMode: 0, attrs: [{ loc: 0, fmt: 2, off: 0 }, { loc: 1, fmt: 3, off: 12 }] }],
+          hasDepth: true, sampleCount: 4, depthTest: true, depthWrite: true, depthCompare: 2,
+        })) === 1;
+        dep4xSrcOk = p4xSplit && H.gpu3dPassRun(159, W, Hpx, TGT_DEPTH | TGT_MSAA_4X, encPass({
+          clearColor: [0, 0, 0, 1], clearDepth: 1.0,
+          draws: [{ pipe: 153, vbs: [7], count: 12, inst: 1 }],
+        })) === 1;
+        dep4xReadOk = runFloatTex(160, LAYER_DEPTH_TEX + 159, 1, 151) === 1;
+        const l4Start = logs.length;
+        dep4xLinRej = isWgpu ? (runFloatTex(161, LAYER_DEPTH_TEX + 159, 2, 151) === 0) : true;
+        if (isWgpu) markExpectedLogsFrom(l4Start);
+      }
+      const dfLids = hasMsaa && hasDepthRes4x ? [152, 153, 154, 155, 156, 157, 160] : [152, 153, 154, 155, 156, 157];
+      const dfBatch = await presentBatch(dfLids);
+      const pColA1 = pxAt(dfBatch.get(152), W, 32, 32);
+      const pDepA1L = pxAt(dfBatch.get(153), W, 16, 32), pDepA1R = pxAt(dfBatch.get(153), W, 48, 32);
+      const pColA2 = pxAt(dfBatch.get(154), W, 32, 32);
+      const pDepB1L = pxAt(dfBatch.get(155), W, 16, 32), pDepB1R = pxAt(dfBatch.get(155), W, 48, 32);
+      const pColB1 = pxAt(dfBatch.get(156), W, 32, 32);
+      const pDepB2L = pxAt(dfBatch.get(157), W, 16, 32), pDepB2R = pxAt(dfBatch.get(157), W, 48, 32);
+      const pDep4xL = (hasMsaa && hasDepthRes4x) ? pxAt(dfBatch.get(160), W, 16, 32) : [expD025, 0, 0, 255];
+      const pDep4xR = (hasMsaa && hasDepthRes4x) ? pxAt(dfBatch.get(160), W, 48, 32) : [expD075, 0, 0, 255];
+      const dfOk = p151Ok && p152Ok && colSrcOk && depth1xSrcOk &&
+        colA1 && depA1 && colA2 && depB1 && colB1 && depB2 && linRej &&
+        dep4xSrcOk && dep4xReadOk && dep4xLinRej &&
+        near(pColA1, [255, 0, 0, 255]) && near(pColA2, [255, 0, 0, 255]) && near(pColB1, [255, 0, 0, 255]) &&
+        Math.abs(pDepA1L[0] - expD025) <= 6 && Math.abs(pDepA1R[0] - expD075) <= 6 &&
+        Math.abs(pDepB1L[0] - expD025) <= 6 && Math.abs(pDepB1R[0] - expD075) <= 6 &&
+        Math.abs(pDepB2L[0] - expD025) <= 6 && Math.abs(pDepB2R[0] - expD075) <= 6 &&
+        Math.abs(pDep4xL[0] - expD025) <= 6 && Math.abs(pDep4xR[0] - expD075) <= 6;
+      record('depth_sample_float_slot_1x_4x', dfOk, {
+        p151Ok, p152Ok, colSrcOk, depth1xSrcOk,
+        colA1, depA1, colA2, depB1, colB1, depB2, linRej,
+        dep4xSrcOk, dep4xReadOk, dep4xLinRej,
+        pColA1, pDepA1L, pDepA1R, pColA2, pDepB1L, pDepB1R, pColB1, pDepB2L, pDepB2R, pDep4xL, pDep4xR,
+        expD025, expD075,
+      });
+    }
+
     // ---- Test 4: Depth texture guardrails & fail-closed invalidation ----
     const selfDepth = H.gpu3dPassRun(2, W, Hpx, TGT_DEPTH, encPass({
       clearColor: [0, 0, 0, 1], clearDepth: 1.0,
