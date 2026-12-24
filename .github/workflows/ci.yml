@@ -3960,6 +3960,124 @@ jobs:
           # No restore-keys: the directory must hold what one install downloaded (one version of each package);
           # an older set restored under it would be saved again together with the newer versions.
 
+      - name: Start Linux apt install (background)
+        if: steps.host.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ runner.temp }}/ci-logs"
+          rm -f "${{ runner.temp }}/apt.rc" "${{ runner.temp }}/apt.rc.tmp" "${{ runner.temp }}/apt.pid"
+          # Overlap single-threaded dpkg unpack (~13-15s) across cache restores and zero-apt pure-C tests.
+          setsid bash -c '
+            trap "" HUP
+            set -u
+            SECONDS=0
+            rc=0
+            child=""
+            stop_child() {
+              case "$child" in ""|*[!0-9]*) return 0 ;; esac
+              [ "$child" -gt 1 ] && kill -TERM "$child" 2>/dev/null || true
+              wait "$child" 2>/dev/null || true
+            }
+            trap "stop_child; exit 143" TERM INT
+            bash scripts/ci-install-linux-deps.sh \
+              --cache-hit "$1" \
+              --debs-dir /tmp/apt-debs \
+              --nice -5 &
+            child=$!
+            wait "$child" || rc=$?
+            child=""
+            echo "apt ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true
+            printf "%s\n" "$rc" > "$RUNNER_TEMP/apt.rc.tmp"
+            mv -f "$RUNNER_TEMP/apt.rc.tmp" "$RUNNER_TEMP/apt.rc"
+            exit "$rc"
+          ' _ "${{ steps.apt-cache.outputs.cache-hit || 'false' }}" \
+            > "${{ runner.temp }}/ci-logs/apt.log" 2>&1 < /dev/null &
+          echo "$!" > "${{ runner.temp }}/apt.pid"
+
+      - name: Start pre-apt pure-C tests (background)
+        # groups_test and gpu3d_exec_test only need cc + libc/libm + ASan/UBSan (no GTK/epoxy/zlib/pkg-config),
+        # so overlap their ~20 CPU-s into apt's 3 idle cores. Flags match scripts/check-linux-host.sh.
+        if: steps.host.outputs.run == 'true'
+        env:
+          NATIVE_CACHE_HIT: ${{ steps.native-host-cache.outputs.cache-hit || 'false' }}
+        run: |
+          set -euo pipefail
+          PRE_DIR="${{ runner.temp }}/pre-apt-done"
+          rm -rf "$PRE_DIR" "${{ runner.temp }}/pre-apt.rc" "${{ runner.temp }}/pre-apt.rc.tmp" "${{ runner.temp }}/pre-apt.pid"
+          mkdir -p "$PRE_DIR/bin" "${{ runner.temp }}/ci-logs"
+          if [ "$NATIVE_CACHE_HIT" = "true" ]; then
+            echo "pre-apt: archive cache hit; deferring groups_test and gpu3d_exec_test to check-linux-host.sh after REUSE_OK validation"
+            printf "0\n" > "${{ runner.temp }}/pre-apt.rc.tmp"
+            mv -f "${{ runner.temp }}/pre-apt.rc.tmp" "${{ runner.temp }}/pre-apt.rc"
+            exit 0
+          fi
+          setsid bash -c '
+            trap "" HUP
+            set -u
+            PRE_DIR="$1"
+            SECONDS=0; rc=0; pids=()
+            TMP_D="$(mktemp -d "$RUNNER_TEMP/pre-apt-build.XXXXXX")"
+            cleanup() { rm -rf "$TMP_D"; }
+            stop_children() {
+              local p
+              for p in "${pids[@]:-}"; do
+                case "$p" in ""|*[!0-9]*) continue ;; esac
+                [ "$p" -gt 1 ] && kill -TERM "$p" 2>/dev/null || true
+              done
+              for p in "${pids[@]:-}"; do
+                case "$p" in ""|*[!0-9]*) continue ;; esac
+                [ "$p" -gt 1 ] && wait "$p" 2>/dev/null || true
+              done
+            }
+            trap "stop_children; cleanup; exit 143" TERM INT
+            trap cleanup EXIT
+            can_asan() {
+              command -v cc >/dev/null 2>&1 || return 1
+              printf "int main(void){return 0;}\n" | cc -x c - -fsanitize=address,undefined -lm -o "$TMP_D/asan_ok" >/dev/null 2>&1
+            }
+            run_from_src() {
+              set -euo pipefail
+              local name="$1" src="$2" lflags="$3"; shift 3
+              local log="$PRE_DIR/$name.log" bin="$PRE_DIR/bin/$name" tmpbin="$PRE_DIR/bin/$name.tmp.$$"
+              local cc_ver=""
+              cc_ver="$(cc --version 2>&1 | sed -n "1p")"
+              {
+                local t0=$SECONDS
+                cc "$@" -c "$src" -o "$TMP_D/$name.o"
+                # shellcheck disable=SC2086
+                cc "$TMP_D/$name.o" $lflags -o "$tmpbin"
+                mv -f "$tmpbin" "$bin"
+                "$bin"
+                echo "  [timing] ${name}: $(( SECONDS - t0 ))s (pre-apt, src)"
+              } > "$log" 2>&1
+              printf "%s\n" "$cc_ver" > "$PRE_DIR/$name.cc_ver.tmp"
+              mv -f "$PRE_DIR/$name.cc_ver.tmp" "$PRE_DIR/$name.cc_ver"
+              printf "src\n" > "$PRE_DIR/$name.src.tmp"
+              mv -f "$PRE_DIR/$name.src.tmp" "$PRE_DIR/$name.src"
+              printf "ok\n" > "$PRE_DIR/$name.ok.tmp"
+              mv -f "$PRE_DIR/$name.ok.tmp" "$PRE_DIR/$name.ok"
+            }
+            if can_asan; then
+              run_from_src groups_test packages/host/native/groups_test.c \
+                "-fsanitize=address,undefined -fno-sanitize-recover=all -lm" \
+                -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -Ipackages/host/native & pids+=($!)
+              run_from_src gpu3d_exec_test packages/host/tests/gpu3d_exec_test.c \
+                "-fsanitize=address,undefined -lm" \
+                -O2 -Wall -Wextra -Werror -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Ipackages/host/native & pids+=($!)
+            else
+              echo "pre-apt: ASan/UBSan unavailable before apt; deferring groups_test and gpu3d_exec_test"
+              echo "pre-apt ${SECONDS}s skipped" >> "$RUNNER_TEMP/timings.txt" || true
+              printf "0\n" > "$RUNNER_TEMP/pre-apt.rc.tmp" && mv -f "$RUNNER_TEMP/pre-apt.rc.tmp" "$RUNNER_TEMP/pre-apt.rc"
+              exit 0
+            fi
+            for p in "${pids[@]}"; do wait "$p" || rc=1; done
+            echo "pre-apt ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true
+            printf "%s\n" "$rc" > "$RUNNER_TEMP/pre-apt.rc.tmp" && mv -f "$RUNNER_TEMP/pre-apt.rc.tmp" "$RUNNER_TEMP/pre-apt.rc"
+            exit "$rc"
+          ' _ "$PRE_DIR" \
+            > "${{ runner.temp }}/ci-logs/pre-apt.log" 2>&1 < /dev/null &
+          echo "$!" > "${{ runner.temp }}/pre-apt.pid"
+
       - name: Restore compiler cache
         # Downloaded only on a native host cache miss (the build below then uses it); on a hit only looked up, so main
         # can tell it has no compiler cache yet and seed one.
@@ -3990,16 +4108,89 @@ jobs:
         id: mesa-cache-before
         run: bash scripts/ci-linux-mesa-env.sh before
 
-      - name: Install Linux native dependencies
+      - name: Restore Linux WebKit probe apt .deb cache
+        # Its own directory and key: the default set's cache (/tmp/apt-debs) stays exactly what one install of it
+        # downloaded, and runs that do not touch the probe never download this one. Restored during background apt.
+        if: steps.host.outputs.run == 'true' && steps.scope.outputs.webkit_probe == 'true'
+        id: webkit-apt-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/apt-debs-webkit
+          key: linux-apt-debs-webkit-v1-${{ steps.job-meta.outputs.os_fp }}-webkit6-xvfb
+          # No restore-keys, as for the default set.
+
+      - name: Wait for Linux apt install
         if: steps.host.outputs.run == 'true'
         run: |
-          SECONDS=0
-          trap 'echo "apt ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-          bash scripts/ci-install-linux-deps.sh --cache-hit "${{ steps.apt-cache.outputs.cache-hit || 'false' }}" --debs-dir /tmp/apt-debs --nice -5
+          set -euo pipefail
+          PID="$(cat "${{ runner.temp }}/apt.pid" 2>/dev/null || true)"
+          case "$PID" in
+            ''|*[!0-9]*) echo "::error::apt background install missing pid"; exit 1 ;;
+          esac
+          WAIT_START=$(date +%s)
+          while [ ! -f "${{ runner.temp }}/apt.rc" ]; do
+            if ! kill -0 "$PID" 2>/dev/null; then break; fi
+            if [ "$(( $(date +%s) - WAIT_START ))" -ge 120 ]; then
+              echo "::error::apt background install timed out after 120s"
+              cat "${{ runner.temp }}/ci-logs/apt.log" || true
+              exit 1
+            fi
+            sleep 0.1
+          done
+          if [ ! -f "${{ runner.temp }}/apt.rc" ]; then
+            echo "::error::apt background install exited without status"
+            cat "${{ runner.temp }}/ci-logs/apt.log" || true
+            exit 1
+          fi
+          RC="$(cat "${{ runner.temp }}/apt.rc")"
+          if [ "$RC" != "0" ]; then
+            echo "::error::apt background install failed (rc=$RC)"
+            cat "${{ runner.temp }}/ci-logs/apt.log" || true
+            exit 1
+          fi
+          tail -n 25 "${{ runner.temp }}/ci-logs/apt.log" || true
+
+      - name: Start WebKit probe apt install (background)
+        # Main apt just released the dpkg lock; install libwebkitgtk-6.0-4 + xvfb in the background so it overlaps
+        # with linux-native-build. linux_grab_page_test deterministic tests use fake hooks and skip the live probe when
+        # DISPLAY is unset, so installing these packages early does not alter check-linux-host.sh.
+        if: steps.host.outputs.run == 'true' && steps.scope.outputs.webkit_probe == 'true'
+        run: |
+          set -euo pipefail
+          rm -f "${{ runner.temp }}/webkit-probe-apt.rc" "${{ runner.temp }}/webkit-probe-apt.rc.tmp" "${{ runner.temp }}/webkit-probe-apt.pid"
+          setsid bash -c '
+            trap "" HUP
+            set -u
+            SECONDS=0; rc=0; child=""
+            stop_child() {
+              case "$child" in ""|*[!0-9]*) return 0 ;; esac
+              [ "$child" -gt 1 ] && kill -TERM "$child" 2>/dev/null || true
+              wait "$child" 2>/dev/null || true
+            }
+            trap "stop_child; exit 143" TERM INT
+            INVAR_CI_APT_PKGS="libwebkitgtk-6.0-4 xvfb" bash scripts/ci-install-linux-deps.sh \
+              --cache-hit "$1" --debs-dir /tmp/apt-debs-webkit --nice -5 &
+            child=$!
+            wait "$child" || rc=$?
+            child=""
+            echo "webkit-probe-apt ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true
+            printf "%s\n" "$rc" > "$RUNNER_TEMP/webkit-probe-apt.rc.tmp"
+            mv -f "$RUNNER_TEMP/webkit-probe-apt.rc.tmp" "$RUNNER_TEMP/webkit-probe-apt.rc"
+            exit "$rc"
+          ' _ "${{ steps.webkit-apt-cache.outputs.cache-hit || 'false' }}" \
+            > "${{ runner.temp }}/ci-logs/webkit-probe-apt.log" 2>&1 < /dev/null &
+          echo "$!" > "${{ runner.temp }}/webkit-probe-apt.pid"
 
       - name: Run Linux native host checks
         id: linux-host
         if: steps.host.outputs.run == 'true'
+        env:
+          WEBKIT_PROBE: ${{ steps.scope.outputs.webkit_probe }}
+          GLES_RENDER: ${{ steps.scope.outputs.gles_render }}
+          NATIVE_CACHE_HIT: ${{ steps.native-host-cache.outputs.cache-hit || 'false' }}
+          CCACHE_MATCHED: ${{ steps.ccache-cache.outputs.cache-matched-key || '' }}
+          INVAR_REQUIRE_GST_HEVC: "1"
+          INVAR_REQUIRE_GST_H264: "1"
         run: |
           set -euo pipefail
           # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
@@ -4012,55 +4203,154 @@ jobs:
           }
           SECONDS=0
           trap 'rc=$?; cpu_s; echo "linux-host ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true' EXIT
+
+          # Wait for pre-apt pure-C tests before check-linux-host.sh checks their .ok stamps.
+          PRE_DIR="$RUNNER_TEMP/pre-apt-done"
+          if [ -f "$RUNNER_TEMP/pre-apt.pid" ]; then
+            PRE_PID="$(cat "$RUNNER_TEMP/pre-apt.pid" 2>/dev/null || true)"
+            PRE_WAIT_START=$(date +%s)
+            while [ ! -f "$RUNNER_TEMP/pre-apt.rc" ]; do
+              case "$PRE_PID" in ''|*[!0-9]*) break ;; esac
+              if ! kill -0 "$PRE_PID" 2>/dev/null; then break; fi
+              if [ "$(( $(date +%s) - PRE_WAIT_START ))" -ge 120 ]; then
+                echo "::error::pre-apt pure-C tests timed out after 120s"
+                cat "$RUNNER_TEMP/ci-logs/pre-apt.log" "$PRE_DIR"/*.log 2>/dev/null || true
+                exit 1
+              fi
+              sleep 0.1
+            done
+            if [ ! -f "$RUNNER_TEMP/pre-apt.rc" ]; then
+              echo "::error::pre-apt pure-C tests exited without status"
+              cat "$RUNNER_TEMP/ci-logs/pre-apt.log" "$PRE_DIR"/*.log 2>/dev/null || true
+              exit 1
+            fi
+            PRE_RC="$(cat "$RUNNER_TEMP/pre-apt.rc")"
+            if [ "$PRE_RC" != "0" ]; then
+              echo "::error::pre-apt pure-C tests failed (rc=$PRE_RC)"
+              cat "$RUNNER_TEMP/ci-logs/pre-apt.log" "$PRE_DIR"/*.log 2>/dev/null || true
+              exit 1
+            fi
+          fi
+
+          # Launch the live WebKitGTK egress probe in the background as soon as both webkit-probe-apt and
+          # linux_grab_page_test are ready, overlapping its ~16s of sleeps with gles_render_test.
+          GRAB_READY="$RUNNER_TEMP/linux-grab-ready"
+          rm -f "$GRAB_READY" "${GRAB_READY}.tmp" "$RUNNER_TEMP/webkit-probe.rc" "$RUNNER_TEMP/webkit-probe.rc.tmp" "$RUNNER_TEMP/webkit-probe.pid"
+          if [ "$WEBKIT_PROBE" = "true" ]; then
+            setsid bash -c '
+              trap "" HUP
+              set -u
+              GRAB_READY="$1"; BIN="$PWD/target/linux-host/linux_grab_page_test"
+              child=""
+              stop_child() {
+                case "$child" in ""|*[!0-9]*) return 0 ;; esac
+                [ "$child" -gt 1 ] && kill -TERM "$child" 2>/dev/null || true
+                wait "$child" 2>/dev/null || true
+              }
+              trap "stop_child; exit 143" TERM INT
+              DEADLINE=$(( $(date +%s) + 120 ))
+              while [ ! -f "$RUNNER_TEMP/webkit-probe-apt.rc" ]; do
+                if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+                  echo "webkit-probe: timed out waiting for webkit-probe-apt"
+                  printf "1\n" > "$RUNNER_TEMP/webkit-probe.rc.tmp" && mv -f "$RUNNER_TEMP/webkit-probe.rc.tmp" "$RUNNER_TEMP/webkit-probe.rc"
+                  exit 1
+                fi
+                sleep 0.1
+              done
+              APT_RC="$(cat "$RUNNER_TEMP/webkit-probe-apt.rc")"
+              if [ "$APT_RC" != "0" ]; then
+                echo "webkit-probe: webkit-probe-apt failed (rc=$APT_RC)"
+                cat "$RUNNER_TEMP/ci-logs/webkit-probe-apt.log" 2>/dev/null || true
+                printf "%s\n" "$APT_RC" > "$RUNNER_TEMP/webkit-probe.rc.tmp" && mv -f "$RUNNER_TEMP/webkit-probe.rc.tmp" "$RUNNER_TEMP/webkit-probe.rc"
+                exit "$APT_RC"
+              fi
+              while [ ! -f "$GRAB_READY" ] || [ ! -x "$BIN" ]; do
+                if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+                  echo "webkit-probe: timed out waiting for linux_grab_page_test binary"
+                  printf "1\n" > "$RUNNER_TEMP/webkit-probe.rc.tmp" && mv -f "$RUNNER_TEMP/webkit-probe.rc.tmp" "$RUNNER_TEMP/webkit-probe.rc"
+                  exit 1
+                fi
+                sleep 0.1
+              done
+              SECONDS=0; rc=0
+              xvfb-run -n 250 -a env INVAR_LIVE_WEBKIT_PROBE=1 ASAN_OPTIONS=detect_leaks=0 "$BIN" &
+              child=$!
+              wait "$child" || rc=$?
+              child=""
+              echo "webkit-probe-run ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true
+              printf "%s\n" "$rc" > "$RUNNER_TEMP/webkit-probe.rc.tmp" && mv -f "$RUNNER_TEMP/webkit-probe.rc.tmp" "$RUNNER_TEMP/webkit-probe.rc"
+              exit "$rc"
+            ' _ "$GRAB_READY" > "$RUNNER_TEMP/ci-logs/webkit-probe.log" 2>&1 < /dev/null &
+            echo "$!" > "$RUNNER_TEMP/webkit-probe.pid"
+          fi
+
           args=(--skip-workspace-pion-tests --skip-damage-parity)
-          if [ "${{ github.event_name }}" = pull_request ] && [ "${{ steps.scope.outputs.gles_render }}" = false ]; then
+          if [ "${{ github.event_name }}" = pull_request ] && [ "$GLES_RENDER" = false ]; then
             args+=(--skip-gles)
           fi
+          NON_GLES_DIR="$RUNNER_TEMP/non-gles-done"
+          rm -rf "$NON_GLES_DIR"
           # Seed ccache on main even on an archive hit when no compiler cache exists.
-          if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = true ] &&
-             { [ "$GITHUB_REF" != refs/heads/main ] || [ -n "${{ steps.ccache-cache.outputs.cache-matched-key }}" ]; }; then
+          if [ "$NATIVE_CACHE_HIT" = true ] &&
+             { [ "$GITHUB_REF" != refs/heads/main ] || [ -n "$CCACHE_MATCHED" ]; }; then
             args+=(--reuse-archive)
           else
             export PATH="/usr/lib/ccache:$PATH" CCACHE_DIR="$RUNNER_TEMP/ccache" CCACHE_BASEDIR="$GITHUB_WORKSPACE" \
               CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=200M
             mkdir -p "$CCACHE_DIR"
             ccache --zero-stats > /dev/null || true
-            # Only main saves the archive. Elsewhere overlap GLES with the remaining builds.
-            if [ "$GITHUB_REF" = refs/heads/main ] && [ "${{ steps.scope.outputs.gles_render }}" != false ]; then
-              bash scripts/check-linux-host.sh --build-only "${args[@]}"
+            # Run non-GLES test groups alongside gles_render_test.c compilation so cores 2-4 do not idle during --build-only,
+            # leaving gles_render_test shards running uncontended in the --reuse-archive pass.
+            if [ "$GLES_RENDER" != false ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ "$WEBKIT_PROBE" = true ]; }; then
+              INVAR_PRE_APT_DONE_DIR="$PRE_DIR" INVAR_LINUX_RUN_NON_GLES_WITH_BUILD=1 \
+                INVAR_LINUX_NON_GLES_DONE_DIR="$NON_GLES_DIR" INVAR_LINUX_GRAB_READY_FILE="$GRAB_READY" \
+                bash scripts/check-linux-host.sh --build-only "${args[@]}"
               echo "linux-native-build ${SECONDS}s rc=0" >> "$RUNNER_TEMP/timings.txt"
               args+=(--reuse-archive)
             fi
           fi
-          INVAR_GLES_LP_NUM_THREADS=0 INVAR_REQUIRE_GST_HEVC=1 INVAR_REQUIRE_GST_H264=1 bash scripts/check-linux-host.sh "${args[@]}"
+          INVAR_PRE_APT_DONE_DIR="$PRE_DIR" INVAR_LINUX_NON_GLES_DONE_DIR="$NON_GLES_DIR" \
+            INVAR_LINUX_GRAB_READY_FILE="$GRAB_READY" INVAR_GLES_LP_NUM_THREADS=0 \
+            bash scripts/check-linux-host.sh "${args[@]}"
           if [ -n "${CCACHE_DIR:-}" ]; then bash scripts/ci-ccache-stats.sh linux-host-build; fi
-
-      - name: Restore Linux WebKit probe apt .deb cache
-        # Its own directory and key: the default set's cache (/tmp/apt-debs) stays exactly what one install of it
-        # downloaded, and runs that do not touch the probe never download this one.
-        if: steps.host.outputs.run == 'true' && steps.scope.outputs.webkit_probe == 'true'
-        id: webkit-apt-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: /tmp/apt-debs-webkit
-          key: linux-apt-debs-webkit-v1-${{ steps.job-meta.outputs.os_fp }}-webkit6-xvfb
-          # No restore-keys, as for the default set.
 
       - name: Run live WebKitGTK unbridged egress probe
         # A real WebKitGTK 6.0 under Xvfb: a bridged site must reach a loopback listener (preconnects alone, then a full
         # page making real HTTP requests) and an unbridged one must not reach it once (linux_unbridged_live_probe.h).
-        # INVAR_LIVE_WEBKIT_PROBE=1 makes a skip (no WebKitGTK, no display) a failure. Before the full coverage step, so
-        # a failure here never lets a pull request run stand in for main's.
+        # INVAR_LIVE_WEBKIT_PROBE=1 makes a skip (no WebKitGTK, no display) a failure. Started in the background
+        # during linux-host and waited on here before the full coverage step, so a failure never lets a PR stand in
+        # for main's.
         if: steps.host.outputs.run == 'true' && steps.scope.outputs.webkit_probe == 'true'
         id: webkit-probe
         run: |
           set -euo pipefail
           SECONDS=0
-          trap 'echo "webkit-probe ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
-          INVAR_CI_APT_PKGS="libwebkitgtk-6.0-4 xvfb" bash scripts/ci-install-linux-deps.sh \
-            --cache-hit "${{ steps.webkit-apt-cache.outputs.cache-hit || 'false' }}" --debs-dir /tmp/apt-debs-webkit --nice -5
-          echo "webkit-probe-apt ${SECONDS}s rc=0" >> "$RUNNER_TEMP/timings.txt"
-          xvfb-run -a env INVAR_LIVE_WEBKIT_PROBE=1 ASAN_OPTIONS=detect_leaks=0 target/linux-host/linux_grab_page_test
+          trap 'echo "webkit-probe-wait ${SECONDS}s rc=$?" >> "$RUNNER_TEMP/timings.txt"' EXIT
+          PID="$(cat "${{ runner.temp }}/webkit-probe.pid" 2>/dev/null || true)"
+          case "$PID" in
+            ''|*[!0-9]*) echo "::error::webkit-probe missing pid"; exit 1 ;;
+          esac
+          WAIT_START=$(date +%s)
+          while [ ! -f "${{ runner.temp }}/webkit-probe.rc" ]; do
+            if ! kill -0 "$PID" 2>/dev/null; then break; fi
+            if [ "$(( $(date +%s) - WAIT_START ))" -ge 120 ]; then
+              echo "::error::webkit-probe timed out after 120s"
+              cat "${{ runner.temp }}/ci-logs/webkit-probe.log" || true
+              exit 1
+            fi
+            sleep 0.1
+          done
+          if [ ! -f "${{ runner.temp }}/webkit-probe.rc" ]; then
+            echo "::error::webkit-probe exited without status"
+            cat "${{ runner.temp }}/ci-logs/webkit-probe.log" || true
+            exit 1
+          fi
+          cat "${{ runner.temp }}/ci-logs/webkit-probe.log" || true
+          RC="$(cat "${{ runner.temp }}/webkit-probe.rc")"
+          if [ "$RC" != "0" ]; then
+            echo "::error::live WebKitGTK unbridged egress probe failed (rc=$RC)"
+            exit "$RC"
+          fi
 
       - name: Save Linux WebKit probe apt .deb cache
         # main only (pull requests restore main's), once the probe passed with what was installed.
@@ -4146,22 +4436,41 @@ jobs:
       - name: Timing report
         if: always()
         run: |
-          if [ -f "$RUNNER_TEMP/cpu-sampler.pid" ]; then
-            PID="$(cat "$RUNNER_TEMP/cpu-sampler.pid" 2>/dev/null || true)"
-            case "$PID" in
-              ''|*[!0-9]*) ;;
-              *)
-                if [ "$PID" -gt 0 ]; then
-                  kill "$PID" 2>/dev/null || true
-                  for _ in 1 2 3 4 5 6 7 8 9 10; do
-                    kill -0 "$PID" 2>/dev/null || break
-                    sleep 0.05
-                  done
-                fi
-                ;;
-            esac
-            rm -f "$RUNNER_TEMP/cpu-sampler.pid"
-          fi
+          MY_PGID="$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ' || true)"
+          for pf in cpu-sampler.pid apt.pid pre-apt.pid webkit-probe-apt.pid webkit-probe.pid; do
+            if [ -f "$RUNNER_TEMP/$pf" ]; then
+              PID="$(cat "$RUNNER_TEMP/$pf" 2>/dev/null || true)"
+              case "$PID" in
+                ''|*[!0-9]*) ;;
+                *)
+                  if [ "$PID" -gt 1 ]; then
+                    if [ "$pf" != "cpu-sampler.pid" ] && [ -n "$MY_PGID" ] && [ "$PID" != "$MY_PGID" ]; then
+                      kill -TERM -- "-$PID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null || true
+                      alive=0
+                      for _ in 1 2 3 4 5 6 7 8 9 10; do
+                        if ! kill -0 -- "-$PID" 2>/dev/null && ! kill -0 "$PID" 2>/dev/null; then
+                          alive=0
+                          break
+                        fi
+                        alive=1
+                        sleep 0.05
+                      done
+                      if [ "$alive" -eq 1 ]; then
+                        kill -KILL -- "-$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || true
+                      fi
+                    else
+                      kill "$PID" 2>/dev/null || true
+                      for _ in 1 2 3 4 5 6 7 8 9 10; do
+                        kill -0 "$PID" 2>/dev/null || break
+                        sleep 0.05
+                      done
+                    fi
+                  fi
+                  ;;
+              esac
+              rm -f "$RUNNER_TEMP/$pf"
+            fi
+          done
           python3 scripts/ci-timing-report.py
 
       - name: Check 60s duration target

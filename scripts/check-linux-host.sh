@@ -40,8 +40,12 @@ if [ "$SKIP_GLES" = "1" ] && [ "$BUILD_ONLY" = "1" ]; then
   echo "NOTE: --skip-gles is ignored with --build-only (the build always includes gles_render_test)"
   SKIP_GLES=0
 fi
+RUN_NON_GLES_WITH_BUILD="${INVAR_LINUX_RUN_NON_GLES_WITH_BUILD:-0}"
+PRE_APT_DONE_DIR="${INVAR_PRE_APT_DONE_DIR:-}"
+NON_GLES_DONE_DIR="${INVAR_LINUX_NON_GLES_DONE_DIR:-}"
+GRAB_READY_FILE="${INVAR_LINUX_GRAB_READY_FILE:-}"
 run_t() {
-  if [ "$BUILD_ONLY" = "1" ]; then
+  if [ "$BUILD_ONLY" = "1" ] && [ "$RUN_NON_GLES_WITH_BUILD" != "1" ]; then
     echo "  BUILT  (not run: --build-only) $*"
     return 0
   fi
@@ -57,9 +61,6 @@ CACHE_META="$OUT_DIR/cache-meta.txt"
 BUILD_OK="$OUT_DIR/.build-ok"
 
 LD_FAST_FLAGS=()
-if command -v ld.lld >/dev/null 2>&1 && "$CC" -fuse-ld=lld -x c - -o /dev/null <<<'int main(void){return 0;}' 2>/dev/null; then
-  LD_FAST_FLAGS=(-fuse-ld=lld)
-fi
 
 # Compile a single C/C++ source with -c (so ccache can cache the object file) and then link.
 # Usage: cc_link <compiler> <src> <out> [compile_flags...] -- [link_flags...]
@@ -90,7 +91,8 @@ if ! pkg-config --exists $PKG_LIBS; then
 fi
 
 PKG_CFLAGS="$(pkg-config --cflags $PKG_LIBS)"
-CURRENT_META="$($CC --version 2>&1 | head -n 1) | $(pkg-config --modversion $PKG_LIBS | tr '\n' ' ')"
+CURRENT_CC_VER="$($CC --version 2>&1 | head -n 1)"
+CURRENT_META="$CURRENT_CC_VER | $(pkg-config --modversion $PKG_LIBS | tr '\n' ' ')"
 
 TEST_LOG_DIR="$OUT_DIR/test-logs"
 mkdir -p "$OBJ_DIR" "$TEST_LOG_DIR"
@@ -146,9 +148,16 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/gpu_tier_test" ] \
   && [ -x "$OUT_DIR/layer_op_queue_test" ] \
   && [ -x "$OUT_DIR/wake_slots_test" ] \
+  && [ -x "$OUT_DIR/gpu3d_exec_test" ] \
   && [ -f "$CACHE_META" ] \
   && [ "$(cat "$CACHE_META" 2>/dev/null || true)" = "$CURRENT_META" ]; then
   REUSE_OK=1
+fi
+if [ "$REUSE_OK" -eq 1 ] && [ -n "$GRAB_READY_FILE" ] && [ -x "$OUT_DIR/linux_grab_page_test" ]; then
+  printf 'ready\n' > "${GRAB_READY_FILE}.tmp" && mv -f "${GRAB_READY_FILE}.tmp" "$GRAB_READY_FILE"
+fi
+if [ "$REUSE_OK" -ne 1 ] && command -v ld.lld >/dev/null 2>&1 && "$CC" -fuse-ld=lld -x c - -o /dev/null <<<'int main(void){return 0;}' 2>/dev/null; then
+  LD_FAST_FLAGS=(-fuse-ld=lld)
 fi
 
 PIONC="${PIONC:-$(command -v pionc2 || true)}"
@@ -497,8 +506,24 @@ else
   echo "==> Building & running Linux native C tests in parallel"
 fi
 
+pre_apt_reusable() {
+  local name="$1"
+  [ -n "$PRE_APT_DONE_DIR" ] && [ -f "$PRE_APT_DONE_DIR/$name.src" ] && [ -f "$PRE_APT_DONE_DIR/$name.ok" ] && [ -x "$PRE_APT_DONE_DIR/bin/$name" ] || return 1
+  [ "$(cat "$PRE_APT_DONE_DIR/$name.cc_ver" 2>/dev/null || true)" = "$CURRENT_CC_VER" ] || return 1
+  if [ "$REUSE_OK" -ne 1 ]; then
+    cp -f "$PRE_APT_DONE_DIR/bin/$name" "$OUT_DIR/$name.pre.$$" && mv -f "$OUT_DIR/$name.pre.$$" "$OUT_DIR/$name" || return 1
+  fi
+}
+
 groups_test() {
   SECONDS=0
+  if pre_apt_reusable groups_test; then
+    echo "==> Kept groups (groups.h) unit test (already passed during apt)"
+    if [ -f "$PRE_APT_DONE_DIR/groups_test.log" ]; then
+      cat "$PRE_APT_DONE_DIR/groups_test.log"
+    fi
+    return 0
+  fi
   echo "==> Kept groups (groups.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/native/groups_test.c "$OUT_DIR/groups_test" \
@@ -656,6 +681,9 @@ compat_int32_stride_test() {
       -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
       -- -fsanitize=address,undefined -fno-sanitize-recover=all $(pkg-config --libs gtk4 gdk-pixbuf-2.0 epoxy) -lm
   fi
+  if [ -n "$GRAB_READY_FILE" ] && [ ! -f "$GRAB_READY_FILE" ] && [ -x "$OUT_DIR/linux_grab_page_test" ]; then
+    printf 'ready\n' > "${GRAB_READY_FILE}.tmp" && mv -f "${GRAB_READY_FILE}.tmp" "$GRAB_READY_FILE"
+  fi
   run_t "$OUT_DIR/linux_grab_page_test"
   echo "==> Linux desktop zero-copy file pick (linux_app.c) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
@@ -741,7 +769,7 @@ linux_away_test() {
       -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
       -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
-  if [ "$BUILD_ONLY" = "1" ]; then
+  if [ "$BUILD_ONLY" = "1" ] && [ "$RUN_NON_GLES_WITH_BUILD" != "1" ]; then
     run_t "$OUT_DIR/linux_before_quit_test"
   else
     lbq_out="$(run_t "$OUT_DIR/linux_before_quit_test")"
@@ -821,8 +849,14 @@ linux_single_instance_test() {
 
 app_calls_post_utf8_test() {
   echo "==> Pure-UTF-8 app_calls & post (app_calls_api.h / post.h) unit test"
-  printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
-    | $CC -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
+  if [ -z "$NON_GLES_DONE_DIR" ] || [ ! -f "$NON_GLES_DONE_DIR/app_calls_hdr_check.ok" ]; then
+    printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
+      | $CC -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
+    if [ -n "$NON_GLES_DONE_DIR" ]; then
+      printf 'ok\n' > "$NON_GLES_DONE_DIR/app_calls_hdr_check.ok.tmp"
+      mv -f "$NON_GLES_DONE_DIR/app_calls_hdr_check.ok.tmp" "$NON_GLES_DONE_DIR/app_calls_hdr_check.ok"
+    fi
+  fi
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/app_calls_post_utf8_test.c "$OUT_DIR/app_calls_post_utf8_test" \
       -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -860,6 +894,10 @@ linux_image_test() {
 
 pace_launch_test() {
   SECONDS=0
+  local gpu3d_pre_apt_ok=0
+  if pre_apt_reusable gpu3d_exec_test; then
+    gpu3d_pre_apt_ok=1
+  fi
   echo "==> Linux launch (linux_launch.h), updater (linux_update.h), delta applier (update_delta.h), stream pacing (stream_pace.h) frame pacing (frame_pace.h), frame lateness (frame_late.h) and each window's wake (wake_slots.h) unit tests"
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/linux_launch_test.c "$OUT_DIR/linux_launch_test" \
@@ -889,9 +927,11 @@ pace_launch_test() {
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
     cc_link "$CC" packages/host/tests/wake_slots_test.c "$OUT_DIR/wake_slots_test" \
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
-    cc_link "$CC" packages/host/tests/gpu3d_exec_test.c "$OUT_DIR/gpu3d_exec_test" \
-      -O2 -Wall -Wextra -Werror -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
-      -Ipackages/host/native -- -fsanitize=address,undefined -lm
+    if [ "$gpu3d_pre_apt_ok" -ne 1 ]; then
+      cc_link "$CC" packages/host/tests/gpu3d_exec_test.c "$OUT_DIR/gpu3d_exec_test" \
+        -O2 -Wall -Wextra -Werror -std=c11 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+        -Ipackages/host/native -- -fsanitize=address,undefined -lm
+    fi
   fi
   if command -v readelf >/dev/null 2>&1 && readelf -d "$OUT_DIR/linux_updater_test" | grep -q 'libsoup'; then
     echo "ERROR: linux_updater_test unexpectedly has DT_NEEDED on libsoup!" >&2
@@ -903,7 +943,7 @@ pace_launch_test() {
     readelf -d "$OUT_DIR/linux_stream_test" | grep 'NEEDED' >&2
     exit 1
   fi
-  if pkg-config --exists libsoup-3.0 2>/dev/null; then
+  if { [ -z "$NON_GLES_DONE_DIR" ] || [ ! -f "$NON_GLES_DONE_DIR/libsoup_abi_check.ok" ]; } && pkg-config --exists libsoup-3.0 2>/dev/null; then
     $CC -x c -std=c11 -Wall -Wextra -Werror -Werror=incompatible-pointer-types -Wno-unused-function \
       -Ipackages/host/native $(pkg-config --cflags glib-2.0 gio-2.0 libsoup-3.0) -fsyntax-only - << 'EOF'
 #include <libsoup/soup.h>
@@ -951,6 +991,10 @@ void invar_soup_abi_check(void) {
   (void)a; (void)fn_status; (void)fn_hdrs_new; (void)fn_iter_init; (void)fn_iter_next; (void)fn_same_site; (void)fn_get_same_site;
 }
 EOF
+    if [ -n "$NON_GLES_DONE_DIR" ]; then
+      printf 'ok\n' > "$NON_GLES_DONE_DIR/libsoup_abi_check.ok.tmp"
+      mv -f "$NON_GLES_DONE_DIR/libsoup_abi_check.ok.tmp" "$NON_GLES_DONE_DIR/libsoup_abi_check.ok"
+    fi
   fi
   run_t "$OUT_DIR/linux_launch_test"
   LDCONFIG_BIN="$(command -v ldconfig || command -v /sbin/ldconfig || command -v /usr/sbin/ldconfig || true)"
@@ -967,7 +1011,14 @@ EOF
   run_t "$OUT_DIR/gpu_tier_test"
   run_t "$OUT_DIR/layer_op_queue_test"
   run_t "$OUT_DIR/wake_slots_test"
-  run_t "$OUT_DIR/gpu3d_exec_test"
+  if [ "$gpu3d_pre_apt_ok" -eq 1 ]; then
+    echo "  OK   gpu3d_exec_test (already passed during apt)"
+    if [ -f "$PRE_APT_DONE_DIR/gpu3d_exec_test.log" ]; then
+      cat "$PRE_APT_DONE_DIR/gpu3d_exec_test.log"
+    fi
+  else
+    run_t "$OUT_DIR/gpu3d_exec_test"
+  fi
   echo "  [timing] pace_launch_updater_tests: ${SECONDS}s"
 }
 
@@ -976,8 +1027,11 @@ EOF
 C_TEST_FAIL=0
 TEST_LOGS=()
 declare -A TEST_PIDS=()
+if [ -n "$NON_GLES_DONE_DIR" ]; then
+  mkdir -p "$NON_GLES_DONE_DIR"
+fi
 wait_test() {
-  local pid="" rc=0
+  local pid="" rc=0 grp=""
   if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
     wait -n -p pid "${!TEST_PIDS[@]}" || rc=$?
   fi
@@ -987,13 +1041,29 @@ wait_test() {
     rc=0
     wait "$pid" || rc=$?
   fi
+  grp="${TEST_PIDS[$pid]}"
   unset "TEST_PIDS[$pid]"
-  if [ "$rc" -ne 0 ]; then C_TEST_FAIL=1; fi
+  if [ "$rc" -ne 0 ]; then
+    C_TEST_FAIL=1
+  elif [ "$BUILD_ONLY" = "1" ] && [ "$RUN_NON_GLES_WITH_BUILD" = "1" ] && [ -n "$NON_GLES_DONE_DIR" ]; then
+    cp -f "$TEST_LOG_DIR/$grp.log" "$NON_GLES_DONE_DIR/$grp.log"
+    printf 'ok\n' > "$NON_GLES_DONE_DIR/$grp.ok"
+  fi
 }
 
 for group in linux_role_size_test linux_frame_sni_test linux_away_test pace_launch_test \
     linux_single_instance_test compat_int32_stride_test linux_env_test raw_premul_test \
     groups_test app_calls_post_utf8_test linux_text_test linux_image_test; do
+  if [ "$REUSE_OK" -eq 1 ] && [ -n "$NON_GLES_DONE_DIR" ] && [ -f "$NON_GLES_DONE_DIR/$group.ok" ]; then
+    log="$TEST_LOG_DIR/$group.log"
+    TEST_LOGS+=("$log")
+    if [ -f "$NON_GLES_DONE_DIR/$group.log" ]; then
+      cp -f "$NON_GLES_DONE_DIR/$group.log" "$log"
+    else
+      printf '==> %s (already passed during build)\n' "$group" > "$log"
+    fi
+    continue
+  fi
   if [ "${INVAR_LINUX_CC_JOBS:-0}" -gt 0 ] && [ "${#TEST_PIDS[@]}" -ge "$INVAR_LINUX_CC_JOBS" ]; then
     wait_test
   fi
