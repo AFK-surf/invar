@@ -333,8 +333,8 @@ fn Tree::in_room(self : Tree, at : Int, f : () -> Unit) -> Bool {
   self.room_marks = was_marks
   self.rooming = was_room
   // (what is bound outside it, told meanwhile, worked out once all of it is laid out, in this same pass; what was
-  // marked outside it marked then, before what waits on all of it laid out is told: Tree::room_spill_marked)
-  if self.rooming < 0 && (!self.bindings_due.is_empty() || !self.room_spill.is_empty()) {
+  // marked outside it marked then: `scroll_spill` before `laid_waits`, `room_spill` after it)
+  if self.rooming < 0 && (!self.bindings_due.is_empty() || !self.scroll_spill.is_empty() || !self.room_spill.is_empty()) {
     self.marked()
   }
   // (what takes input changed by what it made, told once all of it is laid out, not in the middle of that layout)
@@ -345,12 +345,11 @@ fn Tree::in_room(self : Tree, at : Int, f : () -> Unit) -> Bool {
 }
 
 ///|
-/// What rooms marked outside themselves as they were filled (Tree::in_room: a list as tall as its rows, one of them
-/// come out taller than it was counted) marked laid out again, all of it laid out but for that. Whether anything was.
-fn Tree::room_spill_marked(self : Tree) -> Bool {
-  if self.room_spill.is_empty() { return false }
-  let spill = self.room_spill.copy()
-  self.room_spill.clear()
+/// What a deferred spill queue (`scroll_spill` or `room_spill`) holds marked laid out again. Whether anything was.
+fn Tree::drain_spill(self : Tree, q : Array[NodeId]) -> Bool {
+  if q.is_empty() { return false }
+  let spill = q.copy()
+  q.clear()
   let mut marked = false
   for id in spill {
     // A probe can discard an outside layer and reuse its index in the placed
@@ -361,6 +360,13 @@ fn Tree::room_spill_marked(self : Tree) -> Bool {
     }
   }
   marked
+}
+
+///|
+/// What rooms marked outside themselves as they were filled (Tree::in_room) marked laid out again, once what waits on
+/// layout has been told. Whether anything was.
+fn Tree::room_spill_marked(self : Tree) -> Bool {
+  self.drain_spill(self.room_spill)
 }
 
 ///|

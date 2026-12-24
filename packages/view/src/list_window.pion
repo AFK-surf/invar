@@ -11398,11 +11398,15 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
                   _ => all.top(at) + off
                 }
               }
-              // (block `at`'s foot as it is drawn now: its top and its height, on the grid as its top is: never the
-              // top of the block under it, which may be on a way of its own (one coming, drawn growing from its top))
+              // (block `at`'s foot as it is drawn now: its top and its drawn height including `flip_in.1`
+              // (symmetric with `ground_drawn_of`), on the grid as its top is: never the top of the block under it,
+              // which may be on a way of its own (one coming, drawn growing from its top))
               let foot_of = fn(at : Int) -> Double {
                 match collections::ordered_map_get_mapkey(slot_views, all.key(at)) {
-                  Some(sv) if sv.alive() => top_of(at) + nodes[sv.at].lh
+                  Some(sv) if sv.alive() => {
+                    let m = nodes[sv.at]
+                    top_of(at) + m.lh - m.interact.motion.flip_in.1
+                  }
                   _ => top_of(at) + all.h(at)
                 }
               }

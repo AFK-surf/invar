@@ -873,6 +873,7 @@ pub struct Tree {
   mut rooming : Int
   mut room_marks : Int
   room_spill : Array[NodeId]
+  scroll_spill : Array[NodeId]
   room_probes : Array[(NodeId, () -> Bool)]
   mut room_depth : Int
   mut pixel_grid : Double
@@ -1606,6 +1607,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     rooming: -1,
     room_marks: 0,
     room_spill: [],
+    scroll_spill: [],
     room_probes: [],
     room_depth: 0,
     pixel_grid: 0.0,
@@ -19900,17 +19902,17 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     self.again_said(2)
     self.laid_out(upto)
   }
-  // (what a room's fill marked outside it laid out first, in this same pass: what waits on all of it laid out, told as
-  // that ends, reads where things come to stand, never a list still as tall as it was before a row of it grew; one
-  // that never comes to rest holds that up no longer than `laid_spill_most` passes)
-  if self.laid_passes < laid_spill_most && self.room_spill_marked() {
+  // (what a scrolling container's fill marked outside it as its hugged size changed laid out first, in this same pass:
+  // what waits on all of it laid out, told as that ends, reads where things come to stand, never a list still as tall as
+  // it was before a row of it grew; one that never comes to rest holds that up no longer than `laid_spill_most` passes)
+  if self.laid_passes < laid_spill_most && self.drain_spill(self.scroll_spill) {
     self.laid_passes = self.laid_passes + 1
     self.again_said(3)
     self.laid_out(upto)
   }
   // (what waited on all of it laid out, told once now, whether any size it follows came out otherwise or not; what that
-  // tells laid out in this same pass, with what rooms marked that was not laid out before it)
-  if (self.bar_corners_due || !self.laid_waits.is_empty() || !self.room_spill.is_empty()) &&
+  // tells laid out in this same pass, with what rooms marked outside themselves that was not laid out before it)
+  if (self.bar_corners_due || !self.laid_waits.is_empty() || !self.scroll_spill.is_empty() || !self.room_spill.is_empty()) &&
   self.laid_passes < laid_passes_most {
     if self.bar_corners_due { self.bar_corners_told() }
     if !self.laid_waits.is_empty() {
@@ -19921,7 +19923,8 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       }
     }
     if self.laid_passes < laid_passes_most {
-      self.room_spill_marked()
+      self.drain_spill(self.scroll_spill) |> ignore
+      self.room_spill_marked() |> ignore
     }
     if self.due && self.laid_passes < laid_passes_most {
       self.laid_passes = self.laid_passes + 1
@@ -28150,6 +28153,9 @@ fn Tree::flip_in_by(self : Tree, at : Int, f : () -> ((Double, Double, Double, D
     n.set_flip_in(d)
     n.set_flip_across(across)
     n.set_flip_round(round)
+    if (d.0 != was.0 || d.1 != was.1) && tree.placed_followers.length() > 0 {
+      tree.placed_told(at)
+    }
     // (its ground alone changed (a ground's grown share, narrower, its corners): no place of it moves, its ground drawn
     // again all the same)
     if d.1 != was.1 || across.1 != across_was.1 || round != round_was {
