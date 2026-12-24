@@ -16690,9 +16690,7 @@ fn editor_node_of(c : Ctx, id : Int) -> Option[view::NodeId] {
   }
 }
 
-///|
-/// Whether an editor or key catcher inside `layer` currently has the keyboard's focus.
-pub fn focused_editor_in_node(layer : view::View) -> Bool {
+fn focused_editor_in_node_here(layer : view::View) -> Bool {
   hand.focus_id.get()
   let c = g()
   let focus = c.focus
@@ -16707,6 +16705,12 @@ pub fn focused_editor_in_node(layer : view::View) -> Bool {
     Some(nid) => tree.holds(layer.id(), nid)
     Option::None => false
   }
+}
+
+///|
+/// Whether an editor or key catcher inside `layer` currently has the keyboard's focus.
+pub fn focused_editor_in_node(layer : view::View) -> Bool {
+  view_window_read_bool(layer, fn() { focused_editor_in_node_here(layer) })
 }
 
 ///|

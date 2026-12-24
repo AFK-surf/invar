@@ -791,11 +791,7 @@ pub fn Field::let_go(self : Field) -> Unit {
   }
 }
 
-///|
-/// Whether the editor holding field `self` has the keyboard's focus (a field of the window's tree, or an old view's
-/// editor it was given), followed as Ctx::has_focus is: what reads it told as the focus comes to that editor or leaves
-/// it. Held by none: false (a focus asked for it is the Field's own till one holds it, Field::focus).
-pub fn Field::focused(self : Field) -> Bool {
+fn Field::focused_here(self : Field) -> Bool {
   // (followed whoever holds it as it is read, or none yet: what read it before its field of the tree was made, which
   // the focus then comes to, told as it does, not left reading none)
   hand.focus_id.get()
@@ -829,17 +825,41 @@ pub fn Field::focused(self : Field) -> Bool {
 }
 
 ///|
-/// Whether `self` had the keyboard's focus when an open modal layer took it, and will get it back as that layer goes.
-pub fn Field::parked(self : Field) -> Bool {
+/// Whether the editor holding field `self` has the keyboard's focus (a field of the window's tree, or an old view's
+/// editor it was given), followed as Ctx::has_focus is: what reads it told as the focus comes to that editor or leaves
+/// it. Held by none: false (a focus asked for it is the Field's own till one holds it, Field::focus).
+pub fn Field::focused(self : Field) -> Bool {
+  if logical_window_now.v is None {
+    return self.focused_here()
+  }
+  reactive_window_read_bool(fn() { self.focused_here() })
+}
+
+///|
+fn Field::parked_here(self : Field) -> Bool {
   let c = g()
   let id = match self.st.tree_node {
-    Some(n) if tree_fields.contains(n) => tree_said_of.get(n).unwrap_or(0)
+    Some(n) =>
+    match tree_fields.get(n) {
+      Some(tf) if physical_equal(tf.st, self.st) => tree_said_of.get(n).unwrap_or(0)
+      _ if collections::opt_map_or(c.editors.get(self.st.built_id), false, fn(e) { physical_equal(e, self.st) }) => self.st.built_id
+      _ => 0
+    }
     _ if collections::opt_map_or(c.editors.get(self.st.built_id), false, fn(e) { physical_equal(e, self.st) }) => self.st.built_id
     _ => 0
   }
   hand.focus_id.get()
   c.has_focus(id)
   c.focus_parked(id)
+}
+
+///|
+/// Whether `self` had the keyboard's focus when an open modal layer took it, and will get it back as that layer goes.
+pub fn Field::parked(self : Field) -> Bool {
+  if logical_window_now.v is None {
+    return self.parked_here()
+  }
+  reactive_window_read_bool(fn() { self.parked_here() })
 }
 
 ///|
@@ -1012,15 +1032,22 @@ pub fn field_sends_by(f : view::View, by : () -> (Bool, Bool)) -> Unit {
   })
 }
 
+fn field_has_focus_here() -> Bool {
+  sync_ctx_focus_from_tree()
+  hand.focus_id.get()
+  let c = g()
+  c.focus != 0 && (c.editors.contains(c.focus) || doc_surface_hook_is_said(c.focus))
+}
+
 ///|
 /// Whether a field (a field of the window's tree, or an old view's editor) has the keyboard's focus, followed as
 /// Ctx::field_focused is: what reads it told as the focus comes to one or leaves it (what a composer's hint says with
 /// nothing focused, made as nodes).
 pub fn field_has_focus() -> Bool {
-  sync_ctx_focus_from_tree()
-  hand.focus_id.get()
-  let c = g()
-  c.focus != 0 && (c.editors.contains(c.focus) || doc_surface_hook_is_said(c.focus))
+  if logical_window_now.v is None {
+    return field_has_focus_here()
+  }
+  reactive_window_read_bool(field_has_focus_here)
 }
 
 ///|
@@ -1219,10 +1246,12 @@ pub fn field_edit_now(id : Int, what : Int) -> Unit {
 /// field_has_focus, a field focused that is node `v`'s own to answer to: under no modal layer that does not hold `v`
 /// (Ctx::field_focused_here's for a node of the window's tree).
 pub fn field_focused_here_node(v : view::View) -> Bool {
-  field_has_focus() &&
-  (match view_app.v {
-    Some(t) => signals::untracked(fn() { t.allows_as_its_own(v.id()) })
-    Option::None => true
+  view_window_read_bool(v, fn() {
+    field_has_focus_here() &&
+    (match view_app.v {
+      Some(t) => signals::untracked(fn() { t.allows_as_its_own(v.id()) })
+      Option::None => true
+    })
   })
 }
 

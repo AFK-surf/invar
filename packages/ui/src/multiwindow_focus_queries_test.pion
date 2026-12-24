@@ -1,0 +1,768 @@
+// Multi-window reactive replay must evaluate focus queries in the owning window rather than
+// reading or subscribing to whichever window happens to be physically active (typically window 0).
+
+import "signals"
+import "view"
+
+fn mwf_open_sec(t : Tester, what : String) -> Int {
+  let wid = window_open_here(what)
+  debug_assert(wid > 0, "secondary window opens for \{what}")
+  t.draw()
+  wid
+}
+
+fn mwf_get_view(r : signals::Ref[Option[view::View]], name : String) -> view::View {
+  match r.v {
+    Some(v) => v
+    Option::None => panic("missing view \{name}")
+  }
+}
+
+fn mwf_bools(xs : Array[Bool]) -> String {
+  let mut s = "["
+  for i, x in xs {
+    if i > 0 { s = s + ", " }
+    s = s + (if x { "true" } else { "false" })
+  }
+  s + "]"
+}
+
+fn mwf_strs(xs : Array[String]) -> String {
+  let mut s = "["
+  for i, x in xs {
+    if i > 0 { s = s + ", " }
+    s = s + x
+  }
+  s + "]"
+}
+
+fn mwf_set_catcher_composing(v : view::View, text : String) -> Unit {
+  match tree_said_of.get(v.id()) {
+    Some(said) =>
+    match g().dev.catchers.get(said) {
+      Some(st) => st.composing_sig.set(text)
+      Option::None => panic("missing catcher state")
+    }
+    Option::None => panic("missing catcher said id")
+  }
+}
+
+test "multiwindow focus: Field::focused reaction mounted or replayed under window 0 subscribes to secondary window" {
+  let main_field = Field::new(text="main")
+  let sec_field = Field::new(text="sec")
+  let show_sec = signals::signal(false)
+  let sec_events : Array[Bool] = []
+  let sec_reads = signals::ref_new(0)
+  let main_events : Array[Bool] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let fv = field(root, main_field, max_lines=1, label="Main")
+      fv.width(180.0).height(36.0) |> ignore
+      fv.reacts(fn() { main_field.focused() }, fn(on) { main_events.push(on) })
+    },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.show(fn() { show_sec.get() }, fn(box : view::View) {
+        let fv = field(box, sec_field, max_lines=1, label="Sec")
+        fv.width(180.0).height(36.0) |> ignore
+        fv.reacts(fn() {
+          sec_reads.v = sec_reads.v + 1
+          sec_field.focused()
+        }, fn(on) { sec_events.push(on) })
+      })
+    }
+  })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+
+  // Focus main window first so window 0's hand.focus_id != 0 while secondary window is unfocused.
+  main_field.focus()
+  t.frame()
+  debug_assert(main_field.focused(), "main field focused in window 0")
+  debug_assert(current_window_id() == 0, "window 0 physically active")
+
+  // Flip shared signal from window 0 so secondary window's show branch mounts and evaluates
+  // sec_field.focused() while window 0 is physically active (logical_window_now == Some((wid, ...))).
+  show_sec.set(true)
+  debug_assert(sec_events == [false], "initial secondary Field::focused must read false, got \{mwf_bools(sec_events)}")
+
+  // Focusing and blurring sec_field inside secondary window must fire the secondary reaction.
+  t.in_window(wid, fn() { sec_field.focus() })
+  t.draw()
+  debug_assert(sec_events == [false, true], "secondary focus must notify reaction, got \{mwf_bools(sec_events)}")
+
+  // Trigger blur inside a batch started from window 0 (so reactive flush runs while window 0 is active).
+  let reads_before_main_blur = sec_reads.v
+  main_field.let_go()
+  t.frame()
+  debug_assert(sec_reads.v == reads_before_main_blur, "window 0 blur must not re-read secondary Field::focused")
+  let main_before_sec_blur = main_events.length()
+  signals::batch(fn() {
+    as_window(wid, fn() { t.ctx().blur() })
+  })
+  debug_assert(sec_events == [false, true, false], "batch blur from window 0 must notify secondary reaction, got \{mwf_bools(sec_events)}")
+  debug_assert(main_events.length() == main_before_sec_blur, "secondary blur must not disturb window 0 reaction")
+
+  // Focus secondary again and verify window 0 focus changes do not re-read or trigger secondary reaction.
+  t.in_window(wid, fn() { sec_field.focus() })
+  t.draw()
+  debug_assert(sec_events == [false, true, false, true], "secondary refocus must notify reaction, got \{mwf_bools(sec_events)}")
+  let reads_before_main_churn = sec_reads.v
+  main_field.focus()
+  t.frame()
+  main_field.let_go()
+  t.frame()
+  debug_assert(sec_reads.v == reads_before_main_churn, "window 0 focus churn must not re-read secondary Field::focused")
+  debug_assert(sec_events == [false, true, false, true], "window 0 focus churn must not fire secondary reaction, got \{mwf_bools(sec_events)}")
+
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "multiwindow focus: pending_focus_field and Field::parked stay isolated across replay" {
+  let main_pending = Field::new(text="mp")
+  let sec_pending = Field::new(text="sp")
+  let main_field = Field::new(text="m")
+  let sec_field = Field::new(text="s")
+  let sec_modal = signals::signal(false)
+  let main_modal = signals::signal(false)
+  let show_pending = signals::signal(false)
+  let pending_probe = signals::signal(0)
+  let pending_sec_seen : Array[Bool] = []
+  let pending_main_seen : Array[Bool] = []
+  let parked_sec_seen : Array[Bool] = []
+  let parked_reads = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let fv = field(root, main_field, max_lines=1, label="Main")
+      fv.width(180.0).height(36.0) |> ignore
+      root.show(fn() { main_modal.get() }, fn(m : view::View) {
+        m.over(true).width(200.0).height(100.0).modal(true) |> ignore
+      })
+    },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let fv = field(root, sec_field, max_lines=1, label="Sec")
+      fv.width(180.0).height(36.0) |> ignore
+      root.show(fn() { sec_modal.get() }, fn(m : view::View) {
+        m.over(true).width(200.0).height(100.0).modal(true) |> ignore
+      })
+      root.show(fn() { show_pending.get() }, fn(box : view::View) {
+        // pending_focus_field is a plain Ref assigned after focus_moved(0); pending_probe only
+        // triggers a re-read after the initial mount check (Field::parked below has no probe).
+        box.reacts(fn() {
+          let _ = pending_probe.get()
+          sec_pending.focused()
+        }, fn(on) { pending_sec_seen.push(on) })
+        box.reacts(fn() {
+          let _ = pending_probe.get()
+          main_pending.focused()
+        }, fn(on) { pending_main_seen.push(on) })
+      })
+      root.reacts(fn() {
+        parked_reads.v = parked_reads.v + 1
+        sec_field.parked()
+      }, fn(on) { parked_sec_seen.push(on) })
+    }
+  })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+
+  // Arm pending_focus_field in window 0 only, then mount secondary reactions from window 0 (no probe bump).
+  main_pending.focus()
+  show_pending.set(true)
+  debug_assert(pending_main_seen == [false], "window 0 pending field must not read true in secondary window, got \{mwf_bools(pending_main_seen)}")
+  debug_assert(pending_sec_seen == [false], "unfocused secondary pending field stays false, got \{mwf_bools(pending_sec_seen)}")
+
+  // Arm pending_focus_field in secondary window while window 0 has none.
+  main_pending.let_go()
+  t.in_window(wid, fn() { sec_pending.focus() })
+  pending_probe.set(1)
+  debug_assert(pending_sec_seen == [false, true], "secondary pending field must read true during window 0 replay, got \{mwf_bools(pending_sec_seen)}")
+  debug_assert(pending_main_seen == [false], "main pending field remains false in secondary window")
+
+  // Park and unpark sec_field under a secondary modal spontaneously (no manual probe).
+  t.in_window(wid, fn() {
+    sec_pending.let_go()
+    sec_field.focus()
+  })
+  t.draw()
+  sec_modal.set(true)
+  t.draw()
+  debug_assert(parked_sec_seen == [false, true], "secondary parked field must notify spontaneously on modal open, got \{mwf_bools(parked_sec_seen)}")
+  sec_modal.set(false)
+  t.draw()
+  debug_assert(parked_sec_seen == [false, true, false], "closing secondary modal unparks sec_field spontaneously, got \{mwf_bools(parked_sec_seen)}")
+
+  // Park main_field under a modal in window 0; secondary replay must not re-read or report sec_field parked.
+  let parked_reads_before_main = parked_reads.v
+  main_field.focus()
+  t.frame()
+  main_modal.set(true)
+  t.frame()
+  debug_assert(main_field.parked(), "main field is parked in window 0")
+  debug_assert(parked_reads.v == parked_reads_before_main, "window 0 parked state must not re-read secondary Field::parked")
+  debug_assert(parked_sec_seen == [false, true, false], "window 0 parked state must not leak to secondary Field::parked, got \{mwf_bools(parked_sec_seen)}")
+
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "multiwindow focus: field_has_focus and field_has_keys read and subscribe to owning window" {
+  let main_field = Field::new(text="m")
+  let sec_field = Field::new(text="s")
+  let show_probe = signals::signal(false)
+  let has_focus_seen : Array[Bool] = []
+  let has_keys_seen : Array[Bool] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let fv = field(root, main_field, max_lines=1, label="Main")
+      fv.width(180.0).height(36.0) |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let fv = field(root, sec_field, max_lines=1, label="Sec")
+      fv.width(180.0).height(36.0) |> ignore
+      root.show(fn() { show_probe.get() }, fn(box : view::View) {
+        box.reacts(fn() { field_has_focus() }, fn(on) { has_focus_seen.push(on) })
+        box.reacts(fn() { field_has_keys() }, fn(on) { has_keys_seen.push(on) })
+      })
+    }
+  })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+
+  main_field.focus()
+  t.frame()
+  debug_assert(field_has_focus() && field_has_keys(), "window 0 has focused field")
+
+  // Mount reactions in secondary window while window 0 is physically active.
+  show_probe.set(true)
+  debug_assert(has_focus_seen == [false], "field_has_focus must read false for unfocused secondary window, got \{mwf_bools(has_focus_seen)}")
+  debug_assert(has_keys_seen == [false], "field_has_keys must read false for unfocused secondary window, got \{mwf_bools(has_keys_seen)}")
+
+  t.in_window(wid, fn() { sec_field.focus() })
+  t.draw()
+  debug_assert(has_focus_seen == [false, true], "field_has_focus tracks secondary focus, got \{mwf_bools(has_focus_seen)}")
+  debug_assert(has_keys_seen == [false, true], "field_has_keys tracks secondary focus, got \{mwf_bools(has_keys_seen)}")
+
+  // Window 0 blur must not fire secondary reactions.
+  main_field.let_go()
+  t.frame()
+  debug_assert(has_focus_seen == [false, true], "window 0 blur leaves secondary field_has_focus true")
+  debug_assert(has_keys_seen == [false, true], "window 0 blur leaves secondary field_has_keys true")
+
+  signals::batch(fn() {
+    as_window(wid, fn() { t.ctx().blur() })
+  })
+  debug_assert(has_focus_seen == [false, true, false], "secondary blur notifies field_has_focus, got \{mwf_bools(has_focus_seen)}")
+  debug_assert(has_keys_seen == [false, true, false], "secondary blur notifies field_has_keys, got \{mwf_bools(has_keys_seen)}")
+
+  t.in_window(wid, fn() { sec_field.focus() })
+  t.draw()
+  debug_assert(has_focus_seen == [false, true, false, true], "secondary refocus after batch blur notifies field_has_focus, got \{mwf_bools(has_focus_seen)}")
+  debug_assert(has_keys_seen == [false, true, false, true], "secondary refocus after batch blur notifies field_has_keys, got \{mwf_bools(has_keys_seen)}")
+
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "multiwindow focus: field_focused_here_node and focused_editor_in_node target view/layer window" {
+  let main_field = Field::new(text="m")
+  let sec_field = Field::new(text="s")
+  let main_layer_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sec_layer_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let other_layer_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sec_modal = signals::signal(false)
+  let show_editor_probe = signals::signal(false)
+  let field_focused_seen : Array[Bool] = []
+  let editor_probe_seen : Array[Bool] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(l : view::View) {
+        main_layer_ref.v = Some(l)
+        let fv = field(l, main_field, max_lines=1, label="Main")
+        fv.width(180.0).height(36.0) |> ignore
+      })
+    },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.box(fn(l : view::View) {
+        sec_layer_ref.v = Some(l)
+        let fv = field(l, sec_field, max_lines=1, label="Sec")
+        fv.width(180.0).height(36.0) |> ignore
+        l.show(fn() { show_editor_probe.get() }, fn(p : view::View) {
+          p.reacts(fn() { field_focused_here_node(l) }, fn(on) { field_focused_seen.push(on) })
+          p.reacts(fn() { focused_editor_in_node(l) }, fn(on) { editor_probe_seen.push(on) })
+        })
+      })
+      root.box(fn(o : view::View) {
+        other_layer_ref.v = Some(o)
+        o.width(80.0).height(40.0) |> ignore
+      })
+      root.show(fn() { sec_modal.get() }, fn(m : view::View) {
+        m.over(true).width(200.0).height(100.0).modal(true) |> ignore
+      })
+    }
+  })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  let main_layer = mwf_get_view(main_layer_ref, "main_layer")
+  let sec_layer = mwf_get_view(sec_layer_ref, "sec_layer")
+  let other_layer = mwf_get_view(other_layer_ref, "other_layer")
+
+  main_field.focus()
+  t.frame()
+  show_editor_probe.set(true)
+  debug_assert(field_focused_seen == [false], "field_focused_here_node initial replay reads secondary window, got \{mwf_bools(field_focused_seen)}")
+  debug_assert(editor_probe_seen == [false], "focused_editor_in_node initial replay reads secondary window, got \{mwf_bools(editor_probe_seen)}")
+  debug_assert(field_focused_here_node(main_layer), "main_layer reports focused field in window 0")
+  debug_assert(focused_editor_in_node(main_layer), "main_layer reports focused editor in window 0")
+  debug_assert(!field_focused_here_node(sec_layer), "sec_layer must not inherit window 0 focus")
+  debug_assert(!focused_editor_in_node(sec_layer), "sec_layer must not inherit window 0 editor focus")
+
+  // Focus secondary field and blur window 0.
+  main_field.let_go()
+  t.frame()
+  t.in_window(wid, fn() { sec_field.focus() })
+  t.draw()
+  debug_assert(field_focused_seen == [false, true], "field_focused_here_node updates spontaneously on secondary focus, got \{mwf_bools(field_focused_seen)}")
+  debug_assert(editor_probe_seen == [false, true], "focused_editor_in_node updates on secondary focus, got \{mwf_bools(editor_probe_seen)}")
+  debug_assert(!field_focused_here_node(main_layer), "main_layer unfocused after main blur")
+  debug_assert(!focused_editor_in_node(main_layer), "main_layer editor unfocused after main blur")
+  debug_assert(field_focused_here_node(sec_layer), "sec_layer reports focused field from window 0")
+  debug_assert(focused_editor_in_node(sec_layer), "sec_layer reports focused editor from window 0")
+  debug_assert(!focused_editor_in_node(other_layer), "sibling other_layer does not contain focused editor")
+
+  // Even when a window 0 reactive context is logically active while physically inside wid,
+  // field_focused_here_node(sec_layer) must stay on sec_layer's window instead of bouncing to window 0.
+  let prev_log = logical_window_now.v
+  let saw_inside_sec = signals::ref_new(false)
+  t.in_window(wid, fn() {
+    logical_window_now.v = Some((0, 0, primary_inst_key(ui_ctx_epoch.v)))
+    saw_inside_sec.v = field_focused_here_node(sec_layer)
+    logical_window_now.v = Option::None
+  })
+  logical_window_now.v = prev_log
+  debug_assert(saw_inside_sec.v, "field_focused_here_node(sec_layer) must evaluate in sec_layer's window even under window 0 logical context")
+
+  // Opening a modal over sec_layer hides sec_layer from field_focused_here_node while leaving
+  // window 0 unaffected, temporarily unfocusing and then restoring sec_field on close.
+  sec_modal.set(true)
+  t.draw()
+  debug_assert(!field_focused_here_node(sec_layer), "modal over sec_layer blocks field_focused_here_node")
+  debug_assert(field_focused_seen == [false, true, false], "modal temporarily clears field_focused_here_node, got \{mwf_bools(field_focused_seen)}")
+  debug_assert(editor_probe_seen == [false, true, false], "modal temporarily clears focused_editor_in_node, got \{mwf_bools(editor_probe_seen)}")
+  sec_modal.set(false)
+  t.draw()
+  debug_assert(field_focused_seen == [false, true, false, true], "closing modal restores field_focused_here_node, got \{mwf_bools(field_focused_seen)}")
+  debug_assert(editor_probe_seen == [false, true, false, true], "closing modal restores focused_editor_in_node, got \{mwf_bools(editor_probe_seen)}")
+
+  signals::batch(fn() {
+    as_window(wid, fn() { t.ctx().blur() })
+  })
+  debug_assert(field_focused_seen == [false, true, false, true, false], "field_focused_here_node updates on secondary blur, got \{mwf_bools(field_focused_seen)}")
+  debug_assert(editor_probe_seen == [false, true, false, true, false], "focused_editor_in_node updates on secondary blur, got \{mwf_bools(editor_probe_seen)}")
+
+  t.in_window(wid, fn() { sec_field.focus() })
+  t.draw()
+  debug_assert(field_focused_seen == [false, true, false, true, false, true], "field_focused_here_node updates on secondary refocus after batch blur, got \{mwf_bools(field_focused_seen)}")
+  debug_assert(editor_probe_seen == [false, true, false, true, false, true], "focused_editor_in_node updates on secondary refocus after batch blur, got \{mwf_bools(editor_probe_seen)}")
+
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "multiwindow focus: key_catcher_focused and key_catcher_composing stay isolated across windows" {
+  let main_kc_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sec_kc_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let show_probe = signals::signal(false)
+  let kc_focused_seen : Array[Bool] = []
+  let kc_comp_seen : Array[String] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let k = key_catcher_node(root, "MainKC", fn(_k) { () }, fn(v) {
+        v.width(120.0).height(40.0) |> ignore
+      })
+      main_kc_ref.v = Some(k)
+    },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let k = key_catcher_node(root, "SecKC", fn(_k) { () }, fn(v) {
+        v.width(120.0).height(40.0) |> ignore
+      })
+      sec_kc_ref.v = Some(k)
+      root.show(fn() { show_probe.get() }, fn(p : view::View) {
+        p.reacts(fn() { key_catcher_focused(k) }, fn(on) { kc_focused_seen.push(on) })
+        p.reacts(fn() { key_catcher_composing(k) }, fn(s) { kc_comp_seen.push(s) })
+      })
+    }
+  })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  let main_kc = mwf_get_view(main_kc_ref, "main_kc")
+  let sec_kc = mwf_get_view(sec_kc_ref, "sec_kc")
+
+  key_catcher_focus_set(main_kc, true)
+  mwf_set_catcher_composing(main_kc, "main-pre")
+  t.frame()
+
+  show_probe.set(true)
+  debug_assert(kc_focused_seen == [false], "key_catcher_focused initial replay reads false, got \{mwf_bools(kc_focused_seen)}")
+  debug_assert(kc_comp_seen == [""], "key_catcher_composing initial replay reads empty, got \{mwf_strs(kc_comp_seen)}")
+  debug_assert(!key_catcher_focused(sec_kc), "sec_kc unfocused while main_kc focused")
+  debug_assert(key_catcher_composing(sec_kc) == "", "sec_kc composing empty while main_kc composing")
+
+  t.in_window(wid, fn() {
+    key_catcher_focus_set(sec_kc, true)
+    mwf_set_catcher_composing(sec_kc, "sec-pre")
+  })
+  t.draw()
+  debug_assert(kc_focused_seen == [false, true], "key_catcher_focused tracks secondary focus, got \{mwf_bools(kc_focused_seen)}")
+  debug_assert(kc_comp_seen == ["", "sec-pre"], "key_catcher_composing tracks secondary preedit, got \{mwf_strs(kc_comp_seen)}")
+  debug_assert(key_catcher_focused(sec_kc), "sec_kc focused read from window 0")
+  debug_assert(key_catcher_composing(sec_kc) == "sec-pre", "sec_kc composing read from window 0")
+  debug_assert(key_catcher_composing(main_kc) == "main-pre", "main_kc composing unaffected")
+
+  t.in_window(wid, fn() {
+    key_catcher_focus_set(sec_kc, false)
+    mwf_set_catcher_composing(sec_kc, "")
+  })
+  t.draw()
+  debug_assert(kc_focused_seen == [false, true, false], "key_catcher_focused updates on blur, got \{mwf_bools(kc_focused_seen)}")
+  debug_assert(kc_comp_seen == ["", "sec-pre", ""], "key_catcher_composing updates on clear, got \{mwf_strs(kc_comp_seen)}")
+
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "multiwindow focus: closed window instance and window_switching guard return false safely" {
+  let main_field = Field::new(text="m")
+  let sec_field = Field::new(text="s")
+  let main_layer_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let main_kc_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sec_layer_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sec_kc_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let main_modal = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(l : view::View) {
+        main_layer_ref.v = Some(l)
+        let fv = field(l, main_field, max_lines=1, label="Main")
+        fv.width(180.0).height(36.0) |> ignore
+      })
+      let mk = key_catcher_node(root, "MainKC", fn(_k) { () }, fn(v) {
+        v.width(120.0).height(40.0) |> ignore
+      })
+      main_kc_ref.v = Some(mk)
+      root.show(fn() { main_modal.get() }, fn(m : view::View) {
+        m.over(true).width(200.0).height(100.0).modal(true) |> ignore
+      })
+    },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, what : String) {
+    fn(root : view::View) {
+      if what == "reopened" {
+        let rf = Field::new(text="r")
+        let fv = field(root, rf, max_lines=1, label="Reopened")
+        fv.width(180.0).height(36.0) |> ignore
+        rf.focus()
+      } else {
+        root.box(fn(l : view::View) {
+          sec_layer_ref.v = Some(l)
+          let fv = field(l, sec_field, max_lines=1, label="Sec")
+          fv.width(180.0).height(36.0) |> ignore
+        })
+        let k = key_catcher_node(root, "SecKC", fn(_k) { () }, fn(v) {
+          v.width(120.0).height(40.0) |> ignore
+        })
+        sec_kc_ref.v = Some(k)
+      }
+    }
+  })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  let main_layer = mwf_get_view(main_layer_ref, "main_layer")
+  let main_kc = mwf_get_view(main_kc_ref, "main_kc")
+  let sec_layer = mwf_get_view(sec_layer_ref, "sec_layer")
+  let sec_kc = mwf_get_view(sec_kc_ref, "sec_kc")
+  let live_gen = window_live_gen.get(wid).unwrap_or(0)
+  debug_assert(live_gen > 0, "secondary window has live generation")
+
+  // Park main_field under a modal before simulating mid-switch so t.frame() runs normally.
+  main_field.focus()
+  t.frame()
+  main_modal.set(true)
+  t.frame()
+  debug_assert(main_field.parked(), "main field parked before mid-switch check")
+
+  // While switching between windows with a live unfocused secondary logical context, reads must
+  // return false rather than reading window 0's focused/parked globals.
+  let prev_log = logical_window_now.v
+  let prev_sw = window_switching.v
+  logical_window_now.v = Some((wid, live_gen, live_gen))
+  window_switching.v = true
+  debug_assert(!main_field.parked(), "Field::parked returns false mid-switch")
+  window_switching.v = prev_sw
+  logical_window_now.v = prev_log
+
+  main_modal.set(false)
+  t.frame()
+  main_field.focus()
+  t.frame()
+  debug_assert(main_field.focused() && field_has_focus() && field_has_keys(), "window 0 focused")
+
+  mwf_set_catcher_composing(main_kc, "main-pre")
+  logical_window_now.v = Some((wid, live_gen, live_gen))
+  window_switching.v = true
+  debug_assert(!main_field.focused(), "Field::focused returns false mid-switch")
+  debug_assert(!sec_field.focused(), "secondary Field::focused returns false mid-switch")
+  debug_assert(!field_has_focus(), "field_has_focus returns false mid-switch")
+  debug_assert(!field_has_keys(), "field_has_keys returns false mid-switch")
+  debug_assert(!field_focused_here_node(sec_layer), "field_focused_here_node(sec_layer) returns false mid-switch")
+  debug_assert(!focused_editor_in_node(sec_layer), "focused_editor_in_node(sec_layer) returns false mid-switch")
+  debug_assert(!field_focused_here_node(main_layer), "field_focused_here_node(main_layer) returns false mid-switch from secondary logical window")
+  debug_assert(!focused_editor_in_node(main_layer), "focused_editor_in_node(main_layer) returns false mid-switch from secondary logical window")
+  debug_assert(key_catcher_composing(main_kc) == "", "key_catcher_composing(main_kc) returns empty mid-switch from secondary logical window")
+  window_switching.v = prev_sw
+  logical_window_now.v = prev_log
+  debug_assert(key_catcher_composing(main_kc) == "main-pre", "key_catcher_composing(main_kc) intact outside switch")
+  mwf_set_catcher_composing(main_kc, "")
+
+  // Close secondary window and reopen another window reusing the same numeric wid.
+  t.in_window(wid, fn() {
+    key_catcher_focus_set(sec_kc, true)
+    mwf_set_catcher_composing(sec_kc, "stale")
+  })
+  window_close_here(wid)
+  debug_assert(!field_focused_here_node(sec_layer), "closed sec_layer must return false from field_focused_here_node")
+  debug_assert(!focused_editor_in_node(sec_layer), "closed sec_layer must return false from focused_editor_in_node")
+  debug_assert(key_catcher_composing(sec_kc) == "", "closed sec_kc must return empty composing")
+
+  t.fake.window_ids = wid - 1
+  let reopened = window_open_here("reopened")
+  debug_assert(reopened == wid, "reopened window reused wid")
+  t.draw()
+
+  // Stale dead generation must return false even though window 0 and reopened wid both have focus.
+  logical_window_now.v = Some((wid, live_gen, live_gen))
+  debug_assert(!main_field.focused(), "dead instance Field::focused(main) must return false")
+  debug_assert(!sec_field.focused(), "dead instance Field::focused(sec) must return false")
+  debug_assert(!main_field.parked(), "dead instance Field::parked(main) must return false")
+  debug_assert(!sec_field.parked(), "dead instance Field::parked(sec) must return false")
+  debug_assert(!field_has_focus(), "dead instance field_has_focus must return false")
+  debug_assert(!field_has_keys(), "dead instance field_has_keys must return false")
+  debug_assert(!field_focused_here_node(main_layer), "dead instance field_focused_here_node(main) must return false")
+  debug_assert(!focused_editor_in_node(main_layer), "dead instance focused_editor_in_node(main) must return false")
+  debug_assert(!field_focused_here_node(sec_layer), "dead instance field_focused_here_node(sec) must return false")
+  debug_assert(!focused_editor_in_node(sec_layer), "dead instance focused_editor_in_node(sec) must return false")
+  debug_assert(key_catcher_composing(sec_kc) == "", "dead instance key_catcher_composing must return empty")
+  logical_window_now.v = prev_log
+
+  // Direct calls on stale views from closed gen1 must still return false after gen2 reopened.
+  debug_assert(!field_focused_here_node(sec_layer), "stale sec_layer must return false after wid reuse")
+  debug_assert(!focused_editor_in_node(sec_layer), "stale sec_layer editor must return false after wid reuse")
+  debug_assert(key_catcher_composing(sec_kc) == "", "stale sec_kc composing must return empty after wid reuse")
+
+  window_close_here(reopened)
+  t.dispose()
+}
+
+test "multiwindow focus: unbuilt secondary window does not eagerly build tree on reactive focus read" {
+  let main_field = Field::new(text="m")
+  let sec_field = Field::new(text="s")
+  let maker_calls = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let fv = field(root, main_field, max_lines=1, label="Main")
+      fv.width(180.0).height(36.0) |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    maker_calls.v = maker_calls.v + 1
+    fn(root : view::View) {
+      let fv = field(root, sec_field, max_lines=1, label="Sec")
+      fv.width(180.0).height(36.0) |> ignore
+    }
+  })
+  t.draw()
+  main_field.focus()
+  t.frame()
+  debug_assert(main_field.focused() && field_has_focus() && field_has_keys(), "window 0 focused")
+
+  // Open secondary window without drawing so window_trees.get(wid) remains None.
+  let wid = window_open_here("lazy")
+  debug_assert(wid > 0, "secondary window opened")
+  let live_gen = window_live_gen.get(wid).unwrap_or(0)
+  debug_assert(live_gen > 0, "unbuilt secondary window has live_gen")
+  debug_assert(window_trees.get(wid) is Option::None, "secondary tree not built before draw")
+  debug_assert(maker_calls.v == 0, "maker not called before draw")
+
+  let prev_log = logical_window_now.v
+  let prev_sw = window_switching.v
+  logical_window_now.v = Some((wid, live_gen, live_gen))
+  window_switching.v = false
+  debug_assert(!field_has_focus(), "unbuilt secondary field_has_focus must return false")
+  debug_assert(!field_has_keys(), "unbuilt secondary field_has_keys must return false")
+  debug_assert(!main_field.focused(), "unbuilt secondary Field::focused(main) must return false")
+  debug_assert(!sec_field.focused(), "unbuilt secondary Field::focused(sec) must return false")
+  debug_assert(!main_field.parked(), "unbuilt secondary Field::parked(main) must return false")
+  window_switching.v = prev_sw
+  logical_window_now.v = prev_log
+
+  debug_assert(maker_calls.v == 0, "reactive focus reads must not eagerly invoke secondary maker")
+  debug_assert(window_trees.get(wid) is Option::None, "reactive focus reads must leave secondary tree unbuilt")
+
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "multiwindow focus: closing generation rejects reads against reused window ID" {
+  let main_field = Field::new(text="m")
+  let reopened_field = Field::new(text="r")
+  let reopened_view_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let reopened_maker_calls = signals::ref_new(0)
+  let reopened_once = signals::ref_new(false)
+  let checked_unbuilt = signals::ref_new(false)
+  let checked_built_cross = signals::ref_new(false)
+  let checked_built_same_wid = signals::ref_new(false)
+  let reopened_ok_without_stale = signals::ref_new(false)
+  let reopened_view_ok_cross = signals::ref_new(false)
+  let wid_ref = signals::ref_new(0)
+  let old_gen_ref = signals::ref_new(0)
+  let reopened_id_ref = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let fv = field(root, main_field, max_lines=1, label="Main")
+      fv.width(180.0).height(36.0) |> ignore
+    },
+    w=400.0,
+    h=300.0,
+    windows_beside=true,
+  )
+  let h = hostapi::host()
+  let prev_begin = h.clipboard_begin_image_then
+  let prev_finish = h.clipboard_finish_image
+  let prev_cancel = h.clipboard_cancel_image
+  h.clipboard_begin_image_then = Some(fn(_cb : (Bool) -> Unit) -> Int { 1 })
+  h.clipboard_finish_image = Some(fn(_id : Int, _data : Bytes) -> Unit { () })
+  h.clipboard_cancel_image = Some(fn(_id : Int) -> Unit {
+    if !reopened_once.v {
+      reopened_once.v = true
+      signals::detached(fn() {
+        let wid = wid_ref.v
+        let old_gen = old_gen_ref.v
+        t.fake.window_ids = wid - 1
+        let g2_wid = window_open_here("reopened")
+        reopened_id_ref.v = g2_wid
+        debug_assert(g2_wid == wid, "reopened window reused wid")
+        debug_assert(window_inst_is_live_or_closing(old_gen), "old_gen is still closing")
+        debug_assert(window_live_gen.get(wid) != Some(old_gen), "new live_gen replaced old_gen")
+
+        // Cross-window check while gen2 is still unbuilt: must return false and not call maker.
+        in_window(0, fn() {
+          let prev_log = logical_window_now.v
+          let prev_sw = window_switching.v
+          logical_window_now.v = Some((wid, old_gen, old_gen))
+          window_switching.v = false
+          let ok = !field_has_focus() && !field_has_keys() && !main_field.focused() && !reopened_field.focused()
+          logical_window_now.v = prev_log
+          window_switching.v = prev_sw
+          checked_unbuilt.v = ok && reopened_maker_calls.v == 0 && window_trees.get(wid) is Option::None
+        })
+
+        // Build gen2 and focus its field, then verify old_gen still returns false both cross-window
+        // and when physically inside the reused wid (gen2 active).
+        debug_assert(window_frame(g2_wid, 400.0, 300.0, 1.0, 2.0), "gen2 drew")
+        in_window(g2_wid, fn() { reopened_field.focus() })
+        debug_assert(window_frame(g2_wid, 400.0, 300.0, 1.0, 3.0), "gen2 focused")
+
+        let reopened_view = mwf_get_view(reopened_view_ref, "reopened_view")
+        in_window(0, fn() {
+          reopened_view_ok_cross.v = field_focused_here_node(reopened_view)
+          let prev_log = logical_window_now.v
+          let prev_sw = window_switching.v
+          logical_window_now.v = Some((wid, old_gen, old_gen))
+          window_switching.v = false
+          let ok = !field_has_focus() && !field_has_keys() && !main_field.focused() && !reopened_field.focused() && !field_focused_here_node(reopened_view)
+          logical_window_now.v = prev_log
+          window_switching.v = prev_sw
+          checked_built_cross.v = ok
+        })
+
+        in_window(g2_wid, fn() {
+          reopened_ok_without_stale.v = reopened_field.focused() && field_has_focus() && field_focused_here_node(reopened_view)
+          let prev_log = logical_window_now.v
+          logical_window_now.v = Some((wid, old_gen, old_gen))
+          let ok = !field_has_focus() && !field_has_keys() && !reopened_field.focused() && !field_focused_here_node(reopened_view)
+          logical_window_now.v = prev_log
+          checked_built_same_wid.v = ok
+        })
+      })
+    }
+  })
+  set_window_tree(fn(_wid : Int, what : String) {
+    if what == "reopened" {
+      reopened_maker_calls.v = reopened_maker_calls.v + 1
+      fn(root : view::View) {
+        reopened_view_ref.v = Some(root)
+        let fv = field(root, reopened_field, max_lines=1, label="Reopened")
+        fv.width(180.0).height(36.0) |> ignore
+      }
+    } else {
+      fn(root : view::View) {
+        root.width(180.0).height(36.0) |> ignore
+      }
+    }
+  })
+  t.draw()
+  main_field.focus()
+  t.frame()
+  let wid = mwf_open_sec(t, "gen1")
+  wid_ref.v = wid
+  old_gen_ref.v = window_live_gen.get(wid).unwrap_or(0)
+  debug_assert(old_gen_ref.v > 0, "gen1 has live_gen")
+  in_window(wid, fn() {
+    clipboard_begin_image_then(fn(_ok : Bool) { () }) |> ignore
+  })
+
+  window_close_here(wid)
+  debug_assert(checked_unbuilt.v, "closing old_gen must return false and not build reopened gen2")
+  debug_assert(reopened_view_ok_cross.v, "built gen2 reopened_view must read true cross-window without stale context")
+  debug_assert(checked_built_cross.v, "closing old_gen must return false cross-window against built gen2 and reopened_view")
+  debug_assert(reopened_ok_without_stale.v, "built gen2 must report its own focus normally")
+  debug_assert(checked_built_same_wid.v, "closing old_gen must return false even when physically inside reused wid")
+  debug_assert(window_closing_gen.length() == 0, "no leaked window_closing_gen entry")
+
+  window_close_here(reopened_id_ref.v)
+  h.clipboard_begin_image_then = prev_begin
+  h.clipboard_finish_image = prev_finish
+  h.clipboard_cancel_image = prev_cancel
+  t.dispose()
+}
