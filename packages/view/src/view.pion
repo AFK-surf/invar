@@ -8382,7 +8382,11 @@ pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Doub
     // (Tree::sizes_told): what `f` and `ends` read at that size followed from the frame it comes to it; none laid out
     // yet, as nothing big. The clock followed only till its end, as that is drawn: View::drawn_past, told once then)
     By(fn() {
-      let (w, h) = self.laid_size_told().unwrap_or((0.0, 0.0))
+      // (the size as Tree::place reads it, laid out now: the one told last is told only after what a placing set is
+      // read, so a move that keeps the size it was last asked at would be asked at the two in turn without end)
+      let _ = self.laid_size_told()
+      let laid = tree.nodes[at].flex
+      let (w, h) = (laid.width, laid.height)
       // (a move's end: what is under a still pointer worked out again then, not as it goes;
       // owned by (node, 0) so replacing, resizing to a new end, settling, or unmounting cancels it)
       let end_t = ends(w, h)

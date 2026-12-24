@@ -77,6 +77,29 @@ test "moved_by: a move by how big another is told to be stands where both come t
   t.dispose()
 }
 
+test "moved_by: a move by how big another is laid out and told to be stands where it reads, its own size the same" {
+  let h = signals::signal(322.0)
+  let boxes : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    boxes.push(root.box(fn(b : View) { b.width(100.0).height(fn() { Some(h.get()) }) }))
+    boxes.push(root.box(fn(b : View) { b.width(100.0).height(100.0) }))
+    let other = boxes[0]
+    boxes[1].moved_by(fn(_, tall, _) {
+      (0.0, other.laid_size_told().unwrap_or((0.0, tall)).1 - other.laid_size().1)
+    }, fn(_, _) { -1.0 })
+  })
+  let at = boxes[1].at
+  t.frame(200.0, 1000.0, now=0.0)
+  t.frame(200.0, 1000.0, now=16.0)
+  for i, tall in [463.0, 322.0] {
+    h.set(tall)
+    t.frame(200.0, 1000.0, now=32.0 + i.to_double() * 16.0)
+    debug_assert(mbs_down(t, at) == 0.0 && !t.due, "the other as tall as \{tall}, moved by \{mbs_down(t, at)}")
+  }
+  t.dispose()
+}
+
 test "moved_by: a frame on its way places it as often as its move changes, and none after its end" {
   let box = signals::ref_new(-1)
   let t = Tree::new(fn(root : View) {
@@ -96,6 +119,87 @@ test "moved_by: a frame on its way places it as often as its move changes, and n
     debug_assert(mbs_down(t, box.v) == dmax(0.0, 100.0 - now), "at \{now}: \{mbs_down(t, box.v)}")
     let want = if now <= 100.0 { 1 } else { 0 }
     debug_assert(t.work.visited - placed == want, "placed at \{now}: \{t.work.visited - placed}")
+  }
+  t.dispose()
+}
+
+test "moved_by: a move that keeps the size it was last asked at is asked at one size as it is told and as it is placed" {
+  let h = signals::signal(322.0)
+  let kept = signals::signal(322.0)
+  let sizes : Array[Double] = []
+  let box = signals::ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    root.box(fn(b : View) {
+      box.v = b.at
+      // (what it keeps told as it is asked and followed, as a card drawn from the height it had to the new)
+      b.width(100.0).height(fn() { Some(h.get()) }).moved_by(fn(_, tall, _) {
+        sizes.push(tall)
+        if signals::untracked(fn() { kept.get() }) != tall { kept.set(tall) }
+        (0.0, kept.get() / 10.0)
+      }, fn(_, _) { -1.0 })
+    })
+  })
+  t.frame(200.0, 1000.0, now=0.0)
+  t.frame(200.0, 1000.0, now=16.0)
+  for i, tall in [463.0, 322.0, 500.0] {
+    h.set(tall)
+    sizes.clear()
+    t.frame(200.0, 1000.0, now=32.0 + i.to_double() * 16.0)
+    debug_assert(t.nodes[box.v].flex.height == tall && !t.due, "laid out, nothing left due")
+    debug_assert(mbs_down(t, box.v) == tall / 10.0, "as tall as \{tall}, moved by \{mbs_down(t, box.v)}")
+    for was in sizes { debug_assert(was == tall, "asked at \{was}, laid out \{tall} tall") }
+  }
+  t.dispose()
+}
+
+test "moved_by: a move by what another's layout sets (View::on_layout) stands where it reads, its own size the same" {
+  let h = signals::signal(322.0)
+  let kept = signals::signal(0.0)
+  let boxes : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    boxes.push(root.box(fn(b : View) { b.width(100.0).height(fn() { Some(h.get()) }) }))
+    boxes.push(root.box(fn(b : View) { b.width(100.0).height(100.0) }))
+    let other = boxes[0]
+    other.on_layout(fn(_, _, _, y) { kept.set(y) })
+    boxes[1].moved_by(fn(_, _, _) { (0.0, kept.get() - other.laid_size().1) }, fn(_, _) { -1.0 })
+  })
+  let at = boxes[1].at
+  t.frame(200.0, 1000.0, now=0.0)
+  t.frame(200.0, 1000.0, now=16.0)
+  for i, tall in [463.0, 322.0, 500.0] {
+    h.set(tall)
+    t.frame(200.0, 1000.0, now=32.0 + i.to_double() * 16.0)
+    t.frame(200.0, 1000.0, now=40.0 + i.to_double() * 16.0)
+    debug_assert(signals::untracked(fn() { kept.get() }) == tall && !t.due, "kept or due")
+    debug_assert(mbs_down(t, at) == 0.0, "height \{tall} moved \{mbs_down(t, at)}")
+  }
+  t.dispose()
+}
+
+test "moved_by: a move by what is set once all is laid out (View::after_layout) stands where it reads" {
+  let h = signals::signal(322.0)
+  let kept = signals::signal(0.0)
+  let boxes : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(200.0).height(1000.0)
+    boxes.push(root.box(fn(b : View) { b.width(100.0).height(fn() { Some(h.get()) }) }))
+    boxes.push(root.box(fn(b : View) { b.width(100.0).height(100.0) }))
+    let other = boxes[0]
+    kept.set(322.0)
+    boxes[1].moved_by(fn(_, _, _) { (0.0, kept.get() - other.laid_size().1) }, fn(_, _) { -1.0 })
+  })
+  let at = boxes[1].at
+  t.frame(200.0, 1000.0, now=0.0)
+  t.frame(200.0, 1000.0, now=16.0)
+  for i, tall in [463.0, 322.0, 500.0] {
+    h.set(tall)
+    boxes[0].after_layout(fn() { kept.set(boxes[0].laid_size().1) })
+    t.frame(200.0, 1000.0, now=32.0 + i.to_double() * 16.0)
+    t.frame(200.0, 1000.0, now=40.0 + i.to_double() * 16.0)
+    debug_assert(signals::untracked(fn() { kept.get() }) == tall && !t.due, "kept or due")
+    debug_assert(mbs_down(t, at) == 0.0, "height \{tall} moved \{mbs_down(t, at)}")
   }
   t.dispose()
 }
