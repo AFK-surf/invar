@@ -12303,10 +12303,10 @@ void mb_render_trim(void) {
 // That frame's pixels in the rectangle x, y, w × h (from the top left) into `out` as RGBA, premultiplied, rows from
 // the top (host_native.pion drawn_pixels; on the thread the app runs on, its context current): 1 when read, 0 where the
 // rectangle is not all in the frame.
-static int32_t gles_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out) {
-  if (kept_count <= 0 || fb_w <= 0 || fb_h <= 0 || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > fb_w || y + h > fb_h)
+static int32_t gles_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, uint8_t *out) {
+  if (!out || kept_count <= 0 || fb_w <= 0 || fb_h <= 0 || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > fb_w ||
+      y + h > fb_h)
     return 0;
-  if ((size_t)Moonbit_array_length(out) < (size_t)w * h * 4) return 0;
   GLuint was = target_fb;
   draw_kept_read();
   size_t row = (size_t)w * 4;
@@ -12326,8 +12326,8 @@ static int32_t gles_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moo
 // mb_render_drawn_pixels gives the frame's: the frame kept, and the size frames are drawn at, set aside while they are
 // drawn in its place, then put back (what a native view's picture redraws is the frame as it was). 1 when read.
 static int32_t gles_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale,
-                              int32_t w, int32_t h, moonbit_bytes_t out) {
-  if (count <= 0 || !(scale > 0) || w <= 0 || h <= 0) return 0;
+                              int32_t w, int32_t h, uint8_t *out) {
+  if (!out || count <= 0 || !(scale > 0) || w <= 0 || h <= 0) return 0;
 #ifdef GL_ATLAS_FLUSH
   GL_ATLAS_FLUSH();
 #endif
@@ -12376,11 +12376,15 @@ static int32_t gles_pixels_of(const float *inst, int32_t count, double r, double
 
 #ifndef MB_HOST_THREADS
 int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out) {
+  if (!out || w <= 0 || h <= 0 || (size_t)w > SIZE_MAX / 4u / (size_t)h) return 0;
+  if ((size_t)Moonbit_array_length(out) < (size_t)w * (size_t)h * 4u) return 0;
   return gles_drawn_pixels(x, y, w, h, out);
 }
 
 int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g, double b, double scale, int32_t w,
                             int32_t h, moonbit_bytes_t out) {
+  if (!out || w <= 0 || h <= 0 || (size_t)w > SIZE_MAX / 4u / (size_t)h) return 0;
+  if ((size_t)Moonbit_array_length(out) < (size_t)w * (size_t)h * 4u) return 0;
   return gles_pixels_of(inst, count, r, g, b, scale, w, h, out);
 }
 #endif

@@ -1325,85 +1325,73 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         queueEvent(afterSwap);
     }
 
-    // Active glSync() monitor so surfaceDestroyed() / onPause() can immediately wake a blocked logic thread.
-    private static final Object glSyncLock = new Object();
-    private static Object activeGlSyncDone;
-    private static boolean[] activeGlSyncState;
+    // Per-call glSync coordinator so surfaceDestroyed() / onPause() wake blocked waiters immediately without
+    // holding a lock across Native.glSyncJob().
+    private static final GlSyncCoordinator glSyncCoord = new GlSyncCoordinator();
 
     private static void abortGlSync() {
-        synchronized (glSyncLock) {
-            if (activeGlSyncDone != null && activeGlSyncState != null) {
-                synchronized (activeGlSyncDone) {
-                    activeGlSyncState[1] = true;
-                    activeGlSyncDone.notifyAll();
-                }
-            }
-        }
+        glSyncCoord.abortAll();
     }
 
     /**
-     * What the app's thread waits for of the GL context (android_host.c gl_sync: a read back): done on the GL thread,
-     * the frame pending taken first as the one presented last, to read back (drawn on the screen as the next frame:
-     * FrameMail.takeForSync); false where there is no GL thread to do it (no surface, paused) or it did not in a while
-     * (it waits on the app's: no frame comes), which the app reads as nothing read.
+     * What the app's thread waits for of the GL context (android_host.c gl_sync: readbacks and queries): executed on
+     * the GL thread with an owned native job handle so timeout/pause can return immediately without aliasing caller
+     * memory. Returns {@link GlSyncCoordinator#NOT_ENQUEUED} (0) if not queued (caller drops both refs),
+     * {@link GlSyncCoordinator#COMPLETED} (1) if completed, or {@link GlSyncCoordinator#ABORTED_OR_TIMED_OUT} (2) if
+     * aborted or timed out after enqueue (caller cancels and drops its ref; GL task frees on completion).
      */
-    static boolean glSync() {
-        MBView v = Host.view;
-        if (v == null) return false;
-        final Object done = new Object();
-        final boolean[] state = {false, false};  // ran, given up / aborted
-        synchronized (glSyncLock) {
-            activeGlSyncDone = done;
-            activeGlSyncState = state;
-            if (!v.glAlive || v.paused) {
-                activeGlSyncDone = null;
-                activeGlSyncState = null;
-                return false;
-            }
+    static int glSyncJob(final long job) {
+        final MBView v = Host.view;
+        if (v == null) return GlSyncCoordinator.NOT_ENQUEUED;
+        // Hand unpublished glyphs through FrameMail's ordered glyph queue so they stay strictly
+        // after any pending frame's glyphs (page-count ops and reused slots) and survive timeouts.
+        if (!MBText.placed.isEmpty()) {
+            mail.glyphsOnly(MBText.placed);
         }
-        v.queueEvent(() -> {
-            synchronized (done) {
-                if (state[1]) return;
-                // (its context not current, the view paused meanwhile: nothing read)
-                if (!glCurrent()) {
-                    state[0] = true;
-                    done.notify();
-                    return;
-                }
-                FrameMail.Taken<MBText.Placed> t = mail.takeForSync();
-                if (t.took) {
-                    Latency.frameEnds(t.lat);
-                }
-                mail.runForRead(t);
-                if (t.took) MBText.upload(t.glyphs);
-                imageUploads.drainAll(MBView::logGlTaskError);
-                Native.glSync();
-                state[0] = true;
-                done.notify();
+        final java.util.concurrent.atomic.AtomicBoolean glRefReleased =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicBoolean ranNative =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable releaseSkip = () -> {
+            if (glRefReleased.compareAndSet(false, true)) {
+                Native.glSyncFinish(job, false);
             }
-            v.requestRender();
-        });
-        try {
-            synchronized (done) {
-                long until = System.nanoTime() + 2_000_000_000L;
-                for (long left = 2000; !state[0] && !state[1] && left > 0; left = (until - System.nanoTime()) / 1_000_000L) {
-                    try {
-                        done.wait(left);
-                    } catch (InterruptedException e) {
-                        break;
+        };
+        int rc = glSyncCoord.submit(
+                () -> v.glAlive && !v.paused,
+                2_000L,
+                r -> {
+                    v.queueEvent(r);
+                    return true;
+                },
+                () -> {
+                    if (!glCurrent()) {
+                        return false;
                     }
-                }
-                if (!state[0]) state[1] = true;
-                return state[0];
-            }
-        } finally {
-            synchronized (glSyncLock) {
-                if (activeGlSyncDone == done) {
-                    activeGlSyncDone = null;
-                    activeGlSyncState = null;
-                }
-            }
-        }
+                    FrameMail.Taken<MBText.Placed> t = mail.takeForSync();
+                    if (t.took) {
+                        Latency.frameEnds(t.lat);
+                    }
+                    mail.runForRead(t);
+                    MBText.upload(t.took ? t.glyphs : mail.takeGlyphs());
+                    imageUploads.drainAll(MBView::logGlTaskError);
+                    ranNative.set(true);
+                    Native.glSyncRun(job);
+                    return true;
+                },
+                releaseSkip,
+                () -> {
+                    if (glRefReleased.compareAndSet(false, true)) {
+                        Native.glSyncFinish(job, ranNative.get() && glCurrent());
+                    }
+                },
+                () -> {
+                    if (glRefReleased.compareAndSet(false, true)) {
+                        Native.glSyncFinish(job, false);
+                    }
+                },
+                v::requestRender);
+        return rc;
     }
 
     // ---- the drawing threads, as the system's own ----
@@ -1682,6 +1670,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     @Override
     protected void onDetachedFromWindow() {
         stopDrive(false);
+        abortGlSync();
         if (settleScheduled.getAndSet(false)) {
             Host.main.post(() -> Choreographer.getInstance().removeFrameCallback(settleVsync));
         }
@@ -1691,6 +1680,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         lastDisplayModeId = -1;
         lastDisplayModeHz = -1f;
         super.onDetachedFromWindow();
+        glSyncCoord.discardUnstarted();
     }
 
     /**

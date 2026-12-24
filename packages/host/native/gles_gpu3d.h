@@ -7,9 +7,14 @@ static mb_gpu3d_id_map gl3d_mips, gl3d_warnings;
 static int gl3d_top_count;
 #ifdef MB_GL3D_SYNC
 static atomic_int gl3d_cached_caps;
+static pthread_mutex_t gl3d_pending_mu = PTHREAD_MUTEX_INITIALIZER;
 #define GL3D_CLEAR_CAPS() atomic_store(&gl3d_cached_caps, 0)
+#define GL3D_PEND_LOCK() pthread_mutex_lock(&gl3d_pending_mu)
+#define GL3D_PEND_UNLOCK() pthread_mutex_unlock(&gl3d_pending_mu)
 #else
 #define GL3D_CLEAR_CAPS() ((void)0)
+#define GL3D_PEND_LOCK() ((void)0)
+#define GL3D_PEND_UNLOCK() ((void)0)
 #endif
 
 static void gl3d_rows(MBOffLayer *l, int top) {
@@ -160,7 +165,14 @@ static int gl3d_lookup(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
     *out = gl3d_color(l);
     return 1;
   }
-#ifdef MB_GL3D_IMAGES
+#ifdef MB_GL3D_IMAGE_DIMS
+  int iw = 0, ih = 0;
+  if (tid >= MB_STREAM_TEX || !MB_GL3D_IMAGE_DIMS(tid, &iw, &ih)) return 0;
+  GLuint name = image_tex(tid);
+  if (!name) return 0;
+  *out = gl3d_texture(name, iw, ih, MB_GPU3D_FMT_RGBA8_UNORM, image_mips(tid));
+  return 1;
+#elif defined(MB_GL3D_IMAGES)
   extern int32_t mb_host_image_info(int32_t, double *);
   double dims[4];
   if (tid >= MB_STREAM_TEX || mb_host_image_info(tid, dims) != 1) return 0;
@@ -378,14 +390,17 @@ static int gl3d_pipelines(const GL3DRequest *a) {
 static int gl3d_run(const GL3DRequest *a) {
   EGLContext ctx = eglGetCurrentContext();
   if (!ctx || (gl3d.dev && ctx != gl3d_context)) return 0;
-  if (gl3d_pending_reset) gl3d_reset(0);
+  GL3D_PEND_LOCK();
+  int do_reset = gl3d_pending_reset;
+  struct GL3DDrop *pend = gl3d_pending;
+  size_t npend = gl3d_n_pending;
   gl3d_pending_reset = 0;
-  for (size_t i = 0; i < gl3d_n_pending; i++) gl3d_drop(gl3d_pending[i].op, gl3d_pending[i].id);
-  if (gl3d_pending) {
-    free(gl3d_pending);
-    gl3d_pending = NULL;
-    gl3d_n_pending = 0;
-  }
+  gl3d_pending = NULL;
+  gl3d_n_pending = 0;
+  GL3D_PEND_UNLOCK();
+  if (do_reset) gl3d_reset(0);
+  for (size_t i = 0; i < npend; i++) gl3d_drop(pend[i].op, pend[i].id);
+  free(pend);
   if (a->op >= G3_DROP_BUFFER) {
     gl3d_drop(a->op, a->id);
     return 1;
@@ -442,12 +457,20 @@ static int gl3d_call(GL3DRequest a) {
 static void gl3d_release(GL3DOp op, int id) {
   if (op == G3_RESET) GL3D_CLEAR_CAPS();
   if (!gl3d_api || gl3d_call((GL3DRequest){.op=op, .id=id})) return;
+#ifdef MB_GL3D_LAST_STARTED
+  // If the drop already began running on the GL thread before abort, do not enqueue it a second time.
+  if (MB_GL3D_LAST_STARTED()) return;
+#endif
+  GL3D_PEND_LOCK();
   if (op == G3_RESET) {
     gl3d_pending_reset = 1;
     gl3d_n_pending = 0;
+    free(gl3d_pending);
+    gl3d_pending = NULL;
   } else if (!gl3d_pending_reset) {
     struct GL3DDrop *q = realloc(gl3d_pending, (gl3d_n_pending + 1) * sizeof *q);
     if (!q) {
+      GL3D_PEND_UNLOCK();
       LOG("GPU resource release queue allocation failed");
       return;
     }
@@ -455,6 +478,7 @@ static void gl3d_release(GL3DOp op, int id) {
     gl3d_pending = q;
     q[gl3d_n_pending++] = (struct GL3DDrop){op, id};
   }
+  GL3D_PEND_UNLOCK();
 }
 
 int32_t mb_host_gpu3d_set_api(const void *api) {

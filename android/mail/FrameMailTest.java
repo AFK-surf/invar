@@ -664,8 +664,238 @@ public final class FrameMailTest {
         check(log.equals(Arrays.asList("first")), "textures before the frame they were asked before: " + log);
     }
 
+    /** If a glSync times out before starting, glyphs handed via glyphsOnly keep strict order after pending frames. */
+    private static void glSyncTimeoutKeepsGlyphOrder() {
+        List<String> log = new ArrayList<>();
+        Native n = new Native(log);
+        FrameMail<String> m = new FrameMail<>(n);
+        final java.util.concurrent.atomic.AtomicInteger skipped = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<Runnable> queued =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final GlSyncCoordinator coord = new GlSyncCoordinator();
+
+        // Case 1: Frame N waiting with older glyph A, then sync adds newer glyph B (e.g. after atlas growth) and times out.
+        n.present();
+        m.handOver(1, new ArrayList<>(Arrays.asList("A")), false);
+        ArrayList<String> placedB = new ArrayList<>(Arrays.asList("B"));
+        check(m.glyphsOnly(placedB) && placedB.isEmpty(), "glyphsOnly takes newer glyphs");
+        int rc = coord.submit(() -> true, 50L, r -> { queued.set(r); return true; },
+                () -> { fail("timed-out glSync must not run"); return true; },
+                skipped::incrementAndGet, null, null, null);
+        check(rc == GlSyncCoordinator.ABORTED_OR_TIMED_OUT, "glSync timed out before GL drained");
+        queued.get().run();
+        check(skipped.get() == 1, "skip ran on cancelled glSync");
+        // Recovery path mirrors MBView.glSyncJob: runForRead(t) then upload(t.took ? t.glyphs : takeGlyphs()).
+        FrameMail.Taken<String> t1 = m.takeForSync();
+        m.runForRead(t1);
+        List<String> uploaded1 = t1.took ? t1.glyphs : m.takeGlyphs();
+        check(t1.took && uploaded1.equals(Arrays.asList("A", "B")),
+                "older pending glyph A must upload before newer sync glyph B: " + uploaded1);
+        check(m.takeGlyphs().isEmpty(), "glyphs uploaded exactly once");
+
+        // Case 2: No pending frame; sync adds C and times out -> takeGlyphs uploads C once on recovery.
+        ArrayList<String> placedC = new ArrayList<>(Arrays.asList("C"));
+        check(m.glyphsOnly(placedC) && placedC.isEmpty(), "glyphsOnly takes C without pending frame");
+        FrameMail.Taken<String> t2 = m.takeForSync();
+        m.runForRead(t2);
+        List<String> uploaded2 = t2.took ? t2.glyphs : m.takeGlyphs();
+        check(!t2.took && uploaded2.equals(Arrays.asList("C")), "idle sync glyph C uploaded once: " + uploaded2);
+        check(m.takeGlyphs().isEmpty(), "C not uploaded twice");
+
+        // Case 3: Old-context glyphs are rejected by glyphsOnly.
+        m.contextMade();
+        ArrayList<String> stale = new ArrayList<>(Arrays.asList("stale"));
+        check(!m.glyphsOnly(stale) && stale.isEmpty(), "glyphsOnly drops glyphs from old context");
+
+        // Slot contract: abort() after tryFinish() must be a no-op so await() still returns true.
+        GlSyncCoordinator.Slot doneSlot = new GlSyncCoordinator.Slot(null);
+        check(doneSlot.tryBegin() && doneSlot.tryFinish(), "slot committed");
+        doneSlot.abort();
+        check(doneSlot.await(1000L, System::nanoTime), "abort after tryFinish must still observe COMPLETED");
+
+        // Reverse contract: tryFinish() after abort() returns false and await() returns false.
+        GlSyncCoordinator.Slot abortedSlot = new GlSyncCoordinator.Slot(null);
+        abortedSlot.abort();
+        check(!abortedSlot.tryFinish() && !abortedSlot.await(1000L, System::nanoTime),
+                "tryFinish after abort must observe ABORTED");
+    }
+
+    static void glSyncCoordinatorAbortDoesNotWaitForGl() {
+        final java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch glDone = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicInteger skipped = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger undone = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger committed = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger afterRuns = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<Runnable> queued =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final GlSyncCoordinator coord = new GlSyncCoordinator();
+
+        // 1) Dead/paused view rejects without enqueuing.
+        int notQueued = coord.submit(() -> false, 2000L, r -> { queued.set(r); return true; },
+                () -> true, skipped::incrementAndGet, undone::incrementAndGet,
+                committed::incrementAndGet, afterRuns::incrementAndGet);
+        check(notQueued == GlSyncCoordinator.NOT_ENQUEUED && queued.get() == null, "paused returns NOT_ENQUEUED");
+
+        // 2) AliveCheck evaluated inside lock: pause racing before lock entry returns NOT_ENQUEUED immediately.
+        final java.util.concurrent.atomic.AtomicBoolean alive = new java.util.concurrent.atomic.AtomicBoolean(true);
+        long t0 = System.nanoTime();
+        int raceRc = coord.submit(() -> {
+            alive.set(false);
+            coord.abortAll();
+            return alive.get();
+        }, 2000L, r -> { queued.set(r); return true; },
+                () -> true, skipped::incrementAndGet, undone::incrementAndGet,
+                committed::incrementAndGet, afterRuns::incrementAndGet);
+        long raceMs = (System.nanoTime() - t0) / 1_000_000L;
+        check(raceRc == GlSyncCoordinator.NOT_ENQUEUED && raceMs < 500L, "aliveCheck under lock prevents missed abort");
+
+        // 3) Abort before GL starts skips work and fires onSkip exactly once.
+        queued.set(null);
+        Thread preAbortWaiter = new Thread(() -> {
+            int rc = coord.submit(() -> true, 2000L, r -> { queued.set(r); return true; },
+                    () -> { fail("must not run after pre-abort"); return true; },
+                    skipped::incrementAndGet, undone::incrementAndGet,
+                    committed::incrementAndGet, afterRuns::incrementAndGet);
+            check(rc == GlSyncCoordinator.ABORTED_OR_TIMED_OUT, "pre-abort wakes waiter");
+        });
+        preAbortWaiter.start();
+        while (queued.get() == null) Thread.yield();
+        coord.abortAll();
+        try { preAbortWaiter.join(2000L); } catch (InterruptedException e) { throw new RuntimeException(e); }
+        check(!preAbortWaiter.isAlive(), "pre-abort waiter returned");
+        queued.get().run();
+        check(skipped.get() == 1 && undone.get() == 0 && committed.get() == 0 && afterRuns.get() == 0,
+                "pre-aborted job skipped cleanly");
+
+        // 4) Unstarted timeout fires when GL queue never drains.
+        queued.set(null);
+        t0 = System.nanoTime();
+        int timeoutRc = coord.submit(() -> true, 60L, r -> { queued.set(r); return true; },
+                () -> { fail("must not run after pre-start timeout"); return true; },
+                skipped::incrementAndGet, undone::incrementAndGet,
+                committed::incrementAndGet, afterRuns::incrementAndGet);
+        long timeoutMs = (System.nanoTime() - t0) / 1_000_000L;
+        check(timeoutRc == GlSyncCoordinator.ABORTED_OR_TIMED_OUT && timeoutMs < 1000L, "unstarted job times out");
+        // Simulate GL thread exiting without running queued runnable -> discardUnstarted releases once.
+        coord.discardUnstarted();
+        coord.discardUnstarted();
+        check(skipped.get() == 2, "discardUnstarted releases dropped unstarted job exactly once");
+        queued.get().run();
+        check(skipped.get() == 2, "late runnable after discardUnstarted does not double-skip");
+
+        // 5) Started GL work outlasting timeout does NOT time out (cold shader compile succeeds).
+        final java.util.concurrent.atomic.AtomicReference<Thread> slowGlRef =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        int slowRc = coord.submit(() -> true, 50L, r -> {
+            Thread gt = new Thread(r);
+            slowGlRef.set(gt);
+            gt.start();
+            return true;
+        }, () -> {
+            try { Thread.sleep(150L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return true;
+        }, skipped::incrementAndGet, undone::incrementAndGet,
+                committed::incrementAndGet, afterRuns::incrementAndGet);
+        try { slowGlRef.get().join(2000L); } catch (InterruptedException e) { throw new RuntimeException(e); }
+        check(slowRc == GlSyncCoordinator.COMPLETED && committed.get() == 1 && undone.get() == 0,
+                "started job longer than timeout completes without abort or undo");
+
+        // 6) Slow GL call already running: abortAll() runs on its OWN thread with bounded join so holding
+        //    the slot monitor across GL work fails instead of deadlocking. Waiter returns immediately AND
+        //    GL calls onUndo once it finishes.
+        final java.util.concurrent.atomic.AtomicInteger result = new java.util.concurrent.atomic.AtomicInteger(-1);
+        final java.util.concurrent.atomic.AtomicReference<Thread> glThreadRef =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread waiter = new Thread(() -> {
+            int rc = coord.submit(() -> true, 2000L, r -> {
+                Thread gt = new Thread(r);
+                glThreadRef.set(gt);
+                gt.start();
+                return true;
+            }, () -> {
+                entered.countDown();
+                try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                glDone.countDown();
+                return true;
+            }, skipped::incrementAndGet, undone::incrementAndGet,
+                    committed::incrementAndGet, afterRuns::incrementAndGet);
+            result.set(rc);
+        });
+        waiter.start();
+        try {
+            check(entered.await(2L, java.util.concurrent.TimeUnit.SECONDS), "GL task started");
+            Thread aborter = new Thread(coord::abortAll);
+            aborter.start();
+            aborter.join(1000L);
+            check(!aborter.isAlive(), "abortAll returned immediately without waiting on GL work");
+            waiter.join(1000L);
+            check(!waiter.isAlive() && result.get() == GlSyncCoordinator.ABORTED_OR_TIMED_OUT,
+                    "waiter returned immediately while GL task still blocked");
+            check(glDone.getCount() == 1, "GL task still blocked when abort and waiter already returned");
+            release.countDown();
+            glThreadRef.get().join(2000L);
+            check(glDone.getCount() == 0 && undone.get() == 1 && committed.get() == 1,
+                    "aborted started job triggers onUndo instead of onCommit");
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+
+        // 7) Concurrent callers do not overwrite each other's slot.
+        final java.util.concurrent.CountDownLatch bothEntered = new java.util.concurrent.CountDownLatch(2);
+        final java.util.concurrent.CountDownLatch releaseBoth = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicInteger rcA = new java.util.concurrent.atomic.AtomicInteger(-1);
+        final java.util.concurrent.atomic.AtomicInteger rcB = new java.util.concurrent.atomic.AtomicInteger(-1);
+        final java.util.concurrent.atomic.AtomicReference<Thread> glA = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<Thread> glB = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread wA = new Thread(() -> rcA.set(coord.submit(() -> true, 2000L, r -> {
+            Thread gt = new Thread(r);
+            glA.set(gt);
+            gt.start();
+            return true;
+        }, () -> {
+            bothEntered.countDown();
+            try { releaseBoth.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return true;
+        }, null, null, null, null)));
+        Thread wB = new Thread(() -> rcB.set(coord.submit(() -> true, 2000L, r -> {
+            Thread gt = new Thread(r);
+            glB.set(gt);
+            gt.start();
+            return true;
+        }, () -> {
+            bothEntered.countDown();
+            try { releaseBoth.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return true;
+        }, null, null, null, null)));
+        wA.start();
+        wB.start();
+        try {
+            check(bothEntered.await(2L, java.util.concurrent.TimeUnit.SECONDS), "both concurrent calls running");
+            Thread aborter2 = new Thread(coord::abortAll);
+            aborter2.start();
+            aborter2.join(1000L);
+            check(!aborter2.isAlive(), "concurrent abortAll did not block");
+            wA.join(1000L);
+            wB.join(1000L);
+            check(rcA.get() == GlSyncCoordinator.ABORTED_OR_TIMED_OUT && rcB.get() == GlSyncCoordinator.ABORTED_OR_TIMED_OUT,
+                    "both concurrent waiters aborted immediately");
+            releaseBoth.countDown();
+            glA.get().join(2000L);
+            glB.get().join(2000L);
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void fail(String what) {
+        check(false, what);
+    }
+
     public static void main(String[] args) {
         readBackTextures();
+        glSyncTimeoutKeepsGlyphOrder();
         quietFrames();
         newestDrawn();
         droppedCounted();
@@ -677,6 +907,7 @@ public final class FrameMailTest {
         glyphsAlone();
         cancelAwaitFresh();
         swapPhaseDropsAttributedToSameFrame();
+        glSyncCoordinatorAbortDoesNotWaitForGl();
         if (failed > 0) {
             System.err.println("FrameMailTest: " + failed + " failed");
             System.exit(1);
