@@ -2310,6 +2310,9 @@ MB_CORNER_SL
 "    float3 g3 = max(mix(float3(luma(b4.rgb)), b4.rgb, sat), 0.0);\n"
 "    float ta = prog_glass ? (col.a * soft_w) : col.a;\n"
 "    float ga = g.misc.y > 0.5 ? b4.a : 1.0;\n"
+"    if (prog_glass && g.misc.y > 0.5) {\n"
+"      ga = min(max(ga, max(g3.r, max(g3.g, g3.b))), 1.0);\n"
+"    }\n"
 "    g3 = g3 * (1.0 - ta) + col.rgb * ta;\n"
 "    ga = ga * (1.0 - ta) + ta;\n"
 "    if (I.c2.x + I.c2.y + I.c2.z > 0.0) {\n"
@@ -2322,8 +2325,21 @@ MB_CORNER_SL
 "      g3 = w4.rgb; ga = w4.a;\n"
 "    }\n"
 "    // dithered as it is written to 8 bits, so its slopes do not band (corner.sl mb_dither)\n"
-"    g3 += mb_dither(p * u.scale) * ps / 255.0;\n"
+"    if (prog_glass && g.misc.y > 0.5) {\n"
+"      float dn = mb_dither(p * u.scale) * ps / 255.0;\n"
+"      if (ga > 0.0 && ga < 1.0) ga = clamp(ga + dn, 0.0, 1.0);\n"
+"      g3 = clamp(g3 + dn, float3(0.0), float3(ga));\n"
+"    } else {\n"
+"      g3 += mb_dither(p * u.scale) * ps / 255.0;\n"
+"    }\n"
 "    float edge_a = prog_glass ? smoothstep(0.0, 0.04, fade_r) : 1.0;\n"
+"    if (prog_glass && g.misc.y > 1.5) {\n"
+"      float visA = a * I.c2.w * edge_a;\n"
+"      float outA = clamp(visA * ga, 0.0, 1.0) * cover;\n"
+"      float covA = clamp(visA, 0.0, 1.0) * cover;\n"
+"      float eraseK = (1.0 - outA > 1e-4) ? clamp((covA - outA) / (1.0 - outA), 0.0, 1.0) : 0.0;\n"
+"      return float4(0.0, 0.0, 0.0, eraseK);\n"
+"    }\n"
 "    return (float4(g3, ga) * (a * I.c2.w * edge_a)) * cover;\n"
 "  }\n"
 "  float4 fill = float4(col.rgb, 1.0) * col.a;\n"
@@ -3528,7 +3544,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
     i++;
   }
   m->g.misc[0] = (float)n;
-  m->g.misc[1] = (in_through(at_through_tid, at_through_n, a[20]) || (kind == 6 && at_clear_bg)) ? 1.0f : 0.0f;
+  m->g.misc[1] = (in_through(at_through_tid, at_through_n, a[20]) || ((kind == 6 || is_progressive) && at_clear_bg)) ? 1.0f : 0.0f;
   m->g.gb[0] = x0 - 2; m->g.gb[1] = y0 - 2; m->g.gb[2] = x1 + 2; m->g.gb[3] = y1 + 2;
   float sc = (float)at_scale;
   int px0 = (int)floorf((cap_x0 - margin) * sc), py0 = (int)floorf((cap_y0 - margin) * sc);
@@ -6876,7 +6892,8 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
         int merged_liquid = kind == 6 && f[start * MB_INST + 23] > 0.0f;
         int gkind = kind == 5 ? 5 : (kind == 6 ? (merged_liquid ? 6 : liquid_single_kind(f, start, end)) : -1);
         id<MTLRenderPipelineState> kp = kind_pipe(p, gkind);
-        if (kind == 6 && gu.misc[1] > 0.5f) {
+        int is_prog_clear = (kind == 5 && f[start * MB_INST + 22] < -0.5f && at_clear_bg);
+        if ((kind == 6 || is_prog_clear) && gu.misc[1] > 0.5f) {
           int32_t lim = merged_liquid ? start + 1 : end;
           float saved_through = gu.misc[1];
           for (int32_t j = start; j < lim; j++) {

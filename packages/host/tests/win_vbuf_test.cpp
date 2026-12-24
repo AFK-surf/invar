@@ -699,7 +699,7 @@ static void test_bare_veil_donor(void) {
     WinD3DGrab own, widened;
     CHECK(grab_of_with_donors(win_passes(), &own, last_inst, 3, 4, last_count, W, H, dof, win_passes()->e->clear_surface));
     CHECK(grab_of_with_donors(win_passes(), &widened, last_inst, 3, 4, last_count, W, H, NULL, win_passes()->e->clear_surface));
-    // Verify transparent surface auto-through contract: kind==6 only, <0.999 threshold, kind==5 unaffected.
+    // Verify transparent surface auto-through contract: kind==6 and progressive kind==5 below 0.999 alpha, non-progressive kind==5 unaffected.
     float test_glass[MB_INST];
     memset(test_glass, 0, sizeof test_glass);
     test_glass[0] = 10.0f; test_glass[1] = 10.0f; test_glass[2] = 80.0f; test_glass[3] = 40.0f;
@@ -715,9 +715,18 @@ static void test_bare_veil_donor(void) {
     CHECK(g_off.g.misc[1] == 0.0f);
     CHECK(grab_of_with_donors(win_passes(), &g_edge, test_glass, 0, 1, 1, W, H, NULL, win_d3d_clear_surface_alpha(0.9995f)));
     CHECK(g_edge.g.misc[1] == 0.0f);
-    test_glass[5] = 5.0f; test_glass[20] = -702.0f;
+    test_glass[5] = 5.0f; test_glass[20] = -702.0f; test_glass[22] = 0.0f;
     CHECK(grab_of_with_donors(win_passes(), &g_frost, test_glass, 0, 1, 1, W, H, NULL, 1));
     CHECK(g_frost.g.misc[1] == 0.0f);
+    // Progressive kind==5 (slot 22 < -0.5) follows clear_surface (< 0.999 alpha), never opaque or >= 0.999.
+    WinD3DGrab g_prog_on, g_prog_off, g_prog_edge;
+    test_glass[20] = -705.0f; test_glass[22] = -1.0f;
+    CHECK(grab_of_with_donors(win_passes(), &g_prog_on, test_glass, 0, 1, 1, W, H, NULL, 1));
+    CHECK(g_prog_on.g.misc[1] == 1.0f);
+    CHECK(grab_of_with_donors(win_passes(), &g_prog_off, test_glass, 0, 1, 1, W, H, NULL, 0));
+    CHECK(g_prog_off.g.misc[1] == 0.0f);
+    CHECK(grab_of_with_donors(win_passes(), &g_prog_edge, test_glass, 0, 1, 1, W, H, NULL, win_d3d_clear_surface_alpha(0.9995f)));
+    CHECK(g_prog_edge.g.misc[1] == 0.0f);
     CHECK(own.w < widened.w && widened.px0 <= 10);
   }
   uint8_t *px = read_offscreen_bgra(W, H);
@@ -820,6 +829,19 @@ static void test_clear_surface_layer_isolation(void) {
   d3d_passes.donor_plan_ready = 0;
   encode(view, LW, LH, 2, bg, g2, NULL, 1);
   CHECK(d3d_passes.encode_inst_submitted == 2);
+  CHECK(d3d_passes.gu.misc[1] == 0.0f);
+  // Progressive kind==5 (slot 22 < -0.5) on transparent window vs in-process offscreen layer (transparent = 1).
+  float pg[MB_INST];
+  memcpy(pg, g, sizeof g);
+  pg[5] = 5.0f; pg[20] = -706.0f; pg[22] = -1.0f;
+  CHECK(fill_vbuf(pg, 1) == 1);
+  d3d_passes.donor_plan_ready = 0;
+  encode(view, LW, LH, 1, bg, pg, NULL, -1);
+  CHECK(d3d_passes.encode_inst_submitted == 1);
+  CHECK(d3d_passes.gu.misc[1] == 1.0f);
+  d3d_passes.donor_plan_ready = 0;
+  encode(view, LW, LH, 1, bg, pg, NULL, 1);
+  CHECK(d3d_passes.encode_inst_submitted == 1);
   CHECK(d3d_passes.gu.misc[1] == 0.0f);
   d3d_passes.donor_plan_ready = 0;
   rw->clear = saved_clear;

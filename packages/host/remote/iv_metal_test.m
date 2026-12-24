@@ -755,6 +755,544 @@ static void test_clear_liquid_glass_layer_v2(void) {
   gpu = NULL;
 }
 
+static void fill_test_prog_frost(float *p, float x, float y, float w, float h, float r_tl, float r_tr,
+                                 float cr, float cg, float cb, float ca, float blur, float sat, float tid) {
+  memset(p, 0, MB_INST * sizeof(float));
+  p[0] = x; p[1] = y; p[2] = w; p[3] = h;
+  p[4] = 0.0f;
+  p[5] = 5.0f;
+  p[6] = sat;
+  p[7] = blur;
+  p[8] = cr; p[9] = cg; p[10] = cb; p[11] = ca;
+  p[15] = 1.0f;
+  p[16] = 0.0f; p[17] = 0.0f; p[18] = (float)W; p[19] = (float)H;
+  p[20] = tid;
+  p[22] = -1.0f; // progressive kind 5
+  p[36] = r_tl; p[37] = r_tr; p[38] = 0.0f; p[39] = 0.0f;
+  p[54] = y + h; p[55] = h; // bottom fade over full height h
+}
+
+static void test_clear_progressive_frost(void) {
+  assert(iv_gpu_bind(gpu, 5, 1) == IV_OK);
+  id<MTLTexture> target = texture(W, H, NULL);
+  id<MTLTexture> ref_target = texture(W, H, NULL);
+  uint8_t *ref_pixels = calloc(4 * W * H, 1);
+  assert(ref_pixels != NULL);
+  iv_gpu_lease lease;
+  uint32_t serial = 1;
+
+  // 1) Empty transparent surface under progressive kind==5 -> RGBA=(0,0,0,0) across entire band
+  f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V1, .flags = FULL,
+      .epoch = 2, .surface = 5, .generation = 1, .serial = serial++, .atlas_generation = 1,
+      .width = W, .height = H, .logical_width = W, .logical_height = H, .scale = 1,
+      .clear = {0.0f, 0.0f, 0.0f, 0.0f}};
+  f.instance_count = 1;
+  fill_test_prog_frost(scene, 0, 0, (float)W, 80, 20, 20, 0, 0, 0, 0, 16.0f, 1.0f, -701.0f);
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  int bad_empty = 0;
+  for (int y = 0; y < 80; ++y) {
+    for (int x = 0; x < W; ++x) {
+      int p = (y * W + x) * 4;
+      if (pixels[p] || pixels[p + 1] || pixels[p + 2] || pixels[p + 3]) bad_empty++;
+    }
+  }
+  printf("clear_prog_frost empty bad_px=%d sample_RGBA=(%u,%u,%u,%u)\n",
+         bad_empty, pixels[(20 * W + 100) * 4 + 2], pixels[(20 * W + 100) * 4 + 1],
+         pixels[(20 * W + 100) * 4 + 0], pixels[(20 * W + 100) * 4 + 3]);
+  assert(bad_empty == 0);
+
+  // 1a) Top-level transparent replace check: 50%-opaque block under progressive kind==5 must keep
+  //     interior alpha near 128 (replace compositing), not ~191 (missing erase pass) or 0 (missing draw / swapped order).
+  //     Also check non-progressive kind==5 on transparent surface keeps opaque alpha==255.
+  f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+  f.instance_count = 0;
+  float *hblk = quad(0, 80, 0, 224, 80, 1.0f, 0.4f, 0.2f);
+  hblk[11] = 0.5f;
+  hblk[16] = 0; hblk[17] = 0; hblk[18] = (float)W; hblk[19] = (float)H;
+  float *hf = scene + MB_INST * f.instance_count++;
+  fill_test_prog_frost(hf, 0, 0, (float)W, 80, 0, 0, 0, 0, 0, 0, 8.0f, 1.0f, -705.0f);
+  hf[54] = 80.0f; hf[55] = 40.0f;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  int top_half_a = pixels[(16 * W + 192) * 4 + 3];
+  printf("clear_prog_frost top_replace half_a=%d\n", top_half_a);
+  assert(top_half_a >= 124 && top_half_a <= 132);
+
+  f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+  f.instance_count = 0;
+  float *npf = scene + MB_INST * f.instance_count++;
+  fill_test_prog_frost(npf, 0, 0, (float)W, 80, 0, 0, 0, 0, 0, 0, 12.0f, 1.0f, -706.0f);
+  npf[22] = 0.0f; // non-progressive kind 5
+  npf[54] = 0.0f; npf[55] = 0.0f;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  int nonprog_a = pixels[(24 * W + 192) * 4 + 3];
+  printf("clear_prog_frost nonprog_clear_a=%d\n", nonprog_a);
+  assert(nonprog_a == 255);
+
+  // 1b) Raw premultiplied BGRA8 validity (r,g,b <= a, zero tolerance) for 3 configs:
+  //     zero tint, tint 0xFFFFFF80, and zero tint with saturation=1.3.
+  //     Also verifies alpha elevation under saturation=1.3 (a_sat13 > a_plain at blurred red edge)
+  //     and opaque white block overlapping top-right rounded corner + fade region (catches dropped upper clamp).
+  struct { const char *name; float tr, tg, tb, ta, sat; } premul_cfgs[3] = {
+      {"zero_tint", 0.0f, 0.0f, 0.0f, 0.0f, 1.0f},
+      {"half_white_tint", 1.0f, 1.0f, 1.0f, 128.0f / 255.0f, 1.0f},
+      {"sat_1_3", 0.0f, 0.0f, 0.0f, 0.0f, 1.3f},
+  };
+  int a_plain = -1, a_sat13 = -1;
+  for (int ci = 0; ci < 3; ++ci) {
+    f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+    f.instance_count = 0;
+    float *r1 = quad(0, 0, 0, 112, 80, 1.0f, 0.0f, 0.0f);
+    r1[11] = 0.85f;
+    r1[16] = 0; r1[17] = 0; r1[18] = (float)W; r1[19] = (float)H;
+    float *r2 = quad(0, 148, 16, 80, 40, 1.0f, 1.0f, 1.0f);
+    r2[11] = 160.0f / 255.0f;
+    r2[16] = 0; r2[17] = 0; r2[18] = (float)W; r2[19] = (float)H;
+    // Opaque white block overlapping top-right rounded corner (r=20) and full vertical fade
+    float *r3 = quad(0, (float)(W - 36), 0, 36, 80, 1.0f, 1.0f, 1.0f);
+    r3[16] = 0; r3[17] = 0; r3[18] = (float)W; r3[19] = (float)H;
+    fill_test_prog_frost(scene + MB_INST * f.instance_count++, 0, 0, (float)W, 80, 20, 20,
+                         premul_cfgs[ci].tr, premul_cfgs[ci].tg, premul_cfgs[ci].tb, premul_cfgs[ci].ta,
+                         16.0f, premul_cfgs[ci].sat, -710.0f - (float)ci);
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+    int bad_premul = 0, max_over = 0;
+    for (int y = 0; y < 80; ++y) {
+      for (int x = 0; x < W; ++x) {
+        int p = (y * W + x) * 4;
+        int b = pixels[p + 0], gch = pixels[p + 1], r = pixels[p + 2], a = pixels[p + 3];
+        int m = r > gch ? (r > b ? r : b) : (gch > b ? gch : b);
+        if (m > a) {
+          bad_premul++;
+          if (m - a > max_over) max_over = m - a;
+        }
+      }
+    }
+    int edge_a = pixels[(24 * W + 114) * 4 + 3];
+    if (ci == 0) a_plain = edge_a;
+    if (ci == 2) a_sat13 = edge_a;
+    printf("clear_prog_frost premul %s bad_premul=%d max_over=%d edge_a(114,24)=%d\n",
+           premul_cfgs[ci].name, bad_premul, max_over, edge_a);
+    assert(bad_premul == 0);
+  }
+  printf("clear_prog_frost premul sat_alpha_lift a_plain=%d a_sat13=%d\n", a_plain, a_sat13);
+  assert(a_sat13 > a_plain);
+
+  // 1c) Sync-dither regression check (raw BGRA8): on the semi-transparent blurred tail of an opaque
+  //     white block, synchronized dither on ga and g3 must keep r == g == b == a at every tail pixel.
+  f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+  f.instance_count = 0;
+  float *wblk = quad(0, 120, 16, 80, 40, 1.0f, 1.0f, 1.0f);
+  wblk[16] = 0; wblk[17] = 0; wblk[18] = (float)W; wblk[19] = (float)H;
+  fill_test_prog_frost(scene + MB_INST * f.instance_count++, 0, 0, (float)W, 80, 20, 20,
+                       0.0f, 0.0f, 0.0f, 0.0f, 16.0f, 1.0f, -715.0f);
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  int tail_px = 0, bad_white_tail = 0;
+  for (int y = 0; y < 80; ++y) {
+    for (int x = 0; x < W; ++x) {
+      int p = (y * W + x) * 4;
+      int b = pixels[p + 0], gch = pixels[p + 1], r = pixels[p + 2], a = pixels[p + 3];
+      if (a > 0 && a < 255) {
+        tail_px++;
+        if (r != a || gch != a || b != a) bad_white_tail++;
+      }
+    }
+  }
+  printf("clear_prog_frost sync_dither white_tail tail_px=%d bad=%d\n", tail_px, bad_white_tail);
+  assert(tail_px > 100);
+  assert(bad_white_tail == 0);
+
+  // 1d) Flat-region dither proof: empty transparent surface + progressive kind==5 with bottom fade
+  //     only on y=40..80 (so fade_r == 1.0, soft_w == 1.0, ps == 1.0 on y=0..40) and flat white tint
+  //     ta = 128.5 / 255.0. Exact pre-dither value is ga = g3 = 128.5/255 (midpoint between 8-bit 128 and 129).
+  //     With Bayer dither dn in [-63/128, +63/128]/255 active, both 128 and 129 must appear with balanced shares
+  //     and zero pixels outside {128, 129}; setting dn = 0 collapses all pixels to one value and fails.
+  f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+  f.instance_count = 0;
+  float *df = scene + MB_INST * f.instance_count++;
+  fill_test_prog_frost(df, 0, 0, (float)W, 80, 0, 0,
+                       1.0f, 1.0f, 1.0f, 128.5f / 255.0f, 16.0f, 1.0f, -716.0f);
+  df[54] = 80.0f; df[55] = 40.0f; // fade only on bottom half y=40..80 -> top y=0..40 has fade_r=1.0
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  int cnt128 = 0, cnt129 = 0, cnt_other = 0, total_flat = 0;
+  for (int y = 4; y < 36; ++y) {
+    for (int x = 32; x < W - 32; ++x) {
+      int p = (y * W + x) * 4;
+      int a = pixels[p + 3], r = pixels[p + 2], gch = pixels[p + 1], b = pixels[p + 0];
+      total_flat++;
+      assert(r == a && gch == a && b == a);
+      if (a == 128) cnt128++;
+      else if (a == 129) cnt129++;
+      else cnt_other++;
+    }
+  }
+  printf("clear_prog_frost flat_dither total=%d cnt128=%d (%.1f%%) cnt129=%d (%.1f%%) other=%d\n",
+         total_flat, cnt128, 100.0 * cnt128 / total_flat, cnt129, 100.0 * cnt129 / total_flat, cnt_other);
+  assert(cnt_other == 0);
+  assert(cnt128 * 100 >= total_flat * 35 && cnt129 * 100 >= total_flat * 35);
+
+  // 2) Transparent partial-request fallback: on clear.a < 1, iv_metal.m forces kept=0 (full redraw);
+  //    verify a partial-damage request falls back cleanly and matches a cold full frame pixel-for-pixel,
+  //    including a sentinel rect mutated outside damage (fails if partial redraw is mistakenly kept).
+  f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+  f.instance_count = 0;
+  float *bar1 = quad(0, 40, 24, 240, 4, 0.1f, 0.2f, 0.9f);
+  bar1[16] = 0; bar1[17] = 0; bar1[18] = (float)W; bar1[19] = (float)H;
+  float *bar2 = quad(0, 40, 42, 240, 4, 0.9f, 0.1f, 0.1f);
+  bar2[11] = 0.5f;
+  bar2[16] = 0; bar2[17] = 0; bar2[18] = (float)W; bar2[19] = (float)H;
+  float *sent = quad(0, 40, 180, 64, 32, 0.2f, 0.8f, 0.2f);
+  sent[16] = 0; sent[17] = 0; sent[18] = (float)W; sent[19] = (float)H;
+  fill_test_prog_frost(scene + MB_INST * f.instance_count++, 0, 0, (float)W, 80, 20, 20, 0, 0, 0, 0, 16.0f, 1.0f, -702.0f);
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+  }
+  // Mutate bar2 inside damage and sentinel outside damage; submit a partial frame covering only the top band
+  uint32_t prev_serial = f.serial;
+  f.flags = 0; f.base_serial = prev_serial; f.serial = serial++;
+  f.damage_count = 1;
+  f.damage[0] = (iv_rect){32, 0, 256, 96};
+  f.instance_count = 0;
+  bar1 = quad(0, 40, 24, 240, 4, 0.1f, 0.2f, 0.9f);
+  bar1[16] = 0; bar1[17] = 0; bar1[18] = (float)W; bar1[19] = (float)H;
+  bar2 = quad(0, 40, 46, 240, 4, 0.2f, 0.8f, 0.3f);
+  bar2[11] = 0.6f;
+  bar2[16] = 0; bar2[17] = 0; bar2[18] = (float)W; bar2[19] = (float)H;
+  sent = quad(0, 40, 180, 64, 32, 0.9f, 0.1f, 0.8f);
+  sent[16] = 0; sent[17] = 0; sent[18] = (float)W; sent[19] = (float)H;
+  fill_test_prog_frost(scene + MB_INST * f.instance_count++, 0, 0, (float)W, 80, 20, 20, 0, 0, 0, 0, 16.0f, 1.0f, -702.0f);
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  // Cold full frame of the same scene into ref_target
+  f.flags = FULL; f.base_serial = 0; f.damage_count = 0; f.serial = serial++;
+  {
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, ref_target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    read_synced_region(ref_target, ref_pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  }
+  int diff_px = 0;
+  for (int i = 0; i < W * H; ++i) {
+    if (memcmp(pixels + i * 4, ref_pixels + i * 4, 4) != 0) diff_px++;
+  }
+  printf("clear_prog_frost clear_partial_fallback_vs_cold diff_px=%d\n", diff_px);
+  assert(diff_px == 0);
+
+  // 3) In-frame blur/composition layers (kind 14 -> 50%-opaque block -> progressive kind 5 -> kind 15) on a
+  //    transparent surface. Both sigma == 0 (slot 6 = 1 composition layer) and sigma > 0 (blur layer) follow
+  //    the transparent-frame replace rule:
+  //    - Untinted pass: green half matches outside green byte-for-byte, empty gap stays RGBA=(0,0,0,0),
+  //      50%-opaque block interior keeps alpha near 128 (replace, not ~191 double-composite), and its sharp
+  //      vertical edge blurs across +-1 pt.
+  //    - Tinted pass vs no-glass baseline (separates "glass drew" from "glass skipped" even when sigma > 0 blurs
+  //      the block edge by itself): block premul RGBA is (0.5, 0.2, 0.1, 0.5) => baseline B - G = -0.1 (-25/255).
+  //      Pure blue tint (0, 0, 1, ta=0.5) at fade_r=1 (soft_w=1, sat=1) gives g3 = b4.rgb*(1-ta) + col*ta =
+  //      (0.25, 0.10, 0.55) => B - G = +0.45 (~115/255, delta ~140/255 over baseline), and empty gap ga = 0.5 (~128).
+  float sigmas[2] = {0.0f, 4.0f};
+  for (int si = 0; si < 2; ++si) {
+    f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+    f.instance_count = 0;
+    // Left opaque green backing (x=0..120, y=0..H)
+    float *bg_g = quad(0, 0, 0, 120.0f, (float)H, 0.1f, 0.8f, 0.2f);
+    bg_g[16] = 0; bg_g[17] = 0; bg_g[18] = (float)W; bg_g[19] = (float)H;
+    // kind 14 layer covering full width, y=0..80
+    float *l14 = quad(14, 0, 0, (float)W, 80, 0, 0, 0);
+    l14[6] = 1.0f;
+    l14[7] = sigmas[si];
+    l14[11] = 1.0f;
+    l14[16] = 0; l14[17] = 0; l14[18] = (float)W; l14[19] = (float)H;
+    // 50%-opaque sharp-edged block inside the layer (x=216..340, y=0..80)
+    float *lb = quad(0, 216.0f, 0.0f, 124.0f, 80.0f, 1.0f, 0.4f, 0.2f);
+    lb[11] = 0.5f;
+    lb[16] = 0; lb[17] = 0; lb[18] = (float)W; lb[19] = (float)H;
+    // progressive kind 5 inside the layer (independent negative tid, slot 22 = -1, no tint/rim, full strength on y=0..40)
+    float *lg = scene + MB_INST * f.instance_count++;
+    fill_test_prog_frost(lg, 0, 0, (float)W, 80, 0, 0,
+                         0, 0, 0, 0, 8.0f, 1.0f, -730.0f - (float)si);
+    lg[54] = 80.0f; lg[55] = 40.0f;
+    // kind 15 pop (opacity 1)
+    float *l15 = quad(15, 0, 0, (float)W, 80, 0, 0, 0);
+    l15[7] = sigmas[si];
+    l15[11] = 1.0f;
+    l15[16] = 0; l15[17] = 0; l15[18] = (float)W; l15[19] = (float)H;
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+    int out_g = ((H - 16) * W + 48) * 4;
+    int in_g = (20 * W + 48) * 4;
+    int in_e = (20 * W + 164) * 4;
+    int half_p = (20 * W + 278) * 4;
+    int half_a = pixels[half_p + 3];
+    int edge_out_a = pixels[(20 * W + 215) * 4 + 3];
+    int edge_in_a = pixels[(20 * W + 217) * 4 + 3];
+
+    // Pass 2: same layer & sigma with pure blue tint (0, 0, 1, alpha 0.5)
+    f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+    f.instance_count = 0;
+    bg_g = quad(0, 0, 0, 120.0f, (float)H, 0.1f, 0.8f, 0.2f);
+    bg_g[16] = 0; bg_g[17] = 0; bg_g[18] = (float)W; bg_g[19] = (float)H;
+    l14 = quad(14, 0, 0, (float)W, 80, 0, 0, 0);
+    l14[6] = 1.0f; l14[7] = sigmas[si]; l14[11] = 1.0f;
+    l14[16] = 0; l14[17] = 0; l14[18] = (float)W; l14[19] = (float)H;
+    lb = quad(0, 216.0f, 0.0f, 124.0f, 80.0f, 1.0f, 0.4f, 0.2f);
+    lb[11] = 0.5f;
+    lb[16] = 0; lb[17] = 0; lb[18] = (float)W; lb[19] = (float)H;
+    lg = scene + MB_INST * f.instance_count++;
+    fill_test_prog_frost(lg, 0, 0, (float)W, 80, 0, 0,
+                         0.0f, 0.0f, 1.0f, 0.5f, 8.0f, 1.0f, -734.0f - (float)si);
+    lg[54] = 80.0f; lg[55] = 40.0f;
+    l15 = quad(15, 0, 0, (float)W, 80, 0, 0, 0);
+    l15[7] = sigmas[si]; l15[11] = 1.0f;
+    l15[16] = 0; l15[17] = 0; l15[18] = (float)W; l15[19] = (float)H;
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, ref_target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(ref_target, ref_pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+    int tint_bg = (int)ref_pixels[half_p + 0] - (int)ref_pixels[half_p + 1];
+    int tint_empty_a = ref_pixels[in_e + 3];
+
+    // Pass 3: same layer & sigma with progressive glass omitted (no-glass baseline)
+    f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+    f.instance_count = 0;
+    bg_g = quad(0, 0, 0, 120.0f, (float)H, 0.1f, 0.8f, 0.2f);
+    bg_g[16] = 0; bg_g[17] = 0; bg_g[18] = (float)W; bg_g[19] = (float)H;
+    l14 = quad(14, 0, 0, (float)W, 80, 0, 0, 0);
+    l14[6] = 1.0f; l14[7] = sigmas[si]; l14[11] = 1.0f;
+    l14[16] = 0; l14[17] = 0; l14[18] = (float)W; l14[19] = (float)H;
+    lb = quad(0, 216.0f, 0.0f, 124.0f, 80.0f, 1.0f, 0.4f, 0.2f);
+    lb[11] = 0.5f;
+    lb[16] = 0; lb[17] = 0; lb[18] = (float)W; lb[19] = (float)H;
+    l15 = quad(15, 0, 0, (float)W, 80, 0, 0, 0);
+    l15[7] = sigmas[si]; l15[11] = 1.0f;
+    l15[16] = 0; l15[17] = 0; l15[18] = (float)W; l15[19] = (float)H;
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, ref_target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(ref_target, ref_pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+    int base_bg = (int)ref_pixels[half_p + 0] - (int)ref_pixels[half_p + 1];
+    int tint_delta = tint_bg - base_bg;
+
+    printf("clear_prog_frost inframe_layer sigma=%.0f out_green=(%u,%u,%u,%u) in_green=(%u,%u,%u,%u) in_empty=(%u,%u,%u,%u) half_a=%d edge=(%d,%d) tint_bg=%d base_bg=%d delta=%d tint_empty_a=%d base_empty=(%u,%u,%u,%u)\n",
+           sigmas[si],
+           pixels[out_g + 2], pixels[out_g + 1], pixels[out_g + 0], pixels[out_g + 3],
+           pixels[in_g + 2], pixels[in_g + 1], pixels[in_g + 0], pixels[in_g + 3],
+           pixels[in_e + 2], pixels[in_e + 1], pixels[in_e + 0], pixels[in_e + 3],
+           half_a, edge_out_a, edge_in_a,
+           tint_bg, base_bg, tint_delta, tint_empty_a,
+           ref_pixels[in_e + 2], ref_pixels[in_e + 1], ref_pixels[in_e + 0], ref_pixels[in_e + 3]);
+    assert(memcmp(pixels + in_g, pixels + out_g, 4) == 0);
+    assert(pixels[in_e + 0] == 0 && pixels[in_e + 1] == 0 && pixels[in_e + 2] == 0 && pixels[in_e + 3] == 0);
+    assert(half_a >= 124 && half_a <= 132);
+    assert(edge_out_a >= 8 && edge_in_a <= 120);
+    assert(base_bg <= 4);
+    assert(tint_delta >= 70);
+    assert(tint_empty_a > 0);
+    assert(ref_pixels[in_e + 0] == 0 && ref_pixels[in_e + 1] == 0 && ref_pixels[in_e + 2] == 0 && ref_pixels[in_e + 3] == 0);
+  }
+
+  // 4) Opaque-vs-transparent equivalence with tint + rim + saturation=1.3 over full opaque solid backing:
+  //    rim at the fade foot keeps the opaque path's edge_a fade (this change does not alter rim math).
+  //    Also verifies rim actively lifts pixels near the foot (rim=0 differs by >= 20/255) and that an opaque
+  //    surface keeps progressive kind==5 on the non-through path (empty in-frame layer renders opaque black).
+  {
+    // Pass A: opaque surface (clear.a == 1)
+    f.clear[0] = 0.12f; f.clear[1] = 0.22f; f.clear[2] = 0.42f; f.clear[3] = 1.0f;
+    f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+    f.instance_count = 0;
+    float *bg_op = quad(0, 0, 0, (float)W, (float)H, 0.12f, 0.22f, 0.42f);
+    bg_op[16] = 0; bg_op[17] = 0; bg_op[18] = (float)W; bg_op[19] = (float)H;
+    float *gp_op = scene + MB_INST * f.instance_count++;
+    fill_test_prog_frost(gp_op, 0, 0, (float)W, 80, 0, 0, 0.95f, 0.97f, 1.0f, 0.55f, 16.0f, 1.3f, -740.0f);
+    gp_op[12] = 0.25f; gp_op[13] = 0.45f; gp_op[14] = 0.25f;
+    gp_op[54] = 80.0f; gp_op[55] = 20.0f;
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, ref_target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(ref_target, ref_pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+
+    // Pass B: transparent surface (clear.a == 0) with identical opaque backing + tint + rim + saturation
+    f.clear[0] = 0.0f; f.clear[1] = 0.0f; f.clear[2] = 0.0f; f.clear[3] = 0.0f;
+    f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+    f.instance_count = 0;
+    float *bg_tr = quad(0, 0, 0, (float)W, (float)H, 0.12f, 0.22f, 0.42f);
+    bg_tr[16] = 0; bg_tr[17] = 0; bg_tr[18] = (float)W; bg_tr[19] = (float)H;
+    float *gp_tr = scene + MB_INST * f.instance_count++;
+    fill_test_prog_frost(gp_tr, 0, 0, (float)W, 80, 0, 0, 0.95f, 0.97f, 1.0f, 0.55f, 16.0f, 1.3f, -741.0f);
+    gp_tr[12] = 0.25f; gp_tr[13] = 0.45f; gp_tr[14] = 0.25f;
+    gp_tr[54] = 80.0f; gp_tr[55] = 20.0f;
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+    int equiv_max_diff = 0;
+    int mid_x = W / 2;
+    for (int y = 0; y <= 80; ++y) {
+      int p = (y * W + mid_x) * 4;
+      for (int c = 0; c < 4; ++c) {
+        int d = abs((int)pixels[p + c] - (int)ref_pixels[p + c]);
+        if (d > equiv_max_diff) equiv_max_diff = d;
+      }
+    }
+
+    // Pass C: transparent surface with rim = 0 to prove rim actively lifts near the foot
+    uint8_t *norim_pixels = calloc(4 * W * H, 1);
+    assert(norim_pixels != NULL);
+    f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+    f.instance_count = 0;
+    float *bg_nr = quad(0, 0, 0, (float)W, (float)H, 0.12f, 0.22f, 0.42f);
+    bg_nr[16] = 0; bg_nr[17] = 0; bg_nr[18] = (float)W; bg_nr[19] = (float)H;
+    float *gp_nr = scene + MB_INST * f.instance_count++;
+    fill_test_prog_frost(gp_nr, 0, 0, (float)W, 80, 0, 0, 0.95f, 0.97f, 1.0f, 0.55f, 16.0f, 1.3f, -742.0f);
+    gp_nr[54] = 80.0f; gp_nr[55] = 20.0f;
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(target, norim_pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+    int rim_foot_diff = 0;
+    for (int y = 76; y < 80; ++y) {
+      int p = (y * W + mid_x) * 4;
+      for (int c = 0; c < 3; ++c) {
+        int d = abs((int)pixels[p + c] - (int)norim_pixels[p + c]);
+        if (d > rim_foot_diff) rim_foot_diff = d;
+      }
+    }
+    free(norim_pixels);
+    printf("clear_prog_frost opaque_vs_clear_equiv max_diff=%d rim_foot_diff=%d\n",
+           equiv_max_diff, rim_foot_diff);
+    assert(equiv_max_diff <= 3);
+    assert(rim_foot_diff >= 20);
+
+    // Pass D: opaque surface with empty in-frame layer -> progressive kind==5 must NOT take through path
+    //         (renders opaque black over green surface, not transparent).
+    f.clear[0] = 0.1f; f.clear[1] = 0.8f; f.clear[2] = 0.2f; f.clear[3] = 1.0f;
+    f.flags = FULL; f.serial = serial++; f.base_serial = 0; f.damage_count = 0;
+    f.instance_count = 0;
+    float *ol14 = quad(14, 0, 0, (float)W, 80, 0, 0, 0);
+    ol14[6] = 1.0f; ol14[7] = 0.0f; ol14[11] = 1.0f;
+    ol14[16] = 0; ol14[17] = 0; ol14[18] = (float)W; ol14[19] = (float)H;
+    fill_test_prog_frost(scene + MB_INST * f.instance_count++, 0, 0, (float)W, 80, 0, 0,
+                         0, 0, 0, 0, 12.0f, 1.0f, -743.0f);
+    float *ol15 = quad(15, 0, 0, (float)W, 80, 0, 0, 0);
+    ol15[7] = 0.0f; ol15[11] = 1.0f;
+    ol15[16] = 0; ol15[17] = 0; ol15[18] = (float)W; ol15[19] = (float)H;
+    {
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, target, nil, &lease) == IV_OK);
+      frame_done(cb, lease);
+      read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+    }
+    int op_p = (24 * W + 192) * 4;
+    printf("clear_prog_frost opaque_layer_no_through RGBA=(%u,%u,%u,%u)\n",
+           pixels[op_p + 2], pixels[op_p + 1], pixels[op_p + 0], pixels[op_p + 3]);
+    assert(pixels[op_p + 3] == 255 && pixels[op_p + 1] <= 4);
+  }
+
+  free(ref_pixels);
+  assert(iv_gpu_unbind(gpu, 5, 1) == IV_OK);
+}
+
+static void test_clear_progressive_frost_layer_v2(void) {
+  // Standalone offscreen layer path: iv_metal.m executes IV_OP_LAYER_RENDER before setting top-level at_clear_bg,
+  // so the left half proves standalone rendered offscreen layers keep progressive kind==5 opaque (alpha==255),
+  // while the right half proves top-level progressive kind==5 on transparent clear stays RGBA=(0,0,0,0).
+  // (This does not directly guard at_clear_bg reset when already 1 inside apple_render.m's layer_render_encode.)
+  iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = IV_WIRE_V2,
+                     .capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER,
+                     .backend = IV_GPU_METAL, .epoch = 110,
+                     .native.metal = {(__bridge void *)dev, (__bridge void *)injected}};
+  assert(iv_gpu_create(&d, &gpu) == IV_OK);
+  assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
+  id<MTLTexture> target = texture(W, H, NULL);
+  float layer_inst[MB_INST];
+  fill_test_prog_frost(layer_inst, 0, 0, 192, 80, 0, 0, 0, 0, 0, 0, 16.0f, 1.0f, -703.0f);
+  layer_inst[18] = 192.0f; layer_inst[19] = (float)H;
+  iv_op lr_op = {
+      .kind = IV_OP_LAYER_RENDER,
+      .u.layer_render = {.layer = 4000201, .width = 192, .height = H, .scale = 1.0f,
+                         .atlas_generation = 1, .instance_count = 1, .instances = layer_inst},
+  };
+  f = (iv_frame){
+      .struct_size = sizeof(f), .abi_version = IV_WIRE_V2,
+      .capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER,
+      .flags = FULL, .epoch = 110, .surface = 1, .generation = 1, .serial = 1, .atlas_generation = 1,
+      .width = W, .height = H, .logical_width = W, .logical_height = H, .scale = 1,
+      .clear = {0.0f, 0.0f, 0.0f, 0.0f}, .op_count = 1, .ops_first_seq = 1, .ops = &lr_op,
+  };
+  f.instance_count = 0;
+  float *green = quad(0, 0, 0, 192.0f, (float)H, 0.0f, 1.0f, 0.0f);
+  green[16] = 0.0f; green[17] = 0.0f; green[18] = (float)W; green[19] = (float)H;
+  float *lay = quad(4, 0, 0, 192.0f, (float)H, 1.0f, 1.0f, 1.0f);
+  lay[12] = 0.0f; lay[13] = 0.0f; lay[14] = 1.0f; lay[15] = 1.0f;
+  lay[16] = 0.0f; lay[17] = 0.0f; lay[18] = (float)W; lay[19] = (float)H;
+  lay[20] = (float)MB_LAYER_TEX + 4000201.0f;
+  fill_test_prog_frost(scene + MB_INST * f.instance_count++, 200, 0, 180, 80, 0, 0, 0, 0, 0, 0, 16.0f, 1.0f, -704.0f);
+  iv_gpu_lease lease;
+  id<MTLCommandBuffer> cb = [injected commandBuffer];
+  assert(submit(cb, target, nil, &lease) == IV_OK);
+  frame_done(cb, lease);
+  read_synced_region(target, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  int lp = (20 * W + 96) * 4;
+  int rp = (20 * W + 280) * 4;
+  printf("clear_prog_frost standalone_layer over green RGBA=(%u,%u,%u,%u), top-level clear RGBA=(%u,%u,%u,%u)\n",
+         pixels[lp + 2], pixels[lp + 1], pixels[lp + 0], pixels[lp + 3],
+         pixels[rp + 2], pixels[rp + 1], pixels[rp + 0], pixels[rp + 3]);
+  // Internal layer stays opaque (baseline behavior: black opaque alpha==255, no green bleed)
+  assert(pixels[lp + 3] == 255);
+  assert(pixels[lp + 1] <= 4);
+  // Top-level progressive frost on transparent parent stays RGBA=(0,0,0,0)
+  assert(pixels[rp + 0] == 0 && pixels[rp + 1] == 0 && pixels[rp + 2] == 0 && pixels[rp + 3] == 0);
+  assert(iv_gpu_unbind(gpu, 1, 1) == IV_OK);
+  assert(iv_gpu_destroy(gpu) == IV_OK);
+  gpu = NULL;
+}
+
 @interface IVNoEncoder : NSObject
 @end
 @implementation IVNoEncoder
@@ -5845,6 +6383,7 @@ int main(int argc, char **argv) {
       test_slots();
       test_clear();
       test_clear_liquid_glass();
+      test_clear_progressive_frost();
       test_limits();
       iv_test_budget(gpu);
       assert(iv_gpu_destroy(gpu) == IV_OK);
@@ -5852,6 +6391,7 @@ int main(int argc, char **argv) {
     @autoreleasepool { test_shaders_v2(); }
     @autoreleasepool { test_layer_render_v2(); }
     @autoreleasepool { test_clear_liquid_glass_layer_v2(); }
+    @autoreleasepool { test_clear_progressive_frost_layer_v2(); }
     @autoreleasepool { test_mesh_draw_v2(); }
     @autoreleasepool { test_report_v2_and_missing_input(); }
     @autoreleasepool { test_gpu3d_v2(); }

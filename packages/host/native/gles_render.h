@@ -2259,6 +2259,48 @@ static const char *FS =
     "    // frosted: the blurred copy, saturated, the tint over it; the rim (a hairline inside the edge, the top left lit,\n"
     "    // the foot and right less), 0.5 wide\n"
     "    bool prog_glass = (v_pad.z < -0.5);\n"
+    "    if (prog_glass && u_through > 0.5) {\n"
+    "      vec4 b4 = backdrop4(p);\n"
+    "      vec3 g3 = b4.rgb;\n"
+    "      float ga = b4.a;\n"
+    "      float f_clamped = clamp(fade_r, 0.0, 1.0);\n"
+    "      float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);\n"
+    "      float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);\n"
+    "      float m_soft = 0.52 * s3 + 0.48 * s5;\n"
+    "      float soft_w = pow(max(m_soft, 0.0), 0.92);\n"
+    "      float ps = soft_w;\n"
+    "      float sat = mix(1.0, v_p.z, ps);\n"
+    "      g3 = max(mix(vec3(luma(g3)), g3, sat), vec3(0.0));\n"
+    "      ga = min(max(ga, max(g3.r, max(g3.g, g3.b))), 1.0);\n"
+    "      float ta = col.a * soft_w;\n"
+    "      g3 = g3 * (1.0 - ta) + col.rgb * ta;\n"
+    "      ga = ga * (1.0 - ta) + ta;\n"
+    "      if (v_c2.x + v_c2.y + v_c2.z > 0.0) {\n"
+    "        float edge = clamp(0.5 + (d + 0.5) * u_scale, 0.0, 1.0);\n"
+    "        float lit = clamp(0.5 + (tail_05 ? sd_bubble_shape(p - 0.5, v_rect, s_rr0, v_pad.w) : notch_cut(sd_rr(p - 0.5, v_rect, v_rr), p - 0.5, v_rect, v_pad)) * u_scale, 0.0, 1.0);\n"
+    "        float back = clamp(0.5 + (tail_05 ? sd_bubble_shape(p + 0.5, v_rect, s_rr0, v_pad.w) : notch_cut(sd_rr(p + 0.5, v_rect, v_rr), p + 0.5, v_rect, v_pad)) * u_scale, 0.0, 1.0);\n"
+    "        vec4 w4 = vec4(g3, ga);\n"
+    "        w4 = mix(w4, vec4(1.0), v_c2.x * edge);\n"
+    "        w4 = mix(w4, vec4(1.0), v_c2.y * lit);\n"
+    "        w4 = mix(w4, vec4(1.0), v_c2.z * back);\n"
+    "        g3 = w4.rgb;\n"
+    "        ga = w4.a;\n"
+    "      }\n"
+    "      float dn = mb_dither(p * u_scale) * ps / 255.0;\n"
+    "      if (ga > 0.0 && ga < 1.0) ga = clamp(ga + dn, 0.0, 1.0);\n"
+    "      g3 = clamp(g3 + dn, vec3(0.0), vec3(ga));\n"
+    "      float edge_a = smoothstep(0.0, 0.04, fade_r);\n"
+    "      float visA = a * v_c2.w * edge_a;\n"
+    "      if (u_through > 1.5) {\n"
+    "        float outA = clamp(visA * ga, 0.0, 1.0) * cover;\n"
+    "        float covA = clamp(visA, 0.0, 1.0) * cover;\n"
+    "        float eraseK = (1.0 - outA > 1e-4 && cover > 1e-4) ? clamp((covA - outA) / (1.0 - outA), 0.0, 1.0) / cover : 0.0;\n"
+    "        o = vec4(0.0, 0.0, 0.0, eraseK);\n"
+    "        return;\n"
+    "      }\n"
+    "      o = vec4(g3, ga) * visA;\n"
+    "      return;\n"
+    "    }\n"
     "    vec3 g3 = backdrop(p);\n"
     "    // UIScrollEdgeEffect.soft's veil and saturation follow its mask, Core Animation's easeInEaseOut\n"
     "    // (cubic-bezier(0.42, 0, 0.58, 1)) closed form within 1/255: 0.52 smoothstep + 0.48 smootherstep, to the 0.92\n"
@@ -5429,7 +5471,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
   if (!px_meets_cut(px0, pb0, px1, pb1)) return 0;
   m->px0 = px0; m->pb0 = pb0; m->w = px1 - px0; m->h = pb1 - pb0; m->top = top;
-  if (kind == 6 && over_other && !in_layer_render) m->through = 1;
+  if ((kind == 6 || is_progressive) && over_other && !in_layer_render) m->through = 1;
 #ifdef MB_VIEWS_UNDER
   if (kind == 6) {
     float gx0 = cap_x0 - margin, gy0 = cap_y0 - margin, gx1 = cap_x1 + margin, gy1 = cap_y1 + margin;
@@ -5484,7 +5526,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   if (is_progressive && sp >= 2.5f && k < 2) k = 2;
   // (half: k >= 1, and no rim: a rim is drawn whole over the blur, never lifted with it over the surface beneath)
   // (cut round, contained: whole size, its capture made over first, mode 3, before the levels: blur_into)
-  m->half = is_progressive && !m->contained && k >= 1 && !has_rim && !prog_half_off;
+  m->half = is_progressive && !m->contained && k >= 1 && !has_rim && !prog_half_off && !m->through;
   // what is left of the deviation once the halvings' and the last look's (bilinear) spread are taken out
   float sk = sp / (float)(1 << k);
   float pre = k > 0 ? 0.75f * (1.0f - powf(0.25f, (float)k)) / 3.0f + 1.0f / 6.0f : 0.0f;
@@ -5956,18 +5998,20 @@ static int blur_into(const Grab *m, level *out) {
     return 1;
   }
   if (m->progressive) {
+    level *py = (m->through && bl_py[0].fb) ? bl_py : lv;
+    level *py0 = &lv[0];
     if (m->contained) {
       // (cut round, contained.h: the capture's pixels outside the cut taken from inside it first, mode 3, then back in
-      // lv[0], which the levels and mode 4 read; lv[4] the levels' scratch after)
+      // py0, which the levels and mode 4 read; py[4] the levels' scratch after)
       glUniform4fv(pu_c, 9, (const float *)&m->edge);
-      post_pass(&lv[0], w, h, &lv[4], w, h, 3, 0, 0, 0);
-      gl_bind_fb(GL_READ_FRAMEBUFFER, lv[4].fb);
-      gl_bind_fb(GL_DRAW_FRAMEBUFFER, lv[0].fb);
+      post_pass(py0, w, h, &py[4], w, h, 3, 0, 0, 0);
+      gl_bind_fb(GL_READ_FRAMEBUFFER, py[4].fb);
+      gl_bind_fb(GL_DRAW_FRAMEBUFFER, py0->fb);
       glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
-    // (half size: the capture halved by blits into lv[4], the box: from target_fb, or the chain's copy, the same
+    // (half size: the capture halved by blits into py[4], the box: from target_fb, or the chain's copy, the same
     // either way: blit_half_of_grab)
-    if (m->half) blit_half_of_grab(m, from_target, &lv[4]);
+    if (m->half) blit_half_of_grab(m, from_target, &py[4]);
     float prev_var = 0.0f;
     for (int j = 1; j <= k; j++) {
       float target_px = mb_prog_level_px(m->sp, j, k);
@@ -5978,7 +6022,7 @@ static int blur_into(const Grab *m, level *out) {
       float have_var = prev_var + (halved ? 0.25f : 0.75f * (float)(1 << (2 * j - 2)));
       float need_var = fmaxf(target_px * target_px - have_var, 0.0f);
       float sg_j = sqrtf(need_var) / (float)(1 << j);
-      // Each level halved, then its Gaussian. Halved into lv[4] and the Gaussian both ways at once into lv[j] (mode 7),
+      // Each level halved, then its Gaussian. Halved into py[4] and the Gaussian both ways at once into py[j] (mode 7),
       // 2 passes, not 3: by bilinear pairs on a small level up to MB_BLUR_2D_SG (as many looks as both passes'
       // product, on few texels); on a large one as a 7 x 7 in 4 x 4 looks where its deviation leaves next to nothing
       // past 3 texels (16 looks against the two passes' 14); else in two passes as before (the looks the pass saves
@@ -5988,31 +6032,32 @@ static int blur_into(const Grab *m, level *out) {
       // a hair past MB_BLUR_7X7_SG (1.4503): within 1% of it the 7 x 7 still holds all but nothing of it)
       float cap7 = halved ? MB_BLUR_7X7_SG * 1.01f : MB_BLUR_7X7_SG;
       int one_pass = !blur_fused_off && sg_j > 0.3f && (small ? sg_j <= MB_BLUR_2D_SG : sg_j <= cap7);
-      // (half size: the box, the capture halved, kept in lv[4] for mode 4 (the blur between none and lv[1]'s), so
+      // (half size: the box, the capture halved, kept in py[4] for mode 4 (the blur between none and py[1]'s), so
       // the slot itself, written only by mode 4 at the end, is each level's scratch in its place)
-      level *scr = m->half ? out : &lv[4];
+      level *scr = m->half ? out : &py[4];
+      level *src_prev = (j == 1) ? py0 : &py[j - 1];
       if (halved) {
-        // the box blurred into lv[1]: in one pass, two, or none (a copy)
+        // the box blurred into py[1]: in one pass, two, or none (a copy)
         if (one_pass) {
           blur_2d_looks(sg_j, !small);
-          post_pass(&lv[4], lw[j], lh[j], &lv[j], lw[j], lh[j], 7, sg_j, 0, 0);
+          post_pass(&py[4], lw[j], lh[j], &py[j], lw[j], lh[j], 7, sg_j, 0, 0);
         } else if (sg_j > 0.3f) {
-          post_pass(&lv[4], lw[j], lh[j], scr, lw[j], lh[j], 2, sg_j, 1, 0);
-          post_pass(scr, lw[j], lh[j], &lv[j], lw[j], lh[j], 2, sg_j, 0, 1);
+          post_pass(&py[4], lw[j], lh[j], scr, lw[j], lh[j], 2, sg_j, 1, 0);
+          post_pass(scr, lw[j], lh[j], &py[j], lw[j], lh[j], 2, sg_j, 0, 1);
         } else {
-          gl_bind_fb(GL_READ_FRAMEBUFFER, lv[4].fb);
-          gl_bind_fb(GL_DRAW_FRAMEBUFFER, lv[j].fb);
+          gl_bind_fb(GL_READ_FRAMEBUFFER, py[4].fb);
+          gl_bind_fb(GL_DRAW_FRAMEBUFFER, py[j].fb);
           glBlitFramebuffer(0, 0, lw[j], lh[j], 0, 0, lw[j], lh[j], GL_COLOR_BUFFER_BIT, GL_NEAREST);
         }
       } else if (one_pass) {
-        post_pass(&lv[j - 1], lw[j - 1], lh[j - 1], scr, lw[j], lh[j], 1, 0, 0, 0);
+        post_pass(src_prev, lw[j - 1], lh[j - 1], scr, lw[j], lh[j], 1, 0, 0, 0);
         blur_2d_looks(sg_j, !small);
-        post_pass(scr, lw[j], lh[j], &lv[j], lw[j], lh[j], 7, sg_j, 0, 0);
+        post_pass(scr, lw[j], lh[j], &py[j], lw[j], lh[j], 7, sg_j, 0, 0);
       } else {
-        post_pass(&lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);
+        post_pass(src_prev, lw[j - 1], lh[j - 1], &py[j], lw[j], lh[j], 1, 0, 0, 0);
         if (sg_j > 0.3f) {
-          post_pass(&lv[j], lw[j], lh[j], scr, lw[j], lh[j], 2, sg_j, 1, 0);
-          post_pass(scr, lw[j], lh[j], &lv[j], lw[j], lh[j], 2, sg_j, 0, 1);
+          post_pass(&py[j], lw[j], lh[j], scr, lw[j], lh[j], 2, sg_j, 1, 0);
+          post_pass(scr, lw[j], lh[j], &py[j], lw[j], lh[j], 2, sg_j, 0, 1);
         }
       }
       prev_var = fmaxf(have_var, target_px * target_px);
@@ -6026,23 +6071,24 @@ static int blur_into(const Grab *m, level *out) {
     // (half: the slot's texel two of the capture's pixels each way, its centre gl_FragCoord * 2 of them)
     prog[14] = m->half ? 2.0f : 1.0f;
     for (int j = 0; j < 4; j++) {
-      float dj = (float)(1 << j), tw = (float)lv[j].w, th = (float)lv[j].h;
+      level *lj = (j == 0) ? py0 : &py[j];
+      float dj = (float)(1 << j), tw = (float)lj->w, th = (float)lj->h;
       prog[16 + j * 4 + 0] = 1.0f / (dj * tw);
       prog[16 + j * 4 + 1] = 1.0f / (dj * th);
       prog[16 + j * 4 + 2] = ((float)lw[j] - 0.5f) / tw;
       prog[16 + j * 4 + 3] = ((float)lh[j] - 0.5f) / th;
     }
     if (m->half) {
-      // (the box in lv[4], as large as lv[0], (w + 1) / 2 x (h + 1) / 2 of it: where mode 4 clamps its look)
-      prog[18] = ((float)lw[1] - 0.5f) / (float)lv[4].w;
-      prog[19] = ((float)lh[1] - 0.5f) / (float)lv[4].h;
+      // (the box in py[4], as large as lv[0], (w + 1) / 2 x (h + 1) / 2 of it: where mode 4 clamps its look)
+      prog[18] = ((float)lw[1] - 0.5f) / (float)py[4].w;
+      prog[19] = ((float)lh[1] - 0.5f) / (float)py[4].h;
     }
     glUniform4fv(pu_c, 9, prog);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, lv[1].t); glUniform1i(pu_lv1, 1);
-    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, lv[2].t); glUniform1i(pu_lv2, 2);
-    glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, lv[3].t); glUniform1i(pu_lv3, 3);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, py[1].t); glUniform1i(pu_lv1, 1);
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, py[2].t); glUniform1i(pu_lv2, 2);
+    glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, py[3].t); glUniform1i(pu_lv3, 3);
     // The slot written within what the glass shows of it: whole size, the visible box; half size, it in the slot's
-    // texels grown by one (grab_vis_half), from the box (lv[4]) and lv[1] down, no whole size level read (mode 4's
+    // texels grown by one (grab_vis_half), from the box (py[4]) and py[1] down, no whole size level read (mode 4's
     // half).
     int ow = m->half ? lw[1] : w, oh = m->half ? lh[1] : h;
     int vb[4] = {m->vis_x, m->vis_y, m->vis_x + m->vis_w, m->vis_y + m->vis_h};
@@ -6052,7 +6098,7 @@ static int blur_into(const Grab *m, level *out) {
       glEnable(GL_SCISSOR_TEST);
       glScissor(vb[0], vb[1], vb[2] - vb[0], vb[3] - vb[1]);
     }
-    level *src0 = m->half ? &lv[4] : &lv[0];
+    level *src0 = m->half ? &py[4] : py0;
     post_pass_ex(src0, ow, oh, out, ow, oh, 4, 0, 0, 0, use_scissor, 0);
     if (use_scissor) glDisable(GL_SCISSOR_TEST);
     unbind_post_extra();
@@ -8825,6 +8871,7 @@ static void slots_evict_budget(int keep_idx, unsigned frame_clock, int allow_fra
 // and blurs `m` directly into that slot's framebuffer (zero extra post-blur blit or level swap churn).
 static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid) {
   if (!ensure_levels(m->w, m->h)) return NULL;
+  if (m->progressive && m->through && !ensure_blur_py(m->w, m->h, (float)m->w, (float)m->h)) return NULL;
   level *L = grab_blurred(m);
   int lw[4], lh[4];
   grab_levels(m, lw, lh);
@@ -8839,7 +8886,7 @@ static glass_slot *slot_blur(const Grab *m, unsigned frame_clock, int tid) {
   if (bw < 1) bw = 1;
   if (bh < 1) bh = 1;
   size_t b_area = (size_t)bw * (size_t)bh;
-  GLenum fmt = L->format;
+  GLenum fmt = (m->progressive && m->through) ? GL_RGBA8 : L->format;
   int t0 = -1, t1 = -1, t2 = -1, t3 = -1, t4 = -1, fallback = -1;
   int t_same = -1, t_same_any = -1, same_tid_cnt = 0;
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
@@ -12439,7 +12486,8 @@ static void draw_run(int32_t first, int32_t n) {
 }
 
 static void draw_glass_run(int32_t start, int32_t count, int kind, int merged_liquid, int gs_merged) {
-  if (kind == 6 && gthrough > 0.5f && prog_cur && prog_cur->through >= 0) {
+  int is_prog_clear = (kind == 5 && fbuf[start * MB_INST + 22] < -0.5f && over_other && !in_layer_render);
+  if ((kind == 6 || is_prog_clear) && gthrough > 0.5f && prog_cur && prog_cur->through >= 0) {
     int32_t n = merged_liquid ? 1 : count;
     float saved = gthrough;
     for (int32_t i = 0; i < n; i++) {
