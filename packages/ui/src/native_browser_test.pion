@@ -177,6 +177,10 @@ test "browser: url, title, loading, back/forward/reload and errors are told; bad
   v.reload()
   t.frame()
   debug_assert(t.browser_reloads(id) == 2, "reloaded twice (once after the refused load)")
+  debug_assert(!t.views().contains("control \{id} 7 1"), "neither past the cache")
+  v.reload(bypass_cache=true)
+  t.frame()
+  debug_assert(t.browser_reloads(id) == 3 && t.views().contains("control \{id} 7 1"), "past the cache: view_control 7 with 1")
   debug_assert(t.views().contains("control \{id} 5 0") && t.views().contains("control \{id} 6 0") && t.views().contains("control \{id} 7 0"), "back, forward, reload are view_control 5, 6, 7")
   // its page's own navigations: http(s) followed (a new window too, in this view), file/javascript/data/blob stopped,
   // another scheme told to `leave`

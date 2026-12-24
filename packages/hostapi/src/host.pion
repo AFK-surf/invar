@@ -3640,8 +3640,8 @@ pub fn view_close(id : Int) -> Unit {
 ///|
 /// A player told: `op` 1 play, 2 pause, 3 to `value` ms (the frame there, exactly), 4 at `value` times its speed, 11
 /// to about `value` ms at once (the nearest key frame: nothing before it decoded); a site: 5 back, 6 forward, 7
-/// reload, 8 laid out at its rect over `value` and drawn at `value` times (a viewport's own size shown smaller); a
-/// camera: 30 to its front camera where `value` > 0, else its back one (`view_op_camera_front`), 21 its frame grabbed,
+/// reload (`value` 1: past the cache; Android has only the plain one), 8 laid out at its rect over `value` and drawn at
+/// `value` times (a viewport's own size shown smaller); a camera: 30 to its front camera where `value` > 0, else its back one (`view_op_camera_front`), 21 its frame grabbed,
 /// 31 one frame of its brightness asked for, at most `value` pixels on its longer side (`view_op_camera_luma`; past
 /// 2147483647: that many, <= 0: its own size). A camera told 30 for the one it shows already: nothing.
 pub fn view_control(id : Int, op : Int, value : Double) -> Unit {

@@ -1922,10 +1922,16 @@ pub fn NativeView::go_forward(self : NativeView) -> Unit {
 }
 
 ///|
-pub fn NativeView::reload(self : NativeView) -> Unit {
+/// A site's or a browser's page loaded again (view_control 7), as a browser's reload: what its server lets be kept may
+/// come from the web view's cache, or be asked for only if it changed. With `bypass_cache`, as a browser's hard reload:
+/// the page and what it loads are all asked of their servers anew, the requests saying `Cache-Control: no-cache` (what
+/// they answer is kept in the cache as ever).
+///
+/// Android's WebView has no such reload: there `bypass_cache` does nothing more, and the page is loaded again as without.
+pub fn NativeView::reload(self : NativeView, bypass_cache~ : Bool = false) -> Unit {
   if self.id != 0 && !self.closed {
     self.navigates()
-    h_view_control(self.id, 7, 0.0)
+    h_view_control(self.id, 7, if bypass_cache { 1.0 } else { 0.0 })
   }
 }
 

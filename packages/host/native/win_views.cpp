@@ -936,7 +936,20 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
   switch (op) {
     case 5: resume_view(v); if (SUCCEEDED(v->web->get_CanGoBack(&can)) && can) v->web->GoBack(); break;
     case 6: resume_view(v); if (SUCCEEDED(v->web->get_CanGoForward(&can)) && can) v->web->GoForward(); break;
-    case 7: resume_view(v); v->web->Reload(); break;
+    case 7:
+      resume_view(v);
+      // (past the cache: only its DevTools protocol has it; a browser that refuses it reloads all the same)
+      if (value == 0.0 ||
+          FAILED(v->web->CallDevToolsProtocolMethod(L"Page.reload", L"{\"ignoreCache\":true}",
+                                                    Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+                                                        [vid](HRESULT r, LPCWSTR) -> HRESULT {
+                                                          View *v = find(vid);
+                                                          if (FAILED(r) && v && !v->closed && v->web) v->web->Reload();
+                                                          return S_OK;
+                                                        })
+                                                        .Get())))
+        v->web->Reload();
+      break;
     case 12: v->web->Stop(); break;  // (its load stopped: what came of it stays)
   }
 }
