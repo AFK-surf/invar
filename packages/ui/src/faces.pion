@@ -674,8 +674,35 @@ fn words_forgotten() -> Unit {
 }
 
 ///|
-/// As at the start (a Tester's): no face given.
-fn faces_reset() -> Unit {
+/// Snapshot of the four per-slot font registration tables preserved across `Tester::tree(keep_app_fonts=true)`.
+struct SavedFaces {
+  given : FixedArray[Bool]
+  no_lig : FixedArray[Bool]
+  fallback : FixedArray[Int]
+  cjk : FixedArray[CjkSlotState]
+}
+
+fn faces_snapshot() -> SavedFaces {
+  SavedFaces::{
+    given: collections::fixed_array_makei(faces_given.length(), fn(i) { faces_given[i] }),
+    no_lig: collections::fixed_array_makei(faces_no_lig.length(), fn(i) { faces_no_lig[i] }),
+    fallback: collections::fixed_array_makei(faces_fallback.length(), fn(i) { faces_fallback[i] }),
+    cjk: collections::fixed_array_makei(face_cjk.length(), fn(i) { face_cjk[i] }),
+  }
+}
+
+fn faces_restore(snap : SavedFaces) -> Unit {
+  for i in 0..<faces_given.length() {
+    faces_given[i] = snap.given[i]
+    faces_no_lig[i] = snap.no_lig[i]
+    faces_fallback[i] = snap.fallback[i]
+    face_cjk[i] = snap.cjk[i]
+  }
+}
+
+///|
+/// As at the start (a Tester's): no face given unless `keep_faces` is true.
+fn faces_reset(keep_faces~ : Bool = false) -> Unit {
   words_shaped_in.set(0)
   faces_env_read.v = false
   faces_batch_depth.v = 0
@@ -685,11 +712,13 @@ fn faces_reset() -> Unit {
   win_text_tuning_on.v = false
   local_font_info_sig.set("")
   local_font_info_asked.v = false
-  for i in 0..<faces_given.length() {
-    faces_given[i] = false
-    faces_no_lig[i] = false
-    faces_fallback[i] = 0
-    face_cjk[i] = if i == hostapi::face_text { CjkSlotState::Inherit(Option::None, Option::None) } else { CjkSlotState::ExplicitNone }
+  if !keep_faces {
+    for i in 0..<faces_given.length() {
+      faces_given[i] = false
+      faces_no_lig[i] = false
+      faces_fallback[i] = 0
+      face_cjk[i] = if i == hostapi::face_text { CjkSlotState::Inherit(Option::None, Option::None) } else { CjkSlotState::ExplicitNone }
+    }
   }
 }
 
