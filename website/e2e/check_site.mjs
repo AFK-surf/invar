@@ -333,6 +333,9 @@ async function phoneScreen() {
 
 // Hold the first nonzero drop while the host compiles another shader. Like the
 // host, retain only the latest submission and replay it without a Wasm frame.
+// The drop must not go on meanwhile: each held frame draws the same box. Only its edges may come to rest, once: first
+// drawn on its way, it stands between two pixels, and held, each edge is set on the pixel nearest to where that same
+// size is laid out (packages/ui/src/edge_set.pion).
 async function openingAfterShaderWait(query = '?lang=en', onSettled = null) {
   await size(1440, 900, false);
   function install() {
@@ -340,7 +343,7 @@ async function openingAfterShaderWait(query = '?lang=en', onSettled = null) {
       Object.defineProperty(window, '__mbhost', { configurable: true, writable: true, value: H });
       const present = H.present, waiting = H.isShaderWaiting, post = H.post;
       const trace = window.openingTrace = { frames: 0, visibility: [], deferred: 0, drift: 0 };
-      let cached;
+      let cached, held;
       H.isShaderWaiting = () => !!cached || waiting();
       H.post = (channel, value, bytes) => {
         if (channel === 'site:visible') {
@@ -349,16 +352,20 @@ async function openingAfterShaderWait(query = '?lang=en', onSettled = null) {
         return post(channel, value, bytes);
       };
       H.present = (buf, n, ...ground) => {
-        let width = 0;
+        let width = 0, edges = [];
         for (let i = 0; i < n * 64; i += 64) {
           if (buf[i + 5] === 6 && Math.abs(buf[i] + buf[i + 2] / 2 - 720) < 2 &&
-              Math.abs(buf[i + 1] + buf[i + 3] / 2 - 300) < 5) width = buf[i + 2];
+              Math.abs(buf[i + 1] + buf[i + 3] / 2 - 300) < 5) {
+            width = buf[i + 2];
+            edges = [buf[i], buf[i + 1], buf[i] + buf[i + 2], buf[i + 1] + buf[i + 3]];
+          }
         }
         trace.frames++;
         if (width > 0) trace.firstSeenWidth ??= width;
         if (!trace.start && width > 0 && width < 168) {
           trace.start = performance.now();
           trace.first = width;
+          held = edges;
           setTimeout(() => {
             trace.elapsed = performance.now() - trace.start;
             trace.replay = trace.latest;
@@ -367,7 +374,11 @@ async function openingAfterShaderWait(query = '?lang=en', onSettled = null) {
           }, 1300);
         }
         if (trace.start && !trace.elapsed) {
-          if (width !== trace.first) trace.drift++;
+          if (edges.length !== held.length || edges.some((v, i) => v !== held[i])) {
+            if (trace.rest) trace.drift++;
+            else trace.rest = edges;
+            held = edges;
+          }
           trace.latest = width;
           trace.deferred++;
           cached = [buf.slice(), n, ...ground];
@@ -375,8 +386,9 @@ async function openingAfterShaderWait(query = '?lang=en', onSettled = null) {
         }
         const result = present(buf, n, ...ground);
         if (trace.elapsed && result === 'presented') {
-          if (width > trace.first && width < 168) trace.middle ??= width;
+          if (width > trace.replay && width < 168) trace.middle ??= width;
           trace.last = width;
+          if (width === 168) trace.whole = edges;
         }
         return result;
       };
@@ -405,10 +417,20 @@ async function openingAfterShaderWait(query = '?lang=en', onSettled = null) {
     await waitFor(v => v.elapsed !== undefined, 'deferred drop was not replayed after the simulated shader wait');
     await waitFor(v => v.middle !== undefined, 'no intermediate drop after shader replay');
     await waitFor(v => v.last === 168, 'drop did not reach its final width');
+    // (first drawn on its way it is as big as it is laid out, at one device pixel a point: size(). Across, its middle is
+    // the page's, so where its edges rest is known. Down, its middle is where the words leave it, between pixels: one
+    // middle has to give all four edges, held and whole, each set by half a pixel at most)
+    const half = t.first / 2, near = (v) => Math.floor(v + 0.5), same = (a, b) => Math.abs(a - b) < 1e-3;
+    const rests = ([left, top, right, bottom]) => {
+      const middles = [top + half, bottom - half, t.whole[1] + 84, t.whole[3] - 84];
+      return same(left, near(720 - half)) && same(right, near(720 + half)) && same(top, near(top)) &&
+        same(bottom, near(bottom)) && Math.max(...middles) - Math.min(...middles) < 1;
+    };
+    const rested = !t.rest || (t.rest.length === 4 && rests(t.rest));
     const paused = t.visibility.filter(v => v.during);
     const resumed = t.visibility.find(v => v.after);
     const duplicate = t.visibility.some((v, i) => i && v.visible === t.visibility[i - 1].visible);
-    if (!(t.deferred && !t.drift && t.replay === t.first && t.middle > t.first && t.middle < 168 && t.last === 168 &&
+    if (!(t.deferred && !t.drift && rested && t.replay === t.latest && t.middle > t.replay && t.middle < 168 && t.last === 168 &&
           paused.length === 1 && !paused[0].visible && resumed?.visible && !duplicate)) {
       fail('drop skipped its shader wait: ' + JSON.stringify(t));
     }
