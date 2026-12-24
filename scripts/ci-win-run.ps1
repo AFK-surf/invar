@@ -118,6 +118,23 @@ function Read-SharedText($path) {
   try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
 }
 
+function Get-TailSummary($out, $err, $maxLines = 4, $maxLen = 200) {
+  $lines = [System.Collections.Generic.List[string]]::new()
+  foreach ($chunk in @($out, $err)) {
+    if (-not $chunk) { continue }
+    foreach ($line in ($chunk -split "`r?`n")) {
+      $t = $line.Trim()
+      if ($t) {
+        if ($t.Length -gt $maxLen) { $t = $t.Substring(0, $maxLen) + '...' }
+        $lines.Add($t)
+      }
+    }
+  }
+  if ($lines.Count -eq 0) { return '' }
+  $start = [Math]::Max(0, $lines.Count - $maxLines)
+  return ($lines.GetRange($start, $lines.Count - $start) -join ' // ')
+}
+
 function Write-TestResult($r, $context = '') {
   if ($r.FileOut) {
     if ($r.Tail) { $r.Tail.Dispose() }
@@ -130,6 +147,24 @@ function Write-TestResult($r, $context = '') {
   Write-Host ("=== {0} (exit {1}, {2}ms, +{3:N1}s..+{4:N1}s{5}) ===" -f $r.Name, $r.Proc.ExitCode, $r.Sw.ElapsedMilliseconds, $r.Started, $r.Ended, $context)
   if ($out) { Write-Host $out.TrimEnd() }
   if ($err) { Write-Host $err.TrimEnd() }
+  return [PSCustomObject]@{
+    Name = $r.Name
+    ExitCode = $r.Proc.ExitCode
+    ElapsedMs = $r.Sw.ElapsedMilliseconds
+    Tail = Get-TailSummary $out $err
+    Note = ''
+  }
+}
+
+function Write-FailedTestsSummary($jobName, $failedTests) {
+  if ($null -eq $failedTests -or $failedTests.Count -eq 0) { return }
+  $parts = @()
+  foreach ($f in $failedTests) {
+    $note = if ($f.Note) { ", $($f.Note)" } else { '' }
+    $tail = if ($f.Tail) { ": $($f.Tail)" } else { '' }
+    $parts += ("{0} (exit {1}, {2}ms{3}){4}" -f $f.Name, $f.ExitCode, $f.ElapsedMs, $note, $tail)
+  }
+  Write-Host "${jobName}: FAILED TESTS ($($failedTests.Count)): $($parts -join ' | ')"
 }
 
 function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
@@ -177,8 +212,8 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
     )
   } else {
     $specs = @(
-      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll'); EstSec = 31.5; Exe = "$binDir\win_views_cookie_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }}
-      @{ Name = 'win_player_test'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 41.1; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' }
+      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll'); EstSec = 31.5; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }}
+      @{ Name = 'win_player_test'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 41.1; AfterBuilds = $true; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' }
       @{ Name = 'win_text_test'; Deps = @('win_text_test'); EstSec = 14.3; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'iv_win_text_remote_test'; Deps = @('iv_win_text_remote_test'); EstSec = 0.5; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'remote_win_test'; Deps = @('remote_win_test'); EstSec = 4.9; Exe = "$binDir\remote_win_test.exe"; Args = @(); Env = @{} }
@@ -267,6 +302,7 @@ $specs = $suiteRun.Specs
 $maxProcs = [Math]::Max(2, [Environment]::ProcessorCount)
 Write-Host "${jobName}: running all $($specs.Count) tests (maxProcs=$maxProcs)"
 $running = [System.Collections.Generic.List[object]]::new()
+$failedTests = [System.Collections.Generic.List[object]]::new()
 $failed = $false
 # Tests whose windows take the real desktop (made foreground, put in front, closed: Desktop) run one at a time,
 # the others beside them as before: two at once moved each other's windows (win_occlusion_test's).
@@ -293,9 +329,17 @@ while ($pending.Count -gt 0 -or $running.Count -gt 0) {
       $r = $running[$i]
       $r.Sw.Stop()
       $r.Ended = $stepSw.Elapsed.TotalSeconds
-      Write-TestResult $r
-      if ($r.Proc.ExitCode -ne 0) { $failed = $true }
-      if (-not (Test-InvarWinSpecPostCheck $r $Suite $jobName $suiteRun.Pass2CacheDir)) { $failed = $true }
+      $res = Write-TestResult $r
+      $failedHere = $false
+      if ($r.Proc.ExitCode -ne 0) { $failedHere = $true }
+      if (-not (Test-InvarWinSpecPostCheck $r $Suite $jobName $suiteRun.Pass2CacheDir)) {
+        $res.Note = 'post-check failed'
+        $failedHere = $true
+      }
+      if ($failedHere) {
+        $failedTests.Add($res)
+        $failed = $true
+      }
       $running.RemoveAt($i)
       $exited = $true
     }
@@ -305,4 +349,5 @@ while ($pending.Count -gt 0 -or $running.Count -gt 0) {
   }
 }
 Write-Host "${jobName}: all $($specs.Count) tests finished at +$([Math]::Round($stepSw.Elapsed.TotalSeconds, 1))s"
+Write-FailedTestsSummary $jobName $failedTests
 if ($failed) { exit 1 }
