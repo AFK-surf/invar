@@ -27,6 +27,7 @@ import fnmatch
 from pathlib import Path
 import runpy
 import json
+import re
 import sys
 
 # What the macOS jobs alone build or run: the Apple native host and its tests (everything under the
@@ -155,8 +156,9 @@ HOST_REMOTE = (
     ".github/workflows/ci.yml",
     "scripts/ci-macos-relevant.py",
 )
-# The inputs of web-shaders-metal (scripts/check-web-shaders.mjs reads web/host.js alone; the rest of web/ is kept on
-# it so a new import is never missed).
+# The inputs of web-shaders-metal (scripts/check-web-shaders.mjs reads and serves web/host.js and web/host_webgpu.js;
+# pure JS bridge/runtime files it never reads or imports are exempted below, while the rest of web/ stays fail-open so
+# a new import is never missed).
 WEB_SHADERS = (
     "web/**",
     "web/host_webgpu.js",
@@ -165,6 +167,11 @@ WEB_SHADERS = (
     "scripts/ci-macos-relevant.py",
     ".github/workflows/ci.yml",
     ".github/workflows/macos-ready.yml",
+)
+WEB_SHADERS_OTHER = (
+    "web/pion_host_bridge.mjs",
+    "web/pion_wasm_rt_web.mjs",
+    "**/*.md",
 )
 
 
@@ -184,7 +191,7 @@ def needs_apple_native(path):
 
 
 def needs_web_shaders(path):
-    return match(path, WEB_SHADERS) and not match(path, ("**/*.md",))
+    return match(path, WEB_SHADERS) and not match(path, WEB_SHADERS_OTHER)
 
 
 def needs_host_remote(path):
@@ -282,6 +289,9 @@ PR_FILES_SELF_TEST = {
     "web shader edit": (json.dumps([_rec("web/host.js")]), True, False, True, False),
     "web webgpu companion edit": (json.dumps([_rec("web/host_webgpu.js")]), True, False, True, False),
     "web host.js renamed out of web/": (json.dumps([_rec("old/host.js", "web/host.js")]), True, False, True, False),
+    "web pion_host_bridge.mjs": (json.dumps([_rec("web/pion_host_bridge.mjs")]), False, False, False, False),
+    "web pion_wasm_rt_web.mjs": (json.dumps([_rec("web/pion_wasm_rt_web.mjs")]), False, False, False, False),
+    "web unknown shader helper": (json.dumps([_rec("web/new_shader_helper.js")]), False, False, True, False),
     "film externs renamed away": (
         json.dumps([_rec("old/film.pion", "packages/film/src/film_native.pion")]), True, True, False, False),
     "native file renamed in": (json.dumps([_rec("packages/host/native/apple_x.m", "tmp/x.m")]), True, True, False, False),
@@ -387,7 +397,9 @@ SCOPE_SELF_TEST = {
     "scripts/test-ios-edit-menu.sh": (True, False),
     "web/host.js": (False, True),
     "web/host_webgpu.js": (False, True),
-    "web/pion_host_bridge.mjs": (False, True),
+    "web/pion_host_bridge.mjs": (False, False),
+    "web/pion_wasm_rt_web.mjs": (False, False),
+    "web/new_shader_helper.js": (False, True),
     "web/README.md": (False, False),
     "scripts/check-web-shaders.mjs": (False, True),
     "scripts/test-web-shaders-retry.mjs": (False, True),
@@ -397,6 +409,232 @@ SCOPE_SELF_TEST = {
     ".github/workflows/win-shaders.yml": (False, False),
     "scripts/ci-main-reuse.py": (False, False),
 }
+
+
+_JS_REGEX_KEYWORDS = frozenset({
+    "return", "case", "throw", "typeof", "void", "delete",
+    "in", "of", "new", "yield", "await", "else", "do",
+})
+_JS_REGEX_PREV_CHARS = frozenset("(,=:[!&|?{};~^+-*%<>")
+
+
+def strip_js_comments(src):
+    """Strip // and /* */ comments from JS while preserving quotes, templates, regex literals, and newlines."""
+    out = []
+    i, n = 0, len(src)
+    prev_allows_regex = True
+    prev_non_ws = ""
+    brace_depth = 0
+    template_expr_depths = []
+    in_template = False
+
+    def read_template():
+        nonlocal i, in_template, prev_allows_regex, prev_non_ws
+        while i < n:
+            ch = src[i]
+            if ch == "\\" and i + 1 < n:
+                out.append(src[i:i + 2])
+                i += 2
+                continue
+            if ch == "`":
+                out.append(ch)
+                i += 1
+                in_template = False
+                prev_allows_regex = False
+                prev_non_ws = "`"
+                return
+            if ch == "$" and i + 1 < n and src[i + 1] == "{":
+                out.append("${")
+                i += 2
+                brace_depth_push = brace_depth
+                template_expr_depths.append(brace_depth_push)
+                in_template = False
+                prev_allows_regex = True
+                prev_non_ws = "{"
+                return
+            out.append(ch)
+            i += 1
+        raise ValueError("unterminated template literal")
+
+    while i < n:
+        if in_template:
+            read_template()
+            continue
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            end = src.find("*/", i + 2)
+            if end < 0:
+                raise ValueError("unterminated block comment")
+            out.append(" " + "\n" * src.count("\n", i + 2, end))
+            i = end + 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = src[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(src[i:i + 2])
+                    i += 2
+                    continue
+                out.append(c)
+                i += 1
+                if c == quote:
+                    break
+            else:
+                raise ValueError(f"unterminated string literal {quote}")
+            prev_allows_regex = False
+            prev_non_ws = quote
+            continue
+        if ch == "`":
+            out.append(ch)
+            i += 1
+            in_template = True
+            read_template()
+            continue
+        if ch == "/" and prev_allows_regex:
+            out.append(ch)
+            i += 1
+            in_class = False
+            while i < n:
+                c = src[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(src[i:i + 2])
+                    i += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "\n":
+                    raise ValueError("unterminated regex literal")
+                out.append(c)
+                i += 1
+                if c == "/" and not in_class:
+                    break
+            else:
+                raise ValueError("unterminated regex literal")
+            prev_allows_regex = False
+            prev_non_ws = "/"
+            continue
+        if ch.isalpha() or ch in ("_", "$"):
+            start = i
+            i += 1
+            while i < n and (src[i].isalnum() or src[i] in ("_", "$")):
+                i += 1
+            ident = src[start:i]
+            out.append(ident)
+            prev_allows_regex = (prev_non_ws != "." and ident in _JS_REGEX_KEYWORDS)
+            prev_non_ws = ident[-1]
+            continue
+        if ch.isdigit():
+            start = i
+            i += 1
+            while i < n and (src[i].isalnum() or src[i] in (".", "_")):
+                i += 1
+            out.append(src[start:i])
+            prev_allows_regex = False
+            prev_non_ws = src[i - 1]
+            continue
+        if ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            if template_expr_depths and brace_depth == template_expr_depths[-1]:
+                template_expr_depths.pop()
+                out.append(ch)
+                i += 1
+                in_template = True
+                read_template()
+                continue
+            brace_depth -= 1
+        out.append(ch)
+        i += 1
+        if not ch.isspace():
+            prev_non_ws = ch
+            prev_allows_regex = ch in _JS_REGEX_PREV_CHARS
+    return "".join(out)
+
+
+def check_web_shaders_exemptions(root):
+    """Verify web-shaders-metal neither reads, serves, nor references exempted web JS files."""
+    errors = []
+    # Self-check comment stripping handles block comments, trailing comments, inline comments, regexes, and templates.
+    for sample, token, want_present in (
+        ("/* pion_host_bridge */ const ok = 1;", "pion_host_bridge", False),
+        ("const ok = 1; // pion_wasm_rt_web", "pion_wasm_rt_web", False),
+        ("const x = 'pion_host_bridge'; // trailing comment", "pion_host_bridge", True),
+        ("const x = 'a' /* note */ + 'pion_wasm_rt_web';", "pion_wasm_rt_web", True),
+        ("const r = /\\/\\//; import('./pion_host_bridge.mjs');", "pion_host_bridge", True),
+        ("const t = `${/* pion_host_bridge */ 'ok'} ${'pion_wasm_rt_web'}`;", "pion_host_bridge", False),
+        ("const t = `${/* pion_host_bridge */ 'ok'} ${'pion_wasm_rt_web'}`;", "pion_wasm_rt_web", True),
+    ):
+        stripped = strip_js_comments(sample)
+        if (token in stripped) != want_present:
+            errors.append(f"strip_js_comments mismatch for {sample!r}: {token!r} -> {token in stripped}")
+
+    for rel in ("scripts/check-web-shaders.mjs", "web/host.js", "web/host_webgpu.js"):
+        raw = (root / rel).read_text(encoding="utf-8")
+        try:
+            code = strip_js_comments(raw)
+        except ValueError as exc:
+            errors.append(f"strip_js_comments failed on {rel}: {exc}")
+            continue
+        for lineno, line in enumerate(code.splitlines(), 1):
+            for token in ("pion_host_bridge", "pion_wasm_rt_web"):
+                if token in line:
+                    errors.append(f"{rel}:{lineno} mentions {token} (cannot exempt from web_shaders)")
+        if rel == "scripts/check-web-shaders.mjs":
+            allowed_web_files = {"host.js", "host_webgpu.js"}
+            found_web_files = set()
+            for m in re.finditer(r"path\.(?:join|resolve)\(\s*REPO_ROOT\s*,\s*([^)]*)\)", code):
+                args = m.group(1)
+                pair = re.fullmatch(r"""(['"])web\1\s*,\s*(['"])([^'"]+)\2""", args.strip())
+                single = re.fullmatch(r"""(['"])web/([^'"]+)\1""", args.strip())
+                if pair:
+                    target = pair.group(3)
+                elif single:
+                    target = single.group(2)
+                else:
+                    errors.append(f"{rel}: non-allowlisted REPO_ROOT path expression: {m.group(0)}")
+                    continue
+                if target not in allowed_web_files:
+                    errors.append(f"{rel}: unexpected web path {target!r} (allowed: {sorted(allowed_web_files)})")
+                else:
+                    found_web_files.add(target)
+            if found_web_files != allowed_web_files:
+                errors.append(f"{rel}: expected web paths {sorted(allowed_web_files)}, found {sorted(found_web_files)}")
+
+            srv_idx = code.find("http.createServer(")
+            if srv_idx < 0:
+                errors.append(f"{rel}: could not locate http.createServer(")
+            else:
+                srv_block = code[srv_idx:srv_idx + 4000]
+                allowed_get_routes = {"/", "/index.html", "/compact-check", "/host-check", "/host.js", "/host_webgpu.js"}
+                found_get_routes = set()
+                for m in re.finditer(r"""req\.method\s*===?\s*(['"])GET\1[^\{]*""", srv_block):
+                    cond = m.group(0)
+                    if re.search(r"reqPath\.", cond):
+                        errors.append(f"{rel}: dynamic reqPath matcher in GET route: {cond.strip()}")
+                    for rm in re.finditer(r"""reqPath\s*===?\s*(['"])(/[^'"]*)\1""", cond):
+                        route = rm.group(2)
+                        if route not in allowed_get_routes:
+                            errors.append(f"{rel}: unexpected GET static route {route!r}")
+                        else:
+                            found_get_routes.add(route)
+                if not {"/host.js", "/host_webgpu.js"}.issubset(found_get_routes):
+                    errors.append(f"{rel}: missing expected GET routes, found {sorted(found_get_routes)}")
+                for m in re.finditer(r"""reqPath\s*===?\s*(['"])(/[^'"]*)\1""", srv_block):
+                    route = m.group(2)
+                    if route not in allowed_get_routes and route != "/result":
+                        errors.append(f"{rel}: unexpected HTTP route {route!r} in server handler")
+    return errors
 
 
 def main(argv):
@@ -410,6 +648,7 @@ def main(argv):
             expected = APPLE_HASH_INPUTS + tuple("!" + p for p in APPLE_HASH_EXCLUDES)
             if checks["workflow_hash_patterns"](root, "macos-native", "NATIVE_HASH") != expected:
                 bad.append("ci.yml macos-native NATIVE_HASH differs from Apple hash inputs")
+            bad += check_web_shaders_exemptions(root)
         for p in (*WINDOWS_TESTS, WINDOWS_DEVICE):
             if needs_macos(p) or any(scopes([p]).values()):
                 bad.append(f"Windows-only input triggers macOS: {p}")
