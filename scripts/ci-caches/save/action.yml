@@ -1,0 +1,17 @@
+name: Save a cache within a time
+description: >-
+  Runs actions/cache/save, cut off after `seconds`. A cache not saved by then fails this step alone: give it
+  `continue-on-error: true`, and the job goes on.
+inputs:
+  path:
+    description: As actions/cache/save's
+    required: true
+  key:
+    description: As actions/cache/save's
+    required: true
+  seconds:
+    description: How long the save may take
+    required: true
+runs:
+  using: node24
+  main: index.js
