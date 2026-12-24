@@ -342,8 +342,8 @@ test "atlas pages: default Tester host draws a frame needing more than 1 and few
   t.frame()
   let c = g()
   c.ninst = 0
-  let saved_short = text_cache.short
-  text_cache.short = false
+  let saved_short = paint_faults.v.short
+  paint_faults.v.short = false
   for i in 0..<20 {
     let h = 280.0 + i.to_double()
     let pts = [0.0, 0.0, 300.0, 0.0, 0.0, h]
@@ -356,11 +356,11 @@ test "atlas pages: default Tester host draws a frame needing more than 1 and few
       shape_quads += 1
     }
   }
-  let shorted = text_cache.short
-  text_cache.short = saved_short
+  let shorted = paint_faults.v.short
+  paint_faults.v.short = saved_short
   let (pages, _) = t.atlas_pages()
   t.dispose()
   debug_assert(drawn == 20 && shape_quads == 20, "all 20 shapes drawn: drawn=\{drawn} quads=\{shape_quads}")
-  debug_assert(!shorted, "default 8-page host must not set text_cache.short")
+  debug_assert(!shorted, "default 8-page host must not set paint_faults.v.short")
   debug_assert(pages > 1 && pages < 8, "expected >1 and <8 pages, got \{pages}")
 }

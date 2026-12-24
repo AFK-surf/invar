@@ -456,6 +456,7 @@ pub struct Ctx {
   mut tells : Array[(Int, () -> Unit)]
   mut told : Array[(Int, () -> Unit)]
   shots : collections::OrderedMap[Int, Shot]
+  shots_ready : Array[ShotDelivery]
   mut shot_scale : Double
   mut layer_cur : Int
   mut stack_cur : Int
@@ -725,6 +726,7 @@ fn Ctx::new() -> Ctx {
     tells: [],
     told: [],
     shots: collections::ordered_map_new(),
+    shots_ready: [],
     shot_scale: 0.0,
     layer_cur: 0,
     stack_cur: -1,

@@ -1,0 +1,2086 @@
+import "hostapi"
+import "signals"
+import "view"
+
+fn ssw_install_png_mock() -> Unit {
+  let h = hostapi::host()
+  h.drawn_pixels_of = fn(inst, count, r, g, b, sc, w, hh, out) {
+    // Deterministic instance- and live-atlas-sensitive rasterizer (rejects stale UVs).
+    let br = (r * 255.0).round().to_int()
+    let bg = (g * 255.0).round().to_int()
+    let bb = (b * 255.0).round().to_int()
+    let mut i = 0
+    while i + 3 < out.length() {
+      out[i] = br.to_byte()
+      out[i + 1] = bg.to_byte()
+      out[i + 2] = bb.to_byte()
+      out[i + 3] = 0xFF as Byte
+      i += 4
+    }
+    for k in 0..<count {
+      let base = k * inst_size
+      let kind = inst[base + 5]
+      if kind == 12.0f {
+        continue
+      }
+      let ix = (inst[base] * sc.to_float()).round().to_int()
+      let iy = (inst[base + 1] * sc.to_float()).round().to_int()
+      let iw = (inst[base + 2] * sc.to_float()).round().to_int()
+      let ih = (inst[base + 3] * sc.to_float()).round().to_int()
+      let mut cr = (inst[base + 8] * 255.0f).round().to_int()
+      let mut cg = (inst[base + 9] * 255.0f).round().to_int()
+      let mut cb = (inst[base + 10] * 255.0f).round().to_int()
+      if kind == 1.0f || kind == 3.0f || kind == 11.0f {
+        let u = inst[base + 12].to_double()
+        let v = inst[base + 13].to_double()
+        let mut live_key = 0
+        let mut found = false
+        text_cache.glyphs.each(fn(gk, gl) {
+          if !found && gl.plot >= 0 && (gl.u - u).abs() < 0.01 && (gl.v - v).abs() < 0.01 {
+            found = true
+            live_key = gk & glyph_key_mask
+          }
+        })
+        if !found {
+          // Encode stale/missing atlas slot loudly as magenta.
+          cr = 255
+          cg = 0
+          cb = 255
+        } else {
+          cr = (cr ^ (live_key & 0xFF)) & 0xFF
+          cg = (cg ^ ((live_key >> 8) & 0xFF)) & 0xFF
+          cb = (cb ^ ((sc * 100.0).round().to_int() & 0xFF)) & 0xFF
+        }
+      }
+      let x0 = if ix < 0 { 0 } else { ix }
+      let y0 = if iy < 0 { 0 } else { iy }
+      let x1 = if ix + iw > w { w } else { ix + iw }
+      let y1 = if iy + ih > hh { hh } else { iy + ih }
+      for py in y0..<y1 {
+        for px in x0..<x1 {
+          let o = (py * w + px) * 4
+          if o + 3 < out.length() {
+            out[o] = cr.to_byte()
+            out[o + 1] = cg.to_byte()
+            out[o + 2] = cb.to_byte()
+            out[o + 3] = 0xFF as Byte
+          }
+        }
+      }
+    }
+    true
+  }
+}
+
+fn ssw_scene_sig(sc : Scene) -> Array[String] {
+  shot_drawn_of(sc.inst, sc.ninst, 0.0, 0.0)
+}
+
+fn ssw_ints(a : Array[Int]) -> String {
+  collections::arr_map(a, fn(v) { v.to_string() }).join(",")
+}
+
+fn ssw_run_scale_batch(scales : Array[Double]) -> (Int, Int, Array[Int], Array[Int], Bool, Bool, Bool, Int) {
+  let keys = []
+  for i in 0..<scales.length() {
+    keys.push("shot-\{i}")
+  }
+  let cbs = Array::make(scales.length(), 0)
+  let ok_cbs = Array::make(scales.length(), 0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("Window")
+      for i in 0..<scales.length() {
+        let p = paginate([Block::Para("ABC")], 200.0, 120.0)
+        c.shot(keys[i], 200.0, fn() {
+          let _ = c.page(p, 0)
+        })
+      }
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  ssw_install_png_mock()
+  t.frame()
+  let before_win = ssw_scene_sig(t.scene())
+  let resets_before = text_cache.forget_gen
+
+  let c = g()
+  for i in 0..<scales.length() {
+    let idx = i
+    c.take_shot(
+      keys[i],
+      fn(png : Option[Bytes]) {
+        cbs[idx] += 1
+        if png is Some(_) {
+          ok_cbs[idx] += 1
+        }
+      },
+      scale=scales[i],
+    )
+  }
+
+  t.record_host()
+  let mut frames_drawn = 0
+  let mut guard_steps = 0
+  while (!g().shots.is_empty() || !t.at_rest()) && guard_steps < 20 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+    frames_drawn += t.host_frames().length()
+  }
+  // One more quiet host tick after settling must draw zero frames.
+  t.run_as_host(16.0, skip_unasked=true)
+  let extra_frames = t.host_frames().length()
+
+  let after_win = ssw_scene_sig(t.scene())
+  let same_win = before_win == after_win
+  let rested = t.at_rest() && extra_frames == 0 && g().shots.is_empty()
+  let clean_text = !paint_faults.v.short && !paint_faults.v.too_much && paint_faults.v.started_over == -1 && !paint_faults.v.scale_overflow && !glyphs_short_owed()
+  let counts = []
+  for sd in t.shot_drawn() {
+    counts.push(sd.1.length())
+  }
+  let resets = text_cache.forget_gen - resets_before
+  t.dispose()
+  debug_assert(clean_text, "shots must not pollute window text_cache short/too_much/scale_overflow state")
+  (frames_drawn, resets, counts, cbs, ok_cbs == Array::make(scales.length(), 1), same_win, rested, extra_frames)
+}
+
+test "shot_scale_and_wait: 9 distinct scales on 1x window deliver all 9 with 3 glyphs each and rest" {
+  let scales = [1.125, 1.25, 1.375, 1.5, 1.625, 1.75, 1.875, 2.0, 2.125]
+  let (frames, resets, counts, cbs, all_ok, same_win, rested, extra) = ssw_run_scale_batch(scales)
+  let want_counts = Array::make(9, 3)
+  let want_cbs = Array::make(9, 1)
+  debug_assert(counts == want_counts, "expected 9 shots with 3 glyphs each, got \{ssw_ints(counts)}")
+  debug_assert(cbs == want_cbs && all_ok, "expected each shot callback once with Some, got cbs=\{ssw_ints(cbs)} all_ok=\{all_ok}")
+  debug_assert(rested && extra == 0, "expected host to stop requesting frames, rested=\{rested} extra=\{extra}")
+  debug_assert(frames == 2 && resets == 2, "expected 1 shot frame + 1 cleanup frame and 2 atlas clears (shot 8 + window): frames=\{frames} resets=\{resets}")
+  debug_assert(same_win, "window instances after shots must match pre-shot frame")
+}
+
+test "shot_scale_and_wait: 3 and 7 distinct scales finish in one shot frame with zero atlas resets" {
+  let s3 = [1.125, 1.25, 1.375]
+  let (f3, r3, c3, cb3, ok3, sw3, rest3, _) = ssw_run_scale_batch(s3)
+  debug_assert(c3 == [3, 3, 3] && cb3 == [1, 1, 1] && ok3 && sw3 && rest3, "3-scale control failed: c=\{ssw_ints(c3)} cb=\{ssw_ints(cb3)} ok=\{ok3} sw=\{sw3} rest=\{rest3}")
+  debug_assert(f3 == 2 && r3 == 0, "3-scale control must take 1 shot frame + 1 cleanup frame with 0 resets: f=\{f3} r=\{r3}")
+
+  let s7 = [1.125, 1.25, 1.375, 1.5, 1.625, 1.75, 1.875]
+  let (f7, r7, c7, cb7, ok7, sw7, rest7, _) = ssw_run_scale_batch(s7)
+  debug_assert(c7 == Array::make(7, 3) && cb7 == Array::make(7, 1) && ok7 && sw7 && rest7, "7-scale control failed: c=\{ssw_ints(c7)} cb=\{ssw_ints(cb7)} ok=\{ok7} sw=\{sw7} rest=\{rest7}")
+  debug_assert(f7 == 2 && r7 == 0, "7-scale control must take 1 shot frame + 1 cleanup frame with 0 resets: f=\{f7} r=\{r7}")
+}
+
+test "shot_scale_and_wait: 8 distinct scales on 1x window finish atomically with bounded resets and rest" {
+  let s8 = [1.125, 1.25, 1.375, 1.5, 1.625, 1.75, 1.875, 2.0]
+  let (f8, r8, c8, cb8, ok8, sw8, rest8, _) = ssw_run_scale_batch(s8)
+  debug_assert(c8 == Array::make(8, 3) && cb8 == Array::make(8, 1) && ok8 && sw8 && rest8, "8-scale control failed: c=\{ssw_ints(c8)} cb=\{ssw_ints(cb8)} ok=\{ok8} sw=\{sw8} rest=\{rest8}")
+  debug_assert(f8 == 2 && r8 == 2, "8-scale on 1x window (9 total scales) must take 1 shot frame + 1 cleanup frame with 2 clears (shot 8 + window): f=\{f8} r=\{r8}")
+}
+
+test "shot_scale_and_wait: 9 shots waiting on image decode survive until decode finishes" {
+  let n = 9
+  let keys = []
+  for i in 0..<n {
+    keys.push("img-\{i}")
+  }
+  let cbs = Array::make(n, 0)
+  let ok_cbs = Array::make(n, 0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("Window")
+      for i in 0..<n {
+        let p = paginate([Block::Para("ABC")], 200.0, 120.0)
+        c.shot(keys[i], 200.0, fn() {
+          let _ = c.image("https://example.com/wait.png", w=Size::Px(20.0), h=Size::Px(20.0))
+          let _ = c.page(p, 0)
+        })
+      }
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+    finish=false,
+  )
+  t.add_image("https://example.com/wait.png", 20, 20)
+  ssw_install_png_mock()
+  t.frame()
+  let c = g()
+  for i in 0..<n {
+    let idx = i
+    c.take_shot(
+      keys[i],
+      fn(png : Option[Bytes]) {
+        cbs[idx] += 1
+        if png is Some(_) {
+          ok_cbs[idx] += 1
+        }
+      },
+      scale=1.125 + i.to_double() * 0.125,
+    )
+  }
+  // Frame 1 (builds & starts decode), frame 2, frame 3 while decode is still pending.
+  t.run_as_host(16.0, skip_unasked=false)
+  t.run_as_host(16.0, skip_unasked=false)
+  t.run_as_host(16.0, skip_unasked=false)
+  let alive_at_f3 = g().shots.length()
+  let cbs_at_f3 = cbs.copy()
+  // Finish the image decode and let shots complete.
+  t.finish_all()
+  let mut guard_steps = 0
+  while (!g().shots.is_empty() || !t.at_rest()) && guard_steps < 20 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  let counts = []
+  for sd in t.shot_drawn() {
+    counts.push(sd.1.length())
+  }
+  let rested = t.at_rest()
+  t.dispose()
+  debug_assert(alive_at_f3 == n && cbs_at_f3 == Array::make(n, 0), "all 9 waiting shots must survive frame 3: alive=\{alive_at_f3} cbs=\{ssw_ints(cbs_at_f3)}")
+  debug_assert(counts.length() == n, "all 9 shots must reach shot_watch after decode: got \{counts.length()} (\{ssw_ints(counts)})")
+  debug_assert(cbs == Array::make(n, 1) && ok_cbs == Array::make(n, 1), "each waiting shot callback once with Some: cbs=\{ssw_ints(cbs)} ok=\{ssw_ints(ok_cbs)}")
+  debug_assert(rested, "must rest after waiting shots finish")
+}
+
+test "shot_scale_and_wait: atlas page full defers shot and delivers whole on retry" {
+  let cbs = [0, 0]
+  let oks = [0, 0]
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("W")
+      c.shot("s1", 200.0, fn() {
+        let _ = c.text("A")
+      })
+      c.shot("s2", 200.0, fn() {
+        let _ = c.text("B")
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.atlas_pages_most(1)
+  hostapi::host().atlas_size = fn(_) { 12 }
+  reset_glyph_atlas()
+  ssw_install_png_mock()
+  t.frame()
+  let before_win = ssw_scene_sig(t.scene())
+  let c = g()
+  c.take_shot("s1", fn(png) {
+    cbs[0] += 1
+    if png is Some(_) { oks[0] += 1 }
+  })
+  c.take_shot("s2", fn(png) {
+    cbs[1] += 1
+    if png is Some(_) { oks[1] += 1 }
+  })
+  let mut frames = 0
+  t.record_host()
+  let mut guard_steps = 0
+  while (!g().shots.is_empty() || !t.at_rest()) && guard_steps < 12 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+    frames += t.host_frames().length()
+  }
+  let counts = []
+  for sd in t.shot_drawn() {
+    counts.push(sd.1.length())
+  }
+  let after_win = ssw_scene_sig(t.scene())
+  let rested = t.at_rest()
+  t.dispose()
+  debug_assert(counts == [1, 1], "both shots must draw their glyph after atlas retry: got \{ssw_ints(counts)}")
+  debug_assert(cbs == [1, 1] && oks == [1, 1], "each shot callback once with Some: cbs=\{ssw_ints(cbs)} oks=\{ssw_ints(oks)}")
+  debug_assert(frames <= 4 && rested && before_win == after_win, "bounded frames=\{frames} rested=\{rested} same_win=\{before_win == after_win}")
+}
+
+test "shot_scale_and_wait: single shot that cannot fit even on a fresh atlas fails once with None" {
+  let cbs = signals::ref_new(0)
+  let nones = signals::ref_new(0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("W")
+      c.shot("too-big", 200.0, fn() {
+        let _ = c.text("AB")
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.atlas_pages_most(1)
+  hostapi::host().atlas_size = fn(_) { 12 }
+  reset_glyph_atlas()
+  ssw_install_png_mock()
+  t.frame()
+  g().take_shot("too-big", fn(png) {
+    cbs.v += 1
+    if png is Option::None {
+      nones.v += 1
+    }
+  })
+  t.record_host()
+  let mut frames = 0
+  let mut guard_steps = 0
+  while (!g().shots.is_empty() || !t.at_rest()) && guard_steps < 12 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+    frames += t.host_frames().length()
+  }
+  let watched = t.shot_drawn().length()
+  let rested = t.at_rest()
+  t.dispose()
+  debug_assert(cbs.v == 1 && nones.v == 1, "single un-fittable shot must fail once with None: cbs=\{cbs.v} nones=\{nones.v}")
+  debug_assert(watched == 0, "failed shot must not appear in shot_watch: \{watched}")
+  debug_assert(frames <= 4 && rested, "must stop retrying: frames=\{frames} rested=\{rested}")
+}
+
+test "shot_scale_and_wait: single shot needing more than 8 scales fails once with None" {
+  let cbs = signals::ref_new(0)
+  let nones = signals::ref_new(0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("W")
+      c.shot("nine-scales", 200.0, fn() {
+        let _ = c.text("A")
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  ssw_install_png_mock()
+  t.frame()
+  let mut base_k = -1
+  text_cache.glyphs.each(fn(k, _g) {
+    if base_k < 0 && k >= 0 {
+      base_k = k & 0x0FFFFFFF
+    }
+  })
+  debug_assert(base_k >= 0, "base glyph discovered")
+  let h = hostapi::host()
+  let prev_glyph = h.glyph
+  h.glyph = fn(key : Int, out : FixedArray[Double]) {
+    if shooting.v {
+      // Request 9 distinct scales during one shot paint so even a freshly cleared atlas overflows.
+      for i in 0..<9 {
+        let _ = glyph_scale_slot_try(1.0 + i.to_double() * 0.25)
+      }
+    }
+    prev_glyph(key, out)
+  }
+  g().take_shot("nine-scales", fn(png) {
+    cbs.v += 1
+    if png is Option::None {
+      nones.v += 1
+    }
+  })
+  t.record_host()
+  let mut frames = 0
+  let mut guard_steps = 0
+  while (!g().shots.is_empty() || !t.at_rest()) && guard_steps < 12 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+    frames += t.host_frames().length()
+  }
+  h.glyph = prev_glyph
+  let watched = t.shot_drawn().length()
+  let rested = t.at_rest()
+  t.dispose()
+  debug_assert(cbs.v == 1 && nones.v == 1, "single >8-scale shot must fail once with None: cbs=\{cbs.v} nones=\{nones.v}")
+  debug_assert(watched == 0, "failed shot must not appear in shot_watch: \{watched}")
+  debug_assert(frames <= 4 && rested, "must stop retrying: frames=\{frames} rested=\{rested}")
+}
+
+test "shot_scale_and_wait: failed image decode delivers shot once without hanging" {
+  let cbs = signals::ref_new(0)
+  let oks = signals::ref_new(0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("Window")
+      c.shot("fail-img", 200.0, fn() {
+        let _ = c.image("https://example.com/bad.png", w=Size::Px(20.0), h=Size::Px(20.0))
+        let _ = c.text("ABC")
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+    finish=false,
+  )
+  t.add_image("https://example.com/bad.png", 20, 20)
+  ssw_install_png_mock()
+  t.frame()
+  g().take_shot("fail-img", fn(png) {
+    cbs.v += 1
+    if png is Some(_) {
+      oks.v += 1
+    }
+  })
+  t.run_as_host(16.0, skip_unasked=false)
+  debug_assert(g().shots.length() == 1 && cbs.v == 0, "waits while image is decoding")
+  let img_id = t.fake.image_ids
+  t.finish(1, img_id, ok=false)
+  let mut guard_steps = 0
+  while (!g().shots.is_empty() || !t.at_rest()) && guard_steps < 12 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  let watched = t.shot_drawn().length()
+  let rested = t.at_rest()
+  t.dispose()
+  debug_assert(watched == 1 && cbs.v == 1 && oks.v == 1 && rested, "decode failure must deliver once: watched=\{watched} cbs=\{cbs.v} oks=\{oks.v} rested=\{rested}")
+}
+
+test "shot_scale_and_wait: removing shot node or closing window while waiting calls done(None) once" {
+  // 1. Node removed while waiting for image decode.
+  let keep = signals::signal(true)
+  let cbs1 = signals::ref_new(0)
+  let nones1 = signals::ref_new(0)
+  let t1 = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("Window")
+      if keep.get() {
+        c.shot("vanish", 200.0, fn() {
+          let _ = c.image("https://example.com/slow.png", w=Size::Px(20.0), h=Size::Px(20.0))
+          let _ = c.text("ABC")
+        })
+      }
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+    finish=false,
+  )
+  t1.add_image("https://example.com/slow.png", 20, 20)
+  ssw_install_png_mock()
+  t1.frame()
+  g().take_shot("vanish", fn(png) {
+    cbs1.v += 1
+    if png is Option::None {
+      nones1.v += 1
+    }
+  })
+  t1.run_as_host(16.0, skip_unasked=false)
+  debug_assert(g().shots.length() == 1 && cbs1.v == 0, "shot waits before node removal")
+  keep.set(false)
+  t1.run_as_host(16.0, skip_unasked=true)
+  let watched1 = t1.shot_drawn().length()
+  let left1 = g().shots.length()
+  t1.dispose()
+  debug_assert(cbs1.v == 1 && nones1.v == 1 && watched1 == 0 && left1 == 0, "removed shot must call done(None) once: cbs=\{cbs1.v} nones=\{nones1.v} watched=\{watched1} left=\{left1}")
+
+  // 2. Closing a secondary window while waiting calls done(None) once.
+  let cbs2 = signals::ref_new(0)
+  let nones2 = signals::ref_new(0)
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.words(view::Live::Is("main"))
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = root.words(view::Live::Is("side"))
+    }
+  })
+  t2.add_image("https://example.com/side.png", 20, 20)
+  ssw_install_png_mock()
+  t2.draw()
+  let wid = window_open_here("side")
+  debug_assert(wid > 0, "opened secondary window")
+  as_window(wid, fn() {
+    take_picture(
+      "side-pic",
+      120.0,
+      fn(b : view::View) {
+        let _ = b.image(view::Live::Is(Some(("https://example.com/side.png", "", 0)))).width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(40.0)))
+      },
+      fn(png) {
+        cbs2.v += 1
+        if png is Option::None {
+          nones2.v += 1
+        }
+      },
+    )
+  })
+  window_close_here(wid)
+  t2.dispose()
+  debug_assert(cbs2.v == 1 && nones2.v == 1, "closing window must call done(None) once: cbs=\{cbs2.v} nones=\{nones2.v}")
+}
+
+test "shot_scale_and_wait: idle window with no shots stays silent with zero atlas resets" {
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("Resting")
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.frame()
+  let fgen0 = text_cache.forget_gen
+  t.record_host()
+  for _ in 0..<5 {
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  let drawn = t.host_frames().length()
+  let resets = text_cache.forget_gen - fgen0
+  let rested = t.at_rest()
+  t.dispose()
+  debug_assert(drawn == 0 && resets == 0 && rested, "no-shot window must stay completely idle: drawn=\{drawn} resets=\{resets} rested=\{rested}")
+}
+
+test "shot_scale_and_wait: 9+ scales waiting on image that never decodes deliver at timeout and rest" {
+  let n = 9
+  let keys = []
+  for i in 0..<n {
+    keys.push("never-\{i}")
+  }
+  let cbs = Array::make(n, 0)
+  let ok_cbs = Array::make(n, 0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("Window")
+      for i in 0..<n {
+        let p = paginate([Block::Para("ABC")], 200.0, 120.0)
+        c.shot(keys[i], 200.0, fn() {
+          let _ = c.image("https://example.com/never.png", w=Size::Px(20.0), h=Size::Px(20.0))
+          let _ = c.page(p, 0)
+        })
+      }
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+    finish=false,
+  )
+  t.add_image("https://example.com/never.png", 20, 20)
+  ssw_install_png_mock()
+  t.frame()
+  let before_win = ssw_scene_sig(t.scene())
+  let c = g()
+  for i in 0..<n {
+    let idx = i
+    c.take_shot(
+      keys[i],
+      fn(png : Option[Bytes]) {
+        cbs[idx] += 1
+        if png is Some(_) {
+          ok_cbs[idx] += 1
+        }
+      },
+      scale=1.125 + i.to_double() * 0.125,
+    )
+  }
+  // Frame 1 + initial retry frame 2 settle all 9 onto the waiting state.
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  let fgen_settled = text_cache.forget_gen
+  t.record_host()
+  // Next 5 ticks while still before shot_wait_most must not keep resetting or requesting frames.
+  let mut wait_frames = 0
+  for _ in 0..<5 {
+    t.run_as_host(16.0, skip_unasked=true)
+    wait_frames += t.host_frames().length()
+  }
+  let wait_resets = text_cache.forget_gen - fgen_settled
+  let alive_waiting = g().shots.length()
+  let cbs_waiting = cbs.copy()
+  // Advance to shot_wait_most: all 9 must deliver once with 3 glyphs each (clean atlas) and rest.
+  t.run_as_host(shot_wait_most, skip_unasked=true)
+  let mut guard_steps = 0
+  while (!g().shots.is_empty() || !t.at_rest()) && guard_steps < 10 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  t.host_frames() |> ignore
+  t.run_as_host(16.0, skip_unasked=true)
+  let extra_frames = t.host_frames().length()
+  let after_win = ssw_scene_sig(t.scene())
+  let counts = []
+  for sd in t.shot_drawn() {
+    counts.push(sd.1.length())
+  }
+  let c_end = g()
+  let shot_settled = c_end.frame_by is Option::None && !c_end.motion_left && !c_end.wants_frame && !paint_left() && c_end.shots.is_empty()
+  let why_not = c_end.rest_why()
+  t.dispose()
+  debug_assert(
+    wait_frames == 0 && wait_resets == 0 && alive_waiting == n && cbs_waiting == Array::make(n, 0),
+    "waiting >8-scale shots must not redraw or reset every frame: wait_frames=\{wait_frames} wait_resets=\{wait_resets} alive=\{alive_waiting} cbs=\{ssw_ints(cbs_waiting)}",
+  )
+  debug_assert(
+    counts == Array::make(n, 4) && cbs == Array::make(n, 1) && ok_cbs == Array::make(n, 1),
+    "timeout must deliver all 9 shots with 4 instances (3 glyphs + 1 image) once: counts=\{ssw_ints(counts)} cbs=\{ssw_ints(cbs)} ok=\{ssw_ints(ok_cbs)}",
+  )
+  debug_assert(shot_settled && extra_frames == 0 && before_win == after_win && why_not.starts_with("awaiting image"), "must stop requesting frames with only the unfinished mock image left: settled=\{shot_settled} why='\{why_not}' extra=\{extra_frames} same_win=\{before_win == after_win}")
+}
+
+test "shot_scale_and_wait: window 120Hz animation during shot wait does not reset atlas per frame" {
+  let n = 9
+  let keys = []
+  for i in 0..<n {
+    keys.push("anim-\{i}")
+  }
+  let cbs = Array::make(n, 0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let u = (c.now() * 0.002) % 2.0
+      let ph = if u <= 1.0 { u } else { 2.0 - u }
+      c.box(style=style(w=Fixed(40.0 + ph * 20.0), h=Fixed(40.0), bg=Color::Card), fn() { () }) |> ignore
+      let _ = c.text("Window")
+      for i in 0..<n {
+        let p = paginate([Block::Para("ABC")], 200.0, 120.0)
+        c.shot(keys[i], 200.0, fn() {
+          let _ = c.image("https://example.com/never-anim.png", w=Size::Px(20.0), h=Size::Px(20.0))
+          let _ = c.page(p, 0)
+        })
+      }
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+    finish=false,
+  )
+  t.add_image("https://example.com/never-anim.png", 20, 20)
+  ssw_install_png_mock()
+  t.frame()
+  let c = g()
+  for i in 0..<n {
+    let idx = i
+    c.take_shot(
+      keys[i],
+      fn(_png) { cbs[idx] += 1 },
+      scale=1.125 + i.to_double() * 0.125,
+    )
+  }
+  // Settle initial frame + retry frame.
+  t.run_as_host(8.0, skip_unasked=false)
+  t.run_as_host(8.0, skip_unasked=false)
+  let fgen_settled = text_cache.forget_gen
+  // 30 frames at ~120Hz (8ms) while image still never arrives.
+  for _ in 0..<30 {
+    t.run_as_host(8.0, skip_unasked=false)
+  }
+  let resets_during_anim = text_cache.forget_gen - fgen_settled
+  let alive_during_anim = g().shots.length()
+  let cbs_during_anim = cbs.copy()
+  // Advance past timeout and let all 9 deliver once.
+  t.run_as_host(shot_wait_most, skip_unasked=false)
+  let mut guard_steps = 0
+  while !g().shots.is_empty() && guard_steps < 10 {
+    guard_steps += 1
+    t.run_as_host(8.0, skip_unasked=false)
+  }
+  let counts = []
+  for sd in t.shot_drawn() {
+    counts.push(sd.1.length())
+  }
+  t.dispose()
+  debug_assert(
+    resets_during_anim == 0 && alive_during_anim == n && cbs_during_anim == Array::make(n, 0),
+    "atlas resets must not grow with animation frames: resets=\{resets_during_anim} alive=\{alive_during_anim} cbs=\{ssw_ints(cbs_during_anim)}",
+  )
+  debug_assert(
+    counts == Array::make(n, 4) && cbs == Array::make(n, 1),
+    "timeout during animation must deliver all 9 shots (3 glyphs + 1 image) once: counts=\{ssw_ints(counts)} cbs=\{ssw_ints(cbs)}",
+  )
+}
+
+test "shot_scale_and_wait: second window looks-only frame stays exact after first window shot retry" {
+  let scales = [1.125, 1.25, 1.375, 1.5, 1.625, 1.75, 1.875, 2.0, 2.125]
+  let side_alpha = signals::signal(1.0)
+  let cbs = Array::make(scales.length(), 0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("MainWin")
+      for i in 0..<scales.length() {
+        let p = paginate([Block::Para("ABC")], 200.0, 120.0)
+        c.shot("win0-shot-\{i}", 200.0, fn() {
+          let _ = c.page(p, 0)
+        })
+      }
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+    windows_beside=true,
+  )
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(60.0))).alpha(view::Live::By(fn() { side_alpha.get() })).words(view::Live::Is("SecondWin"))
+      })
+    }
+  })
+  ssw_install_png_mock()
+  t.draw()
+  let wid2 = window_open_here("side")
+  debug_assert(wid2 > 0, "secondary window opened")
+  // Warm and rest window 2 so it caches its glyph atlas UVs.
+  let side_warm = signals::ref_new(0)
+  t.in_window(wid2, fn() {
+    t.frame()
+    let sc = view_scene_last()
+    side_warm.v = sc.ninst
+  })
+  debug_assert(side_warm.v > 0, "window 2 drew instances")
+  // Trigger a 9-shot scale retry in window 0 (clears shared atlas and bumps glyph_moves).
+  let fgen_before = text_cache.forget_gen
+  let moves_before = glyph_moves.v
+  let c0 = g()
+  for i in 0..<scales.length() {
+    let idx = i
+    c0.take_shot("win0-shot-\{i}", fn(_png) { cbs[idx] += 1 }, scale=scales[i])
+  }
+  let mut guard_steps = 0
+  while !c0.shots.is_empty() && guard_steps < 12 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  let fgen_after_retry = text_cache.forget_gen
+  let moves_after_retry = glyph_moves.v
+  // Now trigger a look-only change (alpha) in window 2 with check_looks(true) so it compares against a cold redraw,
+  // and verify emitted glyph UVs match a fresh paint of window 2.
+  let prod_uvs = []
+  let ref_uvs = []
+  let side_painted_why = signals::ref_new("")
+  t.check_looks(true)
+  side_alpha.set(0.6)
+  t.in_window(wid2, fn() {
+    t.frame(ms=16.0)
+    side_painted_why.v = painted_why.v
+    let p = view_scene_last()
+    for i in 0..<p.ninst {
+      let b = i * inst_size
+      if p.inst[b + 5] == 1.0f {
+        prod_uvs.push((p.inst[b + 12].to_double(), p.inst[b + 13].to_double()))
+      }
+    }
+    paint_watch_of().touch()
+    t.frame(ms=16.0)
+    let r = view_scene_last()
+    for i in 0..<r.ninst {
+      let b = i * inst_size
+      if r.inst[b + 5] == 1.0f {
+        ref_uvs.push((r.inst[b + 12].to_double(), r.inst[b + 13].to_double()))
+      }
+    }
+  })
+  window_close_here(wid2)
+  t.dispose()
+  debug_assert(fgen_after_retry > fgen_before && moves_after_retry > moves_before, "window 0 retry must reset shared atlas and bump glyph_moves")
+  debug_assert(cbs == Array::make(scales.length(), 1), "window 0 shots all delivered once: \{ssw_ints(cbs)}")
+  debug_assert(prod_uvs.length() > 0 && prod_uvs == ref_uvs, "window 2 looks-only frame must match cold redraw UVs: prod_n=\{prod_uvs.length()} ref_n=\{ref_uvs.length()} why='\{side_painted_why.v}'")
+}
+
+test "shot_scale_and_wait: unstable read_back_moved defers capture cleanly and times out without stale atlas pixels" {
+  // 1. Temporary read_back_moved defers shot until layout stabilizes, then captures matching a cold render.
+  let poke = signals::ref_new(true)
+  let got_png : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let cbs = signals::ref_new(0)
+  let cold_png : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("DifferentWindowGlyphs")
+      let p = paginate([Block::Para("XYZ")], 200.0, 120.0)
+      c.shot("moved-shot", 200.0, fn() {
+        if poke.v {
+          c.read_changed("layout moving")
+        }
+        let _ = c.page(p, 0)
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  ssw_install_png_mock()
+  t.frame()
+  // Baseline cold capture without read_back_moved.
+  poke.v = false
+  g().take_shot("moved-shot", fn(png) { cold_png.v = png }, scale=1.5)
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  // Now poke read_changed on the first frame, then settle on the next.
+  poke.v = true
+  g().take_shot("moved-shot", fn(png) {
+    cbs.v += 1
+    got_png.v = png
+  }, scale=1.5)
+  t.run_as_host(16.0, skip_unasked=true)
+  let alive_while_moving = g().shots.length()
+  let cbs_while_moving = cbs.v
+  poke.v = false
+  let mut guard_steps = 0
+  while (!g().shots.is_empty() || !t.at_rest()) && guard_steps < 10 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  t.dispose()
+  debug_assert(alive_while_moving == 1 && cbs_while_moving == 0, "must defer while read_back_moved: alive=\{alive_while_moving} cbs=\{cbs_while_moving}")
+  debug_assert(cbs.v == 1 && got_png.v is Some(_) && got_png.v == cold_png.v, "settled capture must match cold PNG bytes exactly")
+
+  // 2. Continuous read_back_moved still finishes at shot_wait_most instead of requesting frames forever.
+  let cbs2 = signals::ref_new(0)
+  let png2 : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let t2 = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("Window")
+      c.shot("always-moving", 200.0, fn() {
+        c.read_changed("always moving")
+        let _ = c.text("OK")
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  ssw_install_png_mock()
+  t2.frame()
+  g().take_shot("always-moving", fn(png) {
+    cbs2.v += 1
+    png2.v = png
+  })
+  t2.run_as_host(16.0, skip_unasked=true)
+  debug_assert(g().shots.length() == 1 && cbs2.v == 0, "waits before timeout when layout keeps moving")
+  t2.run_as_host(shot_wait_most, skip_unasked=true)
+  t2.run_as_host(16.0, skip_unasked=true)
+  let left2 = g().shots.length()
+  let rested2 = t2.at_rest()
+  t2.dispose()
+  debug_assert(cbs2.v == 1 && png2.v is Some(_) && left2 == 0 && rested2, "continuous read_back_moved must deliver at timeout and rest: cbs=\{cbs2.v} left=\{left2} rested=\{rested2}")
+}
+
+test "shot_scale_and_wait: callback requesting B again during A does not hand old B PNG to new B" {
+  let b_w = signals::signal(120.0)
+  let a_cbs = signals::ref_new(0)
+  let old_b_cbs = signals::ref_new(0)
+  let new_b_cbs = signals::ref_new(0)
+  let old_b_bytes : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let new_b_bytes : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let ref_120 : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let ref_200 : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("Window")
+      c.shot("A", 100.0, fn() { let _ = c.text("A") })
+      c.shot("B", b_w.get(), fn() { let _ = c.text("B") })
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  ssw_install_png_mock()
+  t.frame()
+  // Capture reference PNGs for B at 120 and 200 wide.
+  g().take_shot("B", fn(png) { ref_120.v = png })
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  b_w.set(200.0)
+  t.frame()
+  g().take_shot("B", fn(png) { ref_200.v = png })
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  // Now queue A and B (at 120) together; inside A's callback, re-request B at 200.
+  b_w.set(120.0)
+  t.frame()
+  let c = g()
+  c.take_shot("A", fn(_png) {
+    a_cbs.v += 1
+    b_w.set(200.0)
+    g().take_shot("B", fn(png2) {
+      new_b_cbs.v += 1
+      new_b_bytes.v = png2
+    })
+  })
+  c.take_shot("B", fn(png1) {
+    old_b_cbs.v += 1
+    old_b_bytes.v = png1
+  })
+  let mut guard_steps = 0
+  while (!g().shots.is_empty() || !t.at_rest()) && guard_steps < 12 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  t.dispose()
+  debug_assert(a_cbs.v == 1 && old_b_cbs.v == 1 && new_b_cbs.v == 1, "each request must fire once: a=\{a_cbs.v} old_b=\{old_b_cbs.v} new_b=\{new_b_cbs.v}")
+  debug_assert(old_b_bytes.v is Some(_) && old_b_bytes.v == ref_120.v, "old B callback must receive 120-wide PNG")
+  debug_assert(new_b_bytes.v is Some(_) && new_b_bytes.v == ref_200.v, "new B callback must receive 200-wide PNG")
+  debug_assert(old_b_bytes.v != new_b_bytes.v, "120-wide and 200-wide PNGs must differ")
+}
+
+test "shot_scale_and_wait: unrelated image completions during wait do not repaint or reset shots" {
+  let n = 9
+  let keys = []
+  for i in 0..<n {
+    keys.push("unrel-\{i}")
+  }
+  let cbs = Array::make(n, 0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let u = (c.now() * 0.002) % 2.0
+      let ph = if u <= 1.0 { u } else { 2.0 - u }
+      c.box(style=style(w=Fixed(40.0 + ph * 20.0), h=Fixed(40.0), bg=Color::Card), fn() { () }) |> ignore
+      let _ = c.text("Window")
+      for i in 0..<n {
+        let p = paginate([Block::Para("ABC")], 200.0, 120.0)
+        c.shot(keys[i], 200.0, fn() {
+          let _ = c.image("https://example.com/wait-x.png", w=Size::Px(20.0), h=Size::Px(20.0))
+          let _ = c.page(p, 0)
+        })
+      }
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+    finish=false,
+  )
+  t.add_image("https://example.com/wait-x.png", 20, 20)
+  ssw_install_png_mock()
+  t.frame()
+  let c = g()
+  for i in 0..<n {
+    let idx = i
+    c.take_shot(keys[i], fn(_png) { cbs[idx] += 1 }, scale=1.125 + i.to_double() * 0.125)
+  }
+  // Initial discovery frame settles all 9 onto wait-x.png.
+  t.run_as_host(8.0, skip_unasked=false)
+  let fgen_settled = text_cache.forget_gen
+  // Complete unrelated images Y_k on every animation frame.
+  for k in 0..<20 {
+    let src_y = "https://example.com/y-\{k}.png"
+    t.add_image(src_y, 16, 16)
+    let _ = g().image_ready(src_y, 16.0)
+    t.finish(1, t.fake.image_ids, ok=true)
+    t.run_as_host(8.0, skip_unasked=false)
+  }
+  let resets_during_y = text_cache.forget_gen - fgen_settled
+  let alive_during_y = g().shots.length()
+  let cbs_during_y = cbs.copy()
+  // Now fail wait-x.png explicitly: shots must wake immediately without waiting for shot_wait_most.
+  t.finish(1, 1, ok=false)
+  let mut guard_steps = 0
+  while !g().shots.is_empty() && guard_steps < 6 {
+    guard_steps += 1
+    t.run_as_host(8.0, skip_unasked=false)
+  }
+  t.dispose()
+  debug_assert(resets_during_y == 0 && alive_during_y == n && cbs_during_y == Array::make(n, 0), "unrelated image completions must not reset atlas: resets=\{resets_during_y} alive=\{alive_during_y} cbs=\{ssw_ints(cbs_during_y)}")
+  debug_assert(cbs == Array::make(n, 1), "failing awaited image X must wake and deliver all 9 shots before timeout: cbs=\{ssw_ints(cbs)}")
+}
+
+test "shot_scale_and_wait: tiled shape exhaustion inside shot does not pollute window short state" {
+  let hold_rb = signals::signal(false)
+  let cbs = signals::ref_new(0)
+  let nones = signals::ref_new(0)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("W")
+      if hold_rb.get() {
+        c.read_back_moved = true
+      }
+      c.shot("big-shape", 600.0, fn() {
+        let pts = [0.0, 0.0, 560.0, 0.0, 560.0, 560.0, 0.0, 560.0]
+        let _ = c.shapes([paint::shape_of([(pts, true)], stroke=0x2266CCFFL, width=2.0)], w=Size::Px(600.0), h=Size::Px(600.0))
+      })
+    },
+    w=640.0,
+    h=640.0,
+    scale=1.0,
+  )
+  t.atlas_pages_most(1)
+  hostapi::host().atlas_size = fn(_) { 512 }
+  reset_glyph_atlas()
+  ssw_install_png_mock()
+  t.frame()
+  // 1. Clean window state stays clean when a multi-tile shape exhausts the atlas during a shot.
+  let short_before = paint_faults.v.short
+  let started_before = paint_faults.v.started_over
+  let too_much_before = paint_faults.v.too_much
+  let fgen_before = text_cache.forget_gen
+  g().take_shot("big-shape", fn(png) {
+    cbs.v += 1
+    if png is Option::None { nones.v += 1 }
+  })
+  let mut guard_steps = 0
+  while (!g().shots.is_empty() || !t.at_rest()) && guard_steps < 10 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  let short_after = paint_faults.v.short
+  let started_after = paint_faults.v.started_over
+  let too_much_after = paint_faults.v.too_much
+  let fgen_delta = text_cache.forget_gen - fgen_before
+  let watched = t.shot_drawn().length()
+  let rested = t.at_rest()
+
+  // 2. Pre-existing window shortage is preserved across take_pending_shots().
+  let prev_short = paint_faults.v.short
+  let prev_cnt = paint_faults.v.short_count
+  let cbs3 = signals::ref_new(0)
+  let nones3 = signals::ref_new(0)
+  g().take_shot("big-shape", fn(png) {
+    cbs3.v += 1
+    if png is Option::None { nones3.v += 1 }
+  })
+  hold_rb.set(true)
+  frame_body(g(), 640.0, 640.0, 1.0, t.time()) |> ignore
+  hold_rb.set(false)
+  g().read_back_moved = false
+  paint_faults.v.short = true
+  paint_faults.v.short_count = 3
+  g().take_pending_shots()
+  let kept_short = paint_faults.v.short
+  let kept_cnt = paint_faults.v.short_count
+  g().shots_after_present(t.time())
+  paint_faults.v.short = prev_short
+  paint_faults.v.short_count = prev_cnt
+  t.dispose()
+  debug_assert(cbs.v == 1 && nones.v == 1 && watched == 0 && rested, "un-fittable tiled shape shot must fail once: cbs=\{cbs.v} nones=\{nones.v} watched=\{watched} rested=\{rested}")
+  debug_assert(short_after == short_before && started_after == started_before && too_much_after == too_much_before, "shape shot failure must not pollute window short state: short=\{short_after} started=\{started_after} too_much=\{too_much_after}")
+  debug_assert(fgen_delta == 2, "expected exactly 1 retry clear + 1 window clear: fgen_delta=\{fgen_delta}")
+  debug_assert(cbs3.v == 1 && nones3.v == 1 && kept_short && kept_cnt == 3, "pre-existing window shortage must be preserved: cbs3=\{cbs3.v} nones3=\{nones3.v} kept_short=\{kept_short} kept_cnt=\{kept_cnt}")
+}
+
+test "shot_scale_and_wait: take_picture matches cold capture pixels across 9-scale batch" {
+  let scales = [1.125, 1.25, 1.375, 1.5, 1.625, 1.75, 1.875, 2.0, 2.125]
+  let cold : Array[Option[Bytes]] = Array::make(scales.length(), Option::None)
+  let batch_got : Array[Option[Bytes]] = Array::make(scales.length(), Option::None)
+  let cbs = Array::make(scales.length(), 0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.words(view::Live::Is("HostWin"))
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  ssw_install_png_mock()
+  t.draw()
+  // Baseline cold capture for every one of the 9 scales.
+  for i in 0..<scales.length() {
+    let idx = i
+    take_picture(
+      "pic-cold-\{i}",
+      160.0,
+      fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(80.0))).ground(view::Live::Is(0x336699FFL)).words(view::Live::Is("Card"))
+      },
+      fn(png) { cold[idx] = png },
+      scale=scales[i],
+    )
+    t.run_as_host(16.0, skip_unasked=true)
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  // Batch of 9 distinct scales together.
+  for i in 0..<scales.length() {
+    let idx = i
+    take_picture(
+      "pic-\{i}",
+      160.0,
+      fn(b : view::View) {
+        let _ = b.width(view::Live::Is(Some(160.0))).height(view::Live::Is(Some(80.0))).ground(view::Live::Is(0x336699FFL)).words(view::Live::Is("Card"))
+      },
+      fn(png) {
+        cbs[idx] += 1
+        batch_got[idx] = png
+      },
+      scale=scales[i],
+    )
+  }
+  let mut guard_steps = 0
+  while (!g().shots.is_empty() || !t.at_rest()) && guard_steps < 10 {
+    guard_steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  t.dispose()
+  debug_assert(cbs == Array::make(scales.length(), 1), "all 9 take_picture callbacks fire once: \{ssw_ints(cbs)}")
+  for i in 0..<scales.length() {
+    debug_assert(cold[i] is Some(_) && batch_got[i] == cold[i], "take_picture scale \{i} (\{scales[i]}) PNG must match cold capture byte-for-byte")
+  }
+}
+
+test "shot_scale_and_wait: successful or waiting shot does not displace window glyphs on first frame" {
+  // Baseline cold W frame (create and dispose before t1 so globals stay isolated).
+  let tw = Tester::new(
+    fn(c : Ctx) { let _ = c.text("W") },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  tw.atlas_pages_most(1)
+  hostapi::host().atlas_size = fn(_) { 12 }
+  reset_glyph_atlas()
+  tw.frame()
+  let want_w = ssw_scene_sig(tw.scene())
+  tw.dispose()
+
+  // 1. Successful shot A on a single 12x12 atlas must not pin out window glyph W introduced in the same frame.
+  let show_w = signals::signal(false)
+  let got_a : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let cbs_a = signals::ref_new(0)
+  let t1 = Tester::new(
+    fn(c : Ctx) {
+      if show_w.get() {
+        let _ = c.text("W")
+      }
+      c.shot("s1", 200.0, fn() { let _ = c.text("A") })
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t1.atlas_pages_most(1)
+  hostapi::host().atlas_size = fn(_) { 12 }
+  reset_glyph_atlas()
+  ssw_install_png_mock()
+  t1.frame()
+  show_w.set(true)
+  g().take_shot("s1", fn(png) {
+    cbs_a.v += 1
+    got_a.v = png
+  })
+  // Check the VERY FIRST presented frame (before any cleanup tick).
+  t1.run_as_host(16.0, skip_unasked=true)
+  let first_win = ssw_scene_sig(t1.scene())
+  let shot_a_counts = []
+  for sd in t1.shot_drawn() { shot_a_counts.push(sd.1.length()) }
+  t1.dispose()
+  debug_assert(cbs_a.v == 1 && got_a.v is Some(_) && shot_a_counts == [1], "shot A must succeed with 1 glyph: cbs=\{cbs_a.v} counts=\{ssw_ints(shot_a_counts)}")
+  debug_assert(first_win == want_w, "window glyph W must appear on the very first frame alongside shot A: got=\{first_win.length()} want=\{want_w.length()}")
+
+  // 2. Waiting shot (A + pending image) must also not pin out window glyph W on the very first frame.
+  let show_w2 = signals::signal(false)
+  let t2 = Tester::new(
+    fn(c : Ctx) {
+      if show_w2.get() {
+        let _ = c.text("W")
+      }
+      c.shot("sw", 200.0, fn() {
+        let _ = c.image("https://example.com/pin.png", w=Size::Px(20.0), h=Size::Px(20.0))
+        let _ = c.text("A")
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+    finish=false,
+  )
+  t2.add_image("https://example.com/pin.png", 20, 20)
+  t2.atlas_pages_most(1)
+  hostapi::host().atlas_size = fn(_) { 12 }
+  reset_glyph_atlas()
+  ssw_install_png_mock()
+  t2.frame()
+  show_w2.set(true)
+  g().take_shot("sw", fn(_png) { () })
+  t2.run_as_host(16.0, skip_unasked=true)
+  let first_win2 = ssw_scene_sig(t2.scene())
+  let alive2 = g().shots.length()
+  t2.dispose()
+  debug_assert(alive2 == 1 && first_win2 == want_w, "window glyph W must appear on first frame alongside waiting shot A: alive=\{alive2} got=\{first_win2.length()} want=\{want_w.length()}")
+}
+
+test "shot_scale_and_wait: oversized positive-area glyph fails once cold and warm while whitespace succeeds" {
+  // 1. Cold oversized glyph (16x16 > 12x12 atlas plot) with background must fail once with None.
+  let cbs_cold = signals::ref_new(0)
+  let nones_cold = signals::ref_new(0)
+  let show_win_big = signals::signal(false)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text(" ")
+      if show_win_big.get() {
+        let _ = c.text("A")
+      }
+      c.shot("big-glyph", 100.0, fn() {
+        c.box(style=style(w=Fixed(100.0), h=Fixed(60.0), bg=Color::Card), fn() {
+          let _ = c.text("A")
+        }) |> ignore
+      })
+      c.shot("space-only", 100.0, fn() {
+        c.box(style=style(w=Fixed(100.0), h=Fixed(60.0), bg=Color::Card), fn() {
+          let _ = c.text(" ")
+        }) |> ignore
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.glyph_box(16.0, 16.0)
+  t.atlas_pages_most(1)
+  hostapi::host().atlas_size = fn(_) { 12 }
+  reset_glyph_atlas()
+  ssw_install_png_mock()
+  t.frame()
+  g().take_shot("big-glyph", fn(png) {
+    cbs_cold.v += 1
+    if png is Option::None { nones_cold.v += 1 }
+  })
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  let watched_cold = t.shot_drawn().length()
+
+  // 2. Warm cached negative entry (plot == -2) populated by the window must also fail once with None.
+  show_win_big.set(true)
+  t.frame()
+  let warm_plot_found = signals::ref_new(false)
+  let warm_zero_box = signals::ref_new(true)
+  text_cache.glyphs.each(fn(_k, gl) {
+    if gl.plot == -2 {
+      warm_plot_found.v = true
+      if gl.gw != 0.0 || gl.gh != 0.0 {
+        warm_zero_box.v = false
+      }
+    }
+  })
+  let cbs_warm = signals::ref_new(0)
+  let nones_warm = signals::ref_new(0)
+  g().take_shot("big-glyph", fn(png) {
+    cbs_warm.v += 1
+    if png is Option::None { nones_warm.v += 1 }
+  })
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  let watched_warm = t.shot_drawn().length()
+
+  // 3. Whitespace / empty glyph control (plot == -1) must succeed with Some.
+  let cbs_ws = signals::ref_new(0)
+  let oks_ws = signals::ref_new(0)
+  let prev_glyph = hostapi::host().glyph
+  hostapi::host().glyph = fn(key, out) {
+    prev_glyph(key, out)
+    out[2] = 0.0
+    out[3] = 0.0
+  }
+  reset_glyph_atlas()
+  g().take_shot("space-only", fn(png) {
+    cbs_ws.v += 1
+    if png is Some(_) { oks_ws.v += 1 }
+  })
+  t.run_as_host(16.0, skip_unasked=true)
+  t.run_as_host(16.0, skip_unasked=true)
+  hostapi::host().glyph = prev_glyph
+  t.dispose()
+  debug_assert(cbs_cold.v == 1 && nones_cold.v == 1 && watched_cold == 0, "cold oversized glyph must fail once: cbs=\{cbs_cold.v} nones=\{nones_cold.v} watched=\{watched_cold}")
+  debug_assert(warm_plot_found.v && warm_zero_box.v && cbs_warm.v == 1 && nones_warm.v == 1 && watched_warm == 0, "warm oversized glyph (plot=-2) must fail once with zero box: found=\{warm_plot_found.v} zero_box=\{warm_zero_box.v} cbs=\{cbs_warm.v} nones=\{nones_warm.v} watched=\{watched_warm}")
+  debug_assert(cbs_ws.v == 1 && oks_ws.v == 1, "whitespace control must succeed: cbs=\{cbs_ws.v} oks=\{oks_ws.v}")
+}
+
+test "shot_scale_and_wait: raw budget overflow streams identical PNG with zero retained raw bytes" {
+  let t = Tester::new(fn(c : Ctx) { let _ = c.text("A") }, w=64.0, h=64.0, scale=1.0)
+  let prev_px = hostapi::host().drawn_pixels_of
+  hostapi::host().drawn_pixels_of = fn(_inst, _ninst, _r, _g, _b, _sc, cols, rows, out) {
+    for i in 0..<(cols * rows * 4) {
+      out[i] = ((i * 37) & 0xFF).to_byte()
+    }
+    true
+  }
+  let s = Shot::{
+    done: fn(_) { () },
+    asked: 0,
+    since: 0.0,
+    scale: 1.0,
+    dpi: 144.0,
+    layer: 0,
+    node: 0,
+    waiting: [],
+    tree: Option::None,
+    rect: (0.0, 0.0, 16.0, 16.0),
+    halo_proven: false,
+  }
+  let empty = FixedArray::make(inst_size, 0.0f)
+  let (p_raw, held_raw) = g().shot_capture_pixels(s, empty, 0, 1.0, 32 * 1024 * 1024)
+  let (p_stream, held_stream) = g().shot_capture_pixels(s, empty, 0, 1.0, 0)
+  let (p_tiny, held_tiny) = g().shot_capture_pixels(s, empty, 0, 1.0, 16 * 16 * 4 - 1)
+  hostapi::host().drawn_pixels_of = prev_px
+  t.dispose()
+  let raw_bytes = match p_raw {
+    Some(ShotPayload::RawBands(raw)) => Some(shot_encode_png(raw))
+    _ => Option::None
+  }
+  let stream_bytes = match p_stream {
+    Some(ShotPayload::EncodedPng(bytes)) => Some(bytes)
+    _ => Option::None
+  }
+  let tiny_bytes = match p_tiny {
+    Some(ShotPayload::EncodedPng(bytes)) => Some(bytes)
+    _ => Option::None
+  }
+  debug_assert(held_raw == 16 * 16 * 4 && held_stream == 0 && held_tiny == 0, "retained bytes mismatch: raw=\{held_raw} stream=\{held_stream} tiny=\{held_tiny}")
+  debug_assert(raw_bytes is Some(_) && stream_bytes == raw_bytes && tiny_bytes == raw_bytes, "streamed PNG must match deferred raw PNG encoding byte-for-byte")
+}
+
+fn ssw_count_kind(sc : Scene, want_kind : Float) -> Int {
+  let mut n = 0
+  for i in 0..<sc.ninst {
+    if sc.inst[i * inst_size + 5] == want_kind {
+      n += 1
+    }
+  }
+  n
+}
+
+test "shot_scale_and_wait: waiting shot shape upload refusal does not leak to window first frame" {
+  let show_w_shape = signals::signal(false)
+  let cbs = signals::ref_new(0)
+  let got : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let pts_w = [0.0, 0.0, 80.0, 0.0, 40.0, 70.0]
+  let pts_s = [0.0, 0.0, 70.0, 0.0, 70.0, 60.0, 20.0, 75.0]
+  let t = Tester::new(
+    fn(c : Ctx) {
+      if show_w_shape.get() {
+        let _ = c.shapes([paint::shape_of([(pts_w, true)], fill=0xCC3355FFL)], w=Size::Px(90.0), h=Size::Px(80.0))
+      }
+      c.shot("sw-shape", 120.0, fn() {
+        let _ = c.image("https://example.com/wait-shape.png", w=Size::Px(20.0), h=Size::Px(20.0))
+        let _ = c.shapes([paint::shape_of([(pts_s, true)], fill=0x2266CCFFL)], w=Size::Px(90.0), h=Size::Px(80.0))
+      })
+    },
+    w=240.0,
+    h=200.0,
+    scale=1.0,
+    finish=false,
+  )
+  t.add_image("https://example.com/wait-shape.png", 20, 20)
+  ssw_install_png_mock()
+  t.frame()
+  let prev_put = hostapi::host().atlas_put_cover
+  let put_calls = signals::ref_new(0)
+  hostapi::host().atlas_put_cover = fn(x, y, w, hh, px) {
+    put_calls.v += 1
+    if put_calls.v == 1 {
+      false
+    } else {
+      prev_put(x, y, w, hh, px)
+    }
+  }
+  show_w_shape.set(true)
+  g().take_shot("sw-shape", fn(png) {
+    cbs.v += 1
+    got.v = png
+  })
+  // Frame 1: shot waits on wait-shape.png and its first shape upload is refused.
+  t.run_as_host(16.0, skip_unasked=true)
+  let first_k11 = ssw_count_kind(t.scene(), 11.0f)
+  let leaked_refused_frame = paint_faults.v.shape_refused_frame
+  let leaked_refused = paint_faults.v.shape_refused
+  let alive1 = g().shots.length()
+  // Finish awaited image: shot must retry, upload its shape, and deliver Some once.
+  t.finish(1, 1, ok=true)
+  let mut steps = 0
+  while !g().shots.is_empty() && steps < 6 {
+    steps += 1
+    t.run_as_host(16.0, skip_unasked=true)
+  }
+  hostapi::host().atlas_put_cover = prev_put
+  t.dispose()
+  debug_assert(put_calls.v >= 3, "expected shot refusal + window upload + shot retry upload: calls=\{put_calls.v}")
+  debug_assert(alive1 == 1 && first_k11 > 0, "window tiled shape must draw on very first frame: alive1=\{alive1} k11=\{first_k11}")
+  debug_assert(leaked_refused_frame == -1 && leaked_refused == 0, "shot shape refusal must not leak to shapes_cache: refused_frame=\{leaked_refused_frame} refused=\{leaked_refused}")
+  debug_assert(cbs.v == 1 && got.v is Some(_), "waiting shape shot must deliver Some once after image arrives: cbs=\{cbs.v}")
+}
+
+test "shot_scale_and_wait: halo upload refusal inside shot does not skip halo on retry or window first frame" {
+  // 1. Transient refusal (call #1 false, subsequent true): shot retries and uploads halo; window uploads halo on frame 1.
+  let show_w_halo = signals::signal(false)
+  let cbs1 = signals::ref_new(0)
+  let got1 : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let t1 = Tester::tree(
+    fn(r : view::View) {
+      r.words(view::Live::By(fn() { if show_w_halo.get() { "W" } else { "" } }))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    w=240.0,
+    h=200.0,
+    scale=1.0,
+  )
+  ssw_install_png_mock()
+  t1.draw()
+  let (_, puts_before1) = t1.halos_made()
+  let prev_put1 = hostapi::host().atlas_put_cover
+  let calls1 = signals::ref_new(0)
+  hostapi::host().atlas_put_cover = fn(x, y, w, hh, px) {
+    calls1.v += 1
+    if calls1.v == 1 {
+      false
+    } else {
+      prev_put1(x, y, w, hh, px)
+    }
+  }
+  show_w_halo.set(true)
+  take_picture(
+    "halo-transient",
+    120.0,
+    fn(b : view::View) {
+      b.width(view::Live::Is(Some(120.0)))
+      .height(view::Live::Is(Some(60.0)))
+      .words(view::Live::Is("H"))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    fn(png) {
+      cbs1.v += 1
+      got1.v = png
+    },
+  )
+  t1.run_as_host(16.0, skip_unasked=true)
+  let (_, puts_after1) = t1.halos_made()
+  let leaked_h_rf1 = paint_faults.v.halo_refused_frame
+  let leaked_h_r1 = paint_faults.v.halo_refused
+  let leaked_h_none1 = paint_faults.v.halo_none
+  let win_halos1 = ssw_count_kind(t1.scene(), 1.0f)
+  t1.run_as_host(16.0, skip_unasked=true)
+  hostapi::host().atlas_put_cover = prev_put1
+  t1.dispose()
+  debug_assert(calls1.v >= 3 && puts_after1 - puts_before1 == 2, "shot retry and window frame 1 must both upload halos: calls=\{calls1.v} put_delta=\{puts_after1 - puts_before1}")
+  debug_assert(leaked_h_rf1 == -1 && leaked_h_r1 == 0 && !leaked_h_none1, "shot halo refusal must not leak to halos: rf=\{leaked_h_rf1} r=\{leaked_h_r1} none=\{leaked_h_none1}")
+  debug_assert(cbs1.v == 1 && got1.v is Some(_) && win_halos1 >= 2, "transient halo shot must deliver Some and window must render halo+glyph on frame 1: cbs=\{cbs1.v} win_k1=\{win_halos1}")
+
+  // 2. Refused on both shot attempts (calls #1 and #2 false, call #3+ true): shot fails once with None, window still uploads halo on frame 1.
+  let show_w_halo2 = signals::signal(false)
+  let cbs2 = signals::ref_new(0)
+  let nones2 = signals::ref_new(0)
+  let t2 = Tester::tree(
+    fn(r : view::View) {
+      r.words(view::Live::By(fn() { if show_w_halo2.get() { "W" } else { "" } }))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    w=240.0,
+    h=200.0,
+    scale=1.0,
+  )
+  ssw_install_png_mock()
+  t2.draw()
+  let (_, puts_before2) = t2.halos_made()
+  let prev_put2 = hostapi::host().atlas_put_cover
+  let calls2 = signals::ref_new(0)
+  hostapi::host().atlas_put_cover = fn(x, y, w, hh, px) {
+    calls2.v += 1
+    if calls2.v <= 2 {
+      false
+    } else {
+      prev_put2(x, y, w, hh, px)
+    }
+  }
+  show_w_halo2.set(true)
+  take_picture(
+    "halo-fail",
+    120.0,
+    fn(b : view::View) {
+      b.width(view::Live::Is(Some(120.0)))
+      .height(view::Live::Is(Some(60.0)))
+      .words(view::Live::Is("H"))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    fn(png) {
+      cbs2.v += 1
+      if png is Option::None { nones2.v += 1 }
+    },
+  )
+  t2.run_as_host(16.0, skip_unasked=true)
+  let (_, puts_after2) = t2.halos_made()
+  let leaked_h_rf2 = paint_faults.v.halo_refused_frame
+  let leaked_h_r2 = paint_faults.v.halo_refused
+  let leaked_h_none2 = paint_faults.v.halo_none
+  let win_halos2 = ssw_count_kind(t2.scene(), 1.0f)
+  t2.run_as_host(16.0, skip_unasked=true)
+  hostapi::host().atlas_put_cover = prev_put2
+  t2.dispose()
+  debug_assert(calls2.v >= 3 && puts_after2 - puts_before2 == 1, "both shot attempts refused then window frame 1 uploads halo: calls=\{calls2.v} put_delta=\{puts_after2 - puts_before2}")
+  debug_assert(leaked_h_rf2 == -1 && leaked_h_r2 == 0 && !leaked_h_none2, "shot halo failures must not leak to halos: rf=\{leaked_h_rf2} r=\{leaked_h_r2} none=\{leaked_h_none2}")
+  debug_assert(cbs2.v == 1 && nones2.v == 1 && win_halos2 >= 2, "repeatedly refused halo shot must fail once with None and window must still render halo+glyph on frame 1: cbs=\{cbs2.v} nones=\{nones2.v} win_k1=\{win_halos2}")
+}
+
+fn ssw_faults_sig(f : PaintFaults) -> String {
+  "\{f.short},\{f.short_count},\{f.short_sig},\{f.frame_short_sig},\{f.started_over},\{f.too_much},\{f.too_much_sig},\{f.last_sig},\{f.sig_stable},\{f.scale_overflow},\{f.shape_refused_frame},\{f.shape_refused},\{f.shape_ever_put},\{f.halo_refused_frame},\{f.halo_refused},\{f.halo_ever_put},\{f.halo_none},\{ssw_ints(f.failed_images)}"
+}
+
+test "shot_scale_and_wait: glyph_picture refusal inside shot does not disable window halos" {
+  // 1. Known-supported host (halo_ever_put == true): transient glyph_picture failure retries with halo;
+  //    repeated failure fails once with None; neither disables window or future labels' halos.
+  let mode1 = signals::signal(0)
+  let cbs1 = signals::ref_new(0)
+  let got1 : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  let t1 = Tester::tree(
+    fn(r : view::View) {
+      r.words(view::Live::By(fn() {
+        let m = mode1.get()
+        if m == 0 { "P" } else if m == 1 { "W" } else { "N" }
+      })).words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    w=240.0,
+    h=200.0,
+    scale=1.0,
+  )
+  ssw_install_png_mock()
+  t1.draw()
+  let ever_before1 = paint_faults.v.halo_ever_put
+  let (_, puts0) = t1.halos_made()
+  let prev_gp1 = hostapi::host().glyph_picture
+  let gp_calls1 = signals::ref_new(0)
+  hostapi::host().glyph_picture = fn(key, out) {
+    gp_calls1.v += 1
+    if gp_calls1.v == 1 {
+      false
+    } else {
+      prev_gp1(key, out)
+    }
+  }
+  mode1.set(1)
+  take_picture(
+    "gp-transient",
+    120.0,
+    fn(b : view::View) {
+      b.width(view::Live::Is(Some(120.0)))
+      .height(view::Live::Is(Some(60.0)))
+      .words(view::Live::Is("H"))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    fn(png) {
+      cbs1.v += 1
+      got1.v = png
+    },
+  )
+  t1.run_as_host(16.0, skip_unasked=true)
+  let (_, puts1) = t1.halos_made()
+  let none_after1 = paint_faults.v.halo_none
+  let win_k1_a = ssw_count_kind(t1.scene(), 1.0f)
+  t1.run_as_host(16.0, skip_unasked=true)
+  // Double refusal: both shot attempts fail glyph_picture -> shot returns None once, window keeps halos.
+  let cbs1b = signals::ref_new(0)
+  let nones1b = signals::ref_new(0)
+  let gp_calls1b = signals::ref_new(0)
+  hostapi::host().glyph_picture = fn(key, out) {
+    gp_calls1b.v += 1
+    if gp_calls1b.v <= 2 {
+      false
+    } else {
+      prev_gp1(key, out)
+    }
+  }
+  mode1.set(2)
+  take_picture(
+    "gp-fail",
+    120.0,
+    fn(b : view::View) {
+      b.width(view::Live::Is(Some(120.0)))
+      .height(view::Live::Is(Some(60.0)))
+      .words(view::Live::Is("Q"))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    fn(png) {
+      cbs1b.v += 1
+      if png is Option::None { nones1b.v += 1 }
+    },
+  )
+  t1.run_as_host(16.0, skip_unasked=true)
+  let (_, puts2) = t1.halos_made()
+  let none_after1b = paint_faults.v.halo_none
+  let win_k1_b = ssw_count_kind(t1.scene(), 1.0f)
+  hostapi::host().glyph_picture = prev_gp1
+  t1.dispose()
+  debug_assert(ever_before1 && !none_after1 && puts1 - puts0 == 2 && win_k1_a >= 2, "transient glyph_picture failure on proven host must retry shot and keep window halo: ever=\{ever_before1} none=\{none_after1} puts=\{puts1 - puts0} k1=\{win_k1_a}")
+  debug_assert(cbs1.v == 1 && got1.v is Some(_), "transient glyph_picture shot must deliver Some once: cbs=\{cbs1.v}")
+  debug_assert(!none_after1b && cbs1b.v == 1 && nones1b.v == 1 && puts2 - puts1 == 1 && win_k1_b >= 2, "repeated glyph_picture failure must fail shot once with None and keep next window label halo: none=\{none_after1b} cbs=\{cbs1b.v} nones=\{nones1b.v} puts=\{puts2 - puts1} k1=\{win_k1_b}")
+
+  // 2. Unproven host (halo_ever_put == false): first glyph_picture failure in shot must NOT set window halo_none,
+  // and keeps the fallback for hosts with no evidence of halo support.
+  let mode2 = signals::signal(0)
+  let t2 = Tester::tree(
+    fn(r : view::View) {
+      r.words(view::Live::By(fn() {
+        let m = mode2.get()
+        if m == 0 { "" } else if m == 1 { "W" } else { "N" }
+      })).words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    w=240.0,
+    h=200.0,
+    scale=1.0,
+  )
+  ssw_install_png_mock()
+  t2.draw()
+  let ever_before2 = paint_faults.v.halo_ever_put
+  let (_, puts20) = t2.halos_made()
+  let prev_gp2 = hostapi::host().glyph_picture
+  let gp_calls2 = signals::ref_new(0)
+  hostapi::host().glyph_picture = fn(key, out) {
+    gp_calls2.v += 1
+    if gp_calls2.v == 1 {
+      false
+    } else {
+      prev_gp2(key, out)
+    }
+  }
+  let cbs2 = signals::ref_new(0)
+  let got2 : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  mode2.set(1)
+  take_picture(
+    "gp-unproven",
+    120.0,
+    fn(b : view::View) {
+      b.width(view::Live::Is(Some(120.0)))
+      .height(view::Live::Is(Some(60.0)))
+      .words(view::Live::Is("H"))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    fn(png) {
+      cbs2.v += 1
+      got2.v = png
+    },
+  )
+  t2.run_as_host(16.0, skip_unasked=true)
+  let none_after2a = paint_faults.v.halo_none
+  let win_k1_2a = ssw_count_kind(t2.scene(), 1.0f)
+  mode2.set(2)
+  t2.run_as_host(16.0, skip_unasked=true)
+  let (_, puts21) = t2.halos_made()
+  let none_after2b = paint_faults.v.halo_none
+  let win_k1_2b = ssw_count_kind(t2.scene(), 1.0f)
+  hostapi::host().glyph_picture = prev_gp2
+  t2.dispose()
+  debug_assert(!ever_before2 && !none_after2a && !none_after2b && puts21 - puts20 >= 2 && win_k1_2a >= 2 && win_k1_2b >= 2, "unproven host shot glyph_picture refusal must not disable window or future halos: ever=\{ever_before2} none=\{none_after2a},\{none_after2b} puts=\{puts21 - puts20} k1=\{win_k1_2a},\{win_k1_2b}")
+  debug_assert(cbs2.v == 1 && got2.v is Some(_), "unproven host with no halo evidence keeps fallback: cbs=\{cbs2.v}")
+
+  // 3. Unproven host, two single-letter halo labels in one shot: once the first halo uploads, a glyph_picture failure
+  // on the second must trigger the bounded retry (preserving proven support across the retry) without writing back.
+  let ssw_two_halo_pic = fn(b : view::View) {
+    b.width(120.0).height(60.0).row(true) |> ignore
+    b.box(fn(l1 : view::View) {
+      l1.words("A").words_halo((3.0, 0x000000FFL)) |> ignore
+    }) |> ignore
+    b.box(fn(l2 : view::View) {
+      l2.words("B").words_halo((3.0, 0x000000FFL)) |> ignore
+    }) |> ignore
+  }
+  let ssw_install_halo_slot_mock = fn(visible_k1 : signals::Ref[Int]) {
+    hostapi::host().drawn_pixels_of = fn(inst, count, r, g, b, sc, w, hh, out) {
+      let br = (r * 255.0).round().to_int()
+      let bg = (g * 255.0).round().to_int()
+      let bb = (b * 255.0).round().to_int()
+      let mut i = 0
+      while i + 3 < out.length() {
+        out[i] = br.to_byte()
+        out[i + 1] = bg.to_byte()
+        out[i + 2] = bb.to_byte()
+        out[i + 3] = 0xFF as Byte
+        i += 4
+      }
+      let mut k1 = 0
+      for k in 0..<count {
+        let base = k * inst_size
+        let kind = inst[base + 5]
+        if kind == 12.0f {
+          continue
+        }
+        let alpha = inst[base + 11]
+        if alpha <= 0.0f {
+          continue
+        }
+        if kind == 1.0f {
+          k1 += 1
+        }
+        let ix = (inst[base] * sc.to_float()).round().to_int()
+        let iy = (inst[base + 1] * sc.to_float()).round().to_int()
+        let iw = (inst[base + 2] * sc.to_float()).round().to_int()
+        let ih = (inst[base + 3] * sc.to_float()).round().to_int()
+        let mut cr = (inst[base + 8] * 255.0f).round().to_int()
+        let mut cg = (inst[base + 9] * 255.0f).round().to_int()
+        let mut cb = (inst[base + 10] * 255.0f).round().to_int()
+        let ca = (alpha * 255.0f).round().to_int()
+        if kind == 1.0f || kind == 3.0f || kind == 11.0f {
+          let u = inst[base + 12].to_double()
+          let v = inst[base + 13].to_double()
+          let mut found = false
+          text_cache.glyphs.each(fn(_gk, gl) {
+            if !found && gl.plot >= 0 && (gl.u - u).abs() < 0.01 && (gl.v - v).abs() < 0.01 {
+              found = true
+            }
+          })
+          if !found {
+            cr = 255
+            cg = 0
+            cb = 255
+          } else {
+            // Key each live glyph/halo by its cell dimensions and alpha rather than monotonic halos.next.
+            let cw = inst[base + 14].round().to_int() & 0xFF
+            let ch = inst[base + 15].round().to_int() & 0xFF
+            cr = (cr ^ cw) & 0xFF
+            cg = (cg ^ ch) & 0xFF
+            cb = (cb ^ ca) & 0xFF
+          }
+        }
+        let x0 = if ix < 0 { 0 } else { ix }
+        let y0 = if iy < 0 { 0 } else { iy }
+        let x1 = if ix + iw > w { w } else { ix + iw }
+        let y1 = if iy + ih > hh { hh } else { iy + ih }
+        for py in y0..<y1 {
+          for px in x0..<x1 {
+            let o = (py * w + px) * 4
+            if o + 3 < out.length() {
+              out[o] = cr.to_byte()
+              out[o + 1] = cg.to_byte()
+              out[o + 2] = cb.to_byte()
+              out[o + 3] = 0xFF as Byte
+            }
+          }
+        }
+      }
+      visible_k1.v = k1
+      true
+    }
+  }
+  // 3a. Intact two-halo baseline.
+  let tb = Tester::tree(fn(_r : view::View) { () }, w=240.0, h=200.0, scale=1.0)
+  let base_k1 = signals::ref_new(0)
+  ssw_install_halo_slot_mock(base_k1)
+  tb.draw()
+  let base_png : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  take_picture("gp-two-base", 120.0, ssw_two_halo_pic, fn(png) { base_png.v = png })
+  tb.run_as_host(16.0, skip_unasked=true)
+  tb.dispose()
+  debug_assert(base_png.v is Some(_) && base_k1.v == 4, "intact two-halo baseline must draw 2 glyphs + 2 halos: k1=\{base_k1.v}")
+
+  // 3b. Transient failure on second label's glyph_picture must retry and match intact baseline byte-for-byte.
+  let mode3 = signals::signal(0)
+  let t3 = Tester::tree(
+    fn(r : view::View) {
+      r.words(view::Live::By(fn() {
+        let m = mode3.get()
+        if m == 0 { "" } else { "W" }
+      })).words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    w=240.0,
+    h=200.0,
+    scale=1.0,
+  )
+  let got3_k1 = signals::ref_new(0)
+  ssw_install_halo_slot_mock(got3_k1)
+  t3.draw()
+  let ever_before3 = paint_faults.v.halo_ever_put
+  let prev_gp3 = hostapi::host().glyph_picture
+  let gp_calls3 = signals::ref_new(0)
+  hostapi::host().glyph_picture = fn(key, out) {
+    gp_calls3.v += 1
+    if gp_calls3.v == 2 {
+      false
+    } else {
+      prev_gp3(key, out)
+    }
+  }
+  let cbs3 = signals::ref_new(0)
+  let got3 : signals::Ref[Option[Bytes]] = signals::ref_new(Option::None)
+  take_picture("gp-two-transient", 120.0, ssw_two_halo_pic, fn(png) {
+    cbs3.v += 1
+    got3.v = png
+  })
+  t3.run_as_host(16.0, skip_unasked=true)
+  let calls3_shot = gp_calls3.v
+  let ever_after3 = paint_faults.v.halo_ever_put
+  let none_after3 = paint_faults.v.halo_none
+  mode3.set(1)
+  t3.run_as_host(16.0, skip_unasked=true)
+  let none_after3w = paint_faults.v.halo_none
+  let win_k1_3 = ssw_count_kind(t3.scene(), 1.0f)
+  hostapi::host().glyph_picture = prev_gp3
+  t3.dispose()
+  debug_assert(!ever_before3 && !ever_after3 && !none_after3 && !none_after3w && win_k1_3 >= 2, "two-label transient shot failure must not leak to window: ever=\{ever_before3},\{ever_after3} none=\{none_after3},\{none_after3w} k1=\{win_k1_3}")
+  debug_assert(calls3_shot == 4 && cbs3.v == 1 && got3_k1.v == 4 && got3.v == base_png.v, "two-label transient shot failure must retry and match intact capture: calls=\{calls3_shot} cbs=\{cbs3.v} k1=\{got3_k1.v} same=\{got3.v == base_png.v}")
+
+  // 3c. Once support is proved by label 1 in attempt 1, failing label 1's first glyph on retry must return None once.
+  let mode4 = signals::signal(0)
+  let t4 = Tester::tree(
+    fn(r : view::View) {
+      r.words(view::Live::By(fn() {
+        let m = mode4.get()
+        if m == 0 { "" } else { "W" }
+      })).words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    w=240.0,
+    h=200.0,
+    scale=1.0,
+  )
+  let got4_k1 = signals::ref_new(0)
+  ssw_install_halo_slot_mock(got4_k1)
+  t4.draw()
+  let ever_before4 = paint_faults.v.halo_ever_put
+  let prev_gp4 = hostapi::host().glyph_picture
+  let gp_calls4 = signals::ref_new(0)
+  hostapi::host().glyph_picture = fn(key, out) {
+    gp_calls4.v += 1
+    if gp_calls4.v == 2 || gp_calls4.v == 3 {
+      false
+    } else {
+      prev_gp4(key, out)
+    }
+  }
+  let cbs4 = signals::ref_new(0)
+  let nones4 = signals::ref_new(0)
+  take_picture("gp-two-retry-fail", 120.0, ssw_two_halo_pic, fn(png) {
+    cbs4.v += 1
+    if png is Option::None { nones4.v += 1 }
+  })
+  t4.run_as_host(16.0, skip_unasked=true)
+  let calls4_shot = gp_calls4.v
+  let ever_after4 = paint_faults.v.halo_ever_put
+  let none_after4 = paint_faults.v.halo_none
+  mode4.set(1)
+  t4.run_as_host(16.0, skip_unasked=true)
+  let none_after4w = paint_faults.v.halo_none
+  let win_k1_4 = ssw_count_kind(t4.scene(), 1.0f)
+  hostapi::host().glyph_picture = prev_gp4
+  t4.dispose()
+  debug_assert(!ever_before4 && !ever_after4 && !none_after4 && !none_after4w && win_k1_4 >= 2, "two-label retry failure must not leak to window: ever=\{ever_before4},\{ever_after4} none=\{none_after4},\{none_after4w} k1=\{win_k1_4}")
+  debug_assert(calls4_shot == 3 && cbs4.v == 1 && nones4.v == 1, "two-label retry failing first glyph after support proved must return None once: calls=\{calls4_shot} cbs=\{cbs4.v} nones=\{nones4.v}")
+}
+
+test "shot_scale_and_wait: all six fault kinds in one shot leave window PaintFaults, frame, and shared caches untouched" {
+  let pts_w = [0.0, 0.0, 60.0, 0.0, 30.0, 50.0]
+  let pts_s = [0.0, 0.0, 55.0, 0.0, 55.0, 45.0, 15.0, 55.0]
+  // 1. Baseline window scene without any shot.
+  let tw = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("W")
+      let _ = c.shapes([paint::shape_of([(pts_w, true)], fill=0xCC3355FFL)], w=Size::Px(70.0), h=Size::Px(60.0))
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+  )
+  tw.frame()
+  let want_win = ssw_scene_sig(tw.scene())
+  tw.dispose()
+
+  // 2. Verify all 18 PaintFaults sentinel fields remain bit-for-bit identical across a shot triggering all 6 fault kinds.
+  let hold_rb = signals::signal(false)
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.text("W")
+      if hold_rb.get() {
+        c.read_back_moved = true
+      }
+      let _ = c.shapes([paint::shape_of([(pts_w, true)], fill=0xCC3355FFL)], w=Size::Px(70.0), h=Size::Px(60.0))
+      c.shot("all-faults", 160.0, fn() {
+        let _ = c.text("G")
+        let _ = c.shapes([paint::shape_of([(pts_s, true)], fill=0x2266CCFFL)], w=Size::Px(70.0), h=Size::Px(60.0))
+        let _ = c.image("https://example.com/bad-all.png", w=Size::Px(20.0), h=Size::Px(20.0))
+      })
+      c.shot("all-faults-scale", 100.0, fn() {
+        let _ = c.text("S")
+      })
+    },
+    w=320.0,
+    h=200.0,
+    scale=1.0,
+    finish=false,
+  )
+  t.add_image("https://example.com/bad-all.png", 20, 20)
+  ssw_install_png_mock()
+  t.frame()
+  // Mark image decoded-failed so painting it pushes to failed_images on the active PaintFaults.
+  let _ = g().image_ready("https://example.com/bad-all.png", 20.0)
+  t.finish(1, 1, ok=false)
+
+  // Build shot layers cleanly first via frame_body before arming sentinel values and failing host hooks.
+  let cbs = signals::ref_new(0)
+  g().take_shot("all-faults", fn(_png) { cbs.v += 1 }, scale=1.25)
+  g().take_shot("all-faults-scale", fn(_png) { () }, scale=3.25)
+  take_picture(
+    "all-faults-gp",
+    120.0,
+    fn(b : view::View) {
+      b.width(view::Live::Is(Some(120.0)))
+      .height(view::Live::Is(Some(60.0)))
+      .words(view::Live::Is("H"))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    fn(_png) { () },
+  )
+  take_picture(
+    "all-faults-halo-put",
+    120.0,
+    fn(b : view::View) {
+      b.width(view::Live::Is(Some(120.0)))
+      .height(view::Live::Is(Some(60.0)))
+      .words(view::Live::Is("J"))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    fn(_png) { () },
+  )
+  hold_rb.set(true)
+  frame_body(g(), 320.0, 200.0, 1.0, t.time()) |> ignore
+  hold_rb.set(false)
+  g().read_back_moved = false
+
+  // Install distinct non-default sentinel values on the window's PaintFaults.
+  let wf = paint_faults.v
+  wf.short = false
+  wf.short_count = 7
+  wf.short_sig = 1234L
+  wf.frame_short_sig = 2345L
+  wf.started_over = 42
+  wf.too_much = true
+  wf.too_much_sig = 5678L
+  wf.last_sig = 9012L
+  wf.sig_stable = true
+  wf.scale_overflow = true
+  wf.shape_refused_frame = 99
+  wf.shape_refused = 2
+  wf.shape_ever_put = true
+  wf.halo_refused_frame = 88
+  wf.halo_refused = 1
+  wf.halo_ever_put = true
+  wf.halo_none = false
+  wf.failed_images.clear()
+  wf.failed_images.push(777)
+  let sig_before = ssw_faults_sig(wf)
+
+  // Fail glyphs (oversized), scale slots (fill 8 slots before 9th scale), shape/halo uploads, and glyph_picture.
+  for s_idx in 0..<8 {
+    let _ = glyph_scale_slot_try(1.0 + s_idx.to_double() * 0.125)
+  }
+  let prev_put = hostapi::host().atlas_put_cover
+  let prev_gp = hostapi::host().glyph_picture
+  let prev_atlas_sz = hostapi::host().atlas_size
+  let prev_glyph = hostapi::host().glyph
+  let big_glyph_fired = signals::ref_new(false)
+  let gp_calls = signals::ref_new(0)
+  let put_calls = signals::ref_new(0)
+  hostapi::host().atlas_put_cover = fn(_, _, _, _, _) {
+    put_calls.v += 1
+    false
+  }
+  hostapi::host().glyph_picture = fn(key, out) {
+    gp_calls.v += 1
+    if gp_calls.v == 1 {
+      false
+    } else {
+      prev_gp(key, out)
+    }
+  }
+  hostapi::host().glyph = fn(key, out) {
+    prev_glyph(key, out)
+    if g().scale == 1.25 {
+      big_glyph_fired.v = true
+      out[2] = 4096.0
+      out[3] = 4096.0
+    }
+  }
+  g().take_pending_shots()
+  let sig_after = ssw_faults_sig(paint_faults.v)
+  g().shots_after_present(t.time())
+  hostapi::host().atlas_put_cover = prev_put
+  hostapi::host().glyph_picture = prev_gp
+  hostapi::host().atlas_size = prev_atlas_sz
+  hostapi::host().glyph = prev_glyph
+
+  // 3. Clean window frame after shot fault must match baseline no-shot window exactly.
+  paint_faults.v = PaintFaults::new()
+  t.frame()
+  let win_after = ssw_scene_sig(t.scene())
+  t.dispose()
+  debug_assert(big_glyph_fired.v && gp_calls.v >= 2 && put_calls.v >= 2, "expected oversized glyph + glyph_picture + shape + halo refusals to fire: big=\{big_glyph_fired.v} gp=\{gp_calls.v} put=\{put_calls.v}")
+  debug_assert(sig_after == sig_before, "window PaintFaults mutated by shot:\n  before=\{sig_before}\n  after =\{sig_after}")
+  debug_assert(win_after == want_win, "window scene after all-fault shot must match no-shot baseline: got=\{win_after.length()} want=\{want_win.length()}")
+  debug_assert(cbs.v == 1, "all-fault shot must deliver callback once: cbs=\{cbs.v}")
+
+  // 4. Shared view_blocks must not retain an incomplete ViewBlock when a shot misses a glyph inside it.
+  let show_vb = signals::signal(false)
+  let t3 = Tester::tree(
+    fn(r : view::View) {
+      r.words(view::Live::By(fn() { if show_vb.get() { "VB" } else { "" } }))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    w=240.0,
+    h=200.0,
+    scale=1.0,
+  )
+  ssw_install_png_mock()
+  t3.draw()
+  let prev_put3 = hostapi::host().atlas_put_cover
+  let prev_gp3 = hostapi::host().glyph_picture
+  let prev_g3 = hostapi::host().glyph
+  hostapi::host().atlas_put_cover = fn(_, _, _, _, _) { false }
+  hostapi::host().glyph_picture = fn(_, _) { false }
+  hostapi::host().glyph = fn(key, out) {
+    prev_g3(key, out)
+    out[2] = 4096.0
+    out[3] = 4096.0
+  }
+  let vb_cbs = signals::ref_new(0)
+  let vb_nones = signals::ref_new(0)
+  take_picture(
+    "vb-short",
+    120.0,
+    fn(b : view::View) {
+      b.width(view::Live::Is(Some(120.0)))
+      .height(view::Live::Is(Some(60.0)))
+      .words(view::Live::Is("VB"))
+      .words_halo(view::Live::Is((3.0, 0x000000FFL))) |> ignore
+    },
+    fn(png) {
+      vb_cbs.v += 1
+      if png is Option::None { vb_nones.v += 1 }
+    },
+  )
+  t3.run_as_host(16.0, skip_unasked=true)
+  hostapi::host().atlas_put_cover = prev_put3
+  hostapi::host().glyph_picture = prev_gp3
+  hostapi::host().glyph = prev_g3
+  show_vb.set(true)
+  t3.run_as_host(16.0, skip_unasked=true)
+  let vb_k1 = ssw_count_kind(t3.scene(), 1.0f)
+  let vb_none = paint_faults.v.halo_none
+  t3.dispose()
+  debug_assert(vb_cbs.v == 1 && vb_nones.v == 1, "incomplete ViewBlock shot must fail once with None: cbs=\{vb_cbs.v} nones=\{vb_nones.v}")
+  debug_assert(!vb_none && vb_k1 >= 2, "window must render complete halo+glyph VB without polluted cache: none=\{vb_none} k1=\{vb_k1}")
+}
+
+test "shot_scale_and_wait: with_shot_faults restores window PaintFaults on early return" {
+  let prev = paint_faults.v
+  let wf = PaintFaults::new()
+  wf.short = false
+  wf.short_count = 11
+  wf.short_sig = 31415L
+  wf.frame_short_sig = 92653L
+  wf.started_over = 17
+  wf.too_much = true
+  wf.too_much_sig = 58979L
+  wf.last_sig = 32384L
+  wf.sig_stable = true
+  wf.scale_overflow = true
+  wf.shape_refused_frame = 21
+  wf.shape_refused = 2
+  wf.shape_ever_put = true
+  wf.halo_refused_frame = 22
+  wf.halo_refused = 1
+  wf.halo_ever_put = true
+  wf.halo_none = false
+  wf.failed_images.push(555)
+  paint_faults.v = wf
+  let before = ssw_faults_sig(paint_faults.v)
+  let ret = with_shot_faults(fn(win, sf) {
+    debug_assert(win.short_count == 11 && sf.shape_ever_put && sf.halo_ever_put && !sf.halo_none, "shot faults inherit capability flags only")
+    sf.short = true
+    sf.short_count = 99
+    sf.started_over = 1
+    sf.too_much = true
+    sf.scale_overflow = true
+    sf.shape_refused_frame = 999
+    sf.shape_refused = 9
+    sf.halo_refused_frame = 888
+    sf.halo_refused = 8
+    sf.halo_none = true
+    sf.failed_images.push(999)
+    return 42
+  })
+  let after = ssw_faults_sig(paint_faults.v)
+  paint_faults.v = prev
+  debug_assert(ret == 42 && after == before, "with_shot_faults must restore window PaintFaults on early return: ret=\{ret}\n  before=\{before}\n  after =\{after}")
+}

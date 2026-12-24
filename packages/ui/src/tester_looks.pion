@@ -936,7 +936,7 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   nodes_run.fresh = true
   nodes_run.whole = true
   // mark Tester-only reference rebuild pass without mutating production looks_drawn
-  let saved_text_short = text_cache.short
+  let saved_text_short = paint_faults.v.short
   looks_ref_seq.v += 1
   looks_ref_pass.v = true
   frame_watch_of().read(fn() { frame_body_drawn(c, t, tell=!scrolled) })
@@ -945,7 +945,7 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   looks_unlooked_forget()
   // (what it gathered anew let go of what the frame kept for the host names: never handed it, frame_watch.pion)
   head_drive_keep_live()
-  text_cache.short = saved_text_short
+  paint_faults.v.short = saved_text_short
   c.flat_from(0)
   frame_hook.v = hook
   in_frame_looks_hook.v = saved_looks_hook

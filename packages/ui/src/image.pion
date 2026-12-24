@@ -1546,8 +1546,8 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
         Some(list) =>
         { for e in list {
           // (only a failure that stops this size's decode: a smaller one's, or a stand-in's, leaves it coming)
-          if e.state < 0 && e.px >= want && !frame_failed_images.contains(e.id) {
-            frame_failed_images.push(e.id)
+          if e.state < 0 && e.px >= want && !paint_faults.v.failed_images.contains(e.id) {
+            paint_faults.v.failed_images.push(e.id)
           }
         } }
         Option::None => ()
@@ -1563,6 +1563,9 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
       picture_last[5] = if awaited { 1 } else { 0 }
       if shooting.v && awaited {
         shot_waits.v = true
+        if shot_guard.v && !shot_waiting_srcs.contains(src) {
+          shot_waiting_srcs.push(src)
+        }
       }
       if grounded {
         self.emit_rect(gx, gy, gw, gh, radius, ground, 0.0, 0L, alpha)
@@ -1576,6 +1579,9 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   // (in a shot: whole, and one still decoding there waited for)
   if shooting.v && image_awaited(src, px) {
     shot_waits.v = true
+    if shot_guard.v && !shot_waiting_srcs.contains(src) {
+      shot_waiting_srcs.push(src)
+    }
   }
   let fade = if fade && !shooting.v && !is_snapshot_src(src) {
     dclamp((self.now_before(e.ready_at + image_fade_ms, loc="image.pion:1192") - e.ready_at) / image_fade_ms, 0.0, 1.0)
