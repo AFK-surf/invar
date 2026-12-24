@@ -32,6 +32,11 @@ host_remote coverage if its complete input closure is unchanged. A skipped
 parent push can also be covered by its own verified full exact-tree PR.
 That proof is limited to the first parent and never follows another skip.
 
+For macos-native PRs that passed web-shaders-metal on the exact tree (with or
+without apple-native), a fresh full-coverage main run (<2h) can supply the
+apple-native coverage and rolling native-host cache when a complete forward or
+identical compare touches no apple-native input.
+
 Path B — unchanged-input main baseline reuse (ci.yml only):
   macos-arm64, macos-smoke, linux-x86_64 and linux-web-android require a nonempty forward diff consisting
   exclusively of known unrelated platform files against a fresh main run.
@@ -61,6 +66,7 @@ import sys
 import time
 from typing import Callable
 import urllib.error
+import urllib.parse
 import urllib.request
 
 SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -169,6 +175,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
     ),
     "macos-native": (
         "packages/hostapi/native/**",
+        "packages/host_gpu3d/pion.toml",
         "scripts/check-ios-host.sh",
         "scripts/test-ios-edit-menu.sh",
         "scripts/test-native-incremental.sh",
@@ -284,6 +291,50 @@ FULL_COVERAGE_STEPS: dict[str, str] = {
     "linux-native": "Full Linux coverage (linux-host and gles_render_test ran)",
     "linux-static-js-java": "Full Linux static coverage (wire, web-js, and android-static/java ran)",
 }
+
+PARTIAL_WEB_SHADERS_STEP = "Web shaders Metal coverage (web-shaders-metal ran)"
+
+# Pure JS bridge/runtime files never read or imported by scripts/check-web-shaders.mjs.
+# The rest of web/** remains fail-open for macos-native.
+WEB_SHADERS_EXEMPT = frozenset({
+    "web/pion_host_bridge.mjs",
+    "web/pion_wasm_rt_web.mjs",
+})
+
+APPLE_NATIVE_INVALIDATE = (
+    "packages/host/native/**",
+    "packages/host/compat/**",
+    "packages/host/tests/**",
+    "packages/host/pion.toml",
+    "packages/hostapi/native/**",
+    "packages/host_gpu3d/pion.toml",
+    "packages/film/native/**",
+    "packages/film/pion.toml",
+    "packages/film/src/film_native.pion",
+    "scripts/check-ios-host.sh",
+    "scripts/native-fingerprint.py",
+    "scripts/native-build-one.sh",
+    "scripts/test-native-incremental.sh",
+    "scripts/test-ios-edit-menu.sh",
+    "scripts/ci-macos-relevant.py",
+    ".github/workflows/ci.yml",
+    ".github/workflows/macos-ready.yml",
+)
+
+APPLE_NATIVE_EXCLUDES = (
+    "packages/host/native/linux.h",
+    "packages/host/native/linux_*",
+    "packages/host/native/gles_*",
+    "packages/host/native/win.h",
+    "packages/host/native/win_*",
+    "packages/host/native/android_*",
+    "packages/host/native/android/**",
+    "packages/host/tests/linux_*",
+    "packages/host/tests/gles_*",
+    "packages/host/tests/win_*",
+    "packages/host/tests/android_*",
+    *WINDOWS_TESTS,
+)
 
 NO_ROLLING_CACHE_JOBS = frozenset({"linux-static-js-java", "macos-smoke"})
 CASE_INSENSITIVE_JOBS = frozenset({"win-shaders-bake", "win-shaders", "win-host-tests", "win-embed-smoke"})
@@ -415,14 +466,18 @@ def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
     patterns = JOB_INVALIDATE.get(job)
     if patterns is None:
         return True
-    all_patterns = (f".github/workflows/{workflow}",) + COMMON_INVALIDATE + patterns
+    common_patterns = (f".github/workflows/{workflow}",) + COMMON_INVALIDATE
     norm = normalize_path(path)
     if job in CASE_INSENSITIVE_JOBS:
         norm_cmp = norm.lower()
-        if any(fnmatch.fnmatchcase(norm_cmp, p.lower()) for p in all_patterns):
+        if any(fnmatch.fnmatchcase(norm_cmp, p.lower()) for p in common_patterns + patterns):
             return True
     else:
-        if any(fnmatch.fnmatchcase(norm, p) for p in all_patterns):
+        if any(fnmatch.fnmatchcase(norm, p) for p in common_patterns):
+            return True
+        if job == "macos-native" and norm in WEB_SHADERS_EXEMPT:
+            return False
+        if any(fnmatch.fnmatchcase(norm, p) for p in patterns):
             return True
     if job in CORE_CAS_JOBS and is_core_cas_path(norm):
         return True
@@ -464,6 +519,23 @@ def other_platform_file(name: str) -> bool:
     return ("/" not in name and name not in NATIVE_SHARED_FILES and name not in NATIVE_TEST_WIN_HEADERS
             and name.startswith(("linux_", "gles_", "win_", "android_"))
             and not name.endswith((".m", ".mm", ".metal", ".swift")))
+
+
+def path_invalidates_apple_native(workflow: str, path: str) -> bool:
+    norm = normalize_path(path)
+    if any(fnmatch.fnmatchcase(norm, p) for p in (workflow, f".github/workflows/{workflow}") + COMMON_INVALIDATE):
+        return True
+    if norm.lower().endswith(".md"):
+        return False
+    if norm.startswith("packages/host/native/win_") and norm.endswith(".h"):
+        if norm.rsplit("/", 1)[1] in NATIVE_TEST_WIN_HEADERS:
+            return True
+    if "macos-native" in native_path_jobs(norm):
+        return True
+    return (
+        any(fnmatch.fnmatchcase(norm, p) for p in APPLE_NATIVE_INVALIDATE)
+        and not any(fnmatch.fnmatchcase(norm, p) for p in APPLE_NATIVE_EXCLUDES)
+    )
 
 
 def path_invalidates_host_remote(workflow: str, path: str) -> bool:
@@ -600,7 +672,7 @@ def find_matching_pr_run(
     repo: str,
     head_tree: str,
     now_epoch: float,
-) -> tuple[int, str] | None:
+) -> tuple[int, str, dict] | None:
     if not isinstance(runs_payload, dict):
         return None
     runs = runs_payload.get("workflow_runs")
@@ -639,30 +711,103 @@ def find_matching_pr_run(
         assert isinstance(head_sha, str)
         run_id = run.get("id")
         if isinstance(run_id, int) and run_id > 0:
-            return (run_id, head_sha.lower())
+            return (run_id, head_sha.lower(), run)
         return None
     return None
 
 
-def has_same_repo_main_base_pr(pulls_payload: object, repo: str) -> bool:
-    if not isinstance(pulls_payload, list):
+def _repo_obj_matches(repo_obj: object, repo_lc: str) -> bool:
+    if not isinstance(repo_obj, dict):
+        return False
+    matched = False
+    full_name = repo_obj.get("full_name")
+    if full_name is not None:
+        if not isinstance(full_name, str) or full_name.lower() != repo_lc:
+            return False
+        matched = True
+    url = repo_obj.get("url")
+    if url is not None:
+        if not isinstance(url, str):
+            return False
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme != "https" or not parsed.netloc or parsed.query or parsed.fragment:
+            return False
+        path = parsed.path.rstrip("/").lower()
+        expected = f"/repos/{repo_lc}"
+        if path != expected and path != f"/api/v3{expected}":
+            return False
+        matched = True
+    return matched
+
+
+def _pr_url_matches(url: object, repo_lc: str, number: int) -> bool:
+    if not isinstance(url, str):
+        return False
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc or parsed.query or parsed.fragment:
+        return False
+    path = parsed.path.rstrip("/").lower()
+    expected = f"/repos/{repo_lc}/pulls/{number}"
+    return path == expected or path == f"/api/v3{expected}"
+
+
+def pr_run_matches_main_pr(
+    pr_run: dict,
+    pr_pulls_payload: object,
+    repo: str,
+    pr_head_sha: str,
+) -> bool:
+    """Verify pr_run itself binds to exactly one same-repo main-base PR matching commits/<sha>/pulls."""
+    if not isinstance(pr_run, dict) or not is_valid_sha(pr_head_sha):
+        return False
+    rprs = pr_run.get("pull_requests")
+    if not isinstance(rprs, list) or len(rprs) != 1:
+        return False
+    rpr = rprs[0]
+    if not isinstance(rpr, dict):
+        return False
+    number = rpr.get("number")
+    if type(number) is not int or number <= 0:
         return False
     repo_lc = repo.lower()
-    for pr in pulls_payload:
+    sha_lc = pr_head_sha.lower()
+    if rpr.get("url") is not None and not _pr_url_matches(rpr.get("url"), repo_lc, number):
+        return False
+    rbase = rpr.get("base")
+    if not isinstance(rbase, dict) or rbase.get("ref") != "main":
+        return False
+    if not _repo_obj_matches(rbase.get("repo"), repo_lc):
+        return False
+    rhead = rpr.get("head")
+    if not isinstance(rhead, dict):
+        return False
+    rhead_sha = rhead.get("sha")
+    if not is_valid_sha(rhead_sha) or rhead_sha.lower() != sha_lc:
+        return False
+    if not _repo_obj_matches(rhead.get("repo"), repo_lc):
+        return False
+    if not isinstance(pr_pulls_payload, list):
+        return False
+    for pr in pr_pulls_payload:
         if not isinstance(pr, dict):
+            continue
+        if "number" in pr and (type(pr["number"]) is not int or pr["number"] != number):
+            continue
+        if pr.get("url") is not None and not _pr_url_matches(pr.get("url"), repo_lc, number):
             continue
         base = pr.get("base")
         if not isinstance(base, dict) or base.get("ref") != "main":
             continue
+        if "repo" in base and not _repo_obj_matches(base.get("repo"), repo_lc):
+            continue
         head = pr.get("head")
         if not isinstance(head, dict):
             continue
-        head_repo = head.get("repo")
-        if not isinstance(head_repo, dict):
+        if "sha" in head and (not is_valid_sha(head["sha"]) or head["sha"].lower() != sha_lc):
             continue
-        full_name = head_repo.get("full_name")
-        if isinstance(full_name, str) and full_name.lower() == repo_lc:
-            return True
+        if not _repo_obj_matches(head.get("repo"), repo_lc):
+            continue
+        return True
     return False
 
 
@@ -691,10 +836,7 @@ def extract_succeeded_jobs(jobs_payload: object) -> dict[str, dict] | None:
     return {name: job for name, job in completed.items() if job.get("conclusion") == "success"}
 
 
-def has_full_coverage(job_name: str, job_obj: dict) -> bool:
-    step_name = FULL_COVERAGE_STEPS.get(job_name)
-    if step_name is None:
-        return True
+def has_step(job_obj: dict, step_name: str) -> bool:
     steps = job_obj.get("steps")
     if not isinstance(steps, list):
         return False
@@ -707,8 +849,17 @@ def has_full_coverage(job_name: str, job_obj: dict) -> bool:
     )
 
 
+def has_full_coverage(job_name: str, job_obj: dict) -> bool:
+    step_name = FULL_COVERAGE_STEPS.get(job_name)
+    if step_name is None:
+        return True
+    return has_step(job_obj, step_name)
+
+
 def extract_compare_paths(compare_payload: object, *, allow_identical: bool = False) -> list[str] | None:
     if not isinstance(compare_payload, dict):
+        return None
+    if compare_payload.get("truncated") not in (None, False):
         return None
     allowed = ("ahead", "identical") if allow_identical else ("ahead",)
     if compare_payload.get("status") not in allowed:
@@ -799,9 +950,10 @@ def parent_smoke_run(repo: str, head: str, head_tree: str, before: str, compare:
     match = find_matching_pr_run(pr_runs, repo, parent_tree, now)
     if not match or match[0] == current_id:
         return None
-    run_id, sha = match
-    run, = [r for r in runs if r["id"] == run_id]
+    run_id, sha, run = match
     pulls = fetcher(f"repos/{repo}/commits/{sha}/pulls")
+    if not pr_run_matches_main_pr(run, pulls, repo, sha):
+        return None
     ancestry = fetcher(f"repos/{repo}/compare/{grandparent}...{sha}")
     if ancestry["status"] not in ("ahead", "identical"):
         return None
@@ -934,10 +1086,11 @@ def evaluate_reuse(
         return res
 
     partial_smoke_pr: int | None = None
+    partial_web_shaders_pr: int | None = None
     parent_proof = None
 
     def run_pr_exact_tree_reuse() -> None:
-        nonlocal partial_smoke_pr, parent_proof
+        nonlocal partial_smoke_pr, partial_web_shaders_pr, parent_proof
         # Step 1: find the newest completed same-repo PR run with exact tree_id match (within 24h, strictly green).
         try:
             pr_runs = fetcher(
@@ -954,10 +1107,11 @@ def evaluate_reuse(
             for j in candidates:
                 decisions[j] = Decision(True, f"no fresh same-repo green PR run matches tree {head_tree[:12]}")
             return
-        pr_run_id, pr_head_sha = pr_match
+        pr_run_id, pr_head_sha, pr_run = pr_match
 
-        # Step 1b: verify the PR targets main (same repo) and before is an ancestor of pr_head_sha so the PR's
-        # synthetic merge(main, pr_head_sha) tested the exact tree of pr_head_sha.
+        # Step 1b: verify pr_run itself binds to a single same-repo main-base PR (matching commits/<sha>/pulls)
+        # and before is an ancestor of pr_head_sha so the PR's synthetic merge(main, pr_head_sha) tested the exact
+        # tree of pr_head_sha.
         try:
             pr_pulls_payload = fetcher(f"repos/{repo}/commits/{pr_head_sha}/pulls")
         except Exception as exc:
@@ -965,11 +1119,11 @@ def evaluate_reuse(
                 decisions[j] = Decision(True, f"PR commit pulls query failed: {exc}")
             return
 
-        if not has_same_repo_main_base_pr(pr_pulls_payload, repo):
+        if not pr_run_matches_main_pr(pr_run, pr_pulls_payload, repo, pr_head_sha):
             for j in candidates:
                 decisions[j] = Decision(
                     True,
-                    f"PR run {pr_run_id} head {pr_head_sha[:12]} has no same-repo main-base PR",
+                    f"PR run {pr_run_id} is not bound to a single same-repo main-base PR for {pr_head_sha[:12]}",
                 )
             return
 
@@ -1006,10 +1160,17 @@ def evaluate_reuse(
         for job in candidates:
             if job not in pr_succeeded:
                 decisions[job] = Decision(True, f"job did not succeed in PR run {pr_run_id}")
-            elif job != "macos-smoke" and not has_full_coverage(job, pr_succeeded[job]):
-                decisions[job] = Decision(True, f"job ran only in part in PR run {pr_run_id} (no full-coverage step)")
             else:
-                after_pr.append(job)
+                if (
+                    workflow == "ci.yml"
+                    and job == "macos-native"
+                    and has_step(pr_succeeded[job], PARTIAL_WEB_SHADERS_STEP)
+                ):
+                    partial_web_shaders_pr = pr_run_id
+                if job != "macos-smoke" and not has_full_coverage(job, pr_succeeded[job]):
+                    decisions[job] = Decision(True, f"job ran only in part in PR run {pr_run_id} (no full-coverage step)")
+                else:
+                    after_pr.append(job)
         if not after_pr:
             return
 
@@ -1194,11 +1355,36 @@ def evaluate_reuse(
                             f"compare since green main run {rid} not ahead/identical or >=300 files or malformed",
                         )
                         continue
+                    identical_ok = (
+                        cmp_payload.get("status") == "identical"
+                        and type(cmp_payload.get("total_commits")) is int
+                        and cmp_payload["total_commits"] == 0
+                        and isinstance(cmp_payload.get("commits"), list)
+                        and len(cmp_payload["commits"]) == 0
+                        and not cmp_paths
+                    )
+                    forward_ok = complete_forward_paths(cmp_payload) is not None
+                    if job == "macos-native" and partial_web_shaders_pr is not None and not (identical_ok or forward_ok):
+                        decisions[job] = Decision(
+                            True,
+                            f"compare since green main run {rid} incomplete or malformed for partial web-shaders reuse",
+                        )
+                        continue
                     hit = next((p for p in cmp_paths if path_invalidates_job(job, workflow, p)), None)
                     if hit is None:
                         decisions[job] = Decision(
                             False,
                             f"no {job} inputs changed since fresh full-coverage main run {rid} ({baseline_sha[:12]})",
+                        )
+                    elif (
+                        job == "macos-native"
+                        and partial_web_shaders_pr is not None
+                        and not any(path_invalidates_apple_native(workflow, p) for p in cmp_paths)
+                    ):
+                        decisions[job] = Decision(
+                            False,
+                            f"exact-tree PR run {partial_web_shaders_pr} passed web-shaders-metal, "
+                            f"apple-native unchanged since fresh full-coverage main run {rid} ({baseline_sha[:12]})",
                         )
                     else:
                         decisions[job] = Decision(True, f"diff since green main run {rid} touches {hit}")
@@ -1277,14 +1463,30 @@ def self_test() -> int:
                         "head_sha": pr_head,
                         "head_repository": {"full_name": repo},
                         "head_commit": {"tree_id": tree},
+                        "pull_requests": [
+                            {
+                                "number": 51,
+                                "url": f"https://api.github.com/repos/{repo}/pulls/51",
+                                "base": {
+                                    "ref": "main",
+                                    "repo": {"url": f"https://api.github.com/repos/{repo}"},
+                                },
+                                "head": {
+                                    "sha": pr_head,
+                                    "repo": {"url": f"https://api.github.com/repos/{repo}"},
+                                },
+                            }
+                        ],
                     }
                 ]
             }
         if pr_pulls is None:
             pr_pulls = [
                 {
-                    "base": {"ref": "main"},
-                    "head": {"repo": {"full_name": repo}},
+                    "number": 51,
+                    "url": f"https://api.github.com/repos/{repo}/pulls/51",
+                    "base": {"ref": "main", "repo": {"full_name": repo}},
+                    "head": {"sha": pr_head, "repo": {"full_name": repo}},
                 }
             ]
         if pr_ancestry is None:
@@ -1499,6 +1701,9 @@ def self_test() -> int:
             body = re.search(rf"^  {re.escape(job)}:\n(.*?)(?=^  [\w-]+:|\Z)", workflow_text, re.M | re.S)
             if not body or f"- name: {step_name}\n" not in body.group(1):
                 errors.append(f"ci.yml has no step named {step_name!r} for {job}")
+        mac_native_body = re.search(r"^  macos-native:\n(.*?)(?=^  [\w-]+:|\Z)", workflow_text, re.M | re.S)
+        if not mac_native_body or f"- name: {PARTIAL_WEB_SHADERS_STEP}\n" not in mac_native_body.group(1):
+            errors.append(f"ci.yml has no step named {PARTIAL_WEB_SHADERS_STEP!r} for macos-native")
 
     # 2. Skipped job in PR run must NOT qualify
     expect(
@@ -1875,8 +2080,14 @@ def self_test() -> int:
         ("ci.yml", "website/src/main.pion", all_ci_jobs, False),
         ("ci.yml", "web/host.js", ["macos-native", "linux-static-js-java"], True),
         ("ci.yml", "web/host.js", ["macos-arm64", "linux-x86_64", "linux-web-android"], False),
-        ("ci.yml", "web/pion_host_bridge.mjs", ["macos-native", "linux-static-js-java"], True),
-        ("ci.yml", "web/pion_host_bridge.mjs", ["macos-arm64", "linux-x86_64", "linux-web-android"], False),
+        ("ci.yml", "web/pion_host_bridge.mjs", ["linux-static-js-java"], True),
+        ("ci.yml", "web/pion_host_bridge.mjs", ["macos-native", "macos-arm64", "linux-x86_64", "linux-web-android"], False),
+        ("ci.yml", "web/pion_wasm_rt_web.mjs", ["linux-static-js-java"], True),
+        ("ci.yml", "web/pion_wasm_rt_web.mjs", ["macos-native", "macos-arm64", "linux-x86_64", "linux-web-android"], False),
+        ("ci.yml", "web/pion_wasm_rt_web.min.mjs", ["macos-native", "linux-static-js-java"], True),
+        ("ci.yml", "web/new_shader_helper.js", ["macos-native", "linux-static-js-java"], True),
+        ("ci.yml", "web/new_shader_helper.js", ["macos-arm64", "linux-x86_64", "linux-web-android"], False),
+        ("ci.yml", "packages/host_gpu3d/pion.toml", ["macos-native"], True),
         ("ci.yml", "packages/codec/src/json.pion", all_ci_jobs, False),
         ("ci.yml", "packages/shader_source/src/shader_source.pion", [j for j in all_ci_jobs if j != "linux-static-js-java"], False),
         ("ci.yml", "packages/shader_source/src/shader_source.pion", ["linux-static-js-java"], True),
@@ -2394,6 +2605,9 @@ def self_test() -> int:
             True,
         ),
         ("native-diff-shared-win-hdr", [{"filename": "packages/host/native/win_backdrop.h"}], True, True),
+        ("native-diff-web-bridge", [{"filename": "web/pion_host_bridge.mjs"}], False, False),
+        ("native-diff-web-rt", [{"filename": "web/pion_wasm_rt_web.mjs"}], False, False),
+        ("native-diff-web-unknown", [{"filename": "web/new_shader_helper.js"}], True, False),
         ("native-diff-identical", [], False, False),
     ):
         status = "identical" if not files else "ahead"
@@ -2789,11 +3003,23 @@ def self_test() -> int:
 
     def check_parent(case, want_run=True):
         def evidence(rid, sha, tree_id, base, marker):
-            run = dict(id=rid, event="pull_request", status="completed", conclusion="success",
-                       created_at=iso_recent, run_attempt=2, head_sha=sha,
-                       head_commit=dict(tree_id=tree_id), head_repository=dict(full_name=repo))
-            pull = dict(head=dict(sha=sha, repo=dict(full_name=repo)),
-                        base=dict(sha=base, ref="main", repo=dict(full_name=repo)))
+            run = dict(
+                id=rid, event="pull_request", status="completed", conclusion="success",
+                created_at=iso_recent, run_attempt=2, head_sha=sha,
+                head_commit=dict(tree_id=tree_id), head_repository=dict(full_name=repo),
+                pull_requests=[dict(
+                    number=rid,
+                    url=f"https://api.github.com/repos/{repo}/pulls/{rid}",
+                    base=dict(ref="main", repo=dict(url=f"https://api.github.com/repos/{repo}")),
+                    head=dict(sha=sha, repo=dict(url=f"https://api.github.com/repos/{repo}")),
+                )],
+            )
+            pull = dict(
+                number=rid,
+                url=f"https://api.github.com/repos/{repo}/pulls/{rid}",
+                head=dict(sha=sha, repo=dict(full_name=repo)),
+                base=dict(sha=base, ref="main", repo=dict(full_name=repo)),
+            )
             job = native_main_job(smoke, step_conclusion=marker)
             job.update(run_id=rid, head_sha=sha, run_attempt=2)
             job["steps"][-1]["completed_at"] = iso_recent
@@ -2888,6 +3114,328 @@ def self_test() -> int:
         if case != "valid":
             check_parent(case)
 
+    # 10f2. Symmetric partial macos-native PR reuse: an exact-tree PR that passed web-shaders-metal
+    # covers push:main macos-native when apple-native inputs are unchanged since a fresh (<2h)
+    # full-coverage main run and the compare is complete forward or identical.
+    def web_shaders_pr_job(
+        *,
+        full_conclusion: str | None = "skipped",
+        web_conclusion: str | None = "success",
+        with_steps: bool = True,
+    ) -> dict:
+        job_obj: dict = {
+            "name": "macos-native",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": iso_recent,
+        }
+        if with_steps:
+            steps = [{"name": "Checkout invar", "status": "completed", "conclusion": "success"}]
+            if full_conclusion is not None:
+                steps.append({
+                    "name": FULL_COVERAGE_STEPS["macos-native"],
+                    "status": "completed",
+                    "conclusion": full_conclusion,
+                })
+            if web_conclusion is not None:
+                steps.append({
+                    "name": PARTIAL_WEB_SHADERS_STEP,
+                    "status": "completed",
+                    "conclusion": web_conclusion,
+                })
+            job_obj["steps"] = steps
+        return job_obj
+
+    def make_pr_run_entry(
+        *,
+        pr_repo: str = repo,
+        pull_requests: object = ...,
+    ) -> dict:
+        entry: dict = {
+            "id": 101,
+            "event": "pull_request",
+            "status": "completed",
+            "conclusion": "success",
+            "created_at": iso_recent,
+            "updated_at": iso_recent,
+            "head_sha": pr_head,
+            "head_repository": {"full_name": pr_repo},
+            "head_commit": {"tree_id": tree},
+        }
+        if pull_requests is ...:
+            entry["pull_requests"] = [
+                {
+                    "number": 51,
+                    "url": f"https://api.github.com/repos/{repo}/pulls/51",
+                    "base": {
+                        "ref": "main",
+                        "repo": {"url": f"https://api.github.com/repos/{repo}"},
+                    },
+                    "head": {
+                        "sha": pr_head,
+                        "repo": {"url": f"https://api.github.com/repos/{repo}"},
+                    },
+                }
+            ]
+        elif pull_requests is not None:
+            entry["pull_requests"] = pull_requests
+        return entry
+
+    def web_shaders_reuse(
+        files: list[dict],
+        *,
+        pr_job: dict | None = None,
+        pr_repo: str = repo,
+        pr_pull_requests: object = ...,
+        pr_pulls_override: object = None,
+        main_conclusion: str = "success",
+        main_full_step: bool = True,
+        main_web_only: bool = False,
+        main_ts: str = iso_recent,
+        main_runs_override: list[dict] | None = None,
+        main_jobs_override: dict[int, dict] | None = None,
+        cmp_override: dict | None = None,
+    ) -> dict[str, Decision]:
+        if pr_job is None:
+            pr_job = web_shaders_pr_job()
+        main_job = native_main_job("macos-native", conclusion=main_conclusion, completed_at=main_ts, with_full_step=main_full_step)
+        if main_web_only:
+            main_job["steps"] = [
+                {"name": "Checkout invar", "status": "completed", "conclusion": "success"},
+                {"name": PARTIAL_WEB_SHADERS_STEP, "status": "completed", "conclusion": "success"},
+            ]
+        cmp_payload = cmp_override if cmp_override is not None else {
+            "status": "ahead",
+            "total_commits": 1,
+            "commits": [{}],
+            "files": files,
+        }
+        return evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree=tree,
+            jobs=["macos-native"],
+            now_epoch=now,
+            fetcher=make_mock(
+                pr_runs={
+                    "workflow_runs": [make_pr_run_entry(pr_repo=pr_repo, pull_requests=pr_pull_requests)]
+                },
+                pr_pulls=pr_pulls_override,
+                pr_jobs={"jobs": [pr_job]},
+                compare=cmp_payload,
+                main_runs={"workflow_runs": main_runs_override if main_runs_override is not None else [native_main_run(951, base_sha, ts=main_ts)]},
+                main_jobs_by_id=main_jobs_override if main_jobs_override is not None else {951: {"jobs": [main_job]}},
+                compare_by_base={base_sha: cmp_payload},
+            ),
+        )
+
+    for label, files in (
+        ("web-only-host-js", [{"filename": "web/host.js"}]),
+        ("web-only-host-webgpu-js", [{"filename": "web/host_webgpu.js"}]),
+        ("web-only-check-script", [{"filename": "scripts/check-web-shaders.mjs"}]),
+        ("web-only-combined", [
+            {"filename": "web/host.js"},
+            {"filename": "web/host_webgpu.js"},
+            {"filename": "scripts/check-web-shaders.mjs"},
+            {"filename": "scripts/test-web-shaders-retry.mjs"},
+            {"filename": "web/new_shader_helper.js"},
+        ]),
+    ):
+        got = web_shaders_reuse(files)
+        expect(f"partial-web-shaders-{label}", got, {"macos-native": False})
+        if not all(tok in got["macos-native"].reason for tok in ("101", "951", base_sha[:12])):
+            errors.append(f"missing partial web-shaders provenance for {label}: {got}")
+
+    # Full PR run touching web/host.js also reuses fresh full-coverage main baseline via web-shaders-metal marker.
+    expect(
+        "partial-web-shaders-full-pr-web-only",
+        web_shaders_reuse([{"filename": "web/host.js"}], pr_job=web_shaders_pr_job(full_conclusion="success", web_conclusion="success")),
+        {"macos-native": False},
+    )
+    expect(
+        "partial-web-shaders-identical",
+        web_shaders_reuse([], cmp_override={"status": "identical", "total_commits": 0, "commits": [], "files": []}),
+        {"macos-native": False},
+    )
+    # Any apple-native / workflow / common input forces macos-native to run.
+    for path in (
+        "packages/host/native/apple_render.m",
+        "packages/film/native/film_bridge.c",
+        "packages/host_gpu3d/pion.toml",
+        "packages/host/native/win_backdrop.h",
+        "scripts/check-ios-host.sh",
+        ".github/workflows/ci.yml",
+        ".github/workflows/macos-ready.yml",
+        "pion.lock",
+        "scripts/ci-main-reuse.py",
+    ):
+        expect(
+            f"partial-web-shaders-apple-input-{path}",
+            web_shaders_reuse([{"filename": "web/host.js"}, {"filename": path}]),
+            {"macos-native": True},
+        )
+    expect(
+        "partial-web-shaders-rename-apple-prev",
+        web_shaders_reuse([{"filename": "web/host.js", "status": "renamed", "previous_filename": "packages/host/native/apple_render.m"}]),
+        {"macos-native": True},
+    )
+    # Missing/non-success web-shaders marker or untrusted fork PR must run.
+    for label, kwargs in (
+        ("missing-step", {"pr_job": web_shaders_pr_job(web_conclusion=None)}),
+        ("skipped-step", {"pr_job": web_shaders_pr_job(web_conclusion="skipped")}),
+        ("failed-step", {"pr_job": web_shaders_pr_job(web_conclusion="failure")}),
+        ("no-steps-field", {"pr_job": web_shaders_pr_job(with_steps=False)}),
+        ("full-without-web-marker", {"pr_job": web_shaders_pr_job(full_conclusion="success", web_conclusion="skipped")}),
+        ("fork-pr", {"pr_repo": "external/invar"}),
+        ("main-stale", {"main_ts": iso_stale}),
+        ("main-failed", {"main_conclusion": "failure"}),
+        ("main-no-full-step", {"main_full_step": False}),
+        ("main-web-only-step", {"main_web_only": True}),
+        ("cmp-250-commits", {"cmp_override": {"status": "ahead", "total_commits": 250, "commits": [{}] * 250, "files": [{"filename": "web/host.js"}]}}),
+        ("cmp-missing-commits", {"cmp_override": {"status": "ahead", "total_commits": 2, "commits": [{}], "files": [{"filename": "web/host.js"}]}}),
+        ("cmp-300-files", {"cmp_override": {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [{"filename": "web/host.js"}] * 300}}),
+        ("cmp-empty-ahead", {"cmp_override": {"status": "ahead", "total_commits": 1, "commits": [{}], "files": []}}),
+        ("cmp-diverged", {"cmp_override": {"status": "diverged", "total_commits": 1, "commits": [{}], "files": [{"filename": "web/host.js"}]}}),
+        ("cmp-identical-nonzero", {"cmp_override": {"status": "identical", "total_commits": 1, "commits": [{}], "files": []}}),
+        ("cmp-identical-with-commits", {"cmp_override": {"status": "identical", "total_commits": 0, "commits": [{}], "files": []}}),
+        ("cmp-identical-missing-commits", {"cmp_override": {"status": "identical", "total_commits": 0, "files": []}}),
+        ("cmp-identical-with-files", {"cmp_override": {"status": "identical", "total_commits": 0, "commits": [], "files": [{"filename": "web/host.js"}]}}),
+        ("cmp-truncated-true", {"cmp_override": {"status": "ahead", "truncated": True, "total_commits": 1, "commits": [{}], "files": [{"filename": "web/host.js"}]}}),
+    ):
+        expect(f"partial-web-shaders-reject-{label}", web_shaders_reuse([{"filename": "web/host.js"}], **kwargs), {"macos-native": True})
+
+    # 10f3. Bind pr_run.pull_requests to the target main-base PR (both ordinary exact-tree reuse and partial web-shaders).
+    release_pr_entry = {
+        "number": 50,
+        "url": f"https://api.github.com/repos/{repo}/pulls/50",
+        "base": {"ref": "release", "repo": {"url": f"https://api.github.com/repos/{repo}"}},
+        "head": {"sha": pr_head, "repo": {"url": f"https://api.github.com/repos/{repo}"}},
+    }
+    main_pr_entry = {
+        "number": 51,
+        "url": f"https://api.github.com/repos/{repo}/pulls/51",
+        "base": {"ref": "main", "repo": {"url": f"https://api.github.com/repos/{repo}"}},
+        "head": {"sha": pr_head, "repo": {"url": f"https://api.github.com/repos/{repo}"}},
+    }
+    dual_pr_pulls = [
+        {
+            "number": 50,
+            "url": f"https://api.github.com/repos/{repo}/pulls/50",
+            "base": {"ref": "release", "repo": {"full_name": repo}},
+            "head": {"sha": pr_head, "repo": {"full_name": repo}},
+        },
+        {
+            "number": 51,
+            "url": f"https://api.github.com/repos/{repo}/pulls/51",
+            "base": {"ref": "main", "repo": {"full_name": repo}},
+            "head": {"sha": pr_head, "repo": {"full_name": repo}},
+        },
+    ]
+    for label, rprs, pulls_override, want_run in (
+        ("real-api-url-only-main", [main_pr_entry], dual_pr_pulls, False),
+        (
+            "mock-full-name-only-main",
+            [{
+                "number": 51,
+                "base": {"ref": "main", "repo": {"full_name": repo}},
+                "head": {"sha": pr_head, "repo": {"full_name": repo}},
+            }],
+            None,
+            False,
+        ),
+        ("dual-pr-run-bound-to-release", [release_pr_entry], dual_pr_pulls, True),
+        ("pull-requests-missing", None, None, True),
+        ("pull-requests-empty", [], None, True),
+        ("pull-requests-ambiguous-multiple", [release_pr_entry, main_pr_entry], dual_pr_pulls, True),
+        (
+            "pull-requests-fork-head-url",
+            [{
+                **main_pr_entry,
+                "head": {"sha": pr_head, "repo": {"url": "https://api.github.com/repos/external-fork/invar"}},
+            }],
+            None,
+            True,
+        ),
+        (
+            "pull-requests-wrong-base-repo-url",
+            [{
+                **main_pr_entry,
+                "base": {"ref": "main", "repo": {"url": "https://api.github.com/repos/other/invar"}},
+            }],
+            None,
+            True,
+        ),
+        (
+            "pull-requests-spoofed-repo-url-prefix",
+            [{
+                **main_pr_entry,
+                "base": {"ref": "main", "repo": {"url": f"https://api.github.com/evil/repos/{repo}"}},
+            }],
+            None,
+            True,
+        ),
+        (
+            "pull-requests-wrong-pr-url",
+            [{**main_pr_entry, "url": f"https://api.github.com/repos/{repo}/pulls/52"}],
+            None,
+            True,
+        ),
+        (
+            "pull-requests-head-sha-mismatch",
+            [{**main_pr_entry, "head": {"sha": "f" * 40, "repo": {"url": f"https://api.github.com/repos/{repo}"}}}],
+            None,
+            True,
+        ),
+        (
+            "pull-requests-number-mismatch",
+            [{**main_pr_entry, "number": 52, "url": f"https://api.github.com/repos/{repo}/pulls/52"}],
+            None,
+            True,
+        ),
+        ("pull-requests-bool-number", [{**main_pr_entry, "number": True, "url": None}], None, True),
+        ("pull-requests-zero-number", [{**main_pr_entry, "number": 0, "url": None}], None, True),
+    ):
+        expect(
+            f"pr-run-binding-partial-{label}",
+            web_shaders_reuse([{"filename": "web/host.js"}], pr_pull_requests=rprs, pr_pulls_override=pulls_override),
+            {"macos-native": want_run},
+        )
+        expect(
+            f"pr-run-binding-exact-{label}",
+            evaluate_reuse(
+                repo=repo,
+                workflow="ci.yml",
+                before=before,
+                head=head,
+                head_tree=tree,
+                jobs=["macos-arm64", "linux-x86_64"],
+                now_epoch=now,
+                fetcher=make_mock(
+                    pr_runs={"workflow_runs": [make_pr_run_entry(pull_requests=rprs)]},
+                    pr_pulls=pulls_override,
+                ),
+            ),
+            {"macos-arm64": want_run, "linux-x86_64": want_run},
+        )
+    expect(
+        "exact-tree-cmp-truncated-rejected",
+        evaluate_reuse(
+            repo=repo,
+            workflow="ci.yml",
+            before=before,
+            head=head,
+            head_tree=tree,
+            jobs=["macos-arm64", "linux-x86_64"],
+            now_epoch=now,
+            fetcher=make_mock(
+                compare={"status": "ahead", "truncated": True, "files": [{"filename": "README.md"}]}
+            ),
+        ),
+        {"macos-arm64": True, "linux-x86_64": True},
+    )
+
     # 10g. Structural closure guard (when full repo checkout is present; skipped in sparse checkout):
     # every source & local #include/#import compiled by check-ios-host.sh / check-linux-host.sh /
     # check-android-host.sh / packages/host/wire must invalidate its respective job.
@@ -2942,6 +3490,87 @@ def self_test() -> int:
             needs_macos = mac["needs_macos"]
             if mac["WINDOWS_TESTS"] != WINDOWS_TESTS or mac["WINDOWS_DEVICE"] != WINDOWS_DEVICE:
                 errors.append("macOS and main Windows exclusions differ")
+            for exempt in sorted(WEB_SHADERS_EXEMPT):
+                if exempt not in mac["WEB_SHADERS_OTHER"]:
+                    errors.append(f"ci-macos-relevant.py WEB_SHADERS_OTHER missing {exempt}")
+                if mac["needs_web_shaders"](exempt) or path_invalidates_job("macos-native", "ci.yml", exempt):
+                    errors.append(f"exempt web file still triggers web_shaders/macos-native: {exempt}")
+            web_check_paths = sorted(
+                {p.relative_to(root).as_posix() for p in (root / "web").rglob("*") if p.is_file() and p.suffix.lower() != ".md"}
+                | {
+                    "web/pion_host_bridge.mjs",
+                    "web/pion_wasm_rt_web.mjs",
+                    "web/pion_wasm_rt_web.min.mjs",
+                    "web/host.js",
+                    "web/host_webgpu.js",
+                    "web/new_shader_helper.js",
+                    "scripts/check-web-shaders.mjs",
+                    "scripts/test-web-shaders-retry.mjs",
+                }
+            )
+            for p in web_check_paths:
+                if path_invalidates_job("macos-native", "ci.yml", p) != mac["needs_web_shaders"](p):
+                    errors.append(f"web_shaders drift between ci-main-reuse and ci-macos-relevant for {p}")
+                if path_invalidates_apple_native("ci.yml", p):
+                    errors.append(f"web shader input unexpectedly invalidates apple-native: {p}")
+            apple_check_paths = sorted(
+                {
+                    p.relative_to(root).as_posix()
+                    for d in (
+                        "packages/host/native",
+                        "packages/host/compat",
+                        "packages/host/tests",
+                        "packages/hostapi/native",
+                        "packages/film/native",
+                    )
+                    for p in (root / d).rglob("*")
+                    if p.is_file()
+                }
+                | {
+                    "packages/host/pion.toml",
+                    "packages/host_gpu3d/pion.toml",
+                    "packages/film/pion.toml",
+                    "packages/film/src/film_native.pion",
+                    "packages/film/src/film.pion",
+                    "scripts/check-ios-host.sh",
+                    "scripts/native-fingerprint.py",
+                    "scripts/native-build-one.sh",
+                    "scripts/test-native-incremental.sh",
+                    "scripts/test-ios-edit-menu.sh",
+                    "scripts/ci-macos-relevant.py",
+                    "scripts/ci-main-reuse.py",
+                    ".github/workflows/ci.yml",
+                    ".github/workflows/macos-ready.yml",
+                    ".github/workflows/win-shaders.yml",
+                    "packages/host/native/win_backdrop.h",
+                    "packages/host/native/win_app.c",
+                    "packages/host/native/linux_app.c",
+                    "packages/host/native/gles_render.h",
+                    "packages/host/native/android_host.c",
+                    "packages/host/native/android/Foo.java",
+                    "packages/host/native/web_bridge.c",
+                    "packages/host/native/README.md",
+                    "packages/host/tests/android_sp_present_test.c",
+                    "packages/host/tests/iv_d3d11_test.cpp",
+                    "packages/host/tests/win_idle_test.c",
+                    "packages/host/tests/mac_app_test.m",
+                    "packages/host/tests/README.md",
+                    "packages/ui/src/a.pion",
+                    "README.md",
+                }
+            )
+            intentional_apple_supersets = (
+                set(COMMON_INVALIDATE)
+                | {"packages/host/pion.toml"}
+                | {f"packages/host/native/{name}" for name in NATIVE_TEST_WIN_HEADERS}
+            )
+            for p in apple_check_paths:
+                want_apple = mac["needs_apple_native"](p)
+                got_apple = path_invalidates_apple_native("ci.yml", p)
+                if want_apple and not got_apple:
+                    errors.append(f"apple-native drift: {p} triggers needs_apple_native but not path_invalidates_apple_native")
+                if got_apple != want_apple and p not in intentional_apple_supersets:
+                    errors.append(f"apple-native mismatch for {p}: reuse={got_apple} relevant={want_apple}")
             linux = runpy.run_path(str(root / "scripts/ci-linux-relevant.py"))
             for platform in ("linux", "android", "ios", "macos"):
                 _, sources, _ = linux["cstub_closure"](root, platform)

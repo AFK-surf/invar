@@ -1628,6 +1628,12 @@ jobs:
         if: success() && steps.scope.outputs.apple_native == 'run' && steps.scope.outputs.web_shaders == 'run'
         run: echo "apple-native and web-shaders-metal both ran and passed"
 
+      - name: Web shaders Metal coverage (web-shaders-metal ran)
+        # scripts/ci-main-reuse.py lets a push to main skip macos-native when an exact-tree PR passed
+        # web-shaders-metal and apple-native inputs are unchanged since a fresh full-coverage main run.
+        if: success() && steps.scope.outputs.web_shaders == 'run'
+        run: echo "web-shaders-metal ran and passed"
+
       - name: Check if Apple native build artifacts are ready
         id: native-ready
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
