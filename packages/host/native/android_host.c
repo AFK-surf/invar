@@ -536,6 +536,10 @@ static int image_mips(int id) {
   return (id > 0 && id <= MB_STREAM_TEX && id < img_tex_cap && img_texs[id] && img_mips[id] > 0) ? img_mips[id] : 1;
 }
 
+static int32_t gl_sync(int kind, int id, const void *in, int32_t count, double r, double g, double b, double scale,
+                       int32_t x, int32_t y, int32_t w, int32_t h, void *out);
+void mb_images_upload(void);
+#define MB_GL3D_IMAGES 1
 #include "gles_render.h"
 // (frame_mail.h's, below: whether the surface shows the frame kept whole, told as it is drawn, made or sized anew)
 static void fm_shown(int ok);
@@ -691,6 +695,7 @@ static void progs_ahead_start(unsigned gen) {
 
 // (UI thread, MBView.surfaceDestroyed) the programs being made ahead stopped (gles_render.h gl_progs_ahead_fence)
 JNIEXPORT void JNICALL Java_dev_invar_Native_surfaceGone(JNIEnv *env, jclass c) {
+  GL3D_CLEAR_CAPS();
   drive_stop();
 #ifdef MB_PROGS_AHEAD
   gl_progs_ahead_fence();
@@ -734,8 +739,6 @@ static pthread_mutex_t layer_op_mu = PTHREAD_MUTEX_INITIALIZER;
 static MBLayerOpQueue layer_ops;
 static uint64_t fm_published_layer_seq, gl_taken_layer_seq;
 static atomic_int gl_max_tex_cached;
-// GL thread only. The kept buffer outlives the layers it samples.
-static int kept_layer_uvs_flipped;
 
 static void discard_context_layer_ops(void) {
   pthread_mutex_lock(&layer_op_mu);
@@ -1293,6 +1296,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_pollAdaptiveSettling(JNIEnv *en
 
 // (MBView.trim, GL thread, its context current: the view paused, the system short of memory)
 JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) {
+  GL3D_CLEAR_CAPS();
   mb_resume_log_arm(&resume_log, MB_RESUME_TRIM);
   drain_layer_ops_up_to(env, taken_layer_seq(), 0);
   mb_render_trim();
@@ -1381,6 +1385,7 @@ void mb_images_upload(void);
 
 static int32_t gl_sync_run(void) {
   switch (sync_ask.kind) {
+    case 12: return gl3d_run((const GL3DRequest *)sync_ask.in);
     case 1: return gles_drawn_pixels(sync_ask.x, sync_ask.y, sync_ask.w, sync_ask.h, sync_ask.out);
     case 2: {
       // The picture can place glyphs at its own scale before the app hands this frame to GL.

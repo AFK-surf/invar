@@ -108,7 +108,7 @@ pub fn gpu3d_supported() -> Bool {
   (hostapi::gpu3d_caps() & hostapi::gpu3d_cap_supported) != 0
 }
 
-/// Canonical lowercase name of the active 3D GPU backend (`"metal"`, `"d3d11"`,
+/// Canonical lowercase name of the active 3D GPU backend (`"metal"`, `"d3d11"`, `"gles3"`,
 /// `"webgpu"`, `"webgl2"`), or `""` when 3D passes are unsupported.
 pub fn gpu3d_backend_name() -> String {
   if gpu3d_supported() { hostapi::gpu3d_backend_name() } else { "" }
@@ -513,13 +513,15 @@ pub fn Gpu3dDepthState::less() -> Gpu3dDepthState {
 /// - `wgsl*` (WebGPU) is serialized as the optional v0.5 trailing tail (three length-prefixed
 ///   strings `wgsl_src`, `wgsl_vs`, `wgsl_fs`, emitted after v0.2 and v0.4 whenever `wgsl_src`
 ///   is non-empty). Native executors validate and strip the v0.5 tail before forwarding to
-///   Metal/D3D11 backends.
+///   Metal/D3D11/GLES3 backends.
 ///   WebGPU binding contract: uniform blocks use `@group(0) @binding(<slot>)` (`0..15`),
 ///   textures use `@group(0) @binding(16 + <tex_slot>)` (`16..31`), and samplers use
 ///   `@group(0) @binding(32 + <samp_slot>)` (`32..47`).
-/// - WebGL2 (`glsl*`) binds uniform blocks with `uniformBlockBinding(prog, idx, slot)` and
+/// - Linux and Android require both `glsl_vertex` and `glsl_fragment` (GLSL ES 3.00).
+///   With either missing, pipeline creation returns `None` even when `gpu3d_supported()` is true.
+/// - GLES3 (Linux/Android) and WebGL2 (`glsl*`) bind uniform blocks with `uniformBlockBinding(prog, idx, slot)` and
 ///   textures/samplers on texture unit `<tex_slot>`. Clip-space depth uses standard OpenGL
-///   `[-1, 1]` (matching GLES3). Framebuffer origin is top-left (the host negates `gl_Position.y`
+///   `[-1, 1]`. Framebuffer origin is top-left (the host negates `gl_Position.y`
 ///   after vertex `main`, swaps `front_face`, flips `gl_PointCoord.y`, and passes top-left
 ///   `viewport` / `scissor` directly); sampled `ShaderTarget` / depth attachments and
 ///   `Gpu3dTexture` all have `v = 0` at the top, and `ui::shader_view` presents them top-down.
@@ -810,7 +812,7 @@ fn gpu3d_texture_format_bpp(f : Gpu3dTextureFormat) -> Int {
 
 /// Standalone immutable 2D GPU texture for 3D render passes (`Gpu3dDrawCall.textures`).
 ///
-/// Row 0 is the top edge (`v = 0` at the top across Metal, D3D11, WebGPU and WebGL2).
+/// Row 0 is the top edge (`v = 0` at the top across Metal, D3D11, GLES3, WebGPU and WebGL2).
 /// `Rgba32Float` does not support mipmaps and requires a `Nearest` sampler.
 ///
 /// Window ownership: every texture is owned by the window active when `Gpu3dTexture::new` is

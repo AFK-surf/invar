@@ -2261,9 +2261,8 @@ void mb_backdrop_warp_stop(int32_t handle) { (void)handle; }
 void mb_backdrop_warp_close(int32_t handle) { (void)handle; }
 #endif
 
-// 3D pass into ShaderTarget: implemented on Apple Metal (`apple_render.m`) and Windows D3D11
-// (`win_render.cpp`); other native backends return unsupported / no-op stubs.
-#if !defined(__APPLE__) && !defined(_WIN32)
+// Native GPU renderers provide these entry points on Apple, Windows, Linux and Android.
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__linux__) && !defined(__ANDROID__)
 int32_t mb_host_gpu3d_set_api(const void *api_ptr) { (void)api_ptr; return 0; }
 int32_t mb_host_gpu3d_caps(void) { return 0; }
 int32_t mb_host_gpu3d_backend_name(char *buf, int32_t cap) {

@@ -9862,7 +9862,7 @@ typedef struct {
   GLuint fb;
   int pw, ph;
   int is_f16, mipmaps;
-  int f16_oom;
+  int f16_oom, top_down;
 } MBOffLayer;
 static MBOffLayer *gl_layers;
 static int gl_layers_n, gl_layers_cap;
@@ -9883,13 +9883,31 @@ static GLint gl_mesh_u_view = -1, gl_mesh_u_sel1 = -1, gl_mesh_u_sel2 = -1;
 static GLint gl_mesh_u_tint = -1, gl_mesh_u_params = -1, gl_mesh_u_flip = -1;
 static GLint gl_mesh_u_t0 = -1, gl_mesh_u_t1 = -1;
 
-static GLuint mb_layer_gl_tex(int id) {
+static MBOffLayer *gl_layer_find(int id) {
   for (int i = 0; i < gl_layers_n; i++)
-    if (gl_layers[i].id == id) return gl_layers[i].tex;
-  return 0;
+    if (gl_layers[i].id == id) return &gl_layers[i];
+  return NULL;
 }
 
+static GLuint mb_layer_gl_tex(int id) {
+  MBOffLayer *l = gl_layer_find(id);
+  return l ? l->tex : 0;
+}
+
+static int flip_layer_instances(float *buf, int32_t count, int only_tid);
+#ifdef MB_HOST_THREADS
+#define MB_GL3D_SYNC gl_sync
+#endif
+#ifdef MB_GL3D_SYNC
+static int kept_layer_uvs_flipped;
+#endif
+#include "gles_gpu3d.h"
+
 static void gl_layers_lost(void) {
+  if (gl3d_top_count) {
+    for (int i = 0; i < gl_layers_n; i++) gl3d_rows(&gl_layers[i], 0);
+  }
+  gl3d_lost();
   free(gl_layers);
   gl_layers = NULL;
   gl_layers_n = gl_layers_cap = 0;
@@ -9905,6 +9923,7 @@ static void gl_layers_lost(void) {
 static void gl_layer_destroy(int32_t id) {
   for (int i = 0; i < gl_layers_n; i++) {
     if (gl_layers[i].id != id) continue;
+    gl3d_layer_written_2d(&gl_layers[i]);
     if (gl_layers[i].fb) glDeleteFramebuffers(1, &gl_layers[i].fb);
     if (gl_layers[i].tex) glDeleteTextures(1, &gl_layers[i].tex);
     gl_layers[i] = gl_layers[--gl_layers_n];
@@ -9945,7 +9964,7 @@ static int32_t gl_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
       GLenum rerr = glGetError();
       if (rerr == GL_NO_ERROR) {
         for (int y = 0; y < h; y++) {
-          const float *s = tmp + (size_t)(h - 1 - y) * row_bytes;
+          const float *s = tmp + (size_t)(L->top_down ? y : h - 1 - y) * row_bytes;
           uint8_t *d = out + (size_t)y * row_bytes;
           for (size_t i = 0; i < row_bytes; i++) {
             float v = s[i];
@@ -9965,7 +9984,7 @@ static int32_t gl_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
       GLenum rerr = glGetError();
       if (rerr == GL_NO_ERROR) {
         for (int y = 0; y < h; y++) {
-          memcpy(out + (size_t)y * row_bytes, tmp + (size_t)(h - 1 - y) * row_bytes, row_bytes);
+          memcpy(out + (size_t)y * row_bytes, tmp + (size_t)(L->top_down ? y : h - 1 - y) * row_bytes, row_bytes);
         }
         ok = 1;
       } else if (rerr == GL_OUT_OF_MEMORY) {
@@ -10092,6 +10111,7 @@ static int32_t gl_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const ui
       if (ntex) glDeleteTextures(1, &ntex);
       if ((GLuint)prev_tex == ntex) prev_tex = 0;
     } else {
+      gl3d_layer_written_2d(L);
       if ((GLuint)prev_tex == L->tex) prev_tex = 0;
       if (L->fb) glDeleteFramebuffers(1, &L->fb);
       if (L->tex) glDeleteTextures(1, &L->tex);
@@ -10104,22 +10124,33 @@ static int32_t gl_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const ui
   }
   glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
   if (!ok) return 0;
+  gl3d_layer_written_2d(L);
   slots_invalidate_layer(id);
   canvas_invalidate();
   return 1;
 }
 
 // GLES3 FBOs have Y=0 at the bottom, whereas callers supply top-down UV coordinates for kind == 4 / 17 layer samples.
-static void flip_layer_uvs(float *buf, int32_t count) {
-  if (!gl_layers_n) return;
+// A new list uses each layer's current row order. A kept list already has
+// those flips applied, so toggle only the layer whose orientation changed.
+static int flip_layer_instances(float *buf, int32_t count, int only_tid) {
+  int changed = 0;
   for (int32_t i = 0; i < count; i++) {
     size_t b = (size_t)i * MB_INST;
     int k = (int)(buf[b + 5] + 0.5f);
-    if ((k == 4 || k == 17) && (int)buf[b + 20] > MB_LAYER_TEX) {
+    if (k != 4 && k != 17) continue;
+    int tid = (int)buf[b + 20];
+    if (only_tid ? tid == only_tid : gl_layer_flip(tid)) {
       buf[b + 13] = 1.0f - buf[b + 13];
       buf[b + 15] = -buf[b + 15];
+      changed = 1;
     }
   }
+  return changed;
+}
+
+static void flip_layer_uvs(float *buf, int32_t count) {
+  if (gl_layers_n) flip_layer_instances(buf, count, 0);
 }
 
 // A frame presented (the host's mb_host_present, its glyphs in the atlases first): kept as floats, its groups' headers
@@ -10173,6 +10204,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   GLint prev_fb = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
   if (!L->fb || L->pw != pw || L->ph != ph || L->is_f16 != 0 || L->mipmaps) {
+    gl3d_layer_written_2d(L);
     if (L->fb) glDeleteFramebuffers(1, &L->fb);
     if (L->tex) glDeleteTextures(1, &L->tex);
     L->fb = L->tex = 0;
@@ -10212,6 +10244,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
     count = mb_groups_floats_scan(lf, inst, count, mb_groups_cull_at(scale), &layer_sf);
     if (layer_sf & MB_SCAN_POS_TEX) flip_layer_uvs(lf, count);
   }
+  gl3d_layer_written_2d(L);
   float *kf = fbuf;
   size_t kc = fcap;
   int32_t kn = kept_count;
@@ -10449,6 +10482,9 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
   // Reset per-layer transient f16 OOM flag on resize so a shrunk or resized target retries RGBA16F once.
   if (L->pw != pw || L->ph != ph) L->f16_oom = 0;
   int want_f16 = ((flags & 1) != 0 && gl_f16_rt_ok != 0 && !L->f16_oom) ? 1 : 0;
+  // A fragment discarded by a custom shader retains the old destination.
+  if (L->top_down && L->pw == pw && L->ph == ph && L->is_f16 == want_f16 &&
+      L->mipmaps == !!(flags & 2) && !gl3d_orient(L, 0)) return 0;
   GLint prev_fb = 0;
   GLint prev_vp[4] = {0, 0, 0, 0};
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
@@ -10461,6 +10497,7 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
       for (int d = pw > ph ? pw : ph; d > 1; d >>= 1) levels++;
     }
     L->mipmaps = mips;
+    gl3d_layer_written_2d(L);
     if (L->fb) glDeleteFramebuffers(1, &L->fb);
     if (L->tex) glDeleteTextures(1, &L->tex);
     L->fb = L->tex = 0;
@@ -10554,10 +10591,11 @@ static int32_t gl_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t
     GLuint t = image_tex(tid);
     if (t) {
       in_tex[i] = t;
-      if (tid > MB_LAYER_TEX) flip[i] = 1.0f;
+      if (gl_layer_flip(tid)) flip[i] = 1.0f;
     }
   }
 
+  gl3d_layer_written_2d(L);
   gl_bind_fb(GL_FRAMEBUFFER, L->fb);
   glViewport(0, 0, pw, ph);
   glDisable(GL_SCISSOR_TEST);
@@ -10739,6 +10777,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
     L->id = target_layer_id;
   }
 
+  if (L->top_down && !clear && L->pw == pw && L->ph == ph && !gl3d_orient(L, 0)) return 0;
   GLint prev_fb = 0;
   GLint prev_vp[4] = {0, 0, 0, 0};
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fb);
@@ -10747,6 +10786,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
   int fresh = 0;
   if (!L->fb || L->pw != pw || L->ph != ph) {
     fresh = 1;
+    gl3d_layer_written_2d(L);
     if (L->fb) glDeleteFramebuffers(1, &L->fb);
     if (L->tex) glDeleteTextures(1, &L->tex);
     L->fb = L->tex = 0; L->pw = L->ph = 0; L->is_f16 = L->mipmaps = 0;
@@ -10770,6 +10810,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
     L->pw = pw; L->ph = ph; L->is_f16 = 0;
   }
 
+  gl3d_layer_written_2d(L);
   gl_bind_fb(GL_FRAMEBUFFER, L->fb);
   glViewport(0, 0, pw, ph);
   glDisable(GL_SCISSOR_TEST);
@@ -10835,7 +10876,7 @@ static int32_t gl_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t p
       if (gl_mesh_u_sel2 >= 0) glUniform4f(gl_mesh_u_sel2, c[16], c[17], c[18], c[19]);
       if (gl_mesh_u_tint >= 0) glUniform4f(gl_mesh_u_tint, c[20], c[21], c[22], c[7]);
       if (gl_mesh_u_params >= 0) glUniform4f(gl_mesh_u_params, c[6], t0 > 0 ? 1.0f : 0.0f, 0.0f, 0.0f);
-      if (gl_mesh_u_flip >= 0) glUniform2f(gl_mesh_u_flip, t0 > MB_LAYER_TEX ? 1.0f : 0.0f, t1 > MB_LAYER_TEX ? 1.0f : 0.0f);
+      if (gl_mesh_u_flip >= 0) glUniform2f(gl_mesh_u_flip, gl_layer_flip(t0), gl_layer_flip(t1));
       GLuint t0_gl = 0;
       if (t0 > MB_LAYER_TEX) t0_gl = mb_layer_gl_tex(t0 - MB_LAYER_TEX);
       else if (t0 > 0) t0_gl = image_tex(t0);

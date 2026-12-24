@@ -54,6 +54,20 @@ static int image_mips(int id) {
 // (what pictures drawn apart from the frames draw from: the glyphs kept put in the atlases first, gles_pixels_of)
 static void atlas_upload(void);
 #define GL_ATLAS_FLUSH() atlas_upload()
+static int ready;  // gl_setup done in the context now current
+int mb_app_gl_current(void);
+void mb_images_upload(void);
+static EGLContext canvas_ctx, off_ctx;
+
+static int render_current(void) {
+  if (!ready) return 0;
+  if (canvas_ctx && (canvas_ctx == off_ctx || eglGetCurrentContext() == canvas_ctx)) return 1;
+  return mb_app_gl_current() && eglGetCurrentContext() == canvas_ctx;
+}
+
+static void render_flip_other_windows(int tid);
+#define MB_FLIP_OTHER_WINDOWS render_flip_other_windows
+#define MB_GL3D_IMAGES 1
 #include "gles_render.h"
 
 // ---- the glyphs put in the atlases (linux_text.c), uploaded as the next frame is drawn ----
@@ -66,7 +80,6 @@ typedef struct {
 } atlas_put;
 static atlas_put *puts_;
 static int n_puts, cap_puts;
-static int ready;  // gl_setup done in the context now current
 
 // 1 when queued; 0, nothing queued and the queue as it was, where there is no memory for the copy or the queue's room.
 int mb_atlas_put(int colour, int x, int y, int w, int h, const uint8_t *px) {
@@ -91,7 +104,6 @@ static int atlas_told[2] = {1, 1};
 // (linux_text.c) what the atlases held is gone: the generation moves on, every glyph drawn again
 void mb_text_atlas_lost(void);
 // (linux_app.c) the run's GL context made current where a window has one: whether it is
-int mb_app_gl_current(void);
 
 static void atlas_upload(void) {
   glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -150,6 +162,14 @@ static RenderWin render_wins[MB_WINS];
 static int render_at;  // the window whose frame gles_render.h holds now
 static uint64_t render_gen_next = 1;
 static int kept_presented;
+
+static void render_flip_other_windows(int tid) {
+  for (int i = 0; i < MB_WINS; i++) {
+    RenderWin *w = &render_wins[i];
+    if (i != render_at && w->fbuf && (w->kept_scan_flags & MB_SCAN_POS_TEX) &&
+        flip_layer_instances(w->fbuf, w->kept_count, tid)) w->canvas_ok = 0;
+  }
+}
 
 // Only on the drawing thread. A context's programs and captures are shared, its windows' canvases are not.
 int64_t mb_render_solid_step(int64_t until, int64_t now, int flags) {
@@ -273,6 +293,7 @@ void mb_render_setup(void) {
     memset(&render_wins[k].glass, 0, sizeof render_wins[k].glass);
   }
   int prev_side0 = gl_atlas_side_for(0), prev_side1 = gl_atlas_side_for(1);
+  canvas_ctx = eglGetCurrentContext();
   gl_setup();
   ready = 1;
   // what the atlases held is gone with the old context (the app draws its glyphs again: linux_text.c's generation),
@@ -321,7 +342,7 @@ int mb_render_adaptive_step(void) { return ready ? gl_adaptive_step() : 0; }
 int32_t mb_host_layer_supported(void) { return ready ? 1 : 0; }
 
 int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count) {
-  if (!ready) return 0;
+  if (!render_current()) return 0;
   atlas_upload();
   mb_images_upload();
   mb_streams_upload();
@@ -329,36 +350,36 @@ int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, c
 }
 
 void mb_host_layer_destroy(int32_t id) {
-  if (!ready) return;
+  if (!render_current()) return;
   gl_layer_destroy(id);
 }
 
 int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
-  if (!ready) return 0;
+  if (!render_current()) return 0;
   return gl_layer_read_rgba(id, out, max_len);
 }
 
 int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const uint8_t *rgba, int32_t len) {
-  if (!ready) return 0;
+  if (!render_current()) return 0;
   return gl_layer_upload_rgba(id, pw, ph, rgba, len);
 }
 
 int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl) {
   (void)msl;
   (void)hlsl;
-  if (!ready) return 0;
+  if (!render_current()) return 0;
   return gl_shader_create(id, glsl);
 }
 
 void mb_host_shader_destroy(int32_t id) {
-  if (!ready) return;
+  if (!render_current()) return;
   gl_shader_destroy(id);
 }
 
 int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t pw, int32_t ph,
                            const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t n_tex,
                            int32_t flags) {
-  if (!ready) return 0;
+  if (!render_current()) return 0;
   mb_images_upload();
   mb_streams_upload();
   return gl_shader_run(shader_id, target_layer_id, pw, ph, uniforms, n_uniforms, tex_ids, n_tex, flags);
@@ -368,7 +389,7 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, int32_t ph,
                                 const float *verts, int32_t n_verts,
                                 const int32_t *indices, int32_t n_indices,
                                 const float *cmds, int32_t n_cmds) {
-  if (!ready) return 0;
+  if (!render_current()) return 0;
   mb_images_upload();
   mb_streams_upload();
   return gl_mesh_draw_batch(target_layer_id, pw, ph, clear, verts, n_verts, indices, n_indices, cmds, n_cmds);
@@ -623,7 +644,6 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 
 int mb_render_init_offscreen(double w, double h, double scale) {
   static EGLDisplay off_dpy = EGL_NO_DISPLAY;
-  static EGLContext off_ctx = EGL_NO_CONTEXT;
   if (off_ctx == EGL_NO_CONTEXT) {
     EGLDisplay d = eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     if (d == EGL_NO_DISPLAY || !eglInitialize(d, NULL, NULL)) {

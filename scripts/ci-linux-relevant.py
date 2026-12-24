@@ -110,6 +110,7 @@ LINUX_NATIVE_EXTRA = (
 # drives the same renderer and shares MESA_SHADER_HASH with it), corner.sl (corner_sl.h is made from it), the compat
 # headers on its include path, the script that builds and runs it and the CI that decides the skip.
 GLES_RENDER = (
+    "packages/host/native/gpu3d_exec.h",
     "packages/host/tests/gles_*",
     "packages/host/native/gles_*",
     "packages/host/native/linux_render.c",
