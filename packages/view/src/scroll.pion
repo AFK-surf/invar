@@ -2175,9 +2175,15 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           // within, which what is made by it would be made again by, and back)
           let given = fn(m : flex::MeasureMode, v : Double) { if performing || m is .Exactly { Some(v) } else { None } }
           // (how tall it shows: exactly as given, or within the most it may be, or bound by nothing; none told where it
-          // is only measured within a room)
+          // is only measured within a room. Given what it asked for by what it holds, it is given more once that comes to
+          // more, up to its most: all a page's list then shows made at once, not a stretch more in each layout, and none
+          // of it let go of in between)
           let tall_given = if hm is .Exactly {
-            Some((Some(h), h))
+            let most = match sized_by.v {
+              Some((g, was, most)) if performing && g == flex::computes() && (h - was).abs() <= 0.5 => dmax(h, most)
+              _ => h
+            }
+            Some((Some(h), most))
           } else if performing {
             Some((None, if hm is .AtMost { h } else { Double::from_bits(0x7ff0000000000000L) }))
           } else {

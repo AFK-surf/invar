@@ -7033,10 +7033,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       }
       Option::None => ()
     }
+    // (as tall as it is given; what it asked for by what it holds, as tall as that comes to once it is more)
     let shows = fn() {
       match h {
-        Some((Some(exact), _)) => Some(exact)
-        Some((None, most)) => Some(dmin(whole_now() - signals::untracked(pressed_room), most))
+        Some((Some(exact), most)) if most <= exact => Some(exact)
+        Some((least, most)) => Some(dmax(least.unwrap_or(0.0), dmin(whole_now() - signals::untracked(pressed_room), most)))
         Option::None => Option::None
       }
     }

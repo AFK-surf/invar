@@ -651,6 +651,50 @@ test "scroll boundary: a list in a page that scrolls is as tall as its rows come
 }
 
 ///|
+test "scroll boundary: a list as tall as its rows is laid out twice, however much taller than counted they come out" {
+  // (all it comes to show made as it is first laid out, not a stretch more in each layout that gives it more)
+  let keys : Array[Int] = []
+  for k in 0..<200 {
+    keys.push(k)
+  }
+  let (t, _, stands) = srb_list_over_foot(true, signals::signal(keys), fn(_k : Int) { 60.0 }, 20.0)
+  let from = flex::computes()
+  t.frame(200.0, 300.0, now=0.0)
+  let laid = flex::computes() - from
+  let (h, under) = stands()
+  srb_check(h == 12000.0 && under == 12000.0, "\{h} tall, the foot at \{under}, not 12000")
+  srb_check(laid == 2, "laid out \{laid} times")
+  t.dispose()
+}
+
+///|
+test "scroll boundary: a row that shows as its list has grown with it was never let go of, the focus in it kept" {
+  // (three rows of 30 grown to 95 in a list of 200 at the most: the second out of the 90 it was, in the 200 it is)
+  let tall = signals::signal(30.0)
+  let second : signals::Ref[Option[NodeId]] = ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(v : View) {
+      v.max_height(200.0)
+      .scrolls_window(Scroll::list(), fn() { [0, 1, 2] }, fn(row : View, k : Int) {
+        row.height(fn() { Some(tall.get()) }).focusable(true) |> ignore
+        if k == 1 {
+          second.v = Some(row.id())
+        }
+      }, est=30.0, at_once=true)
+      |> ignore
+    })
+    |> ignore
+  })
+  t.frame(200.0, 300.0, now=0.0)
+  srb_check(t.focus_to(second.v), "the second row takes the focus")
+  let was = second.v
+  tall.set(95.0)
+  t.frame(200.0, 300.0, now=16.0)
+  srb_check(t.focused == was && second.v == was, "the focus is in the row it was in, not made again")
+  t.dispose()
+}
+
+///|
 test "scroll boundary: a list as tall as it may be is laid out no more often in a page that scrolls than out of one" {
   let keys : Array[Int] = []
   for k in 0..<60 {
