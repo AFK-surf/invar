@@ -85,11 +85,26 @@ fn NodeWay::arm(self : NodeWay, n : view::View) -> Unit {
 /// itself in those frames (its holder's own way, a layout, a scale of it); where the way was put, started again, given a
 /// speed of its own or set on other than a spring with no delay since the first of them; or as a shake: turned back again
 /// soon, but for once by the way and once by the bend of `place`. A `Translate*` tells of all the node holds, an `Own*` of it alone.
-pub fn NodeWay::drives(self : NodeWay, n : view::View, axis : view::WayAxis, place? : (Double) -> Double) -> Unit {
+///
+/// `place_at`: the same, asked of the value and of the moment it is wanted at, for what other ways move too (read them
+/// `value_at` it). The moment is the tree's own clock, that of `View::cause_at` and of what a frame is drawn at, in ms,
+/// never counted from 0 as the way sets out: a frame is asked of at the moment it was drawn for, whatever the display's
+/// rate and whichever frames were missed. It is for a node that carries what its library knows nothing of (a page sliding
+/// with whatever an app put on it) and for what moves in one: it tells nothing alone. A stop or a spike is let pass by it
+/// only where two or more nodes, from the one judged out, are said to be put so, each went as far as all said from it out
+/// did, and the one judged did nothing more, a pixel's rounding aside: two springs one against the other make a turn on the
+/// screen neither makes itself. Where anything there moves that is not said, or goes otherwise than said, all is judged as
+/// if it were not said. Two ways said of one node are not added up (nothing passes by them): what grows about its middle in
+/// what is carried says its own `OwnLeft` on a node inside. A way says either `place` or `place_at` of a measure, never both.
+pub fn NodeWay::drives(self : NodeWay, n : view::View, axis : view::WayAxis, place? : (Double) -> Double, place_at? : (Double, Double) -> Double) -> Unit {
+  debug_assert(place is Option::None || place_at is Option::None, "drives: place or place_at, not both")
   guard n.alive() else { return }
-  if place is Some(place) {
+  if place_at is Some(place) {
     self.places = true
-    n.note_way_placed(axis, way_id=self.way.id, place~, path=self.path)
+    n.note_way_placed(axis, way_id=self.way.id, place~, whole=true, path=self.path)
+  } else if place is Some(place) {
+    self.places = true
+    n.note_way_placed(axis, way_id=self.way.id, place=fn(v, _t) { place(v) }, whole=false, path=self.path)
   }
   let ts = match self.targets {
     Some(ts) => ts
