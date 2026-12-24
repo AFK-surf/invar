@@ -3530,27 +3530,19 @@ pub fn Tester::shape_boxes(self : Tester) -> Array[(String, Double, Double, Doub
 }
 
 ///|
-/// A box's border drawn as dashes (Patch's `dashed`): emitted directly as `kind 10` round-capped line segments.
-fn Ctx::emit_dashes(self : Ctx, x : Double, y : Double, w : Double, h : Double, radius : Double, bw : Double, bc : Int64, alpha : Double) -> Unit {
+/// A box's border drawn as dashes (Patch's `dashed`), each of one piece so that its colour is blended once: a line on a
+/// side, an arc on a corner, a shape of its own from one onto the other (put in `defer_into` in a block, as
+/// `emit_shape_or_defer` does).
+fn Ctx::emit_dashes(self : Ctx, x : Double, y : Double, w : Double, h : Double, radius : Double, bw : Double, bc : Int64, alpha : Double, defer_into? : Array[UnplacedShape], block_start? : Int) -> Unit {
   let half = bw / 2.0
-  let outlines = paint::dashed_outlines(w - bw, h - bw, dmax(0.0, radius - half), bw)
+  let r = dclamp(radius - half, 0.0, dmin(w - bw, h - bw) / 2.0)
   let ox = x + half
   let oy = y + half
-  for o in outlines {
-    let (pts, closed) = o
-    let n = pts.length() / 2
-    if n == 0 {
-      continue
-    }
-    if n == 1 {
-      self.emit_line(ox + pts[0], oy + pts[1], ox + pts[0], oy + pts[1], half, bc, alpha)
-      continue
-    }
-    for k in 0..<(n - 1) {
-      self.emit_line(ox + pts[2 * k], oy + pts[2 * k + 1], ox + pts[2 * k + 2], oy + pts[2 * k + 3], half, bc, alpha)
-    }
-    if closed {
-      self.emit_line(ox + pts[2 * n - 2], oy + pts[2 * n - 1], ox + pts[0], oy + pts[1], half, bc, alpha)
+  for d in paint::frame_dashes(w - bw, h - bw, r, bw) {
+    match d {
+      paint::Dash::Side(x0, y0, x1, y1) => self.emit_line(ox + x0, oy + y0, ox + x1, oy + y1, half, bc, alpha)
+      paint::Dash::Corner(cx, cy, from, sweep) => self.emit_arc(ox + cx, oy + cy, r, from, sweep, half, bc, alpha)
+      paint::Dash::Bent(pts) => self.emit_shape_or_defer(ox, oy, [(pts, false)], false, half, false, bc, alpha, defer_into, block_start.unwrap_or(0))
     }
   }
 }

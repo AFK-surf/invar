@@ -242,3 +242,33 @@ test "paint: smooth_middle/corner_middle fast constants and 1.75*r interior sd_b
     }
   }
 }
+
+test "paint: frame_dashes gives dashed_outlines' dashes, each on a side, on a corner or its points" {
+  let far = fn(ax : Double, ay : Double, bx : Double, by : Double) -> Double { dmax((ax - bx).abs(), (ay - by).abs()) }
+  for c in [(100.0, 60.0, 8.0, 2.0), (99.3, 43.1, 21.55, 1.0), (40.0, 40.0, 20.0, 1.5), (30.0, 20.0, 0.0, 2.0), (64.0, 20.0, 3.0, 4.0), (5.0, 3.0, 1.0, 4.0)] {
+    let (w, h, r, line) = c
+    let runs = dashed_outlines(w, h, r, line)
+    let dashes = frame_dashes(w, h, r, line)
+    debug_assert(runs.length() == dashes.length(), "as many")
+    for k in 0..<runs.length() {
+      let p = runs[k].0
+      let n = p.length() / 2
+      match dashes[k] {
+        Dash::Side(x0, y0, x1, y1) => {
+          debug_assert(x0 == x1 || y0 == y1, "a side is straight")
+          debug_assert(far(x0, y0, p[0], p[1]) < 1.0e-9 && far(x1, y1, p[2 * n - 2], p[2 * n - 1]) < 1.0e-9, "its ends")
+        }
+        Dash::Corner(cx, cy, from, sweep) => {
+          for i in 0..<n {
+            let a = from + sweep * i.to_double() / (n - 1).to_double()
+            debug_assert(far(cx + r * dmath::cos(a), cy + r * dmath::sin(a), p[2 * i], p[2 * i + 1]) < 1.0e-9, "its points on the arc")
+          }
+        }
+        Dash::Bent(q) => {
+          debug_assert(q.length() == p.length(), "its points")
+          for i in 0..<q.length() { debug_assert(q[i] == p[i], "its points") }
+        }
+      }
+    }
+  }
+}
