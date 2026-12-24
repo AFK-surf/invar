@@ -216,23 +216,103 @@ jobs:
           ' _ "$FIFO" "$RUNNER_TEMP/cpu-sampler.pid" > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
           printf '%s\n' "$!" > "$RUNNER_TEMP/cpu-sampler-awk.pid"
 
-      - name: Checkout invar
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Download prebuilt pion toolchain (optional)
-        if: env.PION_RELEASE_URL != ''
+      - name: Start checkout (background)
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          CHECKOUT_REPO: ${{ github.repository }}
+          CHECKOUT_SHA: ${{ github.sha }}
+          CHECKOUT_REF: ${{ github.ref }}
         run: |
-          if [ -z "$PION_RELEASE_SHA256" ]; then
-            echo "PION_RELEASE_SHA256_MACOS must be set when PION_RELEASE_URL_MACOS is configured" >&2
+          set -euo pipefail
+          test -n "$CHECKOUT_TOKEN"
+          mkdir -p "${{ runner.temp }}/ci-logs"
+          rm -f "${{ runner.temp }}/early-checkout.rc" "${{ runner.temp }}/early-checkout.rc.tmp" "${{ runner.temp }}/early-checkout.pid"
+          cat > "${{ runner.temp }}/early-checkout.sh" << 'EOF'
+          set -uo pipefail
+          SECONDS=0
+          child=""
+          on_exit() {
+            local rc=$?
+            echo "checkout ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true
+            printf '%s\n' "$rc" > "$RUNNER_TEMP/early-checkout.rc.tmp"
+            mv -f "$RUNNER_TEMP/early-checkout.rc.tmp" "$RUNNER_TEMP/early-checkout.rc"
+          }
+          on_term() {
+            trap - TERM INT
+            if [ -n "$child" ] && [ "$child" -gt 1 ] 2>/dev/null; then
+              kill "$child" 2>/dev/null || true
+              wait "$child" 2>/dev/null || true
+            fi
+            exit 143
+          }
+          trap on_exit EXIT
+          trap on_term TERM INT
+          repo="$1"; sha="$2"; ref="$3"
+          if ! printf '%s' "$repo" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'; then
+            echo "invalid repo format" >&2; exit 2
+          fi
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "invalid sha format" >&2; exit 2
+          fi
+          # Never touch .pion/ (untracked); actions/cache/restore may populate it concurrently.
+          if [ -d .git ]; then rm -rf .git; fi
+          git -c init.defaultBranch=main init -q
+          git remote add origin "https://github.com/${repo}.git"
+          fetch_ok=0
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="$CHECKOUT_AUTH" \
+            git fetch --no-tags --depth=1 origin "$sha" &
+          child=$!
+          if wait "$child"; then
+            fetch_ok=1
+          fi
+          child=""
+          if [ "$fetch_ok" -eq 0 ]; then
+            GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="$CHECKOUT_AUTH" \
+              git fetch --no-tags --depth=1 origin "+${ref}:refs/remotes/ci/head" &
+            child=$!
+            wait "$child" || exit $?
+            child=""
+          fi
+          unset CHECKOUT_AUTH
+          git checkout --force --quiet FETCH_HEAD || exit $?
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$sha" ]; then
+            echo "checked out HEAD $actual != expected $sha" >&2
             exit 1
           fi
-          mkdir -p .pion/release
-          curl -fsSL "$PION_RELEASE_URL" -o .pion/release/pion.tar.gz
-          echo "${PION_RELEASE_SHA256}  .pion/release/pion.tar.gz" | shasum -a 256 -c -
-          tar -xzf .pion/release/pion.tar.gz -C .pion/release
-          rm -f .pion/release/pion.tar.gz
+          EOF
+          CHECKOUT_B64="$(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          test -n "$CHECKOUT_B64"
+          echo "::add-mask::$CHECKOUT_B64"
+          CHECKOUT_AUTH="AUTHORIZATION: basic ${CHECKOUT_B64}"
+          echo "::add-mask::$CHECKOUT_AUTH"
+          export CHECKOUT_AUTH
+          unset CHECKOUT_B64 CHECKOUT_TOKEN
+          python3 - << 'PY'
+          import os, subprocess
+          rt = os.environ["RUNNER_TEMP"]
+          env = {k: v for k, v in os.environ.items() if k not in ("RUNNER_TRACKING_ID", "GITHUB_ENV", "GITHUB_OUTPUT", "GH_TOKEN", "PION_TOKEN")}
+          log = open(os.path.join(rt, "ci-logs", "early-checkout.log"), "wb")
+          p = subprocess.Popen(
+              ["bash", os.path.join(rt, "early-checkout.sh"), os.environ["CHECKOUT_REPO"], os.environ["CHECKOUT_SHA"], os.environ["CHECKOUT_REF"]],
+              stdin=subprocess.DEVNULL,
+              stdout=log,
+              stderr=subprocess.STDOUT,
+              env=env,
+              start_new_session=True,
+              close_fds=True,
+          )
+          log.close()
+          pid_tmp = os.path.join(rt, "early-checkout.pid.tmp")
+          with open(pid_tmp, "w", encoding="utf-8") as f:
+              f.write(f"{p.pid}\n")
+          os.replace(pid_tmp, os.path.join(rt, "early-checkout.pid"))
+          PY
+          unset CHECKOUT_AUTH
 
       - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs, std)
         if: env.PION_RELEASE_URL == ''
@@ -248,6 +328,54 @@ jobs:
             .pion/runtime/pion_wasm_rt_web.mjs
             .pion/std
           key: pion-v7-macos-arm64-${{ env.PION_SHA }}
+
+      - name: Wait for checkout
+        run: |
+          set -euo pipefail
+          PID="$(cat "${{ runner.temp }}/early-checkout.pid" 2>/dev/null || true)"
+          case "$PID" in
+            ''|*[!0-9]*) echo "::error::early checkout missing pid"; exit 1 ;;
+          esac
+          WAIT_START=$(date +%s)
+          while [ ! -f "${{ runner.temp }}/early-checkout.rc" ]; do
+            if ! kill -0 "$PID" 2>/dev/null; then break; fi
+            if [ "$(( $(date +%s) - WAIT_START ))" -ge 120 ]; then
+              echo "::error::early checkout timed out after 120s"
+              cat "${{ runner.temp }}/ci-logs/early-checkout.log" || true
+              exit 1
+            fi
+            sleep 0.1
+          done
+          if [ ! -f "${{ runner.temp }}/early-checkout.rc" ]; then
+            echo "::error::early checkout exited without status"
+            cat "${{ runner.temp }}/ci-logs/early-checkout.log" || true
+            exit 1
+          fi
+          RC="$(cat "${{ runner.temp }}/early-checkout.rc")"
+          if [ "$RC" != "0" ]; then
+            echo "::error::early checkout failed (rc=$RC)"
+            cat "${{ runner.temp }}/ci-logs/early-checkout.log" || true
+            exit 1
+          fi
+          ACTUAL="$(git rev-parse HEAD)"
+          if [ "$ACTUAL" != "$GITHUB_SHA" ]; then
+            echo "::error::checked out HEAD $ACTUAL != expected $GITHUB_SHA"
+            exit 1
+          fi
+          echo "Checked out $ACTUAL"
+
+      - name: Download prebuilt pion toolchain (optional)
+        if: env.PION_RELEASE_URL != ''
+        run: |
+          if [ -z "$PION_RELEASE_SHA256" ]; then
+            echo "PION_RELEASE_SHA256_MACOS must be set when PION_RELEASE_URL_MACOS is configured" >&2
+            exit 1
+          fi
+          mkdir -p .pion/release
+          curl -fsSL "$PION_RELEASE_URL" -o .pion/release/pion.tar.gz
+          echo "${PION_RELEASE_SHA256}  .pion/release/pion.tar.gz" | shasum -a 256 -c -
+          tar -xzf .pion/release/pion.tar.gz -C .pion/release
+          rm -f .pion/release/pion.tar.gz
 
       - name: Try official prebuilt pion toolchain (ci-toolchains-*)
         id: pion-prebuilt
@@ -869,6 +997,24 @@ jobs:
       - name: Timing report
         if: always()
         run: |
+          if [ -f "$RUNNER_TEMP/early-checkout.pid" ] && [ ! -f "$RUNNER_TEMP/early-checkout.rc" ]; then
+            PID="$(cat "$RUNNER_TEMP/early-checkout.pid" 2>/dev/null || true)"
+            case "$PID" in
+              ''|*[!0-9]*) ;;
+              *)
+                if [ "$PID" -gt 1 ] && ps -p "$PID" -o args= 2>/dev/null | grep -q "early-checkout.sh"; then
+                  kill -TERM -- "-$PID" 2>/dev/null || kill "$PID" 2>/dev/null || true
+                  for _ in 1 2 3 4 5 6 7 8 9 10; do
+                    kill -0 "$PID" 2>/dev/null || break
+                    sleep 0.05
+                  done
+                  if kill -0 "$PID" 2>/dev/null && ps -p "$PID" -o args= 2>/dev/null | grep -q "early-checkout.sh"; then
+                    kill -KILL -- "-$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || true
+                  fi
+                fi
+                ;;
+            esac
+          fi
           for pf in "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"; do
             [ -f "$pf" ] || continue
             PID="$(cat "$pf" 2>/dev/null || true)"
@@ -885,7 +1031,7 @@ jobs:
                 ;;
             esac
           done
-          rm -f "$RUNNER_TEMP/cpu-sampler.fifo" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"
+          rm -f "$RUNNER_TEMP/cpu-sampler.fifo" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid" "$RUNNER_TEMP/early-checkout.pid"
           python3 scripts/ci-timing-report.py
 
       - name: Check 60s duration target
@@ -946,23 +1092,103 @@ jobs:
           ' _ "$FIFO" "$RUNNER_TEMP/cpu-sampler.pid" > "$RUNNER_TEMP/cpu.log" 2>&1 < /dev/null &
           printf '%s\n' "$!" > "$RUNNER_TEMP/cpu-sampler-awk.pid"
 
-      - name: Checkout invar
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-
-      - name: Download prebuilt pion toolchain (optional)
-        if: env.PION_RELEASE_URL != ''
+      - name: Start checkout (background)
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          CHECKOUT_REPO: ${{ github.repository }}
+          CHECKOUT_SHA: ${{ github.sha }}
+          CHECKOUT_REF: ${{ github.ref }}
         run: |
-          if [ -z "$PION_RELEASE_SHA256" ]; then
-            echo "PION_RELEASE_SHA256_MACOS must be set when PION_RELEASE_URL_MACOS is configured" >&2
+          set -euo pipefail
+          test -n "$CHECKOUT_TOKEN"
+          mkdir -p "${{ runner.temp }}/ci-logs"
+          rm -f "${{ runner.temp }}/early-checkout.rc" "${{ runner.temp }}/early-checkout.rc.tmp" "${{ runner.temp }}/early-checkout.pid" "${{ runner.temp }}/early-metal.rc" "${{ runner.temp }}/early-metal.rc.tmp" "${{ runner.temp }}/early-metal.pid" "${{ runner.temp }}/early-metal.fallback" "${{ runner.temp }}/early-metal.fallback.tmp"
+          cat > "${{ runner.temp }}/early-checkout.sh" << 'EOF'
+          set -uo pipefail
+          SECONDS=0
+          child=""
+          on_exit() {
+            local rc=$?
+            echo "checkout ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true
+            printf '%s\n' "$rc" > "$RUNNER_TEMP/early-checkout.rc.tmp"
+            mv -f "$RUNNER_TEMP/early-checkout.rc.tmp" "$RUNNER_TEMP/early-checkout.rc"
+          }
+          on_term() {
+            trap - TERM INT
+            if [ -n "$child" ] && [ "$child" -gt 1 ] 2>/dev/null; then
+              kill "$child" 2>/dev/null || true
+              wait "$child" 2>/dev/null || true
+            fi
+            exit 143
+          }
+          trap on_exit EXIT
+          trap on_term TERM INT
+          repo="$1"; sha="$2"; ref="$3"
+          if ! printf '%s' "$repo" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'; then
+            echo "invalid repo format" >&2; exit 2
+          fi
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "invalid sha format" >&2; exit 2
+          fi
+          # Never touch .pion/ (untracked); actions/cache/restore may populate it concurrently.
+          if [ -d .git ]; then rm -rf .git; fi
+          git -c init.defaultBranch=main init -q
+          git remote add origin "https://github.com/${repo}.git"
+          fetch_ok=0
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="$CHECKOUT_AUTH" \
+            git fetch --no-tags --depth=1 origin "$sha" &
+          child=$!
+          if wait "$child"; then
+            fetch_ok=1
+          fi
+          child=""
+          if [ "$fetch_ok" -eq 0 ]; then
+            GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="$CHECKOUT_AUTH" \
+              git fetch --no-tags --depth=1 origin "+${ref}:refs/remotes/ci/head" &
+            child=$!
+            wait "$child" || exit $?
+            child=""
+          fi
+          unset CHECKOUT_AUTH
+          git checkout --force --quiet FETCH_HEAD || exit $?
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$sha" ]; then
+            echo "checked out HEAD $actual != expected $sha" >&2
             exit 1
           fi
-          mkdir -p .pion/release
-          curl -fsSL "$PION_RELEASE_URL" -o .pion/release/pion.tar.gz
-          echo "${PION_RELEASE_SHA256}  .pion/release/pion.tar.gz" | shasum -a 256 -c -
-          tar -xzf .pion/release/pion.tar.gz -C .pion/release
-          rm -f .pion/release/pion.tar.gz
+          EOF
+          CHECKOUT_B64="$(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          test -n "$CHECKOUT_B64"
+          echo "::add-mask::$CHECKOUT_B64"
+          CHECKOUT_AUTH="AUTHORIZATION: basic ${CHECKOUT_B64}"
+          echo "::add-mask::$CHECKOUT_AUTH"
+          export CHECKOUT_AUTH
+          unset CHECKOUT_B64 CHECKOUT_TOKEN
+          python3 - << 'PY'
+          import os, subprocess
+          rt = os.environ["RUNNER_TEMP"]
+          env = {k: v for k, v in os.environ.items() if k not in ("RUNNER_TRACKING_ID", "GITHUB_ENV", "GITHUB_OUTPUT", "GH_TOKEN", "PION_TOKEN")}
+          log = open(os.path.join(rt, "ci-logs", "early-checkout.log"), "wb")
+          p = subprocess.Popen(
+              ["bash", os.path.join(rt, "early-checkout.sh"), os.environ["CHECKOUT_REPO"], os.environ["CHECKOUT_SHA"], os.environ["CHECKOUT_REF"]],
+              stdin=subprocess.DEVNULL,
+              stdout=log,
+              stderr=subprocess.STDOUT,
+              env=env,
+              start_new_session=True,
+              close_fds=True,
+          )
+          log.close()
+          pid_tmp = os.path.join(rt, "early-checkout.pid.tmp")
+          with open(pid_tmp, "w", encoding="utf-8") as f:
+              f.write(f"{p.pid}\n")
+          os.replace(pid_tmp, os.path.join(rt, "early-checkout.pid"))
+          PY
+          unset CHECKOUT_AUTH
 
       - name: Restore pion toolchain cache (pionc2, qbe, libpionrt.a, libpionrt_simd.a, pion_wasm_rt.mjs, std)
         if: env.PION_RELEASE_URL == ''
@@ -978,6 +1204,146 @@ jobs:
             .pion/runtime/pion_wasm_rt_web.mjs
             .pion/std
           key: pion-v7-macos-arm64-${{ env.PION_SHA }}
+
+      - name: Wait for checkout and start Metal remote check
+        run: |
+          set -euo pipefail
+          PID="$(cat "${{ runner.temp }}/early-checkout.pid" 2>/dev/null || true)"
+          case "$PID" in
+            ''|*[!0-9]*) echo "::error::early checkout missing pid"; exit 1 ;;
+          esac
+          WAIT_START=$(date +%s)
+          while [ ! -f "${{ runner.temp }}/early-checkout.rc" ]; do
+            if ! kill -0 "$PID" 2>/dev/null; then break; fi
+            if [ "$(( $(date +%s) - WAIT_START ))" -ge 120 ]; then
+              echo "::error::early checkout timed out after 120s"
+              cat "${{ runner.temp }}/ci-logs/early-checkout.log" || true
+              exit 1
+            fi
+            sleep 0.1
+          done
+          if [ ! -f "${{ runner.temp }}/early-checkout.rc" ]; then
+            echo "::error::early checkout exited without status"
+            cat "${{ runner.temp }}/ci-logs/early-checkout.log" || true
+            exit 1
+          fi
+          RC="$(cat "${{ runner.temp }}/early-checkout.rc")"
+          if [ "$RC" != "0" ]; then
+            echo "::error::early checkout failed (rc=$RC)"
+            cat "${{ runner.temp }}/ci-logs/early-checkout.log" || true
+            exit 1
+          fi
+          ACTUAL="$(git rev-parse HEAD)"
+          if [ "$ACTUAL" != "$GITHUB_SHA" ]; then
+            echo "::error::checked out HEAD $ACTUAL != expected $GITHUB_SHA"
+            exit 1
+          fi
+          echo "Checked out $ACTUAL"
+
+          # Launch check_metal.sh immediately so it overlaps pion-env, cas-cache, and cstub restores on an idle runner.
+          # It uses an isolated temp dir for the 5 pinned gpu native files and never touches $RUNNER_TEMP/pion-cas.
+          cat > "${{ runner.temp }}/early-metal.sh" << 'EOF'
+          set -uo pipefail
+          SECONDS=0
+          child=""
+          early_cache="$RUNNER_TEMP/early-gpu-cache"
+          cpu_s() {
+            local f; f=$(mktemp "$RUNNER_TEMP/times.XXXXXX") || return 0
+            times > "$f"
+            CPU_S=$(awk 'NR == 2 { t = 0; for (i = 1; i <= 2; i++) { split($i, a, "m"); t += a[1] * 60 + a[2] } printf "%.1f", t }' "$f" || true)
+            rm -f "$f"
+          }
+          on_exit() {
+            local rc=$?
+            rm -rf "$early_cache"
+            CPU_S="0.0"
+            cpu_s
+            if [ -f "$RUNNER_TEMP/early-metal.fallback" ]; then
+              echo "metal-remote-check-early-miss ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true
+            else
+              echo "metal-remote-check ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true
+            fi
+            printf '%s\n' "$rc" > "$RUNNER_TEMP/early-metal.rc.tmp"
+            mv -f "$RUNNER_TEMP/early-metal.rc.tmp" "$RUNNER_TEMP/early-metal.rc"
+          }
+          on_term() {
+            trap - TERM INT
+            if [ -n "$child" ] && [ "$child" -gt 1 ] 2>/dev/null; then
+              kill "$child" 2>/dev/null || true
+              wait "$child" 2>/dev/null || true
+            fi
+            exit 143
+          }
+          trap on_exit EXIT
+          trap on_term TERM INT
+          gpu_rev="$(awk '/name = "gpu"/{f=1} f && /rev =/{gsub(/"/,"",$3); print $3; exit}' pion.lock)"
+          dl_ok=0
+          if printf '%s' "$gpu_rev" | grep -Eq '^[0-9a-f]{40}$'; then
+            gpu_dir="$early_cache/git/checkouts/$gpu_rev/packages/gpu/native"
+            mkdir -p "$gpu_dir"
+            pids=()
+            for f in pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_metal.m; do
+              (
+                curl -fsSL --retry 2 --max-time 15 \
+                  "https://raw.githubusercontent.com/AFK-surf/pion-native/${gpu_rev}/packages/gpu/native/${f}" \
+                  -o "$gpu_dir/${f}.tmp" && mv -f "$gpu_dir/${f}.tmp" "$gpu_dir/${f}"
+              ) &
+              pids+=($!)
+            done
+            dl_ok=1
+            for p in "${pids[@]}"; do
+              wait "$p" || dl_ok=0
+            done
+            if [ ! -s "$gpu_dir/pion_gpu.c" ] || [ ! -s "$gpu_dir/pion_gpu_metal.m" ]; then
+              dl_ok=0
+            fi
+          fi
+          if [ "$dl_ok" -eq 1 ]; then
+            PION_CACHE_DIR="$early_cache" bash packages/host/remote/check_metal.sh &
+            child=$!
+            wait "$child"
+            rc=$?
+            child=""
+            exit "$rc"
+          fi
+          echo "::notice::early-metal gpu native fetch missed; deferring check_metal.sh to foreground fallback"
+          printf '1\n' > "$RUNNER_TEMP/early-metal.fallback.tmp" || exit 1
+          mv -f "$RUNNER_TEMP/early-metal.fallback.tmp" "$RUNNER_TEMP/early-metal.fallback" || exit 1
+          exit 0
+          EOF
+          python3 - << 'PY'
+          import os, subprocess
+          rt = os.environ["RUNNER_TEMP"]
+          env = {k: v for k, v in os.environ.items() if k not in ("RUNNER_TRACKING_ID", "GITHUB_ENV", "GITHUB_OUTPUT", "GH_TOKEN", "PION_TOKEN", "PIONC")}
+          log = open(os.path.join(rt, "ci-logs", "metal-remote-check.log"), "wb")
+          p = subprocess.Popen(
+              ["bash", os.path.join(rt, "early-metal.sh")],
+              stdin=subprocess.DEVNULL,
+              stdout=log,
+              stderr=subprocess.STDOUT,
+              env=env,
+              start_new_session=True,
+              close_fds=True,
+          )
+          log.close()
+          pid_tmp = os.path.join(rt, "early-metal.pid.tmp")
+          with open(pid_tmp, "w", encoding="utf-8") as f:
+              f.write(f"{p.pid}\n")
+          os.replace(pid_tmp, os.path.join(rt, "early-metal.pid"))
+          PY
+
+      - name: Download prebuilt pion toolchain (optional)
+        if: env.PION_RELEASE_URL != ''
+        run: |
+          if [ -z "$PION_RELEASE_SHA256" ]; then
+            echo "PION_RELEASE_SHA256_MACOS must be set when PION_RELEASE_URL_MACOS is configured" >&2
+            exit 1
+          fi
+          mkdir -p .pion/release
+          curl -fsSL "$PION_RELEASE_URL" -o .pion/release/pion.tar.gz
+          echo "${PION_RELEASE_SHA256}  .pion/release/pion.tar.gz" | shasum -a 256 -c -
+          tar -xzf .pion/release/pion.tar.gz -C .pion/release
+          rm -f .pion/release/pion.tar.gz
 
       - name: Try official prebuilt pion toolchain (ci-toolchains-*)
         id: pion-prebuilt
@@ -1273,13 +1639,8 @@ jobs:
           }
           progress "start pipelined checks (macos-smoke, cas_exact=${CAS_EXACT_HIT:-false})"
 
-          # Independent Metal remote encoder check: zero dependency on pionc, build_cas.ready, or embed_host.
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; cpu_s; echo "metal-remote-check ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done metal-remote-check (${SECONDS}s, rc=$rc)"' EXIT
-            bash packages/host/remote/check_metal.sh
-          ) > "${{ runner.temp }}/ci-logs/metal-remote-check.log" 2>&1 &
-          PID_METAL_REMOTE=$!
+          # check_metal.sh was already started right after checkout (early-metal.sh) so it overlaps pion-env and cache
+          # restores on an idle runner. We reap it below before closing embed-host's hold FIFO (fd 4).
 
           # Warm the non-test CAS first on partial/cold runs. On exact -full- hits, consumers are already released at T=0.
           (
@@ -1356,8 +1717,113 @@ jobs:
           PID_EMBED=$!
           exec 5<&-
 
+          kill_pg() {
+            local pid="$1" needle="$2"
+            if [ "$pid" -gt 1 ] 2>/dev/null && ps -p "$pid" -o args= 2>/dev/null | grep -qF -- "$needle"; then
+              kill -TERM -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+              for _ in 1 2 3 4 5 6 7 8 9 10; do
+                kill -0 "$pid" 2>/dev/null || return 0
+                sleep 0.05
+              done
+              if kill -0 "$pid" 2>/dev/null && ps -p "$pid" -o args= 2>/dev/null | grep -qF -- "$needle"; then
+                kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+              fi
+            fi
+          }
           FAIL=0
-          wait "$PID_METAL_REMOTE" || { echo "::error::Metal remote host check failed"; FAIL=1; }
+          METAL_TIMEOUT_S=120
+          METAL_TIMED_OUT=0
+          METAL_PID="$(cat "${{ runner.temp }}/early-metal.pid" 2>/dev/null || true)"
+          case "$METAL_PID" in
+            ''|*[!0-9]*)
+              echo "::error::Metal remote host check missing pid"
+              FAIL=1
+              ;;
+            *)
+              METAL_WAIT_START=$(date +%s)
+              while [ ! -f "${{ runner.temp }}/early-metal.rc" ]; do
+                if ! kill -0 "$METAL_PID" 2>/dev/null; then break; fi
+                if [ "$(( $(date +%s) - METAL_WAIT_START ))" -ge "$METAL_TIMEOUT_S" ]; then
+                  echo "::error::Metal remote host check timed out after ${METAL_TIMEOUT_S}s"
+                  kill_pg "$METAL_PID" "early-metal.sh"
+                  METAL_TIMED_OUT=1
+                  FAIL=1
+                  break
+                fi
+                sleep 0.1
+              done
+              if [ "$METAL_TIMED_OUT" -eq 0 ]; then
+                if [ ! -f "${{ runner.temp }}/early-metal.rc" ]; then
+                  echo "::error::Metal remote host check exited without status"
+                  FAIL=1
+                else
+                  METAL_RC="$(cat "${{ runner.temp }}/early-metal.rc")"
+                  if [ "$METAL_RC" != "0" ]; then
+                    progress "done early metal-remote-check (rc=$METAL_RC)"
+                    echo "::error::Metal remote host check failed (rc=$METAL_RC)"
+                    FAIL=1
+                  elif [ -f "${{ runner.temp }}/early-metal.fallback" ]; then
+                    progress "early metal-remote-check fetch missed; running foreground fallback"
+                    FB_RC=0
+                    python3 - << 'PY' || FB_RC=$?
+          import os, resource, signal, subprocess, sys, time
+          rt = os.environ["RUNNER_TEMP"]
+          log_path = os.path.join(rt, "ci-logs", "metal-remote-check.log")
+          env = dict(os.environ)
+          env["PION_CACHE_DIR"] = os.path.join(rt, "pion-cas")
+          t0 = time.monotonic()
+          p = None
+          rc = 1
+          try:
+              with open(log_path, "ab") as log:
+                  p = subprocess.Popen(
+                      ["bash", "packages/host/remote/check_metal.sh"],
+                      stdin=subprocess.DEVNULL,
+                      stdout=log,
+                      stderr=subprocess.STDOUT,
+                      env=env,
+                      start_new_session=True,
+                      close_fds=True,
+                  )
+                  rc = p.wait(timeout=120)
+          except subprocess.TimeoutExpired:
+              rc = 124
+              if p is not None and p.pid > 1:
+                  try:
+                      os.killpg(p.pid, signal.SIGTERM)
+                  except ProcessLookupError:
+                      pass
+                  try:
+                      p.wait(timeout=0.5)
+                  except subprocess.TimeoutExpired:
+                      try:
+                          os.killpg(p.pid, signal.SIGKILL)
+                      except ProcessLookupError:
+                          pass
+                      try:
+                          p.wait(timeout=1.0)
+                      except subprocess.TimeoutExpired:
+                          pass
+              print("::error::Metal remote host check fallback timed out after 120s", file=sys.stderr)
+          elapsed = int(time.monotonic() - t0)
+          ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+          cpu_s = ru.ru_utime + ru.ru_stime
+          with open(os.path.join(rt, "timings.txt"), "a", encoding="utf-8") as tf:
+              tf.write(f"metal-remote-check {elapsed}s rc={rc} cpu={cpu_s:.1f}s\n")
+          sys.exit(rc)
+          PY
+                    progress "done metal-remote-check fallback (rc=$FB_RC)"
+                    if [ "$FB_RC" != "0" ]; then
+                      echo "::error::Metal remote host check fallback failed (rc=$FB_RC)"
+                      FAIL=1
+                    fi
+                  else
+                    progress "done early metal-remote-check (rc=$METAL_RC)"
+                  fi
+                fi
+              fi
+              ;;
+          esac
           exec 4>&-
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           wait "$PID_CLI_MAC" || { echo "::error::macOS-native CLI E2E failed"; FAIL=1; }
@@ -1422,6 +1888,26 @@ jobs:
       - name: Timing report
         if: always()
         run: |
+          for tag in early-checkout early-metal; do
+            if [ -f "$RUNNER_TEMP/${tag}.pid" ] && [ ! -f "$RUNNER_TEMP/${tag}.rc" ]; then
+              PID="$(cat "$RUNNER_TEMP/${tag}.pid" 2>/dev/null || true)"
+              case "$PID" in
+                ''|*[!0-9]*) ;;
+                *)
+                  if [ "$PID" -gt 1 ] && ps -p "$PID" -o args= 2>/dev/null | grep -q "${tag}.sh"; then
+                    kill -TERM -- "-$PID" 2>/dev/null || kill "$PID" 2>/dev/null || true
+                    for _ in 1 2 3 4 5 6 7 8 9 10; do
+                      kill -0 "$PID" 2>/dev/null || break
+                      sleep 0.05
+                    done
+                    if kill -0 "$PID" 2>/dev/null && ps -p "$PID" -o args= 2>/dev/null | grep -q "${tag}.sh"; then
+                      kill -KILL -- "-$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || true
+                    fi
+                  fi
+                  ;;
+              esac
+            fi
+          done
           for pf in "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"; do
             [ -f "$pf" ] || continue
             PID="$(cat "$pf" 2>/dev/null || true)"
@@ -1438,7 +1924,7 @@ jobs:
                 ;;
             esac
           done
-          rm -f "$RUNNER_TEMP/cpu-sampler.fifo" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid"
+          rm -f "$RUNNER_TEMP/cpu-sampler.fifo" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid" "$RUNNER_TEMP/early-checkout.pid" "$RUNNER_TEMP/early-metal.pid" "$RUNNER_TEMP/early-metal.fallback" "$RUNNER_TEMP/early-metal.fallback.tmp"
           python3 scripts/ci-timing-report.py
 
       - name: Check 60s duration target
