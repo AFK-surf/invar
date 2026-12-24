@@ -2075,6 +2075,93 @@ export function attachHostBridge(rt, perfHooks = {}) {
         verts, nv, indices, ni, cmds, nc,
       ) ? 1 : 0;
     },
+    mb_web_gpu3d_caps() {
+      const H = host();
+      return H && H.gpu3dCaps ? (H.gpu3dCaps() | 0) : 0;
+    },
+    mb_web_gpu3d_buffer_create(id, usage, dataPtr, len) {
+      const H = host();
+      const bid = id | 0, u = usage | 0, n = len | 0, p = Number(dataPtr);
+      if (!H || !H.gpu3dBufferCreate || bid <= 0 || u < 0 || u > 3 || !p || p < 0 || n <= 0) return 0;
+      const mem = rt.getMemory();
+      if (!mem || p > mem.buffer.byteLength || n > mem.buffer.byteLength - p) return 0;
+      const data = new Uint8Array(mem.buffer, p, n);
+      return H.gpu3dBufferCreate(bid, u, data) ? 1 : 0;
+    },
+    mb_web_gpu3d_buffer_update(id, offset, dataPtr, len) {
+      const H = host();
+      const bid = id | 0, off = offset | 0, n = len | 0, p = Number(dataPtr);
+      if (!H || !H.gpu3dBufferUpdate || bid <= 0 || off < 0 || !p || p < 0 || n <= 0) return 0;
+      const mem = rt.getMemory();
+      if (!mem || p > mem.buffer.byteLength || n > mem.buffer.byteLength - p) return 0;
+      const data = new Uint8Array(mem.buffer, p, n);
+      return H.gpu3dBufferUpdate(bid, off, data) ? 1 : 0;
+    },
+    mb_web_gpu3d_buffer_destroy(id) {
+      const H = host();
+      if (H && H.gpu3dBufferDestroy && (id | 0) > 0) H.gpu3dBufferDestroy(id | 0);
+    },
+    mb_web_gpu3d_sampler_create(id, wrapS, wrapT, mag, min, cmp) {
+      const H = host();
+      const sid = id | 0;
+      if (!H || !H.gpu3dSamplerCreate || sid <= 0) return 0;
+      return H.gpu3dSamplerCreate(sid, wrapS | 0, wrapT | 0, mag | 0, min | 0, cmp | 0) ? 1 : 0;
+    },
+    mb_web_gpu3d_sampler_destroy(id) {
+      const H = host();
+      if (H && H.gpu3dSamplerDestroy && (id | 0) > 0) H.gpu3dSamplerDestroy(id | 0);
+    },
+    mb_web_gpu3d_pipeline_create(id, descPtr, len) {
+      const H = host();
+      const pid = id | 0, n = len | 0, p = Number(descPtr);
+      if (!H || !H.gpu3dPipelineCreate || pid <= 0 || !p || p < 0 || n <= 0) return 0;
+      const mem = rt.getMemory();
+      if (!mem || p > mem.buffer.byteLength || n > mem.buffer.byteLength - p) return 0;
+      const desc = new Uint8Array(mem.buffer, p, n);
+      return H.gpu3dPipelineCreate(pid, desc) ? 1 : 0;
+    },
+    mb_web_gpu3d_pipelines_create(idsPtr, count, batchPtr, len) {
+      const H = host();
+      const cnt = count | 0, n = len | 0, ip = Number(idsPtr), bp = Number(batchPtr);
+      if (!H || !H.gpu3dPipelinesCreate || cnt < 0 || cnt > 256 || n < 4 || n > 268435456) return 0;
+      if (!bp || bp < 0) return 0;
+      const mem = rt.getMemory();
+      if (!mem || bp > mem.buffer.byteLength || n > mem.buffer.byteLength - bp) return 0;
+      const ids = new Int32Array(cnt);
+      if (cnt > 0) {
+        if (!ip || ip < 0 || ip > mem.buffer.byteLength || cnt * 4 > mem.buffer.byteLength - ip) return 0;
+        const dv = new DataView(mem.buffer);
+        for (let i = 0; i < cnt; i++) {
+          const id = dv.getInt32(ip + i * 4, true);
+          if (id <= 0) return 0;
+          ids[i] = id;
+        }
+      }
+      const batch = new Uint8Array(mem.buffer, bp, n);
+      return H.gpu3dPipelinesCreate(ids, batch) ? 1 : 0;
+    },
+    mb_web_gpu3d_batch_group_set(groupId) {
+      const H = host();
+      if (H && H.gpu3dBatchGroupSet) H.gpu3dBatchGroupSet(groupId | 0);
+    },
+    mb_web_gpu3d_pipeline_destroy(id) {
+      const H = host();
+      if (H && H.gpu3dPipelineDestroy && (id | 0) > 0) H.gpu3dPipelineDestroy(id | 0);
+    },
+    mb_web_gpu3d_pass_run(targetLayerId, physW, physH, targetFlags, passPtr, len) {
+      const H = host();
+      const lid = targetLayerId | 0, w = physW | 0, h = physH | 0, flags = targetFlags | 0;
+      const n = len | 0, p = Number(passPtr);
+      if (!H || !H.gpu3dPassRun || lid <= 0 || w <= 0 || h <= 0 || !p || p < 0 || n <= 0) return 0;
+      const mem = rt.getMemory();
+      if (!mem || p > mem.buffer.byteLength || n > mem.buffer.byteLength - p) return 0;
+      const pass = new Uint8Array(mem.buffer, p, n);
+      return H.gpu3dPassRun(lid, w, h, flags, pass) ? 1 : 0;
+    },
+    mb_web_gpu3d_reset() {
+      const H = host();
+      if (H && H.gpu3dReset) H.gpu3dReset();
+    },
     mb_web_mic_start(bands) {
       const H = host();
       return H && H.micStart ? (H.micStart(bands | 0) ? 1 : 0) : 0;

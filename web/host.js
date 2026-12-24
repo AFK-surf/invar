@@ -8217,6 +8217,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function unstableUnder(i) {
     const tid = f32[i * INST + 20] | 0;
     const wgpu = isWgpuActive();
+    if (tid >= LAYER_DEPTH_TEX) return true;
     if (tid > LAYER_TEX) {
       const L = layers.get(tid - LAYER_TEX);
       if (!L || !(wgpu ? (L.wgpuView && !(wgpuState && wgpuState.pendingMipTex && wgpuState.pendingMipTex.has(L.wgpuTex))) : L.tex)) return true;
@@ -9368,6 +9369,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   // ---- offscreen physical-pixel tile layers (MB_LAYER_TEX + id) ----
   const LAYER_TEX = 12582912;
+  const LAYER_DEPTH_TEX = 16777216;
+  const GPU3D_CAP_SUPPORTED = 1;
+  const GPU3D_CAP_MSAA_4X = 2;
+  const GPU3D_CAP_FLOAT_TARGETS = 4;
+  const GPU3D_CAP_FLOAT_MSAA = 8;
+  const GPU3D_CAP_DEPTH_SAMPLE = 16;
+  const GPU3D_CAP_DEPTH_RESOLVE_4X = 32;
+  const GPU3D_CAP_BGRA8_TARGETS = 64;
+  const GPU3D_TARGET_FLOAT16 = 1;
+  const GPU3D_TARGET_DEPTH = 2;
+  const GPU3D_TARGET_MSAA_4X = 4;
+  const GPU3D_TARGET_MIPMAPS = 8;
+  const GPU3D_MAX_DRAWS = 65536;
+  const GPU3D_MAX_VERTEX_BUFFERS = 8;
+  const GPU3D_MAX_INSTANCES = 16777216;
+  const GPU3D_MAX_BINDINGS = 16;
+  const GPU3D_MAX_BATCH_PIPELINES = 256;
+  const GPU3D_MAX_BATCH_BYTES = 268435456;
   // (layer ids of pictures of a window's frame shown, ui's capture_frame_snapshot: the only layers drawn with the
   // window's adaptive glass and bare words' state, read only, where they are its size and scale)
   const FRAME_SNAP_ID_MIN = 1048576, FRAME_SNAP_ID_MAX = 1572863;
@@ -9380,6 +9399,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const shaderFlipBuf = new Float32Array(4);
 
   function texSourceOf(tid) {
+    if (tid >= LAYER_DEPTH_TEX) return null;
     return tid > LAYER_TEX
       ? layers.get(tid - LAYER_TEX)
       : tid > VIEW_TEX ? views.get(tid - VIEW_TEX)
@@ -9394,7 +9414,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let i = 0; i < count; i++) {
       const b = i * INST;
       const k = Math.round(arr[b + 5]);
-      if ((arr[b + 20] | 0) > LAYER_TEX && (k === 4 || k === 17)) {
+      const tid = arr[b + 20] | 0;
+      if (tid > LAYER_TEX && tid < LAYER_DEPTH_TEX && (k === 4 || k === 17)) {
         arr[b + 13] = 1 - arr[b + 13];
         arr[b + 15] = -arr[b + 15];
       }
@@ -9414,10 +9435,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       try {
         if (isWgpuActive()) return wgpuLayerRender(id, physW, physH, scale, f64, count);
-        if (!gl || id <= 0 || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
+        if (!gl || id <= 0 || id >= (LAYER_DEPTH_TEX - LAYER_TEX) || physW <= 0 || physH <= 0 || !(scale > 0) || count < 0) return 0;
+        for (let i = 0; i < count; i++) {
+          if ((f64[i * INST + 20] | 0) >= LAYER_DEPTH_TEX) return 0;
+        }
         let L = layers.get(id);
         if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps) {
           if (L) {
+            glGpu3dDestroyAttachments(L);
             if (L.fb) gl.deleteFramebuffer(L.fb);
             if (L.tex) gl.deleteTexture(L.tex);
           }
@@ -9490,6 +9515,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         }
         L.gamutP3 = surfaceGamutP3 ? 1 : 0;
+        glGpu3dDestroyAttachments(L);
         slotsForget(LAYER_TEX + id);
         slotsInvalidateLayer(LAYER_TEX + id);
         cvOk = false;
@@ -9507,6 +9533,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const L = layers.get(id);
       if (!L) return;
       layers.delete(id);
+      if (L.gpu3dWgpu && wgpuState && wgpuState.backend && wgpuState.backend.gpu3dDestroyLayer) {
+        wgpuState.backend.gpu3dDestroyLayer(L);
+      }
+      glGpu3dDestroyAttachments(L);
       if (L.wgpuTex) {
         destroyWgpuTex(L.wgpuTex);
       }
@@ -9655,6 +9685,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (tex) gl.deleteTexture(tex);
       } else {
         if (L) {
+          glGpu3dDestroyAttachments(L);
           if (rebind === L.tex) rebind = null;
           if (L.fb) gl.deleteFramebuffer(L.fb);
           if (L.tex) gl.deleteTexture(L.tex);
@@ -9667,6 +9698,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.activeTexture(prevActive);
     if (!ok) return 0;
     L.gamutP3 = surfaceGamutP3 ? 1 : 0;
+    glGpu3dDestroyAttachments(L);
     slotsForget(LAYER_TEX + (id | 0));
     slotsInvalidateLayer(LAYER_TEX + (id | 0));
     cvOk = false;
@@ -9911,7 +9943,7 @@ void main() {
     const targetTid = LAYER_TEX + targetLayerId;
     for (let i = 0; i < nt; i++) {
       const tid = texIds[i] | 0;
-      if (tid === targetTid) return 0;
+      if (tid === targetTid || tid >= LAYER_DEPTH_TEX) return 0;
       if (tid >= LAYER_TEX) {
         const srcL = layers.get(tid - LAYER_TEX);
         if (!srcL || !srcL.tex) return 0;
@@ -9922,7 +9954,7 @@ void main() {
     if (!sh.prog && !buildCustomShader(sh)) return 0;
 
     if (shaderF16Ok === null) {
-      shaderF16Ok = !!gl.getExtension('EXT_color_buffer_float');
+      shaderF16Ok = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
     }
     let L = layers.get(targetLayerId);
     const resized = !L || L.w !== physW || L.h !== physH;
@@ -9932,6 +9964,7 @@ void main() {
     if (resized || L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps) {
       const levels = mipmaps ? 32 - Math.clz32(Math.max(physW, physH)) : 1;
       if (L) {
+        glGpu3dDestroyAttachments(L);
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
       }
@@ -10043,6 +10076,7 @@ void main() {
     progNow = null;
     progGen++;
     L.gamutP3 = undefined;
+    glGpu3dDestroyAttachments(L);
     slotsForget(LAYER_TEX + targetLayerId);
     slotsInvalidateLayer(LAYER_TEX + targetLayerId);
     cvOk = false;
@@ -10166,7 +10200,7 @@ void main() {
       const bm = meshExactInt(cmds[b + 5]);
       const sm = meshExactInt(cmds[b + 6]);
       if (io === null || ic === null || bv === null || t0 === null || t1 === null || bm === null || sm === null) return 0;
-      if (t0 === targetTid || t1 === targetTid) return 0;
+      if (t0 === targetTid || t1 === targetTid || t0 >= LAYER_DEPTH_TEX || t1 >= LAYER_DEPTH_TEX) return 0;
       if (bm < 0 || bm > 6 || sm < 0 || sm > 2) return 0;
       if (ic < 3 || io < 0 || ic > nIndices - io || bv < 0 || bv >= nVerts) return 0;
       const maxRel = nVerts - bv;
@@ -10182,6 +10216,7 @@ void main() {
     if (!L || L.w !== physW || L.h !== physH) {
       fresh = true;
       if (L) {
+        glGpu3dDestroyAttachments(L);
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
       }
@@ -10300,11 +10335,1291 @@ void main() {
     progNow = null;
     progGen++;
     L.gamutP3 = undefined;
+    glGpu3dDestroyAttachments(L);
     slotsForget(LAYER_TEX + targetLayerId);
     slotsInvalidateLayer(LAYER_TEX + targetLayerId);
     cvOk = false;
     return 1;
   }) || 0;
+
+  // ---- Shared gpu3d binary parsers & WebGL2 direct 3D pass renderer ----
+  const GPU3D_ATTR_SIZES = [4, 8, 12, 16, 4];
+
+  function gpu3dReader(u8) {
+    const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const len = u8.byteLength;
+    let pos = 0;
+    return {
+      get pos() { return pos; },
+      len,
+      i32() {
+        if (pos + 4 > len) return null;
+        const v = view.getInt32(pos, true);
+        pos += 4;
+        return v;
+      },
+      f32() {
+        if (pos + 4 > len) return null;
+        const v = view.getFloat32(pos, true);
+        pos += 4;
+        return v;
+      },
+      bool() {
+        const v = this.i32();
+        return (v === 0 || v === 1) ? v === 1 : null;
+      },
+      str() {
+        const n = this.i32();
+        if (n === null || n < 0 || n > len - pos) return null;
+        const s = n === 0 ? '' : utf8Decode(u8.subarray(pos, pos + n));
+        pos += n;
+        return s;
+      },
+    };
+  }
+
+  function parseGpu3dPipelineDesc(bytes) {
+    if (!bytes || !(bytes.byteLength > 0)) return null;
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes.buffer || bytes, bytes.byteOffset || 0, bytes.byteLength);
+    const r = gpu3dReader(u8);
+    const glslVs = r.str(), glslFs = r.str(), mslSrc = r.str(), mslVs = r.str(), mslFs = r.str();
+    if (glslVs === null || glslFs === null || mslSrc === null || mslVs === null || mslFs === null) return null;
+
+    const nUb = r.i32();
+    if (nUb === null || nUb < 0 || nUb > GPU3D_MAX_BINDINGS) return null;
+    const uniformBlocks = [];
+    let ubMask = 0;
+    for (let i = 0; i < nUb; i++) {
+      const slot = r.i32(), name = r.str();
+      if (slot === null || slot < 0 || slot >= GPU3D_MAX_BINDINGS || (ubMask & (1 << slot)) || name === null) return null;
+      ubMask |= (1 << slot);
+      uniformBlocks.push({ slot, name });
+    }
+
+    const nTb = r.i32();
+    if (nTb === null || nTb < 0 || nTb > GPU3D_MAX_BINDINGS) return null;
+    const textureBindings = [];
+    let tbMask = 0;
+    for (let i = 0; i < nTb; i++) {
+      const texSlot = r.i32(), sampSlot = r.i32(), name = r.str();
+      if (texSlot === null || texSlot < 0 || texSlot >= GPU3D_MAX_BINDINGS) return null;
+      if (sampSlot === null || sampSlot < 0 || sampSlot >= GPU3D_MAX_BINDINGS) return null;
+      if ((tbMask & (1 << texSlot)) || name === null) return null;
+      tbMask |= (1 << texSlot);
+      textureBindings.push({ texSlot, sampSlot, name });
+    }
+
+    const stride0 = r.i32(), nAttrs = r.i32();
+    if (stride0 === null || stride0 < 0 || nAttrs === null || nAttrs < 0 || nAttrs > GPU3D_MAX_BINDINGS) return null;
+    const attrs = [];
+    let locMask = 0;
+    for (let i = 0; i < nAttrs; i++) {
+      const location = r.i32(), format = r.i32(), offset = r.i32();
+      if (location === null || location < 0 || location >= GPU3D_MAX_BINDINGS || (locMask & (1 << location))) return null;
+      if (format === null || format < 0 || format > 4 || offset === null || offset < 0) return null;
+      locMask |= (1 << location);
+      attrs.push({ location, format, offset });
+    }
+
+    const colorFormat = r.i32();
+    const hasDepth = r.bool();
+    const sampleCount = r.i32();
+    const topology = r.i32();
+    const cullMode = r.i32();
+    const frontFace = r.i32();
+    const depthTest = r.bool();
+    const depthWrite = r.bool();
+    const depthCompare = r.i32();
+    const blendEnabled = r.bool();
+    const srcRgb = r.i32(), dstRgb = r.i32(), opRgb = r.i32();
+    const srcAlpha = r.i32(), dstAlpha = r.i32(), opAlpha = r.i32();
+    if (colorFormat === null || (colorFormat !== 0 && colorFormat !== 3 && colorFormat !== 7)) return null;
+    if (hasDepth === null || (sampleCount !== 1 && sampleCount !== 4)) return null;
+    if (topology === null || topology < 0 || topology > 2) return null;
+    if (cullMode === null || cullMode < 0 || cullMode > 2) return null;
+    if (frontFace === null || frontFace < 0 || frontFace > 1) return null;
+    if (depthTest === null || depthWrite === null || depthCompare === null || depthCompare < 0 || depthCompare > 8) return null;
+    if (blendEnabled === null || srcRgb === null || dstRgb === null || opRgb === null ||
+        srcAlpha === null || dstAlpha === null || opAlpha === null) return null;
+    if (srcRgb < 0 || srcRgb > 9 || dstRgb < 0 || dstRgb > 9 || opRgb < 0 || opRgb > 4 ||
+        srcAlpha < 0 || srcAlpha > 9 || dstAlpha < 0 || dstAlpha > 9 || opAlpha < 0 || opAlpha > 4) return null;
+
+    let polygonOffsetEnabled = false, polygonOffsetFactor = 0, polygonOffsetUnits = 0;
+    let streams = [{ stride: stride0, stepMode: 0, attrs: attrs.slice() }];
+    let hlslSrc = '', hlslVs = '', hlslFs = '';
+    let wgslSrc = '', wgslVs = '', wgslFs = '';
+
+    if (r.pos < r.len) {
+      const po = r.bool(), pf = r.f32(), pu = r.f32(), nStreams = r.i32();
+      if (po === null || pf === null || !Number.isFinite(pf) || pu === null || !Number.isFinite(pu) ||
+          nStreams === null || nStreams < 1 || nStreams > GPU3D_MAX_VERTEX_BUFFERS) return null;
+      polygonOffsetEnabled = po;
+      polygonOffsetFactor = pf;
+      polygonOffsetUnits = pu;
+      streams = [];
+      for (let s = 0; s < nStreams; s++) {
+        const stStride = r.i32(), stepMode = r.i32();
+        if (stStride === null || stStride < 0 || (stepMode !== 0 && stepMode !== 1)) return null;
+        streams.push({ stride: stStride, stepMode, attrs: [] });
+      }
+      for (let a = 0; a < nAttrs; a++) {
+        const sIdx = r.i32();
+        if (sIdx === null || sIdx < 0 || sIdx >= nStreams) return null;
+        streams[sIdx].attrs.push(attrs[a]);
+      }
+    }
+    for (let s = 0; s < streams.length; s++) {
+      const st = streams[s];
+      for (let a = 0; a < st.attrs.length; a++) {
+        const at = st.attrs[a];
+        const sz = GPU3D_ATTR_SIZES[at.format];
+        if (at.offset + sz > st.stride) return null;
+      }
+    }
+    if (r.pos < r.len) {
+      hlslSrc = r.str(); hlslVs = r.str(); hlslFs = r.str();
+      if (hlslSrc === null || hlslVs === null || hlslFs === null) return null;
+    }
+    if (r.pos < r.len) {
+      wgslSrc = r.str(); wgslVs = r.str(); wgslFs = r.str();
+      if (wgslSrc === null || wgslVs === null || wgslFs === null) return null;
+    }
+    if (r.pos !== r.len) return null;
+    return {
+      glslVs, glslFs, mslSrc, mslVs, mslFs,
+      hlslSrc, hlslVs, hlslFs,
+      wgslSrc, wgslVs, wgslFs,
+      uniformBlocks, textureBindings,
+      streams, attrs,
+      colorFormat, hasDepth, sampleCount, topology, cullMode, frontFace,
+      depthTest, depthWrite, depthCompare,
+      blendEnabled, srcRgb, dstRgb, opRgb, srcAlpha, dstAlpha, opAlpha,
+      polygonOffsetEnabled, polygonOffsetFactor, polygonOffsetUnits,
+    };
+  }
+
+  function parseGpu3dBatchFrame(ids, frameBytes) {
+    if (!frameBytes || frameBytes.byteLength < 4 || frameBytes.byteLength > GPU3D_MAX_BATCH_BYTES) return null;
+    const count = ids ? (ids.length | 0) : 0;
+    if (count < 0 || count > GPU3D_MAX_BATCH_PIPELINES) return null;
+    const u8 = frameBytes instanceof Uint8Array
+      ? frameBytes
+      : new Uint8Array(frameBytes.buffer || frameBytes, frameBytes.byteOffset || 0, frameBytes.byteLength);
+    const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const flen = u8.byteLength;
+    const hdrCount = view.getInt32(0, true);
+    if (hdrCount !== count) return null;
+    if (count === 0) return flen === 4 ? [] : null;
+    const seen = new Set();
+    for (let i = 0; i < count; i++) {
+      const id = ids[i] | 0;
+      if (id <= 0 || seen.has(id)) return null;
+      seen.add(id);
+    }
+    let pos = 4;
+    const descs = [];
+    for (let i = 0; i < count; i++) {
+      if (pos + 4 > flen) return null;
+      const dlen = view.getInt32(pos, true);
+      pos += 4;
+      if (dlen <= 0 || dlen > flen - pos) return null;
+      const desc = parseGpu3dPipelineDesc(u8.subarray(pos, pos + dlen));
+      if (!desc) return null;
+      descs.push(desc);
+      pos += dlen;
+    }
+    return pos === flen ? descs : null;
+  }
+
+  function parseGpu3dPass(bytes, targetW, targetH, targetLayerId, hasDepth, sampleCount, capsBits) {
+    if (!bytes || !(bytes.byteLength > 0) || targetW <= 0 || targetH <= 0 || targetLayerId <= 0) return null;
+    if (sampleCount !== 1 && sampleCount !== 4) return null;
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes.buffer || bytes, bytes.byteOffset || 0, bytes.byteLength);
+    const r = gpu3dReader(u8);
+    const hasCc = r.i32();
+    if (hasCc !== 0 && hasCc !== 1) return null;
+    const cc = [r.f32(), r.f32(), r.f32(), r.f32()];
+    for (let i = 0; i < 4; i++) if (cc[i] === null || !Number.isFinite(cc[i])) return null;
+    const hasCd = r.i32();
+    const cd = r.f32();
+    if ((hasCd !== 0 && hasCd !== 1) || cd === null || !Number.isFinite(cd) || cd < 0 || cd > 1) return null;
+    if (sampleCount === 4 && hasCc !== 1) return null;
+    if (hasDepth && hasCd !== 1) return null;
+    const vx = r.i32(), vy = r.i32(), vw = r.i32(), vh = r.i32();
+    if (vx === null || vy === null || vw === null || vh === null) return null;
+    if (vx < 0 || vy < 0 || vw <= 0 || vh <= 0 || vx > targetW - vw || vy > targetH - vh) return null;
+    const nDraws = r.i32();
+    if (nDraws === null || nDraws < 0 || nDraws > GPU3D_MAX_DRAWS) return null;
+    if (nDraws * 60 > r.len - r.pos) return null;
+
+    const targetTid = LAYER_TEX + targetLayerId;
+    const targetDepthTid = LAYER_DEPTH_TEX + targetLayerId;
+    const depthSampleOk = (capsBits & GPU3D_CAP_DEPTH_SAMPLE) !== 0;
+    const draws = [];
+    for (let d = 0; d < nDraws; d++) {
+      const pipeId = r.i32(), nVb = r.i32();
+      if (pipeId === null || pipeId <= 0 || nVb === null || nVb < 1 || nVb > GPU3D_MAX_VERTEX_BUFFERS) return null;
+      const vbIds = [];
+      for (let k = 0; k < nVb; k++) {
+        const vbId = r.i32();
+        if (vbId === null || vbId <= 0) return null;
+        vbIds.push(vbId);
+      }
+      const ibId = r.i32(), ibU32 = r.i32(), count = r.i32(), first = r.i32(), instCount = r.i32();
+      if (ibId === null || ibId < 0 || (ibU32 !== 0 && ibU32 !== 1)) return null;
+      if (count === null || count < 0 || first === null || first < 0) return null;
+      if (instCount === null || instCount < 0 || instCount > GPU3D_MAX_INSTANCES) return null;
+
+      const nU = r.i32();
+      if (nU === null || nU < 0 || nU > GPU3D_MAX_BINDINGS) return null;
+      const uniforms = [];
+      let uMask = 0;
+      for (let u = 0; u < nU; u++) {
+        const slot = r.i32(), bufId = r.i32();
+        if (slot === null || slot < 0 || slot >= GPU3D_MAX_BINDINGS || (uMask & (1 << slot)) || bufId === null || bufId <= 0) return null;
+        uMask |= (1 << slot);
+        uniforms.push({ slot, bufId });
+      }
+
+      const nT = r.i32();
+      if (nT === null || nT < 0 || nT > GPU3D_MAX_BINDINGS) return null;
+      const textures = [];
+      let tMask = 0;
+      for (let t = 0; t < nT; t++) {
+        const tslot = r.i32(), sslot = r.i32(), tid = r.i32(), sid = r.i32();
+        if (tslot === null || tslot < 0 || tslot >= GPU3D_MAX_BINDINGS) return null;
+        if (sslot === null || sslot < 0 || sslot >= GPU3D_MAX_BINDINGS) return null;
+        if ((tMask & (1 << tslot)) || tid === null || tid <= 0 || sid === null || sid <= 0) return null;
+        if (tid === targetTid || tid === targetDepthTid || tid === LAYER_DEPTH_TEX) return null;
+        if (tid > LAYER_DEPTH_TEX && !depthSampleOk) return null;
+        tMask |= (1 << tslot);
+        textures.push({ tslot, sslot, tid, sid });
+      }
+
+      const hasSc = r.i32(), sx = r.i32(), sy = r.i32(), sw = r.i32(), sh = r.i32();
+      if ((hasSc !== 0 && hasSc !== 1) || sx === null || sy === null || sw === null || sh === null) return null;
+      if (hasSc === 1 && (sw < 0 || sh < 0)) return null;
+      draws.push({ pipeId, vbIds, ibId, ibU32: ibU32 === 1, count, first, instCount, uniforms, textures, hasSc: hasSc === 1, sx, sy, sw, sh });
+    }
+    if (r.pos !== r.len) return null;
+    return { hasCc: hasCc === 1, cc, hasCd: hasCd === 1, cd, vx, vy, vw, vh, draws };
+  }
+
+  let glGpu3dCtx = null;
+  let glGpu3dClipCtrl = null;
+  let glGpu3dMaxSamples = 0;
+  let glGpu3dF16Msaa = null;
+  let glGpu3dDepthResolve4x = null;
+  let glGpu3dDepthFmt = null;
+  let glGpu3dVao = null;
+  const glGpu3dBuffers = new Map();
+  const glGpu3dSamplers = new Map();
+  const glGpu3dPipelines = new Map();
+
+  function glGpu3dResetStateOnly() {
+    glGpu3dBuffers.clear();
+    glGpu3dSamplers.clear();
+    glGpu3dPipelines.clear();
+    glGpu3dCtx = null;
+    glGpu3dClipCtrl = null;
+    glGpu3dMaxSamples = 0;
+    glGpu3dF16Msaa = null;
+    glGpu3dDepthResolve4x = null;
+    glGpu3dDepthFmt = null;
+    glGpu3dVao = null;
+  }
+
+  function glGpu3dDestroyAttachments(L) {
+    if (!L || !L.gpu3dGl) return;
+    const g3 = L.gpu3dGl;
+    L.gpu3dGl = null;
+    if (gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost())) {
+      if (g3.passFb) gl.deleteFramebuffer(g3.passFb);
+      if (g3.depthFb) gl.deleteFramebuffer(g3.depthFb);
+      if (g3.resolvedDepthFb) gl.deleteFramebuffer(g3.resolvedDepthFb);
+      if (g3.msaaColorRb) gl.deleteRenderbuffer(g3.msaaColorRb);
+      if (g3.msaaDepthRb) gl.deleteRenderbuffer(g3.msaaDepthRb);
+      if (g3.depthTex) gl.deleteTexture(g3.depthTex);
+      if (g3.resolvedDepthTex) gl.deleteTexture(g3.resolvedDepthTex);
+    }
+  }
+
+  function glGpu3dReset() {
+    const live = gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost());
+    for (const L of layers.values()) {
+      glGpu3dDestroyAttachments(L);
+    }
+    if (live) {
+      for (const b of glGpu3dBuffers.values()) { if (b.buf) gl.deleteBuffer(b.buf); }
+      for (const s of glGpu3dSamplers.values()) { if (s.samp) gl.deleteSampler(s.samp); }
+      for (const p of glGpu3dPipelines.values()) { if (p.prog) gl.deleteProgram(p.prog); }
+      if (glGpu3dVao) gl.deleteVertexArray(glGpu3dVao);
+    }
+    glGpu3dResetStateOnly();
+  }
+
+  function glGpu3dEnsureCtx() {
+    if (!gl || (gl.isContextLost && gl.isContextLost())) {
+      glGpu3dResetStateOnly();
+      return false;
+    }
+    if (glGpu3dCtx !== gl) {
+      glGpu3dResetStateOnly();
+      glGpu3dCtx = gl;
+      glGpu3dClipCtrl = gl.getExtension('EXT_clip_control') || false;
+      glGpu3dMaxSamples = gl.getParameter(gl.MAX_SAMPLES) | 0;
+      if (shaderF16Ok === null) {
+        shaderF16Ok = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+      }
+      glGpu3dDepthFmt = gl.DEPTH_COMPONENT32F;
+    }
+    return true;
+  }
+
+  function glGpu3dProbeF16Msaa() {
+    if (!glGpu3dEnsureCtx()) return false;
+    if (glGpu3dF16Msaa !== null) return glGpu3dF16Msaa;
+    if (!shaderF16Ok || glGpu3dMaxSamples < 4) { glGpu3dF16Msaa = false; return false; }
+    let ok = false;
+    const prevDrawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const prevRb = gl.getParameter(gl.RENDERBUFFER_BINDING);
+    let rb = null, fb = null;
+    try {
+      glDrainError(gl);
+      const samples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES);
+      if (samples && samples.length > 0 && samples[0] >= 4) {
+        rb = gl.createRenderbuffer();
+        fb = gl.createFramebuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, gl.RGBA16F, 2, 2);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
+        gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+        ok = gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE && gl.getError() === gl.NO_ERROR;
+      }
+      while (gl.getError() !== gl.NO_ERROR) {}
+    } catch {
+      ok = false;
+    } finally {
+      if (fb) gl.deleteFramebuffer(fb);
+      if (rb) gl.deleteRenderbuffer(rb);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, prevRb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, prevDrawFb);
+    }
+    glGpu3dF16Msaa = ok;
+    return ok;
+  }
+
+  function glGpu3dProbeDepthResolve4x() {
+    if (!glGpu3dEnsureCtx()) return false;
+    if (glGpu3dDepthResolve4x !== null) return glGpu3dDepthResolve4x;
+    if (glGpu3dMaxSamples < 4) { glGpu3dDepthResolve4x = false; return false; }
+    let ok = false;
+    const prevReadFb = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+    const prevDrawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const prevRb = gl.getParameter(gl.RENDERBUFFER_BINDING);
+    const prevActive = gl.getParameter(gl.ACTIVE_TEXTURE);
+    gl.activeTexture(gl.TEXTURE0);
+    const prevTex = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    let srcRb = null, srcFb = null, dstTex = null, dstFb = null;
+    try {
+      glDrainError(gl);
+      srcRb = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, srcRb);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, glGpu3dDepthFmt, 2, 2);
+      srcFb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, srcFb);
+      gl.framebufferRenderbuffer(gl.READ_FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, srcRb);
+
+      dstTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, dstTex);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, glGpu3dDepthFmt, 2, 2);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      dstFb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dstFb);
+      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, dstTex, 0);
+
+      if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE &&
+          gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+        gl.blitFramebuffer(0, 0, 2, 2, 0, 0, 2, 2, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+        ok = gl.getError() === gl.NO_ERROR;
+      }
+      while (gl.getError() !== gl.NO_ERROR) {}
+    } catch {
+      ok = false;
+    } finally {
+      if (srcFb) gl.deleteFramebuffer(srcFb);
+      if (dstFb) gl.deleteFramebuffer(dstFb);
+      if (srcRb) gl.deleteRenderbuffer(srcRb);
+      if (dstTex) gl.deleteTexture(dstTex);
+      gl.bindTexture(gl.TEXTURE_2D, prevTex);
+      gl.activeTexture(prevActive);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, prevRb);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, prevDrawFb);
+    }
+    glGpu3dDepthResolve4x = ok;
+    return ok;
+  }
+
+  function glGpu3dCaps() {
+    if (!glGpu3dEnsureCtx()) return 0;
+    let bits = GPU3D_CAP_SUPPORTED | GPU3D_CAP_DEPTH_SAMPLE;
+    if (glGpu3dMaxSamples >= 4) bits |= GPU3D_CAP_MSAA_4X;
+    if (shaderF16Ok) bits |= GPU3D_CAP_FLOAT_TARGETS;
+    if (glGpu3dProbeF16Msaa()) bits |= GPU3D_CAP_FLOAT_MSAA;
+    if (glGpu3dProbeDepthResolve4x()) bits |= GPU3D_CAP_DEPTH_RESOLVE_4X;
+    return bits;
+  }
+
+  function glGpu3dBufTarget(usage) {
+    return (usage === 1 || usage === 2) ? gl.ELEMENT_ARRAY_BUFFER
+      : usage === 3 ? gl.UNIFORM_BUFFER
+      : gl.ARRAY_BUFFER;
+  }
+
+  function glGpu3dBufferCreate(id, usage, data) {
+    if (!glGpu3dEnsureCtx() || id <= 0 || usage < 0 || usage > 3 || !data || data.byteLength <= 0) return 0;
+    if (data.byteLength > GPU3D_MAX_BATCH_BYTES) return 0;
+    const target = glGpu3dBufTarget(usage);
+    const prev = gl.getParameter(target === gl.ARRAY_BUFFER ? gl.ARRAY_BUFFER_BINDING : target === gl.ELEMENT_ARRAY_BUFFER ? gl.ELEMENT_ARRAY_BUFFER_BINDING : gl.UNIFORM_BUFFER_BINDING);
+    const buf = gl.createBuffer();
+    if (!buf) return 0;
+    let ok = true;
+    try {
+      glDrainError(gl);
+      gl.bindBuffer(target, buf);
+      gl.bufferData(target, data, gl.DYNAMIC_DRAW);
+      if (gl.getError() !== gl.NO_ERROR) ok = false;
+    } catch {
+      ok = false;
+    } finally {
+      gl.bindBuffer(target, prev);
+    }
+    if (!ok) { gl.deleteBuffer(buf); return 0; }
+    const old = glGpu3dBuffers.get(id);
+    if (old && old.buf) gl.deleteBuffer(old.buf);
+    glGpu3dBuffers.set(id, { buf, usage, target, byteLen: data.byteLength });
+    return 1;
+  }
+
+  function glGpu3dBufferUpdate(id, offset, data) {
+    if (!glGpu3dEnsureCtx() || id <= 0 || offset < 0 || !data || data.byteLength <= 0) return 0;
+    const b = glGpu3dBuffers.get(id);
+    if (!b || !b.buf || offset > b.byteLen || data.byteLength > b.byteLen - offset) return 0;
+    const prev = gl.getParameter(b.target === gl.ARRAY_BUFFER ? gl.ARRAY_BUFFER_BINDING : b.target === gl.ELEMENT_ARRAY_BUFFER ? gl.ELEMENT_ARRAY_BUFFER_BINDING : gl.UNIFORM_BUFFER_BINDING);
+    try {
+      glDrainError(gl);
+      gl.bindBuffer(b.target, b.buf);
+      gl.bufferSubData(b.target, offset, data);
+      return gl.getError() === gl.NO_ERROR ? 1 : 0;
+    } catch {
+      return 0;
+    } finally {
+      gl.bindBuffer(b.target, prev);
+    }
+  }
+
+  function glGpu3dBufferDestroy(id) {
+    const b = glGpu3dBuffers.get(id);
+    if (!b) return;
+    glGpu3dBuffers.delete(id);
+    if (gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost()) && b.buf) gl.deleteBuffer(b.buf);
+  }
+
+  function glGpu3dAddrMode(m) {
+    return m === 1 ? gl.REPEAT : m === 2 ? gl.MIRRORED_REPEAT : gl.CLAMP_TO_EDGE;
+  }
+  function glGpu3dFilterMode(m, isMag) {
+    if (isMag) return (m === 0 || m === 3 || m === 5) ? gl.NEAREST : gl.LINEAR;
+    return m === 0 ? gl.NEAREST
+      : m === 1 ? gl.LINEAR
+      : m === 2 ? gl.LINEAR_MIPMAP_LINEAR
+      : m === 3 ? gl.NEAREST_MIPMAP_NEAREST
+      : m === 4 ? gl.LINEAR_MIPMAP_NEAREST
+      : gl.NEAREST_MIPMAP_LINEAR;
+  }
+  function glGpu3dCompareMode(c) {
+    return c === 1 ? gl.NEVER
+      : c === 2 ? gl.LESS
+      : c === 3 ? gl.EQUAL
+      : c === 4 ? gl.LEQUAL
+      : c === 5 ? gl.GREATER
+      : c === 6 ? gl.NOTEQUAL
+      : c === 7 ? gl.GEQUAL
+      : gl.ALWAYS;
+  }
+  function glGpu3dBlendFactor(f) {
+    return f === 0 ? gl.ZERO
+      : f === 1 ? gl.ONE
+      : f === 2 ? gl.SRC_COLOR
+      : f === 3 ? gl.ONE_MINUS_SRC_COLOR
+      : f === 4 ? gl.SRC_ALPHA
+      : f === 5 ? gl.ONE_MINUS_SRC_ALPHA
+      : f === 6 ? gl.DST_COLOR
+      : f === 7 ? gl.ONE_MINUS_DST_COLOR
+      : f === 8 ? gl.DST_ALPHA
+      : gl.ONE_MINUS_DST_ALPHA;
+  }
+  function glGpu3dBlendOp(o) {
+    return o === 1 ? gl.FUNC_SUBTRACT
+      : o === 2 ? gl.FUNC_REVERSE_SUBTRACT
+      : o === 3 ? gl.MIN
+      : o === 4 ? gl.MAX
+      : gl.FUNC_ADD;
+  }
+
+  function glGpu3dSamplerCreate(id, ws, wt, mag, min, cmp) {
+    if (!glGpu3dEnsureCtx() || id <= 0) return 0;
+    if (ws < 0 || ws > 2 || wt < 0 || wt > 2 || mag < 0 || mag > 5 || min < 0 || min > 5 || cmp < 0 || cmp > 8) return 0;
+    const samp = gl.createSampler();
+    if (!samp) return 0;
+    gl.samplerParameteri(samp, gl.TEXTURE_WRAP_S, glGpu3dAddrMode(ws));
+    gl.samplerParameteri(samp, gl.TEXTURE_WRAP_T, glGpu3dAddrMode(wt));
+    gl.samplerParameteri(samp, gl.TEXTURE_MAG_FILTER, glGpu3dFilterMode(mag, true));
+    gl.samplerParameteri(samp, gl.TEXTURE_MIN_FILTER, glGpu3dFilterMode(min, false));
+    if (cmp !== 0) {
+      gl.samplerParameteri(samp, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+      gl.samplerParameteri(samp, gl.TEXTURE_COMPARE_FUNC, glGpu3dCompareMode(cmp));
+    } else {
+      gl.samplerParameteri(samp, gl.TEXTURE_COMPARE_MODE, gl.NONE);
+    }
+    const old = glGpu3dSamplers.get(id);
+    if (old && old.samp) gl.deleteSampler(old.samp);
+    glGpu3dSamplers.set(id, { samp, compare: cmp !== 0, minFilter: min });
+    return 1;
+  }
+
+  function glGpu3dSamplerDestroy(id) {
+    const s = glGpu3dSamplers.get(id);
+    if (!s) return;
+    glGpu3dSamplers.delete(id);
+    if (gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost()) && s.samp) gl.deleteSampler(s.samp);
+  }
+
+  function glGpu3dRemapDepthVs(src) {
+    // Fallback for WebGL2 contexts without EXT_clip_control: map [0, 1] NDC depth to GL [-1, 1].
+    const stripped = src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
+    const re = /\bvoid\s+main\s*\(\s*(?:void)?\s*\)/;
+    if (!re.test(stripped)) return null;
+    const renamed = src.replace(re, 'void _invar_g3d_main()');
+    return renamed + '\nvoid main() { _invar_g3d_main(); gl_Position.z = gl_Position.z * 2.0 - gl_Position.w; }\n';
+  }
+
+  function glGpu3dCompilePipeline(desc) {
+    if (!desc.glslVs || !desc.glslFs) return null;
+    if (desc.colorFormat === 3 && !shaderF16Ok) return null;
+    if (desc.sampleCount === 4 && glGpu3dMaxSamples < 4) return null;
+    if (desc.colorFormat === 3 && desc.sampleCount === 4 && !glGpu3dProbeF16Msaa()) return null;
+    const vsSrc = glGpu3dClipCtrl ? desc.glslVs : glGpu3dRemapDepthVs(desc.glslVs);
+    if (!vsSrc) return null;
+    const vs = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vs, vsSrc);
+    gl.compileShader(vs);
+    if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+      console.error('invar gpu3d GLSL VS compile failed:', gl.getShaderInfoLog(vs));
+      gl.deleteShader(vs);
+      return null;
+    }
+    const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fs, desc.glslFs);
+    gl.compileShader(fs);
+    if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
+      console.error('invar gpu3d GLSL FS compile failed:', gl.getShaderInfoLog(fs));
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return null;
+    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      console.error('invar gpu3d GLSL link failed:', gl.getProgramInfoLog(prog));
+      gl.deleteProgram(prog);
+      return null;
+    }
+    for (let i = 0; i < desc.uniformBlocks.length; i++) {
+      const ub = desc.uniformBlocks[i];
+      if (!ub.name) continue;
+      const idx = gl.getUniformBlockIndex(prog, ub.name);
+      if (idx !== gl.INVALID_INDEX) gl.uniformBlockBinding(prog, idx, ub.slot);
+    }
+    const prevProg = gl.getParameter(gl.CURRENT_PROGRAM);
+    gl.useProgram(prog);
+    for (let i = 0; i < desc.textureBindings.length; i++) {
+      const tb = desc.textureBindings[i];
+      if (!tb.name) continue;
+      const loc = gl.getUniformLocation(prog, tb.name);
+      if (loc) gl.uniform1i(loc, tb.texSlot);
+    }
+    gl.useProgram(prevProg);
+    progNow = null;
+    progGen++;
+    return { prog, desc };
+  }
+
+  function glGpu3dPipelineCreate(id, bytes) {
+    if (!glGpu3dEnsureCtx() || id <= 0) return 0;
+    const desc = parseGpu3dPipelineDesc(bytes);
+    if (!desc) return 0;
+    const p = glGpu3dCompilePipeline(desc);
+    if (!p) return 0;
+    const old = glGpu3dPipelines.get(id);
+    if (old && old.prog) gl.deleteProgram(old.prog);
+    glGpu3dPipelines.set(id, p);
+    return 1;
+  }
+
+  function glGpu3dPipelinesCreate(ids, frameBytes) {
+    if (!glGpu3dEnsureCtx()) return 0;
+    const descs = parseGpu3dBatchFrame(ids, frameBytes);
+    if (!descs) return 0;
+    if (descs.length === 0) return 1;
+    const created = [];
+    for (let i = 0; i < descs.length; i++) {
+      const p = glGpu3dCompilePipeline(descs[i]);
+      if (!p) {
+        for (let j = 0; j < created.length; j++) gl.deleteProgram(created[j].prog);
+        return 0;
+      }
+      created.push(p);
+    }
+    for (let i = 0; i < created.length; i++) {
+      const id = ids[i] | 0;
+      const old = glGpu3dPipelines.get(id);
+      glGpu3dPipelines.set(id, created[i]);
+      if (old && old.prog) gl.deleteProgram(old.prog);
+    }
+    return 1;
+  }
+
+  function glGpu3dPipelineDestroy(id) {
+    const p = glGpu3dPipelines.get(id);
+    if (!p) return;
+    glGpu3dPipelines.delete(id);
+    if (gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost()) && p.prog) gl.deleteProgram(p.prog);
+  }
+
+  function glGpu3dMakeDepthTex(w, h) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, glGpu3dDepthFmt, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  function glGpu3dEnsureAttachments(L, w, h, isF16, mips, hasDepth, sampleCount) {
+    if (!hasDepth && sampleCount === 1) {
+      glGpu3dDestroyAttachments(L);
+      return true;
+    }
+    const g3 = L.gpu3dGl;
+    if (g3 && g3.w === w && g3.h === h && g3.isF16 === isF16 && g3.mips === mips &&
+        g3.hasDepth === hasDepth && g3.sampleCount === sampleCount && g3.colorTex === L.tex) {
+      return true;
+    }
+    glGpu3dDestroyAttachments(L);
+    const out = {
+      w, h, isF16, mips, hasDepth, sampleCount, colorTex: L.tex,
+      passFb: null, depthTex: null, depthFb: null,
+      msaaColorRb: null, msaaDepthRb: null, resolvedDepthTex: null, resolvedDepthFb: null,
+    };
+    let ok = false;
+    try {
+      glDrainError(gl);
+      out.passFb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, out.passFb);
+      if (sampleCount === 4) {
+        out.msaaColorRb = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, out.msaaColorRb);
+        gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, isF16 ? gl.RGBA16F : gl.RGBA8, w, h);
+        gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, out.msaaColorRb);
+        if (hasDepth) {
+          out.msaaDepthRb = gl.createRenderbuffer();
+          gl.bindRenderbuffer(gl.RENDERBUFFER, out.msaaDepthRb);
+          gl.renderbufferStorageMultisample(gl.RENDERBUFFER, 4, glGpu3dDepthFmt, w, h);
+          gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, out.msaaDepthRb);
+          if (glGpu3dProbeDepthResolve4x()) {
+            out.resolvedDepthTex = glGpu3dMakeDepthTex(w, h);
+            out.resolvedDepthFb = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, out.resolvedDepthFb);
+            gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, out.resolvedDepthTex, 0);
+            if (gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+              L.gpu3dGl = out;
+              glGpu3dDestroyAttachments(L);
+              return false;
+            }
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, out.passFb);
+          }
+        }
+      } else {
+        gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, L.tex, 0);
+        if (hasDepth) {
+          out.depthTex = glGpu3dMakeDepthTex(w, h);
+          gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, out.depthTex, 0);
+        }
+      }
+      ok = gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE && gl.getError() === gl.NO_ERROR;
+      while (gl.getError() !== gl.NO_ERROR) {}
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      L.gpu3dGl = out;
+      glGpu3dDestroyAttachments(L);
+      return false;
+    }
+    L.gpu3dGl = out;
+    return true;
+  }
+
+  function glGpu3dPassRun(targetLayerId, physW, physH, targetFlags, passBytes) {
+    if (targetLayerId <= 0 || targetLayerId >= (LAYER_DEPTH_TEX - LAYER_TEX)) return 0;
+    const invalidateTarget = () => {
+      const curL = layers.get(targetLayerId);
+      if (curL) glGpu3dDestroyAttachments(curL);
+    };
+    const fail = () => { invalidateTarget(); return 0; };
+    if (!glGpu3dEnsureCtx()) return fail();
+    const maxDim = gl.getParameter(gl.MAX_TEXTURE_SIZE) | 0;
+    if (physW <= 0 || physH <= 0 || physW > maxDim || physH > maxDim) return fail();
+    const wantF16 = (targetFlags & GPU3D_TARGET_FLOAT16) !== 0;
+    const hasDepth = (targetFlags & GPU3D_TARGET_DEPTH) !== 0;
+    const sampleCount = (targetFlags & GPU3D_TARGET_MSAA_4X) !== 0 ? 4 : 1;
+    const mipmaps = (targetFlags & GPU3D_TARGET_MIPMAPS) !== 0;
+    const caps = glGpu3dCaps();
+    if (sampleCount === 4 && !(caps & GPU3D_CAP_MSAA_4X)) return fail();
+    if (wantF16 && !(caps & GPU3D_CAP_FLOAT_TARGETS)) return fail();
+    if (wantF16 && sampleCount === 4 && !(caps & GPU3D_CAP_FLOAT_MSAA)) return fail();
+
+    const pass = parseGpu3dPass(passBytes, physW, physH, targetLayerId, hasDepth, sampleCount, caps);
+    if (!pass) return fail();
+
+    const levels = mipmaps ? mipCount(physW, physH) : 1;
+    let L = layers.get(targetLayerId);
+    const needNew = !L || !L.tex || !L.fb || L.w !== physW || L.h !== physH || !!L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps || (L.mips || 1) !== levels;
+
+    const resolvedDraws = [];
+    for (let d = 0; d < pass.draws.length; d++) {
+      const dr = pass.draws[d];
+      const pipe = glGpu3dPipelines.get(dr.pipeId);
+      if (!pipe || !pipe.prog) return fail();
+      const pd = pipe.desc;
+      if ((pd.colorFormat === 3) !== wantF16 || pd.hasDepth !== hasDepth || pd.sampleCount !== sampleCount) return fail();
+      if (dr.vbIds.length < pd.streams.length) return fail();
+      const vbs = [];
+      for (let k = 0; k < dr.vbIds.length; k++) {
+        const b = glGpu3dBuffers.get(dr.vbIds[k]);
+        if (!b || !b.buf || b.usage !== 0) return fail();
+        vbs.push(b);
+      }
+      let ib = null;
+      if (dr.ibId > 0) {
+        ib = glGpu3dBuffers.get(dr.ibId);
+        if (!ib || !ib.buf || ib.usage !== (dr.ibU32 ? 2 : 1)) return fail();
+        if (dr.count > 0 && dr.instCount > 0) {
+          const idxSize = dr.ibU32 ? 4 : 2;
+          const ibOffset = dr.first * idxSize;
+          const ibBytes = dr.count * idxSize;
+          if (ibOffset < 0 || ibBytes < 0 || ibOffset > ib.byteLen || ibBytes > ib.byteLen - ibOffset) return fail();
+        }
+      }
+      const uMap = new Map();
+      for (let u = 0; u < dr.uniforms.length; u++) {
+        const ub = glGpu3dBuffers.get(dr.uniforms[u].bufId);
+        if (!ub || !ub.buf || ub.usage !== 3) return fail();
+        uMap.set(dr.uniforms[u].slot, ub.buf);
+      }
+      const ubs = [];
+      for (let u = 0; u < pd.uniformBlocks.length; u++) {
+        const slot = pd.uniformBlocks[u].slot;
+        const buf = uMap.get(slot);
+        if (!buf) return fail();
+        ubs.push({ slot, buf });
+      }
+      const tMap = new Map();
+      const sMap = new Map();
+      for (let t = 0; t < dr.textures.length; t++) {
+        const te = dr.textures[t];
+        const samp = glGpu3dSamplers.get(te.sid);
+        if (!samp || !samp.samp) return fail();
+        let texObj = null;
+        if (te.tid >= LAYER_DEPTH_TEX) {
+          const srcLid = te.tid - LAYER_DEPTH_TEX;
+          const srcL = layers.get(srcLid);
+          const sg = srcL && srcL.gpu3dGl;
+          if (!srcL || !sg || !sg.hasDepth || sg.colorTex !== srcL.tex || sg.w !== srcL.w || sg.h !== srcL.h || sg.isF16 !== !!srcL.isF16 || sg.mips !== (srcL.mips || 1)) {
+            if (srcL) glGpu3dDestroyAttachments(srcL);
+            return fail();
+          }
+          if (sg.sampleCount === 4) {
+            if (!glGpu3dDepthResolve4x || !sg.resolvedDepthTex) return fail();
+            texObj = sg.resolvedDepthTex;
+          } else {
+            if (!sg.depthTex) return fail();
+            texObj = sg.depthTex;
+          }
+        } else {
+          const src = texSourceOf(te.tid);
+          if (!src || !src.tex || (L && src.tex === L.tex)) return fail();
+          texObj = src.tex;
+        }
+        tMap.set(te.tslot, texObj);
+        sMap.set(te.sslot, samp.samp);
+      }
+      const texs = [];
+      for (let t = 0; t < pd.textureBindings.length; t++) {
+        const tb = pd.textureBindings[t];
+        const texObj = tMap.get(tb.texSlot);
+        const sampObj = sMap.get(tb.sampSlot);
+        if (!texObj || !sampObj) return fail();
+        texs.push({ tslot: tb.texSlot, tex: texObj, samp: sampObj });
+      }
+      resolvedDraws.push({ dr, pipe, vbs, ib, ubs, texs });
+    }
+
+    const saved = {
+      drawFb: gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),
+      readFb: gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),
+      rb: gl.getParameter(gl.RENDERBUFFER_BINDING),
+      vao: gl.getParameter(gl.VERTEX_ARRAY_BINDING),
+      vbo: gl.getParameter(gl.ARRAY_BUFFER_BINDING),
+      ebo: gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING),
+      ubo: gl.getParameter(gl.UNIFORM_BUFFER_BINDING),
+      prog: gl.getParameter(gl.CURRENT_PROGRAM),
+      activeTex: gl.getParameter(gl.ACTIVE_TEXTURE),
+      viewport: gl.getParameter(gl.VIEWPORT),
+      scissorTest: gl.isEnabled(gl.SCISSOR_TEST),
+      scissorBox: gl.getParameter(gl.SCISSOR_BOX),
+      colorMask: gl.getParameter(gl.COLOR_WRITEMASK),
+      clearColor: gl.getParameter(gl.COLOR_CLEAR_VALUE),
+      clearDepth: gl.getParameter(gl.DEPTH_CLEAR_VALUE),
+      depthTest: gl.isEnabled(gl.DEPTH_TEST),
+      depthMask: gl.getParameter(gl.DEPTH_WRITEMASK),
+      depthFunc: gl.getParameter(gl.DEPTH_FUNC),
+      polyOffsetFill: gl.isEnabled(gl.POLYGON_OFFSET_FILL),
+      polyOffsetFactor: gl.getParameter(gl.POLYGON_OFFSET_FACTOR),
+      polyOffsetUnits: gl.getParameter(gl.POLYGON_OFFSET_UNITS),
+      cullFace: gl.isEnabled(gl.CULL_FACE),
+      cullFaceMode: gl.getParameter(gl.CULL_FACE_MODE),
+      frontFace: gl.getParameter(gl.FRONT_FACE),
+      blend: gl.isEnabled(gl.BLEND),
+      blendEqRgb: gl.getParameter(gl.BLEND_EQUATION_RGB),
+      blendEqAlpha: gl.getParameter(gl.BLEND_EQUATION_ALPHA),
+      blendSrcRgb: gl.getParameter(gl.BLEND_SRC_RGB),
+      blendDstRgb: gl.getParameter(gl.BLEND_DST_RGB),
+      blendSrcAlpha: gl.getParameter(gl.BLEND_SRC_ALPHA),
+      blendDstAlpha: gl.getParameter(gl.BLEND_DST_ALPHA),
+      clipOrigin: glGpu3dClipCtrl ? gl.getParameter(glGpu3dClipCtrl.CLIP_ORIGIN_EXT) : 0,
+      clipDepth: glGpu3dClipCtrl ? gl.getParameter(glGpu3dClipCtrl.CLIP_DEPTH_MODE_EXT) : 0,
+    };
+    const savedTexUnits = new Map();
+    const saveTexUnit = (unit) => {
+      if (savedTexUnits.has(unit)) return;
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      savedTexUnits.set(unit, {
+        tex: gl.getParameter(gl.TEXTURE_BINDING_2D),
+        samp: gl.getParameter(gl.SAMPLER_BINDING),
+      });
+    };
+    const savedUboSlots = new Map();
+    for (let d = 0; d < resolvedDraws.length; d++) {
+      const ubs = resolvedDraws[d].ubs;
+      for (let u = 0; u < ubs.length; u++) {
+        const slot = ubs[u].slot;
+        if (!savedUboSlots.has(slot)) {
+          savedUboSlots.set(slot, {
+            buf: gl.getIndexedParameter(gl.UNIFORM_BUFFER_BINDING, slot),
+            start: gl.getIndexedParameter(gl.UNIFORM_BUFFER_START, slot),
+            size: gl.getIndexedParameter(gl.UNIFORM_BUFFER_SIZE, slot),
+          });
+        }
+      }
+    }
+    const checkGlErr = (stage) => {
+      const err = gl.getError();
+      if (err === gl.NO_ERROR) return true;
+      H.log('invar webgl2 gpu3d GL error at ' + stage + ': 0x' + err.toString(16));
+      while (gl.getError() !== gl.NO_ERROR) {}
+      return false;
+    };
+
+    let ok = false;
+    try {
+      glDrainError(gl);
+
+      if (needNew) {
+        saveTexUnit(0);
+        gl.activeTexture(gl.TEXTURE0);
+        let tex = null, fb = null;
+        try {
+          tex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texStorage2D(gl.TEXTURE_2D, levels, wantF16 ? gl.RGBA16F : gl.RGBA8, physW, physH);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          fb = gl.createFramebuffer();
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
+          gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+          if (!tex || !fb || gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE || gl.getError() !== gl.NO_ERROR) {
+            if (fb) gl.deleteFramebuffer(fb);
+            if (tex) gl.deleteTexture(tex);
+            while (gl.getError() !== gl.NO_ERROR) {}
+            invalidateTarget();
+            return 0;
+          }
+        } catch {
+          if (fb) gl.deleteFramebuffer(fb);
+          if (tex) gl.deleteTexture(tex);
+          while (gl.getError() !== gl.NO_ERROR) {}
+          invalidateTarget();
+          return 0;
+        }
+        if (L) {
+          glGpu3dDestroyAttachments(L);
+          if (L.fb) gl.deleteFramebuffer(L.fb);
+          if (L.tex) gl.deleteTexture(L.tex);
+          slotsForget(LAYER_TEX + targetLayerId);
+          slotsInvalidateLayer(LAYER_TEX + targetLayerId);
+        }
+        L = { tex, fb, w: physW, h: physH, isF16: wantF16, mipmaps, mips: levels, f16Oom: false };
+        layers.set(targetLayerId, L);
+      }
+
+      if (hasDepth || sampleCount === 4) {
+        saveTexUnit(0);
+      }
+      if (!glGpu3dEnsureAttachments(L, physW, physH, wantF16, levels, hasDepth, sampleCount)) {
+        invalidateTarget();
+        return 0;
+      }
+
+      if (!glGpu3dVao) glGpu3dVao = gl.createVertexArray();
+      if (!glGpu3dVao) {
+        invalidateTarget();
+        return 0;
+      }
+      const passFb = L.gpu3dGl ? L.gpu3dGl.passFb : L.fb;
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, passFb);
+      gl.viewport(pass.vx, physH - pass.vy - pass.vh, pass.vw, pass.vh);
+      if (glGpu3dClipCtrl) glGpu3dClipCtrl.clipControlEXT(glGpu3dClipCtrl.LOWER_LEFT_EXT, glGpu3dClipCtrl.ZERO_TO_ONE_EXT);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.colorMask(true, true, true, true);
+      gl.depthMask(true);
+      let clearMask = 0;
+      if (pass.hasCc) {
+        gl.clearColor(pass.cc[0], pass.cc[1], pass.cc[2], pass.cc[3]);
+        clearMask |= gl.COLOR_BUFFER_BIT;
+      } else if (needNew) {
+        gl.clearColor(0, 0, 0, 0);
+        clearMask |= gl.COLOR_BUFFER_BIT;
+      }
+      if (hasDepth && pass.hasCd) {
+        gl.clearDepth(pass.cd);
+        clearMask |= gl.DEPTH_BUFFER_BIT;
+      }
+      if (clearMask) gl.clear(clearMask);
+      if (!checkGlErr('clear')) {
+        invalidateTarget();
+        return 0;
+      }
+
+      gl.bindVertexArray(glGpu3dVao);
+      let drewOk = true;
+      for (let d = 0; d < resolvedDraws.length; d++) {
+        const { dr, pipe, vbs, ib, ubs, texs } = resolvedDraws[d];
+        if (dr.count === 0 || dr.instCount === 0) continue;
+        const pd = pipe.desc;
+        useGl(pipe.prog);
+        if (pd.cullMode === 0) {
+          gl.disable(gl.CULL_FACE);
+        } else {
+          gl.enable(gl.CULL_FACE);
+          gl.cullFace(pd.cullMode === 1 ? gl.FRONT : gl.BACK);
+        }
+        gl.frontFace(pd.frontFace === 1 ? gl.CW : gl.CCW);
+        if (hasDepth && (pd.depthTest || pd.depthWrite)) {
+          gl.enable(gl.DEPTH_TEST);
+          gl.depthFunc(!pd.depthTest || pd.depthCompare === 0 ? gl.ALWAYS : glGpu3dCompareMode(pd.depthCompare));
+        } else {
+          gl.disable(gl.DEPTH_TEST);
+        }
+        gl.depthMask(hasDepth && pd.depthWrite);
+        if (pd.polygonOffsetEnabled) {
+          gl.enable(gl.POLYGON_OFFSET_FILL);
+          gl.polygonOffset(pd.polygonOffsetFactor, pd.polygonOffsetUnits);
+        } else {
+          gl.disable(gl.POLYGON_OFFSET_FILL);
+        }
+        if (pd.blendEnabled) {
+          gl.enable(gl.BLEND);
+          gl.blendEquationSeparate(glGpu3dBlendOp(pd.opRgb), glGpu3dBlendOp(pd.opAlpha));
+          gl.blendFuncSeparate(glGpu3dBlendFactor(pd.srcRgb), glGpu3dBlendFactor(pd.dstRgb), glGpu3dBlendFactor(pd.srcAlpha), glGpu3dBlendFactor(pd.dstAlpha));
+        } else {
+          gl.disable(gl.BLEND);
+        }
+        if (dr.hasSc) {
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(dr.sx, physH - dr.sy - dr.sh, dr.sw, dr.sh);
+        } else {
+          gl.disable(gl.SCISSOR_TEST);
+        }
+
+        for (let a = 0; a < 16; a++) gl.disableVertexAttribArray(a);
+        for (let s = 0; s < pd.streams.length; s++) {
+          const st = pd.streams[s];
+          gl.bindBuffer(gl.ARRAY_BUFFER, vbs[s].buf);
+          const div = st.stepMode === 1 ? 1 : 0;
+          for (let a = 0; a < st.attrs.length; a++) {
+            const at = st.attrs[a];
+            gl.enableVertexAttribArray(at.location);
+            if (at.format === 4) {
+              gl.vertexAttribIPointer(at.location, 1, gl.UNSIGNED_INT, st.stride, at.offset);
+            } else {
+              gl.vertexAttribPointer(at.location, at.format + 1, gl.FLOAT, false, st.stride, at.offset);
+            }
+            gl.vertexAttribDivisor(at.location, div);
+          }
+        }
+        for (let u = 0; u < ubs.length; u++) {
+          gl.bindBufferBase(gl.UNIFORM_BUFFER, ubs[u].slot, ubs[u].buf);
+        }
+        for (let t = 0; t < texs.length; t++) {
+          saveTexUnit(texs[t].tslot);
+          gl.activeTexture(gl.TEXTURE0 + texs[t].tslot);
+          gl.bindTexture(gl.TEXTURE_2D, texs[t].tex);
+          gl.bindSampler(texs[t].tslot, texs[t].samp);
+        }
+        const mode = pd.topology === 1 ? gl.LINES : pd.topology === 2 ? gl.POINTS : gl.TRIANGLES;
+        if (ib) {
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib.buf);
+          const idxType = dr.ibU32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
+          const idxSize = dr.ibU32 ? 4 : 2;
+          gl.drawElementsInstanced(mode, dr.count, idxType, dr.first * idxSize, dr.instCount);
+        } else {
+          gl.drawArraysInstanced(mode, dr.first, dr.count, dr.instCount);
+        }
+        if (!checkGlErr('draw')) {
+          drewOk = false;
+          break;
+        }
+        for (let u = 0; u < ubs.length; u++) {
+          gl.bindBufferBase(gl.UNIFORM_BUFFER, ubs[u].slot, null);
+        }
+        for (let t = 0; t < texs.length; t++) {
+          gl.activeTexture(gl.TEXTURE0 + texs[t].tslot);
+          gl.bindSampler(texs[t].tslot, null);
+          gl.bindTexture(gl.TEXTURE_2D, standTex);
+        }
+      }
+      if (!drewOk) {
+        invalidateTarget();
+        return 0;
+      }
+
+      if (sampleCount === 4 && L.gpu3dGl) {
+        gl.disable(gl.SCISSOR_TEST);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, passFb);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, L.fb);
+        gl.blitFramebuffer(0, 0, physW, physH, 0, 0, physW, physH, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        if (!checkGlErr('blit-color')) {
+          invalidateTarget();
+          return 0;
+        }
+        if (hasDepth && glGpu3dDepthResolve4x && L.gpu3dGl.resolvedDepthFb) {
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, L.gpu3dGl.resolvedDepthFb);
+          gl.blitFramebuffer(0, 0, physW, physH, 0, 0, physW, physH, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+          if (!checkGlErr('blit-depth')) {
+            invalidateTarget();
+            return 0;
+          }
+        }
+      }
+      if (mipmaps) {
+        saveTexUnit(0);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, L.tex);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        if (!checkGlErr('mipmap')) {
+          invalidateTarget();
+          return 0;
+        }
+      }
+      ok = true;
+    } catch (err) {
+      H.log('invar webgl2 gpu3d pass error: ' + err);
+      invalidateTarget();
+      ok = false;
+    } finally {
+      if (!(gl.isContextLost && gl.isContextLost())) {
+        if (glGpu3dClipCtrl) glGpu3dClipCtrl.clipControlEXT(saved.clipOrigin, saved.clipDepth);
+        if (saved.scissorTest) gl.enable(gl.SCISSOR_TEST);
+        else gl.disable(gl.SCISSOR_TEST);
+        gl.scissor(saved.scissorBox[0], saved.scissorBox[1], saved.scissorBox[2], saved.scissorBox[3]);
+        gl.viewport(saved.viewport[0], saved.viewport[1], saved.viewport[2], saved.viewport[3]);
+        if (saved.depthTest) gl.enable(gl.DEPTH_TEST);
+        else gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(saved.depthMask);
+        gl.depthFunc(saved.depthFunc);
+        if (saved.polyOffsetFill) gl.enable(gl.POLYGON_OFFSET_FILL);
+        else gl.disable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(saved.polyOffsetFactor, saved.polyOffsetUnits);
+        if (saved.cullFace) gl.enable(gl.CULL_FACE);
+        else gl.disable(gl.CULL_FACE);
+        gl.cullFace(saved.cullFaceMode);
+        gl.frontFace(saved.frontFace);
+        gl.colorMask(saved.colorMask[0], saved.colorMask[1], saved.colorMask[2], saved.colorMask[3]);
+        gl.clearColor(saved.clearColor[0], saved.clearColor[1], saved.clearColor[2], saved.clearColor[3]);
+        gl.clearDepth(saved.clearDepth);
+        if (saved.blend) gl.enable(gl.BLEND);
+        else gl.disable(gl.BLEND);
+        gl.blendEquationSeparate(saved.blendEqRgb, saved.blendEqAlpha);
+        gl.blendFuncSeparate(saved.blendSrcRgb, saved.blendDstRgb, saved.blendSrcAlpha, saved.blendDstAlpha);
+        for (const [slot, prev] of savedUboSlots) {
+          if (prev.buf && (prev.size > 0 || prev.start > 0)) {
+            gl.bindBufferRange(gl.UNIFORM_BUFFER, slot, prev.buf, prev.start, prev.size);
+          } else if (prev.buf) {
+            gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, prev.buf);
+          } else {
+            gl.bindBufferBase(gl.UNIFORM_BUFFER, slot, null);
+          }
+        }
+        gl.bindBuffer(gl.UNIFORM_BUFFER, saved.ubo);
+        for (const [unit, prev] of savedTexUnits) {
+          gl.activeTexture(gl.TEXTURE0 + unit);
+          gl.bindSampler(unit, prev.samp);
+          gl.bindTexture(gl.TEXTURE_2D, prev.tex);
+        }
+        gl.activeTexture(saved.activeTex);
+        gl.bindVertexArray(saved.vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, saved.vbo);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, saved.ebo);
+        gl.bindRenderbuffer(gl.RENDERBUFFER, saved.rb);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, saved.readFb);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, saved.drawFb);
+        gl.useProgram(saved.prog);
+      }
+      progNow = null;
+      progGen++;
+    }
+    if (!ok) return 0;
+    L.gamutP3 = undefined;
+    slotsForget(LAYER_TEX + targetLayerId);
+    slotsInvalidateLayer(LAYER_TEX + targetLayerId);
+    cvOk = false;
+    return 1;
+  }
+
+  function wgpuGpu3dBackend() {
+    const b = wgpuState && !wgpuState.lost ? wgpuState.backend : null;
+    return b && typeof b.gpu3dCaps === 'function' ? b : null;
+  }
+
+  H.gpu3dCaps = () => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') {
+      const b = wgpuGpu3dBackend();
+      return b ? (b.gpu3dCaps() | 0) : 0;
+    }
+    if (activeBackendKind === 'pending') return 0;
+    return glGpu3dCaps() | 0;
+  }) || 0;
+  H.gpu3dBufferCreate = (id, usage, data) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') {
+      const b = wgpuGpu3dBackend();
+      return b ? (b.gpu3dBufferCreate(id | 0, usage | 0, data) ? 1 : 0) : 0;
+    }
+    if (activeBackendKind === 'pending') return 0;
+    return glGpu3dBufferCreate(id | 0, usage | 0, data) ? 1 : 0;
+  }) || 0;
+  H.gpu3dBufferUpdate = (id, offset, data) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') {
+      const b = wgpuGpu3dBackend();
+      return b ? (b.gpu3dBufferUpdate(id | 0, offset | 0, data) ? 1 : 0) : 0;
+    }
+    if (activeBackendKind === 'pending') return 0;
+    return glGpu3dBufferUpdate(id | 0, offset | 0, data) ? 1 : 0;
+  }) || 0;
+  H.gpu3dBufferDestroy = (id) => {
+    inWin(0, () => {
+      const b = wgpuGpu3dBackend();
+      if (b) b.gpu3dBufferDestroy(id | 0);
+      glGpu3dBufferDestroy(id | 0);
+    });
+  };
+  H.gpu3dSamplerCreate = (id, ws, wt, mag, min, cmp) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') {
+      const b = wgpuGpu3dBackend();
+      return b ? (b.gpu3dSamplerCreate(id | 0, ws | 0, wt | 0, mag | 0, min | 0, cmp | 0) ? 1 : 0) : 0;
+    }
+    if (activeBackendKind === 'pending') return 0;
+    return glGpu3dSamplerCreate(id | 0, ws | 0, wt | 0, mag | 0, min | 0, cmp | 0) ? 1 : 0;
+  }) || 0;
+  H.gpu3dSamplerDestroy = (id) => {
+    inWin(0, () => {
+      const b = wgpuGpu3dBackend();
+      if (b) b.gpu3dSamplerDestroy(id | 0);
+      glGpu3dSamplerDestroy(id | 0);
+    });
+  };
+  H.gpu3dPipelineCreate = (id, bytes) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') {
+      const b = wgpuGpu3dBackend();
+      return b ? (b.gpu3dPipelineCreate(id | 0, bytes) ? 1 : 0) : 0;
+    }
+    if (activeBackendKind === 'pending') return 0;
+    return glGpu3dPipelineCreate(id | 0, bytes) ? 1 : 0;
+  }) || 0;
+  H.gpu3dPipelinesCreate = (ids, frameBytes) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') {
+      const b = wgpuGpu3dBackend();
+      return b ? (b.gpu3dPipelinesCreate(ids, frameBytes) ? 1 : 0) : 0;
+    }
+    if (activeBackendKind === 'pending') return 0;
+    return glGpu3dPipelinesCreate(ids, frameBytes) ? 1 : 0;
+  }) || 0;
+  H.gpu3dBatchGroupSet = (groupId) => {
+    inWin(0, () => {
+      const gid = groupId | 0;
+      const b = wgpuGpu3dBackend();
+      if (activeBackendKind === 'webgpu') {
+        if (b && b.gpu3dBatchGroupSet) b.gpu3dBatchGroupSet(gid);
+      } else if (gid <= 0 && b && b.gpu3dBatchGroupSet) {
+        b.gpu3dBatchGroupSet(0);
+      }
+    });
+  };
+  H.gpu3dPipelineDestroy = (id) => {
+    inWin(0, () => {
+      const b = wgpuGpu3dBackend();
+      if (b) b.gpu3dPipelineDestroy(id | 0);
+      glGpu3dPipelineDestroy(id | 0);
+    });
+  };
+  H.gpu3dPassRun = (targetLayerId, physW, physH, targetFlags, passBytes) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') {
+      const b = wgpuGpu3dBackend();
+      return b ? (b.gpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes) ? 1 : 0) : 0;
+    }
+    if (activeBackendKind === 'pending') return 0;
+    return glGpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes) ? 1 : 0;
+  }) || 0;
+  H.gpu3dReset = () => {
+    inWin(0, () => {
+      const b = wgpuGpu3dBackend();
+      if (b) b.gpu3dReset();
+      glGpu3dReset();
+    });
+  };
 
   // ---- Live microphone amplitude & multi-band capture (getUserMedia + Web Audio AnalyserNode + 512-pt FFT) ----
   const MIC_WIN = 512;
@@ -18893,6 +20208,7 @@ void main() {
   const contextLost = (e) => {
     e.preventDefault();
     clearLayerReadReqs(true);
+    glGpu3dResetStateOnly();
     inWin(0, resetPendingState);
     // (one lost by H.drive gives itself back; not within this event: allowed only once preventDefault has been seen)
     if (contextLoser) requestAnimationFrame(() => contextLoser.restoreContext());
@@ -18913,6 +20229,7 @@ void main() {
     }
     setupGL();
     glassLost();
+    glGpu3dResetStateOnly();
     layers.clear();
     for (const sh of customShaders.values()) sh.prog = null;
     shaderVao = null;
@@ -20098,6 +21415,21 @@ void main() {
       H,
       INST,
       LAYER_TEX,
+      LAYER_DEPTH_TEX,
+      GPU3D_CAP_SUPPORTED,
+      GPU3D_CAP_MSAA_4X,
+      GPU3D_CAP_FLOAT_TARGETS,
+      GPU3D_CAP_FLOAT_MSAA,
+      GPU3D_CAP_DEPTH_SAMPLE,
+      GPU3D_CAP_DEPTH_RESOLVE_4X,
+      GPU3D_TARGET_FLOAT16,
+      GPU3D_TARGET_DEPTH,
+      GPU3D_TARGET_MSAA_4X,
+      GPU3D_TARGET_MIPMAPS,
+      GPU3D_MAX_BATCH_BYTES,
+      parseGpu3dPipelineDesc,
+      parseGpu3dBatchFrame,
+      parseGpu3dPass,
       MB_BLUR_2D_PX,
       MB_BLUR_2D_SG,
       MB_BLUR_7X7_SG,
@@ -20466,6 +21798,7 @@ void main() {
 
     if (wasRuntimeActive) {
       glassLost();
+      glGpu3dResetStateOnly();
       layers.clear();
       for (const sh of customShaders.values()) { sh.prog = null; sh.wgpu = null; }
       shaderVao = null;

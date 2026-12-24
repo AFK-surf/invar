@@ -320,6 +320,32 @@ extern "C" fn web_mesh_draw_batch(
   cmds : Ptr,
   n_cmds : Int,
 ) -> Int = "mb_web_mesh_draw_batch"
+extern "C" fn web_gpu3d_caps() -> Int = "mb_web_gpu3d_caps"
+extern "C" fn web_gpu3d_buffer_create(id : Int, usage : Int, data : Ptr, len : Int) -> Int = "mb_web_gpu3d_buffer_create"
+extern "C" fn web_gpu3d_buffer_update(id : Int, offset : Int, data : Ptr, len : Int) -> Int = "mb_web_gpu3d_buffer_update"
+extern "C" fn web_gpu3d_buffer_destroy(id : Int) -> Unit = "mb_web_gpu3d_buffer_destroy"
+extern "C" fn web_gpu3d_sampler_create(
+  id : Int,
+  wrap_s : Int,
+  wrap_t : Int,
+  mag : Int,
+  min : Int,
+  compare : Int,
+) -> Int = "mb_web_gpu3d_sampler_create"
+extern "C" fn web_gpu3d_sampler_destroy(id : Int) -> Unit = "mb_web_gpu3d_sampler_destroy"
+extern "C" fn web_gpu3d_pipeline_create(id : Int, desc : Ptr, len : Int) -> Int = "mb_web_gpu3d_pipeline_create"
+extern "C" fn web_gpu3d_pipelines_create(ids : Ptr, count : Int, batch : Ptr, len : Int) -> Int = "mb_web_gpu3d_pipelines_create"
+extern "C" fn web_gpu3d_batch_group_set(group_id : Int) -> Unit = "mb_web_gpu3d_batch_group_set"
+extern "C" fn web_gpu3d_pipeline_destroy(id : Int) -> Unit = "mb_web_gpu3d_pipeline_destroy"
+extern "C" fn web_gpu3d_pass_run(
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  target_flags : Int,
+  pass : Ptr,
+  len : Int,
+) -> Int = "mb_web_gpu3d_pass_run"
+extern "C" fn web_gpu3d_reset() -> Unit = "mb_web_gpu3d_reset"
 extern "C" fn web_mic_start(bands : Int) -> Int = "mb_web_mic_start"
 extern "C" fn web_mic_stop() -> Unit = "mb_web_mic_stop"
 extern "C" fn web_mic_poll(out : Ptr, max_len : Int) -> Int = "mb_web_mic_poll"
@@ -1403,6 +1429,97 @@ pub fn install() -> Unit {
       n_cmds,
     ) != 0
   })
+  hostapi::set_gpu3d_hooks(
+    fn() -> Int { web_gpu3d_caps() },
+    fn(id : Int, usage : Int, data : Bytes) -> Bool {
+      if id <= 0 || usage < 0 || usage > 3 || data.length() <= 0 {
+        return false
+      }
+      let ok = web_gpu3d_buffer_create(id, usage, bytes_data_ptr(data), data.length()) != 0
+      let _ = data.length()
+      ok
+    },
+    fn(id : Int, offset : Int, data : Bytes) -> Bool {
+      if id <= 0 || offset < 0 || data.length() <= 0 {
+        return false
+      }
+      let ok = web_gpu3d_buffer_update(id, offset, bytes_data_ptr(data), data.length()) != 0
+      let _ = data.length()
+      ok
+    },
+    fn(id : Int) -> Unit {
+      if id > 0 {
+        web_gpu3d_buffer_destroy(id)
+      }
+    },
+    fn(id : Int, wrap_s : Int, wrap_t : Int, mag : Int, min : Int, compare : Int) -> Bool {
+      id > 0 && web_gpu3d_sampler_create(id, wrap_s, wrap_t, mag, min, compare) != 0
+    },
+    fn(id : Int) -> Unit {
+      if id > 0 {
+        web_gpu3d_sampler_destroy(id)
+      }
+    },
+    fn(id : Int, desc : Bytes) -> Bool {
+      if id <= 0 || desc.length() <= 0 {
+        return false
+      }
+      let ok = web_gpu3d_pipeline_create(id, bytes_data_ptr(desc), desc.length()) != 0
+      let _ = desc.length()
+      ok
+    },
+    fn(id : Int) -> Unit {
+      if id > 0 {
+        web_gpu3d_pipeline_destroy(id)
+      }
+    },
+    fn(target_layer_id : Int, phys_w : Int, phys_h : Int, target_flags : Int, pass : Bytes) -> Bool {
+      if target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || pass.length() <= 0 {
+        return false
+      }
+      let ok = web_gpu3d_pass_run(
+        target_layer_id,
+        phys_w,
+        phys_h,
+        target_flags,
+        bytes_data_ptr(pass),
+        pass.length(),
+      ) != 0
+      let _ = pass.length()
+      ok
+    },
+    fn() -> Unit { web_gpu3d_reset() },
+    pipelines_create=Some(fn(ids : Array[Int], batch_blob : Bytes) -> Bool {
+      let n = ids.length()
+      if n == 0 {
+        return batch_blob.length() == 4 &&
+        batch_blob[0].to_int() == 0 &&
+        batch_blob[1].to_int() == 0 &&
+        batch_blob[2].to_int() == 0 &&
+        batch_blob[3].to_int() == 0
+      }
+      if n < 0 || n > 256 || batch_blob.length() < 4 {
+        return false
+      }
+      let raw_ids = FixedArray::make(n, 0)
+      for i in 0..<n {
+        if ids[i] <= 0 {
+          return false
+        }
+        raw_ids[i] = ids[i]
+      }
+      let ok = web_gpu3d_pipelines_create(
+        array_data_ptr(raw_ids),
+        n,
+        bytes_data_ptr(batch_blob),
+        batch_blob.length(),
+      ) != 0
+      let _ = raw_ids.length()
+      let _ = batch_blob.length()
+      ok
+    }),
+    batch_group_set=Some(fn(group_id : Int) -> Unit { web_gpu3d_batch_group_set(group_id) }),
+  )
   hostapi::set_mic_hooks(
     fn(bands : Int) -> Bool { web_mic_start(bands) != 0 },
     fn() -> Unit { web_mic_stop() },

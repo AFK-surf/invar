@@ -43,8 +43,16 @@ struct Gpu3dLiveEntry {
 
 // invar-process-global: process-wide 3D GPU resource registry (disjoint from layer ids)
 let gpu3d_next_id : signals::Ref[Int] = signals::ref_new(1)
+// invar-process-global: monotonic id for multi-chunk gpu3d pipeline batch groups
+let gpu3d_next_batch_group_id : signals::Ref[Int] = signals::ref_new(1)
 // invar-process-global: process-wide 3D GPU resource registry keyed by resource id
 let gpu3d_live : collections::OrderedMap[Int, Gpu3dLiveEntry] = collections::ordered_map_new()
+
+fn alloc_gpu3d_batch_group_id() -> Int {
+  let id = gpu3d_next_batch_group_id.v
+  gpu3d_next_batch_group_id.v = if id >= 2000000000 { 1 } else { id + 1 }
+  id
+}
 
 fn alloc_gpu3d_id() -> Int {
   let mut tries = 0
@@ -479,7 +487,18 @@ pub fn Gpu3dDepthState::less() -> Gpu3dDepthState {
 /// - `B8G8R8X8` host image textures (e.g. 32-bit BMP) cannot be sampled as 3D pass inputs.
 /// - If `d3dcompiler_47.dll` is unavailable at runtime, `gpu3d_supported()` may still report `true`
 ///   while `Gpu3dPipeline::new` returns `None`.
-/// - `wgsl*` (WebGPU) is reserved and not yet serialized.
+/// - `wgsl*` (WebGPU) is serialized as the optional v0.5 trailing tail (three length-prefixed
+///   strings `wgsl_src`, `wgsl_vs`, `wgsl_fs`, emitted after v0.2 and v0.4 whenever `wgsl_src`
+///   is non-empty). Native executors validate and strip the v0.5 tail before forwarding to
+///   Metal/D3D11 backends.
+///   WebGPU binding contract: uniform blocks use `@group(0) @binding(<slot>)` (`0..15`),
+///   textures use `@group(0) @binding(16 + <tex_slot>)` (`16..31`), and samplers use
+///   `@group(0) @binding(32 + <samp_slot>)` (`32..47`).
+/// - WebGL2 (`glsl*`) binds uniform blocks with `uniformBlockBinding(prog, idx, slot)` and
+///   textures/samplers on texture unit `<tex_slot>`. Depth range is `0..1` (using
+///   `EXT_clip_control` when present or a vertex `gl_Position.z` remap fallback otherwise);
+///   sampled `ShaderTarget` / depth attachments use OpenGL bottom-up origin (`v = 0` at bottom)
+///   inside WebGL2 3D shaders while `ui::shader_view` presents them top-down.
 pub struct Gpu3dShaderSource {
   msl_src : String
   msl_vs : String
@@ -495,7 +514,7 @@ pub struct Gpu3dShaderSource {
 }
 
 /// Constructs a `Gpu3dShaderSource` from explicit per-backend sources and entry points.
-/// All arguments are named with defaults; `wgsl*` is reserved for future WebGPU support.
+/// All arguments are named with defaults; `wgsl*` targets WebGPU (serialized as v0.5 tail).
 pub fn Gpu3dShaderSource::per_backend(
   msl~ : String = "",
   msl_vertex_entry~ : String = "vs_main",
@@ -808,12 +827,20 @@ fn Gpu3dEnc::finish(self : Gpu3dEnc) -> Bytes {
 fn encode_gpu3d_pipeline(d : Gpu3dPipelineDesc, opts : Option[Gpu3dPipelineOptions]) -> Bytes {
   let s = d.shader
   let has_hlsl = s.hlsl_src.length() > 0
+  let has_wgsl = s.wgsl_src.length() > 0
   let hlsl_extra = if has_hlsl {
     s.hlsl_src.length() + s.hlsl_vs.length() + s.hlsl_fs.length() + 12
+  } else if has_wgsl {
+    12
   } else {
     0
   }
-  let e = Gpu3dEnc::new(256 + s.glsl_vs.length() + s.glsl_fs.length() + s.msl_src.length() + hlsl_extra)
+  let wgsl_extra = if has_wgsl {
+    s.wgsl_src.length() + s.wgsl_vs.length() + s.wgsl_fs.length() + 12
+  } else {
+    0
+  }
+  let e = Gpu3dEnc::new(256 + s.glsl_vs.length() + s.glsl_fs.length() + s.msl_src.length() + hlsl_extra + wgsl_extra)
   e.str(s.glsl_vs)
   e.str(s.glsl_fs)
   e.str(s.msl_src)
@@ -901,8 +928,8 @@ fn encode_gpu3d_pipeline(d : Gpu3dPipelineDesc, opts : Option[Gpu3dPipelineOptio
       }
     }
     None => {
-      if has_hlsl {
-        // v0.4 HLSL tail sits after the v0.2 extension: emit default v0.2 tail first.
+      if has_hlsl || has_wgsl {
+        // v0.4 HLSL and v0.5 WGSL tails sit after the v0.2 extension: emit default v0.2 tail first.
         e.bool(false)
         e.f32(0.0)
         e.f32(0.0)
@@ -919,6 +946,16 @@ fn encode_gpu3d_pipeline(d : Gpu3dPipelineDesc, opts : Option[Gpu3dPipelineOptio
     e.str(s.hlsl_src)
     e.str(s.hlsl_vs)
     e.str(s.hlsl_fs)
+  } else if has_wgsl {
+    // Empty v0.4 HLSL tail before v0.5 WGSL tail so decoders parse in strict version order.
+    e.str("")
+    e.str("")
+    e.str("")
+  }
+  if has_wgsl {
+    e.str(s.wgsl_src)
+    e.str(s.wgsl_vs)
+    e.str(s.wgsl_fs)
   }
   e.finish()
 }
@@ -998,7 +1035,11 @@ fn gpu3d_new_batch_with_limits(
   let created_ids : Array[Int] = Array::with_capacity(total)
   let mut pending_blob : Option[Bytes] = Option::None
   let mut start = 0
-  while start < total {
+  if has_batch_hook {
+    hostapi::gpu3d_batch_group_set(alloc_gpu3d_batch_group_id())
+  }
+  let mut ok = true
+  while start < total && ok {
     let chunk_ids : Array[Int] = []
     let chunk_blobs : Array[Bytes] = []
     let mut frame_bytes = 4
@@ -1015,8 +1056,8 @@ fn gpu3d_new_batch_with_limits(
       let blen = blob.length()
       // Overflow-safe check: framed batch needs 4 (count) + 4 (entry len) + blen bytes.
       if blen > max_batch_bytes - 8 {
-        rollback_created_pipelines(created_ids)
-        return Option::None
+        ok = false
+        break
       }
       let entry_bytes = 4 + blen
       if chunk_ids.length() > 0 && entry_bytes > max_batch_bytes - frame_bytes {
@@ -1025,14 +1066,17 @@ fn gpu3d_new_batch_with_limits(
       }
       let id = alloc_gpu3d_id()
       if id <= 0 || seen_ids.contains(id) {
-        rollback_created_pipelines(created_ids)
-        return Option::None
+        ok = false
+        break
       }
       seen_ids.set(id, true)
       chunk_ids.push(id)
       chunk_blobs.push(blob)
       frame_bytes = frame_bytes + entry_bytes
       i = i + 1
+    }
+    if !ok {
+      break
     }
     let count = chunk_ids.length()
     if has_batch_hook {
@@ -1043,8 +1087,8 @@ fn gpu3d_new_batch_with_limits(
       }
       let frame = enc.finish()
       if !hostapi::gpu3d_pipelines_create(chunk_ids, frame) {
-        rollback_created_pipelines(created_ids)
-        return Option::None
+        ok = false
+        break
       }
       for cid in chunk_ids {
         created_ids.push(cid)
@@ -1053,13 +1097,22 @@ fn gpu3d_new_batch_with_limits(
       for k in 0..<count {
         let cid = chunk_ids[k]
         if !hostapi::gpu3d_pipeline_create(cid, chunk_blobs[k]) {
-          rollback_created_pipelines(created_ids)
-          return Option::None
+          ok = false
+          break
         }
         created_ids.push(cid)
       }
     }
-    start = i
+    if ok {
+      start = i
+    }
+  }
+  if has_batch_hook {
+    hostapi::gpu3d_batch_group_set(0)
+  }
+  if !ok {
+    rollback_created_pipelines(created_ids)
+    return Option::None
   }
   let out : Array[Gpu3dPipeline] = Array::with_capacity(total)
   let wid = window_now.now
@@ -1085,6 +1138,13 @@ fn gpu3d_new_batch_with_limits(
 /// Uses `hostapi::gpu3d_pipelines_create` with framed `pion_gpu_host.h` §2 bytes in chunks of up
 /// to 256 pipelines and 256 MiB per frame, or transparently falls back to individual
 /// `hostapi::gpu3d_pipeline_create` calls when the active host does not install a batch hook.
+///
+/// Remote/async host note: on asynchronous hosts (including WebGPU), `Some(pipes)` means the
+/// batch was accepted; the host groups all chunks of a `new_batch` call via
+/// `hostapi::gpu3d_batch_group_set` so the entire batch rolls back atomically (even when split
+/// across multiple 256-pipeline / 256 MiB frames) if any pipeline fails asynchronous
+/// compile/validation, and subsequent `draw_3d` calls return `false` (or the host marks them
+/// dead). Applications must not depend on synchronous completion.
 pub fn Gpu3dPipeline::new_batch(
   descs : Array[Gpu3dPipelineDesc],
   options~ : Array[Option[Gpu3dPipelineOptions]] = [],
