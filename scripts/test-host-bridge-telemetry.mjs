@@ -143,6 +143,17 @@ try {
     assert.deepEqual(shaderRunCalls[0].tids, [11, 22, 33, 44]);
     assert.deepEqual(shaderRunCalls[1].tids, [11, 22, 33, 44], "n_tex > 4 must clamp without over-read");
   }
+  // `mb_web_gpu3d_take_failures` has H.gpu3dTakeFailures write its (kind, id) pairs into the Wasm memory, never past it.
+  {
+    const ptr = mem.buffer.byteLength - 16;
+    assert.equal(bridge.mb_web_gpu3d_take_failures(BigInt(ptr), 2), 0, "a host without it has none");
+    globalThis.__mbhost.gpu3dTakeFailures = (out, max) => { out.set([3, 7], 0); return max; };
+    assert.equal(bridge.mb_web_gpu3d_take_failures(BigInt(ptr), 2), 2);
+    assert.deepEqual(Array.from(new Int32Array(mem.buffer, ptr, 2)), [3, 7]);
+    for (const [p, n] of [[0n, 2], [-16n, 2], [BigInt(ptr + 2), 1], [BigInt(ptr), 3], [BigInt(ptr), 0]])
+      assert.equal(bridge.mb_web_gpu3d_take_failures(p, n), 0, `${p}, ${n} pairs: not written to`);
+    delete globalThis.__mbhost.gpu3dTakeFailures;
+  }
   {
     assert.deepEqual(a11yRoleSpec("List"), { tag: "div", role: "list" });
     assert.deepEqual(a11yRoleSpec("ListItem"), { tag: "div", role: "listitem" });

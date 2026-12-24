@@ -1196,6 +1196,8 @@
   const OUTSIDE_GPU_RESET = 22; // Offscreen GPU surfaces/contexts reset (e.g. WebGL contextRestored).
   const OUTSIDE_PDF = 23; // Async PDF document open settled (id = doc, state = 1 ready / -1 failed).
   const OUTSIDE_LAYER_READ = 26; // Async GPU layer RGBA readback settled (id = reqId, state = byteLength or -1).
+  const OUTSIDE_LAYER_LOST = 27; // A layer write accepted before failed after all (id = the layer).
+  const OUTSIDE_GPU3D_FAILED = 30; // 3D buffers or textures accepted before failed after all: H.gpu3dTakeFailures.
   const OUTSIDE_MIDI = 25; // MIDI messages queued, inputs plugged in/out or MIDI state changed, id = state, state = inputs seq.
   let outside = null, awaiting = 0, why = '';
   const told = new Set();
@@ -12575,6 +12577,7 @@ void main() {
     inWin(0, () => {
       const b = wgpuGpu3dBackend();
       if (b && b.gpu3dTextureDestroy) b.gpu3dTextureDestroy(id | 0);
+      gpu3dFailedForget(3, id | 0);
       glGpu3dTextureDestroy(id | 0);
     });
   };
@@ -12598,6 +12601,7 @@ void main() {
     inWin(0, () => {
       const b = wgpuGpu3dBackend();
       if (b) b.gpu3dBufferDestroy(id | 0);
+      gpu3dFailedForget(0, id | 0);
       glGpu3dBufferDestroy(id | 0);
     });
   };
@@ -12672,7 +12676,27 @@ void main() {
     gpu3dLastErr = ran ? 0 : 2;
     return ran && ran !== GPU3D_PASS_WAITS ? 1 : 0;
   };
+  // What WebGPU finds wrong after the call that asked for it has answered (WebGL2 says it in the call). A resource's:
+  // kept until the app has taken it or let go of the handle.
+  let gpu3dFails = [];  // [kind, id]
+  function gpu3dFailed(kind, id) {
+    gpu3dFails.push([kind, id]);
+    queueMicrotask(() => { if (!stopped && outside) outside(OUTSIDE_GPU3D_FAILED, 0, 0); });
+  }
+  function gpu3dFailedForget(kind, id) {
+    gpu3dFails = gpu3dFails.filter((f) => f[0] !== kind || f[1] !== id);
+  }
+  function layerLost(id) {
+    queueMicrotask(() => { if (!stopped && outside) outside(OUTSIDE_LAYER_LOST, id, 0); });
+  }
+  // `out`: (kind, id) pairs; how many of them.
+  H.gpu3dTakeFailures = (out, max) => {
+    const some = gpu3dFails.splice(0, max);
+    for (let i = 0; i < some.length; i++) out.set(some[i], i * 2);
+    return some.length;
+  };
   H.gpu3dReset = () => {
+    gpu3dFails = [];
     inWin(0, () => {
       const b = wgpuGpu3dBackend();
       if (b) b.gpu3dReset();
@@ -22571,6 +22595,8 @@ void main() {
       gpu3dTexFormatInfo,
       gpu3dValidateTexArgs,
       gpu3dBuildMipChain,
+      gpu3dFailed,
+      layerLost,
       MB_BLUR_2D_PX,
       MB_BLUR_2D_SG,
       MB_BLUR_7X7_SG,
