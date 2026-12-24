@@ -14,6 +14,7 @@
 
 // (after win_views.cpp: its <windows.h> is WIN32_LEAN_AND_MEAN, no winsock.h in it to clash with)
 #include <winsock2.h>
+#include <functional>
 #include <ws2tcpip.h>
 #pragma comment(lib, "ws2_32.lib")
 
@@ -46,8 +47,10 @@ int32_t mb_host_mods_held(void) { return 0; }
 void mb_win_log_utf8(const char *, size_t) {}
 const wchar_t *mb_win_app_id(void) { return L"invar.win.cookie.test"; }
 // (the app's data folder as the host finds it without INVAR_DATA_DIR: win_life.h data_root)
-const wchar_t *mb_win_data_said(void) { return L""; }
-int mb_win_data_dir_only(void) { return 0; }
+static const wchar_t *g_stub_data_said = L"";
+static int g_stub_data_dir_only = 0;
+const wchar_t *mb_win_data_said(void) { return g_stub_data_said; }
+int mb_win_data_dir_only(void) { return g_stub_data_dir_only; }
 const wchar_t *mb_win_data_root(void) {
   static wchar_t root[MAX_PATH * 2];
   if (!root[0]) {
@@ -84,7 +87,8 @@ int mb_app_wid(void) { return g_stub_wid; }
 static int g_stub_may_focus = 1;
 int mb_app_may_focus(void) { return g_stub_may_focus; }
 // (the run's first frame begun: a view opened here is made at once, as one opened after it)
-int mb_app_first_frame_begun(void) { return 1; }
+static int g_stub_first_frame_begun = 1;
+int mb_app_first_frame_begun(void) { return g_stub_first_frame_begun; }
 void *mb_render_device(void) { return g_stub_device; }
 void *mb_render_context(void) { return g_stub_ctx; }
 void *mb_render_dcomp(void) { return g_stub_dcomp; }
@@ -3113,6 +3117,554 @@ static void test_site_unbridged_urls(void) {
         !site_unbridged_own_request(NULL));
 }
 
+static int g_pr1_target_vid = 0;
+static int g_pr1_ctrl_reqs = 0;
+static int g_pr1_made_calls = 0;
+static void pr1_count_ctrl_req(int vid) {
+  if (vid == g_pr1_target_vid) g_pr1_ctrl_reqs++;
+}
+static void pr1_count_made(int vid) {
+  if (vid == g_pr1_target_vid) g_pr1_made_calls++;
+}
+
+class FakeReentryEnv : public ICoreWebView2Environment10 {
+ public:
+  LONG refs_ = 1;
+  std::wstring udf_;
+  std::function<HRESULT(ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler *)> on_comp_;
+
+  explicit FakeReentryEnv(const std::wstring &udf) : udf_(udf) {}
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(ICoreWebView2Environment)) {
+      *ppv = static_cast<ICoreWebView2Environment *>(this);
+    } else if (riid == __uuidof(ICoreWebView2Environment7)) {
+      *ppv = static_cast<ICoreWebView2Environment7 *>(this);
+    } else if (riid == __uuidof(ICoreWebView2Environment10)) {
+      *ppv = static_cast<ICoreWebView2Environment10 *>(this);
+    } else {
+      *ppv = NULL;
+      return E_NOINTERFACE;
+    }
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs_); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG n = (ULONG)InterlockedDecrement(&refs_);
+    if (!n) delete this;
+    return n;
+  }
+
+  // ICoreWebView2Environment
+  HRESULT STDMETHODCALLTYPE CreateCoreWebView2Controller(
+      HWND, ICoreWebView2CreateCoreWebView2ControllerCompletedHandler *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateWebResourceResponse(IStream *, int, LPCWSTR, LPCWSTR,
+                                                      ICoreWebView2WebResourceResponse **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_BrowserVersionString(LPWSTR *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_NewBrowserVersionAvailable(
+      ICoreWebView2NewBrowserVersionAvailableEventHandler *, EventRegistrationToken *) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE remove_NewBrowserVersionAvailable(EventRegistrationToken) override { return S_OK; }
+
+  // ICoreWebView2Environment2..9 stubs required by ICoreWebView2Environment10 inheritance
+  HRESULT STDMETHODCALLTYPE CreateWebResourceRequest(LPCWSTR, LPCWSTR, IStream *, LPCWSTR,
+                                                     ICoreWebView2WebResourceRequest **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateCoreWebView2CompositionController(
+      HWND, ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateCoreWebView2PointerInfo(ICoreWebView2PointerInfo **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE GetAutomationProviderForWindow(HWND, IUnknown **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_BrowserProcessExited(
+      ICoreWebView2BrowserProcessExitedEventHandler *, EventRegistrationToken *) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE remove_BrowserProcessExited(EventRegistrationToken) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE CreatePrintSettings(ICoreWebView2PrintSettings **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_ProcessInfosChanged(
+      ICoreWebView2ProcessInfosChangedEventHandler *, EventRegistrationToken *) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE remove_ProcessInfosChanged(EventRegistrationToken) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE GetProcessInfos(ICoreWebView2ProcessInfoCollection **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateContextMenuItem(LPCWSTR, IStream *, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND,
+                                                  ICoreWebView2ContextMenuItem **) override { return E_NOTIMPL; }
+
+  // ICoreWebView2Environment7
+  HRESULT STDMETHODCALLTYPE get_UserDataFolder(LPWSTR *value) override {
+    if (!value) return E_POINTER;
+    size_t bytes = (udf_.size() + 1) * sizeof(wchar_t);
+    *value = (LPWSTR)CoTaskMemAlloc(bytes);
+    if (!*value) return E_OUTOFMEMORY;
+    memcpy(*value, udf_.c_str(), bytes);
+    return S_OK;
+  }
+
+  // ICoreWebView2Environment10
+  class FakeOpts : public ICoreWebView2ControllerOptions {
+   public:
+    LONG r_ = 1;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+      if (!ppv) return E_POINTER;
+      if (riid == __uuidof(IUnknown) || riid == __uuidof(ICoreWebView2ControllerOptions)) {
+        *ppv = static_cast<ICoreWebView2ControllerOptions *>(this);
+        AddRef();
+        return S_OK;
+      }
+      *ppv = NULL;
+      return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&r_); }
+    ULONG STDMETHODCALLTYPE Release() override {
+      ULONG n = (ULONG)InterlockedDecrement(&r_);
+      if (!n) delete this;
+      return n;
+    }
+    HRESULT STDMETHODCALLTYPE get_ProfileName(LPWSTR *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE put_ProfileName(LPCWSTR) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_IsInPrivateModeEnabled(BOOL *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE put_IsInPrivateModeEnabled(BOOL) override { return S_OK; }
+  };
+
+  HRESULT STDMETHODCALLTYPE CreateCoreWebView2ControllerOptions(ICoreWebView2ControllerOptions **options) override {
+    if (!options) return E_POINTER;
+    *options = new FakeOpts();
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE CreateCoreWebView2ControllerWithOptions(
+      HWND, ICoreWebView2ControllerOptions *,
+      ICoreWebView2CreateCoreWebView2ControllerCompletedHandler *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE CreateCoreWebView2CompositionControllerWithOptions(
+      HWND, ICoreWebView2ControllerOptions *,
+      ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler *handler) override {
+    if (on_comp_) return on_comp_(handler);
+    return E_FAIL;
+  }
+};
+
+static std::function<HRESULT(const wchar_t *, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *)>
+    g_pr1_env_hook;
+
+static HRESULT pr1_dispatch_create_env(const wchar_t *dir,
+                                       ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *cb) {
+  if (g_pr1_env_hook) return g_pr1_env_hook(dir, cb);
+  return E_FAIL;
+}
+
+static void test_cold_start_reentry_doubles(void) {
+  D3D_FEATURE_LEVEL fl;
+  ID3D11Device *old_dev = g_bg_dev;
+  ID3D11DeviceContext *old_ctx = g_bg_ctx;
+  void *old_dcomp = g_stub_dcomp, *old_sctx = g_stub_ctx, *old_under = g_stub_under;
+  HWND old_hw0 = g_stub_hwnds[0];
+  int old_env_state = env_state;
+  ComPtr<ICoreWebView2Environment> old_env = env;
+  int old_uenv_state = unbridged_env_state;
+  ComPtr<ICoreWebView2Environment> old_uenv = unbridged_env;
+  int old_ff = g_stub_first_frame_begun;
+
+  if (!g_bg_dev) {
+    HRESULT dhr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &g_bg_dev, &fl,
+                                    &g_bg_ctx);
+    CHECK(SUCCEEDED(dhr) && g_bg_dev && g_bg_ctx);
+  }
+  FakeDComp dcomp;
+  FakeVisual root;
+  HWND hw0 = win_cookie_create_hidden_hwnd();
+  g_stub_dcomp = &dcomp;
+  g_stub_ctx = g_bg_ctx;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  g_stub_hwnds[0] = hw0;
+  g_stub_wid = 0;
+  win_test_create_env = pr1_dispatch_create_env;
+  win_test_on_ctrl_req = pr1_count_ctrl_req;
+  int saved_rt = runtime;
+  runtime = 1;
+
+  auto count_fails = [&](int vid) {
+    int n = 0;
+    for (const auto &p : told)
+      if (p.first == vid && p.second == -1) n++;
+    return n;
+  };
+
+  // A. Drop partition while persistent view awaits async env completion:
+  //    drop must fail the old-gen view once with E_ABORT; stale callback must be ignored (0 ctrl reqs).
+  {
+    std::string part = "reentry-drop-env-" + std::to_string((unsigned)GetCurrentProcessId());
+    ComPtr<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler> deferred_cb;
+    std::wstring captured_dir;
+    g_pr1_env_hook = [&](const wchar_t *dir, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *cb) {
+      captured_dir = dir ? dir : L"";
+      deferred_cb = cb;
+      return S_OK;
+    };
+    told.clear();
+    g_pr1_target_vid = next_vid + 1;
+    g_pr1_ctrl_reqs = 0;
+    U16Arg open_u("http://127.0.0.1/\n{\"partition\":\"" + part + "\",\"persistent\":true}");
+    int pv = mb_host_view_open(5, open_u.ptr());
+    CHECK(pv > 0 && deferred_cb != NULL);
+    U16Arg part_u(part);
+    mb_host_browser_drop_partition(part_u.ptr());
+    View *v = find(pv);
+    CHECK(v && v->failed == 1 && count_fails(pv) == 1);
+    if (deferred_cb) {
+      ComPtr<FakeReentryEnv> fe;
+      fe.Attach(new FakeReentryEnv(captured_dir));
+      deferred_cb->Invoke(S_OK, static_cast<ICoreWebView2Environment *>(fe.Get()));
+    }
+    CHECK(count_fails(pv) == 1 && g_pr1_ctrl_reqs == 0);
+    mb_host_view_close(pv);
+    drain_calls_and_messages();
+  }
+
+  // B. Drop re-entering during ensure_kept_env() and make_env() for cookie jobs:
+  //    dropped front job must finish with "partition dropped" and next job must progress.
+  {
+    std::string ppart = "reentry-cookie-kept-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg ppu(ppart);
+    U16Arg ck("[{\"i\":0,\"name\":\"c\",\"value\":\"v\",\"domain\":\"example.com\",\"path\":\"/\",\"secure\":true}]");
+    int calls = 0;
+    g_pr1_env_hook = [&](const wchar_t *, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *) -> HRESULT {
+      if (++calls == 1) {
+        mb_host_browser_drop_partition(ppu.ptr());
+        return S_OK;
+      }
+      return E_FAIL;
+    };
+    g_posted_system.clear();
+    int32_t j1 = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 0, ck.ptr());
+    int32_t j2 = mb_host_browser_set_cookies_async(ppu.ptr(), 1, 0, ck.ptr());
+    std::string m1, m2;
+    bool g1 = wait_for_msg("\"id\":" + std::to_string(j1), 5000, m1);
+    bool g2 = wait_for_msg("\"id\":" + std::to_string(j2), 5000, m2);
+    printf("  reentry cookie kept: j1=%s j2=%s\n", m1.c_str(), m2.c_str());
+    CHECK(g1 && m1.find("partition dropped") != std::string::npos);
+    CHECK(g2 && m2.find("\"ok\":false") != std::string::npos);
+    mb_host_browser_drop_partition(ppu.ptr());
+    drain_calls_and_messages();
+
+    env_state = 0;
+    env.Reset();
+    std::string epart = "reentry-cookie-eph-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg epu(epart);
+    ComPtr<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler> eph_cb;
+    int ecalls = 0;
+    g_pr1_env_hook = [&](const wchar_t *, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *cb) -> HRESULT {
+      if (++ecalls == 1) {
+        eph_cb = cb;
+        mb_host_browser_drop_partition(epu.ptr());
+        return S_OK;
+      }
+      return E_FAIL;
+    };
+    g_posted_system.clear();
+    int32_t e1 = mb_host_browser_set_cookies_async(epu.ptr(), 0, 0, ck.ptr());
+    int32_t e2 = mb_host_browser_set_cookies_async(epu.ptr(), 0, 0, ck.ptr());
+    std::string em1, em2;
+    bool eg1 = wait_for_msg("\"id\":" + std::to_string(e1), 5000, em1);
+    if (eph_cb) eph_cb->Invoke(E_FAIL, NULL);
+    bool eg2 = wait_for_msg("\"id\":" + std::to_string(e2), 5000, em2);
+    printf("  reentry cookie eph: e1=%s e2=%s\n", em1.c_str(), em2.c_str());
+    CHECK(eg1 && em1.find("partition dropped") != std::string::npos);
+    CHECK(eg2 && em2.find("\"ok\":false") != std::string::npos);
+    mb_host_browser_drop_partition(epu.ptr());
+    drain_calls_and_messages();
+  }
+
+  // C. Two deferred (make_after_frame) persistent views: cookie env completion must not start them early;
+  //    inline completion in mb_views_after_first_frame() closing the sibling must not UAF.
+  {
+    g_stub_first_frame_begun = 0;
+    std::string part = "reentry-deferred-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg part_u(part);
+    U16Arg open_u("http://127.0.0.1/\n{\"partition\":\"" + part + "\",\"persistent\":true}");
+    int d1 = mb_host_view_open(5, open_u.ptr());
+    int d2 = mb_host_view_open(5, open_u.ptr());
+    CHECK(d1 > 0 && d2 > 0);
+    g_pr1_target_vid = d1;
+    g_pr1_ctrl_reqs = 0;
+    g_pr1_env_hook = [&](const wchar_t *dir, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *cb) {
+      ComPtr<FakeReentryEnv> fe;
+      fe.Attach(new FakeReentryEnv(dir ? dir : L""));
+      fe->on_comp_ = [d2](ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler *) {
+        mb_host_view_close(d2);
+        return E_FAIL;
+      };
+      return cb->Invoke(S_OK, static_cast<ICoreWebView2Environment *>(fe.Get()));
+    };
+    kept_envs.erase(part);
+    ensure_kept_env(part);
+    CHECK(g_pr1_ctrl_reqs == 0 && find(d1)->make_after_frame && find(d2)->make_after_frame);
+    kept_envs.erase(part);
+    g_stub_first_frame_begun = 1;
+    mb_views_after_first_frame();
+    CHECK(g_pr1_ctrl_reqs == 1 && find(d2) == NULL);
+    mb_host_view_close(d1);
+    mb_host_browser_drop_partition(part_u.ptr());
+    drain_calls_and_messages();
+  }
+
+  // D. Actual default env failure fails the pending default view while independent persistent and
+  //    unbridged views stay pending without failing.
+  {
+    env_state = 0;
+    env.Reset();
+    unbridged_env_state = 0;
+    unbridged_env.Reset();
+    ComPtr<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler> def_cb, p_cb, u_cb;
+    g_pr1_env_hook = [&](const wchar_t *dir, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *cb) {
+      std::wstring d = dir ? dir : L"";
+      if (d.find(L"browser-partitions") != std::wstring::npos) p_cb = cb;
+      else if (d.find(L"-unbridged") != std::wstring::npos) u_cb = cb;
+      else def_cb = cb;
+      return S_OK;
+    };
+    std::string part = "reentry-def-fail-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg p_open("http://127.0.0.1/\n{\"partition\":\"" + part + "\",\"persistent\":true}");
+    U16Arg u_open("/\n{\"bridged\":false}");
+    U16Arg e_open("http://127.0.0.1/\n{\"partition\":\"reentry-eph-def\"}");
+    int pv = mb_host_view_open(5, p_open.ptr());
+    int uv = mb_host_view_open(3, u_open.ptr());
+    int ev = mb_host_view_open(5, e_open.ptr());
+    CHECK(pv > 0 && uv > 0 && ev > 0 && p_cb && u_cb && def_cb);
+    def_cb->Invoke(E_FAIL, NULL);
+    CHECK(env_state == -1);
+    CHECK(find(ev) && find(ev)->failed == 1);
+    CHECK(find(pv) && find(pv)->failed == 0);
+    CHECK(find(uv) && find(uv)->failed == 0);
+    mb_host_view_close(pv);
+    mb_host_view_close(uv);
+    mb_host_view_close(ev);
+    U16Arg part_u(part);
+    mb_host_browser_drop_partition(part_u.ptr());
+    drain_calls_and_messages();
+  }
+
+  g_pr1_env_hook = nullptr;
+  win_test_create_env = NULL;
+  win_test_on_ctrl_req = NULL;
+  runtime = saved_rt;
+  env_state = old_env_state;
+  env = old_env;
+  unbridged_env_state = old_uenv_state;
+  unbridged_env = old_uenv;
+  g_stub_first_frame_begun = old_ff;
+  g_stub_dcomp = old_dcomp;
+  g_stub_ctx = old_sctx;
+  g_stub_under = old_under;
+  g_stub_hwnds[0] = old_hw0;
+  DestroyWindow(hw0);
+  told.clear();
+  stoods.clear();
+  for (FakeSurface *s : g_fake_surfaces) delete s;
+  for (FakeScale *s : g_fake_scales) delete s;
+  for (FakeRectClip *c : g_fake_clips) delete c;
+  for (FakeVisual *f : g_fake_visuals) delete f;
+  g_fake_surfaces.clear();
+  g_fake_scales.clear();
+  g_fake_clips.clear();
+  g_fake_visuals.clear();
+  if (!old_dev && g_bg_ctx) { g_bg_ctx->Release(); g_bg_ctx = NULL; }
+  if (!old_dev && g_bg_dev) { g_bg_dev->Release(); g_bg_dev = NULL; }
+}
+
+// Regression for persistent cold-start re-entry, unbridged re-entry, and default-env isolation.
+static void test_cold_start_reentry(void) {
+  test_cold_start_reentry_doubles();
+  LPWSTR ver = NULL;
+  HRESULT vhr = GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver);
+  if (FAILED(vhr) || !ver || !*ver) {
+    if (ver) CoTaskMemFree(ver);
+    return;
+  }
+  CoTaskMemFree(ver);
+
+  D3D_FEATURE_LEVEL fl;
+  HRESULT dhr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &g_bg_dev, &fl,
+                                  &g_bg_ctx);
+  CHECK(SUCCEEDED(dhr) && g_bg_dev && g_bg_ctx);
+  if (FAILED(dhr) || !g_bg_dev || !g_bg_ctx) return;
+  FakeDComp dcomp;
+  FakeVisual root, side;
+  HWND hw0 = win_cookie_create_hidden_hwnd();
+  HWND hw1 = win_cookie_create_hidden_hwnd();
+  g_stub_dcomp = &dcomp;
+  g_stub_ctx = g_bg_ctx;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  g_side_under = static_cast<IDCompositionVisual *>(&side);
+  g_stub_hwnds[0] = hw0;
+  g_stub_hwnds[1] = hw1;
+  g_stub_wid = 0;
+  win_test_on_ctrl_req = pr1_count_ctrl_req;
+  win_test_on_made = pr1_count_made;
+
+  // Local loopback HTTP server so cold-start navigation checks do not depend on external network.
+  WSADATA wsa;
+  bool wsa_ok = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+  CHECK(wsa_ok);
+  SOCKET ls = wsa_ok ? socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) : INVALID_SOCKET;
+  CHECK(ls != INVALID_SOCKET);
+  sockaddr_in la = {};
+  la.sin_family = AF_INET;
+  la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  la.sin_port = 0;
+  int la_len = (int)sizeof la;
+  u_long nonblocking = 1;
+  bool listening = ls != INVALID_SOCKET && bind(ls, (sockaddr *)&la, sizeof la) == 0 &&
+                   getsockname(ls, (sockaddr *)&la, &la_len) == 0 && listen(ls, 8) == 0 &&
+                   ioctlsocket(ls, FIONBIO, &nonblocking) == 0;
+  CHECK(listening);
+  std::string local_url = "http://127.0.0.1:" + std::to_string(listening ? ntohs(la.sin_port) : 0) + "/";
+  auto serve_local = [&]() {
+    if (!listening) return;
+    static const char kBody[] = "<title>ok</title><body>ok</body>";
+    std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
+                       std::to_string(sizeof(kBody) - 1) + "\r\nConnection: close\r\n\r\n" + kBody;
+    for (;;) {
+      SOCKET c = accept(ls, NULL, NULL);
+      if (c == INVALID_SOCKET) break;
+      char req_buf[1024];
+      for (int tries = 0; tries < 50; tries++) {
+        int n = recv(c, req_buf, (int)sizeof req_buf, 0);
+        if (n >= 0) break;
+        if (WSAGetLastError() == WSAEWOULDBLOCK) Sleep(1);
+        else break;
+      }
+      send(c, resp.data(), (int)resp.size(), 0);
+      shutdown(c, SD_SEND);
+      closesocket(c);
+    }
+  };
+
+  // 1. Cold-start persistent browser with invalid default data dir (INVAR_DATA_DIR_ONLY=1):
+  //    MUST NOT call make_env() (env_state stays 0), MUST issue exactly 1 controller request,
+  //    MUST invoke made() exactly once, and MUST navigate past about:blank.
+  {
+    int saved_only = g_stub_data_dir_only;
+    const wchar_t *saved_said = g_stub_data_said;
+    g_stub_data_dir_only = 1;
+    g_stub_data_said = L"bad-relative";
+    std::string ppart = "cold-persist-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg p_open(local_url + "\n{\"partition\":\"" + ppart + "\",\"persistent\":true}");
+    g_pr1_target_vid = next_vid + 1;
+    g_pr1_ctrl_reqs = g_pr1_made_calls = 0;
+    int pv = mb_host_view_open(5, p_open.ptr());
+    CHECK(pv > 0 && env_state == 0);
+    g_stub_wid = 1;
+    mb_host_view_place(pv, 0, 0, 640, 480, 0, 0, 640, 480, 0, 0, 0, 0, 1);
+    g_stub_wid = 0;
+    ULONGLONG dl = GetTickCount64() + 25000;
+    while (GetTickCount64() < dl) {
+      serve_local();
+      drain_calls_and_messages();
+      View *v = find(pv);
+      if (v && (v->loaded || v->failed)) break;
+      wait_for_ui_event(10);
+    }
+    View *v1 = find(pv);
+    LPWSTR src1 = NULL;
+    if (v1 && v1->web) v1->web->get_Source(&src1);
+    std::string s1 = src1 ? utf8(src1) : "(null)";
+    CoTaskMemFree(src1);
+    printf("  cold persist: env_state=%d ctrl_reqs=%d made=%d loaded=%d failed=%d src=%s\n",
+           env_state, g_pr1_ctrl_reqs, g_pr1_made_calls, v1 ? v1->loaded : -1, v1 ? v1->failed : -1, s1.c_str());
+    CHECK(v1 && !v1->failed && v1->loaded && s1 != "about:blank");
+    CHECK(g_pr1_ctrl_reqs == 1 && g_pr1_made_calls == 1);
+    CHECK(env_state == 0);
+    mb_host_view_close(pv);
+    U16Arg pp_u(ppart);
+    mb_host_browser_drop_partition(pp_u.ptr());
+    drain_calls_and_messages();
+    g_stub_data_dir_only = saved_only;
+    g_stub_data_said = saved_said;
+    // Restore env_state=0 if the broken pre-fix path failed it, so later tests still run.
+    if (env_state == -1) env_state = 0;
+  }
+
+  // 2. Cold-start persistent browser while default env already exists (env_state == 2):
+  //    ensure_kept_env() synchronously invokes its callback once the WebView2 loader is initialized.
+  {
+    if (env_state == 0) make_env();
+    ULONGLONG dl = GetTickCount64() + 15000;
+    while (env_state == 1 && GetTickCount64() < dl) {
+      drain_calls_and_messages();
+      wait_for_ui_event(10);
+    }
+    CHECK(env_state == 2);
+    std::string ppart2 = "cold-persist2-" + std::to_string((unsigned)GetCurrentProcessId());
+    U16Arg p_open2(local_url + "\n{\"partition\":\"" + ppart2 + "\",\"persistent\":true}");
+    g_pr1_target_vid = next_vid + 1;
+    g_pr1_ctrl_reqs = g_pr1_made_calls = 0;
+    int pv2 = mb_host_view_open(5, p_open2.ptr());
+    CHECK(pv2 > 0);
+    dl = GetTickCount64() + 20000;
+    while (GetTickCount64() < dl) {
+      serve_local();
+      drain_calls_and_messages();
+      View *v = find(pv2);
+      if (v && (v->loaded || v->failed)) break;
+      wait_for_ui_event(10);
+    }
+    View *v2 = find(pv2);
+    LPWSTR src2 = NULL;
+    if (v2 && v2->web) v2->web->get_Source(&src2);
+    std::string s2 = src2 ? utf8(src2) : "(null)";
+    CoTaskMemFree(src2);
+    printf("  cold persist (env ready): ctrl_reqs=%d made=%d loaded=%d failed=%d src=%s\n",
+           g_pr1_ctrl_reqs, g_pr1_made_calls, v2 ? v2->loaded : -1, v2 ? v2->failed : -1, s2.c_str());
+    CHECK(v2 && !v2->failed && v2->loaded && s2 != "about:blank");
+    CHECK(g_pr1_ctrl_reqs == 1 && g_pr1_made_calls == 1);
+    mb_host_view_close(pv2);
+    U16Arg pp_u2(ppart2);
+    mb_host_browser_drop_partition(pp_u2.ptr());
+    drain_calls_and_messages();
+  }
+
+  // 3. Cold-start unbridged site (ensure_unbridged_env synchronous re-entry):
+  //    MUST issue exactly 1 controller request and invoke made() exactly once.
+  {
+    U16Arg u_open("/\n{\"bridged\":false}");
+    g_pr1_target_vid = next_vid + 1;
+    g_pr1_ctrl_reqs = g_pr1_made_calls = 0;
+    int uv = mb_host_view_open(3, u_open.ptr());
+    CHECK(uv > 0);
+    ULONGLONG dl = GetTickCount64() + 20000;
+    while (GetTickCount64() < dl) {
+      drain_calls_and_messages();
+      View *v = find(uv);
+      if (v && (v->web || v->failed)) break;
+      wait_for_ui_event(10);
+    }
+    printf("  cold unbridged: ctrl_reqs=%d made=%d unbridged_env_state=%d\n",
+           g_pr1_ctrl_reqs, g_pr1_made_calls, unbridged_env_state);
+    CHECK(g_pr1_ctrl_reqs == 1 && g_pr1_made_calls == 1);
+    mb_host_view_close(uv);
+    drain_calls_and_messages();
+  }
+
+  if (ls != INVALID_SOCKET) closesocket(ls);
+  if (wsa_ok) WSACleanup();
+  win_test_on_ctrl_req = NULL;
+  win_test_on_made = NULL;
+  DestroyWindow(hw0);
+  DestroyWindow(hw1);
+  g_stub_hwnds[0] = g_stub_hwnds[1] = NULL;
+  g_stub_dcomp = g_stub_ctx = g_stub_under = NULL;
+  g_side_under = NULL;
+  g_stub_wid = 0;
+  told.clear();
+  stoods.clear();
+  for (FakeSurface *s : g_fake_surfaces) delete s;
+  for (FakeScale *s : g_fake_scales) delete s;
+  for (FakeRectClip *c : g_fake_clips) delete c;
+  for (FakeVisual *f : g_fake_visuals) delete f;
+  g_fake_surfaces.clear();
+  g_fake_scales.clear();
+  g_fake_clips.clear();
+  g_fake_visuals.clear();
+  g_bg_ctx->Release();
+  g_bg_dev->Release();
+  g_bg_ctx = NULL;
+  g_bg_dev = NULL;
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -3129,6 +3681,7 @@ int main(void) {
   printf("win_views_cookie_test: Part 3 done (failed=%d), running Part 4 (site media doubles)...\n", g_failed);
   test_site_media();
   printf("win_views_cookie_test: Part 4 done (failed=%d), running Part 2 (live WebView2)...\n", g_failed);
+  test_cold_start_reentry();
   test_live_webview2_e2e();
   test_live_secondary_window_webview_place();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);
