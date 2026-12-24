@@ -1160,6 +1160,7 @@ fn Tree::laid_left(self : Tree) -> Bool {
   (self.sizes_due && !self.sized.is_empty()) ||
   self.bar_corners_due ||
   !self.laid_waits.is_empty() ||
+  !self.room_spill.is_empty() ||
   !self.shows_due.is_empty() ||
   collections::ordered_map_size(self.focus_holds) > 0 ||
   self.pointer_again

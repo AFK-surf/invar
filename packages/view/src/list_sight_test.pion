@@ -135,6 +135,9 @@ test "list sight: once the last that listened is gone nothing of it is worked ou
   step()
   t.event(now, fn() { sc.put(200.0) })
   step()
+  // (put by again as it rests, another list's sight owed then: still nothing)
+  t.sight_owed = true
+  place.rest()
   if asked != 0 || told != 3 { panic("at rest worked out \{asked} times, told \{told - 3}") }
   place.wake()
   step()

@@ -333,23 +333,32 @@ fn Tree::in_room(self : Tree, at : Int, f : () -> Unit) -> Bool {
   self.room_marks = was_marks
   self.rooming = was_room
   // (what is bound outside it, told meanwhile, worked out once all of it is laid out, in this same pass; what was
-  // marked outside it marked then)
+  // marked outside it marked then, before what waits on all of it laid out is told: Tree::room_spill_marked)
   if self.rooming < 0 && (!self.bindings_due.is_empty() || !self.room_spill.is_empty()) {
-    let spill = self.room_spill.copy()
-    self.room_spill.clear()
-    self.once_laid_out(fn() {
-      // A probe can discard an outside layer and reuse its index in the placed
-      // branch before this callback runs. Only invalidate the original node.
-      for id in spill {
-        if self.alive_id(id) {
-          self.layout_marked_at(id.at)
-        }
-      }
-    })
+    self.marked()
   }
   // (what takes input changed by what it made, told once all of it is laid out, not in the middle of that layout)
   if self.committing == 0 && self.modals_due {
     self.once_laid_out(fn() { self.modals_settled() })
+  }
+  marked
+}
+
+///|
+/// What rooms marked outside themselves as they were filled (Tree::in_room: a list as tall as its rows, one of them
+/// come out taller than it was counted) marked laid out again, all of it laid out but for that. Whether anything was.
+fn Tree::room_spill_marked(self : Tree) -> Bool {
+  if self.room_spill.is_empty() { return false }
+  let spill = self.room_spill.copy()
+  self.room_spill.clear()
+  let mut marked = false
+  for id in spill {
+    // A probe can discard an outside layer and reuse its index in the placed
+    // branch before this runs. Only invalidate the original node.
+    if self.alive_id(id) {
+      self.layout_marked_at(id.at)
+      marked = true
+    }
   }
   marked
 }
