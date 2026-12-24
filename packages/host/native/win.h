@@ -91,6 +91,7 @@ void *mb_embed_container(int32_t wid);
 // Pass NULL to clear and restore default behavior.
 typedef int32_t (*mb_unhandled_key_handler_fn)(int32_t wid, int32_t vk, int32_t mods, void *context);
 void mb_embed_set_unhandled_key_handler(mb_unhandled_key_handler_fn fn, void *context);
+// Runs what the embedded surfaces owe and draws them. Only on the UI thread that called mb_embed_start.
 void mb_embed_tick(void);
 // On the UI thread after a tick, across all surfaces. On zero the host can hand the
 // clock back with mb_embed_set_host_pump(0); future deadlines keep their own timer.
@@ -229,6 +230,8 @@ int32_t mb_embed_import_offer(uint32_t frame, void *nt_handle);
 // import requests. Allowed on the embed UI thread even when suspended or device unpublished.
 void mb_embed_import_revoke(uint32_t frame);
 // Host input injection for headless texture-backed embedded surfaces (logical points / DIPs).
+// Every mb_embed_inject_* runs the surface's handlers before it returns: call them only on the UI thread that runs
+// mb_embed_tick (the one that called mb_embed_start). They take no lock and do not check it.
 // `sel_start` and `sel_len` follow editor UTF-16 offset + length semantics.
 void mb_embed_inject_pointer(int32_t wid, int32_t kind, double x, double y, int32_t button);
 void mb_embed_inject_wheel(int32_t wid, double x, double y, double dx, double dy, int32_t mods);
