@@ -1,0 +1,268 @@
+// Unconditional font-load outcome recording and resolution for offscreen shot verification:
+// records even before `host::install()`, removes covered same-slot failures immediately on success,
+// caps successes (evict oldest) and failures (stop adding) independently at `face_load_log_max`,
+// and survives `faces_reset()`.
+
+import "hostapi"
+import "view"
+
+///|
+fn frt_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+fn frt_missing_names(evs : Array[FaceLoadEvent]) -> Array[String] {
+  let out : Array[String] = []
+  for ev in evs {
+    if !ev.ok {
+      out.push(ev.name)
+    }
+  }
+  out
+}
+
+///|
+fn frt_with_fake_faces(body : () -> Unit) -> Unit {
+  face_load_events_reset()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words("fonts") |> ignore }) |> ignore
+  }, w=200.0, h=100.0)
+  body()
+  t.dispose()
+  face_load_events_reset()
+  faces_reset()
+}
+
+///|
+test "face_load_events: records path/bytes/family, early failures, same-name retry, and survives faces_reset" {
+  frt_with_fake_faces(fn() {
+    let h = hostapi::host()
+    let orig_add = h.face_add
+    let orig_bytes = h.face_add_bytes
+    let orig_family = h.face_add_family
+    let mut retry_path_ok = false
+    h.face_add = fn(face : Int, path : String, weight : Int) -> Bool {
+      if path == "/fonts/bad.ttf" {
+        false
+      } else if path == "/fonts/retry.ttf" {
+        retry_path_ok
+      } else {
+        orig_add(face, path, weight)
+      }
+    }
+    let mut retry_bytes_ok = false
+    h.face_add_bytes = fn(face : Int, data : Bytes, weight : Int) -> Bool {
+      if retry_bytes_ok { orig_bytes(face, data, weight) } else { false }
+    }
+    h.face_add_family = fn(face : Int, family : String) -> Bool {
+      if family == "MissingFamily" { false } else { orig_family(face, family) }
+    }
+
+    frt_check(!face_add(hostapi::face_ui, "/fonts/bad.ttf", weight=400), "bad path returns false")
+    frt_check(!face_add(hostapi::face_ui, "/fonts/retry.ttf", weight=400), "retry path first fails")
+    retry_path_ok = true
+    // Same slot + same weight success covers both bad.ttf and retry.ttf on face_ui.
+    frt_check(face_add(hostapi::face_ui, "/fonts/retry.ttf", weight=400), "retry path then succeeds")
+    frt_check(!face_add_bytes(hostapi::face_text, "\x00\x01".to_bytes(), weight=500), "bad bytes returns false")
+    retry_bytes_ok = true
+    frt_check(face_add_bytes(hostapi::face_text, "\x00\x01\x02\x03".to_bytes(), weight=500), "retried bytes returns true")
+    frt_check(!face_add_family(hostapi::face_code, "MissingFamily"), "missing family returns false")
+    frt_check(!face_add_family(hostapi::face_code, ""), "empty family returns false")
+    frt_check(!face_add(99, "/fonts/oob.ttf", weight=400), "out-of-range face returns false")
+    frt_check(face_add(hostapi::face_ui, "/fonts/good.ttf", weight=400), "good path returns true")
+
+    let evs = face_load_events()
+    frt_check(evs.length() == 6, "expected 6 events after coverage, got \{evs.length()}")
+    frt_check(evs[0].kind == "path" && evs[0].name == "/fonts/retry.ttf" && evs[0].ok && evs[0].weight == 400, "ev0 retry succeeded")
+    frt_check(evs[1].kind == "bytes" && evs[1].face == hostapi::face_text && evs[1].bytes == 4 && evs[1].ok && evs[1].weight == 500, "ev1 deduped bytes")
+    frt_check(evs[2].kind == "family" && evs[2].name == "MissingFamily" && !evs[2].ok, "ev2 missing family")
+    frt_check(evs[3].kind == "family" && evs[3].name == "" && !evs[3].ok, "ev3 empty family")
+    frt_check(evs[4].kind == "path" && evs[4].face == 99 && !evs[4].ok, "ev4 oob slot")
+    frt_check(evs[5].kind == "path" && evs[5].name == "/fonts/good.ttf" && evs[5].ok, "ev5 good path")
+    frt_check(evs[0].seq < evs[1].seq && evs[1].seq < evs[5].seq, "ordered by seq")
+
+    faces_reset()
+    frt_check(face_load_events().length() == 6, "events survive faces_reset")
+
+    h.face_add = orig_add
+    h.face_add_bytes = orig_bytes
+    h.face_add_family = orig_family
+  })
+}
+
+///|
+test "face_load_events: coverage rules resolve or retain failures" {
+  frt_with_fake_faces(fn() {
+    let h = hostapi::host()
+    let orig_add = h.face_add
+    let orig_family = h.face_add_family
+    let mut fail_next = false
+    h.face_add = fn(face : Int, path : String, weight : Int) -> Bool {
+      if fail_next { false } else { orig_add(face, path, weight) }
+    }
+    h.face_add_family = fn(face : Int, family : String) -> Bool {
+      if fail_next { false } else { orig_family(face, family) }
+    }
+
+    // 1) Failed then replaced on same slot and same weight -> resolved.
+    face_load_events_reset()
+    fail_next = true
+    frt_check(!face_add(1, "sys.ttf", weight=400), "sys fail")
+    fail_next = false
+    frt_check(face_add(1, "bundled.ttf", weight=400), "bundled ok")
+    frt_check(frt_missing_names(face_load_events()).length() == 0, "same slot+weight resolves")
+
+    // 2) Failed specific weight then family ok on same slot -> resolved.
+    face_load_events_reset()
+    fail_next = true
+    frt_check(!face_add(1, "custom-700.ttf", weight=700), "700 fail")
+    fail_next = false
+    frt_check(face_add_family(1, "SystemSans"), "family ok")
+    frt_check(frt_missing_names(face_load_events()).length() == 0, "family ok covers weight")
+
+    // 3) Failed family followed by specific weights on same slot -> resolved.
+    face_load_events_reset()
+    fail_next = true
+    frt_check(!face_add_family(1, "MissingSans"), "family fail")
+    fail_next = false
+    frt_check(face_add(1, "Sans-Regular.ttf", weight=400), "400 ok")
+    frt_check(face_add(1, "Sans-Bold.ttf", weight=700), "700 ok")
+    frt_check(frt_missing_names(face_load_events()).length() == 0, "specific weights cover family fail")
+
+    // 4) Failed specific weight followed by variable font (weight=0) on same slot -> resolved.
+    face_load_events_reset()
+    fail_next = true
+    frt_check(!face_add(1, "Sans-Regular.ttf", weight=400), "400 fail")
+    fail_next = false
+    frt_check(face_add(1, "Sans-Var.ttf", weight=0), "var ok")
+    frt_check(frt_missing_names(face_load_events()).length() == 0, "weight=0 covers weight fail")
+
+    // 5) Failed family superseded only on a different slot -> still missing.
+    face_load_events_reset()
+    fail_next = true
+    frt_check(!face_add_family(1, "SlotOne"), "slot1 fail")
+    fail_next = false
+    frt_check(face_add(2, "SlotTwo.ttf", weight=400), "slot2 ok")
+    let m5 = frt_missing_names(face_load_events())
+    frt_check(m5.length() == 1 && m5[0] == "SlotOne", "other slot must not cover")
+
+    // 6) Failed weight 400, only weight 700 succeeded on same slot -> still missing.
+    face_load_events_reset()
+    fail_next = true
+    frt_check(!face_add(1, "reg.ttf", weight=400), "400 fail")
+    fail_next = false
+    frt_check(face_add(1, "bold.ttf", weight=700), "700 ok")
+    let m6 = frt_missing_names(face_load_events())
+    frt_check(m6.length() == 1 && m6[0] == "reg.ttf", "other weight must not cover")
+
+    // 7) Succeeded first, then failed later on same slot and weight -> still missing.
+    face_load_events_reset()
+    fail_next = false
+    frt_check(face_add(1, "good.ttf", weight=400), "good ok")
+    fail_next = true
+    frt_check(!face_add(1, "bad.ttf", weight=400), "bad fail after ok")
+    let m7 = frt_missing_names(face_load_events())
+    frt_check(m7.length() == 1 && m7[0] == "bad.ttf", "fail after ok stays missing")
+
+    // 8) Repeated key: bad seq 1, good seq 2, bad seq 3 -> still missing.
+    face_load_events_reset()
+    fail_next = true
+    frt_check(!face_add(1, "flaky.ttf", weight=400), "flaky fail 1")
+    fail_next = false
+    frt_check(face_add(1, "good.ttf", weight=400), "good ok")
+    fail_next = true
+    frt_check(!face_add(1, "flaky.ttf", weight=400), "flaky fail 3")
+    let m8 = frt_missing_names(face_load_events())
+    frt_check(m8.length() == 1 && m8[0] == "flaky.ttf", "late repeat fail stays missing")
+
+    h.face_add = orig_add
+    h.face_add_family = orig_family
+  })
+}
+
+///|
+test "face_load_events: separate 256 caps for successes and failures" {
+  frt_with_fake_faces(fn() {
+    let h = hostapi::host()
+    let orig_add = h.face_add
+    let orig_family = h.face_add_family
+    let mut fail_fam = true
+    h.face_add = fn(face : Int, path : String, weight : Int) -> Bool {
+      if path == "/fonts/keep-fail.ttf" { false } else { orig_add(face, path, weight) }
+    }
+    h.face_add_family = fn(face : Int, family : String) -> Bool {
+      if fail_fam { false } else { orig_family(face, family) }
+    }
+
+    // 1) 1000 distinct missing families on the same slot -> capped at face_load_log_max (256).
+    let mut i = 0
+    while i < 1000 {
+      let _ = face_add_family(hostapi::face_ui, "Missing-\{i}")
+      i += 1
+    }
+    let fail_evs = face_load_events()
+    frt_check(fail_evs.length() == face_load_log_max, "failures capped at \{face_load_log_max}, got \{fail_evs.length()}")
+    frt_check(fail_evs[0].name == "Missing-0" && !fail_evs[0].ok, "oldest failure kept when cap stops adding")
+    frt_check(fail_evs[face_load_log_max - 1].name == "Missing-\{face_load_log_max - 1}", "new failures dropped beyond cap")
+
+    // 2) Resolve the failure, then load 300 more unrelated ok fonts -> resolved failure does NOT return,
+    //    and successes are capped at face_load_log_max (evicting oldest).
+    fail_fam = false
+    frt_check(face_add(hostapi::face_ui, "/fonts/fix.ttf", weight=400), "fix resolves all missing families on slot 1")
+    frt_check(frt_missing_names(face_load_events()).length() == 0, "no missing after fix")
+    let mut j = 0
+    while j < 300 {
+      let _ = face_add(hostapi::face_text, "/fonts/ok-\{j}.ttf", weight=400)
+      j += 1
+    }
+    let after_300 = face_load_events()
+    frt_check(after_300.length() == face_load_log_max, "successes capped at \{face_load_log_max}, got \{after_300.length()}")
+    frt_check(frt_missing_names(after_300).length() == 0, "resolved failure must not reappear after ok eviction")
+    frt_check(after_300[0].name == "/fonts/ok-44.ttf" && after_300[0].ok, "oldest successes evicted first")
+
+    // 3) Unresolved failure + 300 ok fonts -> failure retained, successes still capped at face_load_log_max.
+    face_load_events_reset()
+    frt_check(!face_add(hostapi::face_code, "/fonts/keep-fail.ttf", weight=400), "record unresolved failure")
+    let mut k = 0
+    while k < 300 {
+      let _ = face_add(hostapi::face_text, "/fonts/ok2-\{k}.ttf", weight=400)
+      k += 1
+    }
+    let kept = face_load_events()
+    frt_check(kept.length() == face_load_log_max + 1, "expected 1 fail + 256 ok, got \{kept.length()}")
+    frt_check(kept[0].name == "/fonts/keep-fail.ttf" && !kept[0].ok, "unresolved failure retained across ok eviction")
+    frt_check(kept[1].name == "/fonts/ok2-44.ttf" && kept[1].ok, "oldest ok evicted independently of fail bucket")
+
+    // 4) Flipping an existing ok entry to fail when fail bucket is full keeps fail cap at 256.
+    face_load_events_reset()
+    frt_check(face_add(hostapi::face_ui, "/fonts/keep-fail.ttf", weight=400) == false, "seed fail")
+    fail_fam = true
+    let mut f = 0
+    while f < face_load_log_max {
+      let _ = face_add_family(hostapi::face_code, "Full-\{f}")
+      f += 1
+    }
+    let mut ok_count = 0
+    let mut fail_count = 0
+    for ev in face_load_events() {
+      if ev.ok { ok_count += 1 } else { fail_count += 1 }
+    }
+    frt_check(fail_count == face_load_log_max && ok_count == 0, "fail bucket capped at 256")
+    let _ = face_add(hostapi::face_text, "/fonts/flip.ttf", weight=400)
+    h.face_add = fn(face : Int, path : String, weight : Int) -> Bool {
+      if path == "/fonts/flip.ttf" { false } else { orig_add(face, path, weight) }
+    }
+    frt_check(!face_add(hostapi::face_text, "/fonts/flip.ttf", weight=400), "flip fails")
+    let mut fail_count_after = 0
+    for ev in face_load_events() {
+      if !ev.ok { fail_count_after += 1 }
+    }
+    frt_check(fail_count_after == face_load_log_max, "flip must not exceed fail cap 256")
+
+    h.face_add = orig_add
+    h.face_add_family = orig_family
+  })
+}

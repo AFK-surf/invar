@@ -898,6 +898,12 @@ let local_font_info_sig : signals::Signal[String] = signals::signal("")
 // invar-process-global: process-wide shared runtime state
 let local_font_info_asked : signals::Ref[Bool] = signals::ref_new(false)
 
+// invar-process-global: process-wide font-load outcome log for offscreen shot reporting
+let face_load_log : Array[FaceLoadEvent] = []
+
+// invar-process-global: monotonic sequence counter for face_load_log entries
+let face_load_seq : signals::Ref[Int] = signals::ref_new(0)
+
 // invar-process-global: process-wide shared font/glyph/shaping cache or table
 let words_shaped_in : signals::Signal[Int] = signals::signal(0)
 
