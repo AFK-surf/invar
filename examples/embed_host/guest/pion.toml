@@ -37,6 +37,7 @@ flags = [
   "-Wl,/EXPORT:guest_embed_has_submitted_text",
   "-Wl,/EXPORT:guest_embed_has_label",
   "-Wl,/EXPORT:guest_embed_last_key",
+  "-Wl,/EXPORT:guest_embed_page_focused",
   "-Wl,/EXPORT:guest_embed_key_down_count",
   "-Wl,/EXPORT:guest_embed_key_up_count",
   "-Wl,/EXPORT:guest_embed_space_on_count",

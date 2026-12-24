@@ -17,6 +17,7 @@ let labels_by_wid : Map[Int, String] = Map::new()
 let last_key_by_wid : Map[Int, Int] = Map::new()
 let key_down_by_wid : Map[Int, Int] = Map::new()
 let key_up_by_wid : Map[Int, Int] = Map::new()
+let page_focused_by_wid : Map[Int, Bool] = Map::new()
 let space_on_by_wid : Map[Int, Int] = Map::new()
 let space_off_by_wid : Map[Int, Int] = Map::new()
 let btn_pressed_by_wid : Map[Int, Int] = Map::new()
@@ -616,6 +617,21 @@ fn ensure_started() -> Unit {
             count_frame(wid)
             if !dst_set.v { try_sync() }
           })
+          return
+        }
+        if what == "PageKeys" {
+          // (a page, given the keyboard by a poke; what the app is asked of its keys taken and counted)
+          root.ground(ui::rgba(16, 16, 16, 255))
+          add_before_frame_for(wid, fn() -> Unit { count_frame(wid) })
+          ui::set_window_key_handler(fn(code : Int, mods : Int) -> Bool {
+            last_key_by_wid[wid] = code * 16 + mods
+            key_down_by_wid[wid] = 1 + (match key_down_by_wid.get(wid) { Some(n) => n; None => 0 })
+            true
+          })
+          let page = ui::NativeView::browser("http://127.0.0.1:9/", on_focus=fn(on : Bool) -> Unit { page_focused_by_wid[wid] = on })
+          root.fill()
+          ui::native(root, page).fill()
+          root.reacts(fn() -> Int { pokes.get() }, fn(_n : Int) -> Unit { page.focus() })
           return
         }
         if what == "Motion" {
@@ -1230,6 +1246,11 @@ pub extern "C" fn guest_embed_has_label(wid : Int, expected_cstr : Ptr) -> Int {
 
 pub extern "C" fn guest_embed_last_key(wid : Int) -> Int {
   match last_key_by_wid.get(wid) { Some(n) => n; None => 0 }
+}
+
+/// Whether a "PageKeys" surface's page has the keyboard, as its host last said.
+pub extern "C" fn guest_embed_page_focused(wid : Int) -> Int {
+  match page_focused_by_wid.get(wid) { Some(true) => 1; _ => 0 }
 }
 
 pub extern "C" fn guest_embed_key_down_count(wid : Int) -> Int {

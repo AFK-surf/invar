@@ -62,7 +62,9 @@ typedef struct {
 } mb_callbacks;
 
 extern mb_callbacks mb_cb;
-int32_t mb_host_window_key(int32_t code, int32_t mods);
+// The app asked about a key of window `wid`'s (@hostapi.set_window_key), that window in place meanwhile: a web view tells
+// its keys between frames and input, whichever window is in place. Nonzero where the app took it.
+int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods);
 int32_t mb_host_mods_held(void);
 // Whether key `vk`, down now, types a character with AltGr (win_altgr.h): never a shortcut. `mods`: what is held.
 int mb_win_key_types(uint32_t vk, int32_t *mods);

@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "win_altgr.h"
+#include "win_key_codes.h"
 
 static int failed;
 #define CHECK(c)                                                       \
@@ -81,6 +82,32 @@ static void paste_html(void) {
   CHECK(!reads_html(CTRL, 0, 0, 1, 8, 0));                 // no HTML there
   CHECK(!reads_html(CTRL, 0, 0, 0, 8, 1));                 // no field
   for (int kind = 0; kind < 8; kind++) CHECK(!reads_html(CTRL, 0, 0, 1, kind, 1));  // an ordinary field
+}
+
+// The one table of keys (win_key_codes.h), and which of them a web page with the keyboard shares with the app.
+static void codes(void) {
+  static const struct { uint32_t vk; int code, alone; } keys[] = {
+    {0x08, 1, 0}, {0x2E, 2, 0}, {0x25, 3, 1}, {0x27, 4, 1}, {0x26, 5, 1}, {0x28, 6, 1}, {0x0D, 7, 0}, {0x24, 8, 1},
+    {0x23, 9, 1}, {0x21, 15, 1}, {0x22, 16, 1}, {0x1B, 17, 1}, {0x09, 18, 0}, {0x2D, 41, 0}, {0x5D, 54, 0},
+  };
+  for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+    CHECK(mb_win_key_named(keys[i].vk) == keys[i].code);
+    CHECK(mb_win_page_key(keys[i].vk, 0, 0) == (keys[i].alone ? keys[i].code : 0));
+    CHECK(mb_win_page_key(keys[i].vk, SHIFT, 0) == (keys[i].alone ? keys[i].code : 0));
+    CHECK(mb_win_page_key(keys[i].vk, CTRL, 0) == keys[i].code);
+    CHECK(mb_win_page_key(keys[i].vk, ALT | SHIFT, 0) == keys[i].code);
+  }
+  for (uint32_t f = 0; f < 12; f++) {
+    CHECK(mb_win_key_named(0x70 + f) == 42 + (int)f && mb_win_page_key(0x70 + f, 0, 0) == 42 + (int)f);
+    CHECK(mb_win_page_key(0x70 + f, ALT, 0) == (f == 3 ? 0 : 42 + (int)f));  // (Alt+F4 the system's)
+  }
+  CHECK(mb_win_page_key(0x73, CTRL, 0) == 45 && mb_win_page_key(0x73, CTRL | ALT, 0) == 45);
+  // characters: typing the page's, with a modifier the app's; the modifiers themselves and an input method's key none
+  CHECK(mb_win_page_key('W', 0, 'W') == 0 && mb_win_page_key('W', SHIFT, 'W') == 0);
+  CHECK(mb_win_page_key('W', CTRL, 'W') == 1000 + 'w' && mb_win_page_key('5', ALT, '5') == 1000 + '5');
+  CHECK(mb_win_page_key(0x20, CTRL, ' ') == 1000 + ' ');
+  CHECK(mb_win_key_char(0x80000000u | '^') == 1000 + '^');  // (a dead key's)
+  CHECK(mb_win_page_key(0x11, CTRL, 0) == 0 && mb_win_page_key(0x12, ALT, 0) == 0 && mb_win_page_key(0xE5, CTRL, 0) == 0);
 }
 
 static void chars(void) {
@@ -306,6 +333,7 @@ static void sent(HKL cz, HKL pl, HKL de, HKL us) {
 int main(void) {
   rules();
   paste_html();
+  codes();
   chars();
   told();
 #ifdef _WIN32

@@ -3,6 +3,7 @@
 // Never call the app from the low-level hook: its work must finish before LowLevelHooksTimeout.
 
 #include "win_altgr.h"
+#include "win_key_codes.h"
 
 #ifndef KEYS_CATCHING
 static int key_catching;
@@ -27,34 +28,12 @@ static int mods_told(void) { return mb_win_mods_told_now(mods_now()); }
 // A named key, or a character with Ctrl, Alt or Win (1000 + it, lower case).
 // One AltGr types a character with (`typed`, win_altgr.h) falls through to WM_CHAR.
 static int catch_code(WPARAM vk, int mods, int typed) {
-  int code = 0;
-  switch (vk) {
-    case VK_BACK: code = 1; break;
-    case VK_DELETE: code = 2; break;
-    case VK_LEFT: code = 3; break;
-    case VK_RIGHT: code = 4; break;
-    case VK_UP: code = 5; break;
-    case VK_DOWN: code = 6; break;
-    case VK_RETURN: code = 7; break;
-    case VK_HOME: code = 8; break;
-    case VK_END: code = 9; break;
-    case VK_PRIOR: code = 15; break;
-    case VK_NEXT: code = 16; break;
-    case VK_ESCAPE: code = 17; break;
-    case VK_TAB: code = 18; break;
-    case VK_APPS: code = 54; break;
-    case VK_INSERT: code = mods == 1 ? 0 : 41; break; // leave Shift+Insert to local paste_key (Raycast / clipboard managers)
-    default:
-      // Leave Alt+F4 (without Ctrl/Win) to DefWindowProc so it still closes the window like macOS ⌘Q.
-      if (vk == VK_F4 && (mods & 4) && !(mods & (2 | 8))) return 0;
-      if (vk >= VK_F1 && vk <= VK_F12) code = 42 + (int)(vk - VK_F1);
-      break;
-  }
-  if (!code && (mods & (2 | 4 | 8)) && ((mods & 8) || !typed)) {
-    UINT ch = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
-    if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-    if (ch >= 32) code = 1000 + (int)ch;
-  }
+  // Leave Alt+F4 (without Ctrl/Win) to DefWindowProc so it still closes the window like macOS ⌘Q.
+  if (vk == VK_F4 && (mods & 4) && !(mods & (2 | 8))) return 0;
+  // leave Shift+Insert to local paste_key (Raycast / clipboard managers)
+  int code = vk == VK_INSERT && mods == 1 ? 0 : mb_win_key_named((uint32_t)vk);
+  if (!code && (mods & (2 | 4 | 8)) && ((mods & 8) || !typed))
+    code = mb_win_key_char(MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR));
   return code;
 }
 

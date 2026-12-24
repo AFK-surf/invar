@@ -59,6 +59,7 @@
 #include "download_guard.h"  // a download its page sets off: cancelled, told only where asked
 #include "web_audio_hook.h"
 #include "win.h"
+#include "win_key_codes.h"
 #include "data_root.h"  // its pages' WebView2 data folder (make_env)
 #include "win_suspend.h"  // mb_win_said_new
 #include <new>  // std::nothrow: no std::bad_alloc thrown across the C boundary

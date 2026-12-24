@@ -1276,6 +1276,93 @@ int main(int argc, const char **argv) {
   }
 
   log_gate_ms("7", &gate_t0);
+  // Gate 7b: a web page in a surface with the keyboard, two surfaces one after the other: keys sent as the system's
+  // come are asked of the app first, each once, as the window's its page is in (set_window_key_handler is a window's
+  // own: one of the other's would count there).
+  {
+    frames_fn page_focused = (frames_fn)GetProcAddress(lib, "guest_embed_page_focused");
+    frames_fn asked = (frames_fn)GetProcAddress(lib, "guest_embed_key_down_count");
+    frames_fn last_key = (frames_fn)GetProcAddress(lib, "guest_embed_last_key");
+    // (Ctrl+L, F5, Ctrl+Page Up: code * 16 + mods as the app has them)
+    static const struct { WORD vk; int ctrl, want; } keys[] = {
+        {'L', 1, (1000 + 'l') * 16 + 2}, {VK_F5, 0, 46 * 16}, {VK_PRIOR, 1, 15 * 16 + 2}};
+    enum { KEYS = sizeof keys / sizeof keys[0] };
+    HWND winK[2];
+    int widK[2];
+    unsigned long front_ms[2], page_ms[2];
+    for (int i = 0; i < 2; i++) {
+      winK[i] = CreateWindowExW(0, wc.lpszClassName, L"Host K", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60 + 440 * i, 80, 420,
+                                320, NULL, NULL, wc.hInstance, NULL);
+      widK[i] = winK[i] ? guest_attach((void *)winK[i], "PageKeys", 0) : -1;
+      if (widK[i] <= 0) {
+        fprintf(stderr, "FAIL: Gate 7b attach failed (wid=%d)\n", widK[i]);
+        return 1;
+      }
+    }
+    for (int i = 0; i < 2; i++) {
+      // (in front, where the system sends the keys: refused to a program that had no input last, so an empty mouse
+      // input first)
+      DWORD t0 = GetTickCount();
+      while (GetForegroundWindow() != winK[i] && GetTickCount() - t0 < 10000) {
+        INPUT none = {0};
+        none.type = INPUT_MOUSE;
+        SendInput(1, &none, sizeof none);
+        SetForegroundWindow(winK[i]);
+        pump_ms(20);
+      }
+      if (GetForegroundWindow() != winK[i]) {
+        fprintf(stderr, "FAIL: Gate 7b window %d could not be brought to the front\n", i);
+        return 1;
+      }
+      front_ms[i] = GetTickCount() - t0;
+      t0 = GetTickCount();
+      while (!page_focused(widK[i]) && GetTickCount() - t0 < 20000) {
+        guest_poke(widK[i]);
+        pump_ms(50);
+      }
+      if (!page_focused(widK[i])) {
+        fprintf(stderr, "FAIL: Gate 7b surface %d's page was not given the keyboard in 20 s\n", widK[i]);
+        return 1;
+      }
+      page_ms[i] = GetTickCount() - t0;
+      for (int k = 0; k < KEYS; k++) {
+        int had = asked(widK[i]);
+        INPUT in[4] = {0};
+        int n = 0;
+        for (int up = 0; up < 2; up++) {
+          for (int c = 0; c < 2; c++) {
+            int ctrl = c == up;
+            if (ctrl && !keys[k].ctrl) continue;
+            in[n].type = INPUT_KEYBOARD;
+            in[n].ki.wVk = ctrl ? VK_CONTROL : keys[k].vk;
+            in[n].ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (!ctrl && keys[k].vk == VK_PRIOR ? KEYEVENTF_EXTENDEDKEY : 0);
+            n++;
+          }
+        }
+        SendInput((UINT)n, in, sizeof in[0]);
+        for (t0 = GetTickCount(); asked(widK[i]) == had && GetTickCount() - t0 < 3000;) pump_ms(10);
+        pump_ms(50);
+        if (asked(widK[i]) != had + 1 || last_key(widK[i]) != keys[k].want) {
+          fprintf(stderr, "FAIL: Gate 7b surface %d, key 0x%x: asked %d time(s) (want 1), last %d (want %d)\n", widK[i],
+                  keys[k].vk, asked(widK[i]) - had, last_key(widK[i]), keys[k].want);
+          return 1;
+        }
+      }
+    }
+    if (asked(widK[0]) != KEYS || asked(widK[1]) != KEYS) {
+      fprintf(stderr, "FAIL: Gate 7b asked %d and %d time(s), want %d each\n", asked(widK[0]), asked(widK[1]), (int)KEYS);
+      return 1;
+    }
+    for (int i = 0; i < 2; i++) {
+      guest_detach(widK[i]);
+      DestroyWindow(winK[i]);
+    }
+    pump_ms(60);
+    printf("Gate 7b a page's keys asked of its own surface: %d each (in front after %lu and %lu ms, its page focused after %lu "
+           "and %lu)\n",
+           (int)KEYS, front_ms[0], front_ms[1], page_ms[0], page_ms[1]);
+  }
+  log_gate_ms("7b", &gate_t0);
   // Gate 9: the host's receipt of a surface's next frame presented (mb_embed_request_presented), as a host that keeps a
   // control of its own over a surface till its content is presented uses it, with the library's own clock (its timer)
   // and with the host's (guest_embed_set_host_pump + guest_embed_tick every 16 ms), real presents only. Each

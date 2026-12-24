@@ -614,7 +614,14 @@ void mb_host_set_window_zoom(double zoom) {
 }
 void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
 void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
-int32_t mb_host_window_key(int32_t code, int32_t mods) { return window_key ? window_key(win_active, code, mods) : 0; }
+int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods) {
+  if (!window_key || wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slot_live(&win_slots[wid]))) return 0;
+  int back = win_active;
+  win_use(wid);
+  int32_t taken = window_key(wid, code, mods);
+  win_put_back(back);
+  return taken;
+}
 static const char *script;
 static const wchar_t *shot_dir;
 // The window as the app asks for it (@hostapi.window_setup)
@@ -1972,7 +1979,7 @@ static void key_down(WPARAM vk) {
       return;
     }
   }
-  int mods = mods_now(), code = 0;
+  int mods = mods_now();
   UINT base = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
   if (base >= 'A' && base <= 'Z') base += 'a' - 'A';
   // Shift+Insert: the system's other key for a paste, what a clipboard manager may press for one (Raycast does): as
@@ -1993,24 +2000,12 @@ static void key_down(WPARAM vk) {
     ws->cur_down_active = prev_active;
     return;
   }
-  switch (vk) {
-    case VK_ESCAPE: code = 17; break;
-    case VK_TAB: code = 18; break;
-    case VK_APPS: if (ws->marked_len == 0) code = 54; break;
-    case VK_BACK: code = 1; break;
-    case VK_DELETE: code = 2; break;
-    case VK_LEFT: code = 3; break;
-    case VK_RIGHT: code = 4; break;
-    case VK_UP: code = 5; break;
-    case VK_DOWN: code = 6; break;
-    case VK_RETURN: code = 7; break;
-    case VK_HOME: code = 8; break;
-    case VK_END: code = 9; break;
-    // without a field to type in, these scroll the list under the pointer
-    case VK_PRIOR: code = ws->ime_active ? 0 : 15; break;
-    case VK_NEXT: code = ws->ime_active ? 0 : 16; break;
-  }
-  if (!code && vk >= VK_F1 && vk <= VK_F12) code = 42 + (int)(vk - VK_F1);
+  int code = mb_win_key_named((uint32_t)vk);
+  // (Insert is a key catcher's alone; the menu key an input method's while it composes; Page Up and Page Down scroll the
+  // list under the pointer, without a field to type in)
+  if (vk == VK_INSERT || (vk == VK_APPS && ws->marked_len != 0) ||
+      ((vk == VK_PRIOR || vk == VK_NEXT) && ws->ime_active))
+    code = 0;
   if (code) {
     win_emit_key(code, mods);
     ws->cur_down_vk = prev_vk;
