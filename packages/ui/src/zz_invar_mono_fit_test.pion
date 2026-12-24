@@ -380,12 +380,13 @@ test "mono_fit: padded code and letter spacing keep their own room" {
   let plain = Rich::{ ..r, spacing: 0.0 }
   let ref_lay = layout_rich(plain, 400.0)
   mft_check((rich_cell_adv(r, lay, run.c0, 1) - (ref_lay.adv[run.c0] - left - right)).abs() < 1.0e-6, "tracking excluded")
-  let (words, sets) = doc_runs_to_sets(runs, 400)
-  mft_check(!mono_fit_set(sets, 1) && mono_fit_set(sets, 2) && !mono_fit_set(sets, 3), "only the document code range")
+  let words = doc_runs_words(runs)
+  let sets = [WordsSet::{ from: 2, to: 3, weight: 400, style: hostapi::style_mono, color: 0L, ground: 0L, strike: false, leads: false }]
+  mft_check(!mono_fit_set(sets, 1) && mono_fit_set(sets, 2) && !mono_fit_set(sets, 3), "only the code range")
   mft_host(12.0, 1.0, mft_arrow)
   let tl = layout_text(words, 20.0, 400, 400.0, false, set=sets)
   g().emit_text(tl, 0.0, 0.0, 0x222222FFL, 1.0, sets=sets)
-  mft_check(mft_glyphs()[2].2 < 15.0, "document code arrow narrowed")
+  mft_check(mft_glyphs()[2].2 < 15.0, "code arrow of a set narrowed")
   t.dispose()
 }
 

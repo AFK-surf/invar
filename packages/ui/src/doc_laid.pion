@@ -1,0 +1,295 @@
+// What a document's block (ui::doc_block) is laid out as: its words and `sets` as a field's are (TextLayout), or its
+// `runs` as a node's words in pieces are (Rich, RichLayout: View::words_runs), and where a caret, a point and what is
+// picked are in it, asked the same way of either: nothing that asks works out a line's height for itself.
+
+///|
+enum DocLaid {
+  LaidWords(TextLayout)
+  LaidRuns(Rich, RichLayout)
+}
+
+///|
+/// Where a caret stands in a block, from the block's top left: across, on which line, its top and its height.
+struct DocCaret {
+  x : Double
+  line : Int
+  y : Double
+  h : Double
+}
+
+///|
+/// What a block's runs are drawn with besides what each says itself: a node's own (view::runs_plain), in the face for
+/// what people wrote, as a document's words are.
+let doc_runs_look : view::RunsLook = view::RunsLook::{ ..view::runs_plain, words: true }
+
+///|
+// invar-process-global: immutable shared empty sentinel
+let no_doc_runs : Array[text::Run] = []
+
+///|
+/// Whether runs `a` say what `b` do.
+fn doc_runs_same(a : Array[text::Run], b : Array[text::Run]) -> Bool {
+  if physical_equal(a, b) { return true }
+  if a.length() != b.length() { return false }
+  for i, r in a {
+    if !physical_equal(r, b[i]) && r != b[i] { return false }
+  }
+  true
+}
+
+///|
+/// The words of `runs`, end to end.
+fn doc_runs_words(runs : Array[text::Run]) -> String {
+  if runs.length() == 1 { return runs[0].text }
+  let sb = StringBuilder()
+  for r in runs { sb.write_string(r.text) }
+  sb.to_string()
+}
+
+///|
+/// Whether a block showing `words` is laid out as `runs`: it has some, and words or a drawing to show.
+fn doc_runs_show(words : String, runs : Array[text::Run]) -> Bool {
+  if runs.is_empty() { return false }
+  if words != "" { return true }
+  for r in runs { if r.drawing is Some(_) { return true } }
+  false
+}
+
+///|
+/// `runs` over `words`: themselves where they are its words, end to end; else (the app's text a step ahead of its runs)
+/// each over the stretch of `words` its own length says, what is past the last of them plain. A caret's offsets are
+/// always `words`'.
+fn doc_runs_fit(words : String, runs : Array[text::Run]) -> Array[text::Run] {
+  if doc_runs_words(runs) == words { return runs }
+  let n = utf16::len(words)
+  let out : Array[text::Run] = []
+  let mut at = 0
+  for r in runs {
+    let long = utf16::len(r.text)
+    let to = imin(at + long, n)
+    if to > at {
+      out.push(text::Run::{ ..r, text: sub(words, at, to) })
+    } else if long == 0 {
+      out.push(r)
+    }
+    at = to
+  }
+  if at < n { out.push(text::plain(sub(words, at, n))) }
+  out
+}
+
+///|
+/// `runs` with what an input method is composing (`marked`) shown at `at`: within a run, set as that run is (its ground
+/// unbroken); where two meet, or at an end, plain.
+fn doc_runs_marked(runs : Array[text::Run], at : Int, marked : String) -> Array[text::Run] {
+  let out : Array[text::Run] = Array::with_capacity(runs.length() + 1)
+  let mut off = 0
+  let mut put = false
+  for r in runs {
+    let long = utf16::len(r.text)
+    if !put && off >= at {
+      out.push(text::plain(marked))
+      put = true
+    }
+    if !put && at < off + long && r.drawing is Option::None {
+      out.push(text::Run::{ ..r, text: sub(r.text, 0, at - off) + marked + sub(r.text, at - off, long) })
+      put = true
+    } else {
+      out.push(r)
+    }
+    off = off + long
+  }
+  if !put { out.push(text::plain(marked)) }
+  out
+}
+
+///|
+/// A block laid out `w` wide: `runs` (over `words`, doc_runs_fit's) where it shows some, else `words` and `sets`, in
+/// `size` points and lines `line` high as drawn (the system's size of words in them already).
+fn doc_lay(c : Ctx, look : view::WordsLook, words : String, sets : Array[WordsSet], runs : Array[text::Run], size : Double, line : Double, weight : Int, w : Double) -> DocLaid {
+  if doc_runs_show(words, runs) {
+    let tracking = match look.tracking {
+      .ScaledPoints(p) => view::Spacing::Points(c.sp(p))
+      t => t
+    }
+    let r = view_rich(runs, view::WordsLook::{ ..look, size, line, weight, max_lines: 0, tracking }, doc_runs_look, 1.0, true)
+    LaidRuns(r, layout_rich(r, if r.wrap { w } else { 1.0e9 }))
+  } else {
+    LaidWords(layout_text(words, size, weight, w, look.wrap, line=line, style=faces_style(true, 0), set=sets))
+  }
+}
+
+///|
+/// Block `blk` laid out as `laid`: what was kept of its runs as they were before (rich_kept) is let go, not to be asked
+/// for again. Else each letter typed would leave the whole paragraph laid out once more, half a megabyte of a long one,
+/// till there are rich_kept_most.
+fn doc_block_keeps(blk : DocBlock, laid : DocLaid) -> Unit {
+  let now = match laid {
+    LaidRuns(r, _) => Some(rich_key(r))
+    LaidWords(_) => Option::None
+  }
+  if now != blk.kept {
+    if blk.kept is Some(before) { rich_kept.remove(before) }
+    blk.kept = now
+  }
+}
+
+///|
+fn DocLaid::size(self : DocLaid) -> (Double, Double) {
+  match self {
+    LaidWords(tl) => (tl.w, tl.h)
+    LaidRuns(_, lay) => (lay.w, lay.h)
+  }
+}
+
+///|
+fn DocLaid::line_count(self : DocLaid) -> Int {
+  match self {
+    LaidWords(tl) => tl.line_count()
+    LaidRuns(_, lay) => lay.lines.length()
+  }
+}
+
+///|
+/// Line `l`'s top and height.
+fn DocLaid::line_box(self : DocLaid, l : Int) -> (Double, Double) {
+  match self {
+    LaidWords(tl) => (l.to_double() * tl.line_h, tl.line_h)
+    LaidRuns(_, lay) => if l < lay.lines.length() { (lay.lines[l].y, lay.lines[l].h) } else { (0.0, lay.h) }
+  }
+}
+
+///|
+/// Line `l`'s width.
+fn DocLaid::line_w(self : DocLaid, l : Int) -> Double {
+  match self {
+    LaidWords(tl) => tl.line_w_of(l)
+    LaidRuns(_, lay) => if l < lay.lines.length() { lay.lines[l].w } else { 0.0 }
+  }
+}
+
+///|
+/// The caret at offset `off`. Among runs of several sizes on a line: on that line's baseline, as high as a line of the
+/// run it is written on from (the one before it on its line, else the one after), never less than the block's own.
+fn DocLaid::caret(self : DocLaid, off : Int) -> DocCaret {
+  match self {
+    LaidWords(tl) => {
+      let (x, line) = tl.caret(off)
+      DocCaret::{ x, line, y: line.to_double() * tl.line_h, h: tl.line_h }
+    }
+    LaidRuns(_, lay) => {
+      let (x, line, beside) = lay.caret_on(off)
+      if line >= lay.lines.length() { return DocCaret::{ x, line: 0, y: 0.0, h: lay.h } }
+      let ln = lay.lines[line]
+      let mut asc = lay.prep.base_asc
+      let mut desc = lay.prep.base_desc
+      if beside >= 0 {
+        let run = lay.prep.runs[lay.run_of_at(beside)]
+        asc = dmax(asc, run.lasc)
+        desc = dmax(desc, run.ldesc)
+      }
+      DocCaret::{ x, line, y: ln.y + ln.base - asc, h: asc + desc }
+    }
+  }
+}
+
+///|
+/// The offset nearest to a point.
+fn DocLaid::offset_at(self : DocLaid, x : Double, y : Double) -> Int {
+  match self {
+    LaidWords(tl) => tl.offset_at(x, y)
+    LaidRuns(_, lay) => lay.offset_at(x, y)
+  }
+}
+
+///|
+/// The offset nearest to `x` on line `line`.
+fn DocLaid::offset_on(self : DocLaid, x : Double, line : Int) -> Int {
+  match self {
+    LaidWords(tl) => tl.offset_on(x, line).0
+    LaidRuns(_, lay) => {
+      let (y, h) = self.line_box(line)
+      lay.offset_at(x, y + h / 2.0)
+    }
+  }
+}
+
+///|
+/// The start (`d` -1) or the end (1) of the line the caret at `off` is on: its end before its line break.
+fn DocLaid::line_end_at(self : DocLaid, off : Int, d : Int) -> Int {
+  match self {
+    LaidWords(tl) => tl.line_end_at(off, Next, d).0
+    LaidRuns(_, lay) => {
+      if lay.lines.is_empty() { return 0 }
+      let line = lay.caret_on(off).1
+      let (a, b) = lay.line_range(line)
+      let e = lay.lines[line].end
+      if d < 0 {
+        a
+      } else if line + 1 < lay.lines.length() && e > 0 && lay.hard_end(e - 1) {
+        lay.prep.starts[e - 1]
+      } else {
+        b
+      }
+    }
+  }
+}
+
+///|
+/// What is picked from `a` to `b` of runs laid out as `lay`, a ground each (x, y, w, h), each as high as its line: past
+/// the end of each line it goes on from (and of the last, `past_end`: it goes on into the next block), as of a block's
+/// words.
+fn doc_runs_picked(lay : RichLayout, a : Int, b : Int, past_end : Bool) -> Array[(Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double)] = []
+  if lay.lines.is_empty() { return out }
+  let (x0, l0, _) = lay.caret_on(a)
+  let (x1, l1, _) = lay.caret_on(b)
+  for l in l0..=l1 {
+    let ln = lay.lines[l]
+    let past = l < l1 || past_end
+    if !lay.lv.is_empty() {
+      let spans = text::visual_selection_spans(lay.prep.starts, lay.adv, lay.xs, lay.lv, lay.prep.cu, ln.start, ln.end, a, b)
+      for k, sp in spans {
+        let ex = if past && k == spans.length() - 1 && sp.1 >= ln.w - 0.01 { sp.1 + 4.0 } else { sp.1 }
+        out.push((sp.0, ln.y, dmax(ex - sp.0, 2.0), ln.h))
+      }
+      if past && (spans.is_empty() || spans[spans.length() - 1].1 < ln.w - 0.01) {
+        out.push((ln.w, ln.y, 4.0, ln.h))
+      }
+    } else {
+      let sx = if l == l0 { x0 } else { 0.0 }
+      let ex = if past { dmax(ln.w, sx) + 4.0 } else { x1 }
+      // (ending where its line wraps into this one: nothing of this one)
+      if ex > sx || l == l0 {
+        out.push((sx, ln.y, dmax(ex - sx, 2.0), ln.h))
+      }
+    }
+  }
+  out
+}
+
+///|
+/// Whether anything of `r` laid out as `lay` is drawn as a shape (a drawing, a ground torn where its line wraps).
+fn doc_runs_shapes(r : Rich, lay : RichLayout) -> Bool {
+  for run in r.runs {
+    if run.drawing is Some(_) || (lay.lines.length() > 1 && r.run_bg(run) != 0L) { return true }
+  }
+  false
+}
+
+///|
+/// Runs laid out as `lay` drawn at (`ox`, `oy`) as a node's words in pieces are (Ctx::view_made), bottom to top: their
+/// grounds, what of them is picked (`picked`, from the block's top left), their words, the lines through or under them.
+fn Ctx::paint_doc_runs(self : Ctx, r : Rich, lay : RichLayout, ox : Double, oy : Double, ink : Int64, picked : Array[(Double, Double, Double, Double)], sel_color : Int64, alpha : Double) -> Unit {
+  let k = clip_top()
+  let (cy0, cy1) = (clip_stack[k + 1], clip_stack[k + 3])
+  keep_rich_runs(lay, ox, oy, cy0, cy1)
+  let colors = r.run_colors(ink)
+  let mids = self.rich_ink_mids(r, lay, colors, ox, -1.0)
+  self.paint_run_grounds(r, lay, ox, oy, alpha, -1, Option::None, mids)
+  for q in picked {
+    self.emit_rect(ox + q.0, oy + q.1, q.2, q.3, 2.0, sel_color, 0.0, 0L, alpha)
+  }
+  self.emit_rich_glyphs(r, lay, ox, oy, colors, alpha, cy0, cy1, mids=mids)
+  self.paint_run_lines(r, lay, ox, oy, colors, alpha, mids=mids)
+}

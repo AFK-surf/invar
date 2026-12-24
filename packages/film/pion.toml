@@ -15,6 +15,7 @@ view = { path = "../view" }
 ui = { path = "../ui" }
 
 [dev-dependencies]
+text = { path = "../text" }
 headless_core = { path = "../headless_core" }
 pixels = { path = "../pixels" }
 headless = { path = "../headless" }

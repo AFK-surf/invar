@@ -144,6 +144,8 @@ struct DocBlockPaintCache {
   text : String
   hint : String
   sets_hash : Int
+  // (the block's runs as given then, copied: compared, never hashed)
+  block_runs : Array[text::Run]
   w : Double
   h : Double
   font_size : Double
@@ -180,7 +182,7 @@ struct DocBlock {
   placeholder : () -> String
   colors : Option[() -> (Int64, Int64, Int64)]
   marked_sig : signals::Signal[Int]
-  mut tl : Option[TextLayout]
+  mut tl : Option[DocLaid]
   mut ox : Double
   mut oy : Double
   mut w : Double
@@ -191,6 +193,8 @@ struct DocBlock {
   mut order_idx : Int
   mut order_gen : Int
   mut paint_cache : Option[DocBlockPaintCache]
+  // (what its runs' layout is kept by, rich_key: doc_block_keeps)
+  mut kept : Option[Int64]
 }
 
 ///|
@@ -724,25 +728,16 @@ fn doc_atom_live_rect(atom : DocAtom) -> (Double, Double, Double, Double) {
 }
 
 ///|
-fn doc_block_ensure_tl(blk : DocBlock, w : Double) -> TextLayout {
+fn doc_block_ensure_tl(blk : DocBlock, w : Double) -> DocLaid {
   match blk.tl {
     Some(tl) => tl
     Option::None => {
       let c = g()
-      let (base_text, base_sets) = signals::untracked(fn() { doc_block_content(blk) })
-      let ds = blk.surface
-      let ml = if ds.marked_block == blk.key { utf16::len(ds.marked) } else { 0 }
-      let (shown_text, shown_sets) = if ml > 0 {
-        match signals::untracked(fn() { (ds.model.selection)() }) {
-          Some(sel) if sel.focus.block == blk.key =>
-          (doc_insert_marked(base_text, sel.focus.offset, ds.marked), doc_shift_sets_for_marked(base_sets, sel.focus.offset, ml))
-          _ => (base_text, base_sets)
-        }
-      } else {
-        (base_text, base_sets)
-      }
-      let (font_size, line_h, wt, style) = signals::untracked(fn() { doc_block_font_metrics(c, blk) })
-      let tl = layout_text(shown_text, font_size, wt, dmax(w, 1.0), blk.look.wrap, line=line_h, style=style, set=shown_sets)
+      let (base_text, base_sets, base_runs) = signals::untracked(fn() { doc_block_content(blk) })
+      let (at, marked) = doc_block_marked(blk)
+      let (shown_text, shown_sets, shown_runs) = doc_block_shown(base_text, base_sets, base_runs, at, marked)
+      let (font_size, line_h, wt, _) = signals::untracked(fn() { doc_block_font_metrics(c, blk) })
+      let tl = doc_lay(c, blk.look, shown_text, shown_sets, shown_runs, font_size, line_h, wt, dmax(w, 1.0))
       blk.tl = Some(tl)
       tl
     }
@@ -781,8 +776,8 @@ pub fn DocSurface::caret_rect(self : DocSurface) -> Option[(Double, Double, Doub
       let tl = doc_block_ensure_tl(blk, w / sc)
       let base_len = utf16::len(signals::untracked(fn() { (blk.text)() }))
       let off = doc_clamp_int(sel.focus.offset, 0, base_len) + (if self.marked_block == sel.focus.block { self.marked_caret } else { 0 })
-      let (cx, cl) = tl.caret(off)
-      Some((ox + cx * sc, oy + cl.to_double() * tl.line_h * sc, caret_w * sc, tl.line_h * sc))
+      let at = tl.caret(off)
+      Some((ox + at.x * sc, oy + at.y * sc, caret_w * sc, at.h * sc))
     }
     Option::None =>
     match self.mounted_atoms.get(sel.focus.block) {
@@ -818,7 +813,7 @@ pub fn DocSurface::block_offset_at(self : DocSurface, key : String, x : Double, 
   }
 }
 
-// ── helpers: clamping, ordering, text conversion, runs -> WordsSet ─────────────────────────────────────────────
+// ── helpers: clamping, ordering, text conversion, block content ─────────────────────────────────────────────
 
 ///|
 fn doc_clamp_int(v : Int, lo : Int, hi : Int) -> Int {
@@ -890,30 +885,6 @@ fn doc_reveal_if_unmounted(ds : DocSurface, key : String) -> Unit {
 }
 
 ///|
-fn doc_runs_to_sets(runs : Array[text::Run], default_weight : Int) -> (String, Array[WordsSet]) {
-  let sb = StringBuilder()
-  let out : Array[WordsSet] = []
-  let mut off = 0
-  for r in runs {
-    let rlen = utf16::len(r.text)
-    if rlen > 0 {
-      sb.write_string(r.text)
-      let st = (if r.italic || r.emph { hostapi::style_italic } else { 0 }) |
-      (if r.mono || r.code { hostapi::style_mono } else { 0 }) |
-      (if r.serif { hostapi::style_serif } else { 0 }) |
-      (if r.underline { words_set_underline } else { 0 })
-      let w = if r.weight > 0 { r.weight } else { default_weight }
-      let ground = r.bg
-      if w != default_weight || st != 0 || r.color != 0L || ground != 0L || r.strike {
-        out.push(WordsSet::{ from: off, to: off + rlen, weight: if r.underline && w == default_weight { 0 } else { w }, style: st, color: r.color, ground, strike: r.strike, leads: false })
-      }
-      off = off + rlen
-    }
-  }
-  (sb.to_string(), out)
-}
-
-///|
 fn doc_shift_sets_for_marked(sets : Array[WordsSet], at : Int, ml : Int) -> Array[WordsSet] {
   if ml <= 0 || sets.is_empty() {
     return sets
@@ -948,15 +919,15 @@ fn doc_sets_hash(sets : Array[WordsSet]) -> Int {
 }
 
 ///|
-fn doc_block_content(blk : DocBlock) -> (String, Array[WordsSet]) {
+/// A block's words, its sets, and its runs as the app gave them (none where it is not in runs: doc_runs_fit's to do
+/// before they are laid out).
+fn doc_block_content(blk : DocBlock) -> (String, Array[WordsSet], Array[text::Run]) {
   match blk.runs {
     Some(rf) => {
       let rs = rf()
       if !rs.is_empty() {
-        let (joined, sets) = doc_runs_to_sets(rs, blk.look.weight)
         let explicit = (blk.text)()
-        let txt = if explicit != "" { explicit } else { joined }
-        return (txt, sets)
+        return (if explicit != "" { explicit } else { doc_runs_words(rs) }, empty_words_set, rs)
       }
     }
     Option::None => ()
@@ -966,7 +937,35 @@ fn doc_block_content(blk : DocBlock) -> (String, Array[WordsSet]) {
     Some(sf) => sf()
     Option::None => empty_words_set
   }
-  (txt, sets)
+  (txt, sets, no_doc_runs)
+}
+
+///|
+/// A block's content (doc_block_content's) as it is shown: its runs over its words, and what an input method is
+/// composing (`marked`, where any) in them at `at`.
+fn doc_block_shown(words : String, sets : Array[WordsSet], runs : Array[text::Run], at : Int, marked : String) -> (String, Array[WordsSet], Array[text::Run]) {
+  let runs = if runs.is_empty() { runs } else { doc_runs_fit(words, runs) }
+  let ml = utf16::len(marked)
+  if ml == 0 { return (words, sets, runs) }
+  let at = doc_clamp_int(at, 0, utf16::len(words))
+  (
+    doc_insert_marked(words, at, marked),
+    doc_shift_sets_for_marked(sets, at, ml),
+    if runs.is_empty() { runs } else { doc_runs_marked(runs, at, marked) },
+  )
+}
+
+///|
+/// Where in block `blk` an input method's words are shown now, and they ("": none).
+fn doc_block_marked(blk : DocBlock) -> (Int, String) {
+  let ds = blk.surface
+  if ds.marked_block == blk.key && utf16::len(ds.marked) > 0 {
+    match signals::untracked(fn() { (ds.model.selection)() }) {
+      Some(sel) if sel.focus.block == blk.key => return (sel.focus.offset, ds.marked)
+      _ => ()
+    }
+  }
+  (0, "")
 }
 
 ///|
@@ -1192,6 +1191,18 @@ fn doc_surface_gone(id : view::NodeId, ds : DocSurface) -> Unit {
 ///|
 /// Mount an editable text block inside `surface` at node `v`.
 /// Supports plain `text`, styled `sets` (`WordsSet`), rich `runs` (`text::Run`), `placeholder`, and `colors`.
+///
+/// `runs` are laid out and drawn as `View::words_runs` draws the same ones: every field of a `Run` counts (its `scale`,
+/// its `ground`'s room, height and corner, `code`'s own ground, `link`'s ink, a `drawing`), and the caret, what is picked,
+/// presses and an input method's words follow that layout. They are to be `text`'s words end to end; where they are not
+/// (the text a step ahead of them), each covers the stretch its length says. `sets` are not read where there are runs.
+/// Two things of a `Run` are the app's to do in a document that is edited:
+/// - `link`: drawn as a link (its ink, one capsule with its neighbours of the same link), but a press on it places the
+///   caret, as everywhere in the document, so nothing is opened and none is drawn pressed: ask
+///   `DocSurface::block_offset_at` where the press was and open the link from the app's own model.
+/// - `drawing`: takes as many offsets as its `text` is long (one, `"\u{FFFC}"`, makes it a character the caret steps
+///   over and Backspace deletes). With no text it is drawn all the same, but holds no offset: a caret stands before it,
+///   never between it and what follows, and nothing alone picks or deletes it.
 /// Unfocused/unselected blocks paint through `DocBlockPaintCache` with zero per-frame shaping/layout overhead.
 pub fn doc_block(
   v : view::View,
@@ -1230,6 +1241,7 @@ pub fn doc_block(
     font_size_last: 15.0,
     line_h_last: 21.0,
     measured_rev: 0,
+    kept: Option::None,
     order_idx: -1,
     order_gen: -1,
     paint_cache: Option::None,
@@ -1247,24 +1259,9 @@ pub fn doc_block(
   .measured(
     view::Live::By(fn() {
       blk.marked_sig.get() |> ignore
-      let (base_text, base_sets) = doc_block_content(blk)
-      let ml = if surface.marked_block == key { utf16::len(surface.marked) } else { 0 }
-      let shown = if ml > 0 {
-        match signals::untracked(fn() { (surface.model.selection)() }) {
-          Some(sel) if sel.focus.block == key => doc_insert_marked(base_text, sel.focus.offset, surface.marked)
-          _ => base_text
-        }
-      } else {
-        base_text
-      }
-      let shown_sets = if ml > 0 {
-        match signals::untracked(fn() { (surface.model.selection)() }) {
-          Some(sel) if sel.focus.block == key => doc_shift_sets_for_marked(base_sets, sel.focus.offset, ml)
-          _ => base_sets
-        }
-      } else {
-        base_sets
-      }
+      let (base_text, base_sets, base_runs) = doc_block_content(blk)
+      let (at, marked) = doc_block_marked(blk)
+      let (shown, shown_sets, shown_runs) = doc_block_shown(base_text, base_sets, base_runs, at, marked)
       let raw_fs = font_size()
       let fs = if raw_fs > 0.0 { raw_fs } else if look.size > 0.0 { look.size } else { 15.0 }
       let raw_line = line()
@@ -1280,25 +1277,26 @@ pub fn doc_block(
       let wt = if look.weight > 0 { look.weight } else { weight_regular }
       blk.measured_rev = blk.measured_rev + 1
       blk.tl = Option::None
-      (shown, shown_sets, fs, lh, wt, look.wrap, tree_theme().text_line)
+      (shown, shown_sets, shown_runs, fs, lh, wt, look.wrap, tree_theme().text_line)
     }),
     fn(k, avail_w) {
-      let (shown, shown_sets, fs, lh, wt, wrap, tline) = k
+      let (shown, shown_sets, shown_runs, fs, lh, wt, _, tline) = k
       let c = g()
       let s_fs = c.sp(fs)
       let s_lh = if lh > 0.0 { c.sp(lh) } else { tline * s_fs }
-      let style = faces_style(true, 0)
       let w_use = match avail_w {
         Some(w) if w > 0.0 => w
         _ => 1.0e9
       }
-      if shown == "" {
+      if shown == "" && !doc_runs_show(shown, shown_runs) {
         let w_out = match avail_w { Some(w) => w; Option::None => 0.0 }
         (w_out, s_lh)
       } else {
-        let tl = layout_text(shown, s_fs, wt, w_use, wrap, line=s_lh, style=style, set=shown_sets)
-        let w_out = match avail_w { Some(w) => w; Option::None => tl.w }
-        (w_out, dmax(tl.h, s_lh))
+        let laid = doc_lay(c, look, shown, shown_sets, shown_runs, s_fs, s_lh, wt, w_use)
+        doc_block_keeps(blk, laid)
+        let (laid_w, laid_h) = laid.size()
+        let w_out = match avail_w { Some(w) => w; Option::None => laid_w }
+        (w_out, dmax(laid_h, s_lh))
       }
     },
   )
@@ -1659,7 +1657,7 @@ fn Ctx::paint_doc_block_held(
   let focused = doc_surface_has_focus(self, ds)
   let parked = doc_surface_focus_parked(self, ds)
   let sel_opt = (ds.model.selection)()
-  let (base_text, base_sets) = doc_block_content(blk)
+  let (base_text, base_sets, base_runs) = doc_block_content(blk)
   let base_len = utf16::len(base_text)
   let (ink, ph_color, caret_color) = doc_block_default_colors(blk)
   let sel_color = (caret_color & -256L) | 0x40L
@@ -1718,7 +1716,7 @@ fn Ctx::paint_doc_block_held(
   blk.measured_rev > 0
   // A paint is kept only when the whole block lies within its clip: `emit_text` culls the lines the clip cuts off, and
   // a paint kept without them would be blitted as it is once the block is scrolled wholly into sight.
-  let cache_store = cache_eligible && uy >= clip_stack[ck + 1] && uy + h <= clip_stack[ck + 3]
+  let mut cache_store = cache_eligible && uy >= clip_stack[ck + 1] && uy + h <= clip_stack[ck + 3]
 
   if cache_eligible {
     match blk.paint_cache {
@@ -1727,6 +1725,7 @@ fn Ctx::paint_doc_block_held(
       c.text == base_text &&
       c.hint == hint &&
       c.sets_hash == sets_hash &&
+      doc_runs_same(c.block_runs, base_runs) &&
       c.w == w &&
       c.h == h &&
       c.font_size == font_size &&
@@ -1816,10 +1815,15 @@ fn Ctx::paint_doc_block_held(
     Some(sel) => doc_clamp_int(sel.focus.offset, 0, base_len)
     Option::None => 0
   }
-  let shown_text = if has_marked { doc_insert_marked(base_text, focus_off, ds.marked) } else { base_text }
-  let shown_sets = if has_marked { doc_shift_sets_for_marked(base_sets, focus_off, ml) } else { base_sets }
-  let tl = layout_text(shown_text, font_size, wt, dmax(w, 1.0), blk.look.wrap, line=line_h, style=style, set=shown_sets)
-  blk.tl = Some(tl)
+  let (shown_text, shown_sets, shown_runs) = doc_block_shown(base_text, base_sets, base_runs, focus_off, if has_marked { ds.marked } else { "" })
+  let laid = doc_lay(self, blk.look, shown_text, shown_sets, shown_runs, font_size, line_h, wt, dmax(w, 1.0))
+  blk.tl = Some(laid)
+  // (a shape is drawn only as far as its clip reaches, across too; a texture is marked used each frame it is drawn)
+  match laid {
+    LaidRuns(r, lay) if cache_store && doc_runs_shapes(r, lay) =>
+    cache_store = ux >= clip_stack[ck] && ux + w <= clip_stack[ck + 2] && !view_runs_have_images(r.runs)
+    _ => ()
+  }
 
   let i0 = self.ninst
   let runs0 = text_runs.runs.length()
@@ -1829,100 +1833,112 @@ fn Ctx::paint_doc_block_held(
     glyphs_kept.v = Some(kept_local)
   }
 
-  // 1. Selection highlights (full BiDi spans + cross-block trailing extension + empty-line indicator).
-  match local_sel {
-    Some((a, b, trailing_nl)) => {
-      if base_len == 0 && trailing_nl {
-        self.emit_rect(ux, uy, 6.0, tl.line_h, 2.0, sel_color, 0.0, 0L, alpha)
-      } else {
-        let (x0, l0) = tl.caret(a)
-        let (x1, l1) = tl.caret(b)
-        let sh = tl.shaped
-        for l in l0..=l1 {
-          let ly = uy + l.to_double() * tl.line_h
-          let past = l < l1 || trailing_nl
-          if tl.lv().length() > 0 {
-            let spans = text::visual_selection_spans(sh.starts_all(), sh.adv, tl.xs_all(), tl.lv(), sh.cu_all(), tl.line_start_of(l), tl.line_end_of(l), a, b)
-            let ends = tl.line_w_of(l)
-            let mut idx = 0
-            while idx < spans.length() {
-              let (sx, ex_raw) = spans[idx]
-              let ex = if past && idx == spans.length() - 1 && ex_raw >= ends - 0.01 { ex_raw + 4.0 } else { ex_raw }
-              self.emit_rect(ux + sx, ly, dmax(ex - sx, 2.0), tl.line_h, 2.0, sel_color, 0.0, 0L, alpha)
-              idx = idx + 1
-            }
-            if past && (spans.is_empty() || spans[spans.length() - 1].1 < ends - 0.01) {
-              self.emit_rect(ux + ends, ly, 4.0, tl.line_h, 2.0, sel_color, 0.0, 0L, alpha)
-            }
+  match laid {
+    // In runs: as a node's words in pieces are, what is picked over their grounds and under their words.
+    LaidRuns(r, lay) => {
+      let picked = match local_sel {
+        Some((a, b, trailing_nl)) => if base_len == 0 { [(0.0, 0.0, 6.0, lay.h)] } else { doc_runs_picked(lay, a, b, trailing_nl) }
+        Option::None => []
+      }
+      self.paint_doc_runs(r, lay, ux, uy, ink, picked, sel_color, alpha)
+    }
+    LaidWords(tl) => {
+      // 1. Selection highlights (full BiDi spans + cross-block trailing extension + empty-line indicator).
+      match local_sel {
+        Some((a, b, trailing_nl)) => {
+          if base_len == 0 && trailing_nl {
+            self.emit_rect(ux, uy, 6.0, tl.line_h, 2.0, sel_color, 0.0, 0L, alpha)
           } else {
-            let sx = if l == l0 { x0 } else { 0.0 }
-            let ex = if l == l1 {
-              if trailing_nl { tl.line_w_of(l) + 4.0 } else { x1 }
-            } else {
-              tl.line_w_of(l) + 4.0
+            let (x0, l0) = tl.caret(a)
+            let (x1, l1) = tl.caret(b)
+            let sh = tl.shaped
+            for l in l0..=l1 {
+              let ly = uy + l.to_double() * tl.line_h
+              let past = l < l1 || trailing_nl
+              if tl.lv().length() > 0 {
+                let spans = text::visual_selection_spans(sh.starts_all(), sh.adv, tl.xs_all(), tl.lv(), sh.cu_all(), tl.line_start_of(l), tl.line_end_of(l), a, b)
+                let ends = tl.line_w_of(l)
+                let mut idx = 0
+                while idx < spans.length() {
+                  let (sx, ex_raw) = spans[idx]
+                  let ex = if past && idx == spans.length() - 1 && ex_raw >= ends - 0.01 { ex_raw + 4.0 } else { ex_raw }
+                  self.emit_rect(ux + sx, ly, dmax(ex - sx, 2.0), tl.line_h, 2.0, sel_color, 0.0, 0L, alpha)
+                  idx = idx + 1
+                }
+                if past && (spans.is_empty() || spans[spans.length() - 1].1 < ends - 0.01) {
+                  self.emit_rect(ux + ends, ly, 4.0, tl.line_h, 2.0, sel_color, 0.0, 0L, alpha)
+                }
+              } else {
+                let sx = if l == l0 { x0 } else { 0.0 }
+                let ex = if l == l1 {
+                  if trailing_nl { tl.line_w_of(l) + 4.0 } else { x1 }
+                } else {
+                  tl.line_w_of(l) + 4.0
+                }
+                self.emit_rect(ux + sx, ly, dmax(ex - sx, 2.0), tl.line_h, 2.0, sel_color, 0.0, 0L, alpha)
+              }
             }
-            self.emit_rect(ux + sx, ly, dmax(ex - sx, 2.0), tl.line_h, 2.0, sel_color, 0.0, 0L, alpha)
           }
         }
+        Option::None => ()
       }
-    }
-    Option::None => ()
-  }
 
-  // 2. Placeholder or text + WordsSet grounds/colors/strikethrough.
-  if base_len == 0 && !has_marked && utf16::len(hint) > 0 {
-    if (ph_color & 0xFFL) != 0L {
-      let ph_tl = layout_text(hint, font_size, wt, dmax(w, 1.0), blk.look.wrap, line=line_h, style=style)
-      self.emit_text(ph_tl, ux, uy, ph_color, alpha, mono=style_is_mono(style))
-    }
-  } else {
-    for st_set in shown_sets {
-      if st_set.ground == 0L || st_set.to <= st_set.from {
-        continue
-      }
-      let (x0, l0) = tl.caret(st_set.from)
-      let (x1, l1) = tl.caret(st_set.to)
-      let inset = dmax(0.0, (tl.line_h - font_size * 1.35) / 2.0)
-      for l in l0..=l1 {
-        let sx = if l == l0 { x0 } else if tl.line_end_of(l) > tl.line_start_of(l) { tl.x_at(tl.line_start_of(l)) } else { 0.0 }
-        let ex = if l == l1 { x1 } else { tl.line_w_of(l) }
-        if ex > sx {
-          self.emit_rect(ux + sx, uy + l.to_double() * tl.line_h + inset, ex - sx, tl.line_h - 2.0 * inset, 4.0, st_set.ground, 0.0, 0L, alpha)
+      // 2. Placeholder or text + WordsSet grounds/colors/strikethrough.
+      if base_len == 0 && !has_marked && utf16::len(hint) > 0 {
+        if (ph_color & 0xFFL) != 0L {
+          let ph_tl = layout_text(hint, font_size, wt, dmax(w, 1.0), blk.look.wrap, line=line_h, style=style)
+          self.emit_text(ph_tl, ux, uy, ph_color, alpha, mono=style_is_mono(style))
         }
-      }
-    }
-    let spans = if shown_sets.is_empty() {
-      empty_text_spans
-    } else {
-      let out : Array[(Int, Int, Int64)] = []
-      for st_set in shown_sets {
-        if st_set.color != 0L {
-          out.push((st_set.from, st_set.to, st_set.color))
-        }
-      }
-      out
-    }
-    self.emit_text(tl, ux, uy, ink, alpha, spans=spans, mono=style_is_mono(style), sets=shown_sets)
-    for st_set in shown_sets {
-      let underline = (st_set.style & words_set_underline) != 0
-      if (!st_set.strike && !underline) || st_set.to <= st_set.from {
-        continue
-      }
-      let under_down = if underline && words_cjk(utf16::clamped_view(tl.text(), start=st_set.from, end=st_set.to)) { font_size * 0.18 } else { font_size * 0.12 }
-      let sc = self.scale
-      let t = dmax(1.0, (font_size / 15.0 * sc).round() / sc)
-      let (x0, l0) = tl.caret(st_set.from)
-      let (x1, l1) = tl.caret(st_set.to)
-      for l in l0..=l1 {
-        let sx = if l == l0 { x0 } else if tl.line_end_of(l) > tl.line_start_of(l) { tl.x_at(tl.line_start_of(l)) } else { 0.0 }
-        let ex = if l == l1 { x1 } else { tl.line_w_of(l) }
-        if ex > sx {
-          let base = uy + l.to_double() * tl.line_h + tl.ascent
-          if st_set.strike {
-            self.emit_rect(ux + sx, glyph_y(base - font_size * 0.27 - t / 2.0, sc), ex - sx, t, 0.0, if st_set.color != 0L { st_set.color } else { ink }, 0.0, 0L, alpha)
+      } else {
+        for st_set in shown_sets {
+          if st_set.ground == 0L || st_set.to <= st_set.from {
+            continue
           }
-          if underline {
-            self.emit_rect(ux + sx, glyph_y(base + under_down, sc), ex - sx, t, 0.0, if st_set.color != 0L { st_set.color } else { ink }, 0.0, 0L, alpha)
+          let (x0, l0) = tl.caret(st_set.from)
+          let (x1, l1) = tl.caret(st_set.to)
+          let inset = dmax(0.0, (tl.line_h - font_size * 1.35) / 2.0)
+          for l in l0..=l1 {
+            let sx = if l == l0 { x0 } else if tl.line_end_of(l) > tl.line_start_of(l) { tl.x_at(tl.line_start_of(l)) } else { 0.0 }
+            let ex = if l == l1 { x1 } else { tl.line_w_of(l) }
+            if ex > sx {
+              self.emit_rect(ux + sx, uy + l.to_double() * tl.line_h + inset, ex - sx, tl.line_h - 2.0 * inset, 4.0, st_set.ground, 0.0, 0L, alpha)
+            }
+          }
+        }
+        let spans = if shown_sets.is_empty() {
+          empty_text_spans
+        } else {
+          let out : Array[(Int, Int, Int64)] = []
+          for st_set in shown_sets {
+            if st_set.color != 0L {
+              out.push((st_set.from, st_set.to, st_set.color))
+            }
+          }
+          out
+        }
+        self.emit_text(tl, ux, uy, ink, alpha, spans=spans, mono=style_is_mono(style), sets=shown_sets)
+        for st_set in shown_sets {
+          let underline = (st_set.style & words_set_underline) != 0
+          if (!st_set.strike && !underline) || st_set.to <= st_set.from {
+            continue
+          }
+          let under_down = if underline && words_cjk(utf16::clamped_view(tl.text(), start=st_set.from, end=st_set.to)) { font_size * 0.18 } else { font_size * 0.12 }
+          let sc = self.scale
+          let t = dmax(1.0, (font_size / 15.0 * sc).round() / sc)
+          let (x0, l0) = tl.caret(st_set.from)
+          let (x1, l1) = tl.caret(st_set.to)
+          for l in l0..=l1 {
+            let sx = if l == l0 { x0 } else if tl.line_end_of(l) > tl.line_start_of(l) { tl.x_at(tl.line_start_of(l)) } else { 0.0 }
+            let ex = if l == l1 { x1 } else { tl.line_w_of(l) }
+            if ex > sx {
+              let base = uy + l.to_double() * tl.line_h + tl.ascent
+              if st_set.strike {
+                self.emit_rect(ux + sx, glyph_y(base - font_size * 0.27 - t / 2.0, sc), ex - sx, t, 0.0, if st_set.color != 0L { st_set.color } else { ink }, 0.0, 0L, alpha)
+              }
+              if underline {
+                self.emit_rect(ux + sx, glyph_y(base + under_down, sc), ex - sx, t, 0.0, if st_set.color != 0L { st_set.color } else { ink }, 0.0, 0L, alpha)
+              }
+            }
           }
         }
       }
@@ -1931,12 +1947,17 @@ fn Ctx::paint_doc_block_held(
 
   // 3. IME composition underline.
   if has_marked {
-    let (x0, l0) = tl.caret(focus_off)
-    let (x1, l1) = tl.caret(focus_off + ml)
-    for l in l0..=l1 {
-      let sx = if l == l0 { x0 } else { 0.0 }
-      let ex = if l == l1 { x1 } else { tl.line_w_of(l) }
-      self.emit_rect(ux + sx, uy + (l + 1).to_double() * tl.line_h - 3.0, dmax(ex - sx, 1.0), 1.5, 0.0, ink, 0.0, 0L, alpha)
+    let from = laid.caret(focus_off)
+    let to = laid.caret(focus_off + ml)
+    for l in from.line..=to.line {
+      let sx = if l == from.line { from.x } else { 0.0 }
+      let (ex, foot) = if l == to.line {
+        (to.x, to.y + to.h)
+      } else {
+        let (top, high) = laid.line_box(l)
+        (laid.line_w(l), top + high)
+      }
+      self.emit_rect(ux + sx, uy + foot - 3.0, dmax(ex - sx, 1.0), 1.5, 0.0, ink, 0.0, 0L, alpha)
     }
   }
 
@@ -1950,15 +1971,15 @@ fn Ctx::paint_doc_block_held(
       self.wake_at_time(ds.blink0 + caret_blinks_for_ms, later=true)
     }
     let caret_off = focus_off + (if has_marked { ds.marked_caret } else { 0 })
-    let (cx, cl) = tl.caret(caret_off)
-    let cy = uy + cl.to_double() * tl.line_h
-    ds.last_ime_x = ux + cx
+    let at = laid.caret(caret_off)
+    let cy = uy + at.y
+    ds.last_ime_x = ux + at.x
     ds.last_ime_y = cy
-    ds.last_ime_h = tl.line_h
-    let px_x = on_pixels(ux + cx, self.scale)
+    ds.last_ime_h = at.h
+    let px_x = on_pixels(ux + at.x, self.scale)
     let px_w = on_pixels(caret_w, self.scale)
     let c0 = self.ninst
-    self.emit_rect(px_x, cy, px_w, tl.line_h, px_w / 2.0, caret_color, 0.0, 0L, alpha)
+    self.emit_rect(px_x, cy, px_w, at.h, px_w / 2.0, caret_color, 0.0, 0L, alpha)
     if !resting {
       self.blink_look(c0, ds.blink0, caret_blink(), loc="caret")
     }
@@ -1992,6 +2013,7 @@ fn Ctx::paint_doc_block_held(
       text: base_text,
       hint,
       sets_hash,
+      block_runs: if base_runs.is_empty() { base_runs } else { base_runs.copy() },
       w,
       h,
       font_size,
@@ -2019,29 +2041,30 @@ fn Ctx::paint_doc_block_held(
   // 5. Touch handles painted unclipped over everything (`paint_top`, matching `editor.pion:1875-1945`).
   if focused && doc_touch_mode() && ml == 0 {
     if has_caret && ds.touch_caret_handle && field_touch_feel() && base_len > 0 {
-      let (cx, cl) = tl.caret(focus_off)
-      let cy = uy + cl.to_double() * tl.line_h
-      let px_x = on_pixels(ux + cx, self.scale)
+      let at = laid.caret(focus_off)
+      let px_x = on_pixels(ux + at.x, self.scale)
       let px_w = on_pixels(caret_w, self.scale)
       let hx = x + (px_x + px_w / 2.0 - ux) * s
-      let hy = y + (cy + tl.line_h - uy) * s
-      self.emit_doc_caret_handle(ds, hx, hy, tl.line_h * s, caret_color, alpha, ck)
+      let hy = y + (at.y + at.h) * s
+      self.emit_doc_caret_handle(ds, hx, hy, at.h * s, caret_color, alpha, ck)
     }
     match sel_bounds {
       Some((lo, hi)) => {
         if lo.block == blk.key {
-          let (ax, al) = tl.caret(doc_clamp_int(lo.offset, 0, base_len))
-          let a_top = y + (al.to_double() * tl.line_h) * s
-          let a_bot = a_top + tl.line_h * s
-          let hx = x + ax * s
-          self.emit_doc_sel_handle(ds, true, hx, a_top, a_bot, tl.line_h * s, caret_color, alpha, ck)
+          // (as high as what is picked beside it: its line)
+          let at = laid.caret(doc_clamp_int(lo.offset, 0, base_len))
+          let (top, high) = laid.line_box(at.line)
+          let a_top = y + top * s
+          let hx = x + at.x * s
+          self.emit_doc_sel_handle(ds, true, hx, a_top, a_top + high * s, high * s, caret_color, alpha, ck)
         }
         if hi.block == blk.key {
-          let (bx, bl) = tl.caret(doc_clamp_int(hi.offset, 0, base_len))
-          let b_top = y + (bl.to_double() * tl.line_h) * s
-          let b_bot = b_top + tl.line_h * s
-          let hx = x + bx * s
-          self.emit_doc_sel_handle(ds, false, hx, b_top, b_bot, tl.line_h * s, caret_color, alpha, ck)
+          // (as high as what is picked beside it: its line)
+          let at = laid.caret(doc_clamp_int(hi.offset, 0, base_len))
+          let (top, high) = laid.line_box(at.line)
+          let b_top = y + top * s
+          let hx = x + at.x * s
+          self.emit_doc_sel_handle(ds, false, hx, b_top, b_top + high * s, high * s, caret_color, alpha, ck)
         }
       }
       Option::None => ()
@@ -2452,8 +2475,8 @@ fn doc_pos_screen_center(ds : DocSurface, pos : DocPos) -> Option[(Double, Doubl
       let tl = doc_block_ensure_tl(blk, bw / sc)
       let base_len = utf16::len((ds.model.block_text)(pos.block))
       let off = doc_clamp_int(pos.offset, 0, base_len)
-      let (cx, cl) = tl.caret(off)
-      Some((bx + cx * sc, by + (cl.to_double() + 0.5) * tl.line_h * sc))
+      let at = tl.caret(off)
+      Some((bx + at.x * sc, by + (at.y + at.h / 2.0) * sc))
     }
     Option::None =>
     match ds.mounted_atoms.get(pos.block) {
@@ -2497,8 +2520,9 @@ fn doc_surface_menu_rect(ds : DocSurface) -> Option[(Double, Double, Double, Dou
         let tl = doc_block_ensure_tl(blk, bw / sc)
         let base_len = utf16::len((ds.model.block_text)(pos.block))
         let off = doc_clamp_int(pos.offset, 0, base_len)
-        let (cx, cl) = tl.caret(off)
-        Some((bx + cx * sc, by + cl.to_double() * tl.line_h * sc, dmax(bw, caret_w), tl.line_h * sc))
+        let at = tl.caret(off)
+        let (top, high) = tl.line_box(at.line)
+        Some((bx + at.x * sc, by + top * sc, dmax(bw, caret_w), high * sc))
       }
       Option::None =>
       match ds.mounted_atoms.get(pos.block) {
@@ -3498,7 +3522,7 @@ fn doc_move_horizontal(ds : DocSurface, dir : Int, word : Bool, line_end : Bool,
       Some(blk) =>
       match blk.tl {
         Some(tl) => {
-          let (eoff, _) = tl.line_end_at(off, Next, dir)
+          let eoff = tl.line_end_at(off, dir)
           next_pos = DocPos::new(cur.focus.block, doc_clamp_int(eoff, 0, n))
         }
         Option::None => next_pos = DocPos::new(cur.focus.block, if dir < 0 { 0 } else { n })
@@ -3578,14 +3602,14 @@ fn doc_move_vertical(ds : DocSurface, dir : Int, doc_end : Bool, ext : Bool) -> 
       let tl = doc_block_ensure_tl(blk, box_w)
       let base_len = utf16::len((ds.model.block_text)(cur.focus.block))
       let off = doc_clamp_int(cur.focus.offset, 0, base_len)
-      let (cx, cl) = tl.caret(off)
+      let at = tl.caret(off)
       if px < 0.0 {
-        px = box_x + cx
+        px = box_x + at.x
         ds.pref_x = px
       }
-      let target_line = cl + dir
+      let target_line = at.line + dir
       if target_line >= 0 && target_line < tl.line_count() {
-        let (noff, _) = tl.offset_on(px - box_x, target_line)
+        let noff = tl.offset_on(px - box_x, target_line)
         let dest = DocPos::new(cur.focus.block, doc_clamp_int(noff, 0, base_len))
         let next_sel = if ext { DocSelection::range(cur.anchor, dest) } else { DocSelection::caret(dest.block, dest.offset) }
         (ds.model.on_select)(next_sel)
@@ -3620,7 +3644,7 @@ fn doc_move_vertical(ds : DocSurface, dir : Int, doc_end : Bool, ext : Bool) -> 
       let tlen = utf16::len((ds.model.block_text)(tk))
       let target_line = if dir < 0 { imax(0, tl.line_count() - 1) } else { 0 }
       let local_x = if px >= 0.0 { px - tbox_x } else { 0.0 }
-      let (noff, _) = tl.offset_on(local_x, target_line)
+      let noff = tl.offset_on(local_x, target_line)
       DocPos::new(tk, doc_clamp_int(noff, 0, tlen))
     }
     Option::None =>
