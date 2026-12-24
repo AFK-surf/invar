@@ -5328,6 +5328,22 @@ jobs:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
+      - name: Read Chrome into memory for the Web checks (background)
+        # A fresh runner reads about 300 MB from a slow disk before Chrome's first WebGPU frame, 7 of its 8 s. Read while
+        # the steps below run, that is time nothing waits for. Only a help: it never fails the job, and says what it did.
+        if: needs.linux-gate.outputs.static_web_js != 'false'
+        run: |
+          nohup bash -c '
+            t0=$(date +%s%N); n=0; bytes=0; missing=""
+            dir="$(dirname "$(readlink -f "$(command -v google-chrome)")")"
+            for f in chrome icudtl.dat v8_context_snapshot.bin resources.pak chrome_100_percent.pak locales/en-US.pak \
+                     libvulkan.so.1 libvk_swiftshader.so vk_swiftshader_icd.json; do
+              if cat "$dir/$f" > /dev/null; then n=$((n + 1)); bytes=$((bytes + $(stat -c %s "$dir/$f"))); else missing="$missing $f"; fi
+            done 2> /dev/null
+            echo "Chrome pre-read: $n files, $((bytes / 1000000))MB in $(( ($(date +%s%N) - t0) / 1000000 ))ms from $dir${missing:+; not read:$missing}" > "$RUNNER_TEMP/chrome-preread.part"
+            mv "$RUNNER_TEMP/chrome-preread.part" "$RUNNER_TEMP/chrome-preread.txt"
+          ' > /dev/null 2>&1 < /dev/null &
+
       - name: Sample CPU use for the timing report
         run: |
           rm -f "$RUNNER_TEMP/cpu-sampler.pid"
@@ -5404,24 +5420,41 @@ jobs:
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
           progress "start parallel checks (linux-static-js-java: web_js=$STATIC_WEB_JS android_java=$STATIC_ANDROID_JAVA)"
+          PID_GPU3D=""
           PID_WEB_JS=""
           PID_ANDROID_JAVA=""
           PID_ANDROID_STATIC=""
 
           if [ "$STATIC_WEB_JS" = "true" ]; then
+            # gpu3d-web starts alone: its first WebGPU frame waits for two pipelines SwiftShader compiles on the CPU, and
+            # beside everything below they once took 51 s, past the 45 s after which the host goes to WebGL2. The rest
+            # starts when that frame is done, when gpu3d-web ends (its trap writes the file), or after 15 s.
+            GPU3D_WARM="$RUNNER_TEMP/gpu3d-warm"
+            rm -f "$GPU3D_WARM"
+            WARM_T0=${EPOCHREALTIME/./}
+            (
+              set -euo pipefail
+              SECONDS=0; trap 'rc=$?; [ -e "$GPU3D_WARM" ] || echo "gpu3d-web ended (rc=$rc)" > "$GPU3D_WARM" || true; echo "gpu3d-web ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done gpu3d-web (${SECONDS}s, rc=$rc)"' EXIT
+              GPU3D_WARM_FILE="$GPU3D_WARM" WEB_SHADER_TIMEOUT_MS=120000 node scripts/test-host-gpu3d-web.mjs
+            ) > "${{ runner.temp }}/ci-logs/gpu3d-web.log" 2>&1 &
+            PID_GPU3D=$!
+            while [ ! -e "$GPU3D_WARM" ] && [ $(( ${EPOCHREALTIME/./} - WARM_T0 )) -lt 15000000 ]; do sleep 0.1; done
+            WARM_MS=$(( (${EPOCHREALTIME/./} - WARM_T0) / 1000 ))
+            if [ -e "$GPU3D_WARM" ]; then
+              progress "gpu3d-web warm-up over after ${WARM_MS}ms: $(cat "$GPU3D_WARM")"
+            else
+              progress "gpu3d-web warm-up not done within 15s (${WARM_MS}ms so far): starting the rest anyway"
+            fi
+            progress "$(cat "$RUNNER_TEMP/chrome-preread.txt" 2>/dev/null || echo "Chrome pre-read: not done yet")"
+            echo "gpu3d-warm-wait $(( WARM_MS / 1000 ))s ${WARM_MS}ms" >> "$RUNNER_TEMP/timings.txt"
+
             (
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; echo "web-js ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-js (${SECONDS}s, rc=$rc)"' EXIT
               PIDS=()
-              # Start check-web-shaders and gpu3d Web E2E at t=0 so SwiftShader tests overlap with
-              # the Node test queue (including the fallback test) under xargs -P 2 on 4 vCPU runners.
+              # check-web-shaders and the rest of gpu3d Web E2E overlap with the Node test queue
+              # (including the fallback test) under xargs -P 2 on 4 vCPU runners.
               WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
-              (
-                set -euo pipefail
-                SECONDS=0; trap 'rc=$?; echo "gpu3d-web ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done gpu3d-web (${SECONDS}s, rc=$rc)"' EXIT
-                WEB_SHADER_TIMEOUT_MS=120000 node scripts/test-host-gpu3d-web.mjs
-              ) > "${{ runner.temp }}/ci-logs/gpu3d-web.log" 2>&1 &
-              PIDS+=($!)
               WJ_FAIL=0
               # Every script still runs even after one fails; any failure fails the lane.
               printf '%s\n' \
@@ -5456,10 +5489,6 @@ jobs:
                 scripts/test-host-webgpu-fallback.mjs \
                 | xargs -P 2 -I{} sh -c 'node "$1" || { echo "FAILED: $1" >&2; exit 1; }' _ {} || WJ_FAIL=1
               for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
-              if [ -f "${{ runner.temp }}/ci-logs/gpu3d-web.log" ]; then
-                echo "=== gpu3d Web E2E ==="
-                cat "${{ runner.temp }}/ci-logs/gpu3d-web.log"
-              fi
               exit "$WJ_FAIL"
             ) > "${{ runner.temp }}/ci-logs/web-js.log" 2>&1 &
             PID_WEB_JS=$!
@@ -5577,6 +5606,9 @@ jobs:
           fi
 
           FAIL=0
+          if [ -n "$PID_GPU3D" ]; then
+            wait "$PID_GPU3D" || { echo "::error::gpu3d Web E2E failed"; FAIL=1; }
+          fi
           if [ -n "$PID_WEB_JS" ]; then
             wait "$PID_WEB_JS" || { echo "::error::Web/JS checks failed"; FAIL=1; }
           fi
@@ -5598,6 +5630,10 @@ jobs:
           if [ -n "$PID_WEB_JS" ]; then
             echo "=== Web & JS checks ==="
             cat "${{ runner.temp }}/ci-logs/web-js.log"
+          fi
+          if [ -n "$PID_GPU3D" ]; then
+            echo "=== gpu3d Web E2E ==="
+            cat "${{ runner.temp }}/ci-logs/gpu3d-web.log"
           fi
           exec 3>&-
           exit "$FAIL"
