@@ -462,9 +462,12 @@ pub fn install() -> Unit {
     gpu3d_pass_run,
     gpu3d_reset,
     pipelines_create=Some(gpu3d_pipelines_create),
+    pipeline_status=Some(gpu3d_pipeline_status),
     texture_create=Some(gpu3d_texture_create),
     texture_destroy=Some(gpu3d_texture_destroy),
     backend_name=Some(gpu3d_backend_name),
+    last_error=Some(gpu3d_last_error),
+    take_failures=Some(gpu3d_take_failures),
   )
   hostapi::set_mic_hooks(mic_start, mic_stop, mic_poll)
   hostapi::set_mic_pcm_hook(mic_read_pcm)

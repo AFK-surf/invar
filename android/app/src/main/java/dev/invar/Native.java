@@ -29,6 +29,12 @@ public final class Native {
     static native void redraw(int viewGen);
     /** The frame the app made handed over (its thread, under MBView's lock): whether it made one. */
     static native boolean publish();
+    /** Whether the last published frame carried at least one queued 3D operation (under MBView's lock). */
+    static native boolean lastPublishedHad3d();
+    /** Current GL context generation for the queued layer/3D ops (GL thread, after contextMade). */
+    static native long glCtxGen();
+    /** Advances the logic thread's stamped context generation after resetting old-context handles. */
+    static native void appCtxGen(long gen);
     /**
      * Whether the frame the app made shows nothing new (its thread, under MBView's lock: frame_mail.h fm_quiet): said to
      * differ nowhere, as the one handed over before, nothing waiting, the surface showing the frame kept whole, no
@@ -155,7 +161,8 @@ public final class Native {
     static final int OUTSIDE_IMAGE = 1, OUTSIDE_VIEW = 2, OUTSIDE_PICK = 3, OUTSIDE_GALLERY = 4, OUTSIDE_MARKS = 5,
             OUTSIDE_GRAB = 6, OUTSIDE_UPDATE = 7, OUTSIDE_CLIP = 9, OUTSIDE_NATIVE = 10, OUTSIDE_POSTED = 11,
             OUTSIDE_STREAMED = 12, OUTSIDE_STOOD = 13, OUTSIDE_AUTOFILL = 16, OUTSIDE_SPACE = 18,
-            OUTSIDE_KEY_UP = 19, OUTSIDE_MIC = 20, OUTSIDE_TILT = 21;
+            OUTSIDE_KEY_UP = 19, OUTSIDE_MIC = 20, OUTSIDE_TILT = 21, OUTSIDE_LAYER_LOST = 27,
+            OUTSIDE_GPU3D_FAILED = 30;
 
     /** Feeds captured mono PCM-16 samples into the native microphone DSP snapshot for session `gen`. */
     static native void micPcm(short[] samples, int count, int sampleRate, int gen);

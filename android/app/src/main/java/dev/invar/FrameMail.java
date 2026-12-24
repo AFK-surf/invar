@@ -31,6 +31,9 @@ final class FrameMail<G> {
         /** The frame made handed over (Native.publish): whether there was one. */
         boolean publish();
 
+        /** Whether the most recent successful {@link #publish()} carried at least one 3D op. */
+        default boolean lastPublishedHad3d() { return false; }
+
         /**
          * Whether the frame made shows nothing new (Native.quiet, a latency run, a picture asked of it or a shot never):
          * said to differ nowhere, nothing waiting, the surface showing the frame kept whole.
@@ -89,6 +92,8 @@ final class FrameMail<G> {
         boolean afterQuiet;
         /** Done once it is drawn: what the frames it took the place of on the screen no longer use. */
         final ArrayList<Runnable> retire = new ArrayList<>();
+        /** Set when taking this frame cleared a paused 3D backlog so the logic thread should wake. */
+        boolean wakeForBacklog;
     }
 
     /**
@@ -181,6 +186,10 @@ final class FrameMail<G> {
     private int dropped;
     /** Set while the view is pausing or its surface is being destroyed so awaitFresh never blocks onPause/surfaceDestroyed. */
     private boolean waitCancelled;
+    /** Max published frames carrying 3D work waiting for GL take() before pausing new app frames. */
+    static final int MAX_PENDING_3D_FRAMES = 2;
+    private int pending3dFrames;
+    private boolean backlogWakePending;
 
     // ---- the app's thread ----
 
@@ -261,6 +270,7 @@ final class FrameMail<G> {
             return false;
         }
         if (!f.publish()) return false;
+        if (f.lastPublishedHad3d()) pending3dFrames++;
         int lat = f.built();
         // (the frame waiting, never drawn: its place taken by this one)
         if (pendingSeq >= 0) dropped++;
@@ -355,6 +365,8 @@ final class FrameMail<G> {
         pendingAfterQuiet = quietSince = false;
         redrawOwed = false;
         redrawPaced = false;
+        pending3dFrames = 0;
+        backlogWakePending = false;
         return ++contextGen;
     }
 
@@ -385,6 +397,32 @@ final class FrameMail<G> {
         }
     }
 
+    /**
+     * Checks whether the 3D frame backlog reached {@link #MAX_PENDING_3D_FRAMES} and arms
+     * {@code backlogWakePending} atomically under {@code this} lock so GL {@link #take()} cannot
+     * drain between the check and the arm (zero lost wakeups). Never blocks the logic thread.
+     */
+    synchronized boolean pauseIf3dBacklogFull() {
+        if (pending3dFrames >= MAX_PENDING_3D_FRAMES) {
+            backlogWakePending = true;
+            return true;
+        }
+        backlogWakePending = false;
+        return false;
+    }
+
+    /** Clears 3D backlog after a full drain (e.g. glSync) and reports whether logic should wake. */
+    synchronized boolean clear3dBacklog() {
+        pending3dFrames = 0;
+        boolean wake = backlogWakePending;
+        backlogWakePending = false;
+        return wake;
+    }
+
+    synchronized int pending3dFrames() {
+        return pending3dFrames;
+    }
+
     /** The frame to draw (GL thread): the one pending taken, else the frame kept, and what is let go once it is drawn. */
     synchronized Taken<G> take() {
         Taken<G> t = new Taken<>();
@@ -406,6 +444,11 @@ final class FrameMail<G> {
             t.afterQuiet = pendingAfterQuiet;
             pendingAfterQuiet = false;
             redrawPaced = false;
+            pending3dFrames = 0;
+            if (backlogWakePending) {
+                backlogWakePending = false;
+                t.wakeForBacklog = true;
+            }
         }
         t.redraw = redrawOwed;
         redrawOwed = false;
@@ -441,12 +484,12 @@ final class FrameMail<G> {
      */
     synchronized Taken<G> takeForSync() {
         Taken<G> t = new Taken<>();
+        t.glyphs = pendingGlyphs;
+        pendingGlyphs = new ArrayList<>();
         t.took = pendingSeq >= 0 && f.take(false);
         if (!t.took) return t;
         t.seq = pendingSeq;
         pendingSeq = -1;
-        t.glyphs = pendingGlyphs;
-        pendingGlyphs = new ArrayList<>();
         t.lat = pendingLat;
         pendingLat = -1;
         redrawOwed = true;

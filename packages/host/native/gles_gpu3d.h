@@ -16,6 +16,7 @@ static pthread_mutex_t gl3d_pending_mu = PTHREAD_MUTEX_INITIALIZER;
 #define GL3D_PEND_LOCK() ((void)0)
 #define GL3D_PEND_UNLOCK() ((void)0)
 #endif
+static _Thread_local int32_t gl3d_last_err;
 
 static void gl3d_rows(MBOffLayer *l, int top) {
   if (l->top_down == top) return;
@@ -333,6 +334,21 @@ typedef struct {
 } GL3DRequest;
 
 static const mb_gpu3d_host_api *gl3d_api;
+static const mb_gpu3d_host_api *gl3d_api_load(void) {
+#ifdef MB_GL3D_SYNC
+  return __atomic_load_n(&gl3d_api, __ATOMIC_ACQUIRE);
+#else
+  return gl3d_api;
+#endif
+}
+
+static void gl3d_api_store(const mb_gpu3d_host_api *api) {
+#ifdef MB_GL3D_SYNC
+  __atomic_store_n(&gl3d_api, api, __ATOMIC_RELEASE);
+#else
+  gl3d_api = api;
+#endif
+}
 static struct GL3DDrop { GL3DOp op; int id; } *gl3d_pending;
 static size_t gl3d_n_pending;
 static int gl3d_pending_reset;
@@ -406,8 +422,9 @@ static int gl3d_run(const GL3DRequest *a) {
     return 1;
   }
   if (!gl3d.dev) {
-    if (!gl3d_api || !mb_gpu3d_exec_init(&gl3d, gl3d_api, MB_GPU3D_HOST_GLES3, eglGetCurrentDisplay(),
-                                        ctx, MB_GPU3D_FMT_RGBA8_UNORM, MB_LAYER_TEX)) return 0;
+    const mb_gpu3d_host_api *api = gl3d_api_load();
+    if (!api || !mb_gpu3d_exec_init(&gl3d, api, MB_GPU3D_HOST_GLES3, eglGetCurrentDisplay(),
+                                    ctx, MB_GPU3D_FMT_RGBA8_UNORM, MB_LAYER_TEX)) return 0;
     gl3d_context = ctx;
   }
   switch (a->op) {
@@ -442,21 +459,58 @@ static int gl3d_run(const GL3DRequest *a) {
   }
 }
 
+static int gl3d_op_is_async(GL3DOp op) {
+  return op >= G3_BUFFER && op != G3_COUNTS && op != G3_MEMORY;
+}
+
 static int gl3d_call(GL3DRequest a) {
-  if (!gl3d_api && a.op != G3_RESET) return 0;
+  if (!gl3d_api_load() && a.op != G3_RESET) {
+    gl3d_last_err = 2;
+    return 0;
+  }
 #ifdef MB_GL3D_SYNC
-  return MB_GL3D_SYNC(12, 0, &a, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+#ifdef MB_GL3D_ASYNC
+  if (gl3d_op_is_async(a.op) && !MB_GL3D_IS_ONE_THREAD()) {
+    int32_t ok = MB_GL3D_ASYNC_SUBMIT(&a, &gl3d_last_err);
+    if (ok || gl3d_last_err != -1) return ok;
+    // Oversized create/update (> MB_LAYER_OP_MAX_SINGLE_BYTES): fall back to gl_sync, which
+    // drains the async queue first so FIFO order is preserved.
+    int sync_ok = MB_GL3D_SYNC(12, 0, &a, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+    gl3d_last_err = sync_ok ? 0 : 2;
+    if (sync_ok && (a.op == G3_PIPE || a.op == G3_BATCH)) {
+      MB_GL3D_ASYNC_MARK_PIPES_READY(&a);
+    }
+    return sync_ok;
+  }
+#endif
+  int ok = MB_GL3D_SYNC(12, 0, &a, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL);
+  gl3d_last_err = ok ? 0 : (a.op == G3_CAPS ? 3 : 2);
+  return ok;
 #else
 #ifdef MB_GL3D_IMAGES
-  if (!render_current() || !canvas_ctx) return 0;
+  if (!render_current() || !canvas_ctx) {
+    gl3d_last_err = 3;
+    return 0;
+  }
 #endif
-  return gl3d_run(&a);
+  int ok = gl3d_run(&a);
+  gl3d_last_err = ok ? 0 : 2;
+  return ok;
 #endif
 }
 
 static void gl3d_release(GL3DOp op, int id) {
+  if (!gl3d_api_load()) return;
+#ifdef MB_GL3D_ASYNC
+  if (!MB_GL3D_IS_ONE_THREAD()) {
+    int32_t err = 0;
+    GL3DRequest req = {.op=op, .id=id};
+    (void)MB_GL3D_ASYNC_SUBMIT(&req, &err);
+    return;
+  }
+#endif
   if (op == G3_RESET) GL3D_CLEAR_CAPS();
-  if (!gl3d_api || gl3d_call((GL3DRequest){.op=op, .id=id})) return;
+  if (gl3d_call((GL3DRequest){.op=op, .id=id})) return;
 #ifdef MB_GL3D_LAST_STARTED
   // If the drop already began running on the GL thread before abort, do not enqueue it a second time.
   if (MB_GL3D_LAST_STARTED()) return;
@@ -481,11 +535,30 @@ static void gl3d_release(GL3DOp op, int id) {
   GL3D_PEND_UNLOCK();
 }
 
+#ifdef MB_GL3D_SYNC
+// Populates gl3d_cached_caps on the GL thread (surfaceCreated) so creates while paused or right
+// after a context rebuild do not stall on a synchronous G3_CAPS round-trip.
+static void gl3d_cache_caps_if_ready(void) {
+  const mb_gpu3d_host_api *api = gl3d_api_load();
+  if (!api) return;
+  EGLContext ctx = eglGetCurrentContext();
+  if (!ctx) return;
+  if (gl3d.dev && ctx != gl3d_context) gl3d_lost();
+  if (!gl3d.dev) {
+    if (!mb_gpu3d_exec_init(&gl3d, api, MB_GPU3D_HOST_GLES3, eglGetCurrentDisplay(),
+                            ctx, MB_GPU3D_FMT_RGBA8_UNORM, MB_LAYER_TEX)) return;
+    gl3d_context = ctx;
+  }
+  atomic_store(&gl3d_cached_caps, mb_gpu3d_exec_caps_bits(&gl3d));
+}
+#endif
+
 int32_t mb_host_gpu3d_set_api(const void *api) {
+  const mb_gpu3d_host_api *cur = gl3d_api_load();
   if (!api) gl3d_release(G3_RESET, 0);
-  else if ((gl3d_api && gl3d_api != api) || !mb_gpu3d_api_valid(api)) return 0;
+  else if ((cur && cur != api) || !mb_gpu3d_api_valid(api)) return 0;
   GL3D_CLEAR_CAPS();
-  gl3d_api = api;
+  gl3d_api_store(api);
   return 1;
 }
 int32_t mb_host_gpu3d_caps(void) {
@@ -535,3 +608,20 @@ void mb_host_gpu3d_live_counts(int32_t *out) {
 }
 void mb_host_gpu3d_set_timing(int32_t on) { (void)on; }
 void mb_host_gpu3d_last_timing(double *out) { if (out) out[0] = out[1] = 0; }
+int32_t mb_host_gpu3d_last_error(void) { return gl3d_last_err; }
+int32_t mb_host_gpu3d_take_failures(int32_t *out_pairs, int32_t max_pairs) {
+#ifdef MB_GL3D_ASYNC
+  return MB_GL3D_ASYNC_TAKE_FAILS(out_pairs, max_pairs);
+#else
+  (void)out_pairs;
+  (void)max_pairs;
+  return 0;
+#endif
+}
+int32_t mb_host_gpu3d_pipeline_status(int32_t id) {
+#ifdef MB_GL3D_ASYNC
+  if (!MB_GL3D_IS_ONE_THREAD()) return MB_GL3D_ASYNC_PIPE_STATUS(id);
+#endif
+  (void)id;
+  return 1;
+}

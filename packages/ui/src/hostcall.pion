@@ -1523,6 +1523,10 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     a11y_now(id) |> ignore
     return
   }
+  if kind == hostapi::outside_gpu3d_failed {
+    gpu3d_on_failures()
+    return
+  }
   if kind == hostapi::outside_layer_import {
     shader_on_layer_import(id, state)
     return

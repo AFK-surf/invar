@@ -246,6 +246,9 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (!ONE && !imageUploads.isEmpty()) {
             requestUploadDrain();
         }
+        if (!ONE && mail.pending()) {
+            requestRender();
+        }
         wantFrame();
     }
 
@@ -307,6 +310,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** The frame waiting, the GL thread's queue and what is let go once no frame on the screen uses it (FrameMail). */
     private static final FrameMail<MBText.Placed> mail = new FrameMail<>(new FrameMail.Frames<MBText.Placed>() {
         @Override public boolean publish() { return Native.publish(); }
+
+        @Override public boolean lastPublishedHad3d() { return Native.lastPublishedHad3d(); }
 
         @Override public boolean quiet() {
             return Native.quiet() && !Latency.running() && !MBText.frameAsked() && Host.shotAt < 0;
@@ -546,6 +551,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // (the frame waiting let go: its glyphs are in the old atlas; so are those of any the app hands over till it is
         // told, FrameMail)
         long gen = mail.contextMade();
+        long cgen = Native.glCtxGen();
         logic.post(() -> {
             MBText.reset();
             if (lost) {
@@ -553,6 +559,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 // (decoded again after the told are cleared: an upload's telling can only come after, on this thread)
                 Images.reload();
             }
+            Native.appCtxGen(cgen);
             mail.contextTold(gen);
             pacer.appWanted.set(true);
             wantFrame();
@@ -851,6 +858,10 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private void frameOnApp() {
         making.set(false);
         if (Host.view != this || paused) return;
+        if (mail.pauseIf3dBacklogFull()) {
+            if (!paused && glAlive) requestRender();
+            return;
+        }
         FramePacer.Taken tk = pacer.takeRender();
         boolean app = tk.app, pictured = tk.pictured;
         if (!app && !pictured) return;
@@ -1230,6 +1241,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         long cpu0 = android.os.Debug.threadCpuTimeNanos();
         boolean pacedAtStart = pacer.isPacedActive();
         FrameMail.Taken<MBText.Placed> t = mail.take();
+        if (t.wakeForBacklog) wantFrame();
         boolean framePaced = FramePacer.isPacedTiming(
                 (t.took || t.redraw) ? t.paced : pacedAtStart, pacer.framePeriod, pacer.topRate);
         // what the app asked of the context before this frame: done first (a stream's frame latched, a texture made)
@@ -1373,10 +1385,11 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                         Latency.frameEnds(t.lat);
                     }
                     mail.runForRead(t);
-                    MBText.upload(t.took ? t.glyphs : mail.takeGlyphs());
+                    MBText.upload(t.glyphs);
                     imageUploads.drainAll(MBView::logGlTaskError);
                     ranNative.set(true);
                     Native.glSyncRun(job);
+                    if (mail.clear3dBacklog()) v.wantFrame();
                     return true;
                 },
                 releaseSkip,

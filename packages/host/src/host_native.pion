@@ -299,8 +299,11 @@ extern "C" fn c_gpu3d_sampler_destroy(id : Int) -> Unit = "mb_host_gpu3d_sampler
 extern "C" fn c_gpu3d_pipeline_create(id : Int, desc : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pipeline_create"
 extern "C" fn c_gpu3d_pipelines_create(ids : Ptr, count : Int, frame : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pipelines_create"
 extern "C" fn c_gpu3d_pipeline_destroy(id : Int) -> Unit = "mb_host_gpu3d_pipeline_destroy"
+extern "C" fn c_gpu3d_pipeline_status(id : Int) -> Int = "mb_host_gpu3d_pipeline_status"
 extern "C" fn c_gpu3d_pass_run(lid : Int, pw : Int, ph : Int, flags : Int, pass : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pass_run"
 extern "C" fn c_gpu3d_reset() -> Unit = "mb_host_gpu3d_reset"
+extern "C" fn c_gpu3d_last_error() -> Int = "mb_host_gpu3d_last_error"
+extern "C" fn c_gpu3d_take_failures(out_pairs : Ptr, max_pairs : Int) -> Int = "mb_host_gpu3d_take_failures"
 extern "C" fn c_gpu3d_rt_mem_bytes() -> Int64 = "mb_host_gpu3d_rt_mem_bytes"
 extern "C" fn c_gpu3d_live_counts(out5 : Ptr) -> Unit = "mb_host_gpu3d_live_counts"
 extern "C" fn c_gpu3d_set_timing(on : Int) -> Unit = "mb_host_gpu3d_set_timing"
@@ -1436,6 +1439,24 @@ pub fn gpu3d_pass_run(target_layer_id : Int, phys_w : Int, phys_h : Int, target_
 /// Framework-internal entry point (`hostapi` / `film` hook); applications must not call directly.
 pub fn gpu3d_reset() -> Unit {
   c_gpu3d_reset()
+}
+
+/// Framework-internal entry point (`hostapi` hook); returns pipeline status (-1 failed, 0 pending, 1 ready).
+pub fn gpu3d_pipeline_status(id : Int) -> Int {
+  c_gpu3d_pipeline_status(id)
+}
+
+/// Framework-internal entry point (`hostapi` hook); applications must use `ui::gpu3d_last_error`.
+pub fn gpu3d_last_error() -> Int {
+  c_gpu3d_last_error()
+}
+
+/// Framework-internal entry point (`hostapi` hook); drains async `(kind, id)` 3D failure pairs.
+pub fn gpu3d_take_failures(out_pairs : FixedArray[Int], max_pairs : Int) -> Int {
+  if max_pairs <= 0 || out_pairs.length() < max_pairs * 2 {
+    return 0
+  }
+  c_gpu3d_take_failures(array_data_ptr(out_pairs), max_pairs)
 }
 
 /// Framework-internal diagnostic: total GPU memory (bytes) allocated for wrapped 3D render target attachments.
