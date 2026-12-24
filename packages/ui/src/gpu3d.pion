@@ -1369,7 +1369,9 @@ pub fn Gpu3dPipeline::release(self : Gpu3dPipeline) -> Unit {
 /// Construct with `..Gpu3dDrawCall::default()` so future fields remain source-compatible.
 /// `vertex_buffers` feeds streams `0..n-1` (1..8 buffers). `textures` entries are
 /// `(tex_slot, samp_slot, tex_id, sampler)` where `tex_id` is a `ShaderTarget::texture_id()`,
-/// snapshot texture id, or loaded image texture id.
+/// `ShaderTarget::depth_texture_id()`, snapshot texture id, or loaded image texture id.
+/// To read a depth texture's raw values, give it a sampler with `Nearest` for min and mag and `compare = None`:
+/// WebGPU refuses the draw with a linear one, and wants a live sampler even where the shader only loads texels.
 pub struct Gpu3dDrawCall {
   pub pipeline : Gpu3dPipeline
   pub vertex_buffers : Array[Gpu3dBuffer]

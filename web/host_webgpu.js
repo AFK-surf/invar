@@ -12956,6 +12956,16 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
               if (!sg.depthView) return fail();
               entry.view = sg.depthView;
             }
+            const tslot = entry.binding - 16;
+            if (rd.rec.texSlots.get(tslot) === 'float') {
+              for (const tb of rd.rec.desc.textureBindings) {
+                if (tb.texSlot !== tslot) continue;
+                const samp = sMap.get(tb.sampSlot);
+                if (!samp || samp.compare || !samp.nearest) return fail();
+                unfiltMask |= (1 << tb.texSlot);
+                nfSampMask |= (1 << tb.sampSlot);
+              }
+            }
           } else {
             const src = texSourceOf(entry.tid);
             if (!src || !src.wgpuView || (L && src.wgpuTex && src.wgpuTex === L.wgpuTex)) return fail();
