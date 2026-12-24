@@ -8,8 +8,8 @@
 // Conventions (identical across backends):
 // - Framebuffer origin is top-left (row 0 is the top of the image; viewport & scissor are measured
 //   from the top-left; sampled `ShaderTarget` / snapshot / image textures have v = 0 at the top).
-// - Clip space NDC y points up (+1 is the top); depth range is 0..1; `front_face` is clip-space
-//   winding.
+// - Clip space NDC y points up (+1 is the top); clip-space depth is backend-native (`0..1` for
+//   MSL/HLSL/WGSL, standard OpenGL `-1..1` for GLSL ES 3.00); `front_face` is clip-space winding.
 // - 8-bit `ShaderTarget` outputs are composited by `ui::shader_view` as **premultiplied alpha**
 //   (`src + dst * (1 - src.a)`), matching `CustomShader::run` and `draw_mesh_batch`.
 // - Wrapped targets' internal MSAA color (`sample_count == 4`) and depth (`has_depth == true`)
@@ -518,10 +518,11 @@ pub fn Gpu3dDepthState::less() -> Gpu3dDepthState {
 ///   textures use `@group(0) @binding(16 + <tex_slot>)` (`16..31`), and samplers use
 ///   `@group(0) @binding(32 + <samp_slot>)` (`32..47`).
 /// - WebGL2 (`glsl*`) binds uniform blocks with `uniformBlockBinding(prog, idx, slot)` and
-///   textures/samplers on texture unit `<tex_slot>`. Depth range is `0..1` (using
-///   `EXT_clip_control` when present or a vertex `gl_Position.z` remap fallback otherwise);
-///   sampled `ShaderTarget` / depth attachments use OpenGL bottom-up origin (`v = 0` at bottom)
-///   inside WebGL2 3D shaders while `ui::shader_view` presents them top-down.
+///   textures/samplers on texture unit `<tex_slot>`. Clip-space depth uses standard OpenGL
+///   `[-1, 1]` (matching GLES3). Framebuffer origin is top-left (the host negates `gl_Position.y`
+///   after vertex `main`, swaps `front_face`, flips `gl_PointCoord.y`, and passes top-left
+///   `viewport` / `scissor` directly); sampled `ShaderTarget` / depth attachments and
+///   `Gpu3dTexture` all have `v = 0` at the top, and `ui::shader_view` presents them top-down.
 pub struct Gpu3dShaderSource {
   msl_src : String
   msl_vs : String

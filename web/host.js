@@ -9418,8 +9418,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const k = Math.round(arr[b + 5]);
       const tid = arr[b + 20] | 0;
       if (tid > LAYER_TEX && tid < LAYER_DEPTH_TEX && (k === 4 || k === 17)) {
-        arr[b + 13] = 1 - arr[b + 13];
-        arr[b + 15] = -arr[b + 15];
+        const L = layers.get(tid - LAYER_TEX);
+        if (!L || !L.topDown) {
+          arr[b + 13] = 1 - arr[b + 13];
+          arr[b + 15] = -arr[b + 15];
+        }
       }
     }
   }
@@ -9466,7 +9469,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
             gl.bindFramebuffer(gl.FRAMEBUFFER, null);
             return 0;
           }
-          L = { tex, fb, w: physW, h: physH, isF16: false };
+          L = { tex, fb, w: physW, h: physH, isF16: false, topDown: false };
           layers.set(id, L);
         }
         const len = count * INST;
@@ -9517,6 +9520,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         }
         L.gamutP3 = surfaceGamutP3 ? 1 : 0;
+        L.topDown = false;
         glGpu3dDestroyAttachments(L);
         slotsForget(LAYER_TEX + id);
         slotsInvalidateLayer(LAYER_TEX + id);
@@ -9572,21 +9576,32 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         const tmp = new Float32Array(need);
         gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, tmp);
         if (gl.getError() !== gl.NO_ERROR) return 0;
-        for (let y = 0; y < h; y++) {
-          const srcOff = (h - 1 - y) * rowBytes;
-          const dstOff = y * rowBytes;
-          for (let i = 0; i < rowBytes; i++) {
-            const v = tmp[srcOff + i];
-            dst[dstOff + i] = !(v > 0) ? 0 : (v >= 1 ? 255 : Math.round(v * 255));
+        if (L.topDown) {
+          for (let i = 0; i < need; i++) {
+            const v = tmp[i];
+            dst[i] = !(v > 0) ? 0 : (v >= 1 ? 255 : Math.round(v * 255));
+          }
+        } else {
+          for (let y = 0; y < h; y++) {
+            const srcOff = (h - 1 - y) * rowBytes;
+            const dstOff = y * rowBytes;
+            for (let i = 0; i < rowBytes; i++) {
+              const v = tmp[srcOff + i];
+              dst[dstOff + i] = !(v > 0) ? 0 : (v >= 1 ? 255 : Math.round(v * 255));
+            }
           }
         }
       } else {
         const tmp = new Uint8Array(need);
         gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, tmp);
         if (gl.getError() !== gl.NO_ERROR) return 0;
-        for (let y = 0; y < h; y++) {
-          const srcOff = (h - 1 - y) * rowBytes;
-          dst.set(tmp.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+        if (L.topDown) {
+          dst.set(tmp);
+        } else {
+          for (let y = 0; y < h; y++) {
+            const srcOff = (h - 1 - y) * rowBytes;
+            dst.set(tmp.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+          }
         }
       }
       return need;
@@ -9597,8 +9612,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }) || 0;
   // Top-down, tightly packed, premultiplied-alpha RGBA8 pixels (as layers are sampled and H.layerReadRgba returns
   // them) put into layer `id`, made or remade as an RGBA8 texture of that size; a float16 layer is refused, and an
-  // 8-bit layer of the same size with a mip chain keeps it, made again. WebGL2 keeps row 0 at the bottom (as a layer
-  // drawn into its framebuffer has it), so the rows go in bottom-up; H.layerReadRgba flips them back.
+  // 8-bit layer of the same size with a mip chain keeps it, made again. Non-3D WebGL2 layers keep row 0 at the bottom
+  // (as drawn into their framebuffer), so the rows go in bottom-up and L.topDown is reset to false; 3D render passes
+  // store top-down rows (L.topDown = true). H.layerReadRgba and consumers follow L.topDown.
   H.layerUploadRgba = (id, physW, physH, src) => inWin(0, () => {
     if (activeBackendKind === 'webgpu') {
       return (wgpuState && wgpuState.backend && wgpuState.backend.layerUploadRgba &&
@@ -9692,7 +9708,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (L.fb) gl.deleteFramebuffer(L.fb);
           if (L.tex) gl.deleteTexture(L.tex);
         }
-        L = { tex, fb, w, h, isF16: false, f16Oom: false };
+        L = { tex, fb, w, h, isF16: false, f16Oom: false, topDown: false };
         layers.set(id | 0, L);
       }
     }
@@ -9700,6 +9716,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.activeTexture(prevActive);
     if (!ok) return 0;
     L.gamutP3 = surfaceGamutP3 ? 1 : 0;
+    L.topDown = false;
     glGpu3dDestroyAttachments(L);
     slotsForget(LAYER_TEX + (id | 0));
     slotsInvalidateLayer(LAYER_TEX + (id | 0));
@@ -10027,7 +10044,7 @@ void main() {
           return 0;
         }
       }
-      L = { tex, fb, w: physW, h: physH, isF16: useF16, mipmaps, f16Oom: hitF16Oom };
+      L = { tex, fb, w: physW, h: physH, isF16: useF16, mipmaps, mips: levels, f16Oom: hitF16Oom, topDown: false };
       layers.set(targetLayerId, L);
     }
 
@@ -10043,7 +10060,7 @@ void main() {
       const src = texSourceOf(tid);
       if (src && src.tex) {
         inTex[i] = src.tex;
-        if (tid > LAYER_TEX) shaderFlipBuf[i] = 1.0;
+        if (tid > LAYER_TEX && !src.topDown) shaderFlipBuf[i] = 1.0;
       }
     }
 
@@ -10078,6 +10095,7 @@ void main() {
     progNow = null;
     progGen++;
     L.gamutP3 = undefined;
+    L.topDown = false;
     glGpu3dDestroyAttachments(L);
     slotsForget(LAYER_TEX + targetLayerId);
     slotsInvalidateLayer(LAYER_TEX + targetLayerId);
@@ -10238,7 +10256,7 @@ void main() {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         return 0;
       }
-      L = { tex, fb, w: physW, h: physH, isF16: false, f16Oom: false };
+      L = { tex, fb, w: physW, h: physH, isF16: false, f16Oom: false, topDown: false };
       layers.set(targetLayerId, L);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, L.fb);
@@ -10305,9 +10323,15 @@ void main() {
         if (meshLoc.sel2) gl.uniform4f(meshLoc.sel2, cmds[b + 16], cmds[b + 17], cmds[b + 18], cmds[b + 19]);
         if (meshLoc.tint) gl.uniform4f(meshLoc.tint, cmds[b + 20], cmds[b + 21], cmds[b + 22], cmds[b + 7]);
         if (meshLoc.params) gl.uniform4f(meshLoc.params, cmds[b + 6], t0 > 0 ? 1.0 : 0.0, 0.0, 0.0);
-        if (meshLoc.flip) gl.uniform2f(meshLoc.flip, t0 > LAYER_TEX ? 1.0 : 0.0, t1 > LAYER_TEX ? 1.0 : 0.0);
         const s0 = t0 > 0 ? texSourceOf(t0) : null;
         const s1 = t1 > 0 ? texSourceOf(t1) : null;
+        if (meshLoc.flip) {
+          gl.uniform2f(
+            meshLoc.flip,
+            (t0 > LAYER_TEX && t0 < LAYER_DEPTH_TEX && !(s0 && s0.topDown)) ? 1.0 : 0.0,
+            (t1 > LAYER_TEX && t1 < LAYER_DEPTH_TEX && !(s1 && s1.topDown)) ? 1.0 : 0.0
+          );
+        }
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, (s0 && s0.tex) ? s0.tex : standTex);
         gl.activeTexture(gl.TEXTURE1);
@@ -10337,6 +10361,7 @@ void main() {
     progNow = null;
     progGen++;
     L.gamutP3 = undefined;
+    L.topDown = false;
     glGpu3dDestroyAttachments(L);
     slotsForget(LAYER_TEX + targetLayerId);
     slotsInvalidateLayer(LAYER_TEX + targetLayerId);
@@ -10757,7 +10782,6 @@ void main() {
   }
 
   let glGpu3dCtx = null;
-  let glGpu3dClipCtrl = null;
   let glGpu3dMaxSamples = 0;
   let glGpu3dF16Msaa = null;
   let glGpu3dDepthResolve4x = null;
@@ -10774,7 +10798,6 @@ void main() {
     glGpu3dPipelines.clear();
     glGpu3dTextures.clear();
     glGpu3dCtx = null;
-    glGpu3dClipCtrl = null;
     glGpu3dMaxSamples = 0;
     glGpu3dF16Msaa = null;
     glGpu3dDepthResolve4x = null;
@@ -10820,7 +10843,6 @@ void main() {
     if (glGpu3dCtx !== gl) {
       glGpu3dResetStateOnly();
       glGpu3dCtx = gl;
-      glGpu3dClipCtrl = gl.getExtension('EXT_clip_control') || false;
       glGpu3dMaxSamples = gl.getParameter(gl.MAX_SAMPLES) | 0;
       if (shaderF16Ok === null) {
         shaderF16Ok = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
@@ -11154,13 +11176,84 @@ void main() {
     if (gl && gl === glGpu3dCtx && !(gl.isContextLost && gl.isContextLost()) && tx.tex) gl.deleteTexture(tx.tex);
   }
 
-  function glGpu3dRemapDepthVs(src) {
-    // Fallback for WebGL2 contexts without EXT_clip_control: map [0, 1] NDC depth to GL [-1, 1].
-    const stripped = src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
-    const re = /\bvoid\s+main\s*\(\s*(?:void)?\s*\)/;
-    if (!re.test(stripped)) return null;
-    const renamed = src.replace(re, 'void _invar_g3d_main()');
-    return renamed + '\nvoid main() { _invar_g3d_main(); gl_Position.z = gl_Position.z * 2.0 - gl_Position.w; }\n';
+  // Shader source wrapping (exact match to pion_gpu_webgl2.mjs / pion_gpu_gles3.c):
+  // negate clip-space y for top-left framebuffer origin and flip gl_PointCoord.y top-down.
+  function glGpu3dInsertionPoint(src, what) {
+    let i = 0;
+    const n = src.length;
+    while (i < n) {
+      const ch = src.charCodeAt(i);
+      if (ch === 32 || ch === 9 || ch === 13 || ch === 10) i++;
+      else break;
+    }
+    if (!src.startsWith('#version', i)) {
+      console.error('invar gpu3d ' + what + ': GLSL source must start with `#version 300 es`');
+      return null;
+    }
+    let q = i + 8;
+    let at = -1;
+    let spanned = false;
+    while (q < n) {
+      if (src.charCodeAt(q) === 47 && q + 1 < n && src.charCodeAt(q + 1) === 42) {
+        const end = src.indexOf('*/', q + 2);
+        if (end === -1) {
+          console.error('invar gpu3d ' + what + ': unterminated block comment after #version');
+          return null;
+        }
+        const nlInComment = src.indexOf('\n', q);
+        if (nlInComment !== -1 && nlInComment < end) spanned = true;
+        q = end + 2;
+      } else if (src.charCodeAt(q) === 47 && q + 1 < n && src.charCodeAt(q + 1) === 47) {
+        while (q < n && src.charCodeAt(q) !== 10) q++;
+      } else if (src.charCodeAt(q) === 10) {
+        at = q + 1;
+        break;
+      } else if (spanned) {
+        const ch = src.charCodeAt(q);
+        if (ch !== 32 && ch !== 9 && ch !== 13) {
+          at = q;
+          break;
+        }
+        q++;
+      } else {
+        q++;
+      }
+    }
+    if (at === -1) {
+      console.error('invar gpu3d ' + what + ': no code after the #version line');
+      return null;
+    }
+    let line = 1;
+    for (let c = 0; c < at; c++) {
+      if (src.charCodeAt(c) === 10) line++;
+    }
+    return { at, line };
+  }
+
+  function glGpu3dSpliceShader(src, what, head, tail) {
+    const ip = glGpu3dInsertionPoint(src, what);
+    if (!ip) return null;
+    const nl = ip.at > 0 && src.charCodeAt(ip.at - 1) === 10 ? '' : '\n';
+    return src.slice(0, ip.at) + nl + head + '#line ' + ip.line + '\n' + src.slice(ip.at) + tail;
+  }
+
+  function glGpu3dWrapVertex(src) {
+    return glGpu3dSpliceShader(
+      src,
+      'vertex shader',
+      '#define main pion_gpu_user_main\n',
+      '\n#undef main\nvoid main() {\n  pion_gpu_user_main();\n  gl_Position.y = -gl_Position.y;\n}\n'
+    );
+  }
+
+  function glGpu3dWrapFragment(src) {
+    if (!src.includes('gl_PointCoord')) return src;
+    return glGpu3dSpliceShader(
+      src,
+      'fragment shader',
+      '#define gl_PointCoord vec2(gl_PointCoord.x, 1.0 - gl_PointCoord.y)\n',
+      ''
+    );
   }
 
   function glGpu3dCompilePipeline(desc) {
@@ -11168,8 +11261,10 @@ void main() {
     if (desc.colorFormat === 3 && !shaderF16Ok) return null;
     if (desc.sampleCount === 4 && glGpu3dMaxSamples < 4) return null;
     if (desc.colorFormat === 3 && desc.sampleCount === 4 && !glGpu3dProbeF16Msaa()) return null;
-    const vsSrc = glGpu3dClipCtrl ? desc.glslVs : glGpu3dRemapDepthVs(desc.glslVs);
+    const vsSrc = glGpu3dWrapVertex(desc.glslVs);
     if (!vsSrc) return null;
+    const fsSrc = glGpu3dWrapFragment(desc.glslFs);
+    if (!fsSrc) return null;
     const vs = gl.createShader(gl.VERTEX_SHADER);
     gl.shaderSource(vs, vsSrc);
     gl.compileShader(vs);
@@ -11179,7 +11274,7 @@ void main() {
       return null;
     }
     const fs = gl.createShader(gl.FRAGMENT_SHADER);
-    gl.shaderSource(fs, desc.glslFs);
+    gl.shaderSource(fs, fsSrc);
     gl.compileShader(fs);
     if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
       console.error('invar gpu3d GLSL FS compile failed:', gl.getShaderInfoLog(fs));
@@ -11336,6 +11431,81 @@ void main() {
     return true;
   }
 
+  // Flip a bottom-up layer (L.topDown === false) vertically into a fresh top-down texture/FBO
+  // so 3D passes always sample and preserve top-down rows (v = 0 at top).
+  function glGpu3dNormalizeLayerTopDown(L, layerId) {
+    if (!L || !L.tex || !L.fb || L.topDown) return true;
+    const w = L.w | 0, h = L.h | 0;
+    if (w <= 0 || h <= 0) return false;
+    const levels = L.mipmaps ? mipCount(w, h) : 1;
+    const isF16 = !!L.isF16;
+    const oldTex = L.tex;
+    const prevReadFb = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+    const prevDrawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const prevActive = gl.getParameter(gl.ACTIVE_TEXTURE);
+    const prevScissor = gl.isEnabled(gl.SCISSOR_TEST);
+    const prevColorMask = gl.getParameter(gl.COLOR_WRITEMASK);
+    gl.activeTexture(gl.TEXTURE0);
+    const prevTex = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    let newTex = null, newFb = null;
+    let ok = false;
+    try {
+      glDrainError(gl);
+      newTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, newTex);
+      gl.texStorage2D(gl.TEXTURE_2D, levels, isF16 ? gl.RGBA16F : gl.RGBA8, w, h);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, L.mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      newFb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, L.fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, newFb);
+      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, newTex, 0);
+      if (newTex && newFb &&
+          gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE &&
+          gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+        gl.disable(gl.SCISSOR_TEST);
+        gl.colorMask(true, true, true, true);
+        gl.blitFramebuffer(0, 0, w, h, 0, h, w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+        if (L.mipmaps) {
+          gl.bindTexture(gl.TEXTURE_2D, newTex);
+          gl.generateMipmap(gl.TEXTURE_2D);
+        }
+        ok = gl.getError() === gl.NO_ERROR;
+      }
+      while (gl.getError() !== gl.NO_ERROR) {}
+    } catch {
+      ok = false;
+      while (gl.getError() !== gl.NO_ERROR) {}
+    } finally {
+      gl.colorMask(prevColorMask[0], prevColorMask[1], prevColorMask[2], prevColorMask[3]);
+      if (prevScissor) gl.enable(gl.SCISSOR_TEST);
+      else gl.disable(gl.SCISSOR_TEST);
+      gl.bindTexture(gl.TEXTURE_2D, (ok && prevTex === oldTex) ? null : prevTex);
+      gl.activeTexture(prevActive);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, prevDrawFb);
+    }
+    if (!ok) {
+      if (newFb) gl.deleteFramebuffer(newFb);
+      if (newTex) gl.deleteTexture(newTex);
+      return false;
+    }
+    glGpu3dDestroyAttachments(L);
+    if (L.fb) gl.deleteFramebuffer(L.fb);
+    if (L.tex) gl.deleteTexture(L.tex);
+    L.tex = newTex;
+    L.fb = newFb;
+    L.mips = levels;
+    L.topDown = true;
+    const normTid = LAYER_TEX + layerId;
+    if (winsOpen) invalidatePopupImage(normTid);
+    else slotsInvalidateLayer(normTid);
+    cvOk = false;
+    return true;
+  }
+
   function glGpu3dPassRun(targetLayerId, physW, physH, targetFlags, passBytes) {
     if (targetLayerId <= 0 || targetLayerId >= (LAYER_DEPTH_TEX - LAYER_TEX)) return 0;
     const invalidateTarget = () => {
@@ -11402,6 +11572,7 @@ void main() {
       }
       const tMap = new Map();
       const tFmtMap = new Map();
+      const tLayerMap = new Map();
       const sMap = new Map();
       const sIdMap = new Map();
       for (let t = 0; t < dr.textures.length; t++) {
@@ -11411,6 +11582,7 @@ void main() {
         if (sIdMap.has(te.sslot) && sIdMap.get(te.sslot) !== te.sid) return fail();
         let texObj = null;
         let texFmt = -1;
+        let srcLayerInfo = null;
         if (te.tid >= GPU3D_TEX_BASE) {
           if (te.tid === GPU3D_TEX_BASE || te.tid >= GPU3D_TEX_BASE + GPU3D_TEX_MAX_ID + 1) return fail();
           const tx = glGpu3dTextures.get(te.tid - GPU3D_TEX_BASE);
@@ -11436,9 +11608,13 @@ void main() {
           const src = texSourceOf(te.tid);
           if (!src || !src.tex || (L && src.tex === L.tex)) return fail();
           texObj = src.tex;
+          if (te.tid > LAYER_TEX && te.tid < LAYER_DEPTH_TEX) {
+            srcLayerInfo = { id: te.tid - LAYER_TEX, layer: src };
+          }
         }
         tMap.set(te.tslot, texObj);
         tFmtMap.set(te.tslot, texFmt);
+        tLayerMap.set(te.tslot, srcLayerInfo);
         sIdMap.set(te.sslot, te.sid);
         sMap.set(te.sslot, samp);
       }
@@ -11449,7 +11625,8 @@ void main() {
         const samp = sMap.get(tb.sampSlot);
         if (!texObj || !samp || !samp.samp) return fail();
         if (tFmtMap.get(tb.texSlot) === 6 && (samp.compare || !samp.nearest)) return fail();
-        texs.push({ tslot: tb.texSlot, tex: texObj, samp: samp.samp });
+        const srcLayerInfo = tLayerMap.get(tb.texSlot);
+        texs.push({ tslot: tb.texSlot, tex: texObj, samp: samp.samp, srcLayerInfo });
       }
       resolvedDraws.push({ dr, pipe, vbs, ib, ubs, texs });
     }
@@ -11486,8 +11663,6 @@ void main() {
       blendDstRgb: gl.getParameter(gl.BLEND_DST_RGB),
       blendSrcAlpha: gl.getParameter(gl.BLEND_SRC_ALPHA),
       blendDstAlpha: gl.getParameter(gl.BLEND_DST_ALPHA),
-      clipOrigin: glGpu3dClipCtrl ? gl.getParameter(glGpu3dClipCtrl.CLIP_ORIGIN_EXT) : 0,
-      clipDepth: glGpu3dClipCtrl ? gl.getParameter(glGpu3dClipCtrl.CLIP_DEPTH_MODE_EXT) : 0,
     };
     const savedTexUnits = new Map();
     const saveTexUnit = (unit) => {
@@ -11521,8 +11696,33 @@ void main() {
     };
 
     let ok = false;
+    const replacedTexs = new Set();
+    const replacedFbs = new Set();
     try {
       glDrainError(gl);
+
+      const normSeen = new Set();
+      for (let d = 0; d < resolvedDraws.length; d++) {
+        const texs = resolvedDraws[d].texs;
+        for (let t = 0; t < texs.length; t++) {
+          const tx = texs[t];
+          if (!tx.srcLayerInfo) continue;
+          const { id: srcLid, layer: srcL } = tx.srcLayerInfo;
+          if (!srcL.topDown && !normSeen.has(srcLid)) {
+            normSeen.add(srcLid);
+            saveTexUnit(0);
+            const oldSrcTex = srcL.tex;
+            const oldSrcFb = srcL.fb;
+            if (!glGpu3dNormalizeLayerTopDown(srcL, srcLid)) {
+              invalidateTarget();
+              return 0;
+            }
+            replacedTexs.add(oldSrcTex);
+            if (oldSrcFb) replacedFbs.add(oldSrcFb);
+          }
+          tx.tex = srcL.tex;
+        }
+      }
 
       if (needNew) {
         saveTexUnit(0);
@@ -11555,13 +11755,25 @@ void main() {
         }
         if (L) {
           glGpu3dDestroyAttachments(L);
+          if (L.tex) replacedTexs.add(L.tex);
+          if (L.fb) replacedFbs.add(L.fb);
           if (L.fb) gl.deleteFramebuffer(L.fb);
           if (L.tex) gl.deleteTexture(L.tex);
           slotsForget(LAYER_TEX + targetLayerId);
           slotsInvalidateLayer(LAYER_TEX + targetLayerId);
         }
-        L = { tex, fb, w: physW, h: physH, isF16: wantF16, mipmaps, mips: levels, f16Oom: false };
+        L = { tex, fb, w: physW, h: physH, isF16: wantF16, mipmaps, mips: levels, f16Oom: false, topDown: false };
         layers.set(targetLayerId, L);
+      } else if (!pass.hasCc && !L.topDown) {
+        saveTexUnit(0);
+        const oldTgtTex = L.tex;
+        const oldTgtFb = L.fb;
+        if (!glGpu3dNormalizeLayerTopDown(L, targetLayerId)) {
+          invalidateTarget();
+          return 0;
+        }
+        replacedTexs.add(oldTgtTex);
+        if (oldTgtFb) replacedFbs.add(oldTgtFb);
       }
 
       if (hasDepth || sampleCount === 4) {
@@ -11579,8 +11791,7 @@ void main() {
       }
       const passFb = L.gpu3dGl ? L.gpu3dGl.passFb : L.fb;
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, passFb);
-      gl.viewport(pass.vx, physH - pass.vy - pass.vh, pass.vw, pass.vh);
-      if (glGpu3dClipCtrl) glGpu3dClipCtrl.clipControlEXT(glGpu3dClipCtrl.LOWER_LEFT_EXT, glGpu3dClipCtrl.ZERO_TO_ONE_EXT);
+      gl.viewport(pass.vx, pass.vy, pass.vw, pass.vh);
       gl.disable(gl.SCISSOR_TEST);
       gl.colorMask(true, true, true, true);
       gl.depthMask(true);
@@ -11615,7 +11826,8 @@ void main() {
           gl.enable(gl.CULL_FACE);
           gl.cullFace(pd.cullMode === 1 ? gl.FRONT : gl.BACK);
         }
-        gl.frontFace(pd.frontFace === 1 ? gl.CW : gl.CCW);
+        // Clip-space y is negated (top-left origin), which mirrors winding.
+        gl.frontFace(pd.frontFace === 1 ? gl.CCW : gl.CW);
         if (hasDepth && (pd.depthTest || pd.depthWrite)) {
           gl.enable(gl.DEPTH_TEST);
           gl.depthFunc(!pd.depthTest || pd.depthCompare === 0 ? gl.ALWAYS : glGpu3dCompareMode(pd.depthCompare));
@@ -11638,7 +11850,7 @@ void main() {
         }
         if (dr.hasSc) {
           gl.enable(gl.SCISSOR_TEST);
-          gl.scissor(dr.sx, physH - dr.sy - dr.sh, dr.sw, dr.sh);
+          gl.scissor(dr.sx, dr.sy, dr.sw, dr.sh);
         } else {
           gl.disable(gl.SCISSOR_TEST);
         }
@@ -11730,7 +11942,6 @@ void main() {
       ok = false;
     } finally {
       if (!(gl.isContextLost && gl.isContextLost())) {
-        if (glGpu3dClipCtrl) glGpu3dClipCtrl.clipControlEXT(saved.clipOrigin, saved.clipDepth);
         if (saved.scissorTest) gl.enable(gl.SCISSOR_TEST);
         else gl.disable(gl.SCISSOR_TEST);
         gl.scissor(saved.scissorBox[0], saved.scissorBox[1], saved.scissorBox[2], saved.scissorBox[3]);
@@ -11766,21 +11977,22 @@ void main() {
         for (const [unit, prev] of savedTexUnits) {
           gl.activeTexture(gl.TEXTURE0 + unit);
           gl.bindSampler(unit, prev.samp);
-          gl.bindTexture(gl.TEXTURE_2D, prev.tex);
+          gl.bindTexture(gl.TEXTURE_2D, replacedTexs.has(prev.tex) ? null : prev.tex);
         }
         gl.activeTexture(saved.activeTex);
         gl.bindVertexArray(saved.vao);
         gl.bindBuffer(gl.ARRAY_BUFFER, saved.vbo);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, saved.ebo);
         gl.bindRenderbuffer(gl.RENDERBUFFER, saved.rb);
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, saved.readFb);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, saved.drawFb);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, replacedFbs.has(saved.readFb) ? null : saved.readFb);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, replacedFbs.has(saved.drawFb) ? null : saved.drawFb);
         gl.useProgram(saved.prog);
       }
       progNow = null;
       progGen++;
     }
     if (!ok) return 0;
+    L.topDown = true;
     L.gamutP3 = undefined;
     slotsForget(LAYER_TEX + targetLayerId);
     slotsInvalidateLayer(LAYER_TEX + targetLayerId);
