@@ -122,6 +122,7 @@ struct View : WebView {
 };
 
 static std::map<int, bool> win_hidden;  // windows currently hidden or minimized, by wid
+static std::set<int> win_preparing;     // windows out of sight being made ready to be shown, by wid (mb_views_prepare)
 static int next_vid;
 static long long next_z;  // the z the next view opened or raised takes: over all the others
 static std::deque<std::pair<int, int>> told;  // (id, state) for the app (mb_views_tell)
@@ -385,11 +386,11 @@ static bool win_is_visible(int wid) {
   return it == win_hidden.end() || !it->second;
 }
 
-// Whether WebView2 should keep its controller visible: a view on screen in a visible window, or one whose frame or
-// snapshot is being captured.
+// Whether WebView2 should keep its controller visible: a view on screen in a visible window, or in one about to be
+// (mb_views_prepare), or one whose frame or snapshot is being captured.
 static bool should_be_visible(const View *v) {
   if (v->wid < 0) return false;
-  bool on_screen = v->shown && v->placed && win_is_visible(v->wid);
+  bool on_screen = v->shown && v->placed && (win_is_visible(v->wid) || win_preparing.count(v->wid));
   if (v->snapping || v->still_state == 1) return true;
   return on_screen;
 }
@@ -440,7 +441,8 @@ static void apply_visibility(View *v) {
       if (!target || !IsWindow(target) || !IsWindowVisible(target) || FAILED(v->ctl->put_ParentWindow(target))) {
         // (kept in its hidden parent, unseen and without the focus, till a later try)
         handoff_later(v);
-        if (v->is_visible) {
+        // (its window made ready: its page kept drawing there, it is in the window's visuals all the same)
+        if (v->is_visible && !win_preparing.count(v->wid)) {
           v->ctl->put_IsVisible(FALSE);
           v->is_visible = false;
         }
@@ -1514,6 +1516,7 @@ extern "C" void mb_views_draw_under(uint8_t *out, int w, int h, double scale) {
 // window showed) or another window's frames place it.
 extern "C" void mb_views_forget(int wid) {
   win_hidden.erase(wid);
+  win_preparing.erase(wid);
   IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(wid);
   for (auto &kv : views) {
     View *v = kv.second;
@@ -1550,6 +1553,59 @@ extern "C" void mb_views_window_visible(int wid, int visible) {
     v->handoff_tries = 0;
     apply_visibility(v);
   }
+}
+
+extern "C" void mb_views_prepare(int wid, int on) {
+  if (wid < 0) return;
+  if (on) win_preparing.insert(wid);
+  else if (!win_preparing.erase(wid)) return;
+  std::vector<int> here;
+  for (auto &kv : views)
+    if (kv.second->wid == wid && is_web(kv.second)) here.push_back(kv.first);
+  for (int vid : here) {
+    View *v = find(vid);
+    if (!v) continue;
+    page_undrawn(v);
+    apply_visibility(v);
+  }
+}
+
+// A frame of page `v` asked for: a picture of it, let go of, is WebView2's one word that it has drawn since it was told
+// it shows. One that fails (its page left meanwhile) is asked again as it is next looked at.
+static void ask_drawn(View *v) {
+  ComPtr<IStream> st;
+  if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &st))) return;
+  int vid = v->vid;
+  unsigned gen = v->drawn_gen;
+  v->drawn_state = 1;
+  HRESULT hr = v->web->CapturePreview(
+      COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, st.Get(),
+      Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, gen, st](HRESULT r) -> HRESULT {
+        View *v = find(vid);
+        if (!v || v->closed || v->drawn_gen != gen || v->drawn_state != 1) return S_OK;
+        v->drawn_state = SUCCEEDED(r) ? 2 : 0;
+        if (v->drawn_state == 2) mb_app_prepared_look();
+        return S_OK;
+      }).Get());
+  if (FAILED(hr) && (v = find(vid)) != NULL && v->drawn_gen == gen && v->drawn_state == 1) v->drawn_state = 0;
+}
+
+extern "C" int mb_views_prepared(int wid) {
+  int all = 1;
+  std::vector<int> here;
+  for (auto &kv : views)
+    if (kv.second->wid == wid && is_web(kv.second)) here.push_back(kv.first);
+  for (int vid : here) {
+    View *v = find(vid);
+    // (nothing of it to come: put away by the app, of no size, or its web view, page or browser process gone)
+    if (!v || v->closed || put_away(v) || v->w <= 0 || v->h <= 0 || v->failed || v->browser_ended || v->error_kind == 3)
+      continue;
+    if (v->drawn_state == 2) continue;
+    all = 0;
+    // (its web view still being made, or its first page still on its way: nothing of its own to draw yet)
+    if (v->drawn_state == 0 && v->web && v->is_visible && (v->loaded || !v->loading)) ask_drawn(v);
+  }
+  return all;
 }
 
 extern "C" int mb_views_stream_of(int vid) {

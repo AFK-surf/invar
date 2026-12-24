@@ -889,6 +889,97 @@ static int to_front(HWND h) {
   return GetForegroundWindow() == h;
 }
 
+// What a surface's preparing told (win.h mb_embed_prepare_show), in order; and what is on the screen where a window is
+// about to be, a picture every ms or so on a thread of its own: at three points of it (its page twice, the second where
+// a page still of a smaller size has nothing; its own ground), the host's red left out, anything else but what is to be.
+typedef void (*prepared_fn)(int32_t wid, uint64_t ticket, int32_t how);
+typedef void (*set_prepared_fn)(prepared_fn fn);
+typedef uint64_t (*prepare_show_fn)(int32_t wid);
+typedef void (*cancel_prepare_fn)(int32_t wid, uint64_t ticket);
+enum { PR_READY = 1, PR_TIMED_OUT, PR_CANCELLED, PR_DETACHED, PR_LAPSED, PR_MAX = 256 };
+static struct { int32_t wid, how; uint64_t ticket; } pr_told[PR_MAX];
+static int pr_n;
+static void pr_on(int32_t wid, uint64_t ticket, int32_t how) {
+  if (pr_n < PR_MAX) pr_told[pr_n].wid = wid, pr_told[pr_n].ticket = ticket, pr_told[pr_n].how = how, pr_n++;
+}
+// How often ticket `t` was told `how` (0: anything).
+static int pr_count(uint64_t t, int how) {
+  int n = 0;
+  for (int i = 0; i < pr_n; i++) n += pr_told[i].ticket == t && (!how || pr_told[i].how == how);
+  return n;
+}
+static int pr_wait(uint64_t t, int how, DWORD most) {
+  DWORD until = GetTickCount() + most;
+  while ((LONG)(until - GetTickCount()) > 0 && !g_quit_seen && !pr_count(t, how)) pump_ms(1);
+  return pr_count(t, how) == 1;
+}
+#define G24_X 700
+#define G24_Y 60
+#define G24_W 320
+#define G24_H 400
+static volatile LONG seen_stop, seen_n;
+static int seen_page, seen_other;  // pictures with the page wholly there, and with neither it nor the host's red
+static int seen_ground;  // of the latter, those of the surface's window's own ground (win_app.c WM_ERASEBKGND)
+static COLORREF seen_want, seen_first_other;
+static int seen_near(COLORREF c, COLORREF w) {
+  return abs(GetRValue(c) - GetRValue(w)) < 12 && abs(GetGValue(c) - GetGValue(w)) < 12 &&
+         abs(GetBValue(c) - GetBValue(w)) < 12;
+}
+static DWORD WINAPI seen_run(LPVOID arg) {
+  (void)arg;
+  static const POINT at[3] = {{160, 300}, {300, 380}, {300, 12}};
+  HDC sc = GetDC(NULL), mem = CreateCompatibleDC(sc);
+  BITMAPINFO bi;
+  ZeroMemory(&bi, sizeof bi);
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = G24_W, bi.bmiHeader.biHeight = -G24_H, bi.bmiHeader.biPlanes = 1, bi.bmiHeader.biBitCount = 32;
+  unsigned char *bits = NULL;
+  HBITMAP dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+  HGDIOBJ was = SelectObject(mem, dib);
+  while (!seen_stop) {
+    BitBlt(mem, 0, 0, G24_W, G24_H, sc, G24_X, G24_Y, SRCCOPY);
+    GdiFlush();
+    int right = 0;
+    for (int i = 0; i < 3; i++) {
+      const unsigned char *q = bits + (at[i].y * G24_W + at[i].x) * 4;
+      COLORREF c = RGB(q[2], q[1], q[0]);
+      if (seen_near(c, i == 2 ? RGB(16, 16, 16) : seen_want)) {
+        right++;
+      } else if (!seen_near(c, RGB(255, 0, 0))) {
+        if (!seen_other) seen_first_other = c;
+        seen_other++;
+        seen_ground += seen_near(c, RGB(245, 245, 247));
+      }
+    }
+    seen_page += right == 3;
+    InterlockedIncrement(&seen_n);
+    Sleep(1);
+  }
+  SelectObject(mem, was);
+  DeleteObject(dib);
+  DeleteDC(mem);
+  ReleaseDC(NULL, sc);
+  return 0;
+}
+// `top` shown, seen from before it for `ms` after: 1 where nothing but the host's red, then the page in `want` and the
+// surface's ground, was ever there. How long ShowWindow took in *took.
+static int seen_shown(HWND top, COLORREF want, DWORD ms, double *took) {
+  seen_stop = seen_n = 0;
+  seen_page = seen_other = seen_ground = 0;
+  seen_want = want;
+  HANDLE th = CreateThread(NULL, 0, seen_run, NULL, 0, NULL);
+  if (!th) return 0;
+  while (seen_n < 1) Sleep(1);
+  double from = now_ms();
+  ShowWindow(top, SW_SHOWNA);
+  *took = now_ms() - from;
+  pump_ms(ms);
+  seen_stop = 1;
+  WaitForSingleObject(th, INFINITE);
+  CloseHandle(th);
+  return seen_page > 0 && seen_other == 0;
+}
+
 int main(int argc, const char **argv) {
   DWORD gate_t0 = GetTickCount();
   int skip_gate9_pump1 = 0;
@@ -4024,6 +4115,236 @@ int main(int argc, const char **argv) {
            wantH, wantN, wordsH, builtH, wantShown);
   }
   log_gate_ms("23", &gate_t0);
+  // Gate 24: a surface made ready before it is shown (win.h mb_embed_prepare_show). A window of the host's in red, on
+  // the screen, a surface with a page in it hidden there: made ready, its frame presented and its page told it shows
+  // while it is still hidden, READY told once however often it is asked; shown, the first thing seen of it is its page
+  // (never white, nor a page of another size or as it was before), the first time and every time it is hidden and shown
+  // again, after a change of page or size since READY too; the show takes no longer than it may. The same with the whole
+  // host window hidden and shown. Then each other end: shown without waiting, withdrawn, timed out, detached, forgotten.
+  // Its host telling nothing (the surface merely shown) is held to nothing here but the time it takes.
+  {
+    frames_fn guest_page_width = (frames_fn)GetProcAddress(lib, "guest_embed_page_width");
+    frames_fn guest_page_said = (frames_fn)GetProcAddress(lib, "guest_embed_page_said");
+    focus_fn guest_page_chat = (focus_fn)GetProcAddress(lib, "guest_embed_page_chat");
+    focus_fn guest_page_busy = (focus_fn)GetProcAddress(lib, "guest_embed_page_busy");
+    frames_fn guest_presents = (frames_fn)GetProcAddress(lib, "guest_embed_presents");
+    set_prepared_fn set_prepared = (set_prepared_fn)GetProcAddress(lib, "mb_embed_set_prepared_callback");
+    prepare_show_fn prepare_show = (prepare_show_fn)GetProcAddress(lib, "mb_embed_prepare_show");
+    cancel_prepare_fn cancel_prepare = (cancel_prepare_fn)GetProcAddress(lib, "mb_embed_cancel_prepare");
+    if (!guest_page_width || !guest_page_said || !guest_page_chat || !guest_page_busy || !guest_presents ||
+        !set_prepared || !prepare_show || !cancel_prepare) {
+      fprintf(stderr, "FAIL: Gate 24 missing exports\n");
+      return 1;
+    }
+#define G24_CHECK(cond)                                                                                              \
+  do {                                                                                                               \
+    if (!(cond)) {                                                                                                   \
+      fprintf(stderr, "FAIL: Gate 24 line %d: %s (told %d, last %d)\n", __LINE__, #cond, pr_n,                       \
+              pr_n ? (int)pr_told[pr_n - 1].how : 0);                                                                \
+      return 1;                                                                                                      \
+    }                                                                                                                \
+  } while (0)
+    WNDCLASSEXW rc24 = {sizeof rc24};
+    rc24.lpfnWndProc = red_host_wndproc;
+    rc24.hInstance = GetModuleHandleW(NULL);
+    rc24.lpszClassName = L"InvarPreparedHost";
+    RegisterClassExW(&rc24);
+    set_prepared(pr_on);
+    G24_CHECK(prepare_show(0) == 0 && prepare_show(9999) == 0);
+    HWND behind = CreateWindowExW(WS_EX_TOPMOST, rc24.lpszClassName, L"", WS_POPUP | WS_VISIBLE, G24_X, G24_Y, G24_W, G24_H,
+                                  NULL, NULL, rc24.hInstance, NULL);
+    UpdateWindow(behind);
+    const COLORREF green = RGB(0, 160, 0), blue = RGB(0, 0, 160), purple = RGB(160, 0, 160);
+    double most = 0;
+    // (shows of the surface by itself with its window's ground seen first: the compositor may take the window's showing and
+    // what it draws in two compositions all the same, 2 in 3730 shows measured; one is let pass, no other colour ever.
+    // Not held to a point of itself (win_app.c embed_hold_shown) it is one in ten and more)
+    int grounds = 0, shows = 0;
+#define G24_GROUND(top) ((top) == own && seen_page > 0 && seen_other == seen_ground && ++grounds <= 1)
+    // Two more, in a window never shown, left to themselves while the rest is tried: one ready and forgotten, one of no
+    // size, which has no frame to be ready with.
+    HWND winF = CreateWindowExW(0, rc24.lpszClassName, L"", WS_POPUP, 0, 0, G24_W, G24_H, NULL, NULL, rc24.hInstance, NULL);
+    int widF = guest_attach((void *)winF, "HiddenPage", 0), widZ = guest_attach((void *)winF, "HiddenPage", 0);
+    G24_CHECK(widF > 0 && widZ > 0);
+    SetWindowPos((HWND)guest_view(widZ), NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    DWORD dl24 = GetTickCount() + 20000;
+    while ((LONG)(dl24 - GetTickCount()) > 0 && !g_quit_seen && guest_page_width(widF) <= 0) pump_ms(5);
+    pump_ms(100);
+    uint64_t tZ = prepare_show(widZ), tF = prepare_show(widF);
+    G24_CHECK(pr_wait(tF, PR_READY, 3000));
+    double forgot_at = now_ms();
+    pump_ms(200);
+    int saidF = guest_page_said(widF);
+    // whole: the host's window itself hidden, then shown with the surface in it
+    for (int whole = 0; whole < 2; whole++) {
+      HWND win = CreateWindowExW(WS_EX_TOPMOST, rc24.lpszClassName, L"", WS_POPUP, G24_X, G24_Y, G24_W, G24_H, NULL, NULL,
+                                 rc24.hInstance, NULL);
+      int wid = guest_attach((void *)win, "HiddenPage", 0);
+      G24_CHECK(wid > 0);
+      HWND own = (HWND)guest_view(wid), top = whole ? win : own;
+      if (!whole) {
+        ShowWindow(own, SW_HIDE);
+        ShowWindow(win, SW_SHOWNOACTIVATE);
+        UpdateWindow(win);
+      }
+      dl24 = GetTickCount() + 20000;
+      while ((LONG)(dl24 - GetTickCount()) > 0 && !g_quit_seen && guest_page_width(wid) <= 0) pump_ms(5);
+      G24_CHECK(guest_page_width(wid) > 0);
+      pump_ms(100);
+      for (int round = 0; round < 5; round++) {
+        if (whole && (round == 2 || round == 3)) continue;
+        // (0 first shown, 1 again, 2 its page changed before it is asked, 3 changed once ready, 4 sized once ready)
+        if (round) {
+          ShowWindow(top, SW_HIDE);
+          pump_ms(60);
+        }
+        if (round == 2) guest_page_chat(wid, -1), pump_ms(100);
+        if (round == 4) SetWindowPos(own, NULL, 0, 0, 260, 340, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE), pump_ms(100);
+        COLORREF want = whole || round < 2 ? green : round == 2 ? blue : purple;
+        int presents = guest_presents(wid), said = guest_page_said(wid);
+        double from = now_ms();
+        uint64_t t = prepare_show(wid);
+        G24_CHECK(t != 0 && prepare_show(wid) == t && pr_count(t, 0) == 0);
+        G24_CHECK(pr_wait(t, PR_READY, 3000));
+        double ready = now_ms() - from;
+        G24_CHECK(guest_presents(wid) > presents && !IsWindowVisible(own));
+        // (the page's word that it is seen)
+        dl24 = GetTickCount() + 1000;
+        while ((LONG)(dl24 - GetTickCount()) > 0 && guest_page_said(wid) == said) pump_ms(1);
+        G24_CHECK(guest_page_said(wid) > said);
+        if (round == 3) guest_page_chat(wid, -2), pump_ms(150);
+        if (round == 4) {
+          SetWindowPos(own, NULL, 0, 0, G24_W, G24_H, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+          dl24 = GetTickCount() + 2000;
+          while ((LONG)(dl24 - GetTickCount()) > 0 && guest_page_width(wid) < 300) pump_ms(1);
+          pump_ms(150);
+        }
+        double took = 0;
+        int right = seen_shown(top, want, 150, &took);
+        if (took > most) most = took;
+        printf("Gate 24 %s round %d: ready in %.0f ms, shown in %.1f ms, the page in %d pictures of %ld\n",
+               whole ? "window" : "surface", round, ready, took, seen_page, (long)seen_n);
+        shows += !whole;
+        if (!right && !G24_GROUND(top)) {
+          fprintf(stderr, "FAIL: Gate 24 %s round %d: %d points of %ld pictures neither red nor the page's (the first %06lx), %d with the page\n",
+                  whole ? "window" : "surface", round, seen_other, (long)seen_n, (unsigned long)seen_first_other, seen_page);
+          return 1;
+        }
+        // (100 ms is the wait's bound, the frame's own drawing beside it: a software rasterizer's here)
+        G24_CHECK(took < 300);
+        G24_CHECK(pr_count(t, 0) == 1);
+      }
+      if (whole) {
+        guest_detach(wid);
+        DestroyWindow(win);
+        continue;
+      }
+      // Shown again and again: a few times where the ground was never first, and where it was once, enough of them to
+      // tell the two apart (above), a second time failing.
+      for (int k = 0; k < (grounds ? 40 : 10); k++) {
+        ShowWindow(own, SW_HIDE);
+        pump_ms(50 + k * 7 % 17);
+        uint64_t again = prepare_show(wid);
+        G24_CHECK(again != 0 && pr_wait(again, PR_READY, 3000));
+        double took = 0;
+        int right = seen_shown(own, purple, 80, &took);
+        if (took > most) most = took;
+        shows++;
+        if (!right && !G24_GROUND(own)) {
+          fprintf(stderr, "FAIL: Gate 24 surface shown again %d: %d points of %ld pictures neither red nor the page's (the first %06lx), %d with the page\n",
+                  k, seen_other, (long)seen_n, (unsigned long)seen_first_other, seen_page);
+          return 1;
+        }
+      }
+      // Shown without waiting: told all the same, once; and asked while seen: ready, at no cost to what is seen.
+      ShowWindow(own, SW_HIDE);
+      pump_ms(60);
+      uint64_t t = prepare_show(wid);
+      int drew = guest_presents(wid);
+      ShowWindow(own, SW_SHOWNA);
+      // (drawn once for its showing, not again as the position change of the same showing comes)
+      G24_CHECK(guest_presents(wid) == drew + 1);
+      G24_CHECK(pr_wait(t, PR_READY, 3000));
+      uint64_t t2 = prepare_show(wid);
+      G24_CHECK(t2 != 0 && t2 != t && pr_wait(t2, PR_READY, 3000));
+      ShowWindow(own, SW_HIDE);
+      pump_ms(60);
+      // A surface never at rest, its own bar moving without end: ready like any, in no more than a few of its frames;
+      // then shown, drawn once for it.
+      guest_page_busy(wid, 1);
+      for (int k = 0; k < 4; k++) {
+        double from = now_ms();
+        drew = guest_presents(wid);
+        t = prepare_show(wid);
+        G24_CHECK(pr_wait(t, PR_READY, 3000));
+        printf("Gate 24 surface in motion %d: ready in %.0f ms, drawn %d times\n", k, now_ms() - from,
+               guest_presents(wid) - drew);
+        G24_CHECK(pr_count(t, 0) == 1);
+        drew = guest_presents(wid);
+        if (k % 2) SetWindowPos(own, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        else ShowWindow(own, SW_SHOWNA);
+        G24_CHECK(IsWindowVisible(own) && guest_presents(wid) == drew + 1);
+        pump_ms(100);
+        G24_CHECK(guest_presents(wid) > drew + 2);
+        ShowWindow(own, SW_HIDE);
+        pump_ms(60);
+      }
+      guest_page_busy(wid, 0);
+      pump_ms(100);
+      // Withdrawn: told once, the page out of sight again; the ticket asked next is another, a late cancel of the first
+      // nothing to it. Withdrawn once ready: nothing more said.
+      t = prepare_show(wid);
+      cancel_prepare(wid, t);
+      G24_CHECK(pr_wait(t, PR_CANCELLED, 1000));
+      t2 = prepare_show(wid);
+      G24_CHECK(t2 != t);
+      cancel_prepare(wid, t);
+      G24_CHECK(pr_wait(t2, PR_READY, 3000));
+      pump_ms(100);
+      int said = guest_page_said(wid);
+      cancel_prepare(wid, t2);
+      pump_ms(250);
+      G24_CHECK(guest_page_said(wid) == said + 1);
+      G24_CHECK(pr_count(t, 0) == 1 && pr_count(t2, 0) == 1);
+      // Detached while it is asked: told once.
+      t = prepare_show(wid);
+      guest_detach(wid);
+      G24_CHECK(pr_wait(t, PR_DETACHED, 1000));
+      pump_ms(100);
+      G24_CHECK(pr_count(t, 0) == 1);
+      // Merely shown, nothing asked: right all the same, and as bounded.
+      int plain = guest_attach((void *)win, "HiddenPage", 0);
+      G24_CHECK(plain > 0);
+      ShowWindow((HWND)guest_view(plain), SW_HIDE);
+      dl24 = GetTickCount() + 5000;
+      while ((LONG)(dl24 - GetTickCount()) > 0 && !g_quit_seen && guest_page_width(plain) <= 0) pump_ms(5);
+      G24_CHECK(guest_page_width(plain) > 0);
+      pump_ms(100);
+      double from = now_ms();
+      ShowWindow((HWND)guest_view(plain), SW_SHOWNA);
+      double took = now_ms() - from;
+      printf("Gate 24 surface shown, nothing asked: %.1f ms\n", took);
+      G24_CHECK(took < 300);
+      guest_detach(plain);
+      DestroyWindow(win);
+    }
+    // The one of no size given up on, told once; the forgotten one put back, its page told it is out of sight.
+    G24_CHECK(pr_wait(tZ, PR_TIMED_OUT, 5000) && pr_count(tZ, 0) == 1);
+    G24_CHECK(pr_wait(tF, PR_LAPSED, 8000));
+    double lapsed = now_ms() - forgot_at;
+    dl24 = GetTickCount() + 1000;
+    while ((LONG)(dl24 - GetTickCount()) > 0 && guest_page_said(widF) == saidF) pump_ms(1);
+    G24_CHECK(guest_page_said(widF) == saidF + 1 && pr_count(tF, 0) == 2 && lapsed > 4000);
+    guest_detach(widZ);
+    guest_detach(widF);
+    DestroyWindow(winF);
+    DestroyWindow(behind);
+    set_prepared(NULL);
+#undef G24_CHECK
+#undef G24_GROUND
+    printf("Gate 24 made ready ok (%d words, a show of %.1f ms at most, the ground first in %d of %d)\n", pr_n, most, grounds, shows);
+  }
+  log_gate_ms("24", &gate_t0);
   DestroyWindow(winA);
   DestroyWindow(winB);
   pump_ms(60);

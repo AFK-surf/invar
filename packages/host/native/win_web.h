@@ -89,6 +89,12 @@ static void run_scripts(View *v);
 static void resume_view(View *v);
 static void maybe_suspend(View *v);
 
+// Another document in it: what was drawn of the one before is no frame of its (mb_views_prepared).
+static void page_undrawn(View *v) {
+  v->drawn_state = 0;
+  v->drawn_gen++;
+}
+
 static std::wstring new_audio_token(void) {
   GUID g = {};
   CoCreateGuid(&g);
@@ -885,6 +891,7 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   if (!ok && SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2)))) a2->get_HttpStatusCode(&code);
   v->loading = false;
   v->progress = 1;
+  page_undrawn(v);
   mb_host_request_frame();
   if (v->closed) return;
   if (ok || code > 0) {
@@ -1531,12 +1538,14 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  if (v->kind == 3) {
-    // (a site's new document cancels its pending media prompts, as a browser's)
+  if (v->kind == 2 || v->kind == 3) {
+    // (a new document: what was drawn is the one's before. A site's cancels its pending media prompts, as a browser's)
     v->web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
                                    [vid](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *) -> HRESULT {
                                      View *v = find(vid);
-                                     if (v && !v->closed) deny_pending_media(v, true);
+                                     if (!v || v->closed) return S_OK;
+                                     page_undrawn(v);
+                                     if (v->kind == 3) deny_pending_media(v, true);
                                      return S_OK;
                                    }).Get(),
                                &tok);
@@ -1653,6 +1662,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                                        BOOL error_page = FALSE;
                                        if (a) a->get_IsErrorPage(&error_page), a->get_NavigationId(&v->content_nav);
                                        v->content_error = error_page != FALSE;
+                                       page_undrawn(v);
                                        browser_settle_url(v);
                                        browser_clear_unresponsive(v);
                                        dismiss_dialogs(v, true);

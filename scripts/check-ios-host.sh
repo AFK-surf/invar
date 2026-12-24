@@ -913,6 +913,15 @@ PY
 
   (
     set -euo pipefail
+    build_one embed_prepare_test "$OUT_DIR/embed_prepare_test" \
+      cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/embed_prepare_test.c \
+      -o "$OUT_DIR/embed_prepare_test"
+    run_t "$OUT_DIR/embed_prepare_test"
+  ) > "$TEST_LOG_DIR/embed-prepare.log" 2>&1 &
+  PID_EMBED_PREPARE=$!
+
+  (
+    set -euo pipefail
     build_one embed_flags_test "$OUT_DIR/embed_flags_test" \
       cc -std=c99 -Wall -Wextra -Wcomment -Werror -O2 -Ipackages/host/native packages/host/tests/embed_flags_test.c \
       -o "$OUT_DIR/embed_flags_test"
@@ -997,6 +1006,7 @@ PY
   wait "$PID_APP_CALLS" || AN_FAIL=1
   wait "$PID_BANDS" || AN_FAIL=1
   wait "$PID_EMBED_RECEIPT" || AN_FAIL=1
+  wait "$PID_EMBED_PREPARE" || AN_FAIL=1
   wait "$PID_EMBED_FLAGS" || AN_FAIL=1
   wait "$PID_MAC_UPDATER" || AN_FAIL=1
   wait "$PID_UPDATE_DELTA" || AN_FAIL=1
