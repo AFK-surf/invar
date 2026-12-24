@@ -52,6 +52,7 @@ void *ivr_wake_ptr(void);
 void ivr_cursor(int kind);
 void ivr_ime(int on, double x, double y, double w, double h, const char *p, int n, int a, int b);
 int ivr_clipboard_set(const char *p, int n);
+void ivr_haptic(int kind);
 int ivr_ax_enabled(void);
 void ivr_ax_tree(const char *p, int n);
 int ivr_ax_count(void);
@@ -172,6 +173,8 @@ extern "C" void ivr_frame(int id, double w, double h, double s, double t) {
     ivr_cursor(3);
     ivr_ime(1, 1, 2, 3, 4, "ab", 2, 1, 2);
     CHECK(ivr_clipboard_set("hey", 3) == 1);
+    ivr_haptic(2);
+    ivr_haptic(-1);
     CHECK(ivr_ax_enabled() == 1);
     ivr_ax_tree("T\x1f" "1\x1f" "0", 5);
     ax_seen = ivr_ax_count();

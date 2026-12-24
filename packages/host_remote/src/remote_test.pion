@@ -15,6 +15,10 @@ extern "C" fn test_request_frame_for(wid : Int) -> Unit = "ivr_test_request_fram
   hostapi::request_frame_for(wid)
 }
 
+extern "C" fn test_haptic(kind : Int) -> Unit = "ivr_test_haptic" {
+  hostapi::haptic(kind)
+}
+
 test "remote embed preserves demand under back pressure and ignores stale receipts" {
   install()
   if !available() || !hostapi::groups_here() || hostapi::atlas_pages_now(false) < 1 {

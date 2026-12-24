@@ -2784,6 +2784,8 @@ int ivr_clipboard_set(const char *p, int n) {
   return input_cb.set_clipboard(input_cb.context, n ? p : "", (size_t)n) != 0;
 }
 
+void ivr_haptic(int kind) { (void)kind; }
+
 // The tree is made for an embedder that takes it (set_ax_tree), or while actions wait.
 int ivr_ax_enabled(void) { return current && (input_cb.set_ax_tree || !current->actions.empty()); }
 void ivr_ax_tree(const char *p, int n) {

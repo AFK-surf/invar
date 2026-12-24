@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 #include "../native/iv_remote.h"
 
 @interface DragWindow : NSWindow
@@ -14,6 +15,53 @@ extern void ivr_request_surface(int wid);
 extern void ivr_test_request_frame_on(int wid);
 extern void ivr_test_request_frame_here(int wid);
 extern void ivr_test_request_frame_for(int wid);
+extern void ivr_test_haptic(int kind);
+
+@interface TestHapticPerformer : NSObject <NSHapticFeedbackPerformer> {
+ @public
+  int count;
+  NSHapticFeedbackPattern patterns[8];
+  NSHapticFeedbackPerformanceTime times[8];
+}
+@end
+@implementation TestHapticPerformer
+- (void)performFeedbackPattern:(NSHapticFeedbackPattern)pattern
+               performanceTime:(NSHapticFeedbackPerformanceTime)performanceTime {
+  if (count < 8) {
+    patterns[count] = pattern;
+    times[count] = performanceTime;
+  }
+  ++count;
+}
+@end
+
+static int haptics(void) {
+  Method m = class_getClassMethod(NSHapticFeedbackManager.class, @selector(defaultPerformer));
+  if (!m) return 0;
+  TestHapticPerformer *perf = [TestHapticPerformer new];
+  IMP orig = method_setImplementation(m, imp_implementationWithBlock(^id(id _self) {
+    (void)_self;
+    return perf;
+  }));
+  ivr_test_haptic(-1);
+  for (int k = 0; k <= 5; ++k) ivr_test_haptic(k);
+  ivr_test_haptic(6);
+  IMP fake = method_setImplementation(m, orig);
+  imp_removeBlock(fake);
+  if (perf->count != 6) return 0;
+  static const NSHapticFeedbackPattern want[6] = {
+    NSHapticFeedbackPatternLevelChange,
+    NSHapticFeedbackPatternGeneric,
+    NSHapticFeedbackPatternAlignment,
+    NSHapticFeedbackPatternLevelChange,
+    NSHapticFeedbackPatternGeneric,
+    NSHapticFeedbackPatternGeneric,
+  };
+  for (int i = 0; i < 6; ++i) {
+    if (perf->patterns[i] != want[i] || perf->times[i] != NSHapticFeedbackPerformanceTimeNow) return 0;
+  }
+  return 1;
+}
 
 static int drags(NSView *parent) {
   [NSApplication sharedApplication];
@@ -311,7 +359,7 @@ int ivr_exercise(void) {
     iv_remote_retire(&leases[1], IV_CANCELED);
     iv_remote_request(2);
     if (iv_remote_tick(t++) != IV_OK || leases[count - 1].surface != 2) return 0;
-    if (!drags(parent)) return 0;
+    if (!drags(parent) || !haptics()) return 0;
     iv_remote_detach(2);
     if (parent.subviews.count != 0 || !shortcuts(parent)) return 0;
     int rc = targeted_and_urgent_wake(parent, &t);
