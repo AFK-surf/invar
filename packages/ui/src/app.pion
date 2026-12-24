@@ -3555,16 +3555,20 @@ fn wheel_taken() -> Unit {
 }
 
 ///|
-fn on_key(code : Int, mods : Int) -> Unit {
+// A key from the host. One the app's window-wide keys were asked about already, before a page that then left it
+// (packages/host/native/mac_page_keys.h), says so with `key_offered` in its modifiers and is not asked about again.
+fn on_key(code : Int, said : Int) -> Unit {
+  let offered = (said & key_offered) != 0
+  let mods = if offered { said - key_offered } else { said }
   if key_asks_menu(code, mods) {
-    menu_asked_of_app(fn() { on_key_said(code, mods) })
+    menu_asked_of_app(fn() { on_key_said(code, mods, offered) })
   } else {
-    on_key_said(code, mods)
+    on_key_said(code, mods, offered)
   }
 }
 
 ///|
-fn on_key_said(code : Int, mods : Int) -> Unit {
+fn on_key_said(code : Int, mods : Int, offered : Bool) -> Unit {
   sync_ctx_focus_from_tree()
   // Code 0 is the host's modifier change, not a key for a field or shortcut. Ordinary keys also carry their
   // modifiers, so a key received after focus returns corrects the state before it is acted on.
@@ -3582,7 +3586,7 @@ fn on_key_said(code : Int, mods : Int) -> Unit {
   rows_steady_hand()
   // (one event, at its own moment: view_host.pion)
   view_event(fn() {
-    if !window_key_taken(code, mods, escape=escape) {
+    if offered || !window_key_taken(code, mods, escape=escape) {
       on_key_now(code, mods)
     }
     // (what a field of the window's tree gave up of its words by it, told at its moment: tree_field.pion)

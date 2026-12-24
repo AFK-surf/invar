@@ -709,7 +709,34 @@ static void win_pointer(int32_t wid, int32_t k, double x, double y, int32_t b) {
 static void win_wheel(int32_t wid, double x, double y, double dx, double dy, int32_t ph) {
   IN_EXPLICIT_WINDOW(wid, if (app_cb.wheel) app_cb.wheel(wid_, x, y, dx, dy, ph));
 }
+// What macOS or the app's menu does with a key whatever has the keyboard: ⌘Q, ⌘H, ⌥⌘H, ⌘M, ⌃⌘F.
+static BOOL mac_system_key(NSEventModifierFlags m, NSString *c) {
+  NSEventModifierFlags cmd = NSEventModifierFlagCommand;
+  return (m == cmd && ([c isEqualToString:@"q"] || [c isEqualToString:@"h"] || [c isEqualToString:@"m"])) ||
+         (m == (cmd | NSEventModifierFlagOption) && [c isEqualToString:@"h"]) ||
+         (m == (cmd | NSEventModifierFlagControl) && [c isEqualToString:@"f"]);
+}
+// The window cycling's: ⌘` and ⇧⌘`. The physical grave key (50) can produce < and > on ISO layouts.
+static BOOL mac_cycle_key(NSEventModifierFlags m, unsigned short kc, NSString *c) {
+  return (m == NSEventModifierFlagCommand || m == (NSEventModifierFlagCommand | NSEventModifierFlagShift)) &&
+         (kc == 50 || [c isEqualToString:@"`"] || [c isEqualToString:@"~"]);
+}
+static NSEventModifierFlags mac_key_flags(NSEvent *e) {
+  return e.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption |
+                            NSEventModifierFlagCommand);
+}
+
+// Whether the app was asked about key `e` before a page had it (mac_page_keys.h), and whether the one being handed in now
+// was: said with it (MB_KEY_OFFERED, ui's on_key), so the app's window-wide keys are not asked again.
+static char mac_key_offered_key;
+static BOOL mac_key_offered(NSEvent *e) { return objc_getAssociatedObject(e, &mac_key_offered_key) != nil; }
+static void mac_key_offer(NSEvent *e) {
+  objc_setAssociatedObject(e, &mac_key_offered_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+#define MB_KEY_OFFERED (1 << 16)
+static BOOL key_down_offered;
 static void win_key(int32_t wid, int32_t k, int32_t m) {
+  if (key_down_offered && k) m |= MB_KEY_OFFERED;
   IN_EXPLICIT_WINDOW(wid, if (app_cb.key) app_cb.key(wid_, k, m));
 }
 static void win_text(int32_t wid, int32_t k, moonbit_string_t s, int32_t a, int32_t b) {
@@ -2736,8 +2763,7 @@ static NSCursor *cursor_of(int kind) {
   if (e.type != NSEventTypeKeyDown || !(e.modifierFlags & NSEventModifierFlagCommand) || self.window.firstResponder != self)
     return [super performKeyEquivalent:e];
   [self frameBeforeKey];
-  NSEventModifierFlags m = e.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl |
-                                              NSEventModifierFlagOption | NSEventModifierFlagCommand);
+  NSEventModifierFlags m = mac_key_flags(e);
   NSString *c = e.charactersIgnoringModifiers.lowercaseString;
   NSEventModifierFlags cmd = NSEventModifierFlagCommand;
   // In embedded host mode, only claim field-editing Cmd shortcuts while an IME text field is
@@ -2770,14 +2796,9 @@ static NSCursor *cursor_of(int kind) {
   }
   // Only a remote screen (mode >= 2) keeps the window shortcuts. A terminal (mode 1) lets AppKit handle them.
   BOOL remoteKeys = self.keyCatching >= 2 && self.imeActive && self.markedLen == 0;
-  BOOL system = (m == cmd && ([c isEqualToString:@"q"] || (!remoteKeys && [c isEqualToString:@"w"]) ||
-                              [c isEqualToString:@"h"] || [c isEqualToString:@"m"])) ||
-                (m == (cmd | NSEventModifierFlagOption) && [c isEqualToString:@"h"]) ||
-                (m == (cmd | NSEventModifierFlagControl) && [c isEqualToString:@"f"]);
+  BOOL system = mac_system_key(m, c) || (!remoteKeys && m == cmd && [c isEqualToString:@"w"]);
   // AppKit handles window cycling after key equivalents, even without a menu bar.
-  // The physical grave key (50) can produce < and > on ISO layouts.
-  BOOL cycle = !remoteKeys && (m == cmd || m == (cmd | NSEventModifierFlagShift)) &&
-               (e.keyCode == 50 || [c isEqualToString:@"`"] || [c isEqualToString:@"~"]);
+  BOOL cycle = !remoteKeys && mac_cycle_key(m, e.keyCode, c);
   if (cycle || (system && NSApp.mainMenu)) {
     if (!mb_mac_keycode_is_modifier(e.keyCode)) (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
     return NO;
@@ -2915,12 +2936,15 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
   cur_key_down_active = YES;
   cur_key_down_kc = e.keyCode;
   cur_key_down_slot = win_slot_of(wid) ?: slot_of_window(self.window);
+  BOOL prevOffered = key_down_offered;
+  key_down_offered = mac_key_offered(e);
   if (!mb_mac_keycode_is_modifier(e.keyCode)) {
     mb_non_mod_keys_down(cur_key_down_slot ? &cur_key_down_slot->physNonModKeys : &mac_orphan_non_mod_keys,
                          (uint32_t)e.keyCode);
     (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
   }
   [self handleKeyDown:e];
+  key_down_offered = prevOffered;
   cur_key_down_active = prevActive;
   cur_key_down_kc = prevKc;
   cur_key_down_slot = prevSlot;
@@ -3414,6 +3438,8 @@ static void mac_pinch_install_embed_monitor(void) {
   }];
 }
 
+#include "mac_page_keys.h"
+
 static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   if (pinch_cb && mac_pinch_route_event(slot_of_window(self).view, e)) return YES;
   // Release even if focus moved from the canvas to another responder while held; deduplicated against
@@ -3428,6 +3454,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
        t == NSEventTypeKeyDown) &&
       mb_views_count() > 0)
     mb_views_note_input(win_of(self), e);
+  if (mac_page_key_first(self, e)) return YES;
   if (t == NSEventTypeMouseMoved || t == NSEventTypeMouseEntered || t == NSEventTypeMouseExited ||
       t == NSEventTypeCursorUpdate || t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown ||
       t == NSEventTypeOtherMouseDown) {
@@ -3511,6 +3538,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   if (mb_window_send_event_pre(self, e)) return;
   [super sendEvent:e];
 }
+- (BOOL)performKeyEquivalent:(NSEvent *)e { return mac_page_key_first(self, e) || [super performKeyEquivalent:e]; }
 // The first window minimized (its button, Cmd+M, a double click on its title bar, the app's own) goes to the tray icon
 // instead while the app hides to it (mac_minimize_to_tray): no Genie into the Dock first, the window gone after.
 - (void)miniaturize:(id)sender {
@@ -3563,6 +3591,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   if (mb_window_send_event_pre(self, e)) return;
   [super sendEvent:e];
 }
+- (BOOL)performKeyEquivalent:(NSEvent *)e { return mac_page_key_first(self, e) || [super performKeyEquivalent:e]; }
 - (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
   (void)s;
   return r;

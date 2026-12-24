@@ -1,0 +1,28 @@
+import "signals"
+import "view"
+
+///|
+// A key the app was asked about before a page that then left it (mac_page_keys.h) comes on to the window's tree without
+// the app's window-wide keys being asked again; one it was not asked about asks them first.
+test "a key offered before a page is not offered again" {
+  let asked = signals::ref_new(0)
+  let heard : signals::Ref[Array[(Int, Int)]] = signals::ref_new([])
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.on_key(fn(k : view::Key) {
+      heard.v.push((k.code, k.mods))
+      true
+    })
+  })
+  t.frame()
+  set_window_key_handler(fn(_code, _mods) {
+    asked.v = asked.v + 1
+    false
+  })
+  on_key(key_escape, key_offered)
+  on_key(key_of_char('t'), mod_ctrl + key_offered)
+  debug_assert(asked.v == 0, "asked again")
+  debug_assert(heard.v == [(key_escape, 0), (key_of_char('t'), mod_ctrl)], "the tree has them, their modifiers their own")
+  debug_assert(modifiers_said.v.untracked() == mod_ctrl)
+  on_key(key_escape, 0)
+  debug_assert(asked.v == 1, "one not offered yet asks")
+}

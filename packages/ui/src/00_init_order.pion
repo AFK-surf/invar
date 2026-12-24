@@ -545,6 +545,9 @@ pub let mod_alt : Int = 4
 
 pub let mod_cmd : Int = 8
 
+// MB_KEY_OFFERED (mac_app.m)
+let key_offered : Int = 65536
+
 let modifiers_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(0))
 
 let no_spot : SelSpot = SelSpot::{ base: .NoSel, off: 0, at: [], row_depth: -1 }
