@@ -262,23 +262,43 @@
     return /android/i.test(ua) && /chrome\/\d/i.test(ua) && !/; wv\)/.test(ua);
   })();
   // (its frames run on a little after the last one asked for: one asked for late in a frame is had at the next, not a
-  // turn after)
+  // turn after; and one asked for just after a turn nobody had asked for takes that turn, late, as a display's frame
+  // waits for a page still at the last: a page a little over one frame's time then draws nearly each, not every other.
+  // An ask says the display frame last drawn, which may be the page's own frame's, met first: neither that turn nor one
+  // before it is answered with, late or as it comes, so no display frame is drawn twice)
   function frameWorkerMain() {
-    let want = 0, on = false, left = 0;
+    const LATE_MS = 16;
+    let want = 0, drawn = 0, on = false, left = 0, spare = -1;
+    const answer = (ask, ts) => {
+      want = 0;
+      spare = -1;
+      left = 12;
+      postMessage([ask, performance.timeOrigin + ts]);
+    };
+    // (the two threads may be told one display frame's time a hair apart)
+    const past = (ts) => performance.timeOrigin + ts > drawn + 1;
     const turn = (ts) => {
       if (want) {
-        const ask = want;
-        want = 0;
-        left = 12;
-        postMessage([ask, performance.timeOrigin + ts]);
-      } else if (--left <= 0) {
-        on = false;
-        return;
+        if (past(ts)) answer(want, ts);
+      } else {
+        spare = ts;
+        if (--left <= 0) {
+          on = false;
+          return;
+        }
       }
       requestAnimationFrame(turn);
     };
     onmessage = ({ data }) => {
-      want = data;
+      drawn = data[1];
+      if (spare >= 0 && performance.now() - spare < LATE_MS && past(spare)) {
+        answer(data[0], spare);
+        if (on) return;
+        on = true;
+        requestAnimationFrame(turn);
+        return;
+      }
+      want = data[0];
       if (on) return;
       on = true;
       left = 12;
@@ -289,6 +309,7 @@
   let frameWorkerTold = false;  // it has answered since the page was last shown: until then the page's frames are asked too
   let frameAsks = [], frameAskNext = 1, frameAskRaf = 0;
   let frameAsked = 0, frameAskCount = 0;  // the ask out, by its number (0: none)
+  let frameDrawnAt = -1;  // the display frame last drawn, the worker's or the page's own
   // A worker gone quiet stops nothing: an ask still out after FRAME_ASK_MS is asked of the page too, as every one is
   // from then until the worker answers again. (One timer looks now and then: none is set for each frame.)
   const FRAME_ASK_MS = 150;
@@ -307,6 +328,8 @@
   function frameAsksDue(ts) {
     if (frameAskRaf) { cancelAnimationFrame(frameAskRaf); frameAskRaf = 0; }
     frameAsked = 0;
+    // (never past now: the worker waits for one after it)
+    frameDrawnAt = Math.min(ts, performance.now());
     fingersDue(ts);
     // (what the moves asked for just now too: drawn with them)
     const due = frameAsks;
@@ -321,7 +344,7 @@
     frameAsked = ++frameAskCount;
     frameAskedAt = performance.now();
     try {
-      frameWorker.postMessage(frameAsked);
+      frameWorker.postMessage([frameAsked, performance.timeOrigin + frameDrawnAt]);
     } catch {
       frameWorkerFailed();
       return;
@@ -479,6 +502,23 @@
     surfaces.set(el, s);
     return s;
   }
+  // A frame's time is the display's (the one its window's requestAnimationFrame says), as the phones' own apps have
+  // theirs (MBView's vsync, ios_app.m's target), not when it happens to be built: that comes a little after, sooner in
+  // one frame than in the next, and what glides by the clock then moved by unequal steps at even frames. Never before
+  // what the app was already told of or read off the clock since the last frame (a finger let go), always after that
+  // frame, and the clock's own where the browser says none, or the page is far behind it.
+  const FRAME_BEHIND_MS = 50;
+  let toldAt = -1;  // the latest an event was told at, or H.now read outside a frame
+  // (`last`: the window's own last frame's, each window drawn at its own display's)
+  function frameTime(ts, last) {
+    const now = performance.now();
+    const t = Math.max(displayTime(ts, now), Math.min(toldAt, now));
+    return last.at = t > last.at ? t : now;
+  }
+  // (the display's frame `ts`, on this page's clock, as seen at `now`: the clock's own where there is none to go by)
+  function displayTime(ts, now) {
+    return ts <= now && now - ts < FRAME_BEHIND_MS ? ts : now;
+  }
   function tick(rafTs) {
     const entered = performance.now();
     pending = false;
@@ -499,7 +539,7 @@
     inFrame = true;
     frameDeferredThisTick = false;
     frameBegins();
-    const t = shotAt >= 0 ? clock : performance.now();
+    const t = shotAt >= 0 ? clock : frameTime(rafTs, frame0);
     // (what it waits for said again by the frame, if it still does: H.wakeAfter, from its time)
     wakes0.at = -1;
     buildingFor = t;
@@ -636,6 +676,7 @@
   // Each window waits for its own (the page's wakes0, one beside it its slot's wake: the window H.wakeAfter is said in),
   // drawn at its own display's frame.
   const wakes0 = { at: -1 };
+  const frame0 = { at: -1 };  // (and the time of its last frame: frameTime)
   let buildingFor = -1;
   // the display's frame (ms), as two of its frames come apart while a wait is due (60 a second until one has)
   let displayFrame = 1000 / 60, lastDue = -1;
@@ -652,7 +693,8 @@
       if (lastDue >= 0 && ts - lastDue > 0 && ts - lastDue < 100) displayFrame = ts - lastDue;
       lastDue = ts;
       if (wake.at !== at) return;
-      if (performance.now() < at - 0.5) {
+      // (by the time it would be drawn for, not when it is come to: late, it is still a frame before what is waited for)
+      if (displayTime(slot ? evClock(ts, slot.win) : ts, performance.now()) < at - 0.5) {
         raf(due);
         return;
       }
@@ -660,16 +702,21 @@
       lastDue = -1;
       if (stopped || !cb || !known || window.__done !== undefined || window.__shot !== undefined) return;
       if (slot) {
-        if (!slot.closed && !slot.pending) tickSlot(slot);
+        if (!slot.closed && !slot.pending) tickSlot(slot, ts);
       } else if (!pending) {
         pending = true;
-        tick();
+        tick(ts);
       }
     };
     const lead = Math.max(0, at - performance.now() - 2 * displayFrame);
     setTimeout(() => { if (!stopped) raf(due); }, lead);
   };
-  H.now = () => (shotAt >= 0 ? clock : performance.now());
+  H.now = () => {
+    if (shotAt >= 0) return clock;
+    const t = performance.now();
+    if (!inFrame) toldAt = t;
+    return t;
+  };
   H.ownClock = () => shotAt >= 0;
   // the time of day (@hostapi.wall_ms): a run to a declared moment's from a fixed day (@ui.tester_wall's), on with its
   // clock, so what it shows of it is the same each run
@@ -17651,6 +17698,7 @@ void main() {
     const t = e.timeStamp > 0 ? e.timeStamp : (fallbackTs !== undefined ? fallbackTs : e.timeStamp);
     evT = t > 0 ? evClock(t, src !== undefined ? src : evWin(e)) : t;
     if (FRAME_WORKER && kind >= 10 && winActive === 0) evT = fingersSaidAt = Math.max(evT, fingersSaidAt);
+    toldAt = Math.max(toldAt, evT);
     try { cb.pointer(kind, x, y, button); } finally { evT = -1; }
   }
 
@@ -21187,10 +21235,10 @@ void main() {
       if (!s || s.closed || s.closing || s.pending) continue;
       if (s.win.closed) { slotGone(s, true); continue; }
       s.pending = true;
-      s.raf = s.win.requestAnimationFrame(() => tickSlot(s));
+      s.raf = s.win.requestAnimationFrame((ts) => tickSlot(s, ts));
     }
   }
-  function tickSlot(s) {
+  function tickSlot(s, rafTs) {
     s.pending = false;
     s.raf = 0;
     if (stopped || s.closed || s.closing) return;
@@ -21200,7 +21248,7 @@ void main() {
       resize();
       inFrame = true;
       frameBegins();
-      const t = performance.now();
+      const t = frameTime(evClock(rafTs, s.win), s.frame);
       s.wake.at = -1;
       buildingFor = t;
       try {
@@ -21271,7 +21319,7 @@ void main() {
     cdoc.body.appendChild(cta);
     const cpw = makePasswordInput(cdoc, cta);
     const s = {
-      wid, win: child, role, minW, minH, closed: false, closing: false, pending: false, raf: 0, wake: { at: -1 },
+      wid, win: child, role, minW, minH, closed: false, closing: false, pending: false, raf: 0, wake: { at: -1 }, frame: { at: -1 },
       texs: new Map(),
       canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
