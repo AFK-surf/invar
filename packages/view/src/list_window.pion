@@ -9874,7 +9874,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let before_dy : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
       let mut before_list_y = 0.0
       let mut before_list_h = 0.0
-      if !self.tree.nowhere_at(self.at) && self.was_placed() && !self.tree.out_at(self.at) {
+      if !self.tree.nowhere_at(self.at) && self.was_placed() {
         let (_, ly, _, lh) = self.placed_window_now()
         before_list_y = ly
         before_list_h = lh
@@ -9885,7 +9885,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             guard slot_views.slot_live(slot_index) else { continue }
             let k = slot_views.slot_key(slot_index)
             let v = slot_views.slot_val(slot_index)
-            guard collections::ordered_map_contains_mapkey(showing, k) && !prefetch_keys.contains(k) && v.alive() && v.was_placed() && !self.tree.out_at(v.at) else { continue }
+            guard collections::ordered_map_contains_mapkey(showing, k) && !prefetch_keys.contains(k) && v.alive() && v.was_placed() else { continue }
             let (x, y, w, h) = v.placed_window_now()
             // (one a flight carries: drawn off as its slot is (where a change before moved it), open all the way; within a
             // pixel of the host's grid of its rest, drawn at its rest already: slot's drawn_off)

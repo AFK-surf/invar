@@ -9504,11 +9504,12 @@ fn Tree::after_bindings_run(self : Tree) -> Unit {
 }
 
 ///|
-/// Whether it was ever placed: where it stood before a change told now (placed_window_now) is somewhere, not nowhere
-/// (none of what is made for that change, or since the last was placed).
+/// Whether it was placed: where it stood before a change told now (placed_window_now) is somewhere, not nowhere (none of
+/// what is made for that change, or since the last was placed; nor what was laid out nowhere then, or what held it:
+/// View::laid_nowhere, a page under the one on top), so it is what may go from there.
 pub fn View::was_placed(self : View) -> Bool {
   guard self.live() is Some(n) else { return false }
-  n.placed()
+  n.placed() && !self.tree.out_at(self.at)
 }
 
 ///|

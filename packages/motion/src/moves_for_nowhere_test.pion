@@ -1,0 +1,44 @@
+///|
+test "moves_for: a page shown again with rows taken out of it is as it rests on its first frame, nothing come in from the window's corner" {
+  let away = signals::signal(false)
+  let rows = signals::signal(3)
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.box(fn(page : view::View) -> Unit {
+      let _ = page
+      .width(view::Live::Is(Some(300.0)))
+      .padding(view::Live::Is((40.0, 60.0, 0.0, 0.0)))
+      .laid_nowhere(view::Live::By(fn() { away.get() }))
+      let moves = moves_for(page, fn() -> Int { rows.get() })
+      let _ = page.box(fn(card : view::View) -> Unit {
+        moves.reshapes(card)
+        let _ = card
+        .height(view::Live::By(fn() -> Option[Double] { Some(rows.get().to_double() * 24.0) }))
+        .ground(view::Live::Is(0x112233FFL))
+      })
+      let _ = page.box(fn(under : view::View) -> Unit {
+        moves.moves_with(under)
+        let _ = under.height(view::Live::Is(Some(20.0))).ground(view::Live::Is(0x445566FFL))
+      })
+    })
+  }, w=300.0, h=300.0)
+  t.check_looks(false)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let under = fn() -> (Double, Double) {
+    for d in t.drawn() {
+      if d.ground == 0x445566FFL { return (d.x, d.y) }
+    }
+    halt::saying("what stands under the card is not drawn")
+  }
+  assert_ok(under() == (40.0, 132.0), "at rest under three rows")
+  away.set(true)
+  t.frame()
+  // (one change: a row gone, the page shown again)
+  view::transition(fn() -> Unit {
+    rows.set(2)
+    away.set(false)
+  })
+  t.frame()
+  assert_ok(under() == (40.0, 108.0), "on its first frame it is under two rows")
+  t.dispose()
+}
