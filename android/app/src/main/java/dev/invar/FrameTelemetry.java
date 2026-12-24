@@ -100,7 +100,7 @@ final class FrameTelemetry {
         // drawn at the vsync after the frame before's: the hand moving what it holds, a frame each vsync
         boolean following = v > lastVsync && lastVsync != 0L && v - lastVsync < framePeriodNs * 3L / 2L;
         lastVsync = v;
-        return new FramePacer.Begun(v, v != 0L ? at[1] : 0L, now, late, following, externalDemand);
+        return new FramePacer.Begun(v, v != 0L ? at[1] : 0L, v != 0L && at.length > 2 ? at[2] : 0L, now, late, following, externalDemand);
     }
 
     /** Valid thread CPU delta in ns, or -1 if either sample is unavailable or moved backwards. */

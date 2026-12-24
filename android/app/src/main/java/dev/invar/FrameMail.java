@@ -90,6 +90,8 @@ final class FrameMail<G> {
          * stood still on purpose, the refreshes between not this one's to miss (PresentTracker, unchained).
          */
         boolean afterQuiet;
+        /** Whether it took the place of one still waiting, never drawn, since the frame taken before it (PresentTracker). */
+        boolean replaced;
         /** Done once it is drawn: what the frames it took the place of on the screen no longer use. */
         final ArrayList<Runnable> retire = new ArrayList<>();
         /** Set when taking this frame cleared a paused 3D backlog so the logic thread should wake. */
@@ -102,11 +104,12 @@ final class FrameMail<G> {
      * ({@code askedNext}), drawn at the vsync after the frame before's ({@code following}), made under the low-rate
      * vote itself ({@code paced}: the vote now, not the one it is leaving; Taken.paced is wider, for the GL's timing),
      * its continuity, the display's frame (ns) and top rate as it was made, and the rate of the display's mode as last
-     * read ({@code displayModeHz}, Display.getRefreshRate(); 0 not known).
+     * read ({@code displayModeHz}, Display.getRefreshRate(); 0 not known); its vsync and its timeline's deadline (ns; 0
+     * not said), only for why it came late.
      */
     static final class Motion {
         final boolean active, askedNext, following, paced, voteTop, settling;
-        final long continuityGen, periodNs;
+        final long continuityGen, periodNs, vsyncNs, deadlineNs;
         final float topRate, displayModeHz;
 
         Motion(boolean active, boolean askedNext, boolean following, boolean paced, long continuityGen, long periodNs,
@@ -121,6 +124,14 @@ final class FrameMail<G> {
 
         Motion(boolean active, boolean askedNext, boolean following, boolean paced, long continuityGen, long periodNs,
                float topRate, boolean voteTop, boolean settling, float displayModeHz) {
+            this(active, askedNext, following, paced, continuityGen, periodNs, topRate, voteTop, settling, displayModeHz,
+                    0L, 0L);
+        }
+
+        Motion(boolean active, boolean askedNext, boolean following, boolean paced, long continuityGen, long periodNs,
+               float topRate, boolean voteTop, boolean settling, float displayModeHz, long vsyncNs, long deadlineNs) {
+            this.vsyncNs = vsyncNs;
+            this.deadlineNs = deadlineNs;
             this.displayModeHz = displayModeHz;
             this.voteTop = voteTop;
             this.settling = settling;
@@ -166,6 +177,8 @@ final class FrameMail<G> {
     private Motion pendingMotion;
     // frames let go as showing nothing new since the last handed over (its afterQuiet), and in all
     private boolean quietSince, pendingAfterQuiet;
+    // the frame waiting took the place of one never drawn
+    private boolean pendingReplaced;
     private long quiet;
     // the frame kept owed a drawing, when it is shown then, the picture asked of it, its frame of a latency run
     private boolean redrawOwed;
@@ -273,7 +286,10 @@ final class FrameMail<G> {
         if (f.lastPublishedHad3d()) pending3dFrames++;
         int lat = f.built();
         // (the frame waiting, never drawn: its place taken by this one)
-        if (pendingSeq >= 0) dropped++;
+        if (pendingSeq >= 0) {
+            dropped++;
+            pendingReplaced = true;
+        }
         if (pendingLat >= 0) {
             if (lat >= 0) f.merged(pendingLat, lat);
             else lat = pendingLat;
@@ -362,7 +378,7 @@ final class FrameMail<G> {
         }
         pendingPaced = false;
         pendingMotion = null;
-        pendingAfterQuiet = quietSince = false;
+        pendingAfterQuiet = quietSince = pendingReplaced = false;
         redrawOwed = false;
         redrawPaced = false;
         pending3dFrames = 0;
@@ -443,6 +459,8 @@ final class FrameMail<G> {
             pendingMotion = null;
             t.afterQuiet = pendingAfterQuiet;
             pendingAfterQuiet = false;
+            t.replaced = pendingReplaced;
+            pendingReplaced = false;
             redrawPaced = false;
             pending3dFrames = 0;
             if (backlogWakePending) {
@@ -501,6 +519,7 @@ final class FrameMail<G> {
         pendingMotion = null;
         quietSince = quietSince || pendingAfterQuiet;
         pendingAfterQuiet = false;
+        pendingReplaced = false;
         if (pendingRef != null) redrawRef = pendingRef;
         pendingRef = null;
         owedRetire.addAll(pendingRetire);

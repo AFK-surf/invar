@@ -442,6 +442,454 @@ static void wind_down_counts_no_jank(void) {
   CHECK(d[1] == 1, "a plain poll counts the frame let go of as jank (why wind_down): %g", d[1]);
 }
 
+// ── Why an active frame was jank ─────────────────────────────────────────────────────────────────────────────────────
+// (these scenarios, to the number, are PresentTrackerTest.java's too)
+
+enum {
+  NEVER_SHOWN = MB_PS_NEVER_SHOWN,
+  RATE_CHANGE = MB_PS_RATE_CHANGE,
+  CPU_LATE = MB_PS_CPU_LATE,
+  GPU_LATE = MB_PS_GPU_LATE,
+  SKIPPED_BEAT = MB_PS_SKIPPED_BEAT,
+  SYSTEM_LATE = MB_PS_SYSTEM_LATE,
+  UNKNOWN = MB_PS_UNKNOWN,
+  HOST_DRAWN = MB_PS_HOST_DRAWN,
+  DRAW_BLOCKED = MB_PS_DRAW_BLOCKED,
+};
+enum { FOLLOWS = 1, QUIET = 2, REPLACED = 4, NO_DEADLINE = 8, NO_VSYNC = 16, PACED = 32, IDLE = 64, AGAIN = 128 };
+#define NEVER (-1LL)
+#define UNSAID (-1LL)
+#define PENDING (-2LL)
+#define WHY_BASE (20000 * MS)
+static MBPresentTracker why;
+static Times why_said;
+static int64_t why_id, why_v, period, total_jank, totals[MB_PS_CAUSES];
+static float mode_hz;
+static uint64_t why_seed;
+
+static void rate(int64_t period_ns, int hz) {
+  period = period_ns;
+  mode_hz = (float)hz;
+}
+
+static void begin(void) {
+  memset(&why, 0, sizeof why);
+  memset(&why_said, 0, sizeof why_said);
+  why_id = 0;
+  rate(P120, 120);
+}
+
+// A frame drawn for vsync `v`, its drawing's `start` and `end` and the GPU's completion from there (below 0 as the
+// system says it), `cpu` of it running, to be shown at `shows`, its deadline a period before, and shown at `present`.
+// Each asks for the next.
+static void f(int64_t v, int64_t start, int64_t end, int64_t cpu, int64_t gpu, int64_t shows, int64_t present,
+              int flags) {
+  int64_t at = WHY_BASE + v;
+  why_v = at;
+  if (!(flags & AGAIN)) why_id++;
+  mb_ps_submit_why(&why, why_id, at + start, at + end, cpu, shows < 0 ? 0 : WHY_BASE + shows, period, 120.0f, 1,
+                   flags & PACED, flags & PACED, !(flags & IDLE), 1, flags & FOLLOWS, flags & QUIET, at + end, mode_hz,
+                   shows < 0 || (flags & NO_DEADLINE) ? 0 : WHY_BASE + shows - period, flags & NO_VSYNC ? 0 : at,
+                   flags & REPLACED);
+  say(&why_said, why_id, gpu < 0 ? gpu : at + gpu, present < 0 ? present : WHY_BASE + present);
+}
+
+static void swapped(int64_t done, int64_t cpu) { mb_ps_swapped_last(&why, why_v + done, cpu); }
+static void host(void) { mb_ps_note_host(&why); }
+static void settle(void) { poll(&why, &why_said, why_v); }
+static void reset(void) { mb_ps_reset(&why); }
+
+// What settled: its active jank, and whether the causes sum to it.
+static void why_taken(double d[MB_PS_FIELDS], const char *what) {
+  settle();
+  taken(&why, d);
+  double sum = 0;
+  for (int k = 0; k < MB_PS_CAUSES; k++) sum += d[MB_PS_CAUSE_AT + k];
+  CHECK(sum == d[4], "%s: the causes sum to the active jank: %g of %g", what, sum, d[4]);
+}
+
+static void expect(int cause, int n, const char *what) {
+  double d[MB_PS_FIELDS], *c = d + MB_PS_CAUSE_AT;
+  why_taken(d, what);
+  CHECK(d[4] == n && c[cause] == n, "%s: %d of cause %d in %g %g %g %g %g %g %g %g %g", what, n, cause, c[0], c[1],
+        c[2], c[3], c[4], c[5], c[6], c[7], c[8]);
+}
+
+// One of each.
+static void expect2(int one, int other, const char *what) {
+  double d[MB_PS_FIELDS], *c = d + MB_PS_CAUSE_AT;
+  why_taken(d, what);
+  CHECK(d[4] == 2 && c[one] == 1 && c[other] == 1, "%s: causes %d and %d in %g %g %g %g %g %g %g %g %g", what, one,
+        other, c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]);
+}
+
+static void sums(void) {
+  double d[MB_PS_FIELDS];
+  why_taken(d, "random");
+  total_jank += (int64_t)d[4];
+  for (int k = 0; k < MB_PS_CAUSES; k++) totals[k] += (int64_t)d[MB_PS_CAUSE_AT + k];
+  why_said.n = 0;
+}
+
+static int pick(int n) {
+  why_seed = why_seed * 6364136223846793005ULL + 1442695040888963407ULL;
+  return (int)((why_seed >> 33) % (uint64_t)n);
+}
+
+// Never shown.
+static void why_never_shown(void) {
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 3 * P120, NEVER, FOLLOWS);
+  expect(NEVER_SHOWN, 1, "never shown");
+}
+
+// The display's rate changed: only the refresh the shorter period alone counts, and only up to 120 Hz.
+static void why_rate_change(void) {
+  begin();
+  rate(P60, 60);
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P60, 2 * P60, 0);
+  rate(P120, 120);
+  f(P60, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 3 * P60, 3 * P60, FOLLOWS);
+  expect(RATE_CHANGE, 1, "60 to 120 Hz: the first frame 16.7 ms on");
+
+  begin();
+  rate(P60, 60);
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P60, 2 * P60, 0);
+  rate(P120, 120);
+  f(P60, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 3 * P60, 4 * P60, FOLLOWS);
+  expect(SYSTEM_LATE, 1, "60 to 120 Hz, 33 ms on: a miss of its own");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  rate(P60, 60);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120 + P60, 2 * P120 + P60, FOLLOWS);
+  expect(RATE_CHANGE, 0, "120 to 60 Hz: 16.7 ms on, nothing missed");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  rate(P60, 60);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120 + P60, 2 * P120 + 2 * P60, FOLLOWS);
+  expect(SYSTEM_LATE, 1, "120 to 60 Hz, 33 ms on: a miss of its own");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  rate(P120 - P120 / 20, 120);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 3 * P120, 2 * P120 + P120 * 149 / 100, FOLLOWS);
+  expect(SYSTEM_LATE, 1, "a period 5% off is the same rate, said a little apart");
+}
+
+// Drawn after its limit: by the thread's work, or by what it waited for.
+static void why_thread_late(void) {
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 10 * MS, 9 * MS, 11 * MS, 3 * P120, 4 * P120, FOLLOWS);
+  expect(CPU_LATE, 1, "9 ms of work past the deadline");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 10 * MS, 2 * MS, 11 * MS, 3 * P120, 4 * P120, FOLLOWS);
+  expect(DRAW_BLOCKED, 1, "2 ms of work in 9: in time but for the wait");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 10 * MS, UNSAID, 11 * MS, 3 * P120, 4 * P120, FOLLOWS);
+  expect(CPU_LATE, 1, "the thread's CPU time not known");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 9 * MS, 14 * MS, 1 * MS, 15 * MS, 3 * P120, 4 * P120, FOLLOWS);
+  expect(CPU_LATE, 1, "begun after the deadline, whatever it then waited for");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 10 * MS, 30 * MS, 11 * MS, 3 * P120, 4 * P120, FOLLOWS);
+  expect(CPU_LATE, 1, "more CPU than time (the clocks' grain): no wait");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, P120, 7 * MS, P120, 3 * P120, 4 * P120, FOLLOWS);
+  expect(SYSTEM_LATE, 1, "drawn and completed right at the deadline: in time");
+}
+
+// Handed over in time: the GPU's completion says which.
+static void why_gpu_or_system(void) {
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 10 * MS, 3 * P120, 4 * P120, FOLLOWS);
+  expect(GPU_LATE, 1, "the GPU done past the deadline");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 3 * P120, 4 * P120, FOLLOWS);
+  expect(SYSTEM_LATE, 1, "all in time, shown late");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, UNSAID, 3 * P120, 4 * P120, FOLLOWS);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, PENDING, 4 * P120, 6 * P120, FOLLOWS);
+  f(3 * P120, 1 * MS, 3 * MS, 2 * MS, 0, 5 * P120, 8 * P120, FOLLOWS);
+  expect(UNKNOWN, 3, "the GPU's completion never said, not said yet, before the drawing began");
+}
+
+// A pipeline a refresh behind throughout: each frame past its own deadline, none of the later ones late for it.
+static void why_limit_moves_on(void) {
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 10 * MS, 9 * MS, 11 * MS, 3 * P120, 4 * P120, FOLLOWS);
+  f(2 * P120, 1 * MS, 10 * MS, 9 * MS, 11 * MS, 4 * P120, 5 * P120, FOLLOWS);
+  expect(CPU_LATE, 1, "the step to the later pipeline");
+  f(3 * P120, 1 * MS, 10 * MS, 9 * MS, 11 * MS, 5 * P120, 7 * P120, FOLLOWS);
+  expect(SYSTEM_LATE, 1, "ready for the refresh it was due at");
+  f(4 * P120, 1 * MS, 27 * MS, 26 * MS, 28 * MS, 6 * P120, 9 * P120, FOLLOWS);
+  expect(CPU_LATE, 1, "past the limit moved on");
+}
+
+// On time by its own shows, that one itself refreshes on.
+static void why_target_apart(void) {
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 4 * P120, 0);
+  expect(SKIPPED_BEAT, 1, "begun two vsyncs on");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 4 * P120, FOLLOWS);
+  expect(SYSTEM_LATE, 1, "begun at the next vsync, given a later refresh");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 4 * P120, FOLLOWS);
+  expect(UNKNOWN, 1, "following a frame not seen here");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 4 * P120, NO_VSYNC);
+  expect(UNKNOWN, 1, "no vsync said");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  rate(P120, 60);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 4 * P120, 0);
+  expect(UNKNOWN, 1, "the display's mode at 60 Hz, the vsyncs one of its refreshes apart");
+  f(6 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 8 * P120, 8 * P120, 0);
+  expect(SKIPPED_BEAT, 1, "two of its refreshes apart");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(2 * P120, 1 * MS, 10 * MS, 9 * MS, 11 * MS, 4 * P120, 5 * P120, 0);
+  expect(CPU_LATE, 1, "begun late and late by its own shows: what made it late");
+}
+
+// One between replaced as it waited for the drawing thread: what held the thread.
+static void why_replaced(void) {
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  swapped(20 * MS, 3 * MS);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 4 * P120, FOLLOWS | REPLACED);
+  expect(DRAW_BLOCKED, 1, "the swap before stood past the replaced frame's limit");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  swapped(20 * MS, 18 * MS);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 4 * P120, FOLLOWS | REPLACED);
+  expect(CPU_LATE, 1, "it worked past it");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 4 * P120, FOLLOWS | REPLACED);
+  expect(CPU_LATE, 1, "what held it not seen");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  swapped(20 * MS, 3 * MS);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 4 * P120, FOLLOWS | REPLACED | NO_DEADLINE);
+  expect(CPU_LATE, 1, "no deadline to hold it to");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  swapped(30 * MS, 3 * MS);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, UNSAID, 4 * P120, FOLLOWS | REPLACED);
+  expect(CPU_LATE, 1, "nor shows");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 4 * P120, FOLLOWS | REPLACED);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 4 * P120, FOLLOWS | AGAIN);
+  expect(CPU_LATE, 1, "the same frame said again keeps it");
+}
+
+// Unchained, its refresh held by a frame before shown late: that frame's cause.
+static void why_held_by_before(void) {
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 10 * MS, 2 * P120, 4 * P120, 0);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 3 * P120, 5 * P120, QUIET);
+  expect(GPU_LATE, 2, "the GPU's lateness before it");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 10 * MS, 2 * P120, 4 * P120, 0);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 3 * P120, 5 * P120, FOLLOWS);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, 6 * P120, QUIET);
+  expect(GPU_LATE, 2, "through one that kept its pace");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 4 * P120, PACED);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 3 * P120, 5 * P120, QUIET);
+  expect(UNKNOWN, 1, "a paced frame before it: no cause known");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 10 * MS, 2 * P120, 4 * P120, 0);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 3 * P120, 6 * P120, QUIET);
+  expect2(GPU_LATE, SYSTEM_LATE, "a refresh later than that one held it: its own");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 3 * P120, QUIET);
+  expect(UNKNOWN, 1, "that one on time: no cause to give");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 10 * MS, 2 * P120, 4 * P120, 0);
+  f(3 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120 + P120 * 8 / 10, 4 * P120 + P120 * 14 / 10, QUIET);
+  expect2(GPU_LATE, SYSTEM_LATE, "its refresh not the one held: its own");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 10 * MS, 2 * P120, 4 * P120, 0);
+  f(3 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 5 * P120, 5 * P120, 0);
+  f(4 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 5 * P120, 6 * P120, QUIET);
+  expect2(GPU_LATE, UNKNOWN, "one on time since: the earlier cause over");
+}
+
+// No shows or no deadline: only what is certain without them.
+static void why_little_said(void) {
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, UNSAID, 4 * P120, 0);
+  expect(SKIPPED_BEAT, 1, "no shows: the vsyncs account for all of it");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, UNSAID, 5 * P120, 0);
+  expect(UNKNOWN, 1, "the vsyncs account for one of two");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 30 * MS, 28 * MS, 31 * MS, UNSAID, 5 * P120, FOLLOWS);
+  expect(CPU_LATE, 1, "still working as it was due on the screen");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 30 * MS, 2 * MS, 31 * MS, UNSAID, 5 * P120, FOLLOWS);
+  expect(UNKNOWN, 1, "still drawing then, waiting: which made it late not certain");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 10 * MS, 9 * MS, 11 * MS, UNSAID, 4 * P120, FOLLOWS);
+  expect(UNKNOWN, 1, "drawn before it was due: no deadline to hold it to");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 30 * MS, 28 * MS, 31 * MS, UNSAID, 5 * P120, FOLLOWS | NO_VSYNC);
+  expect(UNKNOWN, 1, "nor a vsync: when it was due not known");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 10 * MS, 9 * MS, 11 * MS, 3 * P120, 4 * P120, FOLLOWS | NO_DEADLINE);
+  f(2 * P120, 1 * MS, 40 * MS, 39 * MS, 41 * MS, 4 * P120, 7 * P120, FOLLOWS | NO_DEADLINE);
+  expect2(UNKNOWN, CPU_LATE, "shows with no deadline: past when it was due alone");
+}
+
+// The host drew the frames between alone: no gap on the screen.
+static void why_host_drawn(void) {
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  host();
+  f(36 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 38 * P120, 38 * P120, 0);
+  expect(HOST_DRAWN, 1, "on time after 35 frames of the host's");
+  f(38 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 40 * P120, 40 * P120, 0);
+  expect(SKIPPED_BEAT, 1, "said of the next frame alone");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  host();
+  f(36 * P120, 1 * MS, 3 * MS, 2 * MS, 10 * MS, 38 * P120, 39 * P120, 0);
+  expect(GPU_LATE, 1, "late by its own shows: its own");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  host();
+  f(36 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, UNSAID, 38 * P120, 0);
+  expect(HOST_DRAWN, 1, "no shows said");
+
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  host();
+  f(36 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 38 * P120, 38 * P120, 0);
+  f(36 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 38 * P120, 38 * P120, AGAIN);
+  expect(HOST_DRAWN, 1, "the same frame said again keeps it");
+}
+
+// Only active frames have a cause, and a reset keeps what was counted, carrying nothing over.
+static void why_active_alone(void) {
+  begin();
+  f(0, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 2 * P120, 2 * P120, 0);
+  f(P120, 1 * MS, 3 * MS, 2 * MS, 10 * MS, 3 * P120, 4 * P120, FOLLOWS | IDLE);
+  f(2 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 4 * P120, NEVER, FOLLOWS | IDLE);
+  expect(GPU_LATE, 0, "not active: no cause");
+  f(10 * P120, 1 * MS, 3 * MS, 2 * MS, 10 * MS, 12 * P120, 14 * P120, 0);
+  settle();
+  host();
+  reset();
+  f(11 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 13 * P120, 13 * P120, 0);
+  f(12 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 14 * P120, 16 * P120, FOLLOWS);
+  expect2(GPU_LATE, SYSTEM_LATE, "the one before the reset, and one after");
+  f(20 * P120, 1 * MS, 3 * MS, 2 * MS, 10 * MS, 22 * P120, 24 * P120, 0);
+  settle();
+  reset();
+  f(21 * P120, 1 * MS, 3 * MS, 2 * MS, 5 * MS, 23 * P120, 25 * P120, 0);
+  expect2(GPU_LATE, SYSTEM_LATE, "nor held by one from before it");
+}
+
+// Frames of every kind at random: the causes always sum to the active jank, and to what PresentTrackerTest.java counts.
+static void why_random(void) {
+  begin();
+  int64_t at = 0, shown = 0;
+  total_jank = 0;
+  why_seed = 1;
+  for (int n = 1; n <= 40000; n++) {
+    int fast = pick(40) != 0;
+    if (pick(60) == 0) rate(fast ? P120 : P60, pick(3) == 0 ? 60 : 120);
+    int64_t p = period;
+    at += (pick(6) == 0 ? 2 + pick(3) : 1) * p;
+    int64_t start = pick(12) * MS, end = start + (1 + pick(14)) * MS, cpu = pick(9) == 0 ? UNSAID : pick(14) * MS;
+    int64_t gpu = pick(12) == 0 ? (pick(2) == 0 ? UNSAID : 0) : end + pick(10) * MS;
+    int64_t shows = pick(10) == 0 ? UNSAID : at + (2 + (pick(9) == 0 ? 1 : 0)) * p;
+    int64_t present = at + (2 + (pick(3) == 0 ? pick(4) : 0)) * p;
+    if (present < shown + p) present = shown + p;
+    int flags = pick(5) != 0 ? FOLLOWS : 0;
+    if (pick(15) == 0) flags |= QUIET;
+    if (pick(8) == 0) flags |= REPLACED;
+    if (pick(12) == 0) flags |= NO_DEADLINE;
+    if (pick(12) == 0) flags |= NO_VSYNC;
+    if (pick(30) == 0) flags |= PACED;
+    if (pick(8) == 0) flags |= IDLE;
+    if (pick(25) == 0) flags |= AGAIN;
+    if (pick(20) == 0) host();
+    int never = pick(30) == 0;
+    f(at, start, end, cpu, gpu, shows, never ? NEVER : present, flags);
+    if (!never) shown = present;
+    if (pick(4) == 0) swapped(end + pick(30) * MS, pick(20) * MS);
+    if (pick(3) == 0) sums();
+    if (pick(900) == 0) reset();
+  }
+  sums();
+  int64_t want[MB_PS_CAUSES] = {1027, 1, 2065, 760, 238, 1223, 3222, 140, 565}, all = 0;
+  for (int k = 0; k < MB_PS_CAUSES; k++) {
+    all += want[k];
+    CHECK(totals[k] == want[k], "random: cause %d: %lld", k, (long long)totals[k]);
+  }
+  CHECK(total_jank == all, "random: %lld", (long long)total_jank);
+}
+
 // ── Apple's table and sums ──────────────────────────────────────────────────────────────────────────────────────────
 
 static MBPresentSaid said;
@@ -518,7 +966,7 @@ static void said_table(void) {
 static MBPresentAcc acc;
 
 static void acc_sums(void) {
-  double out[MB_PS_ALL];
+  double out[117];
   mb_ps_acc_init(&acc);
   CHECK(!mb_ps_acc_take(&acc, out), "nothing yet");
   // (stages before the host said its windows: those unknown, -1, never 0)
@@ -526,8 +974,8 @@ static void acc_sums(void) {
   mb_ps_acc_stages(&acc, st0, 8.333, 8.333, 0);
   CHECK(mb_ps_acc_take(&acc, out) && out[MB_PS_WINDOWS] == -1 && out[MB_PS_SCREENS] == -1, "windows unknown: %g",
         out[MB_PS_WINDOWS]);
-  double d1[MB_PS_FIELDS] = {10, 2, 3, 4, 1, 0, 9, 2, 1, 12.5, 25.0, 120};
-  double d2[MB_PS_FIELDS] = {5, 1, 1, 0, 0, 0, 5, 1, 0, 30.0, 8.4, 0};
+  double d1[MB_PS_FIELDS] = {10, 2, 3, 4, 1, 0, 9, 2, 1, 12.5, 25.0, 120, 1, 0, 0, 0, 0, 0, 0, 0, 0};
+  double d2[MB_PS_FIELDS] = {5, 1, 1, 0, 3, 0, 5, 1, 0, 30.0, 8.4, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2};
   mb_ps_acc_settled(&acc, d1);
   mb_ps_acc_settled(&acc, d2);
   CHECK(atomic_load(&acc.late_total) == 3, "late since the run began: %lld", (long long)atomic_load(&acc.late_total));
@@ -536,7 +984,11 @@ static void acc_sums(void) {
   mb_ps_acc_stages(&acc, st1, 8.333, 8.333, 0);
   mb_ps_acc_stages(&acc, st2, 8.333, 16.667, 1);
   mb_ps_acc_said(&acc, 2, 1);
+  // (as hostapi hands it over: what a host leaves at -1 is not said, the causes at 108 among them, never 0)
+  for (int k = MB_PS_ALL; k < 117; k++) out[k] = -1;
   CHECK(mb_ps_acc_take(&acc, out), "taken");
+  CHECK(out[4] == 4, "active jank: %g", out[4]);
+  for (int k = MB_PS_ALL; k < 117; k++) CHECK(out[k] == -1, "slot %d not said: %g", k, out[k]);
   CHECK(out[0] == 15 && out[1] == 3 && out[2] == 4 && out[6] == 14, "summed: %g %g %g %g", out[0], out[1], out[2],
         out[6]);
   CHECK(out[9] == 30.0 && out[10] == 25.0 && out[11] == 120, "worsts the most, top kept: %g %g %g", out[9], out[10],
@@ -579,6 +1031,18 @@ static void hot_path_free(void) {
 }
 
 int main(void) {
+  why_never_shown();
+  why_rate_change();
+  why_thread_late();
+  why_gpu_or_system();
+  why_limit_moves_on();
+  why_target_apart();
+  why_replaced();
+  why_held_by_before();
+  why_little_said();
+  why_host_drawn();
+  why_active_alone();
+  why_random();
   quiet_frames_not_missed();
   silent_device_tells_nothing();
   paced_only_tells_gpu_alone();

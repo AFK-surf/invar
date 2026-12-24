@@ -3343,7 +3343,75 @@ public final class FramePacerTest {
                 "f0=" + f0.now + " f1=" + f1.now + " f2=" + f2.now);
     }
 
+    /** A vsync's deadline kept with the shows of the same timeline, by every way a frame's vsync is said (PresentTracker's). */
+    static void deadlineWithItsShowsCase() {
+        FramePacer.Platform p = (FramePacer.Platform) java.lang.reflect.Proxy.newProxyInstance(
+                FramePacerTest.class.getClassLoader(), new Class<?>[] {FramePacer.Platform.class}, (o, m, a) -> {
+                    Class<?> r = m.getReturnType();
+                    if (m.isDefault()) return java.lang.reflect.InvocationHandler.invokeDefault(o, m, a);
+                    return r == boolean.class ? (Object) false : r == long.class ? (Object) 77L : r == int.class
+                            ? (Object) 0 : r == float.class ? (Object) 0f : r == double.class ? (Object) 0.0 : null;
+                });
+        StringBuilder bad = new StringBuilder();
+        java.util.function.BiConsumer<FrameScheduler, long[]> is = (s, want) -> {
+            if (!java.util.Arrays.equals(s.vsyncAt(), want)) {
+                bad.append(java.util.Arrays.toString(want)).append(" was ")
+                        .append(java.util.Arrays.toString(s.vsyncAt())).append("; ");
+            }
+        };
+        java.util.function.Supplier<FrameScheduler> made = () -> new FrameScheduler(p, () -> 8_333_333L, () -> 0L);
+        FrameScheduler s = made.get();
+        s.vsyncCame(1_000, 1_020, 1_015, 0);
+        is.accept(s, new long[] {1_000, 1_020, 1_015});
+        s.resetContinuity(null);
+        is.accept(s, new long[] {0, 0, 0});
+        // a wake with no timeline, the vsync's callback after it; and a wake after the vsync's
+        s = made.get();
+        s.wakeFrameNow(2_000, 0, 0, false);
+        is.accept(s, new long[] {2_000, 0, 0});
+        s.vsyncCame(2_000, 2_020, 2_015, 0);
+        is.accept(s, new long[] {2_000, 2_020, 2_015});
+        s = made.get();
+        s.vsyncCame(3_000, 3_020, 3_015, 0);
+        s.wakeFrameNow(3_000, 0, 0, false);
+        is.accept(s, new long[] {3_000, 3_020, 3_015});
+        s.wakeFrameNow(4_000, 4_020, 4_015, false);
+        is.accept(s, new long[] {4_000, 4_020, 4_015});
+        FramePacer.WakeReq req = s.scheduleWake(0, false);
+        s.fireWake(req, 5_000, 5_020, 5_015);
+        is.accept(s, new long[] {5_000, 5_020, 5_015});
+        // the keyboard moving: kept, then taken by its own frame, by a wake, or let go as it stops
+        s = made.get();
+        s.setImeMoving(true);
+        s.vsyncCame(6_000, 6_020, 6_015, 0);
+        s.frameNow();
+        is.accept(s, new long[] {6_000, 6_020, 6_015});
+        s.wakeFrameNow(7_000, 7_020, 7_015, false);
+        s.setImeMoving(false);
+        is.accept(s, new long[] {7_000, 7_020, 7_015});
+        s = made.get();
+        s.setImeMoving(true);
+        s.vsyncCame(8_000, 0, 0, 0);
+        s.wakeFrameNow(8_000, 8_020, 8_015, false);
+        s.setImeMoving(false);
+        is.accept(s, new long[] {8_000, 8_020, 8_015});
+        s.frameNow();
+        is.accept(s, new long[] {77, 0, 0});
+        // a wake come late, at the next vsync: its timeline is not the kept vsync's
+        s = made.get();
+        s.setImeMoving(true);
+        s.vsyncCame(8_100, 0, 0, 0);
+        s.wakeFrameNow(8_200, 8_220, 8_215, false);
+        s.setImeMoving(false);
+        is.accept(s, new long[] {8_100, 0, 0});
+        FramePacer.Begun b = new FrameTelemetry().begin(new long[] {9_000, 9_020, 9_015}, 9_001, false, 0, 8_333_333L, null);
+        FramePacer.Begun none = new FrameTelemetry().begin(new long[] {0, 0, 0}, 9_001, false, 0, 8_333_333L, null);
+        if (b.deadline != 9_015 || b.shows != 9_020 || none.deadline != 0) bad.append("begun ").append(b.deadline);
+        check("a vsync's deadline stays with the shows of its own timeline", bad.length() == 0, bad.toString());
+    }
+
     public static void main(String[] args) throws IOException {
+        deadlineWithItsShowsCase();
         solidGlassWake();
         adpfResumeCase();
         asyncAdpfSessionCase();

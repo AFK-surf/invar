@@ -906,7 +906,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             FrameMail.Motion motion = new FrameMail.Motion(more || later || driving || b.following || pacer.touching,
                     more || later || driving, b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate,
                     pacer.topRate > 0 && pacer.rateSaid() >= pacer.topRate - 0.5f, glSettling,
-                    modeHz > 0f ? modeHz : 0f);
+                    modeHz > 0f ? modeHz : 0f, b.vsync, b.deadline);
             // (one a native view's picture came with is drawn whatever the app said of it: the picture is put on the surface
             // only as a frame is drawn, NativeViews.latch)
             handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced, motion,
@@ -1076,6 +1076,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     // Pending post-eglSwapBuffers timing (GL thread only): GLSurfaceView.GLThread drains mEventQueue right after
     // mEglHelper.swap() without triggering another render, so afterSwap captures GPU backpressure in eglSwapBuffers.
     private boolean swapPending;
+    /** The frame swapped is the one PresentTracker was told of last. */
+    private boolean swapTracked;
     private boolean swapHadApp;
     private boolean firstAppFrameSwapped;
     private volatile Runnable onFirstFrame;
@@ -1132,6 +1134,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 swapD0, swapEnd, s1, FramePacer.cpuDeltaNanos(swapCpu0, cpu1), paced, true);
         recordGlTiming(timing, dropped);
         lastSwapNs = s1;
+        if (swapTracked) present.swappedLast(s1, FramePacer.cpuDeltaNanos(swapCpu0, cpu1));
         presentPoll();
         drainImageUploads();
     }
@@ -1265,6 +1268,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 if (res == 1) {
                     pacer.telemetry.noteDrivenAt(atMs);
                     driveShows = dp.showsNs;
+                    present.noteHostFrame();
                     long nextGen = driveScheduler.afterDriveDrawn(dp.gen, !paused && glAlive && Native.driveActive(), pacer.appWanted.get());
                     if (nextGen > 0L) postDriveVsync(nextGen);
                 } else if (res == 0) {
@@ -1321,13 +1325,15 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         swapCpu0 = cpu0;
         swapCpuEnd = android.os.Debug.threadCpuTimeNanos();
         swapPaced = framePaced;
+        swapTracked = frameId >= 0;
         if (frameId >= 0) {
             FrameMail.Motion mo = t.motion;
             // (jank: never for a frame made under the low-rate vote itself, its own; the GPU's time: the sleep of any
             // swap timed as paced left out, framePaced, as the GL's work is)
             present.submit(frameId, d0, swapEnd, FramePacer.cpuDeltaNanos(cpu0, swapCpuEnd), t.shows, mo.periodNs,
                     mo.topRate, mo.continuityGen, mo.paced, framePaced, mo.active, mo.askedNext, mo.following,
-                    t.afterQuiet, swapEnd, mo.voteTop, mo.settling, mo.displayModeHz);
+                    t.afterQuiet, swapEnd, mo.voteTop, mo.settling, mo.displayModeHz, mo.deadlineNs, mo.vsyncNs,
+                    t.replaced);
             present.timedLast(Native.gpuStagesTimedLast());
         }
         swapDropped = mailDropped;
@@ -1755,7 +1761,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private static final class Timelines {
         static void post(MBView v, long gen) {
             Choreographer.getInstance().postVsyncCallback(d -> {
-                long shows = d.getPreferredFrameTimeline().getExpectedPresentationTimeNanos();
+                Choreographer.FrameTimeline own = d.getPreferredFrameTimeline();
+                long shows = own.getExpectedPresentationTimeNanos(), deadline = own.getDeadlineNanos();
                 // the display's frame now, as far apart as its timelines are: the rate the app's frames are shown
                 // at (since Android 16 the display's listener is told no change of rate unless it asks, so the
                 // frame read as the view was shown, at 60 Hz, stayed while the display went to 120 as the app
@@ -1764,7 +1771,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 long period = tl.length > 1
                         ? tl[1].getExpectedPresentationTimeNanos() - tl[0].getExpectedPresentationTimeNanos() : 0;
                 if (period > 0 && Math.abs(period - v.pacer.framePeriod) * 16 > v.pacer.framePeriod) v.pacer.framePeriod = period;
-                v.pacer.vsyncCame(d.getFrameTimeNanos(), shows, gen);
+                v.pacer.vsyncCame(d.getFrameTimeNanos(), shows, deadline, gen);
             });
         }
 
@@ -1784,12 +1791,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 @Override
                 public void onVsync(Choreographer.FrameData d) {
                     if (v.shotTaken) return;
-                    long shows = d.getPreferredFrameTimeline().getExpectedPresentationTimeNanos();
+                    Choreographer.FrameTimeline own = d.getPreferredFrameTimeline();
+                    long shows = own.getExpectedPresentationTimeNanos(), deadline = own.getDeadlineNanos();
                     Choreographer.FrameTimeline[] tl = d.getFrameTimelines();
                     long period = tl.length > 1
                             ? tl[1].getExpectedPresentationTimeNanos() - tl[0].getExpectedPresentationTimeNanos() : 0;
                     if (period > 0 && Math.abs(period - v.pacer.framePeriod) * 16 > v.pacer.framePeriod) v.pacer.framePeriod = period;
-                    if (v.pacer.fireWake(req, d.getFrameTimeNanos(), shows) == 1) {
+                    if (v.pacer.fireWake(req, d.getFrameTimeNanos(), shows, deadline) == 1) {
                         Choreographer.getInstance().postVsyncCallback(this);
                     }
                 }

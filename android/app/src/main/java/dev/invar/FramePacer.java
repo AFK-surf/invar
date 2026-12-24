@@ -136,8 +136,8 @@ final class FramePacer {
 
     /** A frame of the app's begun (drawing thread): the time it is built for, how late it is, whether it follows. */
     static final class Begun {
-        /** its vsync (0: none) and when it is shown (0: not said) */
-        final long vsync, shows;
+        /** its vsync (0: none), when it is shown and by when it had to be ready for it (0: not said) */
+        final long vsync, shows, deadline;
         /** the time it is built for (ms) and how late the frame before reached the screen (ms: @hostapi.frame_late) */
         final double now, late;
         /** drawn at the vsync after the frame before's: the hand moving what it holds, a frame each vsync */
@@ -145,9 +145,10 @@ final class FramePacer {
         /** whether an external (non-paced) frame request triggered this frame */
         final boolean externalDemand;
 
-        Begun(long vsync, long shows, double now, double late, boolean following, boolean externalDemand) {
+        Begun(long vsync, long shows, long deadline, double now, double late, boolean following, boolean externalDemand) {
             this.vsync = vsync;
             this.shows = shows;
+            this.deadline = deadline;
             this.now = now;
             this.late = late;
             this.following = following;
@@ -258,15 +259,19 @@ final class FramePacer {
     }
 
     void wakeFrameNow(long vsyncNs, long shows, boolean pacedOnly) {
-        scheduler.wakeFrameNow(vsyncNs, shows, pacedOnly);
+        scheduler.wakeFrameNow(vsyncNs, shows, 0L, pacedOnly);
     }
 
     int fireWake(WakeReq req, long vsyncNs) {
-        return scheduler.fireWake(req, vsyncNs, 0L);
+        return scheduler.fireWake(req, vsyncNs, 0L, 0L);
     }
 
     int fireWake(WakeReq req, long vsyncNs, long shows) {
-        return scheduler.fireWake(req, vsyncNs, shows);
+        return scheduler.fireWake(req, vsyncNs, shows, 0L);
+    }
+
+    int fireWake(WakeReq req, long vsyncNs, long shows, long deadline) {
+        return scheduler.fireWake(req, vsyncNs, shows, deadline);
     }
 
     void setImeMoving(boolean moving) {
@@ -311,11 +316,15 @@ final class FramePacer {
      * ends (ask), should it want one.
      */
     void vsyncCame(long t, long shows) {
-        scheduler.vsyncCame(t, shows, 0L);
+        scheduler.vsyncCame(t, shows, 0L, 0L);
     }
 
     void vsyncCame(long t, long shows, long gen) {
-        scheduler.vsyncCame(t, shows, gen);
+        scheduler.vsyncCame(t, shows, 0L, gen);
+    }
+
+    void vsyncCame(long t, long shows, long deadline, long gen) {
+        scheduler.vsyncCame(t, shows, deadline, gen);
     }
 
     void wantFrame() {

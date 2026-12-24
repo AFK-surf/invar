@@ -3602,8 +3602,9 @@ int32_t mb_host_frames_dropped(void) { return __atomic_load_n(&gl_dropped, __ATO
 // (the twelve, then the true GPU time summed, of the frames timed by stage summed, and how many: slots 50..52)
 // The last four counters go to slots 93..96. Keep thermal, display-mode and surface-rate diag under the same lock.
 // Then active frames by measured period (82..96 Hz, 65..82 Hz: summed), its fewest ms (the least said above 0) and most
-// ms (the most), and those off the display's mode (summed): fields 19..23, slots 103..107.
-enum { PRESENT_FIELDS = 24 };
+// ms (the most), and those off the display's mode (summed): fields 19..23, slots 103..107. Then the active jank by cause
+// (PresentTracker's nine, summed: always field 4 in all): fields 24..32, slots 108..116.
+enum { PRESENT_FIELDS = 33 };
 static int thermal_diag_flags = -1;
 static double thermal_diag_peak = -1.0;
 static double rate_diag_display_hz = -1.0;
@@ -3675,6 +3676,7 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass 
   present_acc[19] += d[19];
   present_acc[20] += d[20];
   present_acc[23] += d[23];
+  for (int i = 24; i < PRESENT_FIELDS; i++) present_acc[i] += d[i];
   if (d[21] > 0 && (present_acc[21] <= 0 || d[21] < present_acc[21])) present_acc[21] = d[21];
   if (d[22] > present_acc[22]) present_acc[22] = d[22];
   if (d[9] > present_acc[9]) present_acc[9] = d[9];
@@ -3695,8 +3697,8 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass 
 // its last hit), slots 53..58, then from 59 its misses by reason (gles_render.h's MB_SP_PRECOND..
 // MB_SP_UNION_AREA, 10), from 69 its precondition bits, from 86 its area split and at 92 its A/B mask
 // (left alone where it drew none), put back to none: 1, else 0 (nothing settled, timed or drawn
-// since). `out` holds @hostapi.present_sample_slots (108). Only a tracker delta fills rate diagnostics (93..107: the
-// measured period's fewest and most ms -1 where no active frame was shown).
+// since). `out` holds @hostapi.present_sample_slots (117). Only a tracker delta fills rate diagnostics (93..107: the
+// measured period's fewest and most ms -1 where no active frame was shown) and the active jank's causes (108..116).
 int32_t mb_host_present_sample(double *out) {
   if (!out) return 0;
   pthread_mutex_lock(&gl_drawn_mu);
@@ -3716,6 +3718,7 @@ int32_t mb_host_present_sample(double *out) {
     out[105] = present_acc[21] > 0.0 ? present_acc[21] : -1.0;
     out[106] = present_acc[22] > 0.0 ? present_acc[22] : -1.0;
     out[107] = present_acc[23];
+    memcpy(out + 108, present_acc + 24, 9 * sizeof(double));
     rate_diag_display_changes = 0;
     rate_diag_surface_calls = 0;
     memset(present_acc, 0, sizeof present_acc);

@@ -6,6 +6,10 @@
 // with the refreshes it missed; how long its GPU work took from the drawing thread's start is counted apart. Never
 // jank: a frame paced on purpose, one whose times never came (still pending after 500 ms, more than 16 in flight:
 // retired silently, the chain broken), a display that never says when a frame was shown, anything across a reset.
+// Each active frame counted as jank is given one cause (MB_PS_NEVER_SHOWN..: mb_ps_cause, by PresentTracker's list), the
+// causes summing to the active jank. Only the tracker holds them: the process's sums below, Apple's, leave them out
+// (each slot is taken by itself there, so a frame's jank and its cause could fall in two windows), said by Android's
+// host alone.
 // packages/host/tests/present_settle_test.c runs PresentTrackerTest's scenarios on it with the same numbers.
 //
 // Below it, what the Apple renderer (apple_render.m) keeps around it, all without a lock or an allocation:
@@ -20,7 +24,21 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { MB_PS_SLOTS = 16, MB_PS_FIELDS = 12 };
+enum { MB_PS_SLOTS = 16, MB_PS_CAUSES = 9, MB_PS_CAUSE_AT = 12, MB_PS_FIELDS = MB_PS_CAUSE_AT + MB_PS_CAUSES };
+// (PresentTracker's causes, in its order)
+enum {
+  MB_PS_IN_TIME = -1,
+  MB_PS_NEVER_SHOWN = 0,
+  MB_PS_RATE_CHANGE = 1,
+  MB_PS_CPU_LATE = 2,
+  MB_PS_GPU_LATE = 3,
+  MB_PS_SKIPPED_BEAT = 4,
+  MB_PS_SYSTEM_LATE = 5,
+  MB_PS_UNKNOWN = 6,
+  MB_PS_HOST_DRAWN = 7,
+  MB_PS_DRAW_BLOCKED = 8,
+};
+#define MB_PS_MODE_MISMATCH 0.10
 #define MB_PS_PENDING (-2LL)
 #define MB_PS_INVALID (-1LL)
 #define MB_PS_RETIRE_NS 500000000LL
@@ -35,13 +53,18 @@ typedef int (*mb_ps_read_fn)(void *ctx, int64_t id, int64_t out[2]);
 
 typedef struct {
   int64_t id[MB_PS_SLOTS], draw_start[MB_PS_SLOTS], draw_end[MB_PS_SLOTS], cpu_delta[MB_PS_SLOTS];
+  int64_t deadline[MB_PS_SLOTS], vsync[MB_PS_SLOTS], held_end[MB_PS_SLOTS], held_cpu[MB_PS_SLOTS];
   int64_t shows[MB_PS_SLOTS], period[MB_PS_SLOTS], gen[MB_PS_SLOTS], submitted[MB_PS_SLOTS];
-  float top[MB_PS_SLOTS];
+  float top[MB_PS_SLOTS], mode_hz[MB_PS_SLOTS];
   uint8_t paced[MB_PS_SLOTS], gpu_paced[MB_PS_SLOTS], active[MB_PS_SLOTS], asked_next[MB_PS_SLOTS];
-  uint8_t following[MB_PS_SLOTS], after_quiet[MB_PS_SLOTS];
+  uint8_t following[MB_PS_SLOTS], after_quiet[MB_PS_SLOTS], replaced[MB_PS_SLOTS], host_drew[MB_PS_SLOTS];
   int head, count;
   int64_t prev_present, prev_gen;
   int prev_asked_next, saw_present;
+  // (only for the causes: PresentTracker's; the last cause kept plus one, 0: none known)
+  int64_t prev_period, prev_vsync, prev_draw_start, prev_held_end, prev_held_cpu, last_present;
+  int last_cause1, host_pending;
+  int causes[MB_PS_CAUSES];
   int present_frames, present_jank, present_missed, active_frames, active_jank, active_low_hz;
   int gpu_frames, gpu_over_8, gpu_over_16;
   double gpu_worst_ms, worst_miss_ms, top_hz;
@@ -60,11 +83,11 @@ static inline void mb_ps_retire(MBPresentTracker *t, int silently) {
 }
 
 // Frame `frame_id` drawn (PresentTracker.submit): a negative id keeps nothing; the same id as the last kept is the same
-// frame said again.
-static inline void mb_ps_submit(MBPresentTracker *t, int64_t frame_id, int64_t draw_start, int64_t draw_end,
-                                int64_t cpu_delta, int64_t shows, int64_t period, float top, int64_t gen, int paced,
-                                int gpu_paced, int active, int asked_next, int following, int after_quiet,
-                                int64_t submitted) {
+// frame said again. The last four are what only the causes read (0: not said).
+static inline void mb_ps_submit_why(MBPresentTracker *t, int64_t frame_id, int64_t draw_start, int64_t draw_end,
+                                    int64_t cpu_delta, int64_t shows, int64_t period, float top, int64_t gen, int paced,
+                                    int gpu_paced, int active, int asked_next, int following, int after_quiet,
+                                    int64_t submitted, float mode_hz, int64_t deadline, int64_t vsync, int replaced) {
   if (frame_id < 0) return;
   int i, again = 0;
   if (t->count > 0 && t->id[mb_ps_slot(t, t->count - 1)] == frame_id) {
@@ -94,6 +117,33 @@ static inline void mb_ps_submit(MBPresentTracker *t, int64_t frame_id, int64_t d
   t->following[i] = (uint8_t)(following != 0);
   t->after_quiet[i] = (uint8_t)(after_quiet != 0 || (again && t->after_quiet[i]));
   t->submitted[i] = submitted;
+  t->mode_hz[i] = mode_hz;
+  t->deadline[i] = deadline;
+  t->vsync[i] = vsync;
+  t->replaced[i] = (uint8_t)(replaced != 0 || (again && t->replaced[i]));
+  t->host_drew[i] = (uint8_t)(t->host_pending || (again && t->host_drew[i]));
+  t->host_pending = 0;
+  t->held_end[i] = draw_end;
+  t->held_cpu[i] = cpu_delta;
+}
+
+// (a host that says none of them: Apple's)
+static inline void mb_ps_submit(MBPresentTracker *t, int64_t frame_id, int64_t draw_start, int64_t draw_end,
+                                int64_t cpu_delta, int64_t shows, int64_t period, float top, int64_t gen, int paced,
+                                int gpu_paced, int active, int asked_next, int following, int after_quiet,
+                                int64_t submitted) {
+  mb_ps_submit_why(t, frame_id, draw_start, draw_end, cpu_delta, shows, period, top, gen, paced, gpu_paced, active,
+                   asked_next, following, after_quiet, submitted, 0, 0, 0, 0);
+}
+
+// The host drew a frame alone, nothing submitted for it (PresentTracker.noteHostFrame).
+static inline void mb_ps_note_host(MBPresentTracker *t) { t->host_pending = 1; }
+
+// The swap of the frame submitted last returned (PresentTracker.swappedLast).
+static inline void mb_ps_swapped_last(MBPresentTracker *t, int64_t done, int64_t cpu) {
+  if (t->count == 0) return;
+  t->held_end[mb_ps_slot(t, t->count - 1)] = done;
+  t->held_cpu[mb_ps_slot(t, t->count - 1)] = cpu;
 }
 
 static inline void mb_ps_top(MBPresentTracker *t, int i) {
@@ -118,10 +168,72 @@ static inline void mb_ps_gpu(MBPresentTracker *t, int i, int64_t rendering_compl
   t->changed = 1;
 }
 
-static inline void mb_ps_settle(MBPresentTracker *t, int i, int64_t present) {
+// Who kept the frame drawn from `start` to `end`, `cpu` of it running (-1 not known), past `limit`.
+static inline int mb_ps_handed(int64_t start, int64_t end, int64_t cpu, int64_t limit) {
+  if (end <= limit) return MB_PS_IN_TIME;
+  // (without the time it did not run, it would have ended at start + cpu)
+  return cpu >= 0 && start + cpu <= limit ? MB_PS_DRAW_BLOCKED : MB_PS_CPU_LATE;
+}
+
+// By when frame `i` had to be ready to show at `due`: its deadline, as many periods on (or back).
+static inline int64_t mb_ps_limit(const MBPresentTracker *t, int i, int64_t due) {
+  return t->deadline[i] + mb_ps_round((double)(due - t->shows[i]) / (double)t->period[i]) * t->period[i];
+}
+
+// Why frame `i`, jank, was shown when it was (PresentTracker.cause: its list, in its order).
+static inline int mb_ps_cause(const MBPresentTracker *t, int i, int64_t present, int64_t rendering_complete,
+                              int chained) {
+  int64_t p = t->period[i], s = t->shows[i];
+  int hosted = chained && t->host_drew[i], linked = chained && !hosted;
+  int on_time = s > 0 && present <= s + p / 2;
+  if (hosted && (s <= 0 || on_time)) return MB_PS_HOST_DRAWN;
+  int64_t off = p - t->prev_period, longer = p > t->prev_period ? p : t->prev_period;
+  if (off < 0) off = -off;
+  if (linked && off * 16 > t->prev_period && present - t->prev_present <= longer * 3 / 2) return MB_PS_RATE_CHANGE;
+  if (!chained && t->last_present > 0 && present - t->last_present <= p * 3 / 2 && t->last_present + p > s + p / 2)
+    return t->last_cause1 ? t->last_cause1 - 1 : MB_PS_UNKNOWN;
+  int64_t apart = linked && t->vsync[i] > 0 && t->prev_vsync > 0 ? t->vsync[i] - t->prev_vsync : -1;
+  int64_t due;
+  if (s > 0) {
+    due = linked && t->prev_present + p > s ? t->prev_present + p : s;
+  } else {
+    if (apart < 0) return MB_PS_UNKNOWN;
+    int64_t beats = mb_ps_round((double)apart / (double)p);
+    due = t->prev_present + (beats < 1 ? 1 : beats) * p;
+    on_time = present <= due + p / 2;
+  }
+  if (on_time) {
+    if (apart < 0) return MB_PS_UNKNOWN;
+    if (apart < p * 3 / 2) return MB_PS_SYSTEM_LATE;
+    if (!t->following[i]) {
+      double mode = (double)t->mode_hz[i];
+      int slow_mode = mode > 0 && 1e9 / (double)p - mode > MB_PS_MODE_MISMATCH * mode && (double)apart <= 1.5e9 / mode;
+      return slow_mode ? MB_PS_UNKNOWN : MB_PS_SKIPPED_BEAT;
+    }
+    if (!t->replaced[i]) return MB_PS_UNKNOWN;
+    if (s <= 0 || t->deadline[i] <= 0) return MB_PS_CPU_LATE;
+    int held = mb_ps_handed(t->prev_draw_start, t->prev_held_end, t->prev_held_cpu,
+                            mb_ps_limit(t, i, t->prev_present + p));
+    return held == MB_PS_DRAW_BLOCKED ? MB_PS_DRAW_BLOCKED : MB_PS_CPU_LATE;
+  }
+  if (s <= 0 || t->deadline[i] <= 0)
+    return mb_ps_handed(t->draw_start[i], t->draw_end[i], t->cpu_delta[i], due) == MB_PS_CPU_LATE ? MB_PS_CPU_LATE
+                                                                                                 : MB_PS_UNKNOWN;
+  int64_t limit = mb_ps_limit(t, i, due);
+  int thread = mb_ps_handed(t->draw_start[i], t->draw_end[i], t->cpu_delta[i], limit);
+  if (thread != MB_PS_IN_TIME) return thread;
+  if (rendering_complete <= 0 || rendering_complete < t->draw_start[i]) return MB_PS_UNKNOWN;
+  return rendering_complete > limit ? MB_PS_GPU_LATE : MB_PS_SYSTEM_LATE;
+}
+
+static inline void mb_ps_settle(MBPresentTracker *t, int i, int64_t present, int64_t rendering_complete) {
   if (present > 0) t->saw_present = 1;
   if (t->paced[i]) {
     t->prev_present = 0;
+    if (present > 0) {
+      t->last_present = present;
+      t->last_cause1 = 0;
+    }
     return;
   }
   if (present <= 0) {
@@ -133,6 +245,7 @@ static inline void mb_ps_settle(MBPresentTracker *t, int i, int64_t present) {
     if (t->active[i]) {
       t->active_frames++;
       t->active_jank++;
+      t->causes[MB_PS_NEVER_SHOWN]++;
     }
     mb_ps_top(t, i);
     t->changed = 1;
@@ -164,8 +277,22 @@ static inline void mb_ps_settle(MBPresentTracker *t, int i, int64_t present) {
     t->present_jank++;
     t->present_missed += missed > INT32_MAX ? INT32_MAX : (int)missed;
     if (miss_ms > t->worst_miss_ms) t->worst_miss_ms = miss_ms;
-    if (t->active[i]) t->active_jank++;
+    int why = mb_ps_cause(t, i, present, rendering_complete, chained);
+    t->last_cause1 = why + 1;
+    if (t->active[i]) {
+      t->active_jank++;
+      t->causes[why]++;
+    }
+  } else if (t->shows[i] <= 0 || present <= t->shows[i] + p / 2) {
+    // (else late still, by what made the frames before it late: their cause kept)
+    t->last_cause1 = 0;
   }
+  t->last_present = present;
+  t->prev_period = p;
+  t->prev_vsync = t->vsync[i];
+  t->prev_draw_start = t->draw_start[i];
+  t->prev_held_end = t->held_end[i];
+  t->prev_held_cpu = t->held_cpu[i];
   t->prev_present = present;
   t->prev_gen = t->gen[i];
   t->prev_asked_next = t->asked_next[i];
@@ -190,7 +317,7 @@ static inline int mb_ps_poll(MBPresentTracker *t, mb_ps_read_fn read, void *ctx,
       continue;
     }
     mb_ps_gpu(t, i, v[0]);
-    mb_ps_settle(t, i, v[1]);
+    mb_ps_settle(t, i, v[1], v[0]);
     mb_ps_retire(t, 0);
   }
   return t->changed;
@@ -206,7 +333,7 @@ static inline int mb_ps_wind_down(MBPresentTracker *t, mb_ps_read_fn read, void 
     int i = t->head;
     if (read(ctx, t->id[i], v) && v[1] > 0) {
       mb_ps_gpu(t, i, v[0]);
-      mb_ps_settle(t, i, v[1]);
+      mb_ps_settle(t, i, v[1], v[0]);
       mb_ps_retire(t, 0);
     } else {
       mb_ps_retire(t, 1);
@@ -221,9 +348,13 @@ static inline void mb_ps_reset(MBPresentTracker *t) {
   t->prev_present = 0;
   t->prev_asked_next = 0;
   t->saw_present = 0;
+  t->last_present = 0;
+  t->last_cause1 = 0;
+  t->host_pending = 0;
 }
 
-// What settled since the last take into `out` (MB_PS_FIELDS, PresentTracker.take's order), put back to none: whether
+// What settled since the last take into `out` (MB_PS_FIELDS: PresentTracker.take's first twelve, then its causes; its
+// fields between are Android's alone), put back to none: whether
 // anything settled.
 static inline int mb_ps_take(MBPresentTracker *t, double out[MB_PS_FIELDS]) {
   if (!t->changed) return 0;
@@ -239,6 +370,10 @@ static inline int mb_ps_take(MBPresentTracker *t, double out[MB_PS_FIELDS]) {
   out[9] = t->gpu_worst_ms;
   out[10] = t->worst_miss_ms;
   out[11] = t->top_hz;
+  for (int k = 0; k < MB_PS_CAUSES; k++) {
+    out[MB_PS_CAUSE_AT + k] = t->causes[k];
+    t->causes[k] = 0;
+  }
   t->present_frames = t->present_jank = t->present_missed = t->active_frames = t->active_jank = t->active_low_hz = 0;
   t->gpu_frames = t->gpu_over_8 = t->gpu_over_16 = 0;
   t->gpu_worst_ms = t->worst_miss_ms = t->top_hz = 0;

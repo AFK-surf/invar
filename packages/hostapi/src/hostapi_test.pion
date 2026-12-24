@@ -2321,7 +2321,7 @@ test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buf
 }
 
 test "present_sample: rate diagnostics require all six slots after the first 93 and decode optional surface/display tail" {
-  debug_assert(present_sample_slots == 108, "host sample size")
+  debug_assert(present_sample_slots == 117, "host sample size")
   let read = fn(a : FixedArray[Double]) -> RateDiag {
     match PresentSample::of_slots(a) {
       Some(s) => s.rate_diag
@@ -2499,6 +2499,47 @@ test "present_sample: measured period diagnostics extend the 103 slots as one bl
     mm.active_hz_90 == -1 && mm.active_period_min_ms == -1.0 && mm.active_period_max_ms == -1.0 && mm.active_mode_mismatch == -1,
     "both unknown stay unknown",
   )
+}
+
+test "present_sample: the active jank's causes extend the 108 slots as one block" {
+  let read = fn(a : FixedArray[Double]) -> JankCauses {
+    match PresentSample::of_slots(a) {
+      Some(s) => s.jank_causes
+      None => JankCauses::unsaid()
+    }
+  }
+  let full = FixedArray::make(117, 1.0)
+  for i in 0..<9 {
+    full[108 + i] = (i + 1).to_double()
+  }
+  let c = read(full)
+  debug_assert(
+    c == JankCauses::{
+      never_shown: 1,
+      rate_change: 2,
+      cpu_late: 3,
+      gpu_late: 4,
+      skipped_beat: 5,
+      system_late: 6,
+      unknown: 7,
+      host_drawn: 8,
+      draw_blocked: 9,
+    },
+    "117-slot order",
+  )
+  debug_assert(!read(FixedArray::make(108, 1.0)).known(), "108-slot host: not said")
+  debug_assert(!read(FixedArray::make(116, 1.0)).known(), "an incomplete tail ignored")
+  let buf = FixedArray::make(present_sample_slots, 7.0)
+  match present_sample_read(buf, fn(b) {
+    b[0] = 1.0
+    true
+  }) {
+    Some(s) => debug_assert(!s.jank_causes.known(), "left alone by the host: not said")
+    None => debug_assert(false, "read")
+  }
+  debug_assert(c.add(JankCauses::unsaid()) == c && JankCauses::unsaid().add(c) == c, "not said adds nothing")
+  let two = c.add(c)
+  debug_assert(two.never_shown == 2 && two.unknown == 14 && two.draw_blocked == 18, "summed")
 }
 
 test "present_sample: surface diagnostics extend the 69 slots as one block" {
