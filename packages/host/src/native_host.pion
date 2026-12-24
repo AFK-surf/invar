@@ -449,6 +449,7 @@ pub fn install() -> Unit {
   hostapi::set_host(native_host())
   hostapi::set_host_ext(native_host_ext())
   hostapi::present_classes_by(Some(present_classes))
+  hostapi::work_untold_by(Some(gl_sync_waits))
   hostapi::set_shader_hooks(shader_create, shader_destroy, shader_run)
   hostapi::set_mesh_hook(mesh_draw_batch)
   hostapi::set_gpu3d_hooks(

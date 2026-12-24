@@ -369,6 +369,7 @@ extern "C" fn c_gpu_sample(out : Ptr) -> Int = "mb_host_gpu_sample"
 extern "C" fn c_present_classes(out : Ptr, n : Int) -> Int = "mb_host_present_classes"
 extern "C" fn c_present_sample(out : Ptr) -> Int = "mb_host_present_sample"
 extern "C" fn c_present_stages(out : Ptr) -> Int = "mb_host_present_stages"
+extern "C" fn c_gl_sync_took(out : Ptr) -> Int = "mb_host_gl_sync_took"
 extern "C" fn c_cpu_ms() -> Double = "mb_host_cpu_ms"
 extern "C" fn c_thread_cpu_ms() -> Double = "mb_host_thread_cpu_ms"
 extern "C" fn c_thread_rusage(out : Ptr, cap : Int) -> Int = "mb_host_thread_rusage_n"
@@ -1138,6 +1139,45 @@ fn present(buf : FixedArray[Float], count : Int, r : Double, g : Double, b : Dou
       hostapi::work_took("present/call", call_ms)
       hostapi::work_took("present/commit", commit_ms)
     }
+  }
+}
+
+///|
+/// One kind's waits on Android's GL thread read into (ms: until that thread began, and from then on): made once.
+let gl_sync_took_buf : FixedArray[Double] = FixedArray::make(2, 0.0)
+
+///|
+/// What gl_sync's kinds are called (android_glsync_job.h mb_glsync_kind_name, the same names).
+fn gl_sync_kind_name(kind : Int) -> String {
+  match kind {
+    1 => "drawn_pixels"
+    2 => "render_pixels"
+    3 => "image_pixels"
+    6 => "shader_create"
+    7 => "shader_destroy"
+    8 => "shader_run"
+    9 => "layer_read"
+    10 => "mesh_draw"
+    11 => "layer_upload"
+    12 => "gpu3d"
+    _ => kind.to_string()
+  }
+}
+
+///|
+/// The slow waits on Android's GL thread since last asked (android_host.c gl_sync), told the journal by kind, the time
+/// before that thread began apart: a hang then says it was a wait and on what (hostapi::work_untold_by).
+fn gl_sync_waits() -> Unit {
+  while true {
+    let kind = c_gl_sync_took(array_data_ptr(gl_sync_took_buf))
+    if kind == 0 {
+      return
+    }
+    let before = gl_sync_took_buf[0]
+    let since = gl_sync_took_buf[1]
+    let name = gl_sync_kind_name(kind)
+    hostapi::work_took("gl_sync \{name} not begun", before)
+    hostapi::work_took("gl_sync \{name}", since)
   }
 }
 

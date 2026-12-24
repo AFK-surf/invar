@@ -389,6 +389,7 @@ elif [ "$CI_FAST" -eq 0 ]; then
     mb_host_thread_run_delay_ms
     mb_host_present_sample
     mb_host_present_stages
+    mb_host_gl_sync_took
     mb_host_present_classes
     mb_host_recent
     mb_host_web_auth
@@ -714,7 +715,7 @@ if [ -n "$HOST_CC" ]; then
       Darwin) JNI_OS=darwin; UNRESOLVED=-Wl,-undefined,dynamic_lookup ;;
       *) JNI_OS=linux; UNRESOLVED=-Wl,--unresolved-symbols=ignore-all ;;
     esac
-    for t in android_image_test android_gpu3d_status_test; do
+    for t in android_image_test android_gpu3d_status_test android_glsync_wait_test; do
       "$HOST_CC" -O1 -w -Wno-incompatible-pointer-types -D_GNU_SOURCE -DANDROID -D__ANDROID__ -Ipackages/host/tests/android_stubs -I"$EGL_AGE_TMP/gl" \
         -I"$JNI_INC" -I"$JNI_INC/$JNI_OS" -Ipackages/host/compat -Ipackages/host/native \
         packages/host/tests/$t.c "$UNRESOLVED" -lm -lpthread -o "$EGL_AGE_TMP/$t"

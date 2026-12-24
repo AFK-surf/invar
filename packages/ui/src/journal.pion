@@ -314,7 +314,7 @@ pub fn worst_note_names(names : Array[String]) -> Unit {
 
 ///|
 /// A part's name as a summary says it: the code's own names as they are (invar's, and those the app said:
-/// worst_note_names), those that carry a place or a key ("part <where it was made>", "old <where>", "after <key>") by
+/// worst_note_names), those that carry a place or a key ("part <where it was made>", "old <where>", "after <key>", "gl_sync <kind>") by
 /// their kind alone, any other "other" (no name of what the app shows leaves in a summary).
 fn frame_note_name(what : String) -> String {
   if worst_note_said.contains(what) {
@@ -333,6 +333,8 @@ fn frame_note_name(what : String) -> String {
       "old"
     } else if what.starts_with("after ") {
       "after"
+    } else if what.starts_with("gl_sync ") {
+      "gl_sync"
     } else {
       "other"
     }
@@ -804,6 +806,8 @@ fn journal_flush_small() -> Unit {
 /// the longest parts, so frame_notes_why and mlo8_dom_glyph can separate glyphs from the rest of painting.
 /// If none qualify, share empty_journal_notes (see journal_notes_own).
 fn journal_take_notes() -> Array[(String, Double)] {
+  // (what the host kept of it: Android's waits on its GL thread)
+  hostapi::work_tell_untold()
   if journal_notes.is_empty() {
     empty_journal_notes
   } else {

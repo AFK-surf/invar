@@ -291,3 +291,22 @@ test "with_work_tap: work_part uses tap clock when work_noting is None and stays
   wt_assert(tap_seen == ["slow"], "tap receives slow work_part")
   wt_assert(wt_approx(work_began(), -1.0), "work_noting remains None")
 }
+
+test "work_untold_by: what a host kept is told as it is asked, through work_took" {
+  let seen : Array[(String, Double)] = []
+  let kept = [("gl_sync shader_run not begun", 12.0), ("gl_sync shader_run", 0.05)]
+  work_noted_by(Some((fn() { 0.0 }, fn(w, ms) { seen.push((w, ms)) })))
+  work_untold_by(Some(fn() {
+    for k in kept {
+      work_took(k.0, k.1)
+    }
+    kept.clear()
+  }))
+  wt_assert(seen.is_empty(), "nothing told unasked")
+  work_tell_untold()
+  work_tell_untold()
+  work_untold_by(None)
+  work_tell_untold()
+  work_noted_by(None)
+  wt_assert(seen == [("gl_sync shader_run not begun", 12.0)], "told once, the short one not")
+}

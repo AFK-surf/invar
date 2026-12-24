@@ -4,6 +4,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -42,6 +43,8 @@ typedef struct MBGlSyncJob {
   void *owned_out;
   size_t owned_out_len;
   int32_t result;
+  uint64_t wait;                 // Its word in the wait record below (0: not recorded). Set before it is queued.
+  _Atomic(int64_t) began_ns;     // When the GL thread took it up (0: not yet).
 } MBGlSyncJob;
 
 static inline void *mb_glsync_memdup(const void *src, size_t n) {
@@ -172,6 +175,7 @@ static inline MBGlSyncJob *mb_glsync_job_new(int kind, int id, int32_t count,
   }
   atomic_init(&j->refs, 2);
   atomic_init(&j->state, MB_GLSYNC_PENDING);
+  atomic_init(&j->began_ns, 0);
   j->kind = kind;
   j->id = id;
   j->count = count;
@@ -232,6 +236,101 @@ static inline void mb_glsync_job_release(MBGlSyncJob *j) {
     free(j->owned_out);
     free(j);
   }
+}
+
+// ---- What the app's thread is waiting on the GL thread for, readable from any thread meanwhile ----
+//
+// Diagnostics only: nothing waits on it or decides by it. One static record, no lock, no allocation. The word says
+// kind (bits 56-63), phase (48-55), a call's number (32-47) and id (0-31); 0: nobody waits. A second thread waiting at
+// the same time is not recorded (the first one's record stands).
+enum {
+  MB_GLSYNC_WAIT_WRITING = 0,  // being filled in: read as nobody
+  MB_GLSYNC_WAIT_QUEUED = 1,   // the GL thread has not taken it up
+  MB_GLSYNC_WAIT_BEGAN = 2,    // it has: at the frame, glyphs, images and layer ops that go before the job
+  MB_GLSYNC_WAIT_RUNNING = 3,  // at the job itself
+};
+#define MB_GLSYNC_WAIT_PHASE(p) ((uint64_t)(p) << 48)
+#define MB_GLSYNC_WAIT_PHASE_MASK MB_GLSYNC_WAIT_PHASE(0xff)
+
+typedef struct MBGlSyncWait {
+  _Atomic(uint64_t) word;
+  _Atomic(int64_t) since_ns;
+  _Atomic(uint32_t) calls;
+} MBGlSyncWait;
+
+typedef struct MBGlSyncWaiting {
+  int kind, id, phase;
+  int64_t since_ns;
+} MBGlSyncWaiting;
+
+// (the waiting thread, before the job is queued)
+static inline void mb_glsync_wait_begin(MBGlSyncWait *w, MBGlSyncJob *j, int64_t now_ns) {
+  uint32_t call = atomic_fetch_add_explicit(&w->calls, 1, memory_order_relaxed) & 0xffffu;
+  uint64_t key = (uint64_t)(uint8_t)j->kind << 56 | (uint64_t)call << 32 | (uint32_t)j->id;
+  uint64_t none = 0;
+  j->wait = 0;
+  if (!key || !atomic_compare_exchange_strong_explicit(&w->word, &none, key, memory_order_acq_rel,
+                                                       memory_order_relaxed)) return;
+  j->wait = key;
+  atomic_store_explicit(&w->since_ns, now_ns, memory_order_release);
+  atomic_store_explicit(&w->word, key | MB_GLSYNC_WAIT_PHASE(MB_GLSYNC_WAIT_QUEUED), memory_order_release);
+}
+
+// (the GL thread; a job its waiter gave up on changes nothing: the word is another's or 0 by then)
+static inline void mb_glsync_wait_phase(MBGlSyncWait *w, const MBGlSyncJob *j, int phase) {
+  if (!j->wait) return;
+  uint64_t was = j->wait | MB_GLSYNC_WAIT_PHASE(phase - 1);
+  (void)atomic_compare_exchange_strong_explicit(&w->word, &was, j->wait | MB_GLSYNC_WAIT_PHASE(phase),
+                                                memory_order_acq_rel, memory_order_relaxed);
+}
+
+// (the waiting thread, its wait over; `key`: the job's `wait`)
+static inline void mb_glsync_wait_end(MBGlSyncWait *w, uint64_t key) {
+  if (key) atomic_store_explicit(&w->word, 0, memory_order_release);
+}
+
+// Any thread: 1 and what is waited for, or 0. The word read again after the time, so the two are of one wait.
+static inline int mb_glsync_wait_read(MBGlSyncWait *w, MBGlSyncWaiting *out) {
+  uint64_t a = atomic_load_explicit(&w->word, memory_order_acquire);
+  if (!(a & MB_GLSYNC_WAIT_PHASE_MASK)) return 0;
+  int64_t since = atomic_load_explicit(&w->since_ns, memory_order_acquire);
+  uint64_t b = atomic_load_explicit(&w->word, memory_order_acquire);
+  if ((a ^ b) & ~MB_GLSYNC_WAIT_PHASE_MASK) return 0;
+  out->kind = (int)(b >> 56);
+  out->phase = (int)(b >> 48 & 0xff);
+  out->id = (int)(uint32_t)b;
+  out->since_ns = since;
+  return 1;
+}
+
+static inline const char *mb_glsync_kind_name(int kind) {
+  switch (kind) {
+    case 1: return "drawn_pixels";
+    case 2: return "render_pixels";
+    case 3: return "image_pixels";
+    case 6: return "shader_create";
+    case 7: return "shader_destroy";
+    case 8: return "shader_run";
+    case 9: return "layer_read";
+    case 10: return "mesh_draw";
+    case 11: return "layer_upload";
+    case 12: return "gpu3d";
+  }
+  return "?";
+}
+
+// The wait under way as one line for a report; 0 and nothing written where nobody waits.
+static inline int mb_glsync_wait_line(MBGlSyncWait *w, int64_t now_ns, char *out, size_t cap) {
+  MBGlSyncWaiting now;
+  if (!mb_glsync_wait_read(w, &now)) return 0;
+  // (`now_ns` taken before the record is read: a wait may have begun in between)
+  int64_t waited = now_ns > now.since_ns ? now_ns - now.since_ns : 0;
+  snprintf(out, cap, "HANG now: waiting for gl_sync kind=%d (%s) id=%d for %lld ms, GL thread %s", now.kind,
+           mb_glsync_kind_name(now.kind), now.id, (long long)(waited / 1000000),
+           now.phase == MB_GLSYNC_WAIT_QUEUED  ? "has not begun it"
+           : now.phase == MB_GLSYNC_WAIT_BEGAN ? "began: at the work queued before it"
+                                               : "began: running it");
+  return 1;
 }
 
 #endif

@@ -1345,7 +1345,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     // Per-call glSync coordinator so surfaceDestroyed() / onPause() wake blocked waiters immediately without
     // holding a lock across Native.glSyncJob().
-    private static final GlSyncCoordinator glSyncCoord = new GlSyncCoordinator();
+    private static final GlSyncCoordinator glSyncCoord = new GlSyncCoordinator(Native::glSyncStillWaiting);
 
     private static void abortGlSync() {
         glSyncCoord.abortAll();
@@ -1383,6 +1383,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                     return true;
                 },
                 () -> {
+                    Native.glSyncBegan(job);
                     if (!glCurrent()) {
                         return false;
                     }

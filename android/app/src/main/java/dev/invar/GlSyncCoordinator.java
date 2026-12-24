@@ -79,40 +79,91 @@ final class GlSyncCoordinator {
             notifyAll();
         }
 
-        synchronized boolean await(long timeoutMs, LongSupplier nanoClock) {
-            long until = nanoClock.getAsLong() + timeoutMs * 1_000_000L;
-            while (!finished && !aborted) {
-                if (state == PENDING) {
-                    long left = (until - nanoClock.getAsLong()) / 1_000_000L;
-                    if (left <= 0L) {
-                        aborted = true;
-                        return false;
-                    }
-                    try {
-                        wait(left);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        if (finished) return true;
-                        aborted = true;
-                        return false;
-                    }
-                } else {
-                    try {
-                        wait();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        if (finished) return true;
-                        aborted = true;
-                        return false;
+        /**
+         * Waits for the end: at most {@code timeoutMs} for the GL thread to begin, then as long as it takes.
+         * {@code stillWaiting} runs on this thread, outside the lock, each time {@link #noticeMs} is reached; it
+         * changes neither limit. The two waits are methods of their own so that a system trace of the thread shows
+         * which one it is in.
+         */
+        boolean await(long timeoutMs, LongSupplier nanoClock, Runnable stillWaiting) {
+            long start = nanoClock.getAsLong();
+            long until = start + timeoutMs * 1_000_000L;
+            for (int said = 0; ; said++) {
+                long notice = stillWaiting == null ? Long.MAX_VALUE : noticeMs(said) * 1_000_000L;
+                if (waitForGlToBegin(start, until, notice, nanoClock)
+                        && waitForGlToFinish(start, notice, nanoClock)) {
+                    synchronized (this) {
+                        return finished;
                     }
                 }
+                stillWaiting.run();
             }
-            return finished;
+        }
+
+        boolean await(long timeoutMs, LongSupplier nanoClock) {
+            return await(timeoutMs, nanoClock, null);
+        }
+
+        /** Whether it is over with (begun, finished or aborted); false: {@code notice} ns passed since {@code start}. */
+        private synchronized boolean waitForGlToBegin(long start, long until, long notice, LongSupplier nanoClock) {
+            while (!finished && !aborted && state == PENDING) {
+                long now = nanoClock.getAsLong();
+                long left = (until - now) / 1_000_000L;
+                if (left <= 0L) {
+                    aborted = true;
+                    return true;
+                }
+                if (now - start >= notice) return false;
+                if (!sleep(Math.min(left, millisUp(notice - (now - start))))) return true;
+            }
+            return true;
+        }
+
+        /** As {@link #waitForGlToBegin}, for its end. */
+        private synchronized boolean waitForGlToFinish(long start, long notice, LongSupplier nanoClock) {
+            while (!finished && !aborted) {
+                long passed = notice == Long.MAX_VALUE ? 0L : nanoClock.getAsLong() - start;
+                if (passed >= notice) return false;
+                if (!sleep(notice == Long.MAX_VALUE ? 0L : millisUp(notice - passed))) return true;
+            }
+            return true;
+        }
+
+        private static long millisUp(long ns) {
+            return ns / 1_000_000L + 1L;
+        }
+
+        /** Waits under the lock ({@code 0}: until told); false where the thread was interrupted, which gives it up. */
+        private boolean sleep(long ms) {
+            try {
+                wait(ms);
+                return true;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                if (!finished) aborted = true;
+                return false;
+            }
         }
 
         synchronized boolean wasStarted() {
             return state == RUNNING;
         }
+    }
+
+    /** When a wait is said to go on: 1 s, 4 s (before the system calls the app not responding), 16 s, 64 s and so on. */
+    static long noticeMs(int said) {
+        return 1_000L << Math.min(2 * said, 32);
+    }
+
+    private final Runnable stillWaiting;
+
+    GlSyncCoordinator() {
+        this(null);
+    }
+
+    /** {@code stillWaiting}: run on the waiting thread as a wait goes on ({@link #noticeMs}), for diagnostics. */
+    GlSyncCoordinator(Runnable stillWaiting) {
+        this.stillWaiting = stillWaiting;
     }
 
     private final ArrayList<Slot> active = new ArrayList<>();
@@ -194,7 +245,7 @@ final class GlSyncCoordinator {
             return NOT_ENQUEUED;
         }
         try {
-            return slot.await(timeoutMs, nanoClock) ? COMPLETED : ABORTED_OR_TIMED_OUT;
+            return slot.await(timeoutMs, nanoClock, stillWaiting) ? COMPLETED : ABORTED_OR_TIMED_OUT;
         } finally {
             synchronized (this) {
                 active.remove(slot);
