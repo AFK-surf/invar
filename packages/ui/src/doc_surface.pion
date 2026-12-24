@@ -221,6 +221,8 @@ pub struct DocSurface {
   priv mut read_only : () -> Bool
   priv focused_sig : signals::Signal[Bool]
   priv drawn : signals::Signal[Int]
+  // (whether it composes, followed: made as it is first read, DocSurface::composing_said)
+  priv mut said_composing : Option[signals::Signal[Bool]]
   priv mut drawn_rev : Int
   priv mut marked_rev : Int
   priv mut marked_block : String
@@ -432,6 +434,7 @@ pub fn DocSurface::new(model : DocModel) -> DocSurface {
     read_only: fn() { false },
     focused_sig: signals::signal(false),
     drawn: signals::signal(0),
+    said_composing: Option::None,
     drawn_rev: 0,
     marked_rev: 0,
     marked_block: "",
@@ -517,7 +520,7 @@ pub fn DocSurface::selection(self : DocSurface) -> Option[DocSelection] {
 }
 
 ///|
-/// Whether an IME composition is currently active on this surface.
+/// Whether an IME composition is currently active on this surface, as it is now: not followed (window_composing is).
 pub fn DocSurface::is_composing(self : DocSurface) -> Bool {
   utf16::len(self.marked) > 0
 }
@@ -526,6 +529,19 @@ pub fn DocSurface::is_composing(self : DocSurface) -> Bool {
 /// Current uncommitted IME composition string (empty when not composing).
 pub fn DocSurface::marked_text(self : DocSurface) -> String {
   self.marked
+}
+
+///|
+/// DocSurface::is_composing, followed: told as it begins and ends, not at each letter.
+fn DocSurface::composing_said(self : DocSurface) -> Bool {
+  match self.said_composing {
+    Some(s) => s.get()
+    Option::None => {
+      let s = signals::signal(self.is_composing())
+      self.said_composing = Some(s)
+      s.get()
+    }
+  }
 }
 
 ///|
@@ -540,6 +556,10 @@ fn DocSurface::bump_marked(self : DocSurface) -> Unit {
     ""
   }
   self.marked_block = cur_key
+  match self.said_composing {
+    Some(s) => s.set(self.is_composing())
+    Option::None => ()
+  }
   self.marked_rev = self.marked_rev + 1
   if prev_key != "" && prev_key != cur_key {
     match self.mounted_blocks.get(prev_key) {

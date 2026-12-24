@@ -1069,10 +1069,17 @@ fn EditorState::orphan_composing_told(self : EditorState) -> Unit {
 }
 
 ///|
-/// The fields whose composing a session's end let go of (Ctx::ime_session_leaving) told so, once all the session's
+/// The fields and key catchers whose composing a session's end let go of (Ctx::ime_session_leaving) told so, once all the session's
 /// state is kept and the host told: what reads them (an effect that moves the focus, Field::focus) syncs the input
 /// method anew from there, never under a sync still under way that would then tell the host what it had.
 fn Ctx::ime_orphans_told(self : Ctx) -> Unit {
+  if !self.ime_catchers_owed.is_empty() {
+    let owed = self.ime_catchers_owed
+    self.ime_catchers_owed = []
+    for st in owed {
+      st.composing_sig.set(st.composing)
+    }
+  }
   guard !self.ime_orphans_owed.is_empty() else { return }
   let owed = self.ime_orphans_owed
   self.ime_orphans_owed = []
@@ -1897,6 +1904,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
     (Some(s), None) if taken && given is Some(f) && physical_equal(f.st, s) => {
       let s = EditorState::fresh("", self.clock)
       self.editors.set(id, s)
+      self.typed_in_put(id)
       s
     }
     // what the app keeps (Field): this editor shows it from now on
@@ -1904,6 +1912,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
     (Some(s), Some(f)) if physical_equal(s, f.st) => s
     (had, Some(f)) => {
       self.editors.set(id, f.st)
+      self.typed_in_put(id)
       if had is Option::None {
         self.own(id)
       }
@@ -1913,6 +1922,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
     (None, None) => {
       let s = EditorState::fresh("", self.clock)
       self.editors.set(id, s)
+      self.typed_in_put(id)
       self.own(id)
       s
     }
@@ -2186,12 +2196,17 @@ pub fn Field::composed_said(self : Field) -> String {
 /// Whether the input method currently holds nonempty marked text. Followed independently of displayed words: a
 /// commit can leave those words unchanged while ending composition. Told together with the field's text.
 pub fn Field::composing(self : Field) -> Bool {
-  let st = self.st
-  match st.said_composing {
+  self.st.composing_said()
+}
+
+///|
+/// Field::composing, of its state.
+fn EditorState::composing_said(self : EditorState) -> Bool {
+  match self.said_composing {
     Some(s) => s.get()
     Option::None => {
-      let s = signals::signal(st.marked != "")
-      st.said_composing = Some(s)
+      let s = signals::signal(self.marked != "")
+      self.said_composing = Some(s)
       s.get()
     }
   }
@@ -3126,7 +3141,10 @@ fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
       signals::end_batch()
       st.typed_told(old_text, old_a, old_b, old_spans, removed, FieldEditBy::Typed)
     }
-    _ => doc_surface_hook_ime_resync(self, typing)
+    _ => {
+      catcher_commit_composing(self)
+      doc_surface_hook_ime_resync(self, typing)
+    }
   }
   self.ime_sig = "-"
   match self.editors.get(typing) {
@@ -3179,6 +3197,7 @@ fn Ctx::ime_session_follow(self : Ctx, focus : Int, st : EditorState, editor_cha
 /// field left (the focus elsewhere, gone, a key catcher's or a document's, its secret changed) kept showing words
 /// composed that no input method will finish, and a Backspace there deleted the words before them.
 fn Ctx::ime_session_leaving(self : Ctx, next : Option[EditorState], next_secret : Bool) -> Unit {
+  self.ime_catcher_leaving()
   guard self.ime_session_editor is Some(prev) && prev.marked != "" else { return }
   match next {
     Some(st) if physical_equal(prev, st) && self.ime_session_was_secret == next_secret => return
@@ -3290,6 +3309,7 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
       self.ime_session_told = next_sess
       self.ime_session_focus = focus
       self.ime_session_editor = Option::None
+      self.ime_session_catcher = self.dev.catchers.get(focus)
       self.ime_session_editor_rev = 0
       self.ime_session_was_secret = false
       h_ime_field_session(next_sess)
@@ -3651,6 +3671,15 @@ fn field_sets_forget() -> Unit {
 }
 
 ///|
+/// An editor or a key catcher come to stand under `id`: what follows what the focus is on told so where that is `id`'s
+/// (the focus put there before what takes it was built, or its editor given another Field).
+fn Ctx::typed_in_put(self : Ctx, id : Int) -> Unit {
+  if id == self.focus {
+    self.typed_in_put_sig.set(self.typed_in_put_sig.untracked() + 1)
+  }
+}
+
+///|
 /// The field owned by the editor named `key` in the current scope. It is forgotten with its page, along with the
 /// editor's layout, selection and scrolling. Use the same key and scope when giving it to Ctx::editor.
 pub fn Ctx::editor_field(self : Ctx, key : String) -> Field {
@@ -3666,6 +3695,7 @@ pub fn Ctx::editor_field(self : Ctx, key : String) -> Field {
     Option::None => {
       let field = Field::new()
       self.editors.set(id, field.st)
+      self.typed_in_put(id)
       self.own(id)
       field
     }
@@ -4134,6 +4164,7 @@ fn Ctx::put_editor_text(self : Ctx, key : String, text : String) -> Unit {
     Option::None => {
       let st = EditorState::fresh(text, self.clock)
       self.editors.set(id, st)
+      self.typed_in_put(id)
       self.own(id)
     }
   }

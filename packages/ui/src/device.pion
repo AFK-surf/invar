@@ -846,6 +846,7 @@ fn Ctx::catcher_of(self : Ctx, id : Int) -> Catcher {
         held: collections::ordered_map_new(),
       }
       self.dev.catchers.set(id, st)
+      self.typed_in_put(id)
       st
     }
   }
@@ -1092,6 +1093,34 @@ fn catcher_focus_went(c : Ctx, was : Int) -> Unit {
   match c.dev.catchers.get(was) {
     Option::Some(st) => catcher_release_safe(st)
     Option::None => ()
+  }
+}
+
+///|
+/// The input method's session of a key catcher about to end (Ctx::ime_session_leaving: the focus elsewhere or none, a
+/// modal layer over it, its node gone): what it composes let go of, as a field's is, uncommitted and so sent nowhere.
+/// The host's input method is told to let go of it here: not every host cancels as its session changes. What reads it is
+/// told once the host is (Ctx::ime_orphans_told).
+fn Ctx::ime_catcher_leaving(self : Ctx) -> Unit {
+  guard self.ime_session_catcher is Some(st) else { return }
+  self.ime_session_catcher = Option::None
+  if st.composing != "" {
+    st.composing = ""
+    self.ime_catchers_owed.push(st)
+    h_ime_let_go()
+  }
+}
+
+///|
+/// What the key catcher with the focus composes typed into it as it is (the keyboard put away by the person, the host's
+/// view of its input method made anew), as a field's is then.
+fn catcher_commit_composing(c : Ctx) -> Unit {
+  match c.dev.catchers.get(c.focus_allowed()) {
+    Option::Some(st) if st.composing != "" => {
+      h_ime_let_go()
+      catcher_text(c, 2, "", 0, 0) |> ignore
+    }
+    _ => ()
   }
 }
 

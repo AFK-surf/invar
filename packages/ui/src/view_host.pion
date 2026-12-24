@@ -15100,6 +15100,47 @@ fn focus_is_composing(c : Ctx, focus : Int) -> Bool {
 }
 
 ///|
+/// Whether an input method is composing in this window: what has the window's focus (a Field, a DocSurface, a key
+/// catcher, a terminal typed into through one) holds words it has not committed. Followed: told as composing begins
+/// and as it ends, never at a letter between, and false once the focus leaves, a modal layer covers it, its node goes,
+/// the window closes or the input method cancels. For what should not come up over someone composing.
+///
+/// Which window: the one what reads it was built in, whichever is in place as it is read again; read outside of any
+/// (an event's handler), the window in place, as Ctx::keyboard_up. No window hears of another's.
+///
+/// A window that is not the system's active one composes for as long as its input method says so. Not known here: what
+/// is composed inside a web page's own view (NativeView::page), whose input method is the page's; that reads false.
+pub fn window_composing() -> Bool {
+  window_composing_said.untracked().get()
+}
+
+///|
+/// window_composing in the window in place, worked out from what has its focus: never counted, so never left true.
+fn window_composing_here() -> Bool {
+  hand.focus_id.get()
+  let c = g()
+  c.typed_in_put_sig.get()
+  let focus = c.focus
+  if focus == 0 {
+    return false
+  }
+  // (a key catcher asked apart: focus_is_composing says whose Escape is, which with a catcher is always the catcher's)
+  if c.dev.catchers.get(focus) is Option::Some(st) {
+    return st.composing_sig.get() != ""
+  }
+  // (followed first, a disabled field's too: focus_is_composing itself follows nothing)
+  match c.editors.get(focus) {
+    Some(st) => st.composing_said() |> ignore
+    Option::None =>
+    match doc_surface_hook_for_said(focus) {
+      Some(ds) => ds.composing_said() |> ignore
+      Option::None => ()
+    }
+  }
+  focus_is_composing(c, focus)
+}
+
+///|
 /// A key (`code`, `mods` held) as the window's tree routes it: where the old views have what takes it first (the focus
 /// in a field or a key catcher of one that may take input, or on a widget that takes this key as its own:
 /// Ctx::focus_keeps; a layer of the old frame's open over all of it that takes the keys: a modal one, a menu, a
