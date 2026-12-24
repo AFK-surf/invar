@@ -1,0 +1,737 @@
+// What a reaction asks of its window before that window is ready (its tree being built, not yet wired; the windows being
+// switched) must still be followed: turned away once, it is asked again as the window is ready, never left following nothing.
+
+import "signals"
+import "view"
+
+struct WrqSeen {
+  editor : Array[Bool]
+  here : Array[Bool]
+  composing : Array[String]
+}
+
+fn wrq_seen() -> WrqSeen {
+  WrqSeen::{ editor: [], here: [], composing: [] }
+}
+
+/// A field and a key catcher, each read by reactions hung straight in the builder.
+fn wrq_page(root : view::View, f : Field, catcher : signals::Ref[Option[view::View]], seen : WrqSeen) -> Unit {
+  root.box(fn(l : view::View) {
+    l.reacts(fn() { focused_editor_in_node(l) }, fn(on) { seen.editor.push(on) })
+    l.reacts(fn() { field_focused_here_node(l) }, fn(on) { seen.here.push(on) })
+    field(l, f, max_lines=1, label="Field").width(180.0).height(36.0) |> ignore
+  })
+  let k = key_catcher_node(root, "Catcher", fn(_k) { () }, fn(v) {
+    v.width(120.0).height(40.0) |> ignore
+  })
+  catcher.v = Some(k)
+  root.reacts(fn() { key_catcher_composing(k) }, fn(s) { seen.composing.push(s) })
+}
+
+test "window ready: queries hung in the first window's builder follow focus, blur and preedit" {
+  let f = Field::new(text="a")
+  let catcher : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let seen = wrq_seen()
+  let t = Tester::tree(fn(root : view::View) { wrq_page(root, f, catcher, seen) }, w=400.0, h=300.0)
+  t.frame()
+  f.focus()
+  t.frame()
+  f.let_go()
+  t.frame()
+  let k = mwf_get_view(catcher, "catcher")
+  key_catcher_focus_set(k, true)
+  t.frame()
+  t.compose("にほ")
+  t.frame()
+  t.compose("")
+  t.frame()
+  let got = "\{mwf_bools(seen.editor)} \{mwf_bools(seen.here)} \{mwf_strs(seen.composing)}"
+  debug_assert(got == "[false, true, false] [false, true, false] [, にほ, ]", got)
+  t.dispose()
+}
+
+fn wrq_str(seen : WrqSeen) -> String {
+  "\{mwf_bools(seen.editor)} \{mwf_bools(seen.here)} \{mwf_strs(seen.composing)}"
+}
+
+/// The field focused and let go of, the catcher given a preedit and it taken away, in the window in place.
+fn wrq_input(t : Tester, wid : Int, f : Field, catcher : signals::Ref[Option[view::View]]) -> Unit {
+  let k = mwf_get_view(catcher, "catcher")
+  t.in_window(wid, fn() { f.focus() })
+  t.draw()
+  t.in_window(wid, fn() { f.let_go() })
+  t.draw()
+  t.in_window(wid, fn() { key_catcher_focus_set(k, true) })
+  t.draw()
+  t.in_window(wid, fn() { mwf_set_catcher_composing(k, "にほ") })
+  t.draw()
+  t.in_window(wid, fn() { mwf_set_catcher_composing(k, "") })
+  t.draw()
+}
+
+let wrq_want : String = "[false, true, false] [false, true, false] [, にほ, ]"
+
+test "window ready: queries hung in a second window's builder follow focus, blur and preedit" {
+  let f = Field::new(text="a")
+  let catcher : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let seen = wrq_seen()
+  let t = Tester::tree(fn(root : view::View) { root.width(10.0) |> ignore }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { wrq_page(root, f, catcher, seen) } })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  wrq_input(t, wid, f, catcher)
+  debug_assert(wrq_str(seen) == wrq_want, wrq_str(seen))
+  window_close_here(wid)
+  t.dispose()
+}
+
+enum WrqWhen {
+  /// Between switches, by code of window 0 (false) or of the second window (true).
+  Between(Bool)
+  /// While the second window is put in place (false), or window 0 back in its (true).
+  Switching(Bool)
+}
+
+/// What is seen by reactions mounted by a `show` only once both windows' trees are up, on a page of the second window
+/// (`second`) or of the first.
+fn wrq_later(second : Bool, when : WrqWhen) -> String {
+  let f = Field::new(text="a")
+  let catcher : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let seen = wrq_seen()
+  let on = signals::signal(false)
+  let hold : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+  let page = fn(root : view::View) {
+    let _ = root.box(fn(l : view::View) {
+      field(l, f, max_lines=1, label="Field").width(180.0).height(36.0) |> ignore
+      let k = key_catcher_node(root, "Catcher", fn(_k) { () }, fn(v) { v.width(120.0).height(40.0) |> ignore })
+      catcher.v = Some(k)
+      root.show(fn() { on.get() }, fn(b : view::View) {
+        b.reacts(fn() { focused_editor_in_node(l) }, fn(on) { seen.editor.push(on) })
+        b.reacts(fn() { field_focused_here_node(l) }, fn(on) { seen.here.push(on) })
+        b.reacts(fn() { key_catcher_composing(k) }, fn(s) { seen.composing.push(s) })
+      })
+    })
+  }
+  let blank = fn(root : view::View) { root.width(10.0) |> ignore }
+  let t = Tester::tree(if second { blank } else { page }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { if second { page } else { blank } })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  // (what a package keeps of each window, put back by a signal's write: reactions run in the middle of the switch)
+  let told = fn() {
+    if hold.v == Some(window_now.now == 0) && window_switching.v {
+      hold.v = Option::None
+      on.set(true)
+    }
+  }
+  window_kept(fn() { told }, told)
+  match when {
+    WrqWhen::Between(there) => t.in_window(if there { wid } else { 0 }, fn() { on.set(true) })
+    WrqWhen::Switching(back) => {
+      // (what each window keeps, this one's too)
+      t.in_window(wid, fn() { () })
+      hold.v = Some(back)
+      t.in_window(wid, fn() { () })
+      debug_assert(hold.v is Option::None, "mounted in the middle of a switch")
+    }
+  }
+  debug_assert(on.untracked(), "mounted")
+  t.draw()
+  wrq_input(t, if second { wid } else { 0 }, f, catcher)
+  windows_kept.pop() |> ignore
+  window_close_here(wid)
+  t.dispose()
+  wrq_str(seen)
+}
+
+test "window ready: reactions mounted once the first window's tree is up keep following" {
+  let own = wrq_later(false, .Between(false))
+  debug_assert(own == wrq_want, own)
+  let other = wrq_later(false, .Between(true))
+  debug_assert(other == wrq_want, other)
+}
+
+test "window ready: reactions mounted once a second window's tree is up keep following" {
+  let own = wrq_later(true, .Between(true))
+  debug_assert(own == wrq_want, own)
+  let other = wrq_later(true, .Between(false))
+  debug_assert(other == wrq_want, other)
+}
+
+test "window ready: the first window's reactions mounted while a second is put in place keep following" {
+  let got = wrq_later(false, .Switching(false))
+  debug_assert(got == wrq_want, got)
+}
+
+test "window ready: the first window's reactions mounted while it is put back in place keep following" {
+  let got = wrq_later(false, .Switching(true))
+  debug_assert(got == wrq_want, got)
+}
+
+test "window ready: a second window's reactions mounted while it is put in place keep following" {
+  let got = wrq_later(true, .Switching(false))
+  debug_assert(got == wrq_want, got)
+}
+
+test "window ready: a second window's reactions mounted while the first is put back in place keep following" {
+  let got = wrq_later(true, .Switching(true))
+  debug_assert(got == wrq_want, got)
+}
+
+fn wrq_field(parent : view::View, f : Field) -> Unit {
+  field(parent, f, max_lines=1, label="Field").width(180.0).height(36.0) |> ignore
+}
+
+/// What was told so far to what waited for a window, and whether anything still waits.
+fn wrq_told() -> (Int, Int, Bool, Bool) {
+  (window_switch_over.untracked(), window_tree_up.untracked(), window_switch_waited.v, window_tree_waited.v)
+}
+
+/// Reactions already following, whose other signal is written in the middle of a switch away from their window: read
+/// once, when it is over, what holds the focus never said to have lost it, and still following.
+fn wrq_again(second : Bool) -> Unit {
+  let f = Field::new(text="a")
+  let catcher : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let bump = signals::signal(0)
+  let armed = signals::ref_new(false)
+  let seen = wrq_seen()
+  let own : Array[Bool] = []
+  let reads = signals::ref_new(0)
+  let page = fn(root : view::View) {
+    let k = key_catcher_node(root, "Catcher", fn(_k) { () }, fn(v) { v.width(120.0).height(40.0) |> ignore })
+    catcher.v = Some(k)
+    let _ = root.box(fn(l : view::View) {
+      wrq_field(l, f)
+      l.reacts(fn() {
+        reads.v = reads.v + 1
+        bump.get() |> ignore
+        focused_editor_in_node(l)
+      }, fn(on) { seen.editor.push(on) })
+      l.reacts(fn() {
+        bump.get() |> ignore
+        field_focused_here_node(l)
+      }, fn(on) { seen.here.push(on) })
+      l.reacts(fn() {
+        bump.get() |> ignore
+        key_catcher_composing(k)
+      }, fn(s) { seen.composing.push(s) })
+      l.reacts(fn() {
+        bump.get() |> ignore
+        f.focused()
+      }, fn(on) { own.push(on) })
+    })
+  }
+  let blank = fn(root : view::View) { let _ = root.width(10.0) }
+  let t = Tester::tree(if second { blank } else { page }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { if second { page } else { blank } })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  let away = if second { 0 } else { wid }
+  let told = fn() {
+    if armed.v && window_now.now == away {
+      armed.v = false
+      debug_assert(window_switching.v, "in the middle of a switch")
+      bump.set(bump.untracked() + 1)
+    }
+  }
+  window_kept(fn() { told }, told)
+  t.in_window(wid, fn() { () })
+  let at = if second { wid } else { 0 }
+  let k = mwf_get_view(catcher, "catcher")
+  t.in_window(at, fn() {
+    f.focus()
+    mwf_set_catcher_composing(k, "に")
+  })
+  t.draw()
+  let before = reads.v
+  for _ in 0..<2 {
+    armed.v = true
+    t.in_window(wid, fn() { () })
+    debug_assert(!armed.v, "written in the middle of a switch")
+  }
+  let read = reads.v - before
+  t.draw()
+  let held = "\{wrq_str(seen)} \{mwf_bools(own)}"
+  debug_assert(held == "[false, true] [false, true] [, に] [false, true]", "nothing lost is said: \{held}")
+  debug_assert(read == 2, "read once a switch: \{read}")
+  t.in_window(at, fn() {
+    f.let_go()
+    mwf_set_catcher_composing(k, "")
+  })
+  t.draw()
+  let after = "\{wrq_str(seen)} \{mwf_bools(own)}"
+  debug_assert(after == "[false, true, false] [false, true, false] [, に, ] [false, true, false]", after)
+  windows_kept.pop() |> ignore
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "window ready: the first window's reactions, read again in the middle of a switch, keep following" {
+  wrq_again(false)
+}
+
+test "window ready: a second window's reactions, read again in the middle of a switch, keep following" {
+  wrq_again(true)
+}
+
+test "window ready: reactions read from the first window while a second window is being built keep following" {
+  let f = Field::new(text="a")
+  let bump = signals::signal(0)
+  let before_tree : Array[Bool] = []
+  let in_tree : Array[Bool] = []
+  let stop : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
+  let t = Tester::tree(fn(root : view::View) { root.width(10.0) |> ignore }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    // (its window open, its tree not made: read again as the first window)
+    stop.v = signals::effect(fn() {
+      bump.get() |> ignore
+      before_tree.push(f.focused())
+    })
+    in_window(0, fn() { bump.set(1) })
+    fn(root : view::View) {
+      let _ = root.box(fn(l : view::View) {
+        l.reacts(fn() {
+          bump.get() |> ignore
+          focused_editor_in_node(l)
+        }, fn(on) { in_tree.push(on) })
+        in_window(0, fn() { bump.set(2) })
+        wrq_field(l, f)
+      })
+    }
+  })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  debug_assert(!window_tree_waited.v && !window_tree_up_owed.v, "told as the tree is up")
+  t.in_window(wid, fn() { f.focus() })
+  t.draw()
+  t.in_window(wid, fn() { f.let_go() })
+  t.draw()
+  debug_assert(in_tree == [false, true, false], mwf_bools(in_tree))
+  let n = before_tree.length()
+  debug_assert(before_tree.contains(true) && !before_tree[n - 1], mwf_bools(before_tree))
+  (stop.v)()
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "window ready: nothing turned away, nothing told and no frame asked for" {
+  let f = Field::new(text="a")
+  let catcher : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let seen = wrq_seen()
+  let was = wrq_told()
+  let t = Tester::tree(fn(root : view::View) { root.width(10.0) |> ignore }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { wrq_page(root, f, catcher, seen) } })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  wrq_input(t, wid, f, catcher)
+  let layer = mwf_get_view(catcher, "catcher")
+  t.draw()
+  t.fake.wants = false
+  for _ in 0..<8 {
+    t.in_window(wid, fn() { focused_editor_in_node(layer) |> ignore })
+    focused_editor_in_node(layer) |> ignore
+  }
+  debug_assert(!t.fake.wants, "a switch asks for no frame")
+  debug_assert(wrq_told() == was, "nobody turned away: nothing told")
+  // (a window closed is never ready again: what asks of it waits for nothing)
+  window_close_here(wid)
+  let after = signals::computed(fn(_p : Option[Bool]) { focused_editor_in_node(layer) || key_catcher_composing(layer) != "" })
+  debug_assert(!after.get(), "of a closed window")
+  let stop = signals::effect(fn() { after.get() |> ignore })
+  debug_assert(wrq_told() == was, "a closed window is waited for by nothing")
+  stop()
+  t.dispose()
+}
+
+test "window ready: a computed asked for in the middle of a switch is read again as it is over" {
+  let f = Field::new(text="a")
+  let asked : signals::Ref[Option[signals::Computed[Bool]]] = signals::ref_new(Option::None)
+  let bump = signals::signal(0)
+  let armed = signals::ref_new(false)
+  let middle = signals::ref_new(true)
+  let seen : Array[Bool] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(l : view::View) {
+      wrq_field(l, f)
+      let c = signals::computed(fn(_p : Option[Bool]) {
+        bump.get() |> ignore
+        focused_editor_in_node(l) && f.focused()
+      })
+      asked.v = Some(c)
+      l.reacts(fn() { c.get() }, fn(on) { seen.push(on) })
+    })
+  }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) { fn(root : view::View) { let _ = root.width(10.0) } })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  let told = fn() {
+    if armed.v && window_now.now == wid {
+      armed.v = false
+      bump.set(bump.untracked() + 1)
+      middle.v = match asked.v {
+        Some(c) => c.untracked()
+        Option::None => true
+      }
+    }
+  }
+  window_kept(fn() { told }, told)
+  f.focus()
+  t.draw()
+  let (switches, trees, _, _) = wrq_told()
+  armed.v = true
+  t.in_window(wid, fn() { () })
+  debug_assert(!middle.v, "turned away in the middle")
+  debug_assert(wrq_told() == (switches + 1, trees, false, false), "told once, as the switch is over")
+  t.draw()
+  debug_assert(seen[seen.length() - 1], "read again: \{mwf_bools(seen)}")
+  f.let_go()
+  t.draw()
+  debug_assert(!seen[seen.length() - 1], "followed still: \{mwf_bools(seen)}")
+  windows_kept.pop() |> ignore
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "window ready: a package writing at each switch, and a read that itself switches, come to rest" {
+  let main_f = Field::new(text="m")
+  let sec_f = Field::new(text="s")
+  let sec_layer : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  // (which window is in place, as a package keeps it: written at each switch)
+  let place = signals::signal(0)
+  let probe = signals::signal(0)
+  let across : Array[Bool] = []
+  let own : Array[Bool] = []
+  let reads = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(l : view::View) {
+      wrq_field(l, main_f)
+      l.reacts(fn() {
+        reads.v = reads.v + 1
+        place.get() |> ignore
+        focused_editor_in_node(l)
+      }, fn(on) { own.push(on) })
+      l.reacts(fn() {
+        if probe.get() == 0 { return false }
+        focused_editor_in_node(mwf_get_view(sec_layer, "sec"))
+      }, fn(on) { across.push(on) })
+    })
+  }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let _ = root.box(fn(l : view::View) {
+        sec_layer.v = Some(l)
+        wrq_field(l, sec_f)
+      })
+    }
+  })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  let told = fn() { place.set(window_now.now) }
+  window_kept(fn() { told }, told)
+  t.in_window(wid, fn() { sec_f.focus() })
+  t.draw()
+  reads.v = 0
+  probe.set(1)
+  debug_assert(across == [false, true], mwf_bools(across))
+  t.draw()
+  debug_assert(reads.v < 40, "read once a switch, no more: \{reads.v}")
+  reads.v = 0
+  main_f.focus()
+  t.draw()
+  main_f.let_go()
+  t.draw()
+  debug_assert(own == [false, true, false], mwf_bools(own))
+  t.fake.wants = false
+  probe.set(2)
+  let settled = signals::ref_new(false)
+  for _ in 0..<6 {
+    t.fake.wants = false
+    app_afters_run()
+    settled.v = !t.fake.wants && app_afters.is_empty()
+  }
+  debug_assert(settled.v, "comes to rest")
+  windows_kept.pop() |> ignore
+  window_close_here(wid)
+  t.dispose()
+}
+
+test "window ready: a window opened again under the same number follows its own preedit, the closed one nothing" {
+  let catchers : Array[view::View] = []
+  let seen : Array[Array[String]] = []
+  let t = Tester::tree(fn(root : view::View) { let _ = root.width(10.0) }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let mine : Array[String] = []
+      seen.push(mine)
+      let k = key_catcher_node(root, "Catcher", fn(_k) { () }, fn(v) { v.width(120.0).height(40.0) |> ignore })
+      catchers.push(k)
+      root.reacts(fn() { key_catcher_composing(k) }, fn(s) { mine.push(s) })
+    }
+  })
+  t.draw()
+  let wid = mwf_open_sec(t, "first")
+  t.in_window(wid, fn() { mwf_set_catcher_composing(catchers[0], "に") })
+  t.draw()
+  debug_assert(seen.length() == 1 && seen[0] == ["", "に"], mwf_strs(seen[0]))
+  window_close_here(wid)
+  let closed = seen[0].length()
+  t.fake.window_ids = wid - 1
+  let again = mwf_open_sec(t, "again")
+  debug_assert(again == wid && seen.length() == 2, "opened again under the same number")
+  t.in_window(again, fn() { mwf_set_catcher_composing(catchers[1], "ほ") })
+  t.draw()
+  t.in_window(again, fn() { mwf_set_catcher_composing(catchers[1], "") })
+  t.draw()
+  debug_assert(seen[1] == ["", "ほ", ""], mwf_strs(seen[1]))
+  debug_assert(seen[0].length() == closed, "the closed window's told nothing more: \{mwf_strs(seen[0])}")
+  window_close_here(again)
+  t.dispose()
+}
+
+test "window ready: Field::focused, Field::parked and field_has_focus hung in a second window's builder follow" {
+  let f = Field::new(text="a")
+  let modal = signals::signal(false)
+  let focused : Array[Bool] = []
+  let parked : Array[Bool] = []
+  let any : Array[Bool] = []
+  let t = Tester::tree(fn(root : view::View) { let _ = root.width(10.0) }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      root.reacts(fn() { f.focused() }, fn(on) { focused.push(on) })
+      root.reacts(fn() { f.parked() }, fn(on) { parked.push(on) })
+      root.reacts(fn() { field_has_focus() }, fn(on) { any.push(on) })
+      wrq_field(root, f)
+      root.show(fn() { modal.get() }, fn(m : view::View) {
+        m.over(true).width(200.0).height(100.0).modal(true) |> ignore
+      })
+    }
+  })
+  t.draw()
+  let wid = mwf_open_sec(t, "sec")
+  t.in_window(wid, fn() { f.focus() })
+  t.draw()
+  modal.set(true)
+  t.draw()
+  modal.set(false)
+  t.draw()
+  t.in_window(wid, fn() { f.let_go() })
+  t.draw()
+  let got = "\{mwf_bools(focused)} \{mwf_bools(parked)} \{mwf_bools(any)}"
+  let on_off = "[false, true, false, true, false]"
+  debug_assert(got == "\{on_off} [false, true, false] \{on_off}", got)
+  window_close_here(wid)
+  t.dispose()
+}
+
+/// No batch left open and no switch left under way: a signal written now is told at once.
+fn wrq_whole(what : String) -> Unit {
+  let s = signals::signal(0)
+  let last = signals::ref_new(-1)
+  let stop = signals::effect(fn() { last.v = s.get() })
+  s.set(7)
+  debug_assert(signals::batch_depth() == 0 && !window_switching.v && last.v == 7, "\{what}: batch \{signals::batch_depth()}, told \{last.v}")
+  stop()
+}
+
+test "window ready: every way out of a switch tells again" {
+  let page = fn(root : view::View) { let _ = root.width(10.0) }
+  let at = signals::signal(0)
+  let armed : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+  let told = fn() {
+    if armed.v == Some(window_now.now == 0) && window_switching.v {
+      armed.v = Option::None
+      at.set(at.untracked() + 1)
+    }
+  }
+  let run = fn(what : String, body : (Tester, Int) -> Unit) {
+    let t = Tester::tree(page, w=400.0, h=300.0, windows_beside=true)
+    set_window_tree(fn(_wid : Int, _what : String) { page })
+    t.draw()
+    let wid = mwf_open_sec(t, "sec")
+    window_kept(fn() { told }, told)
+    t.in_window(wid, fn() { () })
+    wrq_whole("\{what}, before")
+    body(t, wid)
+    wrq_whole(what)
+    armed.v = Option::None
+    windows_kept.pop() |> ignore
+    t.dispose()
+    wrq_whole("\{what}, let go of")
+  }
+  run("in and out", fn(t, wid) { t.in_window(wid, fn() { () }) })
+  run("closed in its own turn", fn(t, wid) { t.in_window(wid, fn() { window_close_here(wid) }) })
+  run("closed as it is built", fn(t, _wid) {
+    set_window_tree(fn(w : Int, _what : String) { fn(_root : view::View) { window_close_here(w) } })
+    window_open_here("gone") |> ignore
+    t.draw()
+  })
+  run("the app replaced in a window's turn", fn(t, wid) { t.in_window(wid, fn() { set_view_app(page) }) })
+  run("the app replaced as a window is built", fn(t, _wid) {
+    set_window_tree(fn(_w : Int, _what : String) { fn(_root : view::View) { set_view_app(page) } })
+    window_open_here("gone") |> ignore
+    t.draw()
+  })
+  for back in [false, true] {
+    run("the app replaced by what a switch wrote, back \{back}", fn(t, wid) {
+      let first = signals::ref_new(true)
+      let replaced = signals::ref_new(false)
+      let stop = signals::detached(fn() {
+        signals::effect(fn() {
+          at.get() |> ignore
+          if first.v {
+            first.v = false
+          } else if !replaced.v {
+            replaced.v = true
+            signals::untracked(fn() { set_view_app(page) })
+          }
+        })
+      })
+      armed.v = Some(back)
+      t.in_window(wid, fn() { () })
+      debug_assert(replaced.v, "replaced")
+      stop()
+    })
+  }
+}
+
+/// A second window (its tree up, or `built` false: opened and never drawn) closed by what the switch to it wrote, before
+/// the body meant for it: whether the body ran, whether it was built after, and whether window 0 is whole in place.
+fn wrq_closed_by_switch(built : Bool, reopen : Bool, go : (Int, Int, () -> Unit) -> Unit) -> (Bool, Int) {
+  let builds = signals::ref_new(0)
+  let ran = signals::ref_new(false)
+  let armed = signals::ref_new(false)
+  let gone = signals::signal(false)
+  let closes = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) { let _ = root.width(10.0) }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      builds.v = builds.v + 1
+      let _ = root.width(10.0)
+    }
+  })
+  t.draw()
+  let wid = if built { mwf_open_sec(t, "sec") } else { window_open_here("sec") }
+  let gen = match window_live_gen.get(wid) {
+    Some(g) => g
+    Option::None => 0
+  }
+  debug_assert(gen > 0 && window_trees.get(wid) is Some(_) == built, "open, its tree up: \{built}")
+  let told = fn() {
+    if armed.v && window_now.now == wid && window_switching.v {
+      armed.v = false
+      gone.set(true)
+    }
+  }
+  window_kept(fn() { told }, told)
+  let stop = signals::detached(fn() {
+    signals::effect(fn() {
+      if gone.get() {
+        signals::untracked(fn() {
+          closes.v = closes.v + 1
+          window_close_here(wid)
+          if reopen {
+            t.fake.window_ids = wid - 1
+            debug_assert(window_open_here("again") == wid, "opened again under the same number")
+          }
+        })
+      }
+    })
+  })
+  let before = builds.v
+  armed.v = true
+  go(wid, gen, fn() { ran.v = true })
+  debug_assert(closes.v == 1 && !window_gen_is(wid, gen), "closed as the switch was over")
+  debug_assert(window_now.now == 0 && window_active_gen.v == 0, "the first window in place")
+  wrq_whole("closed by the switch")
+  let made = builds.v - before
+  stop()
+  windows_kept.pop() |> ignore
+  if reopen {
+    window_close_here(wid)
+  }
+  t.dispose()
+  (ran.v, made)
+}
+
+test "window ready: what was meant for a window closed by the switch to it is dropped" {
+  for built in [true, false] {
+    for reopen in [false, true] {
+      let after = wrq_closed_by_switch(built, reopen, fn(wid, gen, body) { run_after_in_window(wid, gen, body) })
+      debug_assert(after == (false, 0), "after_frame's, built \{built}, reopened \{reopen}: ran \{after.0}, built \{after.1}")
+      let turn = wrq_closed_by_switch(built, reopen, fn(wid, _gen, body) { in_window(wid, body) })
+      debug_assert(turn == (false, 0), "in_window's, built \{built}, reopened \{reopen}: ran \{turn.0}, built \{turn.1}")
+    }
+  }
+}
+
+/// A build that fails while a reaction of its own waits for its tree (and, `live`, one that outlives it), then two that
+/// do not: how often what waits for a tree was told by each, and how often the one that outlives it was read by then.
+fn wrq_failed_build(live : Bool) -> (Array[Int], Array[Int]) {
+  let bump = signals::signal(0)
+  let fail = signals::ref_new(true)
+  let f = Field::new(text="a")
+  let reads = signals::ref_new(0)
+  let stop : signals::Ref[() -> Unit] = signals::ref_new(fn() { () })
+  let t = Tester::tree(fn(root : view::View) { let _ = root.width(10.0) }, w=400.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(w : Int, _what : String) {
+    if live && fail.v {
+      stop.v = signals::detached(fn() {
+        signals::effect(fn() {
+          reads.v = reads.v + 1
+          bump.get() |> ignore
+          f.focused() |> ignore
+        })
+      })
+    }
+    fn(root : view::View) {
+      if !fail.v {
+        let _ = root.width(10.0)
+        return
+      }
+      root.reacts(fn() {
+        bump.get() |> ignore
+        focused_editor_in_node(root)
+      }, fn(_on) { () })
+      in_window(0, fn() { bump.set(1) })
+      debug_assert(window_tree_waited.v, "waits for the tree being built")
+      window_close_here(w)
+    }
+  })
+  t.draw()
+  let told = [window_tree_up.untracked()]
+  let read : Array[Int] = []
+  let note = fn() {
+    told.push(window_tree_up.untracked())
+    read.push(reads.v)
+  }
+  let failed = window_open_here("gone")
+  t.draw()
+  t.in_window(failed, fn() { () })
+  debug_assert(bump.untracked() == 1 && window_trees.get(failed) is Option::None, "its build failed")
+  note()
+  fail.v = false
+  let open : Array[Int] = []
+  for what in ["one", "two"] {
+    open.push(mwf_open_sec(t, what))
+    note()
+  }
+  debug_assert(!window_tree_waited.v && !window_tree_up_owed.v, "nothing waits")
+  (stop.v)()
+  for w in open {
+    window_close_here(w)
+  }
+  t.dispose()
+  let times : Array[Int] = []
+  for i in 1..<told.length() {
+    times.push(told[i] - told[i - 1])
+  }
+  (times, read)
+}
+
+test "window ready: after a build that failed, only what still waits is told, once" {
+  let (none, _) = wrq_failed_build(false)
+  debug_assert(none == [0, 0, 0], "nobody left waiting: \{none[0]}, \{none[1]}, \{none[2]}")
+  let (one, read) = wrq_failed_build(true)
+  debug_assert(one == [0, 1, 0], "told: \{one[0]}, \{one[1]}, \{one[2]}")
+  debug_assert(read[1] == read[0] + 1 && read[2] == read[1], "read: \{read[0]}, \{read[1]}, \{read[2]}")
+}
