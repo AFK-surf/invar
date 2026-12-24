@@ -325,7 +325,12 @@ $estBuildSec = @{
   'small_tests_a' = 12.0
   'win_player_test' = 10.0
   'win_text_test' = 5.3
+  'win_round_panel_test' = 7.5
+  'win_a11y_test' = 7.2
+  'win_views_exit_dll' = 5.9
+  'win_a11y_compile' = 3.9
   'invar_live_launch' = 3.0
+  'win_stream_test' = 2.9
   'win_updater_test' = 2.7
   'win_files_test' = 1.4
 }
@@ -347,12 +352,16 @@ if ($OverlapTests) {
   $dirtyNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
   foreach ($d in $dirty) { [void]$dirtyNames.Add($d.Target.Name) }
   $maxChildEst = @{}
+  # An AfterBuilds test waits for every build, so each build stands before the longest of them: with a slot free,
+  # a build goes before a test that could run beside it later.
+  $gateEst = 0.0
   foreach ($spec in $suiteRun.Specs) {
     if (-not $spec.ContainsKey('Deps') -or $spec.Deps.Count -eq 0) {
       throw "${jobName}: test spec '$($spec.Name)' has no Deps metadata"
     }
     $afterBuilds = $spec.ContainsKey('AfterBuilds') -and $spec.AfterBuilds
     $est = if ($spec.ContainsKey('EstSec')) { [double]$spec.EstSec } else { 0.5 }
+    if ($afterBuilds) { $gateEst = [Math]::Max($gateEst, $est) }
     foreach ($dep in $spec.Deps) {
       if (-not $targetNames.Contains($dep)) {
         throw "${jobName}: test spec '$($spec.Name)' depends on unknown build target '$dep'"
@@ -369,7 +378,7 @@ if ($OverlapTests) {
     $name = $d.Target.Name
     $base = if ($estBuildSec.ContainsKey($name)) { [double]$estBuildSec[$name] } else { 2.0 }
     $child = if ($maxChildEst.ContainsKey($name)) { [double]$maxChildEst[$name] } else { 0.0 }
-    $buildWeights[$name] = $base + $child
+    $buildWeights[$name] = $base + [Math]::Max($child, $gateEst)
     $pendingBuilds.Add($d)
   }
   foreach ($spec in $suiteRun.Specs) { $pendingTests.Add($spec) }
