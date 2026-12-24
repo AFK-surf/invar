@@ -1370,3 +1370,82 @@ test "list_flip: in the middle of a page, a row grown by what it holds: those un
   }
   tree.dispose()
 }
+
+test "list_flip: 120fps band follows flip_in height smoothly during in-place collapse" {
+  let clock = ref_new(0.0)
+  let expanded = signals::signal(true)
+  let band_id : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let tree = Tree::new(
+    fn(root : View) {
+      root.transitions_only()
+      root.box(fn(p : View) {
+        p.width(300.0).height(400.0)
+        p.scrolls_window(
+          Scroll::list(),
+          fn() { [0, 1] },
+          fn(slot : View, k : Int) {
+            slot.box(fn(b : View) {
+              b.box(fn(m : View) { m.height(50.0).words("row-\{k}") })
+              if k == 0 {
+                b.show(fn() { expanded.get() }, fn(c : View) { c.height(150.0).words("body") })
+                b.reacts(fn() { expanded.get() }, at_start=false, fn(_g : Bool) { transition(fn() { b.resizes() }, within=b) })
+              }
+            })
+          },
+          est=50.0,
+          flips=true,
+          bands=(fn() { [ListBand::{ from: 0, upto: 0, top: 0.0, foot: 0.0 }] }, fn(v : View, _b) {
+            band_id.v = Some(v.id())
+            v.ground(0xFF112233L)
+          }),
+          at_once=true,
+        )
+      })
+    },
+    time=fn() { clock.v },
+  )
+  tree.frame(300.0, 400.0, now=0.0)
+  clock.v = 100.0
+  tree.frame(300.0, 400.0, now=100.0)
+  let bid = match band_id.v {
+    Some(id) => id
+    None => {
+      debug_assert(false, "band node must be mounted")
+      NodeId::{ at: -1, gen: 0 }
+    }
+  }
+  let band_h = fn() -> Double {
+    for d in tree.drawn() {
+      if d.id == bid {
+        return d.h + tree.ground_drawn_of(bid).dh
+      }
+    }
+    -1.0
+  }
+  let h0 = band_h()
+  debug_assert((h0 - 200.0).abs() < 0.5, "band starts at 200.0 (got \{h0})")
+  let seen = [h0]
+  let mut mid_frames = 0
+  let mut composed_mid = 0
+  tree.event(100.0, fn() { expanded.set(false) })
+  for _ in 0..<120 {
+    clock.v = clock.v + 1000.0 / 120.0
+    tree.frame(300.0, 400.0, now=clock.v)
+    let h = band_h()
+    if h > 70.0 && h < 180.0 {
+      mid_frames = mid_frames + 1
+      if tree.composed().contains(bid) {
+        composed_mid = composed_mid + 1
+      }
+    }
+    seen.push(h)
+  }
+  debug_assert((seen[seen.length() - 1] - 50.0).abs() < 0.5, "band settles at 50.0 (got \{seen[seen.length() - 1]})")
+  debug_assert(mid_frames >= 5, "band must animate through intermediate heights (got \{mid_frames})")
+  debug_assert(composed_mid == mid_frames, "band must be recomposed on every intermediate frame (got \{composed_mid}/\{mid_frames})")
+  for i in 1..<seen.length() {
+    let step = seen[i] - seen[i - 1]
+    debug_assert(step <= 0.5 && step > -25.0, "frame \{i}: band jumped \{seen[i - 1]} -> \{seen[i]}")
+  }
+  tree.dispose()
+}

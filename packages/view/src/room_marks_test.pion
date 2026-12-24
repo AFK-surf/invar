@@ -84,7 +84,7 @@ test "room marks: a room that marks its holder at every fill holds up nothing th
         b.tree.in_room(b.at, fn() {
           fills.v = fills.v + 1
           if on.v {
-            b.tree.room_spill.push(b.id())
+            b.tree.scroll_spill.push(b.id())
           }
         }) |> ignore
         (80.0, 20.0)
@@ -103,10 +103,44 @@ test "room marks: a room that marks its holder at every fill holds up nothing th
     debug_assert(told.v == 1, "frame \{k}: told \{told.v} times")
     debug_assert(t.laid_waits.is_empty(), "frame \{k}: \{t.laid_waits.length()} left waiting")
     debug_assert(fills.v - from >= laid_spill_most, "frame \{k}: \{fills.v - from} fills")
-    debug_assert(t.room_spill.length() > 0 && t.room_spill.length() <= 4 && t.due, "frame \{k}: \{t.room_spill.length()} left for the next")
+    debug_assert(t.scroll_spill.length() > 0 && t.scroll_spill.length() <= 4 && t.due, "frame \{k}: \{t.scroll_spill.length()} left for the next")
   }
   on.v = false
   t.frame(100.0, 100.0, now=48.0)
-  debug_assert(t.room_spill.is_empty() && !t.due, "at rest again")
+  debug_assert(t.scroll_spill.is_empty() && !t.due, "at rest again")
+  t.dispose()
+}
+
+test "room marks: an outside room mark waits until layout listeners run, so a leaf dirtied by once_laid_out is measured once" {
+  let measures = ref_new(0)
+  let wait_ran = ref_new(0)
+  let leaf_at = ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(overlay : View) {
+      overlay.box(fn(leaf : View) {
+        leaf_at.v = leaf.at
+        guard leaf.live() is Some(n) else { return }
+        leaf.width(40.0)
+        n.flex.set_measure(fn(_, _, _, _) {
+          measures.v = measures.v + 1
+          (40.0, 20.0)
+        })
+      })
+    })
+  })
+  t.frame(100.0, 100.0, now=0.0)
+  let inner = t.root().box(fn(_) { () })
+  t.frame(100.0, 100.0, now=16.0)
+  let before = measures.v
+  t.in_room(inner.at, fn() { t.room_marked_at(leaf_at.v) }) |> ignore
+  t.once_laid_out(fn() {
+    wait_ran.v = wait_ran.v + 1
+    t.layout_marked_at(leaf_at.v)
+  })
+  t.frame(100.0, 100.0, now=32.0)
+  let leaf_measures = measures.v - before
+  debug_assert(wait_ran.v == 1, "once_laid_out ran \{wait_ran.v} times")
+  debug_assert(leaf_measures == 1, "leaf measured \{leaf_measures} times")
+  debug_assert(t.room_spill.is_empty() && !t.due, "settled after one frame")
   t.dispose()
 }
