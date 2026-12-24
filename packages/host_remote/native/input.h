@@ -95,6 +95,23 @@ int ivr_clipboard_set(const char *p, int n) {
   return [pb setString:words forType:NSPasteboardTypeString];
 }
 
+// Force Touch trackpad haptic (nothing without one); matches apple_device.h mb_host_haptic.
+void ivr_haptic(int kind) {
+  if (kind < 0 || kind > 5) return;
+  NSHapticFeedbackPattern p = kind == 2 ? NSHapticFeedbackPatternAlignment
+                              : (kind == 0 || kind == 3) ? NSHapticFeedbackPatternLevelChange
+                                                         : NSHapticFeedbackPatternGeneric;
+  if (NSThread.isMainThread) {
+    [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:p
+                                                     performanceTime:NSHapticFeedbackPerformanceTimeNow];
+  } else {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:p
+                                                       performanceTime:NSHapticFeedbackPerformanceTimeNow];
+    });
+  }
+}
+
 static int event(void *ctx, void *native, double x, double y) {
   IVSurface *saved = current;
   IVSurface *s = current = (__bridge IVSurface *)ctx;

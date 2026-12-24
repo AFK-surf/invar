@@ -95,6 +95,7 @@ extern "C" fn group_drop(id : Int) -> Unit = "ivr_group_drop"
 extern "C" fn ime(on : Int, x : Double, y : Double, w : Double, h : Double, p : Ptr, n : Int, a : Int, b : Int) -> Unit = "ivr_ime"
 extern "C" fn clipboard_set(p : Ptr, n : Int) -> Int = "ivr_clipboard_set"
 extern "C" fn cursor(kind : Int) -> Unit = "ivr_cursor"
+extern "C" fn haptic(kind : Int) -> Unit = "ivr_haptic"
 extern "C" fn ax_enabled() -> Int = "ivr_ax_enabled"
 extern "C" fn ax_tree(p : Ptr, n : Int) -> Unit = "ivr_ax_tree"
 extern "C" fn ax_count() -> Int = "ivr_ax_count"
@@ -374,6 +375,7 @@ pub fn install() -> Unit {
     ime(bit(on), x, y, w, height, str_data_ptr(v), v.length(), a, b)
   }
   h.set_cursor = cursor
+  h.dv_haptic = haptic
   h.clipboard_set = fn(v) { clipboard_set(str_data_ptr(v), v.length()) |> ignore }
   h.clipboard_set_then = Some(fn(v, done) { done(clipboard_set(str_data_ptr(v), v.length()) != 0) })
   h.a11y_on = fn() { ax_enabled() != 0 }
