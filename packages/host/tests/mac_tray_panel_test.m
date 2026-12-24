@@ -6443,6 +6443,34 @@ static void test_secondary_full_screen_behavior(void) {
   fake_in_bundle = saved_in_bundle;
 }
 
+// Whether the first press on a window that is not key is the app's (acceptsFirstMouse:), or only makes it key.
+static void check_first_press(NSString *fields, BOOL panel, BOOL taken) {
+  int wid = win_open([NSString stringWithFormat:@"{\"visible\":false,\"w\":320,\"h\":220%@}", fields]);
+  CHECK(wid > 0);
+  if (wid <= 0) return;
+  MBWinSlot *slot = win_slots[@(wid)];
+  CHECK([slot.win isKindOfClass:NSPanel.class] == panel);
+  NSEvent *press = embed_flags_mouse(NSEventTypeLeftMouseDown, slot.win, NSMakePoint(160, 110), 120);
+  CHECK([slot.view acceptsFirstMouse:press] == taken);
+  mb_host_windows(3, wid, NULL);
+  drain_main_queue_once();
+  CHECK(win_slots[@(wid)] == nil);
+}
+
+static void test_first_press_by_window(void) {
+  // (a bare run's process ends as its last window shown closes)
+  BOOL saved_in_bundle = fake_in_bundle;
+  fake_in_bundle = YES;
+  check_first_press(@",\"panel\":true", YES, YES);
+  check_first_press(@",\"panel\":true,\"noActivate\":true,\"borderless\":true,\"clear\":true", YES, YES);
+  check_first_press(@",\"borderless\":true", NO, YES);
+  // (a framed window: the first press only brings it forward, as the system's own)
+  check_first_press(@"", NO, NO);
+  check_first_press(@",\"inset\":true", NO, NO);
+  check_first_press(@",\"level\":\"floating\"", NO, NO);
+  fake_in_bundle = saved_in_bundle;
+}
+
 static void test_mac_window_close_aba_guard(void) {
   void (*saved_outside)(int32_t, int32_t, int32_t) = outside_cb;
   BOOL saved_in_bundle = fake_in_bundle;
@@ -13655,6 +13683,7 @@ int main(int argc, char **argv) {
       restore_clock(live);
       test_mac_window_close_aba_guard();
       test_secondary_full_screen_behavior();
+      test_first_press_by_window();
       test_warm_reopen();
       test_rounded_keep_warm_panel();
       test_backdrop_rect_material_and_sync();

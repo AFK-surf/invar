@@ -1556,10 +1556,10 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
 // (a non-activating embedded surface never takes the keys: what the host's window gave them to keeps them)
 - (BOOL)acceptsFirstResponder { return mb_embed_should_focus(1, mac_view_embed_flags(self)) ? YES : NO; }
 // Borderless floating windows accept the first click without requiring an activation click first, as a
-// non-activating embedded surface does.
+// non-activating embedded surface does: a panel's too, whose style has the non-activating bit beside.
 - (BOOL)acceptsFirstMouse:(NSEvent *)e {
   (void)e;
-  int borderless = self.window.styleMask == NSWindowStyleMaskBorderless;
+  int borderless = (self.window.styleMask & ~NSWindowStyleMaskNonactivatingPanel) == NSWindowStyleMaskBorderless;
   return mb_embed_accepts_first_mouse(1, mac_view_embed_flags(self), borderless) ? YES : NO;
 }
 // (a press on a non-activating embedded surface does not bring its window forward: mouseDown: prevents it)
