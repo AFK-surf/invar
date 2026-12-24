@@ -474,6 +474,7 @@ fn idle_prewarm_scratch_field(
   st.color = 0x1D1D1FFFL
   st.ph_color = ph_color
   st.caret_color = 0x0A84FFFFL
+  st.caret_width = caret_w
   st.sel_color = 0x0A84FF40L
   TreeField::{
     st: st,

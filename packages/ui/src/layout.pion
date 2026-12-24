@@ -1482,8 +1482,8 @@ fn Ctx::field_focus_held(self : Ctx, id : Int) -> Bool {
 
 ///|
 /// Only reserve space for a caret while editing or scrolling multiple lines.
-fn field_room(iw : Double, single : Bool, held : Bool) -> Double {
-  if single && !held { iw } else { dmax(0.0, iw - caret_w) }
+fn field_room(iw : Double, single : Bool, held : Bool, cw : Double) -> Double {
+  if single && !held { iw } else { dmax(0.0, iw - cw) }
 }
 
 ///|
@@ -1517,7 +1517,7 @@ fn field_scroll_for(
   let caret = st.display_caret()
   let (cx, cl) = tl.caret_side(caret, st.caret_by())
   let single = field_is_single_line(fb, tl)
-  let room = field_room(iw, single, focused)
+  let room = field_room(iw, single, focused, st.caret_w())
   let sx = if fb.wrap || (single && !focused) {
     field_rest_x(tl, room, fb.rtl, fb.wrap)
   } else {
