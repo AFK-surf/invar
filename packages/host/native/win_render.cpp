@@ -186,6 +186,7 @@ static ID3D11Device *finish_q_dev;
 
 extern "C" void mb_host_request_frame(void);
 extern "C" void mb_host_wake_after(double ms);
+extern "C" void mb_host_wake_now(void);
 
 static inline int is_device_lost_hr(HRESULT hr) {
   return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
@@ -7722,6 +7723,46 @@ static int win_gpu3d_lookup_tex(void *u, int32_t tid, mb_gpu3d_host_texture *out
   return 1;
 }
 
+typedef struct {
+  void (*fn)(void *arg);
+  void *arg;
+} WinGpu3dWork;
+
+static VOID CALLBACK win_gpu3d_work(PTP_CALLBACK_INSTANCE, void *p) {
+  WinGpu3dWork w = *(WinGpu3dWork *)p;
+  free(p);
+  w.fn(w.arg);
+}
+
+// As many pipeline jobs at once as there are cores, on threads of their own: the process's pool is other work's too.
+static int win_gpu3d_spawn(void (*fn)(void *arg), void *arg) {
+  static PTP_POOL pool;
+  static TP_CALLBACK_ENVIRON env;
+  if (!pool) {
+    pool = CreateThreadpool(NULL);
+    if (!pool) return 0;
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    SetThreadpoolThreadMaximum(pool, si.dwNumberOfProcessors > 2 ? si.dwNumberOfProcessors : 2);
+    InitializeThreadpoolEnvironment(&env);
+    SetThreadpoolCallbackPool(&env, pool);
+    // (a DLL's host may let go of it while a job runs: loaded till the last one has returned)
+    HMODULE self = NULL;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)&win_gpu3d_work, &self))
+      SetThreadpoolCallbackLibrary(&env, self);
+  }
+  WinGpu3dWork *w = (WinGpu3dWork *)malloc(sizeof *w);
+  if (!w) return 0;
+  w->fn = fn;
+  w->arg = arg;
+  if (TrySubmitThreadpoolCallback(win_gpu3d_work, w, &env)) return 1;
+  free(w);
+  return 0;
+}
+
+static void win_gpu3d_say(const char *line) { fprintf(stderr, "%s\n", line); }
+
 static int win_gpu3d_ensure_ready(void) {
   if (!InterlockedCompareExchange(&dev_published, 0, 0) || InterlockedCompareExchange(&dev_dying, 0, 0) ||
       !warm_is_claimed() || !win_gpu3d_api || !dev || !ctx)
@@ -7735,6 +7776,9 @@ static int win_gpu3d_ensure_ready(void) {
   win_gpu3d_dev_gen = -1;
   win_gpu3d_caps_gen = -1;
   win_gpu3d_caps_cached = 0;
+  win_gpu3d_exec.ways.spawn = win_gpu3d_spawn;
+  win_gpu3d_exec.ways.wake = mb_host_wake_now;
+  win_gpu3d_exec.ways.say = win_gpu3d_say;
   if (!mb_gpu3d_exec_init(&win_gpu3d_exec, win_gpu3d_api, MB_GPU3D_HOST_D3D11, (void *)dev, (void *)ctx,
                           MB_GPU3D_FMT_BGRA8_UNORM, MB_LAYER_TEX)) {
     win_gpu3d_adopt_failed_gen = cur_gen;
@@ -8011,8 +8055,12 @@ void mb_host_gpu3d_pipeline_destroy(int32_t id) {
   mb_gpu3d_exec_pipeline_destroy(&win_gpu3d_exec, id);
 }
 
+// of the last pass: no error for one that only waits for its pipelines
+static int32_t win_gpu3d_last_err;
+
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len) {
+  win_gpu3d_last_err = MB_GPU3D_ERR_INVALID;
   if (target_layer_id <= 0 || target_layer_id >= (MB_LAYER_DEPTH_TEX - MB_LAYER_TEX) ||
       phys_w <= 0 || phys_h <= 0 || !pass_bytes || pass_len <= 0)
     return 0;
@@ -8024,6 +8072,12 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
   int mips = ((target_flags & MB_GPU3D_TARGET_MIPMAPS) != 0 && (phys_w > 1 || phys_h > 1)) ? 1 : 0;
   int gpu_fmt = want_f16 ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_BGRA8_UNORM;
   int depth_fmt = has_depth ? MB_GPU3D_FMT_DEPTH24_STENCIL8 : MB_GPU3D_FMT_NONE;
+  int waits = mb_gpu3d_exec_pass_waits(&win_gpu3d_exec, pass_bytes, pass_len, phys_w, phys_h, depth_fmt, samples,
+                                       MB_LAYER_TEX + target_layer_id, win_gpu3d_lookup_tex, NULL);
+  if (waits) {
+    if (waits > 0) win_gpu3d_last_err = MB_GPU3D_ERR_NONE;
+    return 0;
+  }
 
   // Check if an existing layer texture matches; never hold `MBWinLayer *` across alloc/loss.
   ID3D11Texture2D *dst = NULL;
@@ -8079,6 +8133,7 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
       if (dst) dst->Release();
     }
     win_handle_device_lost();
+    win_gpu3d_last_err = MB_GPU3D_ERR_LOST;
     return 0;
   }
 
@@ -8113,6 +8168,7 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
   win_d3d_passes_slots_invalidate_layer(&d3d_passes, target_layer_id);
   for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
   off_ok = 0;
+  win_gpu3d_last_err = MB_GPU3D_ERR_NONE;
   return 1;
 }
 
@@ -8120,7 +8176,7 @@ void mb_host_gpu3d_reset(void) {
   win_gpu3d_teardown();
 }
 
-int32_t mb_host_gpu3d_last_error(void) { return 0; }
+int32_t mb_host_gpu3d_last_error(void) { return win_gpu3d_last_err; }
 int32_t mb_host_gpu3d_take_failures(int32_t *out_pairs, int32_t max_pairs) {
   (void)out_pairs;
   (void)max_pairs;

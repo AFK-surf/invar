@@ -17,6 +17,9 @@
 #include "pion_gpu_host.h"
 #include "win_render.h"
 
+static volatile LONG g_wakes = 0;
+static HANDLE g_woken = NULL;  // a semaphore: one count a wake
+
 // Test stubs for external host symbols referenced by `win_render.cpp` when linked standalone.
 static ID3D11ShaderResourceView *g_test_img_bgrx_srv = NULL;
 static int32_t g_test_img_bgrx_id = 9001;
@@ -84,6 +87,10 @@ void mb_views_draw_under(uint8_t *out, int w, int h, double scale) {
 double mb_app_scale(void) { return 1.0; }
 void mb_host_request_frame(void) {}
 void mb_host_wake_after(double ms) { (void)ms; }
+void mb_host_wake_now(void) {
+  InterlockedIncrement(&g_wakes);
+  if (g_woken) ReleaseSemaphore(g_woken, 1, NULL);
+}
 void mb_host_wake_window_after(int wid, double ms) {
   (void)wid;
   (void)ms;
@@ -113,6 +120,11 @@ void mb_host_gpu3d_sampler_destroy(int32_t id);
 int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len);
 int32_t mb_host_gpu3d_pipelines_create(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
                                        int64_t frame_len);
+int32_t mb_host_gpu3d_pipeline_start(int32_t id, const uint8_t *desc, int64_t len);
+int32_t mb_host_gpu3d_pipelines_start(const int32_t *ids, int32_t count, const uint8_t *descs_frame,
+                                      int64_t frame_len);
+int32_t mb_host_gpu3d_pipeline_status(int32_t id);
+int32_t mb_host_gpu3d_last_error(void);
 void mb_host_gpu3d_pipeline_destroy(int32_t id);
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
                                const uint8_t *pass_bytes, int64_t pass_len);
@@ -431,6 +443,289 @@ static int spy_render_pass_host(int64_t dev, int64_t rt, const void *pass_bytes,
   return g_real_gpu_api->render_pass_host(dev, rt, pass_bytes, pass_len, host_cmd, err_out);
 }
 
+// ---- Pipelines compiled off the render thread ----
+
+static HANDLE g_job_gate = NULL;  // closed: the jobs wait in `run`, compiling nothing yet
+static volatile LONG g_jobs_begun = 0, g_jobs_over = 0, g_jobs_on_caller = 0;
+static DWORD g_render_thread = 0;
+
+static int spy_pipeline_job_run(int64_t job) {
+  if (GetCurrentThreadId() == g_render_thread) InterlockedIncrement(&g_jobs_on_caller);
+  InterlockedIncrement(&g_jobs_begun);
+  if (g_job_gate) (void)WaitForSingleObject(g_job_gate, 20000);
+  int rc = g_real_gpu_api->pipeline_job_run(job);
+  InterlockedIncrement(&g_jobs_over);
+  return rc;
+}
+
+static int wait_count(volatile LONG *n, LONG want) {
+  for (int i = 0; i < 20000 && InterlockedCompareExchange(n, 0, 0) < want; i++) Sleep(1);
+  return InterlockedCompareExchange(n, 0, 0) >= want;
+}
+
+// As an app does: the pipeline asked about once a wake, never in a loop.
+static int32_t status_after_wake(int32_t id) {
+  int32_t st = 0;
+  while (!(st = mb_host_gpu3d_pipeline_status(id)) && WaitForSingleObject(g_woken, 20000) == WAIT_OBJECT_0) {
+  }
+  return st;
+}
+
+static void jobs_begin(int gated) {
+  while (WaitForSingleObject(g_woken, 0) == WAIT_OBJECT_0) {
+  }
+  g_wakes = g_jobs_begun = g_jobs_over = 0;
+  if (gated) ResetEvent(g_job_gate);
+  else SetEvent(g_job_gate);
+}
+
+static WBuf encode_batch(const WBuf *descs, int n) {
+  WBuf b = {NULL, 0, 0};
+  w32(&b, n);
+  for (int i = 0; i < n; i++) {
+    w32(&b, (int32_t)descs[i].n);
+    wb_put(&b, descs[i].p, descs[i].n);
+  }
+  return b;
+}
+
+// Buffers 80 (a full quad) and 81 (a colour), pipeline 80 that draws them, made by the calling thread.
+static void background_scene(const float col[4]) {
+  CHECK_EQ(mb_host_gpu3d_buffer_create(80, PION_GPU_BUF_VERTEX, (const uint8_t *)FULL_QUAD, sizeof FULL_QUAD), 1);
+  CHECK_EQ(mb_host_gpu3d_buffer_create(81, PION_GPU_BUF_UNIFORM, (const uint8_t *)col, 16), 1);
+  WBuf p = encode_pipe_solid(HLSL_SOLID, "vs_main", "ps_main", MB_GPU3D_FMT_RGBA8_UNORM, 0, 1, 0);
+  CHECK_EQ(mb_host_gpu3d_pipeline_create(80, p.p, (int64_t)p.n), 1);
+  free(p.p);
+}
+
+static int draw_solid_of(int32_t layer, int32_t pipe, int32_t buf, int32_t tid) {
+  const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  int32_t vb[1] = {buf};
+  WBuf b = encode_pass_1draw(16, 16, 1, black, 0, 1.0f, pipe, 1, vb, 6, 1, 81, tid, tid ? 80 : 0);
+  int ok = mb_host_gpu3d_pass_run(layer, 16, 16, 0, b.p, (int64_t)b.n);
+  free(b.p);
+  return ok;
+}
+
+static int draw_solid(int32_t layer, int32_t pipe) { return draw_solid_of(layer, pipe, 80, 0); }
+
+// 0xRRGGBB of the middle of a 16x16 layer, -1 if there is no such layer.
+static int layer_mid(int32_t layer) {
+  uint8_t px[16 * 16 * 4];
+  if (mb_host_layer_read_rgba(layer, px, (int32_t)sizeof px) != (int32_t)sizeof px) return -1;
+  const uint8_t *c = &px[(8 * 16 + 8) * 4];
+  return c[0] << 16 | c[1] << 8 | c[2];
+}
+
+static int32_t live_count(int which) {
+  int32_t lc[5] = {0};
+  mb_host_gpu3d_live_counts(lc);
+  return lc[which];
+}
+
+static void test_background_pipelines(void) {
+  const float red[4] = {1.0f, 0.0f, 0.0f, 1.0f}, green[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+  g_render_thread = GetCurrentThreadId();
+  g_woken = CreateSemaphoreW(NULL, 0, 1 << 20, NULL);
+  g_job_gate = CreateEventW(NULL, TRUE, TRUE, NULL);
+  CHECK(g_woken && g_job_gate);
+  background_scene(red);
+  WBuf good = encode_pipe_solid(HLSL_SOLID, "vs_main", "ps_main", MB_GPU3D_FMT_RGBA8_UNORM, 0, 1, 0);
+  WBuf bad = encode_pipe_solid("float4 vs_main(float2 pos : ATTR0) : SV_Position { return nothing; }\n", "vs_main",
+                               "ps_main", MB_GPU3D_FMT_RGBA8_UNORM, 0, 1, 0);
+
+  // While one compiles: `start` has returned, others draw, and what needs it is refused and touches nothing.
+  {
+    jobs_begin(1);
+    CHECK_EQ(draw_solid(80, 80), 1);
+    int32_t rts = live_count(3);
+    CHECK_EQ(mb_host_gpu3d_pipeline_start(82, good.p, (int64_t)good.n), 1);
+    CHECK(wait_count(&g_jobs_begun, 1));
+    CHECK_EQ(mb_host_gpu3d_pipeline_status(82), 0);
+    double ran[2], runs[2];
+    mb_host_gpu3d_last_timing(ran);
+    CHECK_EQ(draw_solid(82, 82), 0);  // a new target
+    CHECK_EQ(mb_host_gpu3d_last_error(), MB_GPU3D_ERR_NONE);  // (that is all there is against it)
+    CHECK_EQ(layer_mid(82), -1);
+    CHECK_EQ(draw_solid(80, 82), 0);  // one that has a picture
+    CHECK_EQ(layer_mid(80), 0xFF0000);
+    CHECK_EQ(mb_host_gpu3d_last_error(), MB_GPU3D_ERR_NONE);
+    // What else is against it is said while it compiles: a buffer or a layer that is not there, its own target.
+    CHECK_EQ(mb_host_gpu3d_sampler_create(80, 0, 0, 0, 0, 0), 1);
+    const struct { int32_t layer, buf, tid, err; } odd[] = {
+        {82, 80, MB_LAYER_TEX + 80, MB_GPU3D_ERR_NONE}, {82, 99, 0, MB_GPU3D_ERR_INVALID},
+        {82, 80, MB_LAYER_TEX + 99, MB_GPU3D_ERR_INVALID}, {80, 80, MB_LAYER_TEX + 80, MB_GPU3D_ERR_INVALID},
+        {0, 80, 0, MB_GPU3D_ERR_INVALID}};
+    for (const auto &o : odd) {
+      CHECK_EQ(draw_solid_of(o.layer, 82, o.buf, o.tid), 0);
+      CHECK_EQ(mb_host_gpu3d_last_error(), o.err);
+    }
+    CHECK_EQ(live_count(3), rts);
+    mb_host_gpu3d_last_timing(runs);
+    CHECK(runs[0] == ran[0]);  // refused before a target was made for it: no pass was timed since
+    CHECK_EQ(draw_solid(81, 80), 1);
+    CHECK_EQ(mb_host_gpu3d_last_error(), MB_GPU3D_ERR_NONE);
+    CHECK_EQ(layer_mid(81), 0xFF0000);
+    CHECK_EQ(g_wakes, 0);
+    SetEvent(g_job_gate);
+    CHECK_EQ(status_after_wake(82), 1);
+    CHECK_EQ(g_wakes, 1);
+    CHECK_EQ(draw_solid(82, 82), 1);
+    CHECK_EQ(layer_mid(82), 0xFF0000);
+  }
+
+  // One that cannot be compiled brings a frame too.
+  {
+    jobs_begin(0);
+    CHECK_EQ(mb_host_gpu3d_pipeline_start(83, bad.p, (int64_t)bad.n), 1);
+    CHECK_EQ(status_after_wake(83), -1);
+    CHECK_EQ(g_wakes, 1);
+    CHECK_EQ(draw_solid(83, 83), 0);
+    CHECK_EQ(mb_host_gpu3d_last_error(), MB_GPU3D_ERR_INVALID);
+  }
+
+  // A batch: one job and one wake, all of it ready together or none.
+  {
+    int32_t ids[3] = {84, 85, 86};
+    WBuf descs[3] = {good, good, good};
+    WBuf all = encode_batch(descs, 3);
+    jobs_begin(0);
+    CHECK_EQ(mb_host_gpu3d_pipelines_start(ids, 3, all.p, (int64_t)all.n), 1);
+    for (int i = 0; i < 3; i++) CHECK_EQ(status_after_wake(ids[i]), 1);
+    CHECK_EQ(g_wakes, 1);
+    CHECK_EQ(g_jobs_begun, 1);
+    CHECK_EQ(draw_solid(86, 86), 1);
+    free(all.p);
+    int32_t before = live_count(2);
+    int32_t ids2[3] = {87, 88, 89};
+    descs[1] = bad;
+    all = encode_batch(descs, 3);
+    CHECK_EQ(mb_host_gpu3d_pipelines_start(ids2, 3, all.p, (int64_t)all.n), 1);
+    for (int i = 0; i < 3; i++) CHECK_EQ(status_after_wake(ids2[i]), -1);
+    CHECK_EQ(live_count(2), before);
+    free(all.p);
+  }
+
+  // Released meanwhile: the job ends by itself, its result nobody's.
+  {
+    jobs_begin(1);
+    int32_t before = live_count(2);
+    CHECK_EQ(mb_host_gpu3d_pipeline_start(90, good.p, (int64_t)good.n), 1);
+    CHECK(wait_count(&g_jobs_begun, 1));
+    mb_host_gpu3d_pipeline_destroy(90);
+    CHECK_EQ(mb_host_gpu3d_pipeline_status(90), -1);
+    SetEvent(g_job_gate);
+    CHECK(wait_count(&g_jobs_over, 1));
+    CHECK_EQ(mb_host_gpu3d_pipeline_status(90), -1);
+    CHECK_EQ(live_count(2), before);
+  }
+
+  // The device lost meanwhile: what was compiled for it goes nowhere, and lets go of it. The same id compiled again for
+  // the new one is its own.
+  {
+    jobs_begin(1);
+    ID3D11Device *old = (ID3D11Device *)mb_render_device();
+    old->AddRef();
+    CHECK_EQ(mb_host_gpu3d_pipeline_start(91, good.p, (int64_t)good.n), 1);
+    CHECK(wait_count(&g_jobs_begun, 1));
+    mb_test_win_gpu3d_fail_next_pass_device_lost();
+    CHECK_EQ(draw_solid(80, 80), 0);
+    CHECK_EQ(mb_host_gpu3d_last_error(), MB_GPU3D_ERR_LOST);
+    CHECK((ID3D11Device *)mb_render_device() != old);
+    CHECK_EQ(mb_host_gpu3d_pipeline_status(91), -1);
+    background_scene(green);
+    CHECK_EQ(mb_host_gpu3d_pipeline_start(91, good.p, (int64_t)good.n), 1);
+    CHECK_EQ(mb_host_gpu3d_pipeline_status(91), 0);
+    CHECK_EQ(live_count(2), 2);  // (one being compiled counts)
+    CHECK(wait_count(&g_jobs_begun, 2));
+    CHECK_EQ(g_jobs_over, 0);  // beside the first, still at it (or it gave up waiting for the gate)
+    SetEvent(g_job_gate);
+    CHECK_EQ(status_after_wake(91), 1);
+    CHECK(wait_count(&g_jobs_over, 2));
+    CHECK_EQ(g_wakes, 1);
+    CHECK_EQ(live_count(2), 2);
+    CHECK_EQ(draw_solid(91, 91), 1);
+    CHECK_EQ(layer_mid(91), 0x00FF00);
+    ULONG refs = 0;
+    for (int i = 0; i < 20000; i++) {
+      old->AddRef();
+      if ((refs = old->Release()) == 1) break;
+      Sleep(1);
+    }
+    CHECK_EQ(refs, 1);
+    old->Release();
+  }
+
+  // The 3D side let go of meanwhile.
+  {
+    jobs_begin(1);
+    CHECK_EQ(mb_host_gpu3d_pipeline_start(92, good.p, (int64_t)good.n), 1);
+    CHECK(wait_count(&g_jobs_begun, 1));
+    mb_host_gpu3d_reset();
+    CHECK_EQ(mb_host_gpu3d_pipeline_status(92), -1);
+    SetEvent(g_job_gate);
+    CHECK(wait_count(&g_jobs_over, 1));
+    CHECK_EQ(live_count(2), 0);
+  }
+  CHECK_EQ(g_jobs_on_caller, 0);
+  free(good.p);
+  free(bad.p);
+}
+
+static double ms_since(LARGE_INTEGER t0) {
+  LARGE_INTEGER t1, f;
+  QueryPerformanceCounter(&t1);
+  QueryPerformanceFrequency(&f);
+  return (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
+}
+
+static int cmp_double(const void *a, const void *b);
+static double pct_sorted(const double *a, int n, double p);
+
+// What a pipeline's first draw costs beside its second, each with the picture read back. Said, not checked: on WARP it
+// is the CPU's making of the shaders, no measure of a GPU's driver.
+static void say_first_draws(void) {
+  enum { N = 16 };
+  const float half[4] = {0.5f, 0.5f, 0.5f, 1.0f};
+  background_scene(half);
+  (void)draw_solid(80, 80);
+  (void)layer_mid(80);
+  double t[4][N];
+  jobs_begin(0);
+  for (int i = 0; i < N; i++) {
+    char hlsl[1024];
+    snprintf(hlsl, sizeof hlsl,
+             "cbuffer U : register(b0) { float4 u_col; };\n"
+             "float4 vs_main(float2 pos : ATTR0) : SV_Position { return float4(pos, 0.5, 1.0); }\n"
+             "float4 ps_main(float4 p : SV_Position) : SV_Target {\n"
+             "  float3 c = u_col.rgb;\n"
+             "  for (int i = 0; i < 24; i++) c = frac(c * %d.25 + sin(p.xyx * 0.01 + i) * u_col.a);\n"
+             "  return float4(c, 1.0);\n"
+             "}\n",
+             i + 1);
+    WBuf d = encode_pipe_solid(hlsl, "vs_main", "ps_main", MB_GPU3D_FMT_RGBA8_UNORM, 0, 1, 0);
+    LARGE_INTEGER t0;
+    QueryPerformanceCounter(&t0);
+    CHECK_EQ(mb_host_gpu3d_pipeline_start(100 + i, d.p, (int64_t)d.n), 1);
+    t[0][i] = ms_since(t0);
+    CHECK_EQ(status_after_wake(100 + i), 1);
+    t[1][i] = ms_since(t0);
+    for (int k = 2; k < 4; k++) {
+      QueryPerformanceCounter(&t0);
+      CHECK_EQ(draw_solid(80, 100 + i), 1);
+      CHECK(layer_mid(80) >= 0);
+      t[k][i] = ms_since(t0);
+    }
+    free(d.p);
+  }
+  static const char *const what[4] = {"start returns", "compiled", "first draw", "second draw"};
+  for (int k = 0; k < 4; k++) {
+    qsort(t[k], N, sizeof(double), cmp_double);
+    printf("win_gpu3d_test: %d pipelines on this device: %s after p50=%.3fms max=%.3fms\n", N, what[k],
+           pct_sorted(t[k], N, 50.0), t[k][N - 1]);
+  }
+}
+
 static int run_tests(void) {
   if (!mb_render_init_offscreen(128.0, 128.0, 1.0)) {
     fprintf(stderr, "FAIL: mb_render_init_offscreen failed\n");
@@ -450,6 +745,7 @@ static int run_tests(void) {
   g_real_gpu_api = api;
   g_spy_gpu_api = *api;
   g_spy_gpu_api.render_pass_host = spy_render_pass_host;
+  g_spy_gpu_api.pipeline_job_run = spy_pipeline_job_run;
   CHECK_EQ(mb_host_gpu3d_set_api(api), 1);
   CHECK_EQ(mb_host_gpu3d_set_api(api), 1);  // idempotent
   pion_gpu_host_api other_api = *api;
@@ -981,6 +1277,9 @@ static int run_tests(void) {
     CHECK_EQ(lc[4], 5);
     CHECK_EQ(draw_and_read(70, MB_GPU3D_TEX_BASE + 1, 70), 0);
   }
+
+  test_background_pipelines();
+  say_first_draws();
 
   mb_host_gpu3d_reset();
   {

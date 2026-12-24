@@ -164,6 +164,7 @@ static int test_stream_restored_calls = 0;
 static int test_views_lost_calls = 0;
 static int test_views_restored_calls = 0;
 void mb_host_request_frame(void) { test_request_frame_calls++; }
+void mb_host_wake_now(void) {}
 void mb_host_wake_after(double ms) {
   test_wake_after_calls++;
   test_last_wake_ms = ms;
