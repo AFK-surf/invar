@@ -19710,6 +19710,48 @@ fn Tree::laid_out(self : Tree, upto : Double, passes~ : Int = 0) -> Unit {
   if self.laid_depth == 0 && self.laid_passes >= laid_passes_most && self.laid_left() {
     self.marked()
   }
+  // (what others placed marked again in each pass given to what a layout tells: placed by the next frame, asked for
+  // here whatever laid it out, a frame, an input's moment (Tree::laid_now) or a pointer's (Tree::withins_restored))
+  if self.laid_depth == 0 && !self.due && !self.places_due.is_empty() {
+    self.marked()
+  }
+}
+
+///|
+/// What was marked to be placed again placed, each alone. What placing one marks (the function that moves it moving
+/// another, View::moved_by) is kept for the next pass of the same frame (Tree::laid_out_inner), never cleared unplaced:
+/// marked and out of the queue, it would be placed by nothing that marks it after. Each kept once, however often it was
+/// marked and placed meanwhile (one that moves itself, one placed before another that marks it).
+fn Tree::places_due_run(self : Tree) -> Unit {
+  let n = self.places_due.length()
+  let mut i = 0
+  while i < n && i < self.places_due.length() {
+    let at = self.places_due[i]
+    i += 1
+    let node = self.nodes[at]
+    if node.is_live() && node.place_due() {
+      self.work.visited = self.work.visited + 1
+      self.place(at)
+    }
+  }
+  let mut kept = 0
+  for k in 0..<self.places_due.length() {
+    let at = self.places_due[k]
+    let node = self.nodes[at]
+    if node.is_live() && node.place_due() {
+      // (its mark off till all are looked through: another place of it in the queue is not kept)
+      node.set_place_due(false)
+      self.places_due[kept] = at
+      kept += 1
+    }
+  }
+  self.places_due.truncate(kept)
+  for at in self.places_due {
+    self.nodes[at].set_place_due(true)
+  }
+  if kept == 0 {
+    self.hits_place_due = false
+  }
 }
 
 ///|
@@ -19821,15 +19863,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   }
   let t_placed = self.part_began()
   // (placed or faded by its own: it alone composed again)
-  for at in self.places_due {
-    let n = self.nodes[at]
-    if n.is_live() && n.place_due() {
-      self.work.visited = self.work.visited + 1
-      self.place(at)
-    }
-  }
-  self.places_due.clear()
-  self.hits_place_due = false
+  self.places_due_run()
   if placing {
     // (a page's list's first row on the pixels from where it is now laid out, whatever moved: Tree::rows_placed)
     if self.rows_grid > 0.0 {
@@ -19874,7 +19908,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   // it), told as this pass was due already, so marked for no frame: worked out, and laid out by what they set, in this
   // same pass, as were they told before it; past `told_passes_most` of them one inside another, left queued, due no more,
   // for Tree::brought to tell)
-  if !self.bindings_due.is_empty() && self.told_passes < told_passes_most && self.bindings_left() {
+  // (or marked to be placed again as others were placed: Tree::places_due_run)
+  if self.told_passes < told_passes_most &&
+  (!self.places_due.is_empty() || (!self.bindings_due.is_empty() && self.bindings_left())) {
     self.told_passes = self.told_passes + 1
     self.due = true
     self.again_said(0)

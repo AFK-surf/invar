@@ -1,0 +1,169 @@
+import "signals"
+
+// What is marked to be placed again as others are placed (Tree::places_due): placed all the same, in that frame, once.
+
+fn placed_down(v : View) -> Double {
+  v.placed_now().1
+}
+
+test "places due: one moved as another is placed is placed in that same frame, and moved again after" {
+  let by = signals::signal(0.0)
+  let boxes : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(100.0).height(100.0)
+    root.box(fn(v : View) {
+      boxes.push(v)
+      v.width(10.0).height(10.0)
+    })
+    root.box(fn(v : View) {
+      boxes.push(v)
+      let kept = signals::ref_new(0.0)
+      v.width(10.0).height(10.0).offset(fn() { (0.0, by.get()) })
+      // (placed: the first box moved by how far this one is, its place marked meanwhile)
+      v.moved_by(fn(_, _, _) {
+        if kept.v != by.untracked() {
+          kept.v = by.untracked()
+          boxes[0].offset((0.0, kept.v)) |> ignore
+        }
+        (0.0, 0.0)
+      }, fn(_, _) { -1.0 })
+    })
+  })
+  tree.at(0.0)
+  tree.frame(100.0, 100.0, now=0.0) |> ignore
+  for k in 1..<4 {
+    let ms = k.to_double() * 10.0
+    by.set(ms)
+    tree.at(ms)
+    tree.frame(100.0, 100.0, now=ms) |> ignore
+    debug_assert(placed_down(boxes[0]) == ms, "moved to \{ms}, placed at \{placed_down(boxes[0])}")
+    debug_assert(tree.places_due.is_empty() && !tree.due, "nothing left at \{ms}: \{tree.places_due.length()}")
+  }
+  // (moved as anything is, by no other: placed too, never kept marked and out of the queue)
+  boxes[0].offset((0.0, 7.0))
+  tree.frame(100.0, 100.0, now=50.0) |> ignore
+  debug_assert(placed_down(boxes[0]) == 7.0, "moved alone, placed at \{placed_down(boxes[0])}")
+  tree.dispose()
+}
+
+test "places due: two that move each other as they are placed end their frame, a frame asked for the rest" {
+  let go = signals::signal(0.0)
+  let boxes : Array[View] = []
+  let turns = signals::ref_new(0)
+  let tree = Tree::new(fn(root : View) {
+    root.width(100.0).height(100.0)
+    for i in 0..<2 {
+      root.box(fn(v : View) {
+        boxes.push(v)
+        v.width(10.0).height(10.0)
+        if i == 0 { v.offset(fn() { (go.get(), 0.0) }) |> ignore }
+        v.moved_by(fn(_, _, _) {
+          if go.untracked() > 0.0 && turns.v < 1000 {
+            turns.v += 1
+            boxes[1 - i].offset((0.0, turns.v.to_double())) |> ignore
+          }
+          (0.0, 0.0)
+        }, fn(_, _) { -1.0 })
+      })
+    }
+  })
+  tree.at(0.0)
+  tree.frame(100.0, 100.0, now=0.0) |> ignore
+  go.set(1.0)
+  tree.frame(100.0, 100.0, now=10.0) |> ignore
+  debug_assert(turns.v > 0 && turns.v < 100, "\{turns.v} turns in a frame")
+  debug_assert(tree.due && !tree.places_due.is_empty(), "the rest kept, a frame asked for it")
+  // (come to rest: placed, nothing left)
+  turns.v = 1000
+  tree.frame(100.0, 100.0, now=20.0) |> ignore
+  debug_assert(tree.places_due.is_empty() && !tree.due, "at rest: \{tree.places_due.length()} left")
+  tree.dispose()
+}
+
+/// A tree of two boxes, each moved by what `on` does as it is placed (View::moved_by), drawn once.
+fn placed_pair(boxes : Array[View], on : (Int) -> Unit) -> Tree {
+  let tree = Tree::new(fn(root : View) {
+    root.width(100.0).height(100.0)
+    for i in 0..<2 {
+      root.box(fn(v : View) {
+        boxes.push(v)
+        v.width(10.0).height(10.0)
+        v.moved_by(fn(_, _, _) {
+          on(i)
+          (0.0, 0.0)
+        }, fn(_, _) { -1.0 })
+      })
+    }
+  })
+  tree.at(0.0)
+  tree.frame(100.0, 100.0, now=0.0) |> ignore
+  tree
+}
+
+test "places due: one that marks itself as it is placed is kept once, its frames no longer for it" {
+  let boxes : Array[View] = []
+  let go = signals::ref_new(false)
+  let turns = signals::ref_new(0)
+  let tree = placed_pair(boxes, fn(i) {
+    // (stopped far above what a frame may take: a queue that doubles comes to it, not to the end of memory)
+    if i == 0 && go.v && turns.v < 5000 {
+      turns.v += 1
+      boxes[0].offset((0.0, turns.v.to_double())) |> ignore
+    }
+  })
+  go.v = true
+  boxes[0].offset((1.0, 0.0))
+  let mut first = 0
+  for k in 1..<6 {
+    let was = turns.v
+    tree.frame(100.0, 100.0, now=k.to_double() * 10.0) |> ignore
+    let took = turns.v - was
+    if k == 1 { first = took }
+    debug_assert(tree.places_due.length() == 1 && tree.due, "frame \{k}: \{tree.places_due.length()} kept")
+    debug_assert(took == first && took <= told_passes_most + 1, "frame \{k}: placed \{took} times, the first \{first}")
+  }
+  go.v = false
+  tree.frame(100.0, 100.0, now=60.0) |> ignore
+  debug_assert(tree.places_due.is_empty() && !tree.due, "at rest: \{tree.places_due.length()} left")
+  tree.dispose()
+}
+
+test "places due: one placed before another that marks it is kept once" {
+  let boxes : Array[View] = []
+  let go = signals::ref_new(false)
+  let tree = placed_pair(boxes, fn(i) {
+    if i == 0 && go.v { boxes[1].offset((0.0, 5.0)) |> ignore }
+  })
+  go.v = true
+  // (both in the queue, the one marked by the other first)
+  boxes[1].offset((0.0, 1.0))
+  boxes[0].offset((0.0, 1.0))
+  debug_assert(tree.places_due.length() == 2 && tree.places_due[0] == boxes[1].at, "both queued")
+  tree.places_due_run()
+  debug_assert(tree.places_due.length() == 1, "\{tree.places_due.length()} kept")
+  debug_assert(tree.places_due[0] == boxes[1].at && tree.nodes[boxes[1].at].place_due(), "the one marked, still marked")
+  tree.frame(100.0, 100.0, now=10.0) |> ignore
+  debug_assert(tree.places_due.is_empty() && placed_down(boxes[1]) == 15.0, "placed at \{placed_down(boxes[1])}")
+  tree.dispose()
+}
+
+test "places due: what is left by a layout made for an input has a frame asked for it" {
+  let boxes : Array[View] = []
+  let go = signals::ref_new(false)
+  let turns = signals::ref_new(0)
+  let tree = placed_pair(boxes, fn(i) {
+    if go.v && turns.v < 1000 {
+      turns.v += 1
+      boxes[1 - i].offset((0.0, turns.v.to_double())) |> ignore
+    }
+  })
+  go.v = true
+  boxes[0].offset((1.0, 0.0))
+  tree.laid_now() |> ignore
+  debug_assert(!tree.places_due.is_empty(), "nothing left: \{turns.v} turns")
+  debug_assert(tree.due, "no frame asked for the \{tree.places_due.length()} left")
+  go.v = false
+  tree.frame(100.0, 100.0, now=10.0) |> ignore
+  debug_assert(tree.places_due.is_empty() && !tree.due, "at rest: \{tree.places_due.length()} left")
+  tree.dispose()
+}
