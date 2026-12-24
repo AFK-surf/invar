@@ -440,3 +440,23 @@ test('streamFlush(id, 0) resets the 3-strike breaker so reopen with the same con
   assert.deepEqual(b.drainEvents(id), ['f 700 16 16']);
   b.host.streamClose(id);
 });
+
+test('a picture the page hands over is told and shown as a decoded frame, and closed by the host', () => {
+  const { host, drainEvents } = errorBrowser();
+  const id = host.streamOpen();
+  const [passed, shown, last] = [mkFrame(8, 8), { ...mkFrame(16, 16), displayWidth: 12, displayHeight: 10 }, mkFrame(20, 20)];
+  assert.equal(host.streamPicture(id, 1, passed), true);
+  assert.equal(host.streamPicture(id, 2, shown), true);
+  assert.deepEqual(drainEvents(id), ['f 1 8 8', 'f 2 12 10']);
+  host.streamShow(id, 2);
+  assert.deepEqual([passed.closed, shown.closed], [1, 0], 'passed over, and kept while shown');
+  host.streamPicture(id, 3, last);
+  host.streamShow(id, 3);
+  assert.deepEqual([shown.closed, last.closed], [1, 0]);
+  host.streamClose(id);
+  assert.equal(last.closed, 1);
+  const late = mkFrame();
+  assert.equal(host.streamPicture(id, 4, late), false, 'the stream is gone');
+  assert.equal(late.closed, 1);
+  assert.deepEqual(drainEvents(id), []);
+});

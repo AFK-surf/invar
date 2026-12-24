@@ -16905,10 +16905,10 @@ void main() {
 
   // ---- streams (packages/hostapi/src/stream.pion) ----
   // A picture decoded frame by frame: H.264 by WebCodecs' VideoDecoder where the browser has one (AVCC as it is, the
-  // avcC its description), JPEG by createImageBitmap. Each frame decoded is kept until the app shows it ("f TS W H",
-  // then streamShow: uploaded into the stream's texture), or a later one; frames let go ("d TS": no decoder or not past
-  // a key frame, the older of two it holds, those inside as it starts anew, a JPEG that does not decode) and the
-  // decoder broken ("b": an error) told the same way, each asking for a frame.
+  // avcC its description), JPEG by createImageBitmap, or a picture the page has already (streamPicture). Each is kept
+  // until the app shows it ("f TS W H", then streamShow: uploaded into the stream's texture), or a later one; frames let
+  // go ("d TS": no decoder or not past a key frame, the older of two it holds, those inside as it starts anew, a JPEG
+  // that does not decode) and the decoder broken ("b": an error) told the same way, each asking for a frame.
   const STREAM_TEX = 4194304;
   // Adaptive jitter-absorbing presentation clock and four-state catch-up pacer for H.264 streams.
   const CLOCK_WINDOW_MS = 5000;
@@ -17268,6 +17268,19 @@ void main() {
       s.decoded.push({ ts, frame: bmp, w: bmp.width, h: bmp.height });
       say(s, `f ${num(ts)} ${bmp.width} ${bmp.height}`);
     }, () => say(s, 'd ' + num(ts))));
+  };
+  // A picture the page has already (an ImageBitmap or a VideoFrame: another decoder's, a canvas's), told as one the
+  // stream decoded and the host's from here on, so closed by it. `ts` past those before it. False: the stream is gone.
+  H.streamPicture = (id, ts, picture) => {
+    const s = streams.get(id);
+    if (!s) {
+      picture.close();
+      return false;
+    }
+    const w = picture.displayWidth ?? picture.width, h = picture.displayHeight ?? picture.height;
+    s.decoded.push({ ts, frame: picture, w, h });
+    say(s, `f ${num(ts)} ${w} ${h}`);
+    return true;
   };
   H.streamNext = (id) => {
     const s = streams.get(id);
