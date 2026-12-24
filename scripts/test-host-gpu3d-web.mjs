@@ -161,10 +161,10 @@ const IFRAME_WRAP_HTML = `<!doctype html>
         const origAsync = dev.createRenderPipelineAsync.bind(dev);
         dev.createRenderPipelineAsync = (desc) => {
           const c = desc.fragment && desc.fragment.constants;
-          const job = { what: desc.label || (c ? 'kind ' + c.ONE_KIND + (c.SHORT_CLIP ? ' clip' : '') : 'pipeline'), t0: performance.now(), ms: -1 };
+          const job = { what: desc.label || (c ? 'kind ' + c.ONE_KIND + (c.SHORT_CLIP ? ' clip' : '') : desc.fragment?.entryPoint || 'pipeline'), t0: performance.now(), ms: -1 };
           const p = origAsync(desc);
           const end = () => { job.ms = Math.round(performance.now() - job.t0); };
-          job.done = p.then(end, end);
+          job.done = p.then(() => { end(); job.ok = true; }, end);
           window.__pipes.push(job);
           return p;
         };
@@ -3731,6 +3731,13 @@ void main() { gl_Position = vec4(a_pos, 1.0); v_col = a_col + b; }\`;
     }
     record('reset_invalidates_handles', afterReset === 0 && resetRevalidateOk, { afterReset, resetRevalidateDetail });
 
+    if (isWgpu) {
+      // The host compiled 2D pipelines ahead beside all of the above, on the same device.
+      const ahead = w.__pipes.filter((j) => j.what === 'fs_rect' || j.what === 'fs_flat');
+      await Promise.race([Promise.all(ahead.map((j) => j.done)), new Promise((r) => setTimeout(r, 10000))]);
+      record('wgpu_compiles_ahead_beside_3d', ahead.length === 2 && ahead.every((j) => j.ok), { pipes: pipesSaid(w) });
+    }
+
     // Wait briefly so any async WebGPU validation scopes settle before finishing!
     if (isWgpu) { await readCanvas(H, true, CW, CH); await new Promise((r) => setTimeout(r, 30)); }
     const scopeErrs = logs.filter((l, i) => !expectedLogIndices.has(i) && /scope error|WGSL error|pass error|batch rolled back/i.test(l));
@@ -3953,6 +3960,13 @@ async function main() {
       + (readMB0 < 0 || readMB < 0 ? '' : `, ${Math.round(readMB - readMB0)}MB read from disk`) + ')';
   };
 
+  // The host as it is, but that of the 2D pipelines it compiles ahead behind the first frame it stops after the first
+  // two: SwiftShader, on the CPU, would still be compiling the rest when the last check ends, and no check draws with them.
+  const AHEAD = 'st.prewarmTimer = setTimeout(step, 32);';
+  const hostWebgpuSrc = fs.readFileSync(HOST_WEBGPU_JS_PATH, 'utf8');
+  if (hostWebgpuSrc.split(AHEAD).length !== 2) throw new Error('Cannot locate where web/host_webgpu.js goes on compiling ahead');
+  const hostWebgpuJs = hostWebgpuSrc.replace(AHEAD, '');
+
   const server = http.createServer((req, res) => {
     const rawUrl = req.url || '/';
     const qIdx = rawUrl.indexOf('?');
@@ -4001,7 +4015,7 @@ async function main() {
     }
     if (u === '/host_webgpu.js') {
       res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
-      res.end(fs.readFileSync(HOST_WEBGPU_JS_PATH));
+      res.end(hostWebgpuJs);
       return;
     }
     if (u === '/result' && req.method === 'POST') {
@@ -4029,7 +4043,9 @@ async function main() {
     '--use-gl=angle',
     ...(process.platform === 'darwin'
       ? ['--use-angle=metal']
-      : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
+      // (SwiftShader compiles on the CPU: each WebGL2 program once, for the first draw with it, not as it is linked too)
+      : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+        '--disable-angle-features=warmUpPipelineCacheAtLink,supportsGraphicsPipelineLibrary']),
     ...(process.platform === 'linux'
       ? ['--enable-features=Vulkan', '--use-vulkan=swiftshader', '--disable-dev-shm-usage']
       : []),
