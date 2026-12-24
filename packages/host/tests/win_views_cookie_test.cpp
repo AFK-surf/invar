@@ -11,6 +11,7 @@
 //           asks answered once by view_tell 10, withdrawn and denied as it closes; a site's and a browser's told as
 //           the main frame's or an iframe's, fail-closed where an iframe could not be watched).
 #include "../native/win_views.cpp"
+#include "../native/win_altgr.h"
 
 // (after win_views.cpp: its <windows.h> is WIN32_LEAN_AND_MEAN, no winsock.h in it to clash with)
 #include <winsock2.h>
@@ -52,9 +53,10 @@ int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods) {
   return g_keys_take;
 }
 int32_t mb_host_mods_held(void) { return 0; }
-int mb_win_key_types(uint32_t, int32_t *mods) {
+// (win_app.c's)
+int mb_win_key_types(uint32_t vk, int32_t *mods) {
   *mods = (GetKeyState(VK_SHIFT) < 0 ? 1 : 0) | (GetKeyState(VK_CONTROL) < 0 ? 2 : 0) | (GetKeyState(VK_MENU) < 0 ? 4 : 0);
-  return 0;
+  return mb_win_altgr_char(vk, *mods) != 0;
 }
 void mb_win_log_utf8(const char *, size_t) {}
 const wchar_t *mb_win_app_id(void) { return L"invar.win.cookie.test"; }
@@ -5337,6 +5339,96 @@ static bool bring_front(HWND h) {
   }
   return GetForegroundWindow() == h;
 }
+// What AltGr types in a page is the page's, the app never asked: right Alt+E on a German keyboard is the euro sign there.
+// A key the layout types nothing with, and the left Ctrl and Alt, stay a shortcut asked about; left to the page, the
+// latter types there too. (Taken, it types there all the same: WebView2 keeps the key from the page, not its character.)
+static void test_page_altgr(void) {
+  if (!env) return;
+  printf("win_views_cookie_test: running live AltGr in a page...\n");
+  FakeDComp dcomp;
+  FakeVisual root;
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  int was_wid = g_stub_wid, saved_env_state = env_state;
+  HWND was = g_stub_hwnds[0];
+  HWND hw = g_stub_hwnds[0] = CreateWindowExW(0, L"STATIC", L"altgr", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 400, 300,
+                                              NULL, NULL, GetModuleHandleW(NULL), NULL);
+  g_stub_wid = 0;
+  mb_views_window_visible(0, 1);
+  env_state = 1;
+  int32_t vid = mb_host_view_open(5, U16Arg(std::string("http://127.0.0.1:9/")).ptr());
+  env_state = saved_env_state;
+  View *v = find(vid);
+  mb_host_view_place(vid, 0, 0, 300, 200, 0, 0, 300, 200, 0, 0, 0, 0, 1);
+  make_web(v);
+  for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 20000 && (!v->web || v->loading); Sleep(5))
+    drain_calls_and_messages();
+  HKL had = GetKeyboardLayout(0), german = LoadKeyboardLayoutW(L"00000407", KLF_ACTIVATE);
+  CHECK(v->web != NULL && german && GetKeyboardLayout(0) == german);
+  bool ok = false;
+  auto page_is = [&](const wchar_t *js) {
+    for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 5000; pump_for(10))
+      if (page_number(v, js, &ok) == 1) return true;
+    return false;
+  };
+  if (v->web) {
+    page_number(v, L"document.body.innerHTML='<input id=i>';i.focus();1", &ok);
+    CHECK(bring_front(hw));
+    mb_host_view_control(vid, 40, 0);
+    CHECK(page_is(L"document.hasFocus()?1:0"));
+    // (the page's keys are its browser's thread's to type: its layout turned as the system's switcher does)
+    GUITHREADINFO gi = {sizeof gi};
+    CHECK(GetGUIThreadInfo(0, &gi) && gi.hwndFocus);
+    PostMessageW(gi.hwndFocus, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)german);
+    DWORD keys_of = GetWindowThreadProcessId(gi.hwndFocus, NULL);
+    for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 3000 && GetKeyboardLayout(keys_of) != german;) pump_for(10);
+    CHECK(GetKeyboardLayout(keys_of) == german);
+    struct { std::vector<WORD> held; WORD vk; const char *asked; const wchar_t *typed, *what; } keys[] = {
+      {{VK_RMENU}, 'E', "", L"\\u20ac", L"right Alt+E"},
+      {{VK_RMENU}, 'Q', "", L"@", L"right Alt+Q"},
+      {{VK_RMENU}, 'L', "0:1108/6 ", L"", L"right Alt+L, which types nothing"},
+      {{VK_LCONTROL, VK_LMENU}, 'E', "0:1101/6 ", L"\\u20ac", L"left Ctrl+Alt+E, asked and left"},
+    };
+    for (auto &k : keys) {
+      g_keys_asked.clear();
+      page_number(v, L"i.value='';1", &ok);
+      std::vector<INPUT> in;
+      auto add = [&in](WORD vk, bool up) {
+        INPUT n = {};
+        n.type = INPUT_KEYBOARD;
+        n.ki.wVk = vk;
+        n.ki.wScan = (WORD)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        n.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (vk == VK_RMENU ? KEYEVENTF_EXTENDEDKEY : 0);
+        in.push_back(n);
+      };
+      for (WORD h : k.held) add(h, false);
+      add(k.vk, false);
+      add(k.vk, true);
+      for (WORD h : k.held) add(h, true);
+      // (then a plain one: by then the key is dealt with)
+      add('X', false);
+      add('X', true);
+      CHECK(SendInput((UINT)in.size(), in.data(), sizeof(INPUT)) == in.size());
+      std::wstring js = std::wstring(L"i.value==='") + k.typed + L"x'?1:0";
+      bool typed = page_is(js.c_str());
+      if (g_keys_asked != k.asked || !typed) {
+        int n = (int)page_number(v, L"i.value.length", &ok), first = (int)page_number(v, L"i.value.charCodeAt(0)||0", &ok);
+        fprintf(stderr, "FAILED: AltGr in a page: %ls: asked \"%s\" (want \"%s\"), the page typed %d, the first U+%04X\n",
+                k.what, g_keys_asked.c_str(), k.asked, n, first);
+        g_failed++;
+      }
+    }
+    PostMessageW(gi.hwndFocus, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)had);
+  }
+  ActivateKeyboardLayout(had, 0);
+  mb_host_view_close(vid);
+  drain_calls_and_messages();
+  DestroyWindow(hw);
+  g_stub_hwnds[0] = was;
+  g_stub_wid = was_wid;
+  g_stub_dcomp = g_stub_under = NULL;
+}
+
 static void test_page_keys(void) {
   if (!env) return;
   printf("win_views_cookie_test: running live page keys...\n");
@@ -6328,6 +6420,7 @@ int main(int argc, char **argv) {
   test_browser_mute_order_and_parent_handoff();
   test_live_secondary_window_webview_place();
   test_live_cookie_unsaid_and_ended();
+  test_page_altgr();
   test_page_keys();
   test_exit_shutdown_subprocesses();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);
