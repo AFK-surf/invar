@@ -929,10 +929,11 @@ fn Ctx::corner_faults_inner(self : Ctx) -> Array[String] {
     // sides of the rounded container it is in: a square patch in a round thing, though far from its corners (the
     // user, 2026-11-13: hover, a preset dialog's lit square inside its column
     // rounded only the small panels' rows). One across its container, flush with its sides (a sheet's row, a card's),
-    // takes its shape from it and is none.
+    // or a middle segment visibly flush with the top and foot of an effectively rounded, full-bounds clipped horizontal
+    // strip flanked by interactive same-height segments on both sides, takes its shape from it and is none.
     if !ct.window && b.pressed_row() && b.lit_ground() && b.corner() < 0.5 {
       let a = c.nodes[p]
-      if b.x - a.x > 0.5 && a.x + a.fw - (b.x + b.fw) > 0.5 {
+      if b.x - a.x > 0.5 && a.x + a.fw - (b.x + b.fw) > 0.5 && !c.clipped_strip_middle_segment(i, ct) {
         out.push("\{c.named(i)} lit square under the hand, standing in from the sides of \{c.named(p)} (corner \{a.corner().to_string()}): round it")
         continue
       }
@@ -1830,6 +1831,237 @@ fn Ctx::place_fits(self : Ctx, d : Double) -> Bool {
     Some(f) => d >= f.near - 0.5 && d <= f.far + 0.5
     Option::None => true
   }
+}
+
+///|
+fn corner_finite(v : Double) -> Bool {
+  v - v == 0.0
+}
+
+///|
+/// The visible box `(x0, y0, x1, y1)` of descendant `idx` inside full-bounds clipped container `p`, intersected with
+/// `p`'s bounds and any clipping ancestors strictly between `idx` and `p` (plus `idx`'s own `clips_self`, using drawn
+/// positions). Returns `None` if hidden, cut away, non-finite, clipped empty, not under `p`, or if an intermediate
+/// clip cannot be resolved cleanly.
+fn Ctx::strip_visible_box(
+  self : Ctx,
+  idx : Int,
+  p : Int,
+) -> Option[(Double, Double, Double, Double)] {
+  if self.cut_away(idx) {
+    return Option::None
+  }
+  let n = self.nodes[idx]
+  let a = self.nodes[p]
+  if n.opacity <= 0.01 ||
+  !corner_finite(n.x) ||
+  !corner_finite(n.y) ||
+  !corner_finite(n.fw) ||
+  !corner_finite(n.fh) ||
+  !corner_finite(a.x) ||
+  !corner_finite(a.y) ||
+  !corner_finite(a.fw) ||
+  !corner_finite(a.fh) ||
+  n.fw <= 0.0 ||
+  n.fh <= 0.0 ||
+  a.fw <= 0.0 ||
+  a.fh <= 0.0 {
+    return Option::None
+  }
+  let mut x0 = dmax(n.x, a.x)
+  let mut y0 = dmax(n.y, a.y)
+  let mut x1 = dmin(n.x + n.fw, a.x + a.fw)
+  let mut y1 = dmin(n.y + n.fh, a.y + a.fh)
+  let vt = view_tree()
+  match (vt, tree_frame_ids.get(idx)) {
+    (Some(tree), Some(nid)) =>
+    match tree.drawn_of(nid, drawn=true) {
+      Some(nd) =>
+      if nd.clips_self {
+        if !corner_finite(nd.x) || !corner_finite(nd.y) || !corner_finite(nd.w) || !corner_finite(nd.h) {
+          return Option::None
+        }
+        let sc = corner_scale_at.get(idx).unwrap_or(1.0)
+        let (nx0, ny0, nx1, ny1) = audit_intersect_clip(tree, nd, sc, x0, y0, x1, y1)
+        x0 = nx0
+        y0 = ny0
+        x1 = nx1
+        y1 = ny1
+      }
+      Option::None => return Option::None
+    }
+    _ => ()
+  }
+  let mut anc = n.parent
+  let mut reached_p = false
+  while anc >= 0 {
+    if anc == p {
+      reached_p = true
+      break
+    }
+    let an = self.nodes[anc]
+    if an.layer || an.opacity <= 0.01 {
+      return Option::None
+    }
+    match (vt, tree_frame_ids.get(anc)) {
+      (Some(tree), Some(aid)) =>
+      match tree.drawn_of(aid, drawn=true) {
+        Some(ad) =>
+        if ad.clips || ad.clips_self {
+          if !corner_finite(ad.x) || !corner_finite(ad.y) || !corner_finite(ad.w) || !corner_finite(ad.h) {
+            return Option::None
+          }
+          let sc = corner_scale_at.get(anc).unwrap_or(1.0)
+          let (nx0, ny0, nx1, ny1) = audit_intersect_clip(tree, ad, sc, x0, y0, x1, y1)
+          x0 = nx0
+          y0 = ny0
+          x1 = nx1
+          y1 = ny1
+        }
+        Option::None => if an.clip { return Option::None }
+      }
+      _ =>
+      if an.clip {
+        match vt {
+          Some(_) => return Option::None
+          Option::None => {
+            if !corner_finite(an.x) || !corner_finite(an.y) || !corner_finite(an.fw) || !corner_finite(an.fh) {
+              return Option::None
+            }
+            x0 = dmax(x0, an.x)
+            y0 = dmax(y0, an.y)
+            x1 = dmin(x1, an.x + an.fw)
+            y1 = dmin(y1, an.y + an.fh)
+          }
+        }
+      }
+    }
+    anc = an.parent
+  }
+  if !reached_p ||
+  !corner_finite(x0) ||
+  !corner_finite(y0) ||
+  !corner_finite(x1) ||
+  !corner_finite(y1) ||
+  x1 <= x0 ||
+  y1 <= y0 {
+    return Option::None
+  }
+  Some((x0, y0, x1, y1))
+}
+
+///|
+/// Whether node `i` is a middle segment of an effectively rounded, full-bounds clipped horizontal strip (`ct.node`):
+/// `ct.node` itself holds the rounded corner (`ct.ground == p`, `corner >= 6.0`) and clips on all four sides at its
+/// own bounds (neither directional `clips_way != 0`, `clips_self`, extended `clips_past != 0`, `cut_across`, nor
+/// reshaped `ground_drawn`), `i`'s effective visible box (accounting for any intermediate clips and drawn offsets) is
+/// flush with `ct.node`'s top and foot (within `0.5 * u` under shared scale `u`), and `ct.node` holds visibly adjacent
+/// interactive same-height segments (`m.hit`, `vis_w >= 4 * u`, gap within `2 * u` for
+/// hairlines) on both sides (descending only through transparent non-clipping layout wrappers).
+fn Ctx::clipped_strip_middle_segment(self : Ctx, i : Int, ct : Container) -> Bool {
+  let p = ct.node
+  if ct.ground != p {
+    return false
+  }
+  let a = self.nodes[p]
+  if !a.clip || a.corner() < 6.0 {
+    return false
+  }
+  let vt = view_tree()
+  match (vt, tree_frame_ids.get(p)) {
+    (Some(tree), Some(pid)) =>
+    match tree.drawn_of(pid, drawn=true) {
+      Some(pd) =>
+      if !pd.clips ||
+      pd.clips_self ||
+      pd.clips_way != 0 ||
+      tree.clips_past_of(pid) != 0.0 ||
+      tree.cut_across_of(pid) is Some(_) ||
+      tree.ground_drawn_of(pid).reshaped() {
+        return false
+      }
+      Option::None => return false
+    }
+    _ => ()
+  }
+  let u = self.corner_scale_shared(i, ct)
+  if !(u > 0.0) || !corner_finite(u) {
+    return false
+  }
+  let tol = 0.5 * u
+  let (bx0, by0, bx1, by1) = match self.strip_visible_box(i, p) {
+    Some(box) => box
+    Option::None => return false
+  }
+  if !((by0 - a.y).abs() <= tol && (a.y + a.fh - by1).abs() <= tol) {
+    return false
+  }
+  let max_gap = 2.0 * u
+  let min_seg_w = 4.0 * u
+  let mut has_left = false
+  let mut has_right = false
+  let stack : Array[Int] = []
+  let mut ch = a.first
+  while ch >= 0 {
+    stack.push(ch)
+    ch = self.nodes[ch].next
+  }
+  while stack.length() > 0 {
+    let idx = match stack.pop() {
+      Some(v) => v
+      Option::None => break
+    }
+    if idx == i {
+      continue
+    }
+    let m = self.nodes[idx]
+    if m.layer || m.opacity <= 0.01 {
+      continue
+    }
+    if m.kind == kind_box && m.hit {
+      match self.strip_visible_box(idx, p) {
+        Some((mx0, my0, mx1, my1)) =>
+        if mx1 - mx0 >= min_seg_w &&
+        (my0 - a.y).abs() <= tol &&
+        (a.y + a.fh - my1).abs() <= tol {
+          let gap_l = bx0 - mx1
+          if gap_l >= -tol && gap_l <= max_gap {
+            has_left = true
+          }
+          let gap_r = mx0 - bx1
+          if gap_r >= -tol && gap_r <= max_gap {
+            has_right = true
+          }
+          if has_left && has_right {
+            return true
+          }
+        }
+        Option::None => ()
+      }
+      continue
+    }
+    // Only descend into transparent, non-clipping layout wrappers in the same strip.
+    if m.clip || m.shows_ground() {
+      continue
+    }
+    let clipped_in_tree = match (vt, tree_frame_ids.get(idx)) {
+      (Some(tree), Some(mid)) =>
+      match tree.drawn_of(mid, drawn=true) {
+        Some(md) => md.clips || md.clips_self
+        Option::None => true
+      }
+      _ => false
+    }
+    if clipped_in_tree {
+      continue
+    }
+    let mut sub = m.first
+    while sub >= 0 {
+      stack.push(sub)
+      sub = self.nodes[sub].next
+    }
+  }
+  false
 }
 
 ///|
