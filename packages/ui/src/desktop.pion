@@ -833,7 +833,10 @@ pub fn Ctx::field_focused(self : Ctx) -> Bool {
 /// Whether a field (an old view's or the window's tree's) has the keyboard now, read outside a build (Ctx::field_focused
 /// of the window's frame's Ctx): what is made as it opens takes it from no field in use.
 pub fn field_has_keys() -> Bool {
-  g().field_focused()
+  if logical_window_now.v is None {
+    return g().field_focused()
+  }
+  reactive_window_read_bool(fn() { g().field_focused() })
 }
 
 ///|

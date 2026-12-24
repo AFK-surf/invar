@@ -1607,6 +1607,141 @@ pub fn in_reactive_window(body : () -> Unit) -> Unit {
   }
 }
 
+/// Evaluates a boolean query in the current reactive closure's logical window, switching via
+/// `in_window` only when cross-window and returning `false` if the logical window instance is
+/// closed, mismatched in generation/instance, unbuilt (avoiding eager tree creation), or
+/// currently mid-switch across windows.
+fn reactive_window_read_bool(body : () -> Bool) -> Bool {
+  match logical_window_now.v {
+    Some((wid, gen, inst)) => {
+      if inst != 0 && !window_inst_is_live_or_closing(inst) {
+        return false
+      }
+      if wid == window_now.now {
+        if gen != window_active_gen.v || (inst != 0 && inst != current_window_inst_id()) {
+          return false
+        }
+        body()
+      } else if window_switching.v || wid < 0 {
+        false
+      } else if wid == 0 {
+        let primary_inst = match disposing_primary_epoch.v {
+          Some(ep) => primary_inst_key(ep)
+          None => primary_inst_key(ui_ctx_epoch.v)
+        }
+        if gen != 0 || (inst != 0 && inst != primary_inst) {
+          return false
+        }
+        let out = signals::ref_new(false)
+        in_window(0, fn() { out.v = body() })
+        out.v
+      } else {
+        if window_trees.get(wid) is None {
+          return false
+        }
+        match window_live_gen.get(wid) {
+          Some(live_gen) =>
+          if (gen != 0 && live_gen != gen) || (inst != 0 && live_gen != inst) {
+            return false
+          }
+          None => return false
+        }
+        let out = signals::ref_new(false)
+        in_window(wid, fn() { out.v = body() })
+        out.v
+      }
+    }
+    None => body()
+  }
+}
+
+/// Runs `body` in `v`'s owning window when both the caller's logical window instance (if any) and
+/// `v`'s tree are live and not mid-switch across windows; returns whether `body` ran.
+fn run_view_window_if_live(v : view::View, body : () -> Unit) -> Bool {
+  let log = logical_window_now.v
+  match log {
+    Some((logical_wid, logical_gen, inst)) => {
+      if inst != 0 && !window_inst_is_live_or_closing(inst) {
+        return false
+      }
+      if window_switching.v && logical_wid != window_now.now {
+        return false
+      }
+      if logical_wid == window_now.now &&
+      (logical_gen != window_active_gen.v || (inst != 0 && inst != current_window_inst_id())) {
+        return false
+      }
+    }
+    None => ()
+  }
+  match window_of_view(v) {
+    Some(wid) => {
+      if wid != window_now.now {
+        match log {
+          Some((logical_wid, logical_gen, inst)) if logical_wid == wid =>
+          if wid == 0 {
+            let primary_inst = match disposing_primary_epoch.v {
+              Some(ep) => primary_inst_key(ep)
+              None => primary_inst_key(ui_ctx_epoch.v)
+            }
+            if logical_gen != 0 || (inst != 0 && inst != primary_inst) {
+              return false
+            }
+          } else {
+            match window_live_gen.get(wid) {
+              Some(live_gen) =>
+              if (logical_gen != 0 && live_gen != logical_gen) || (inst != 0 && live_gen != inst) {
+                return false
+              }
+              None => return false
+            }
+          }
+          _ => ()
+        }
+      }
+      if wid == window_now.now {
+        match view_app.v {
+          Some(t) if physical_equal(t, v.tree) => {
+            body()
+            true
+          }
+          _ => false
+        }
+      } else if window_switching.v || (wid > 0 && window_trees.get(wid) is None) {
+        false
+      } else {
+        let ran = signals::ref_new(false)
+        in_window(wid, fn() {
+          match view_app.v {
+            Some(t) if physical_equal(t, v.tree) => {
+              body()
+              ran.v = true
+            }
+            _ => ()
+          }
+        })
+        ran.v
+      }
+    }
+    Option::None =>
+    match view_app.v {
+      Some(t) if physical_equal(t, v.tree) => {
+        body()
+        true
+      }
+      _ => false
+    }
+  }
+}
+
+/// Evaluates a boolean query for `v` in `v`'s owning window, delegating window and mid-switch
+/// guards to `run_view_window_if_live`.
+fn view_window_read_bool(v : view::View, body : () -> Bool) -> Bool {
+  let out = signals::ref_new(false)
+  let _ = run_view_window_if_live(v, fn() { out.v = body() })
+  out.v
+}
+
 fn reactive_window_inst_id() -> Int {
   match logical_window_now.v {
     Some((_, _, inst_id)) => inst_id
