@@ -1023,6 +1023,20 @@ function buildHtmlPage(programs) {
               const ok = !glErrors.length && maxDiff === 0 && rgba[3] > 0 && (liquid || rgba[0] > rgba[3] / 2);
               if (ok) drawPassed++;
               drawChecks.push({ name: 'draw:adaptive vertex ' + kind + ' @' + scale + 'x', ok, maxDiff, rgba, glErrors });
+              // A flat varying is a triangle's last vertex's in WebGL2, its first one's on ANGLE over a Vulkan without
+              // VK_EXT_provoking_vertex: the same triangles, each turned to end at its first vertex, draw the same pixels.
+              gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+              gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array([1, 0, 1, 0, 1, 2, 0, 0, 0, 1, 0, 4, 1, 1, 5, 0, 1, 3]));
+              const first = render(kind === 18 ? 'FS(ONE_KIND=-1)' : name + ' dynamic VS', sample, scale, true);
+              gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+              gl.bufferSubData(gl.ARRAY_BUFFER, 0, QUAD);
+              let firstDiff = 0;
+              for (let i = 0; i < first.length; i++) firstDiff = Math.max(firstDiff, Math.abs(first[i] - dynamic[i]));
+              const firstErrors = drainErr();
+              const firstOk = !firstErrors.length && firstDiff === 0;
+              if (firstOk) drawPassed++;
+              drawChecks.push({ name: 'draw:first vertex flat ' + kind + ' @' + scale + 'x', ok: firstOk, maxDiff: firstDiff,
+                rgba: Array.from(first.slice(center, center + 4)), last: rgba, glErrors: firstErrors });
             }
             if (kind === 18 || kind === 6) {
               sample.set([2.25, 2.5, 13.75, 13.5], 16);
@@ -4517,7 +4531,8 @@ runCheck()
       }
       for (const d of report.drawChecks || []) {
         const tag = d.ok ? 'PASS' : 'FAIL';
-        const extra = d.name.includes('plain clip') ? ` maxDiff=${d.maxDiff}` : d.corner
+        const extra = d.name.includes('plain clip') ? ` maxDiff=${d.maxDiff}`
+          : d.last ? ` maxDiff=${d.maxDiff} first=${JSON.stringify(d.rgba)} last=${JSON.stringify(d.last)}` : d.corner
           ? ` center=${JSON.stringify(d.center)} corner=${JSON.stringify(d.corner)}`
           : d.redCenter
             ? ` blue=${JSON.stringify(d.center)} red=${JSON.stringify(d.redCenter)}`
