@@ -177,7 +177,7 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
     )
   } else {
     $specs = @(
-      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test'); EstSec = 31.5; Exe = "$binDir\win_views_cookie_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }}
+      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll'); EstSec = 31.5; Exe = "$binDir\win_views_cookie_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }}
       @{ Name = 'win_player_test'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 41.1; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' }
       @{ Name = 'win_text_test'; Deps = @('win_text_test'); EstSec = 14.3; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'iv_win_text_remote_test'; Deps = @('iv_win_text_remote_test'); EstSec = 0.5; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }

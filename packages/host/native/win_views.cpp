@@ -380,11 +380,14 @@ static std::map<int, View *> views;  // by id
 static std::map<int, bool> win_hidden;  // windows currently hidden or minimized, by wid
 static int next_vid;
 static long long next_z;  // the z the next view opened or raised takes: over all the others
-static ComPtr<ICoreWebView2Environment> env;
+// Non-destructed process-lifetime COM holders: DLL static destructors must never invoke WebView2
+// Release()/Close() under LdrShutdownProcess / DllMain(DLL_PROCESS_DETACH) loader lock or after
+// CoUninitialize(). Standalone quit ends via TerminateProcess; tests release explicitly via mb_views_shutdown().
+static ComPtr<ICoreWebView2Environment> &env = *new ComPtr<ICoreWebView2Environment>();
 static int env_state;  // 0 not asked, 1 being made, 2 here, -1 failed
 // The unbridged sites' environment (NativeView::site bridged=false: untrusted offline previews), one for the run, in
 // a folder of its own (WebView2 takes one set of browser arguments a folder): its browser offline (OfflineEnvOptions)
-static ComPtr<ICoreWebView2Environment> unbridged_env;
+static ComPtr<ICoreWebView2Environment> &unbridged_env = *new ComPtr<ICoreWebView2Environment>();
 static int unbridged_env_state;  // 0 not asked, 1 being made, 2 here, -1 failed
 
 // An offline browser's options: every connection it would make (a page's, a frame's, a preconnect, a DNS prefetch, a
@@ -2581,7 +2584,7 @@ struct KeptEnv {
   int state = 0;     // 0 not asked, 1 being made, 2 here, -1 failed
   unsigned req = 0;  // which ask of it the one being made answers (an older answer let go of)
 };
-static std::map<std::string, KeptEnv> kept_envs;  // by partition
+static std::map<std::string, KeptEnv> &kept_envs = *new std::map<std::string, KeptEnv>();  // by partition
 static unsigned kept_next_req;
 // by hash: being deleted, a deletion under way, drops counted; the environments of those whose browser process held
 // their folder as it was deleted, kept till that process ends
@@ -2592,7 +2595,7 @@ struct KeptDying {
   EventRegistrationToken tok = {};
   bool exited = false, retried = false;
 };
-static std::map<std::string, KeptDying> kept_dying;
+static std::map<std::string, KeptDying> &kept_dying = *new std::map<std::string, KeptDying>();
 
 static std::string kept_hex(const std::string &partition) {
   char hex[65];
@@ -3735,7 +3738,8 @@ struct WinEphemeralAnchor {
   }
 };
 
-static std::map<std::string, WinEphemeralAnchor> win_ephemeral_anchors;
+static std::map<std::string, WinEphemeralAnchor> &win_ephemeral_anchors =
+    *new std::map<std::string, WinEphemeralAnchor>();
 
 static bool win_cookie_has_ephemeral_anchor(const std::string &partition, unsigned gen) {
   auto it = win_ephemeral_anchors.find(partition);
@@ -3813,9 +3817,12 @@ struct WinCookieJob {
   ~WinCookieJob() { release_temp_ctrl(); }
 };
 
-static std::map<std::string, std::deque<std::shared_ptr<WinCookieJob>>> win_cookie_queues;
-static std::map<std::string, std::vector<std::shared_ptr<WinCookieJob>>> kept_cookie_waiters;
-static std::vector<std::shared_ptr<WinCookieJob>> ephemeral_cookie_waiters;
+static std::map<std::string, std::deque<std::shared_ptr<WinCookieJob>>> &win_cookie_queues =
+    *new std::map<std::string, std::deque<std::shared_ptr<WinCookieJob>>>();
+static std::map<std::string, std::vector<std::shared_ptr<WinCookieJob>>> &kept_cookie_waiters =
+    *new std::map<std::string, std::vector<std::shared_ptr<WinCookieJob>>>();
+static std::vector<std::shared_ptr<WinCookieJob>> &ephemeral_cookie_waiters =
+    *new std::vector<std::shared_ptr<WinCookieJob>>();
 
 static void win_cookie_pump_queue(const std::string &qkey);
 
@@ -3854,7 +3861,8 @@ struct WinCookieDrain {
   std::vector<std::string> waiter_qkeys;
 };
 
-static std::map<std::string, WinCookieDrain> kept_cookie_draining;
+static std::map<std::string, WinCookieDrain> &kept_cookie_draining =
+    *new std::map<std::string, WinCookieDrain>();
 static std::map<UINT_PTR, std::string> kept_cookie_drain_timers;
 
 static void win_cookie_finish_drain_why(const std::string &hex, const char *why, int exit_kind) {
@@ -3986,9 +3994,17 @@ struct WinCookieDeferredClose {
   std::string next_qkey;
 };
 
+static std::set<WinCookieDeferredClose *> &win_cookie_pending_closes =
+    *new std::set<WinCookieDeferredClose *>();
+
 static void win_cookie_deferred_close_cb(void *p) {
   WinCookieDeferredClose *d = (WinCookieDeferredClose *)p;
   if (!d) return;
+  win_cookie_pending_closes.erase(d);
+  if (!d->ctrl && !d->hwnd && !d->held_kept_op && d->next_qkey.empty()) {
+    delete d;
+    return;
+  }
   bool closing_last = false;
   if (d->ctrl && d->held_kept_op && !kept_deleting.count(d->hex) && !kept_open_views_hex(d->hex)) {
     auto cit = kept_cookie_ops_active.find(d->hex);
@@ -4020,6 +4036,14 @@ static void win_cookie_deferred_close_cb(void *p) {
   std::string next_q = std::move(d->next_qkey);
   delete d;
   if (!next_q.empty()) win_cookie_pump_queue(next_q);
+}
+
+static void win_cookie_post_deferred_close(WinCookieDeferredClose *d) {
+  if (!d) return;
+  win_cookie_pending_closes.insert(d);
+  if (!mb_app_call(win_cookie_deferred_close_cb, d)) {
+    win_cookie_deferred_close_cb(d);
+  }
 }
 
 static void win_cookie_finish_msg(const std::shared_ptr<WinCookieJob> &job, const std::string &msg,
@@ -4068,9 +4092,7 @@ static void win_cookie_finish_msg(const std::shared_ptr<WinCookieJob> &job, cons
     d->held_kept_op = job->held_kept_op;
     job->held_kept_op = false;
     d->next_qkey = std::move(next_q);
-    if (!mb_app_call(win_cookie_deferred_close_cb, d)) {
-      win_cookie_deferred_close_cb(d);
-    }
+    win_cookie_post_deferred_close(d);
   } else if (!next_q.empty()) {
     win_cookie_schedule_pump(next_q);
   }
@@ -4429,9 +4451,7 @@ static void win_cookie_open_ephemeral_anchor(const std::shared_ptr<WinCookieJob>
               old_it->second.hwnd = NULL;
               old_it->second.web.Reset();
               win_ephemeral_anchors.erase(old_it);
-              if (!mb_app_call(win_cookie_deferred_close_cb, d)) {
-                win_cookie_deferred_close_cb(d);
-              }
+              win_cookie_post_deferred_close(d);
             }
             WinEphemeralAnchor anchor;
             anchor.gen = job->req_gen;
@@ -4529,9 +4549,7 @@ static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
           d->held_kept_op = job->held_kept_op;
           job->held_kept_op = false;
           d->next_qkey = job->qkey;
-          if (!mb_app_call(win_cookie_deferred_close_cb, d)) {
-            win_cookie_deferred_close_cb(d);
-          }
+          win_cookie_post_deferred_close(d);
           return;
         }
         win_cookie_finish_err(job, "WebView2 CookieManager unavailable");
@@ -5622,4 +5640,94 @@ extern "C" void mb_views_device_restored(void) {
     if (v->placed) apply_place(v);
   }
   mb_render_commit();
+}
+
+// Test-only UI-thread teardown of views and WebView2 COM objects before CoUninitialize().
+// Standalone quit ends via TerminateProcess (preserving the 2s failsafe and avoiding static destructors).
+// Not called in production and not part of the embedded DLL public C ABI.
+extern "C" void mb_views_shutdown(void) {
+  std::vector<int> vids;
+  for (auto &kv : views) vids.push_back(kv.first);
+  for (int vid : vids) mb_host_view_close(vid);
+  for (auto &kv : stopping_downloads) {
+    KillTimer(NULL, kv.first);
+    if (kv.second) {
+      kv.second->deadline = 0;
+      if (kv.second->has_state && kv.second->op) kv.second->op->remove_StateChanged(kv.second->state);
+      kv.second->has_state = false;
+      kv.second->op.Reset();
+      kv.second->args.Reset();
+      kv.second->deferred.Reset();
+      if (kv.second->target) {
+        auto *target = kv.second->target;
+        kv.second->target = nullptr;
+        download_cleanup(0, 0, target, false);
+      }
+    }
+  }
+  stopping_downloads.clear();
+  std::vector<std::shared_ptr<WinCookieJob>> pending_jobs;
+  for (auto &kv : win_cookie_queues) {
+    for (auto &j : kv.second)
+      if (j && !j->finished) pending_jobs.push_back(j);
+  }
+  for (auto &kv : kept_cookie_waiters) {
+    for (auto &j : kv.second)
+      if (j && !j->finished) pending_jobs.push_back(j);
+  }
+  for (auto &j : ephemeral_cookie_waiters) {
+    if (j && !j->finished) pending_jobs.push_back(j);
+  }
+  win_cookie_queues.clear();
+  kept_cookie_waiters.clear();
+  ephemeral_cookie_waiters.clear();
+  for (auto &j : pending_jobs) {
+    ComPtr<ICoreWebView2Controller> c = std::move(j->temp_ctrl);
+    HWND h = j->temp_hwnd;
+    j->temp_hwnd = NULL;
+    j->held_kept_op = false;
+    if (c) {
+      c->Close();
+      c.Reset();
+    }
+    if (h) DestroyWindow(h);
+    if (!j->finished) win_cookie_finish_err(j, "shutdown");
+  }
+  while (!win_cookie_pending_closes.empty()) {
+    std::vector<WinCookieDeferredClose *> pending_closes(
+        win_cookie_pending_closes.begin(), win_cookie_pending_closes.end());
+    win_cookie_pending_closes.clear();
+    for (WinCookieDeferredClose *d : pending_closes) {
+      ComPtr<ICoreWebView2Controller> c = std::move(d->ctrl);
+      HWND h = d->hwnd;
+      d->hwnd = NULL;
+      d->held_kept_op = false;
+      d->next_qkey.clear();
+      if (c) {
+        c->Close();
+        c.Reset();
+      }
+      if (h) DestroyWindow(h);
+    }
+  }
+  kept_cookie_ops_active.clear();
+  for (auto &kv : kept_cookie_draining) {
+    if (kv.second.timer_id) KillTimer(NULL, kv.second.timer_id);
+    ComPtr<ICoreWebView2Environment5> e5;
+    if (kv.second.env && SUCCEEDED(kv.second.env.As(&e5)) && e5) e5->remove_BrowserProcessExited(kv.second.tok);
+  }
+  kept_cookie_draining.clear();
+  kept_cookie_drain_timers.clear();
+  for (auto &kv : win_ephemeral_anchors) kv.second.close();
+  win_ephemeral_anchors.clear();
+  for (auto &kv : kept_dying) {
+    ComPtr<ICoreWebView2Environment5> e5;
+    if (kv.second.env && SUCCEEDED(kv.second.env.As(&e5)) && e5) e5->remove_BrowserProcessExited(kv.second.tok);
+  }
+  kept_dying.clear();
+  kept_envs.clear();
+  unbridged_env.Reset();
+  unbridged_env_state = 0;
+  env.Reset();
+  env_state = 0;
 }

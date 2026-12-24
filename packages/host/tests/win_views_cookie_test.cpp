@@ -3861,10 +3861,513 @@ static void test_ephemeral_comp_ctrl_and_reverse_order(void) {
   g_bg_dev = NULL;
 }
 
-int main(void) {
+class FakeShutdownCtrl : public ICoreWebView2Controller {
+ public:
+  LONG refs_ = 1;
+  int close_calls = 0;
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(ICoreWebView2Controller)) {
+      *ppv = static_cast<ICoreWebView2Controller *>(this);
+      AddRef();
+      return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs_); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG n = (ULONG)InterlockedDecrement(&refs_);
+    if (!n) delete this;
+    return n;
+  }
+  HRESULT STDMETHODCALLTYPE get_IsVisible(BOOL *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE put_IsVisible(BOOL) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE get_Bounds(RECT *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE put_Bounds(RECT) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE get_ZoomFactor(double *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE put_ZoomFactor(double) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE add_ZoomFactorChanged(ICoreWebView2ZoomFactorChangedEventHandler *,
+                                                    EventRegistrationToken *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE remove_ZoomFactorChanged(EventRegistrationToken) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE SetBoundsAndZoomFactor(RECT, double) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE add_MoveFocusRequested(ICoreWebView2MoveFocusRequestedEventHandler *,
+                                                     EventRegistrationToken *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE remove_MoveFocusRequested(EventRegistrationToken) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE add_GotFocus(ICoreWebView2FocusChangedEventHandler *,
+                                           EventRegistrationToken *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE remove_GotFocus(EventRegistrationToken) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE add_LostFocus(ICoreWebView2FocusChangedEventHandler *,
+                                            EventRegistrationToken *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE remove_LostFocus(EventRegistrationToken) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE add_AcceleratorKeyPressed(ICoreWebView2AcceleratorKeyPressedEventHandler *,
+                                                      EventRegistrationToken *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE remove_AcceleratorKeyPressed(EventRegistrationToken) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE get_ParentWindow(HWND *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE put_ParentWindow(HWND) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE NotifyParentWindowPositionChanged(void) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE Close(void) override {
+    close_calls++;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE get_CoreWebView2(ICoreWebView2 **) override { return E_NOTIMPL; }
+};
+
+class FakeShutdownCompCtrl : public ICoreWebView2CompositionController {
+ public:
+  LONG refs_ = 1;
+  ComPtr<FakeShutdownCtrl> ctrl_;
+
+  explicit FakeShutdownCompCtrl(const ComPtr<FakeShutdownCtrl> &ctrl) : ctrl_(ctrl) {}
+
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
+    if (!ppv) return E_POINTER;
+    if (riid == __uuidof(IUnknown) || riid == __uuidof(ICoreWebView2CompositionController)) {
+      *ppv = static_cast<ICoreWebView2CompositionController *>(this);
+      AddRef();
+      return S_OK;
+    }
+    if (riid == __uuidof(ICoreWebView2Controller) && ctrl_) {
+      return ctrl_->QueryInterface(riid, ppv);
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs_); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG n = (ULONG)InterlockedDecrement(&refs_);
+    if (!n) delete this;
+    return n;
+  }
+  HRESULT STDMETHODCALLTYPE get_RootVisualTarget(IUnknown **) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE put_RootVisualTarget(IUnknown *) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS,
+                                           UINT32, POINT) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE SendPointerInput(COREWEBVIEW2_POINTER_EVENT_KIND,
+                                             ICoreWebView2PointerInfo *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_Cursor(HCURSOR *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_SystemCursorId(UINT32 *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE add_CursorChanged(ICoreWebView2CursorChangedEventHandler *,
+                                              EventRegistrationToken *) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE remove_CursorChanged(EventRegistrationToken) override { return S_OK; }
+};
+
+#ifdef MB_WIN_VIEWS_EXIT_DLL
+struct ExitCtrlRes {
+  bool done = false;
+  bool abandoned = false;
+  std::atomic<int> late_closed{0};
+  HRESULT hr = E_FAIL;
+  ComPtr<ICoreWebView2CompositionController> comp;
+  ComPtr<ICoreWebView2Controller> ctrl;
+};
+
+struct ExitNavRes {
+  bool done = false;
+  BOOL ok = FALSE;
+  COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+};
+
+static int exit_dll_exercise_env(ICoreWebView2Environment *target_env, HWND hw, BOOL in_private,
+                                 const wchar_t *profile, const char *label, ULONGLONG child_dl,
+                                 std::shared_ptr<ExitCtrlRes> *res_out) {
+  ComPtr<ICoreWebView2Environment10> e10;
+  ComPtr<ICoreWebView2ControllerOptions> opts;
+  if (!target_env || FAILED(target_env->QueryInterface(IID_PPV_ARGS(&e10))) || !e10) return 10;
+  if (FAILED(e10->CreateCoreWebView2ControllerOptions(&opts)) || !opts) return 11;
+  if (FAILED(opts->put_IsInPrivateModeEnabled(in_private))) return 12;
+  if (FAILED(opts->put_ProfileName(profile))) return 13;
+  auto res = std::make_shared<ExitCtrlRes>();
+  if (res_out) *res_out = res;
+  HRESULT req_hr = e10->CreateCoreWebView2CompositionControllerWithOptions(
+      hw, opts.Get(),
+      Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
+          [res](HRESULT r, ICoreWebView2CompositionController *c) -> HRESULT {
+            if (res->abandoned) {
+              if (c) {
+                ComPtr<ICoreWebView2Controller> late_ctrl;
+                if (SUCCEEDED(c->QueryInterface(IID_PPV_ARGS(&late_ctrl))) && late_ctrl) {
+                  late_ctrl->Close();
+                  res->late_closed.store(1);
+                }
+              }
+              return S_OK;
+            }
+            res->hr = r;
+            res->comp = c;
+            if (SUCCEEDED(r) && c) {
+              c->QueryInterface(IID_PPV_ARGS(&res->ctrl));
+            }
+            res->done = true;
+            return S_OK;
+          }).Get());
+  if (FAILED(req_hr)) {
+    res->abandoned = true;
+    printf("exit_dll(%s): CreateCoreWebView2CompositionControllerWithOptions failed hr=0x%08lx\n",
+           label, (unsigned long)req_hr);
+    return 14;
+  }
+  while (!res->done && GetTickCount64() < child_dl) {
+    drain_calls_and_messages();
+    if (!res->done) wait_for_ui_event(10);
+  }
+  if (!res->done) {
+    res->abandoned = true;
+    printf("exit_dll(%s): controller creation timed out\n", label);
+    return 15;
+  }
+  if (FAILED(res->hr) || !res->comp || !res->ctrl) {
+    printf("exit_dll(%s): controller creation failed hr=0x%08lx comp=%p ctrl=%p\n",
+           label, (unsigned long)res->hr, (void *)res->comp.Get(), (void *)res->ctrl.Get());
+    res->ctrl.Reset();
+    res->comp.Reset();
+    return 16;
+  }
+  int rc = 0;
+  ComPtr<ICoreWebView2> w;
+  auto nres = std::make_shared<ExitNavRes>();
+  if (FAILED(res->ctrl->get_CoreWebView2(&w)) || !w) {
+    printf("exit_dll(%s): get_CoreWebView2 failed\n", label);
+    rc = 17;
+  } else {
+    EventRegistrationToken tok{};
+    HRESULT add_hr = w->add_NavigationCompleted(
+        Callback<ICoreWebView2NavigationCompletedEventHandler>(
+            [nres](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *args) -> HRESULT {
+              if (args) {
+                args->get_IsSuccess(&nres->ok);
+                args->get_WebErrorStatus(&nres->status);
+              }
+              nres->done = true;
+              return S_OK;
+            }).Get(),
+        &tok);
+    if (FAILED(add_hr)) {
+      printf("exit_dll(%s): add_NavigationCompleted failed hr=0x%08lx\n", label, (unsigned long)add_hr);
+      rc = 18;
+    } else {
+      HRESULT nav_hr = w->NavigateToString(L"<html><body>exit-probe</body></html>");
+      if (FAILED(nav_hr)) {
+        printf("exit_dll(%s): NavigateToString failed hr=0x%08lx\n", label, (unsigned long)nav_hr);
+        rc = 19;
+      } else {
+        while (!nres->done && GetTickCount64() < child_dl) {
+          drain_calls_and_messages();
+          if (!nres->done) wait_for_ui_event(10);
+        }
+        if (!nres->done) {
+          printf("exit_dll(%s): navigation timed out\n", label);
+          rc = 20;
+        } else if (!nres->ok) {
+          printf("exit_dll(%s): navigation failed status=%d\n", label, (int)nres->status);
+          rc = 21;
+        }
+      }
+      w->remove_NavigationCompleted(tok);
+    }
+  }
+  HRESULT close_hr = res->ctrl->Close();
+  res->ctrl.Reset();
+  res->comp.Reset();
+  if (FAILED(close_hr)) {
+    printf("exit_dll(%s): controller Close failed hr=0x%08lx\n", label, (unsigned long)close_hr);
+    if (rc == 0) rc = 22;
+  }
+  printf("exit_dll(%s): ctrl_done=%d hr=0x%08lx nav_done=%d nav_ok=%d nav_status=%d close_hr=0x%08lx rc=%d\n",
+         label, res->done ? 1 : 0, (unsigned long)res->hr, nres->done ? 1 : 0,
+         nres->ok ? 1 : 0, (int)nres->status, (unsigned long)close_hr, rc);
+  return rc;
+}
+
+// Built as a DLL (win_views_exit_dll.dll) so ExitProcess() runs static destructors under
+// LdrShutdownProcess / DllMain(DLL_PROCESS_DETACH) loader lock, matching embedded DLL hosts.
+// mode: 0=ephemeral, 1=persistent, 2=fail-ctrl (forced immediate failure), 3=late-ctrl (forced late completion).
+extern "C" __declspec(dllexport) int win_views_exit_dll_run(int mode) {
+  ULONGLONG child_dl = GetTickCount64() + 24000;
+  HWND hw = win_cookie_create_hidden_hwnd();
+  if (!hw) return 9;
+  struct HwndGuard {
+    HWND h;
+    ~HwndGuard() {
+      if (h) {
+        DestroyWindow(h);
+        g_stub_hwnds[0] = NULL;
+      }
+    }
+  } hw_guard{hw};
+  g_stub_hwnds[0] = hw;
+
+  if (mode == 2) {
+    ComPtr<FakeReentryEnv> fe;
+    fe.Attach(new FakeReentryEnv(L""));
+    fe->on_comp_ = [](ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler *h) -> HRESULT {
+      if (h) h->Invoke(E_FAIL, NULL);
+      return S_OK;
+    };
+    int rc = exit_dll_exercise_env(fe.Get(), hw, TRUE, L"fail-ctrl", "fail-ctrl", child_dl, NULL);
+    fflush(stdout);
+    return rc;
+  }
+  if (mode == 3) {
+    ComPtr<FakeReentryEnv> fe;
+    fe.Attach(new FakeReentryEnv(L""));
+    ComPtr<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler> saved_cb;
+    fe->on_comp_ = [&saved_cb](ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler *h) -> HRESULT {
+      saved_cb = h;
+      return S_OK;
+    };
+    std::shared_ptr<ExitCtrlRes> res_out;
+    ULONGLONG short_dl = GetTickCount64() + 50;
+    if (short_dl > child_dl) short_dl = child_dl;
+    int rc = exit_dll_exercise_env(fe.Get(), hw, TRUE, L"late-ctrl", "late-ctrl", short_dl, &res_out);
+    int late_closed = 0;
+    int close_calls = 0;
+    if (saved_cb) {
+      ComPtr<FakeShutdownCtrl> late_ctl;
+      late_ctl.Attach(new FakeShutdownCtrl());
+      ComPtr<FakeShutdownCompCtrl> late_comp;
+      late_comp.Attach(new FakeShutdownCompCtrl(late_ctl));
+      saved_cb->Invoke(S_OK, late_comp.Get());
+      saved_cb.Reset();
+      close_calls = late_ctl->close_calls;
+    }
+    if (res_out) late_closed = res_out->late_closed.load();
+    printf("exit_dll(late-ctrl): rc=%d abandoned=%d late_closed=%d close_calls=%d\n",
+           rc, (res_out && res_out->abandoned) ? 1 : 0, late_closed, close_calls);
+    fflush(stdout);
+    if (rc == 0) return 41;
+    if (!res_out || !res_out->abandoned || late_closed != 1 || close_calls != 1) return 42;
+    return rc;
+  }
+
+  LPWSTR ver = NULL;
+  if (FAILED(GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver)) || !ver || !*ver) {
+    if (ver) CoTaskMemFree(ver);
+    return 0;
+  }
+  CoTaskMemFree(ver);
+  bool persistent = (mode == 1);
+  std::string part = std::string("exit-dll-") + (persistent ? "p-" : "e-") +
+                     std::to_string((unsigned)GetCurrentProcessId());
+  int rc = 0;
+  if (persistent) {
+    ensure_kept_env(part);
+    while (GetTickCount64() < child_dl) {
+      drain_calls_and_messages();
+      auto it = kept_envs.find(part);
+      if (it != kept_envs.end() && it->second.state != 1) break;
+      wait_for_ui_event(10);
+    }
+    auto it = kept_envs.find(part);
+    if (it == kept_envs.end() || it->second.state != 2 || !it->second.env) return 3;
+    rc = exit_dll_exercise_env(it->second.env.Get(), hw, FALSE, kept_profile(part).c_str(),
+                               "persistent", child_dl, NULL);
+  } else {
+    // Isolate default UDF from any parent process that opened the same exe-path folder with custom env options.
+    wchar_t base_tmp[MAX_PATH] = {};
+    DWORD tn = GetTempPathW(MAX_PATH, base_tmp);
+    if (tn > 0 && tn < MAX_PATH) {
+      std::wstring iso = std::wstring(base_tmp) + L"invar-exit-dll-" + std::to_wstring((unsigned)GetCurrentProcessId());
+      CreateDirectoryW(iso.c_str(), NULL);
+      SetEnvironmentVariableW(L"TMP", iso.c_str());
+      SetEnvironmentVariableW(L"TEMP", iso.c_str());
+    }
+    make_env();
+    while (env_state == 1 && GetTickCount64() < child_dl) {
+      drain_calls_and_messages();
+      wait_for_ui_event(10);
+    }
+    if (env_state != 2 || !env) return 4;
+    std::wstring prof = browser_profile(browser_gen_of(part));
+    wprintf(L"exit_dll(ephemeral): profile=%ls\n", prof.c_str());
+    rc = exit_dll_exercise_env(env.Get(), hw, TRUE, prof.c_str(), "ephemeral", child_dl, NULL);
+  }
+  HMODULE eb = GetModuleHandleW(L"EmbeddedBrowserWebView.dll");
+  if (eb) {
+    wchar_t path[MAX_PATH * 2] = {};
+    GetModuleFileNameW(eb, path, MAX_PATH * 2);
+    wprintf(L"exit_dll: EmbeddedBrowserWebView=%ls\n", path);
+  }
+  fflush(stdout);
+  return rc;
+}
+#else
+// Subprocess exit test WITHOUT manually clearing static WebView2 COM globals before CoUninitialize().
+// Loads win_views_exit_dll.dll and calls ExitProcess(0) so LdrShutdownProcess runs DLL static destructors
+// under the loader lock after CoUninitialize().
+static int run_exit_shutdown_child(const char *mode) {
+  int kind = -1;
+  if (mode && strcmp(mode, "ephemeral") == 0) kind = 0;
+  else if (mode && strcmp(mode, "persistent") == 0) kind = 1;
+  else if (mode && strcmp(mode, "fail-ctrl") == 0) kind = 2;
+  else if (mode && strcmp(mode, "late-ctrl") == 0) kind = 3;
+  else return 8;
+  HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+  if (FAILED(hr)) return 2;
+  wchar_t exe[MAX_PATH * 2];
+  DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+  if (!n || n >= MAX_PATH * 2) return 5;
+  std::wstring dll(exe, n);
+  size_t slash = dll.find_last_of(L"\\/");
+  dll = (slash == std::wstring::npos ? L"" : dll.substr(0, slash + 1)) + L"win_views_exit_dll.dll";
+  HMODULE mod = LoadLibraryW(dll.c_str());
+  if (!mod) {
+    fwprintf(stderr, L"exit_shutdown_child: failed to load %ls (%lu)\n", dll.c_str(), (unsigned long)GetLastError());
+    return 6;
+  }
+  typedef int (*run_fn)(int);
+  run_fn fn = (run_fn)GetProcAddress(mod, "win_views_exit_dll_run");
+  if (!fn) return 7;
+  int rc = fn(kind);
+  if (rc != 0) return rc;
+  // Intentionally do NOT FreeLibrary() and do NOT clear static COM globals before CoUninitialize() + ExitProcess().
+  CoUninitialize();
+  printf("exit_shutdown_child(%s): after CoUninitialize, calling ExitProcess(0)\n", mode);
+  fflush(stdout);
+  ExitProcess(0);
+}
+
+static void test_exit_shutdown_subprocesses(void) {
+  wchar_t exe[MAX_PATH * 2];
+  DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+  CHECK(n > 0 && n < MAX_PATH * 2);
+  if (!n || n >= MAX_PATH * 2) return;
+  struct ExitCase {
+    const wchar_t *mode;
+    DWORD expected_ec;
+  };
+  const ExitCase cases[] = {
+      {L"ephemeral", 0},
+      {L"persistent", 0},
+      {L"fail-ctrl", 16},
+      {L"late-ctrl", 15},
+  };
+  for (const ExitCase &c : cases) {
+    std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --exit-shutdown=" + c.mode;
+    std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
+    cmd_buf.push_back(L'\0');
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi = {};
+    BOOL ok = CreateProcessW(exe, cmd_buf.data(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    CHECK(ok != FALSE);
+    if (!ok) continue;
+    DWORD wr = WaitForSingleObject(pi.hProcess, 30000);
+    DWORD ec = 0xFFFFFFFFu;
+    if (wr == WAIT_OBJECT_0) GetExitCodeProcess(pi.hProcess, &ec);
+    else TerminateProcess(pi.hProcess, 99);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    wprintf(L"  exit_shutdown(%ls): wait=%lu exit=0x%08lx (expected=0x%08lx)\n",
+            c.mode, (unsigned long)wr, (unsigned long)ec, (unsigned long)c.expected_ec);
+    CHECK(wr == WAIT_OBJECT_0 && ec == c.expected_ec);
+  }
+}
+
+static void test_shutdown_temp_ctrl(void) {
+  drain_calls_and_messages();
+  // Keep a fake persistent env registered so a buggy drain path would actually trigger.
+  std::string part = "shutdown-temp-ctrl";
+  std::string hex = kept_hex(part);
+  ComPtr<FakeReentryEnv> fe;
+  fe.Attach(new FakeReentryEnv(L""));
+  KeptEnv &ke = kept_envs[part];
+  ke.state = 2;
+  ke.env = fe;
+
+  ComPtr<FakeShutdownCtrl> job_ctrl;
+  job_ctrl.Attach(new FakeShutdownCtrl());
+  HWND job_hw = win_cookie_create_hidden_hwnd();
+  CHECK(job_hw != NULL && IsWindow(job_hw));
+  auto job = std::make_shared<WinCookieJob>();
+  job->req_id = win_cookie_alloc_req();
+  job->is_set = false;
+  job->partition = part;
+  job->want_persistent = true;
+  job->req_gen = browser_gen_of(part);
+  job->qkey = "p:" + part;
+  job->hex = hex;
+  job->held_kept_op = true;
+  job->temp_hwnd = job_hw;
+  job->temp_ctrl = job_ctrl;
+  kept_cookie_ops_active[hex] = 1;
+  win_cookie_queues[job->qkey].push_back(job);
+
+  ComPtr<FakeShutdownCtrl> def_ctrl;
+  def_ctrl.Attach(new FakeShutdownCtrl());
+  HWND def_hw = win_cookie_create_hidden_hwnd();
+  CHECK(def_hw != NULL && IsWindow(def_hw));
+  std::string hex2 = kept_hex("shutdown-deferred-ctrl");
+  kept_cookie_ops_active[hex2] = 1;
+  WinCookieDeferredClose *d = new WinCookieDeferredClose();
+  d->ctrl = def_ctrl;
+  d->hwnd = def_hw;
+  d->hex = hex2;
+  d->held_kept_op = true;
+  d->next_qkey = "p:never-pump";
+  win_cookie_post_deferred_close(d);
+
+  g_posted_system.clear();
+  size_t calls_before = 0;
+  {
+    std::lock_guard<std::mutex> lock(calls_mutex);
+    calls_before = g_calls.size();
+  }
+  CHECK(calls_before == 1);
+
+  mb_views_shutdown();
+
+  size_t calls_after = 0;
+  {
+    std::lock_guard<std::mutex> lock(calls_mutex);
+    calls_after = g_calls.size();
+  }
+  CHECK(job_ctrl->close_calls == 1);
+  CHECK(def_ctrl->close_calls == 1);
+  CHECK(!IsWindow(job_hw));
+  CHECK(!IsWindow(def_hw));
+  CHECK(calls_after == calls_before);
+  CHECK(win_cookie_pending_closes.empty());
+  CHECK(win_cookie_queues.empty());
+  CHECK(kept_cookie_waiters.empty());
+  CHECK(ephemeral_cookie_waiters.empty());
+  CHECK(kept_cookie_ops_active.empty());
+  CHECK(kept_cookie_draining.empty());
+  CHECK(kept_cookie_drain_timers.empty());
+  CHECK(win_ephemeral_anchors.empty());
+  CHECK(kept_dying.empty());
+  CHECK(kept_envs.empty());
+  CHECK(!env && env_state == 0 && !unbridged_env && unbridged_env_state == 0);
+  bool saw_shutdown = false;
+  std::string want_id = "\"id\":" + std::to_string(job->req_id);
+  for (const auto &msg : g_posted_system) {
+    if (msg.find(want_id) != std::string::npos && msg.find("\"shutdown\"") != std::string::npos) {
+      saw_shutdown = true;
+    }
+  }
+  CHECK(saw_shutdown);
+
+  // Draining queued app calls after shutdown must not double-close or start a drain.
+  drain_calls_and_messages();
+  CHECK(job_ctrl->close_calls == 1);
+  CHECK(def_ctrl->close_calls == 1);
+  CHECK(kept_cookie_draining.empty());
+  CHECK(kept_cookie_drain_timers.empty());
+  CHECK(win_cookie_queues.empty());
+  CHECK(kept_cookie_ops_active.empty());
+  CHECK(win_cookie_pending_closes.empty());
+  printf("  shutdown_temp_ctrl: job_close=%d def_close=%d calls=%zu->%zu saw_shutdown=%d\n",
+         job_ctrl->close_calls, def_ctrl->close_calls, calls_before, calls_after, saw_shutdown ? 1 : 0);
+}
+
+int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
   SetUnhandledExceptionFilter(crash_filter);
+  if (argc >= 2 && strncmp(argv[1], "--exit-shutdown=", 16) == 0) {
+    return run_exit_shutdown_child(argv[1] + 16);
+  }
   HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CHECK(SUCCEEDED(hr));
   test_download_target();
@@ -3881,19 +4384,14 @@ int main(void) {
   test_live_webview2_e2e();
   test_ephemeral_comp_ctrl_and_reverse_order();
   test_live_secondary_window_webview_place();
+  test_exit_shutdown_subprocesses();
   printf("win_views_cookie_test: Part 2 done (failed=%d), tearing down COM...\n", g_failed);
-  // Release all static WebView2 ComPtrs BEFORE CoUninitialize() so process exit destructors
-  // never call Release() on COM proxies after COM teardown.
-  for (auto &kv : win_ephemeral_anchors) kv.second.close();
-  win_ephemeral_anchors.clear();
-  win_cookie_queues.clear();
-  kept_cookie_waiters.clear();
-  ephemeral_cookie_waiters.clear();
-  kept_envs.clear();
-  unbridged_env.Reset();
-  env.Reset();
+  // Test-only teardown before CoUninitialize() (standalone quit ends via TerminateProcess).
+  // Subprocess exit checks above intentionally skip mb_views_shutdown() to verify loader-lock safety.
+  test_shutdown_temp_ctrl();
   CoUninitialize();
   if (g_failed) return 1;
   printf("win_views_cookie_test: ok\n");
   return 0;
 }
+#endif
