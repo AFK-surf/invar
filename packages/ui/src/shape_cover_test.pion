@@ -1,0 +1,678 @@
+import "paint"
+
+/// The part of each pixel `outlines` cover, read off skia's mask of them eight times as large.
+fn shape_cover_true(
+  outlines : Array[(Array[Double], Bool)],
+  fill : Bool,
+  hw : Double,
+  even_odd : Bool,
+  side : Double,
+  sc : Double,
+) -> (Int, Array[Int]) {
+  let fine = shape_rasterize_pure(outlines, fill, hw, even_odd, 0.0, 0.0, side, side, sc * 8.0, 0, 0)
+  guard fine is Some((fw, fh, f)) else { abort("a mask") }
+  let w = (side * sc + 2.0).ceil().to_int()
+  let out : Array[Int] = []
+  for y in 0..<w {
+    for x in 0..<w {
+      let mut sum = 0
+      for j in 0..<8 {
+        for i in 0..<8 {
+          let (px, py) = (8 * (x - 1) + 1 + i, 8 * (y - 1) + 1 + j)
+          if px >= 0 && py >= 0 && px < fw && py < fh {
+            sum += f[py * fw + px].to_int()
+          }
+        }
+      }
+      out.push(sum / 64)
+    }
+  }
+  (w, out)
+}
+
+/// How far the mask of `outlines` is from what they cover: the most, and the mean over the pixels of their edge.
+fn shape_cover_off(
+  outlines : Array[(Array[Double], Bool)],
+  fill : Bool,
+  hw : Double,
+  even_odd : Bool,
+  side : Double,
+  sc : Double,
+) -> (Int, Double) {
+  let (w, truth) = shape_cover_true(outlines, fill, hw, even_odd, side, sc)
+  guard shape_rasterize_pure(outlines, fill, hw, even_odd, 0.0, 0.0, side, side, sc, 0, 0) is Some((tw, th, a)) else { abort("a mask") }
+  debug_assert(tw == w && th == w, "the same size")
+  let mut most = 0
+  let mut sum = 0
+  let mut n = 0
+  for i in 0..<(w * w) {
+    let d = truth[i] - a[i].to_int()
+    let d = if d < 0 { -d } else { d }
+    // (the truth of the mask's own rim is half outside what it was read off)
+    let inside = i % w > 0 && i % w < w - 2 && i / w > 0 && i / w < w - 2
+    if inside && d > most { most = d }
+    if truth[i] > 0 && truth[i] < 255 {
+      sum += d
+      n += 1
+    }
+  }
+  (most, if n == 0 { 0.0 } else { sum.to_double() / n.to_double() })
+}
+
+fn shape_cover_ring(cx : Double, cy : Double, r : Double, n : Int) -> Array[Double] {
+  let out : Array[Double] = []
+  for i in 0..<n {
+    let a = 6.283185307179586 * i.to_double() / n.to_double()
+    out.push(cx + r * a.cos())
+    out.push(cy + r * a.sin())
+  }
+  out
+}
+
+test "shape cover: lines, turns, dots and what two lines leave between them" {
+  let cases : Array[(String, Array[(Array[Double], Bool)], Double, Int)] = [
+    ("a slanted line", [([2.3, 3.1, 13.2, 11.7], false)], 0.75, 14),
+    ("a hairline", [([2.3, 3.1, 13.2, 11.7], false)], 0.2, 24),
+    ("a level line on the grid", [([2.0, 4.0, 14.0, 4.0], false)], 0.5, 14),
+    ("a ring", [(shape_cover_ring(8.0, 8.0, 5.3, 48), true)], 0.75, 14),
+    ("a ring and a line in it that touches", [(shape_cover_ring(8.0, 8.0, 5.3, 48), true), ([5.5, 4.35, 10.5, 4.35], false)], 0.75, 24),
+    ("a corner", [([3.0, 12.0, 3.0, 4.0, 12.0, 4.0], false)], 0.75, 14),
+    ("a sharp corner", [([3.0, 13.0, 8.0, 3.0, 13.0, 13.0], false)], 0.75, 14),
+    // (a ring whose hole its own line fills is a disc, no dot with a grey middle)
+    ("a dot drawn as a ring", [(shape_cover_ring(5.5, 5.5, 0.5, 36), true)], 0.5, 14),
+    ("a dot of one point", [([5.5, 5.5], false)], 1.0, 14),
+    // (two lines side by side, touching: no seam)
+    ("two lines touching", [([2.0, 5.5, 14.0, 5.5], false), ([2.0, 7.0, 14.0, 7.0], false)], 0.75, 14),
+    ("an end against a line", [([2.0, 9.25, 14.0, 9.25], false), ([8.0, 2.0, 8.0, 7.75], false)], 0.75, 14),
+  ]
+  for c in cases {
+    let (name, outlines, hw, least) = c
+    for sc in [1.0, 2.0, 3.0] {
+      let (most, mean) = shape_cover_off(outlines, false, hw, false, 16.0, sc)
+      debug_assert(most <= least, "\{name} at \{sc}: \{most} off")
+      debug_assert(mean < 10.0, "\{name} at \{sc}: \{mean} off in the mean")
+    }
+  }
+}
+
+test "shape cover: fills, holes and outlines that lie on each other" {
+  let square = [2.25, 2.25, 13.5, 2.25, 13.5, 13.5, 2.25, 13.5]
+  let half = [2.25, 2.25, 8.4, 2.25, 8.4, 13.5, 2.25, 13.5]
+  let other = [8.4, 2.25, 13.5, 2.25, 13.5, 13.5, 8.4, 13.5]
+  let back = [8.4, 13.5, 13.5, 13.5, 13.5, 2.25, 8.4, 2.25]
+  let cases : Array[(String, Array[(Array[Double], Bool)], Bool)] = [
+    ("a slanted plate", [([3.1, 2.2, 13.7, 5.3, 11.2, 13.4, 2.4, 10.1], true)], false),
+    ("a plate with a hole", [(square, true), (shape_cover_ring(8.0, 8.0, 3.2, 40), true)], true),
+    ("a hole at the plate's edge", [(square, true), (shape_cover_ring(5.3, 8.0, 3.2, 40), true)], true),
+    // (what is cut lies on the plate's own side: nothing is left there, no line either)
+    ("a half cut off", [(square, true), (half, true)], true),
+    ("two halves", [(half, true), (other, true)], false),
+    ("two halves drawn opposite ways", [(half, true), (back, true)], false),
+    ("two plates over each other", [(square, true), (shape_cover_ring(12.0, 12.0, 3.0, 40), true)], false),
+    ("a star, each part once", [([8.0, 1.5, 11.9, 13.4, 1.8, 6.1, 14.2, 6.1, 4.1, 13.4], true)], true),
+  ]
+  for c in cases {
+    let (name, outlines, even_odd) = c
+    for sc in [1.0, 2.0, 3.0] {
+      let (most, mean) = shape_cover_off(outlines, true, 0.0, even_odd, 16.0, sc)
+      debug_assert(most <= 28, "\{name} at \{sc}: \{most} off")
+      debug_assert(mean < 9.0, "\{name} at \{sc}: \{mean} off in the mean")
+    }
+  }
+}
+
+test "shape cover: a plate flatter than a pixel, and one whose sides cross in the row they turn in, keep what they cover" {
+  let cases : Array[(String, Array[Double])] = [
+    ("flat", [0.0, 0.0, 10.0, 0.95, 0.0, 0.95, 10.0, 0.0]),
+    ("flat in the middle", [1.0, 7.05, 15.0, 7.95, 1.0, 7.95, 15.0, 7.05]),
+    ("a fold", [15.75, 11.5, 13.0, 2.25, 5.75, 4.25, 1.25, 12.75, 0.0, 12.75, 4.0, 12.5, 6.25, 4.5]),
+  ]
+  for c in cases {
+    for even_odd in [false, true] {
+      for sc in [1.0, 2.0, 3.0] {
+        let (most, _) = shape_cover_off([(c.1, true)], true, 0.0, even_odd, 16.0, sc)
+        debug_assert(most <= 36, "\{c.0} at \{sc}: \{most} off")
+      }
+    }
+  }
+}
+
+test "shape cover: a crowded outline costs what its crossings do, and a large or a fine one is skia's" {
+  let wave = fn(n : Int, w : Double, h : Double) -> Array[(Array[Double], Bool)] {
+    let out = [w, h, 0.0, h]
+    let mut seed = 7
+    for i in 0..<n {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff
+      out.push(w * i.to_double() / (n - 1).to_double())
+      out.push(h * (seed % 1000).to_double() / 1000.0)
+    }
+    [(out, true)]
+  }
+  let (most, _) = shape_cover_off(wave(40, 16.0, 16.0), true, 0.0, false, 16.0, 3.0)
+  debug_assert(most <= 60, "\{most} off")
+  let fits = fn(n : Int, fill : Bool, r : Double, w : Double, h : Double) -> Bool { shape_cover_fits(wave(n, 16.0, 16.0), fill, r, 0.0, 3.0, w, h) }
+  debug_assert(fits(40, true, 0.0, 48.0, 48.0) && !fits(200, true, 0.0, 48.0, 48.0), "a crowded plate")
+  debug_assert(fits(200, false, 0.5, 48.0, 48.0) && !fits(200, false, 0.49, 48.0, 48.0), "a fine line")
+  debug_assert(!fits(3, true, 0.0, 300.0, 20.0) && !fits(3, false, 3.0, 20.0, 300.0), "a large one")
+}
+
+test "shape cover: a level side is where it is, wherever an outline starts and whatever passes beside it" {
+  // (the outlines of a plate whose foot is at `y`, a pixel its foot goes through, and how much of that pixel's width is in it)
+  let plates : Array[(String, (Double) -> Array[Array[Double]], Int, Double)] = [
+    ("a plate", fn(y) { [[2.0, 2.0, 12.0, 2.0, 12.0, y, 2.0, y]] }, 6, 1.0),
+    ("one whose last point is its first again", fn(y) { [[2.0, y, 2.0, 2.0, 12.0, 2.0, 12.0, y, 2.0, y]] }, 6, 1.0),
+    ("one that starts in the middle of its foot", fn(y) { [[7.5, y, 2.0, y, 2.0, 2.0, 12.0, 2.0, 12.0, y, 7.5, y]] }, 6, 1.0),
+    ("one with small pieces where it closes", fn(y) { [[2.0, y - 0.2, 2.0, y - 0.4, 2.0, 2.0, 12.0, 2.0, 12.0, y, 2.2, y, 2.1, y - 0.1]] }, 6, 1.0),
+    ("two side by side", fn(y) { [[2.0, 2.0, 7.4, 2.0, 7.4, y, 2.0, y], [7.4, 2.0, 12.0, 2.0, 12.0, y, 7.4, y]] }, 6, 1.0),
+    ("one narrower than a pixel", fn(y) { [[2.0, 2.0, 2.9, 2.0, 2.9, y, 2.0, y]] }, 3, 0.9),
+  ]
+  for plate in plates {
+    let (name, made, x, wide) = plate
+    // (each a 32nd of a pixel lower: at the nearest of 16 lines two and two of them would be the same)
+    for i in 0..<16 {
+      let y = 8.0 + (i.to_double() + 0.5) / 32.0
+      let outlines : Array[(Array[Double], Bool)] = []
+      for o in made(y) {
+        outlines.push((o, true))
+      }
+      guard shape_rasterize_pure(outlines, true, 0.0, false, 0.0, 0.0, 16.0, 16.0, 1.0, 0, 0) is Some((tw, _, a)) else { abort("a mask") }
+      let covered = ((y - 8.0) * wide * 255.0 + 0.5).to_int()
+      let foot = a[9 * tw + x].to_int()
+      debug_assert(foot == covered, "\{name}, \{y}: \{foot}, not \{covered}")
+    }
+  }
+}
+
+/// The mask of `outlines` at one pixel a point, in a box of 16.
+fn shape_cover_mask(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double) -> FixedArray[Byte] {
+  guard shape_rasterize_pure(outlines, fill, hw, false, 0.0, 0.0, 16.0, 16.0, 1.0, 0, 0) is Some((_, _, a)) else { abort("a mask") }
+  a
+}
+
+test "shape cover: what lines cover together is the same in whatever order they are drawn, and what is left between them is left" {
+  let line = fn(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> (Array[Double], Bool) { ([x0, y0, x1, y1], false) }
+  // (lines whose pens, 1 wide, leave of the pixel at (4, 4) what is said)
+  let cases : Array[(String, Array[(Array[Double], Bool)], Double)] = [
+    ("two sides and one across", [line(4.0, 1.0, 4.0, 8.0), line(5.0, 1.0, 5.0, 8.0), line(1.0, 4.0, 8.0, 4.0)], 0.0),
+    ("a corner", [line(3.75, 1.0, 3.75, 8.0), line(1.0, 3.75, 8.0, 3.75)], 0.5625),
+    ("three sides", [line(3.75, 1.0, 3.75, 8.0), line(5.25, 1.0, 5.25, 8.0), line(1.0, 3.75, 8.0, 3.75)], 0.375),
+    ("four sides", [line(3.75, 1.0, 3.75, 8.0), line(5.25, 1.0, 5.25, 8.0), line(1.0, 3.75, 8.0, 3.75), line(1.0, 5.25, 8.0, 5.25)], 0.25),
+    ("one line twice", [line(3.75, 1.0, 3.75, 8.0), line(3.75, 0.5, 3.75, 9.0)], 0.75),
+  ]
+  for c in cases {
+    let (name, lines, left) = c
+    let n = lines.length()
+    let mut was : Option[FixedArray[Byte]] = Option::None
+    // (each of them first, and round from there both ways)
+    for first in 0..<n {
+      for step in [1, n - 1] {
+        let outlines : Array[(Array[Double], Bool)] = []
+        for i in 0..<n {
+          outlines.push(lines[(first + i * step) % n])
+        }
+        let a = shape_cover_mask(outlines, false, 0.5)
+        let got = a[5 * 18 + 5].to_int()
+        let want = ((1.0 - left) * 255.0 + 0.5).to_int()
+        debug_assert(got == want, "\{name}, from \{first} by \{step}: \{got}, not \{want}")
+        match was {
+          Some(b) => {
+            for i in 0..<a.length() {
+              debug_assert(a[i] == b[i], "\{name}, from \{first} by \{step}: pixel \{i} is \{a[i].to_int()}, was \{b[i].to_int()}")
+            }
+          }
+          Option::None => was = Some(a)
+        }
+      }
+    }
+  }
+}
+
+/// What the mask of `outlines`, their pen `pen` wide, adds up to, in pixels, and what its row 17 does, (`qx`, `qy`)
+/// quarters of a pixel on.
+fn shape_cover_weight(outlines : Array[(Array[Double], Bool)], pen : Double, qx : Int, qy : Int) -> (Double, Double) {
+  guard shape_rasterize_pure(outlines, false, pen * 0.5, false, 0.0, 0.0, 32.0, 32.0, 1.0, qx, qy) is Some((tw, _, m)) else { abort("a mask") }
+  let mut row = 0
+  let mut all = 0
+  for i in 0..<m.length() {
+    if i / tw == 17 { row += m[i].to_int() }
+    all += m[i].to_int()
+  }
+  (all.to_double() / 255.0, row.to_double() / 255.0)
+}
+
+test "shape cover: a line is as heavy wherever on a pixel it stands and whatever way it lies, its ends and a dot too" {
+  for pen in [1.0, 1.5, 2.0, 3.0] {
+    for long in [24.0, 4.0, 1.0, 0.0] {
+      let area = pen * long + 3.141592653589793 * pen * pen * 0.25
+      for turn in [0.0, 7.0, 15.0, 30.0, 45.0, 60.0, -45.0, -20.0] {
+        let a = turn * 3.141592653589793 / 180.0
+        let (dx, dy) = (long * 0.5 * a.sin(), long * 0.5 * a.cos())
+        let line = [([16.0 - dx, 16.0 - dy, 16.0 + dx, 16.0 + dy], false)]
+        for q in 0..<16 {
+          let (all, row) = shape_cover_weight(line, pen, q % 4, q / 4)
+          let name = "\{pen} wide, \{long} long, \{turn} degrees off upright, \{q % 4} and \{q / 4} quarters on"
+          debug_assert((all - area).abs() < 0.025 * area, "\{name}: \{all} pixels, not \{area}")
+          if long > 20.0 {
+            debug_assert((row - pen / a.cos()).abs() < 0.01, "\{name}: \{row} pixels a row, not \{pen / a.cos()}")
+          }
+        }
+      }
+    }
+  }
+}
+
+test "shape cover: small closed outlines are what they are, wherever they start and whichever way round" {
+  let star = fn(r : Double) -> Array[Double] {
+    let out : Array[Double] = []
+    for i in 0..<5 {
+      let a = 0.3 + 2.5132741228718345 * i.to_double()
+      out.push(9.1 + r * a.cos())
+      out.push(9.2 + r * a.sin())
+    }
+    out
+  }
+  let half = fn(r : Double) -> Array[Double] {
+    let out : Array[Double] = []
+    for v in shape_cover_ring(9.1, 9.2, 1.2 * r, 40) {
+      if out.length() < 42 { out.push(v) }
+    }
+    out
+  }
+  let arc = fn(r : Double) -> Array[Double] {
+    let out = half(r)
+    for i in 1..<20 {
+      out.push(out[2 * (20 - i)])
+      out.push(out[2 * (20 - i) + 1])
+    }
+    out
+  }
+  let oval = fn(r : Double) -> Array[Double] {
+    let out = shape_cover_ring(0.0, 0.0, 1.0, 40)
+    for i in 0..<40 {
+      out[2 * i] = 9.1 + 1.5 * r * out[2 * i]
+      out[2 * i + 1] = 9.2 + 1.2 * r * out[2 * i + 1]
+    }
+    out
+  }
+  let nose = fn(r : Double) -> Array[Double] {
+    let out = shape_cover_ring(9.1, 9.2, 1.33 * r, 40)
+    out[10] = 9.1 + 1.6 * (out[10] - 9.1)
+    out[11] = 9.2 + 1.6 * (out[11] - 9.2)
+    out
+  }
+  let shapes = fn(r : Double) -> Array[(String, Array[Double], Bool, Int)] {
+    let w = 0.9 * r
+    [
+      ("a ring in its pen", shape_cover_ring(9.1, 9.2, 0.4 * r, 32), true, 5),
+      ("a ring as large as its pen", shape_cover_ring(9.1, 9.2, r, 32), true, 5),
+      ("a ring a third larger", shape_cover_ring(9.1, 9.2, 1.33 * r, 48), true, 5),
+      ("a triangle", [9.1, 9.2 - w, 9.1 + w, 9.2 + w, 9.1 - w, 9.2 + 0.7 * w], true, 14),
+      ("a plate from the middle of a side", [9.1, 9.2 - w, 9.1 + w, 9.2 - w, 9.1 + w, 9.2 + w, 9.1 - w, 9.2 + w, 9.1 - w, 9.2 - w], true, 20),
+      ("a flat plate", [9.1 - 2.2 * r, 9.0, 9.1 + 2.2 * r, 9.0, 9.1 + 2.2 * r, 9.5, 9.1 - 2.2 * r, 9.5], true, 14),
+      ("a star drawn in one line", star(r), true, 22),
+      ("a bean", [9.1 - w, 9.2 - 0.8 * w, 9.1, 9.2, 9.1 + w, 9.2 - 0.8 * w, 9.1 + 0.6 * w, 9.2 + w, 9.1 - 0.6 * w, 9.2 + w], true, 14),
+      ("two lines that meet", [9.1 - w, 9.2 - w, 9.1 + 0.2 * w, 9.2 + w, 9.1 + w, 9.2 - w], false, 14),
+      ("a turn of 100 degrees", [3.1, 9.2, 9.1, 9.2, 10.14, 3.29], false, 14),
+      ("a turn of 140 degrees", [3.1, 9.2, 9.1, 9.2, 4.5, 5.34], false, 14),
+      ("half a ring", half(r), false, 14),
+      ("half a ring there and back", arc(r), true, 14),
+      ("a ring with a nose", nose(r), true, 24),
+      ("an oval", oval(r), true, 28),
+    ]
+  }
+  for r in [0.5, 0.75, 1.5, 3.0] {
+    for one in shapes(r) {
+      let (name, pts, closed, least) = one
+      let back : Array[Double] = []
+      let m = pts.length() / 2
+      for i in 0..<m {
+        back.push(pts[2 * (m - 1 - i)])
+        back.push(pts[2 * (m - 1 - i) + 1])
+      }
+      // (a line beside it: from which side it is told matters where another tells the same pixel)
+      let beside = ([9.1 + 3.6 * r, 2.0, 9.1 + 3.6 * r, 16.0], false)
+      let (a, _) = shape_cover_off([(pts, closed)], false, r, false, 20.0, 1.0)
+      let (b, _) = shape_cover_off([(back, closed)], false, r, false, 20.0, 1.0)
+      let (c, _) = shape_cover_off([(pts, closed), beside], false, r, false, 20.0, 1.0)
+      debug_assert(a <= least && b <= least && c <= least, "\{name}, \{r} to a side: \{a} off, \{b} the other way round, \{c} beside a line")
+    }
+  }
+}
+
+test "shape cover: turns, rings and curves are as heavy wherever on a pixel they stand" {
+  let wave : Array[Double] = []
+  for i in 0..<49 {
+    wave.push(4.0 + 0.5 * i.to_double())
+    wave.push(16.0 + 5.0 * (i.to_double() * 0.26).sin())
+  }
+  let star : Array[Double] = []
+  for i in 0..<10 {
+    let (a, r) = (0.3 + 0.6283185307179586 * i.to_double(), if i % 2 == 0 { 12.0 } else { 5.0 })
+    star.push(16.0 + r * a.cos())
+    star.push(16.0 + r * a.sin())
+  }
+  let cases : Array[(String, (Array[Double], Bool))] = [
+    ("a dot drawn as a ring", (shape_cover_ring(16.0, 16.0, 0.25, 48), true)),
+    ("a dot with a grain of a hole", (shape_cover_ring(16.0, 16.0, 0.8, 48), true)),
+    ("a small ring", (shape_cover_ring(16.0, 16.0, 2.0, 24), true)),
+    ("a ring", (shape_cover_ring(16.0, 16.0, 5.3, 48), true)),
+    ("a large ring", (shape_cover_ring(16.0, 16.0, 12.0, 96), true)),
+    ("a square", ([6.0, 6.0, 26.0, 6.0, 26.0, 26.0, 6.0, 26.0], true)),
+    ("a square on its corner", ([16.0, 6.0, 26.0, 16.0, 16.0, 26.0, 6.0, 16.0], true)),
+    ("a star", (star, true)),
+    ("a wave", (wave, false)),
+    ("a corner", ([6.0, 26.0, 6.0, 6.0, 26.0, 6.0], false)),
+    ("a sharp corner", ([6.0, 26.0, 16.0, 6.0, 26.0, 26.0], false)),
+  ]
+  for c in cases {
+    for pen in [1.0, 1.5, 3.0] {
+      let (_, truth) = shape_cover_true([c.1], false, pen * 0.5, false, 32.0, 1.0)
+      let mut t = 0
+      for v in truth { t += v }
+      let area = t.to_double() / 255.0
+      for q in 0..<16 {
+        let (all, _) = shape_cover_weight([c.1], pen, q % 4, q / 4)
+        debug_assert((all - area).abs() < 0.02 * area + 0.05, "\{c.0}, \{pen} wide, \{q % 4} and \{q / 4} quarters on: \{all} pixels, not \{area}")
+      }
+    }
+  }
+}
+
+test "shape cover: a closed outline told its first point again, and one drawn the other way, is the same" {
+  let cases : Array[(String, Array[Double])] = [
+    // (one told line by line, one told as a circle)
+    ("a ring", shape_cover_ring(8.0, 8.0, 5.3, 24)),
+    ("a smaller ring", shape_cover_ring(8.0, 8.0, 2.3, 24)),
+    ("a square", [3.5, 3.5, 12.5, 3.5, 12.5, 12.5, 3.5, 12.5]),
+    ("two lines close by", [14.0, 14.0, 7.5, 11.5, 10.5, 10.5]),
+  ]
+  for c in cases {
+    let (name, pts) = c
+    let n = pts.length() / 2
+    let again = pts.copy()
+    again.push(pts[0])
+    again.push(pts[1])
+    let twice = again.copy()
+    twice.push(pts[0])
+    twice.push(pts[1] - 0.01)
+    let near = pts.copy()
+    near.push(pts[0] + 1.0e-13)
+    near.push(pts[1] - 0.01)
+    let round : Array[Double] = []
+    for i in 0..<n {
+      round.push(pts[2 * (n - 1 - i)])
+      round.push(pts[2 * (n - 1 - i) + 1])
+    }
+    // (a ring from another of its points, and gone round twice)
+    let on : Array[Double] = []
+    let laps : Array[Double] = []
+    for i in 0..<n {
+      let k = (i + 5) % n
+      on.push(pts[2 * k])
+      on.push(pts[2 * k + 1])
+    }
+    for v in pts { laps.push(v) }
+    for v in pts { laps.push(v) }
+    let ring = name.contains("ring")
+    for hw in [0.5, 0.75, 1.5] {
+      let one = shape_cover_mask([(pts, true)], false, hw)
+      for other in [("its first point again", again), ("its first point again and one beside it", twice), ("a point beside its first", near), ("the other way", round), ("from another point", if ring { on } else { pts }), ("gone round twice", if ring { laps } else { pts })] {
+        let b = shape_cover_mask([(other.1, true)], false, hw)
+        for i in 0..<one.length() {
+          debug_assert(one[i] == b[i], "\{name}, \{hw}, \{other.0}: pixel \{i} is \{b[i].to_int()}, was \{one[i].to_int()}")
+        }
+      }
+    }
+  }
+}
+
+test "shape cover: a line there and back is the line" {
+  for i in 0..<24 {
+    let a = 0.13 + i.to_double() * 0.2617993877991494
+    let (x, y) = (16.3 + 9.0 * a.cos(), 16.1 + 9.0 * a.sin())
+    for pen in [1.0, 1.5, 3.0] {
+      let one = shape_cover_mask([([16.3, 16.1, x, y], false)], false, pen * 0.5)
+      let two = shape_cover_mask([([16.3, 16.1, x, y], true)], false, pen * 0.5)
+      for k in 0..<one.length() {
+        debug_assert(one[k] == two[k], "\{i}, \{pen} wide: pixel \{k} is \{two[k].to_int()}, was \{one[k].to_int()}")
+      }
+    }
+  }
+}
+
+test "shape cover: a line drawn out to its end grows by as much with every step" {
+  for pen in [1.0, 1.5, 3.0] {
+    for turn in [0.0, 20.0, 45.0, 90.0] {
+      let a = turn * 3.141592653589793 / 180.0
+      let mut was = 0.0
+      for k in 0..<33 {
+        let long = 6.0 + k.to_double() / 16.0
+        let (all, _) = shape_cover_weight([([10.3, 10.6, 10.3 + long * a.cos(), 10.6 + long * a.sin()], false)], pen, 0, 0)
+        if k > 0 {
+          debug_assert(((all - was) * 16.0 / pen - 1.0).abs() < 0.3, "\{pen} wide, \{turn} degrees, step \{k}: \{(all - was) * 16.0 / pen} of a step")
+        }
+        was = all
+      }
+    }
+  }
+}
+
+test "shape cover: the room kept from one mask to the next leaves nothing of the one before" {
+  let one = [([2.0, 3.0, 12.0, 11.0], false), ([12.0, 3.0, 2.0, 11.0], false)]
+  for size in [40, 16, 30, 8, 40] {
+    let mask = fn(kept : Bool) -> FixedArray[Byte] { shape_cover(one, false, 0.75, false, 0.0, 0.0, 1.0, 1.0, 1.0, size, size, kept) }
+    let (a, b) = (mask(true), mask(false))
+    for i in 0..<a.length() {
+      debug_assert(a[i] == b[i], "\{size}: pixel \{i}")
+    }
+  }
+}
+
+test "shape cover: how much of a pixel some lines cover is the same to the last digit, whatever order they are told in" {
+  let mut seed = 20260923L
+  let next = fn() -> Double {
+    seed = (seed * 1103515245L + 12345L) & 0x7FFFFFFFL
+    (seed >> 8).to_int().to_double() / 8388608.0
+  }
+  let (sides, left, cut) : (Array[Int64], Array[Double], Array[Double]) = ([], [], [])
+  let mut told = 0
+  for _ in 0..<200 {
+    let ways : Array[Int64] = []
+    for _ in 0..<(2 + (next() * 6.0).to_int()) {
+      let (a, h) = (next() * 6.283185307179586, next() * 0.9 - 0.45)
+      ways.push(shape_cover_way(a.cos(), a.sin(), h))
+    }
+    let of = fn(from : Int, back : Bool) {
+      let room = ShapeCoverRoom::new()
+      let n = ways.length()
+      for i in 0..<n {
+        room.ways.push(ways[(from + (if back { n - i } else { i })) % n])
+        room.before.push(i - 1)
+      }
+      shape_cover_between(room, n - 1, sides, left, cut)
+    }
+    let one = of(0, false)
+    if one > 0.0 && one < 1.0 { told += 1 }
+    for from in 0..<ways.length() {
+      debug_assert(of(from, false) == one && of(from, true) == one)
+    }
+  }
+  debug_assert(told > 100, "\{told}")
+}
+
+test "shape cover: a crossing of any parts, filled or stroked, is one picture in whatever order they are drawn" {
+  let mut seed = 11
+  let next = fn(most : Double) -> Double {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+    most * (seed / 65536 % 4096).to_double() / 4096.0
+  }
+  for i in 0..<160 {
+    let fill = i % 2 == 1
+    let parts : Array[(Array[Double], Bool)] = []
+    for _ in 0..<(3 + i % 6) {
+      let pts : Array[Double] = []
+      for _ in 0..<(if fill { 6 } else { 4 + 2 * (i % 3) }) {
+        pts.push(1.0 + next(14.0))
+      }
+      parts.push((pts, fill || i % 4 == 0))
+    }
+    if i % 8 == 0 {
+      parts.push((shape_cover_ring(2.0 + next(12.0), 2.0 + next(12.0), 0.2 + next(6.0), 24), true))
+    }
+    let hw = 0.5 + next(1.0)
+    let a = shape_cover_mask(parts, fill, hw)
+    for _ in 0..<4 {
+      for k = parts.length() - 1; k > 0; k = k - 1 {
+        let j = next((k + 1).to_double()).to_int()
+        let part = parts[k]
+        parts[k] = parts[j]
+        parts[j] = part
+      }
+      let b = shape_cover_mask(parts, fill, hw)
+      for p in 0..<a.length() {
+        debug_assert(a[p] == b[p], "scene \{i}, pixel \{p}: \{b[p].to_int()}, was \{a[p].to_int()}")
+      }
+    }
+  }
+}
+
+test "shape cover: a crowd of edges in one row, or of lines over one place, is skia's as a whole" {
+  let plate = fn(x : Double, y : Double, w : Double, h : Double) -> (Array[Double], Bool) { ([x, y, x + w, y, x + w, y + h, x, y + h], true) }
+  // (thin plates over each other in one row: nothing of any may be lost)
+  let thin = fn(n : Int) -> Array[(Array[Double], Bool)] {
+    let out : Array[(Array[Double], Bool)] = []
+    for i in 0..<n { out.push(plate(0.0, i.to_double() / n.to_double(), 8.0, 0.25 / n.to_double())) }
+    out
+  }
+  // (many side by side, one of them a little deeper)
+  let row = fn(n : Int) -> Array[(Array[Double], Bool)] {
+    let out : Array[(Array[Double], Bool)] = []
+    for i in 0..<n { out.push(plate(i.to_double() / 1000.0, 0.0, 0.0005, 0.003)) }
+    out.push(plate(0.0, 0.0, 8.0, 0.005))
+    out
+  }
+  for n in [2, 8, 16] {
+    let few = thin(n)
+    debug_assert(shape_cover_fits(few, true, 0.0, 0.0, 1.0, 16.0, 16.0), "\{n} plates in a row")
+    let got = shape_cover_mask(few, true, 0.0)[18 + 4].to_int()
+    debug_assert(got == 64, "\{n} thin plates cover a quarter: \{got}")
+  }
+  // (one outline forth and back across the mask, a little lower each time; and the same on its side)
+  let forth = fn(n : Int, side : Bool) -> Array[(Array[Double], Bool)] {
+    let pts : Array[Double] = []
+    for i in 0..<n {
+      let (a, b) = (if i % 2 == 0 { 0.0 } else { 16.0 }, 16.0 * i.to_double() / n.to_double())
+      pts.push(if side { b } else { a })
+      pts.push(if side { a } else { b })
+    }
+    [(pts, true)]
+  }
+  for side in [false, true] {
+    debug_assert(shape_cover_fits(forth(17, side), true, 0.0, 0.0, 1.0, 16.0, 16.0), "forth and back 17 times, on its side: \{side}")
+  }
+  let dots : Array[(Array[Double], Bool)] = []
+  for i in 0..<7000 { dots.push(([8.0 + (i % 7).to_double() * 0.1, 8.0], false)) }
+  for c in [("thin plates", thin(128), true), ("plates side by side", row(7000), true), ("forth and back", forth(40, false), true), ("up and down", forth(40, true), true), ("dots on each other", dots, false)] {
+    let (name, outlines, fill) = c
+    debug_assert(!shape_cover_fits(outlines, fill, 0.5, 0.0, 1.0, 16.0, 16.0), name)
+    guard shape_rasterize_subtile_pure(outlines, fill, 0.5, false, 0.0, 0.0, 1.0, 0, 0, 0, 0, 18, 18) is Some(want) else { abort("a mask") }
+    let got = shape_cover_mask(outlines, fill, 0.5)
+    for i in 0..<got.length() {
+      debug_assert(got[i] == want[i], "\{name}: pixel \{i}")
+    }
+  }
+}
+
+test "shape cover: which way a shape is drawn is the same in whatever order its parts come, at the very bound too" {
+  let high = [6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 6.0, 0.2, 0.9, 0.7, 1.0, 1.2]
+  let n = high.length()
+  // Every turn of the list, forth and back
+  let orders : Array[Array[Int]] = []
+  for from in 0..<n {
+    let forth : Array[Int] = []
+    let back : Array[Int] = []
+    for i in 0..<n {
+      forth.push((from + i) % n)
+      back.push((from + n - i) % n)
+    }
+    orders.push(forth)
+    orders.push(back)
+  }
+  for c in [("filled", true, false), ("filled, on its side", true, true), ("stroked", false, false)] {
+    let (name, fill, side) = c
+    // (what the parts of each order come to added up as they come, and a mask whose bound is just that)
+    for sum in orders {
+      let mut all = 0.0
+      for k in sum {
+        all += if fill { 2.0 * high[k] } else { high[k] + 2.5 + 2.5 }
+      }
+      let (w, h) = if fill { (12.0, all / 16.0 - 2.0) } else { (all * 2.5 / 16.0 / 8.0 - 2.0, 6.0) }
+      let mut fits = 0
+      for order in orders {
+        let parts : Array[(Array[Double], Bool)] = []
+        for k in order {
+          let (x, y) = (0.8 * k.to_double(), high[k])
+          parts.push(if !fill { ([x, 0.0, x, y], false) } else if side { ([0.0, x, 0.0, x + 0.4, y, x + 0.4, y, x], true) } else { ([x, 0.0, x + 0.4, 0.0, x + 0.4, y, x, y], true) })
+        }
+        if shape_cover_fits(parts, fill, 0.75, 0.0, 1.0, if side { h } else { w }, if side { w } else { h }) {
+          fits += 1
+        }
+      }
+      debug_assert(fits == 0 || fits == orders.length(), "\{name}, \{w} by \{h}: \{fits} of \{orders.length()} orders by its edges")
+    }
+  }
+}
+
+test "shape cover: a part far off the mask leaves the rest as it is" {
+  for far in [1.0e6, 1.0e12, 1.0e300] {
+    for way in [far, -far] {
+      for c in [(way, 5.0), (5.0, way), (way, way)] {
+        let (x, y) = c
+        let plate : (Array[Double], Bool) = ([2.0, 2.0, 12.5, 2.0, 9.0, 12.5, 2.0, 12.0], true)
+        let line : (Array[Double], Bool) = ([2.0, 3.0, 12.0, 11.0], false)
+        let filled = shape_cover_mask([plate, ([x, y, x + 3.0, y, x + 3.0, y + 3.0, x, y + 3.0], true)], true, 0.0)
+        let stroked = shape_cover_mask([line, ([x, y], false)], false, 0.75)
+        let (a, b) = (shape_cover_mask([plate], true, 0.0), shape_cover_mask([line], false, 0.75))
+        for i in 0..<a.length() {
+          debug_assert(filled[i] == a[i] && stroked[i] == b[i], "(\{x}, \{y}): pixel \{i}")
+        }
+      }
+    }
+  }
+}
+
+test "shape cover: a shape with a point that is nowhere is skia's, as it was" {
+  let none = 0.0 / 0.0
+  for at in [none, 1.0 / 0.0, -1.0 / 0.0] {
+    for pts in [[3.0, 3.0, 3.0, 11.0, at, at, 11.0, 11.0], [3.0, 3.0, 3.0, 11.0, at, 5.0, 11.0, 11.0]] {
+      for fill in [false, true] {
+        debug_assert(!shape_cover_fits([(pts, fill)], fill, 0.75, 3.0, 1.0, 16.0, 16.0), "\{at}, filled: \{fill}")
+      }
+    }
+  }
+}
+
+test "shape cover: a part of a mask is made again where it was cut, whatever its whole would be made by" {
+  let c = shape_content_intern([([0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0], true), ([78.0, 78.0, 90.0, 78.0, 90.0, 90.0, 78.0, 90.0], true)], true, 0.0, false)
+  debug_assert(shape_cover_fits(c.outlines, c.fill, 0.0, 0.0, 1.0, 90.0, 90.0), "the whole is worked out by its edges")
+  let rkey = ShapeRasterKey::{ content_id: c.id, sc_bits: (1.0).to_bits(), px_q: 0, py_q: 0, tile_sx: 70, tile_sy: 70, local: true }
+  let tile = ShapeGlyphTile::{ rkey, content: c, tile_sc: 1.0, sx: 0, sy: 0, sw: 22, sh: 22, uv_key: 0L, snap_key: 0.0 }
+  guard shape_tile_made(tile) is Some((row, x, y, a)) else { abort("a mask") }
+  debug_assert(a[(y + 15) * row + x + 15].to_int() == 255 && a[(y + 4) * row + x + 4].to_int() == 0, "the second plate, not the first")
+}
+
+test "shape cover: past the mask's edges and nothing at all" {
+  let far = [(([-40.0, 8.0, 60.0, 8.5]), false)]
+  let (most, _) = shape_cover_off(far, false, 1.5, false, 16.0, 2.0)
+  debug_assert(most <= 28, "a line through and out: \{most}")
+  let (most, _) = shape_cover_off([([-30.0, -30.0, 50.0, -20.0, 8.0, 40.0], true)], true, 0.0, false, 16.0, 2.0)
+  debug_assert(most <= 28, "a plate past every side: \{most}")
+  for fill in [false, true] {
+    guard shape_rasterize_pure([([100.0, 100.0, 120.0, 130.0, 90.0, 140.0], true)], fill, 1.0, false, 0.0, 0.0, 16.0, 16.0, 1.0, 0, 0) is Some((_, _, a)) else {
+      abort("a mask")
+    }
+    for b in a {
+      debug_assert(b.to_int() == 0, "nothing of what is elsewhere")
+    }
+  }
+}

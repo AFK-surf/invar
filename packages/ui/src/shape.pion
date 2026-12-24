@@ -1051,7 +1051,34 @@ fn shape_rasterize_subtile_pure(
 }
 
 ///|
-/// Pure CPU rasterisation of a shape layer via `skia` (Round cap / Round join for strokes, Winding or EvenOdd for fills).
+/// The mask of a whole shape, `tw` by `th`: a small one's by its edges (`shape_cover_fits`), any other via `skia`. `kept`:
+/// worked out in the room kept from one mask to the next, on the thread that draws alone.
+fn shape_rasterize_whole(
+  outlines : Array[(Array[Double], Bool)],
+  fill : Bool,
+  hw : Double,
+  even_odd : Bool,
+  bx0 : Double,
+  by0 : Double,
+  bw : Double,
+  bh : Double,
+  sc : Double,
+  px_q : Int,
+  py_q : Int,
+  tw : Int,
+  th : Int,
+  kept : Bool,
+) -> Option[FixedArray[Byte]] {
+  if shape_cover_fits(outlines, fill, hw * sc, by0, sc, bw * sc, bh * sc) {
+    let (ox, oy) = (px_q.to_double() * 0.25 + 1.0, py_q.to_double() * 0.25 + 1.0)
+    return Some(shape_cover(outlines, fill, hw * sc, even_odd, bx0, by0, sc, ox, oy, tw, th, kept))
+  }
+  shape_rasterize_subtile_pure(outlines, fill, hw, even_odd, bx0, by0, sc, px_q, py_q, 0, 0, tw, th)
+}
+
+///|
+/// Pure CPU rasterisation of a whole shape layer (`shape_rasterize_whole`; Round cap / Round join for strokes, Winding or
+/// EvenOdd for fills).
 /// Returns `(tw, th, cover_a8)`. Safe to call from `ui::Worker` for cold-start prewarming.
 pub fn shape_rasterize_pure(
   outlines : Array[(Array[Double], Bool)],
@@ -1076,7 +1103,7 @@ pub fn shape_rasterize_pure(
   if tw <= 0 || th <= 0 {
     return Option::None
   }
-  match shape_rasterize_subtile_pure(outlines, fill, hw, even_odd, bx0, by0, sc, px_q, py_q, 0, 0, tw, th) {
+  match shape_rasterize_whole(outlines, fill, hw, even_odd, bx0, by0, bx1 - bx0, by1 - by0, sc, px_q, py_q, tw, th, false) {
     Some(data) => Some((tw, th, data))
     Option::None => Option::None
   }
@@ -1219,20 +1246,21 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
   } else {
     Option::None
   }
-  let cover = match shape_rasterize_subtile_pure(
+  let cover = match shape_rasterize_whole(
     content.outlines,
     content.fill,
     content.hw,
     content.even_odd,
     content.origin_x,
     content.origin_y,
+    content.bw,
+    content.bh,
     sc,
     px_q,
     py_q,
-    0,
-    0,
     tw,
     th,
+    true,
   ) {
     Some(v) => v
     Option::None => return Option::None
@@ -3300,6 +3328,27 @@ fn shape_tile_at_uv(u : Double, v : Double, tiw : Int, tih : Int) -> Option[Shap
 }
 
 ///|
+/// The mask `tile` was cut from, made again as it was made: how long a row of it is, where in it the tile starts, its bytes.
+fn shape_tile_made(tile : ShapeGlyphTile) -> Option[(Int, Int, Int, FixedArray[Byte])] {
+  let (c, k, sc) = (tile.content, tile.rkey, tile.tile_sc)
+  // (a part of one has skia's, whatever the whole is made by: shape_subtile_raster_get)
+  if !k.local && k.tile_sx == 0 && k.tile_sy == 0 {
+    if shape_cover_fits(c.outlines, c.fill, c.hw * sc, c.origin_y, sc, c.bw * sc, c.bh * sc) {
+      let tw = (c.bw * sc + 2.0 + k.px_q.to_double() * 0.25).ceil().to_int()
+      let th = (c.bh * sc + 2.0 + k.py_q.to_double() * 0.25).ceil().to_int()
+      return match shape_rasterize_whole(c.outlines, c.fill, c.hw, c.even_odd, c.origin_x, c.origin_y, c.bw, c.bh, sc, k.px_q, k.py_q, tw, th, false) {
+        Some(data) => Some((tw, tile.sx, tile.sy, data))
+        Option::None => Option::None
+      }
+    }
+  }
+  match shape_rasterize_subtile_pure(c.outlines, c.fill, c.hw, c.even_odd, c.origin_x, c.origin_y, sc, k.px_q, k.py_q, k.tile_sx + tile.sx, k.tile_sy + tile.sy, tile.sw, tile.sh, local=k.local) {
+    Some(data) => Some((tile.sw, 0, 0, data))
+    Option::None => Option::None
+  }
+}
+
+///|
 /// Sample coverage of a `kind 11` atlas tile at logical point `(x, y)` from the L1 raster cache.
 fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, _scale : Double) -> Double {
   let mut px = x
@@ -3341,23 +3390,8 @@ fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, _
         Some(r) => r.cover[(tile.sy + cy) * r.tw + (tile.sx + cx)].to_int().to_double() / 255.0
         Option::None =>
         // L1 was evicted while L2 atlas tile is still live: transiently rasterise this tile (test-only path, never writes L1).
-        match shape_rasterize_subtile_pure(
-          tile.content.outlines,
-          tile.content.fill,
-          tile.content.hw,
-          tile.content.even_odd,
-          tile.content.origin_x,
-          tile.content.origin_y,
-          tile.tile_sc,
-          tile.rkey.px_q,
-          tile.rkey.py_q,
-          tile.rkey.tile_sx + tile.sx,
-          tile.rkey.tile_sy + tile.sy,
-          tile.sw,
-          tile.sh,
-          local=tile.rkey.local,
-        ) {
-          Some(data) => data[cy * tile.sw + cx].to_int().to_double() / 255.0
+        match shape_tile_made(tile) {
+          Some((row, left, top, data)) => data[(top + cy) * row + left + cx].to_int().to_double() / 255.0
           Option::None => 0.0
         }
       }

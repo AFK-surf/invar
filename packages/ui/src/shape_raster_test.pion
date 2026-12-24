@@ -1982,22 +1982,27 @@ fn sr_exact_match(
 
 ///|
 test "shape_raster: keep_shape_cache isolates exact geometry, scales, tile widths, and frame hash" {
-  // 1. 1x same outer 20x16 bounds with differing internal vertical edge (12.1249 vs 12.1251)
-  let step_a = paint::shape_of([([2.0, 2.0, 14.1249, 2.0, 14.1249, 14.0, 22.0, 14.0, 22.0, 18.0, 2.0, 18.0], true)], fill=0x225588FFL)
-  let step_b = paint::shape_of([([2.0, 2.0, 14.1251, 2.0, 14.1251, 14.0, 22.0, 14.0, 22.0, 18.0, 2.0, 18.0], true)], fill=0x225588FFL)
-  let cold_step_a = sr_draw_exact_case(step_a, 1.0, false, 14.5, 9.0)
-  let cold_step_b = sr_draw_exact_case(step_b, 1.0, false, 14.5, 9.0)
-  debug_assert(cold_step_a.2.to_bits() != cold_step_b.2.to_bits(), "cold 1x internal edge must differ")
-  shapes_forget_all()
-  sr_draw_exact_case(step_a, 1.0, true, 14.5, 9.0) |> ignore
-  let ab_step = sr_draw_exact_case(step_b, 1.0, true, 14.5, 9.0)
-  sr_exact_match(ab_step, cold_step_b, "1x internal edge A->B")
-  debug_assert(ab_step.5 == 1 && ab_step.6 == 0, "1x internal edge A->B must rasterize fresh")
-  shapes_forget_all()
-  sr_draw_exact_case(step_b, 1.0, true, 14.5, 9.0) |> ignore
-  let ba_step = sr_draw_exact_case(step_a, 1.0, true, 14.5, 9.0)
-  sr_exact_match(ba_step, cold_step_a, "1x internal edge B->A")
-  debug_assert(ba_step.5 == 1 && ba_step.6 == 0, "1x internal edge B->A must rasterize fresh")
+  // 1. 1x same outer 20x16 bounds with differing internal vertical edge (12.1249 vs 12.1251: another geometry, though a
+  // byte tells the two apart no more, 31.85 and 31.90 of 255 of their pixel; 12.1234 vs 12.1237: 31 and 32)
+  for pair in [(14.1249, 14.1251, 32, 32), (14.1234, 14.1237, 31, 32)] {
+    let (ea, eb, byte_a, byte_b) = pair
+    let step_a = paint::shape_of([([2.0, 2.0, ea, 2.0, ea, 14.0, 22.0, 14.0, 22.0, 18.0, 2.0, 18.0], true)], fill=0x225588FFL)
+    let step_b = paint::shape_of([([2.0, 2.0, eb, 2.0, eb, 14.0, 22.0, 14.0, 22.0, 18.0, 2.0, 18.0], true)], fill=0x225588FFL)
+    let cold_step_a = sr_draw_exact_case(step_a, 1.0, false, 14.5, 9.0)
+    let cold_step_b = sr_draw_exact_case(step_b, 1.0, false, 14.5, 9.0)
+    let (cover_a, cover_b) = ((cold_step_a.2 * 255.0).round().to_int(), (cold_step_b.2 * 255.0).round().to_int())
+    debug_assert(cover_a == byte_a && cover_b == byte_b, "cold 1x internal edge \{ea} and \{eb}: \{cover_a} and \{cover_b}, want \{byte_a} and \{byte_b}")
+    shapes_forget_all()
+    sr_draw_exact_case(step_a, 1.0, true, 14.5, 9.0) |> ignore
+    let ab_step = sr_draw_exact_case(step_b, 1.0, true, 14.5, 9.0)
+    sr_exact_match(ab_step, cold_step_b, "1x internal edge \{ea}->\{eb}")
+    debug_assert(ab_step.5 == 1 && ab_step.6 == 0, "1x internal edge \{ea}->\{eb} must rasterize fresh")
+    shapes_forget_all()
+    sr_draw_exact_case(step_b, 1.0, true, 14.5, 9.0) |> ignore
+    let ba_step = sr_draw_exact_case(step_a, 1.0, true, 14.5, 9.0)
+    sr_exact_match(ba_step, cold_step_a, "1x internal edge \{eb}->\{ea}")
+    debug_assert(ba_step.5 == 1 && ba_step.6 == 0, "1x internal edge \{eb}->\{ea} must rasterize fresh")
+  }
 
   // 2. 1x, 2x, 3x crossings of 64 device-px phase threshold, plus 1x tile width crossing (60 vs 60.0001)
   let cases = [

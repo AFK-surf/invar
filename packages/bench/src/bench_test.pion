@@ -56,6 +56,9 @@ test "bench: flex_deep_20x2k_resize and text and skia and svg" {
 
   let msvg = bench_svg_parse_raster(warmup=1, iters=2)
   debug_assert(msvg.checksum != 0L, "svg checksum non-zero")
+
+  let mss = bench_small_shapes_moving_64(warmup=1, iters=2)
+  debug_assert(mss.checksum != 0L, "small shapes checksum non-zero")
 }
 
 test "bench: scene_encode_2k_and_damage_1 incremental dirty_rects <= 2" {

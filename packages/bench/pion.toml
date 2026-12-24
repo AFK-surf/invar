@@ -13,6 +13,7 @@ svg = { path = "../svg" }
 view = { path = "../view" }
 ui = { path = "../ui" }
 motion = { path = "../motion" }
+paint = { path = "../paint" }
 hostapi = { path = "../hostapi" }
 
 [link.macos]

@@ -1,0 +1,68 @@
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+// ── 9c. small_shapes_moving_64 ─────────────────────────────────────────
+// 64 icons that all move: each a stroke and a filled dot in a box of 24 points at 2 pixels a point, another outline in every
+// frame, so every mask of every frame is made anew. No other bench draws a small shape that is not the one before it.
+
+/// The line and the dot of icon `k` in frame `f`: an arc of 24 points and a loop of 16 about its middle, both from an angle that
+/// goes on by a little. (A dot that is only moved keeps its mask.)
+fn moving_shape(k : Int, f : Int) -> Array[paint::Shape] {
+  let arc : Array[Double] = []
+  // (no icon ever stands as another one stood: a mask is kept by its outline)
+  let from = k.to_double() * 0.38196601 + f.to_double() * 0.05
+  for i in 0..<24 {
+    let a = from + i.to_double() * 0.2
+    arc.push(12.0 + 8.0 * a.cos())
+    arc.push(12.0 + 8.0 * a.sin())
+  }
+  let dot : Array[Double] = []
+  for i in 0..<16 {
+    let a = from + i.to_double() * 0.39269908169872414
+    dot.push(12.0 + 2.0 * a.cos())
+    dot.push(12.0 + 2.0 * a.sin())
+  }
+  [paint::shape_of([(arc, false)], stroke=0x1E222AFFL, width=1.5), paint::shape_of([(dot, true)], fill=0x1E222AFFL)]
+}
+
+pub fn bench_small_shapes_moving_64(warmup~ : Int = 4, iters~ : Int = 30) -> BenchResult {
+  // (each icon has a time of its own, as motions have)
+  let at : Array[signals::Signal[Int]] = []
+  for _ in 0..<64 {
+    at.push(signals::signal(0))
+  }
+  let next = fn(f : Int) {
+    for it in at {
+      it.set(f)
+    }
+  }
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(page : view::View) {
+      page.row(true).wraps(Some(192.0))
+      for k in 0..<64 {
+        page.box(fn(icon : view::View) { icon.size(24.0, 24.0).shapes(fn() { moving_shape(k, at[k].get()) }) })
+      }
+    })
+  }, w=192.0, h=192.0, scale=2.0)
+  t.frame()
+  for i in 0..<warmup {
+    next(i + 1)
+    t.frame(ms=1000.0 / 240.0)
+  }
+  let hw = hw_sampler()
+  let samples : Array[Double] = []
+  for i in 0..<iters {
+    hw.begin()
+    let start = now_ms()
+    next(warmup + i + 1)
+    t.frame(ms=1000.0 / 240.0)
+    samples.push(now_ms() - start)
+    hw.end()
+  }
+  let drawn = t.drawn().length()
+  let checksum = mix_hash(1469598103934665603L, t.frame_hash())
+  t.dispose()
+  summarize_samples("small_shapes_moving_64", samples, checksum, hw.with_counters([counter_int("drawn_nodes", drawn)]))
+}

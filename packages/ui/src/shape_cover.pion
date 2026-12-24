@@ -1,0 +1,1113 @@
+// The cover of one small shape layer as a mask: a stroke by the area its lines' sides cut off a pixel, a fill by the area
+// its edges do. A shape that is another one every frame (a glyph in motion) has its mask made every
+// frame; stroking it into a path and filling that at four by four points a pixel (skia) costs three times as much. It goes
+// over each pixel of the mask, where skia goes along the outline: a large one skia draws the quicker, and does
+// (`shape_cover_fits`).
+
+///|
+/// The longest side, in pixels, of a shape whose mask is worked out here.
+let shape_cover_side : Double = 94.0
+
+///|
+/// How often the outline of one goes over a pixel of it at most, in the mean: a filled one's across a row and down a
+/// column, a stroked one's with its pen.
+let shape_cover_crossed : Double = 16.0
+
+///|
+/// How many edges a filled one may have in a pixel's height, at most.
+let shape_cover_edges : Int = 64
+
+///|
+/// How long a part of an outline is, `px` pixels, in whole 256ths of one: added up, whole numbers come to the same in
+/// whatever order the parts do, and which side of a bound a shape falls on is no matter of the last digit of a sum.
+/// (one longer than any mask counts as that long: it is past every bound by itself)
+fn shape_cover_long(px : Double) -> Int64 {
+  (if px < 65536.0 { px * 256.0 } else { 16777216.0 }).round().to_int64()
+}
+
+///|
+/// Whether the mask of `outlines`, `w` by `h` pixels in all at `sc` a point, the highest of it at `by0`, filled or
+/// stroked `r` pixels to either side, is worked out here: a small one; its pen a pixel wide or more (two finer lines can
+/// lie in one pixel side by side, and each is told as one side that cuts it); not gone over and over (a chart's
+/// area: each line of a row passes every edge there, each pixel under a scribble every line of it); every point of it
+/// somewhere. Said of a whole shape, by its outline alone and not by the order its parts come in, so that all of it is
+/// drawn one way, wherever on a pixel it stands.
+fn shape_cover_fits(outlines : Array[(Array[Double], Bool)], fill : Bool, r : Double, by0 : Double, sc : Double, w : Double, h : Double) -> Bool {
+  if w > shape_cover_side || h > shape_cover_side || (!fill && r < 0.5) {
+    return false
+  }
+  // (0 of all numbers there are, and no number of what is none or has no end)
+  let mut none = 0.0
+  let mut points = 0
+  for o in outlines {
+    points += o.0.length() / 2
+    for v in o.0 {
+      none += v - v
+    }
+  }
+  if none != 0.0 {
+    return false
+  }
+  if !fill {
+    let wide = 2.0 * r + 1.0
+    let mut over = 0L
+    for o in outlines {
+      let pts = o.0
+      let m = pts.length() / 2
+      for k in 0..<m {
+        // (its first point: a dot, or where it closes)
+        let j = if k > 0 { k - 1 } else if o.1 { m - 1 } else { 0 }
+        over += shape_cover_long(((pts[2 * k] - pts[2 * j]).abs() + (pts[2 * k + 1] - pts[2 * j + 1]).abs()) * sc + wide)
+      }
+    }
+    return over.to_double() * wide <= 256.0 * shape_cover_crossed * (w + 2.0) * (h + 2.0)
+  }
+  // (each pixel's height counted from the outline's top: a row of the mask lies over two of them at most)
+  let rows = h.to_int() + 1
+  let held = FixedArray::make(if points > shape_cover_edges { rows } else { 0 }, 0)
+  let mut rise = 0L
+  let mut run = 0L
+  for o in outlines {
+    let pts = o.0
+    let m = pts.length() / 2
+    for k in 0..<m {
+      let j = if k > 0 { k - 1 } else { m - 1 }
+      let y0 = (pts[2 * k + 1] - by0) * sc
+      let y1 = (pts[2 * j + 1] - by0) * sc
+      rise += shape_cover_long((y1 - y0).abs())
+      run += shape_cover_long((pts[2 * k] - pts[2 * j]).abs() * sc)
+      if held.length() > 0 {
+        let (hi, lo) = if y0 < y1 { (y0, y1) } else { (y1, y0) }
+        let from = if hi > 0.0 { hi.floor().to_int() } else { 0 }
+        let to = if lo < rows.to_double() { lo.floor().to_int() } else { rows - 1 }
+        for y in from..<(to + 1) {
+          held[y] += 1
+          if held[y] > shape_cover_edges {
+            return false
+          }
+        }
+      }
+    }
+  }
+  rise.to_double() <= 256.0 * shape_cover_crossed * (h + 2.0) && run.to_double() <= 256.0 * shape_cover_crossed * (w + 2.0)
+}
+
+///|
+/// The mask of `outlines`, `sw` by `sh`, `sc` pixels a point, their point (`bx0`, `by0`) at (`ox`, `oy`) in it: stroked
+/// `r` pixels to either side, round at ends and joins, or filled by `even_odd` or the nonzero rule. An A8 byte a pixel.
+fn shape_cover(
+  outlines : Array[(Array[Double], Bool)],
+  fill : Bool,
+  r : Double,
+  even_odd : Bool,
+  bx0 : Double,
+  by0 : Double,
+  sc : Double,
+  ox : Double,
+  oy : Double,
+  sw : Int,
+  sh : Int,
+  kept : Bool,
+) -> FixedArray[Byte] {
+  if fill {
+    shape_cover_fill(outlines, even_odd, bx0, by0, sc, ox, oy, sw, sh)
+  } else {
+    shape_cover_stroke(outlines, r, bx0, by0, sc, ox, oy, sw, sh, kept)
+  }
+}
+
+///|
+/// Points closer together than this many pixels are one, and one this near the straight line past it is left out: no eye
+/// and no mask tells them apart.
+let shape_cover_near : Double = 0.02
+
+///|
+/// Of a pixel in place of the line that told it: that none has.
+let shape_cover_untold : Int = -1
+
+///|
+/// And that one covers all of it.
+let shape_cover_whole : Int = -2
+
+///|
+/// Room for the working out of one stroked mask. `last`: the last line or ring that told a pixel of itself, of `ways` (where its
+/// side cuts the pixel: shape_cover_way) and `before` (the one that told the same pixel before it), or one of the two
+/// marks above. `points`: the points of the outline at hand, those left out gone.
+struct ShapeCoverRoom {
+  mut last : FixedArray[Int]
+  ways : Array[Int64]
+  before : Array[Int]
+  points : Array[Double]
+}
+
+///|
+fn ShapeCoverRoom::new() -> ShapeCoverRoom {
+  ShapeCoverRoom::{ last: FixedArray::make(0, 0), ways: [], before: [], points: [] }
+}
+
+///|
+/// Kept from one mask to the next: the drawing thread's alone, a worker's mask has its own.
+// invar-process-global: scratch of one mask, filled anew and read out before the call that makes it returns
+let shape_cover_kept : ShapeCoverRoom = ShapeCoverRoom::new()
+
+///|
+/// The room for `n` pixels, none of them told anything.
+fn shape_cover_room(n : Int, kept : Bool) -> ShapeCoverRoom {
+  let room = if kept { shape_cover_kept } else { ShapeCoverRoom::new() }
+  if room.last.length() < n {
+    room.last = FixedArray::make(n, shape_cover_untold)
+  } else {
+    let last = room.last
+    for i in 0..<n {
+      last[i] = shape_cover_untold
+    }
+  }
+  room.ways.clear()
+  room.before.clear()
+  room
+}
+
+///|
+/// The mask of lines `r` to either side of `outlines`, `sw` by `sh` pixels: each pixel told of what reaches it, then read.
+fn shape_cover_stroke(
+  outlines : Array[(Array[Double], Bool)],
+  r : Double,
+  bx0 : Double,
+  by0 : Double,
+  sc : Double,
+  ox : Double,
+  oy : Double,
+  sw : Int,
+  sh : Int,
+  kept : Bool,
+) -> FixedArray[Byte] {
+  let n = sw * sh
+  let out = FixedArray::make(n, 0.to_byte())
+  let room = shape_cover_room(n, kept)
+  let points = room.points
+  for o in outlines {
+    shape_cover_points(points, o.0, o.1, bx0, by0, sc, ox, oy)
+    let m = points.length() / 2
+    if m == 0 {
+      continue
+    }
+    let (cx, cy, radius) = if o.1 { shape_cover_circle(points) } else { (0.0, 0.0, -1.0) }
+    if radius >= 0.0 {
+      shape_cover_round(room, sw, sh, cx, cy, radius, r)
+      continue
+    }
+    // (the way the line comes to where a piece starts: none at a round end)
+    let mut ux = 0.0
+    let mut uy = 0.0
+    if o.1 && m > 1 {
+      ux = points[0] - points[2 * m - 2]
+      uy = points[1] - points[2 * m - 1]
+    }
+    // (a dot: a line from its one point to itself)
+    let pieces = if o.1 || m == 1 { m } else { m - 1 }
+    for k in 0..<pieces {
+      let (px, py) = (points[2 * k], points[2 * k + 1])
+      let j = if k + 1 < m { k + 1 } else { 0 }
+      let (qx, qy) = (points[2 * j], points[2 * j + 1])
+      let (vx, vy) = (qx - px, qy - py)
+      // (and a round end is what a sharp turn has)
+      if shape_cover_sharp(ux, uy, vx, vy) {
+        ux = 0.0
+        uy = 0.0
+      }
+      let stops = m == 1 || (!o.1 && k == pieces - 1)
+      let on = if j + 1 < m { j + 1 } else { 0 }
+      let end = stops || shape_cover_sharp(vx, vy, points[2 * on] - qx, points[2 * on + 1] - qy)
+      shape_cover_line(room, sw, sh, px, py, qx, qy, ux, uy, end, r)
+      ux = vx
+      uy = vy
+    }
+  }
+  let sides : Array[Int64] = []
+  let left : Array[Double] = []
+  let cut : Array[Double] = []
+  let last = room.last
+  for i in 0..<n {
+    let k = last[i]
+    if k == shape_cover_untold {
+      continue
+    }
+    out[i] = if k < 0 {
+      255.to_byte()
+    } else if room.before[k] < 0 {
+      let (nx, ny, h) = shape_cover_side_of(room.ways[k])
+      shape_cover_byte(shape_cover_past(nx.abs(), ny.abs(), h))
+    } else {
+      shape_cover_byte(shape_cover_between(room, k, sides, left, cut))
+    }
+  }
+  out
+}
+
+///|
+/// Whether a line that comes the way (`ux`, `uy`) and goes on (`vx`, `vy`) turns by more than 120 degrees.
+fn shape_cover_sharp(ux : Double, uy : Double, vx : Double, vy : Double) -> Bool {
+  let on = ux * vx + uy * vy
+  on < 0.0 && on * on > 0.25 * (ux * ux + uy * uy) * (vx * vx + vy * vy)
+}
+
+///|
+/// The circle that a closed outline is drawn as: its middle and its radius, or a radius less than nothing where it is none.
+/// All its points and the middles of its pieces lie on one, and it goes round it one way, however often (one that goes
+/// round just three times, or six, comes to the same point each third of its way: its lines are told one by one).
+fn shape_cover_circle(points : Array[Double]) -> (Double, Double, Double) {
+  let m = points.length() / 2
+  let none = (0.0, 0.0, -1.0)
+  if m < 3 {
+    return none
+  }
+  // (as far from three of its points)
+  let (ax, ay) = (points[0], points[1])
+  let (bx, by) = (points[2 * (m / 3)] - ax, points[2 * (m / 3) + 1] - ay)
+  let (dx, dy) = (points[2 * (2 * m / 3)] - ax, points[2 * (2 * m / 3) + 1] - ay)
+  let b = (bx * bx + by * by) * 0.5
+  let d = (dx * dx + dy * dy) * 0.5
+  let apart = bx * dy - by * dx
+  let x = (b * dy - d * by) / apart
+  let y = (d * bx - b * dx) / apart
+  let radius = (x * x + y * y).sqrt()
+  let mut px = points[2 * m - 2] - ax - x
+  let mut py = points[2 * m - 1] - ay - y
+  // (the way the piece to its first point goes round)
+  let way = py * x - px * y
+  for k in 0..<m {
+    let (qx, qy) = (points[2 * k] - ax - x, points[2 * k + 1] - ay - y)
+    let (mx, my) = ((px + qx) * 0.5, (py + qy) * 0.5)
+    // (what is no number is no circle either)
+    if !((px * qy - py * qx) * way > 0.0 &&
+      ((qx * qx + qy * qy).sqrt() - radius).abs() < shape_cover_near &&
+      radius - (mx * mx + my * my).sqrt() < 2.0 * shape_cover_near) {
+      return none
+    }
+    px = qx
+    py = qy
+  }
+  (ax + x, ay + y, radius)
+}
+
+///|
+/// The ring round (`cx`, `cy`), its line `radius` from it and `r` to either side, told to each pixel it reaches: what the
+/// disc it goes out to covers, less the hole it leaves.
+fn shape_cover_round(room : ShapeCoverRoom, sw : Int, sh : Int, cx : Double, cy : Double, radius : Double, r : Double) -> Unit {
+  let outer = radius + r
+  let hole = radius - r
+  let far = outer + shape_cover_corner
+  let near = hole - shape_cover_corner
+  let (most, least) = (far * far, if near > 0.0 { near * near } else { -1.0 })
+  for y in shape_cover_first(cy - outer - 0.5)..<(shape_cover_last(cy + outer + 0.5, sh) + 1) {
+    for x in shape_cover_first(cx - outer - 0.5)..<(shape_cover_last(cx + outer + 0.5, sw) + 1) {
+      let (dx, dy) = (cx - x.to_double() - 0.5, cy - y.to_double() - 0.5)
+      let away2 = dx * dx + dy * dy
+      if away2 < most && away2 > least {
+        let d = away2.sqrt()
+        let mut c = if d <= outer - shape_cover_corner { 1.0 } else { shape_cover_disc(dx, dy, d, outer) }
+        if hole > 0.0 && d < hole + shape_cover_corner {
+          c -= shape_cover_disc(dx, dy, d, hole)
+        }
+        let to = if d < radius { -1.0 } else { 1.0 }
+        shape_cover_tell_much(room, y * sw + x, dx * to, dy * to, c)
+      }
+    }
+  }
+}
+
+///|
+/// How much of a pixel near its edge a disc covers: its radius `r`, its middle (`dx`, `dy`) from the pixel's, `d` away.
+/// The edge of a large one is all but a straight side there, a little further in for its bend.
+fn shape_cover_disc(dx : Double, dy : Double, d : Double, r : Double) -> Double {
+  if r < 3.0 {
+    shape_cover_end(dx, dy, dx, dy, dx, dy, r)
+  } else {
+    shape_cover_past(dx.abs() / d, dy.abs() / d, d - r + 1.0 / (24.0 * r))
+  }
+}
+
+///|
+/// The points of an outline as they stand in the mask, into `out`: none closer to the one before than `shape_cover_near`,
+/// none that near the straight line past it.
+fn shape_cover_points(out : Array[Double], pts : Array[Double], closed : Bool, bx0 : Double, by0 : Double, sc : Double, ox : Double, oy : Double) -> Unit {
+  out.clear()
+  let mut m = pts.length() / 2
+  if m == 0 {
+    return
+  }
+  // (a closed one that comes back to its first point has it once)
+  while closed && m > 1 && ((pts[2 * m - 2] - pts[0]).abs() + (pts[2 * m - 1] - pts[1]).abs()) * sc < shape_cover_near {
+    m -= 1
+  }
+  let mut px = (pts[0] - bx0) * sc + ox
+  let mut py = (pts[1] - by0) * sc + oy
+  let fx = px
+  let fy = py
+  let last = if closed { m } else { m - 1 }
+  out.push(px)
+  out.push(py)
+  // (the point before, not yet kept, and how many there are since the last that was, itself among them)
+  let mut hx = px
+  let mut hy = py
+  let mut held = 0
+  for k in 1..<(last + 1) {
+    let (qx, qy) = if k == m { (fx, fy) } else { ((pts[2 * k] - bx0) * sc + ox, (pts[2 * k + 1] - by0) * sc + oy) }
+    if (qx - hx).abs() + (qy - hy).abs() < shape_cover_near && k < last {
+      continue
+    }
+    if held > 0 {
+      let vx = qx - px
+      let vy = qy - py
+      let wx = hx - px
+      let wy = hy - py
+      let len2 = vx * vx + vy * vy
+      let off = vx * wy - vy * wx
+      let along = vx * wx + vy * wy
+      // (three one after another at most: what each is off adds up)
+      if held > 3 || along <= 0.0 || along >= len2 || off * off > shape_cover_near * shape_cover_near * len2 {
+        out.push(hx)
+        out.push(hy)
+        px = hx
+        py = hy
+        held = 0
+      }
+    }
+    hx = qx
+    hy = qy
+    held += 1
+  }
+  // (a closed one's last point is its first again)
+  if held > 0 && !closed && (hx != px || hy != py) {
+    out.push(hx)
+    out.push(hy)
+  }
+}
+
+///|
+/// `c` of a pixel as its byte. What lies on a half goes up, whatever order it was added up in.
+fn shape_cover_byte(c : Double) -> Byte {
+  (if c >= 1.0 { 255 } else { (c * 255.0 + 0.500001).to_int() }).to_byte()
+}
+
+///|
+/// How much of a pixel lies past a straight cut `h` from its middle, the way across it (`nx`, `ny`; both as they are
+/// without their sign): a corner of it, or a corner and what is beside it, or all but one.
+fn shape_cover_past(nx : Double, ny : Double, h : Double) -> Double {
+  let (a, b) = if nx > ny { (nx, ny) } else { (ny, nx) }
+  let off = h.abs()
+  let deep = (a + b) * 0.5 - off
+  let past = if deep <= 0.0 { 0.0 } else if deep < b { deep * deep / (2.0 * a * b) } else { 0.5 - off / a }
+  if h < 0.0 { 1.0 - past } else { past }
+}
+
+///|
+/// How many parts of a pixel a way is told in.
+let shape_cover_part : Double = 4194304.0
+
+///|
+/// The side of a line that cuts a pixel `h` from its middle, the way (`nx`, `ny`) across, a pixel at most, as one number,
+/// so that sides are put in order as numbers are: the way, as long as two and `h`, so that it is one at the middle too.
+fn shape_cover_way(nx : Double, ny : Double, h : Double) -> Int64 {
+  // (cut off, the same either way of the middle)
+  let long = (h + 2.0) * shape_cover_part
+  ((nx * long).to_int().to_int64() << 32) + (ny * long).to_int().to_int64()
+}
+
+///|
+/// The way across and how far from the middle, of what `shape_cover_way` made one number of.
+fn shape_cover_side_of(way : Int64) -> (Double, Double, Double) {
+  let down = way.to_int()
+  let x = ((way - down.to_int64()) >> 32).to_int().to_double() / shape_cover_part
+  let y = down.to_double() / shape_cover_part
+  let long = (x * x + y * y).sqrt()
+  (x / long, y / long, long - 2.0)
+}
+
+///|
+/// Less than this far into what is left of a pixel, a line takes nothing of it: no byte tells, and what is left has only
+/// so many corners however many lines there are.
+let shape_cover_least : Double = 0.00025
+
+///|
+/// How much of a pixel the lines that tell it of themselves cover together, the last of them `k`: each cuts as much off the
+/// pixel, on its own side, as it covers alone, and what none of them cuts off is left. So two that lie the same way cover it as one,
+/// two that face each other as both, and it is the same in whatever order they come. `left`, `cut`: room for what is
+/// left, its corners in order; `sides`: for the lines.
+fn shape_cover_between(room : ShapeCoverRoom, k : Int, sides : Array[Int64], left : Array[Double], cut : Array[Double]) -> Double {
+  sides.clear()
+  let mut e = k
+  while e >= 0 {
+    sides.push(room.ways[e])
+    e = room.before[e]
+  }
+  // (whether one cuts off too little to tell is by what the others left: one order for them, whatever they came in)
+  sides.sort()
+  left.clear()
+  for v in [-0.5, -0.5, 0.5, -0.5, 0.5, 0.5, -0.5, 0.5] {
+    left.push(v)
+  }
+  for side in sides {
+    let (nx, ny, h) = shape_cover_side_of(side)
+    shape_cover_cut_off(left, cut, nx, ny, h)
+    if left.length() == 0 {
+      return 1.0
+    }
+  }
+  let mut twice = 0.0
+  let m = left.length()
+  let mut px = left[m - 2]
+  let mut py = left[m - 1]
+  for i in 0..<(m / 2) {
+    let (qx, qy) = (left[2 * i], left[2 * i + 1])
+    twice += px * qy - py * qx
+    px = qx
+    py = qy
+  }
+  1.0 - twice.abs() * 0.5
+}
+
+///|
+/// How far from a pixel's middle a straight cut goes that has `c` of the pixel past it: `shape_cover_past` the other way
+/// round.
+fn shape_cover_cut(nx : Double, ny : Double, c : Double) -> Double {
+  let (a, b) = if nx > ny { (nx, ny) } else { (ny, nx) }
+  let off = if c < 0.5 { c } else { 1.0 - c }
+  let deep = if 2.0 * a * off < b { (2.0 * a * b * off).sqrt() } else { a * off + b * 0.5 }
+  let far = (a + b) * 0.5 - deep
+  if c < 0.5 { far } else { -far }
+}
+
+///|
+/// `left` without what of it lies further than `h` the way (`nx`, `ny`).
+fn shape_cover_cut_off(left : Array[Double], cut : Array[Double], nx : Double, ny : Double, h : Double) -> Unit {
+  let m = left.length() / 2
+  let mut most = -1.0
+  for i in 0..<m {
+    let at = left[2 * i] * nx + left[2 * i + 1] * ny - h
+    if at > most { most = at }
+  }
+  if most <= shape_cover_least {
+    return
+  }
+  cut.clear()
+  let mut px = left[2 * m - 2]
+  let mut py = left[2 * m - 1]
+  let mut pd = px * nx + py * ny - h
+  for i in 0..<m {
+    let (qx, qy) = (left[2 * i], left[2 * i + 1])
+    let qd = qx * nx + qy * ny - h
+    if (pd > 0.0) != (qd > 0.0) {
+      let t = pd / (pd - qd)
+      cut.push(px + (qx - px) * t)
+      cut.push(py + (qy - py) * t)
+    }
+    if qd <= 0.0 {
+      cut.push(qx)
+      cut.push(qy)
+    }
+    px = qx
+    py = qy
+    pd = qd
+  }
+  left.clear()
+  for v in cut {
+    left.push(v)
+  }
+}
+
+///|
+/// The most a pixel reaches from its middle: to its corner.
+let shape_cover_corner : Double = 0.70710678118654757
+
+///|
+/// The line from (`ax`, `ay`) to (`bx`, `by`), `r` to either side, told to each pixel it reaches, row by row: where its
+/// near side cuts one that it passes, how much of one its round start or end covers, and where its side cuts one past the
+/// turn it starts at. (`ux`, `uy`): the way the piece before it comes to that, none for a line's own start; `end`: whether
+/// it is a line's end.
+fn shape_cover_line(
+  room : ShapeCoverRoom,
+  sw : Int,
+  sh : Int,
+  ax : Double,
+  ay : Double,
+  bx : Double,
+  by : Double,
+  ux : Double,
+  uy : Double,
+  end : Bool,
+  r : Double,
+) -> Unit {
+  let last_by = room.last
+  // (no pixel is reached further off than its corner, none further along a row or a column than half its side)
+  let far = (r + shape_cover_corner) * (r + shape_cover_corner)
+  // (one this near is covered whole; none is by a finer line)
+  let whole = if r > shape_cover_corner { (r - shape_cover_corner) * (r - shape_cover_corner) } else { -1.0 }
+  let reach = r + 0.5
+  let dx = bx - ax
+  let dy = by - ay
+  let len2 = dx * dx + dy * dy
+  let len = len2.sqrt()
+  // (the way across it, and how far a pixel reaches that way)
+  let (nx, ny) = if len > 0.0 { (dy / len, -dx / len) } else { (0.0, 1.0) }
+  let half = (nx.abs() + ny.abs()) * 0.5
+  // (from where to where it passes a pixel: not where its own start or end may lie in one)
+  let start = ux == 0.0 && uy == 0.0
+  let from = if start { shape_cover_corner * len } else { 0.0 }
+  let to = if end { len2 - shape_cover_corner * len } else { len2 }
+  // (the side of a turn is round, no straight cut, and bends away from one: `x` along it by `x * x / (2 * r)`, over the
+  // width of a pixel by a 24th of `1 / r` in the mean; that of a slight one by no more than its two pieces do)
+  let round = 1.0 / (24.0 * r)
+  let turned = (ux * dy - uy * dx).abs()
+  let on = ((ux * ux + uy * uy) * len2).sqrt() + ux * dx + uy * dy
+  let bend = if turned < 4.0 * round * on { turned / (4.0 * on) } else { round }
+  let (top, bottom) = if ay < by { (ay, by) } else { (by, ay) }
+  let (left, right) = if ax < bx { (ax, bx) } else { (bx, ax) }
+  let y0 = shape_cover_first(top - reach)
+  let y1 = shape_cover_last(bottom + reach, sh)
+  let x0 = left - reach
+  let x1 = right + reach
+  // (a long slanted line leaves most of its box empty: how far to its either side a row can be reached)
+  let slanted = dy.abs() > 2.0
+  let wide = if slanted { (r + half) * len / dy.abs() } else { 0.0 }
+  let slope = if slanted { dx / dy } else { 0.0 }
+  for y in y0..<(y1 + 1) {
+    let cy = y.to_double() + 0.5 - ay
+    let mut lo = x0
+    let mut hi = x1
+    if slanted {
+      let mid = ax + cy * slope
+      if mid - wide > lo { lo = mid - wide }
+      if mid + wide < hi { hi = mid + wide }
+    }
+    let row = y * sw
+    let last = shape_cover_last(hi, sw)
+    let mut x = shape_cover_first(lo)
+    let mut cx = x.to_double() + 0.5 - ax
+    while x <= last {
+      let i = row + x
+      if last_by[i] != shape_cover_whole {
+        let along = cx * dx + cy * dy
+        if along <= 0.0 && !start {
+          // (a turn is what is nearest only where the piece before it is past it too: beside that one it is only its
+          // end. The last digit of the one says nothing against that of the other: told by both, it has the more of the
+          // two)
+          if cx * ux + cy * uy >= -1.0e-9 && cx * cx + cy * cy < far {
+            shape_cover_tell_turn(room, i, -cx, -cy, r, bend)
+          }
+        } else if along > from && along < to {
+          let off = cx * nx + cy * ny
+          let d = off.abs()
+          if d + half <= r {
+            last_by[i] = shape_cover_whole
+          } else if d < r + half {
+            let fine = d + r < half
+            let h = if fine { shape_cover_side_of_fine(nx, ny, d, r) } else { d - r }
+            // (a fine one through the pixel's middle: by one side of it whatever way it is drawn)
+            let over = if fine && d < 1.0e-6 { nx < 0.0 || (nx == 0.0 && ny < 0.0) } else { off > 0.0 }
+            if over { shape_cover_tell(room, i, -nx, -ny, h, half) } else { shape_cover_tell(room, i, nx, ny, h, half) }
+          }
+        } else if along < len2 || end {
+          // (where what is before it goes on, as if it came straight)
+          let t = if along <= 0.0 { 0.0 } else if along >= len2 { 1.0 } else { along / len2 }
+          let (ex, ey) = (t * dx - cx, t * dy - cy)
+          let away = ex * ex + ey * ey
+          if away <= whole {
+            last_by[i] = shape_cover_whole
+          } else if away < far {
+            let back = if start { 0.0 } else { 2.0 / len }
+            let c = shape_cover_end(-cx - back * dx, -cy - back * dy, dx - cx, dy - cy, nx, ny, r)
+            shape_cover_tell_much(room, i, ex, ey, c)
+          }
+        }
+      }
+      x += 1
+      cx += 1.0
+    }
+  }
+}
+
+///|
+/// Where the near side of a line cuts a pixel, `r` to either side of its middle `d` away, the way (`nx`, `ny`) across,
+/// one so fine that it leaves a corner of the pixel on its far side: it takes as much less on the near.
+fn shape_cover_side_of_fine(nx : Double, ny : Double, d : Double, r : Double) -> Double {
+  let (a, b) = (nx.abs(), ny.abs())
+  shape_cover_cut(a, b, shape_cover_past(a, b, d - r) - shape_cover_past(a, b, d + r))
+}
+
+///|
+/// Tells pixel `i` of a turn, the way (`ex`, `ey`) from its middle, whose side is `bend` further from it than a straight
+/// one.
+fn shape_cover_tell_turn(room : ShapeCoverRoom, i : Int, ex : Double, ey : Double, r : Double, bend : Double) -> Unit {
+  let d = (ex * ex + ey * ey).sqrt()
+  let (nx, ny) = if d > 0.0 { (ex / d, ey / d) } else { (0.0, 1.0) }
+  let half = (nx.abs() + ny.abs()) * 0.5
+  shape_cover_tell(room, i, nx, ny, d - r + bend, half)
+}
+
+///|
+/// Tells pixel `i` that a line or a ring covers `c` of it, the way (`ex`, `ey`) from its middle: as a side that cuts as much off.
+fn shape_cover_tell_much(room : ShapeCoverRoom, i : Int, ex : Double, ey : Double, c : Double) -> Unit {
+  if c >= 1.0 {
+    room.last[i] = shape_cover_whole
+  } else if c > 0.0 {
+    let d = (ex * ex + ey * ey).sqrt()
+    let (nx, ny) = if d > 0.0 { (ex / d, ey / d) } else { (0.0, 1.0) }
+    shape_cover_tell(room, i, nx, ny, shape_cover_cut(nx.abs(), ny.abs(), c), (nx.abs() + ny.abs()) * 0.5)
+  }
+}
+
+///|
+/// How much of a pixel lies in the line from (`px`, `py`) to (`qx`, `qy`), counted from the pixel's middle, `r` to either
+/// side, round at both ends, the way (`nx`, `ny`) across: of eight strips of what it reaches of the pixel, that go across
+/// the line rather than along it, what lies between the outermost points of its two ends and its two sides. With both ends
+/// the same it is a disc and has no sides: the way, of any length then, is only which way the strips go.
+fn shape_cover_end(px : Double, py : Double, qx : Double, qy : Double, nx : Double, ny : Double, r : Double) -> Double {
+  let (px, py, qx, qy, nx, ny) = if nx.abs() > ny.abs() { (py, px, qy, qx, ny, nx) } else { (px, py, qx, qy, nx, ny) }
+  let (x0, x1) = if px < qx { (px - r, qx + r) } else { (qx - r, px + r) }
+  let from = if x0 > -0.5 { x0 } else { -0.5 }
+  let wide = ((if x1 < 0.5 { x1 } else { 0.5 }) - from) * 0.125
+  let slope = if qx != px { (qy - py) / (qx - px) } else { 0.0 }
+  let mut c = 0.0
+  for k in 0..<(if wide > 0.0 { 8 } else { 0 }) {
+    let x = from + (k.to_double() + 0.5) * wide
+    let mut lo = 0.5
+    let mut hi = -0.5
+    for one in 0..<2 {
+      let (ex, ey, side) = if one == 0 { (px, py, r) } else { (qx, qy, -r) }
+      let high2 = r * r - (x - ex) * (x - ex)
+      if high2 > 0.0 {
+        let high = high2.sqrt()
+        if ey - high < lo { lo = ey - high }
+        if ey + high > hi { hi = ey + high }
+      }
+      let past = x - px - side * nx
+      if past * (x - qx - side * nx) < 0.0 {
+        let y = py + side * ny + past * slope
+        if y < lo { lo = y }
+        if y > hi { hi = y }
+      }
+    }
+    if lo < -0.5 { lo = -0.5 }
+    if hi > 0.5 { hi = 0.5 }
+    if hi > lo { c += (hi - lo) * wide }
+  }
+  c
+}
+
+///|
+/// Tells pixel `i` that a side cuts it `h` from its middle, the way (`nx`, `ny`), where it reaches `half`.
+fn shape_cover_tell(room : ShapeCoverRoom, i : Int, nx : Double, ny : Double, h : Double, half : Double) -> Unit {
+  if h <= -half {
+    room.last[i] = shape_cover_whole
+  } else if h < half && room.last[i] != shape_cover_whole {
+    room.ways.push(shape_cover_way(nx, ny, h))
+    room.before.push(room.last[i])
+    room.last[i] = room.before.length() - 1
+  }
+}
+
+///|
+/// The first pixel whose middle is at `v` or past it, none before the mask's first.
+fn shape_cover_first(v : Double) -> Int {
+  if v <= 0.5 { 0 } else { (v - 0.5).ceil().to_int() }
+}
+
+///|
+/// The last pixel whose middle is at `v` or before it, none past the mask's last of `count`.
+fn shape_cover_last(v : Double, count : Int) -> Int {
+  if v < 0.5 {
+    -1
+  } else if v - 0.5 >= (count - 1).to_double() {
+    count - 1
+  } else {
+    (v - 0.5).floor().to_int()
+  }
+}
+
+///|
+/// The mask of what `outlines` hold, `sw` by `sh` pixels.
+fn shape_cover_fill(
+  outlines : Array[(Array[Double], Bool)],
+  even_odd : Bool,
+  bx0 : Double,
+  by0 : Double,
+  sc : Double,
+  ox : Double,
+  oy : Double,
+  sw : Int,
+  sh : Int,
+) -> FixedArray[Byte] {
+  let out = FixedArray::make(sw * sh, 0.to_byte())
+  // What each edge adds to a pixel and to all that is right of it: the sum along a row is how often a pixel is wound
+  // round, a part of once where an edge goes through it. (two more a row, for what goes past its end)
+  let wide = sw + 2
+  let area = FixedArray::make(wide * sh, 0.0)
+  // Which edge went through a pixel (shape_cover_mark), and the first of its run (all down, or all up).
+  let whose = FixedArray::make(wide * sh, 0)
+  let shared = FixedArray::make(sh, false)
+  let mut edge = 0
+  let mut run = 0
+  for o in outlines {
+    // (one number is left out before each outline: its first edge does not follow the last of the one before)
+    edge += 1
+    run = edge + 1
+    let first = edge + 1
+    let mut way = 0
+    let pts = o.0
+    let m = pts.length() / 2
+    if m < 2 {
+      continue
+    }
+    let mut px = (pts[2 * m - 2] - bx0) * sc + ox
+    let mut py = (pts[2 * m - 1] - by0) * sc + oy
+    for k in 0..<m {
+      let qx = (pts[2 * k] - bx0) * sc + ox
+      let qy = (pts[2 * k + 1] - by0) * sc + oy
+      edge += 1
+      // (the last one meets the first again)
+      let meets = if k == m - 1 { first } else { 0 }
+      if py != qy {
+        let now = if py < qy { 1 } else { -1 }
+        if way == -now {
+          run = edge
+        }
+        way = now
+        shape_cover_edge(area, whose, shared, edge, run, meets, wide, sw, sh, px, py, qx, qy)
+      } else if py >= 0.0 && py < sh.to_double() {
+        // (a level one adds nothing, and a pixel is cut by it all the same)
+        let row = py.floor().to_int()
+        let (lo, hi) = if px < qx { (px, qx) } else { (qx, px) }
+        let to = if hi < sw.to_double() { hi } else { sw.to_double() }
+        for x in (if lo > 0.0 { lo.floor().to_int() } else { 0 })..<to.ceil().to_int() {
+          shape_cover_mark(whose, shared, edge, run, meets, row * wide + x, row)
+        }
+      }
+      px = qx
+      py = qy
+    }
+  }
+  let mut again = false
+  for y in 0..<sh {
+    if shared[y] {
+      again = true
+    }
+  }
+  if again {
+    shape_cover_rows(outlines, even_odd, bx0, by0, sc, ox, oy, area, shared, wide, sw, sh)
+  }
+  for y in 0..<sh {
+    let mut sum = 0.0
+    let row = y * wide
+    let to = y * sw
+    for x in 0..<sw {
+      sum += area[row + x]
+      let mut c = if sum < 0.0 { -sum } else { sum }
+      if even_odd {
+        c = c - 2.0 * (c * 0.5).floor()
+        if c > 1.0 { c = 2.0 - c }
+      } else if c > 1.0 {
+        c = 1.0
+      }
+      if c > 0.002 {
+        out[to + x] = shape_cover_byte(c)
+      }
+    }
+  }
+  out
+}
+
+///|
+/// What is added to an edge's number in a pixel that it and the edge before it turn round in.
+let shape_cover_turned : Int = 0x40000000
+
+///|
+/// `edge` went through the pixel `at` of row `y`; `run` is the first of those before it that go its way (up or down),
+/// `meets` the first of its outline where it is the last (0: it is not).
+/// Edges of one run lie over each other nowhere, and two that meet at a turn meet only there: their sum is what is
+/// covered. Of any others it is not (two outlines that lie on each other are wound twice on one side and not at all on the
+/// other: once between them, and nothing is there): that row is done over, line by line (shape_cover_row).
+/// In `whose`: an edge alone, less than none the last of several of one run, or one at its turn.
+fn shape_cover_mark(whose : FixedArray[Int], shared : FixedArray[Bool], edge : Int, run : Int, meets : Int, at : Int, y : Int) -> Unit {
+  let was = whose[at]
+  if was == 0 {
+    whose[at] = edge
+  } else if was >= shape_cover_turned {
+    if was != edge + shape_cover_turned {
+      shared[y] = true
+    }
+  } else if was.abs() >= run {
+    if was.abs() != edge {
+      whose[at] = -edge
+    }
+  } else if was == edge - 1 || was == meets {
+    whose[at] = edge + shape_cover_turned
+  } else {
+    shared[y] = true
+  }
+}
+
+///|
+/// How many lines a pixel's height is read at in a row its outlines meet in.
+let shape_cover_lines : Double = 16.0
+
+///|
+/// The rows of `area` that outlines share made anew: on each line of one every edge's crossing in order, and between them
+/// what the rule fills, as wide as it is.
+fn shape_cover_rows(
+  outlines : Array[(Array[Double], Bool)],
+  even_odd : Bool,
+  bx0 : Double,
+  by0 : Double,
+  sc : Double,
+  ox : Double,
+  oy : Double,
+  area : FixedArray[Double],
+  shared : FixedArray[Bool],
+  wide : Int,
+  sw : Int,
+  sh : Int,
+) -> Unit {
+  // (each edge from its top down: where it starts, how far it goes right a pixel down, where it ends, which way it went)
+  let edges : Array[Double] = []
+  let first = FixedArray::make(sh, -1)
+  let next : Array[Int] = []
+  let high = sh.to_double()
+  for o in outlines {
+    let pts = o.0
+    let m = pts.length() / 2
+    if m < 2 {
+      continue
+    }
+    let mut px = (pts[2 * m - 2] - bx0) * sc + ox
+    let mut py = (pts[2 * m - 1] - by0) * sc + oy
+    for k in 0..<m {
+      let qx = (pts[2 * k] - bx0) * sc + ox
+      let qy = (pts[2 * k + 1] - by0) * sc + oy
+      let down = py < qy
+      let (x0, y0, y1) = if down { (px, py, qy) } else { (qx, qy, py) }
+      if y0 < y1 && y1 > 0.0 && y0 < high {
+        let row = if y0 <= 0.0 { 0 } else { y0.floor().to_int() }
+        next.push(first[row])
+        first[row] = next.length() - 1
+        edges.push(x0)
+        edges.push(y0)
+        edges.push((qx - px) / (qy - py))
+        edges.push(y1)
+        edges.push(if down { 1.0 } else { -1.0 })
+      }
+      px = qx
+      py = qy
+    }
+  }
+  let live : Array[Int] = []
+  let cuts : Array[Double] = []
+  let at : Array[Double] = []
+  let way : Array[Int] = []
+  for y in 0..<sh {
+    // (those that ended above this row are gone, those that start in it come)
+    let mut kept = 0
+    for i in 0..<live.length() {
+      if edges[5 * live[i] + 3] > y.to_double() {
+        live[kept] = live[i]
+        kept += 1
+      }
+    }
+    while live.length() > kept {
+      let _ = live.pop()
+    }
+    let mut e = first[y]
+    while e >= 0 {
+      live.push(e)
+      e = next[e]
+    }
+    if shared[y] {
+      shape_cover_row(edges, live, cuts, at, way, even_odd, area, y * wide, wide, sw, y.to_double())
+    }
+  }
+}
+
+///|
+/// The row of `area` from `row` on, its top at `top`, by the `edges` that are `live` in it: left in the order they are
+/// crossed in, which the next line and the next row hardly change. It is read between the heights an edge starts or ends
+/// at (`cuts`), each stretch by lines of its own: a level side is where it is, and not at the nearest line.
+fn shape_cover_row(
+  edges : Array[Double],
+  live : Array[Int],
+  cuts : Array[Double],
+  at : Array[Double],
+  way : Array[Int],
+  even_odd : Bool,
+  area : FixedArray[Double],
+  row : Int,
+  wide : Int,
+  sw : Int,
+  top : Double,
+) -> Unit {
+  for x in 0..<wide {
+    area[row + x] = 0.0
+  }
+  cuts.clear()
+  cuts.push(top)
+  for e in live {
+    for end in 0..<2 {
+      let y = edges[5 * e + 1 + 2 * end]
+      if y <= top || y >= top + 1.0 {
+        continue
+      }
+      let mut j = cuts.length()
+      while cuts[j - 1] > y {
+        j -= 1
+      }
+      if y == cuts[j - 1] {
+        continue
+      }
+      cuts.push(y)
+      for k = cuts.length() - 1; k > j; k = k - 1 {
+        cuts[k] = cuts[k - 1]
+      }
+      cuts[j] = y
+    }
+  }
+  cuts.push(top + 1.0)
+  for i in 1..<cuts.length() {
+    let high = cuts[i] - cuts[i - 1]
+    let lines = (high * shape_cover_lines).ceil().to_int()
+    let share = high / lines.to_double()
+    for l in 0..<lines {
+      shape_cover_row_line(edges, live, at, way, even_odd, area, row, sw, cuts[i - 1] + (l.to_double() + 0.5) * share, share)
+    }
+  }
+}
+
+///|
+/// What the line at `cy` adds to the row of `area` from `row` on: `share` of a pixel wherever the rule fills it.
+fn shape_cover_row_line(
+  edges : Array[Double],
+  live : Array[Int],
+  at : Array[Double],
+  way : Array[Int],
+  even_odd : Bool,
+  area : FixedArray[Double],
+  row : Int,
+  sw : Int,
+  cy : Double,
+  share : Double,
+) -> Unit {
+  at.clear()
+  way.clear()
+  for i in 0..<live.length() {
+    let e = live[i]
+    let y0 = edges[5 * e + 1]
+    if cy < y0 || cy >= edges[5 * e + 3] {
+      continue
+    }
+    let x = edges[5 * e] + (cy - y0) * edges[5 * e + 2]
+    let turn = if edges[5 * e + 4] > 0.0 { 1 } else { -1 }
+    // (put in its place among those crossed before it; the first of the others gives up its own)
+    let mut j = at.length()
+    live[i] = live[j]
+    at.push(x)
+    way.push(turn)
+    while j > 0 && at[j - 1] > x {
+      at[j] = at[j - 1]
+      way[j] = way[j - 1]
+      live[j] = live[j - 1]
+      j -= 1
+    }
+    at[j] = x
+    way[j] = turn
+    live[j] = e
+  }
+  let mut wound = 0
+  for i, x in at {
+    let was = if even_odd { wound % 2 != 0 } else { wound != 0 }
+    wound += way[i]
+    let now = if even_odd { wound % 2 != 0 } else { wound != 0 }
+    if was != now {
+      shape_cover_from(area, row, sw, x, if now { share } else { -share })
+    }
+  }
+}
+
+///|
+/// `d` more of every pixel right of `x`, and of the one it is in as much as is.
+fn shape_cover_from(area : FixedArray[Double], row : Int, sw : Int, x : Double, d : Double) -> Unit {
+  if x >= sw.to_double() {
+    return
+  }
+  if x <= 0.0 {
+    area[row] += d
+    return
+  }
+  let col = x.floor().to_int()
+  let away = x - col.to_double()
+  area[row + col] += d * (1.0 - away)
+  area[row + col + 1] += d * away
+}
+
+///|
+/// One edge's part in `area`.
+fn shape_cover_edge(area : FixedArray[Double], whose : FixedArray[Int], shared : FixedArray[Bool], edge : Int, run : Int, meets : Int, wide : Int, sw : Int, sh : Int, ax : Double, ay : Double, bx : Double, by : Double) -> Unit {
+  let down = ay < by
+  let (x0, y0, x1, y1) = if down { (ax, ay, bx, by) } else { (bx, by, ax, ay) }
+  let high = sh.to_double()
+  let right = sw.to_double()
+  if y1 <= 0.0 || y0 >= high {
+    return
+  }
+  let slope = (x1 - x0) / (y1 - y0)
+  let mut y = if y0 < 0.0 { 0.0 } else { y0 }
+  let end = if y1 > high { high } else { y1 }
+  let mut x = x0 + (y - y0) * slope
+  let mut line = y.floor().to_int()
+  while y < end {
+    let next = if (line + 1).to_double() < end { (line + 1).to_double() } else { end }
+    let nx = x + (next - y) * slope
+    let mut d = if down { next - y } else { y - next }
+    let mut lo = if x < nx { x } else { nx }
+    let mut hi = if x < nx { nx } else { x }
+    let row = line * wide
+    if hi <= 0.0 {
+      area[row] += d
+    } else if lo < right {
+      if lo < 0.0 {
+        let part = d * (-lo / (hi - lo))
+        area[row] += part
+        d -= part
+        lo = 0.0
+      }
+      if hi > right {
+        d *= (right - lo) / (hi - lo)
+        hi = right
+      }
+      let first = lo.floor().to_int()
+      let from = first.to_double()
+      if hi <= from + 1.0 {
+        // (all of it within one pixel)
+        let away = (lo + hi) * 0.5 - from
+        area[row + first] += d * (1.0 - away)
+        area[row + first + 1] += d * away
+        shape_cover_mark(whose, shared, edge, run, meets, row + first, line)
+      } else {
+        // The part of it over each pixel, `each` a pixel's width.
+        let each = d / (hi - lo)
+        let mut at = lo
+        let mut col = first
+        while at < hi {
+          let stop = if (col + 1).to_double() < hi { (col + 1).to_double() } else { hi }
+          let part = each * (stop - at)
+          let away = (at + stop) * 0.5 - col.to_double()
+          area[row + col] += part * (1.0 - away)
+          area[row + col + 1] += part * away
+          shape_cover_mark(whose, shared, edge, run, meets, row + col, line)
+          at = stop
+          col += 1
+        }
+      }
+    }
+    x = nx
+    y = next
+    line += 1
+  }
+}
