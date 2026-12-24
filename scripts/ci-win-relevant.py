@@ -138,6 +138,7 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_tray_menu.h",
     "packages/host/native/win_update.h",
     "packages/host/native/win_views.cpp",
+    "packages/host/native/win_web*.h",
     "packages/host/native/win_window_act.h",
 )
 SHADERS_BAKE_ROOTS = (
