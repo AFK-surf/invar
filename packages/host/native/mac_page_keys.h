@@ -7,6 +7,12 @@
 // the page leaves WebKit sends through the app again, the same event, past the window, the menu (mac_menu_keys.h) and,
 // up the responder chain, the canvas, none of which asks a second time.
 //
+// What a page has no use for (@ui.set_window_key_left_handler): WebKit gives back to the canvas under it the arrows, the
+// letters and ⌃ with one; the ui asks of those as of any key of the canvas. Any other it asks about first by its editing
+// command ("noop:", "cancelOperation:"), sent up from the page, and the canvas, taking every command quietly, makes it
+// WebKit's end of the key. While the app wants what is left the canvas says it has no use for it: WebKit sends the key
+// through the app again, and met here it goes to the app and no further, as it went no further before.
+//
 // Included by mac_app.m after MBView and the windows of the run.
 
 // The web view the window's keyboard is in, nil where it is in none. (Its class by name: this file asks nothing of
@@ -84,17 +90,61 @@ static int mac_page_key_code(NSEvent *e, NSEventModifierFlags m) {
 // (the keys the app took from a page that are still down: their release is not the page's either)
 static NSMutableIndexSet *mac_page_taken;
 
+static int mac_key_mods(NSEventModifierFlags m) {
+  return ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
+         ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+}
+
+// Whether the command of a key a page has no use for is refused, so WebKit gives the key back: where the app asked for
+// what is left. (Noted until the key is met again.)
+static BOOL mac_page_refuse(MBView *v) {
+  if (embed_mode || !window_key || !mac_page_with_keys(v.window)) return NO;
+  BOOL wanted = NO;
+  IN_EXPLICIT_WINDOW(view_wid(v), wanted = window_key(wid_, 0, MB_KEY_LEFT_OVER) != 0);
+  if (wanted) mac_page_refused = YES;
+  return wanted;
+}
+
+// Whether key `e`, handed to the canvas, is one typed in a page: the app is not asked about it, before or after.
+static BOOL mac_page_typed(NSWindow *w, NSEvent *e) {
+  return mac_page_with_keys(w) && !mac_page_key_code(e, mac_key_flags(e));
+}
+
+// Whether key `e` comes by this way (`by_window`: the window's sendEvent:, else its performKeyEquivalent:) again, so sent
+// back by WebKit: AppKit takes a key each way once at most, the window's last.
+static char mac_page_met_key;
+static BOOL mac_page_met(NSEvent *e, BOOL by_window) {
+  int met = [objc_getAssociatedObject(e, &mac_page_met_key) intValue];
+  objc_setAssociatedObject(e, &mac_page_met_key, @(met | (by_window ? 2 : 1)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  return (met & 2) || (met && !by_window);
+}
+
+// The key a page gave back after its command was refused: the app is asked, last of all.
+static void mac_page_key_left(NSView *page, int wid, NSEvent *e) {
+  NSEventModifierFlags m = mac_key_flags(e);
+  int code = mac_page_key_code(e, m);
+  if (!code || !mac_key_offered(e) || mac_page_composing(page)) return;
+  IN_EXPLICIT_WINDOW(wid, window_key(wid_, code, mac_key_mods(m) | MB_KEY_LEFT_OVER));
+}
+
 // A key pressed or let go in window `w`, before anything else in it: whether it goes no further.
-static BOOL mac_page_key_first(NSWindow *w, NSEvent *e) {
+static BOOL mac_page_key_first(NSWindow *w, NSEvent *e, BOOL by_window) {
   if (e.type == NSEventTypeKeyUp) {
     if (![mac_page_taken containsIndex:e.keyCode]) return NO;
     [mac_page_taken removeIndex:e.keyCode];
     return mac_page_with_keys(w) != nil;
   }
-  if (e.type != NSEventTypeKeyDown || embed_mode || !window_key || mac_key_offered(e) || !w.isKeyWindow) return NO;
-  [mac_page_taken removeIndex:e.keyCode];
+  if (e.type != NSEventTypeKeyDown || embed_mode || !window_key || !w.isKeyWindow) return NO;
   NSView *page = mac_page_with_keys(w);
   int wid = page ? win_of(w) : -1;
+  if (wid >= 0 && mac_page_met(e, by_window) && mac_page_refused) {
+    mac_page_refused = NO;
+    mac_page_key_left(page, wid, e);
+    return YES;
+  }
+  if (wid < 0) mac_page_refused = NO;
+  if (mac_key_offered(e)) return NO;
+  [mac_page_taken removeIndex:e.keyCode];
   if (wid < 0) return NO;
   mac_page_watch_marked(objc_getClass("WKWebView"));
   NSEventModifierFlags m = mac_key_flags(e);
@@ -104,8 +154,7 @@ static BOOL mac_page_key_first(NSWindow *w, NSEvent *e) {
   // (an input method composing keeps its keys, all but a ⌘ character, as over a field of the canvas)
   if (!((m & NSEventModifierFlagCommand) && code >= 1000) && mac_page_composing(page)) return NO;
   mac_key_offer(e);
-  int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
-             ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+  int mods = mac_key_mods(m);
   BOOL taken = NO;
   IN_EXPLICIT_WINDOW(wid, taken = window_key(wid_, code, mods) != 0);
   if (!taken) return NO;

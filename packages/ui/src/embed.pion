@@ -35,7 +35,7 @@ pub fn embed_start(
   hostapi::set_back(fn(wid, k, x, p, e) { in_host_window_id(wid, fn() { on_back(k, x, p, e) }) })
   hostapi::set_window_key(fn(wid, code, mods) {
     let taken = signals::ref_new(false)
-    in_host_window_id(wid, fn() { view_event(fn() { taken.v = window_key_taken(code, mods) }, what="key") })
+    in_host_window_id(wid, fn() { view_event(fn() { taken.v = window_key_asked(code, mods) }, what="key") })
     if taken.v { 1 } else { 0 }
   })
   hostapi::set_pinch(fn(wid, phase, wx, wy, mag, mods) {

@@ -1091,6 +1091,21 @@ fn Ctx::ime_orphans_told(self : Ctx) -> Unit {
 }
 
 ///|
+/// Whether key `code` (as key_in has it: a copy, a cut, select all by their own codes) does something here, not only
+/// falls among the codes a field is handed (Page Up; ⌥⌘←).
+fn EditorState::takes_key(self : EditorState, code : Int, mods : Int) -> Bool {
+  if mods == 0 && self.leaves.contains(code) {
+    return false
+  }
+  let read_only = tree_field_read_only_st(self)
+  match edit_of(code, mods, h_keys()) {
+    Some(.Erase(_)) => !read_only
+    Some(_) => true
+    Option::None => code == key_select_all || code == key_copy || (!read_only && (code == key_cut || code == key_enter))
+  }
+}
+
+///|
 /// A key on it (EditorState::key's), what it does done. Returns `None` when the key is left to the app, or the
 /// `FieldEditBy` describing whether it moved the selection or edited the text.
 fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Double, removed : Array[AtomicSpan]) -> Option[FieldEditBy] {

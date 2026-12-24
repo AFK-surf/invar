@@ -2,6 +2,18 @@
 // canvas the app has its keys there, so only ⌘W is offered here, before the system's close item. With it in a web page
 // the app was asked before the page (mac_page_keys.h), so only what that left to the system is offered. With it in
 // another native view, what that view left. Included by mac_app.m after the windows of the run and mac_page_keys.h.
+
+// Whether a menu has the system's Close with ⌘W, there to be chosen.
+static BOOL mac_menu_closes(NSMenu *menu) {
+  for (NSMenuItem *i in menu.itemArray) {
+    if (i.submenu ? mac_menu_closes(i.submenu)
+                  : i.action == @selector(performClose:) && i.keyEquivalentModifierMask == NSEventModifierFlagCommand &&
+                        [i.keyEquivalent isEqualToString:@"w"])
+      return YES;
+  }
+  return NO;
+}
+
 @interface MBShownKeysMenu : NSMenu
 @end
 @implementation MBShownKeysMenu
@@ -30,6 +42,10 @@
   if (!code) return NO;
   __block BOOL taken = NO;
   MB_IN_KEY_WINDOW(taken = window_key(wid_, code, mods) != 0);
+  // (⌘W on the canvas closes the window where the menu has the system's item: the last it can be asked. Else it comes
+  // to the canvas as a key, asked of there.)
+  if (!taken && kv.window.firstResponder == kv && mac_menu_closes(NSApp.mainMenu))
+    MB_IN_KEY_WINDOW(taken = window_key(wid_, code, mods | MB_KEY_LEFT_OVER) != 0);
   return taken;
 }
 @end

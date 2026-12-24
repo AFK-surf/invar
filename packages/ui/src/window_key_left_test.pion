@@ -1,0 +1,205 @@
+import "signals"
+import "view"
+
+///|
+/// A window with the app's keys before (`before:`) and after (`left:`) said in `log`, a node's own (`tree:`) in between
+/// where `make` puts one.
+fn keys_left_window(platform : Int, log : Array[String], beside~ : Bool = false, make : (view::View) -> Unit) -> Tester {
+  let t = Tester::tree(make, w=320.0, h=240.0, platform=platform, windows_beside=beside)
+  t.frame()
+  set_window_key_handler(fn(code, mods) {
+    log.push("before:\{code}/\{mods}")
+    false
+  })
+  set_window_key_left_handler(fn(code, mods) {
+    log.push("left:\{code}/\{mods}")
+    true
+  })
+  t
+}
+
+///|
+fn keys_left_of(log : Array[String]) -> Array[String] {
+  let left : Array[String] = []
+  for l in log {
+    if l.starts_with("left:") { left.push(l) }
+  }
+  left
+}
+
+///|
+test "a key on the canvas: the app's first, the tree, then what was left, once each, a held one each time" {
+  let log : Array[String] = []
+  let tree_takes = signals::ref_new(false)
+  let t = keys_left_window(0, log, fn(root : view::View) {
+    let _ = root.on_key(fn(k : view::Key) {
+      log.push("tree:\{k.code}/\{k.mods}")
+      tree_takes.v
+    })
+  })
+  let b = key_of_char('b')
+  t.key(b, mods=mod_cmd)
+  debug_assert(log == ["before:\{b}/\{mod_cmd}", "tree:\{b}/\{mod_cmd}", "left:\{b}/\{mod_cmd}"], "order: \{log.join(" ")}")
+  t.key(b, mods=mod_cmd)
+  t.key(b, mods=mod_cmd)
+  debug_assert(keys_left_of(log).length() == 3, "a held key asks each time: \{log.join(" ")}")
+  log.clear()
+  tree_takes.v = true
+  t.key(b, mods=mod_cmd)
+  debug_assert(keys_left_of(log).is_empty(), "the tree's: \{log.join(" ")}")
+  tree_takes.v = false
+  set_window_key_handler(fn(_, _) { true })
+  t.key(b, mods=mod_cmd)
+  debug_assert(log == ["before:\{b}/\{mod_cmd}", "tree:\{b}/\{mod_cmd}"], "the app's before: \{log.join(" ")}")
+  t.dispose()
+}
+
+///|
+test "a field keeps what it types, edits and composes with, and leaves the rest" {
+  for platform in [0, 3] {
+    let log : Array[String] = []
+    let fld = Field::new(text="one two")
+    let t = keys_left_window(platform, log, fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        b.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(40.0)))
+        field(b, fld, label="Words", max_lines=1)
+      })
+    })
+    fld.focus()
+    t.frame()
+    let main = if platform == 0 { mod_cmd } else { mod_ctrl }
+    for k in [
+      (key_of_char('a'), 0), (key_of_char('a'), mod_shift_key), (key_left, 0), (key_backspace, 0), (key_delete, 0),
+      (key_home, 0), (key_end, 0), (key_of_char('v'), main),
+    ] {
+      t.key(k.0, mods=k.1)
+      debug_assert(keys_left_of(log).is_empty(), "the field's on \{platform}: \{k.0}/\{k.1}: \{log.join(" ")}")
+    }
+    for k in [
+      (key_of_char('['), main), (key_of_char('b'), main | mod_alt), (key_of_char('0'), main), (key_of_char('-'), main),
+      (key_of_char('m'), mod_ctrl), (key_of_char('w'), mod_ctrl), (key_code_f1 + 10, 0),
+    ] {
+      log.clear()
+      t.key(k.0, mods=k.1)
+      debug_assert(keys_left_of(log) == ["left:\{k.0}/\{k.1}"], "left on \{platform}: \{k.0}/\{k.1}: \{log.join(" ")}")
+    }
+    // composing: every key the input method's, those with a modifier too
+    log.clear()
+    t.compose("ni")
+    for k in [(key_of_char('b'), main), (key_escape, 0), (key_enter, 0), (key_code_f1, 0)] {
+      t.key(k.0, mods=k.1)
+      debug_assert(keys_left_of(log).is_empty(), "composing on \{platform}: \{k.0}/\{k.1}: \{log.join(" ")}")
+      t.compose("ni")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "a key catcher keeps all it is handed, and a remote screen every key" {
+  for close in [false, true] {
+    let log : Array[String] = []
+    let at : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = keys_left_window(0, log, fn(root : view::View) {
+      at.v = Some(key_catcher_node(
+        root, "remote", fn(_ : KeyIn) { () },
+        fn(v : view::View) { v.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))) |> ignore },
+        catch_close=close,
+      ))
+    })
+    guard at.v is Some(kc) else { panic() }
+    key_catcher_focus_set(kc, true)
+    t.draw()
+    t.key(key_of_char('b'), mods=mod_cmd)
+    t.key(key_escape)
+    debug_assert(keys_left_of(log).is_empty(), "the catcher's: \{log.join(" ")}")
+    // (the host's own question, ⌘W's before the window closes: a remote screen's, a terminal's not)
+    let took = window_key_asked(key_of_char('w'), mod_cmd | key_left_over)
+    debug_assert(took == !close, "⌘W with close caught \{close}")
+    t.dispose()
+  }
+}
+
+///|
+test "a modal layer up: what it leaves is asked as ever" {
+  let log : Array[String] = []
+  let t = keys_left_window(0, log, fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      b.modal(true).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))) |> ignore
+      let _ = b.words(view::Live::Is("Sure?"))
+    })
+  })
+  let b = key_of_char('b')
+  t.key(b, mods=mod_cmd)
+  debug_assert(keys_left_of(log) == ["left:\{b}/\{mod_cmd}"], "\{log.join(" ")}")
+  t.dispose()
+}
+
+///|
+test "a page's keys: before it, the page, after it" {
+  let (b, c) = (key_of_char('b'), key_of_char('c'))
+  let log : Array[String] = []
+  let mac = keys_left_window(0, log, fn(_ : view::View) { () })
+  debug_assert(mac.page_key(b, mods=mod_cmd), "the page left it, the app took it")
+  debug_assert(log == ["before:\{b}/\{mod_cmd}", "left:\{b}/\{mod_cmd}"], "macOS: \{log.join(" ")}")
+  log.clear()
+  debug_assert(!mac.page_key(b, mods=mod_cmd, page_takes=true), "the page's")
+  debug_assert(log == ["before:\{b}/\{mod_cmd}"], "macOS, the page's: \{log.join(" ")}")
+  log.clear()
+  debug_assert(!mac.page_key(b) && !mac.page_key(key_tab) && log.is_empty(), "typing in a page asks nobody: \{log.join(" ")}")
+  debug_assert(!mac.page_key(key_page_down) && log == ["before:\{key_page_down}/0"], "WebKit scrolls with it: \{log.join(" ")}")
+  log.clear()
+  // (one WebKit hands back to the canvas: the tree first, then what is left, the app's first keys not again)
+  debug_assert(mac.page_key(key_left), "an arrow")
+  debug_assert(log == ["before:\{key_left}/0", "left:\{key_left}/0"], "macOS arrow: \{log.join(" ")}")
+  mac.dispose()
+
+  log.clear()
+  let win = keys_left_window(3, log, fn(_ : view::View) { () })
+  debug_assert(win.page_key(b, mods=mod_ctrl, page_takes=true), "Windows asks before the page")
+  debug_assert(log == ["before:\{b}/\{mod_ctrl}", "left:\{b}/\{mod_ctrl}"], "Windows: \{log.join(" ")}")
+  for k in [
+    (key_of_char('a'), mod_ctrl), (c, mod_ctrl), (key_of_char('v'), mod_ctrl), (key_of_char('x'), mod_ctrl),
+    (key_of_char('y'), mod_ctrl), (key_of_char('z'), mod_ctrl), (key_of_char('v'), mod_ctrl | mod_shift_key),
+    (key_of_char('z'), mod_ctrl | mod_shift_key),
+  ] {
+    log.clear()
+    debug_assert(!win.page_key(k.0, mods=k.1), "the page edits with it")
+    debug_assert(log == ["before:\{k.0}/\{k.1}"], "Windows edits: \{log.join(" ")}")
+  }
+  win.dispose()
+
+  log.clear()
+  let linux = keys_left_window(5, log, fn(_ : view::View) { () })
+  debug_assert(!linux.page_key(b, mods=mod_ctrl) && log.is_empty(), "Linux keeps a page's keys: \{log.join(" ")}")
+  linux.dispose()
+}
+
+///|
+test "each window has its own, and a restart has none" {
+  let log : Array[String] = []
+  let t = keys_left_window(0, log, beside=true, fn(_ : view::View) { () })
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_ : view::View) { () } })
+  let sec = window_open_here("sec")
+  let _ = window_frame(sec, 320.0, 240.0, 2.0, 10.0)
+  t.frame()
+  let f5 = key_code_f1 + 4
+  as_window(sec, fn() {
+    on_key(f5, 0)
+    debug_assert(log.is_empty(), "the second window has none yet: \{log.join(" ")}")
+    set_window_key_left_handler(fn(_, _) {
+      log.push("second")
+      true
+    })
+    on_key(f5, 0)
+  })
+  debug_assert(log == ["second"], "the second's own: \{log.join(" ")}")
+  log.clear()
+  t.key(f5)
+  debug_assert(log == ["before:\{f5}/0", "left:\{f5}/0"], "the first's own: \{log.join(" ")}")
+  window_zoom_reset()
+  log.clear()
+  t.key(f5)
+  debug_assert(log.is_empty(), "let go of at a restart: \{log.join(" ")}")
+  t.dispose()
+}

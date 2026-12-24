@@ -47,10 +47,12 @@ void mb_host_request_frame(void) {}
 void mb_app_sync_canvas_hover(int) {}
 // (what the app was asked of a page's keys, `wid:code/mods` each, and whether it takes them)
 static std::string g_keys_asked;
-static int g_keys_take;
+static int g_keys_take;  // (1: the app takes a key asked about, 2: only as one left over, "+" in what was asked)
 int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods) {
-  g_keys_asked += std::to_string(wid) + ":" + std::to_string(code) + "/" + std::to_string(mods) + " ";
-  return g_keys_take;
+  bool left = (mods & MB_KEY_LEFT_OVER) != 0;
+  g_keys_asked += std::to_string(wid) + ":" + std::to_string(code) + "/" + std::to_string(mods & ~MB_KEY_LEFT_OVER) +
+                  (left ? "+ " : " ");
+  return g_keys_take == (left ? 2 : 1);
 }
 int32_t mb_host_mods_held(void) { return 0; }
 // (win_app.c's)
@@ -5566,8 +5568,8 @@ static void test_page_altgr(void) {
     struct { std::vector<WORD> held; WORD vk; const char *asked; const wchar_t *typed, *what; } keys[] = {
       {{VK_RMENU}, 'E', "", L"\\u20ac", L"right Alt+E"},
       {{VK_RMENU}, 'Q', "", L"@", L"right Alt+Q"},
-      {{VK_RMENU}, 'L', "0:1108/6 ", L"", L"right Alt+L, which types nothing"},
-      {{VK_LCONTROL, VK_LMENU}, 'E', "0:1101/6 ", L"\\u20ac", L"left Ctrl+Alt+E, asked and left"},
+      {{VK_RMENU}, 'L', "0:1108/6 0:1108/6+ ", L"", L"right Alt+L, which types nothing"},
+      {{VK_LCONTROL, VK_LMENU}, 'E', "0:1101/6 0:1101/6+ ", L"\\u20ac", L"left Ctrl+Alt+E, asked and left"},
     };
     for (auto &k : keys) {
       g_keys_asked.clear();
@@ -5684,15 +5686,15 @@ static void test_page_keys(void) {
       {'A', 0, 0, L"a "},
     };
     for (auto &k : keys) {
-      std::string want =
-          k.code ? std::to_string(wid) + ":" + std::to_string(k.code) + "/" + std::to_string(k.mods) + " " : "";
-      for (int take = 0; take < (k.code ? 2 : 1); take++) {
+      std::string asked = std::to_string(wid) + ":" + std::to_string(k.code) + "/" + std::to_string(k.mods);
+      for (int take = 0; take < (k.code ? 3 : 1); take++) {
+        std::string want = !k.code ? "" : take == 1 ? asked + " " : asked + " " + asked + "+ ";
         g_keys_take = take;
         sent(k.vk, k.mods);
         bool page_has = take ? page_number(v, L"heard.split(' ').length", &ok) == (k.mods ? 3 : 2) : heard(k.page);
         if (g_keys_asked != want || !page_has) {
           fprintf(stderr, "FAILED: page keys: window %d key 0x%x mods %d %s: asked \"%s\" (want \"%s\"), the page %s\n", wid,
-                  k.vk, k.mods, take ? "taken" : "left", g_keys_asked.c_str(), want.c_str(),
+                  k.vk, k.mods, take == 2 ? "taken as left over" : take ? "taken" : "left", g_keys_asked.c_str(), want.c_str(),
                   page_has ? "as wanted" : "heard others");
           g_failed++;
         }

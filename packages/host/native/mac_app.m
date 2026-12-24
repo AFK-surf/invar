@@ -749,7 +749,14 @@ static void mac_key_offer(NSEvent *e) {
   objc_setAssociatedObject(e, &mac_key_offered_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 #define MB_KEY_OFFERED (1 << 16)
+// Asked of the app (mb_window_key_fn) about a key nothing took, last of all (@ui.set_window_key_left_handler): with it
+// and no key, whether anyone is there to ask.
+#define MB_KEY_LEFT_OVER (1 << 17)
 static BOOL key_down_offered;
+// (what a page left, mac_page_keys.h)
+static BOOL mac_page_refused;
+static BOOL mac_page_refuse(MBView *v);
+static BOOL mac_page_typed(NSWindow *w, NSEvent *e);
 static void win_key(int32_t wid, int32_t k, int32_t m) {
   if (key_down_offered && k) m |= MB_KEY_OFFERED;
   IN_EXPLICIT_WINDOW(wid, if (app_cb.key) app_cb.key(wid_, k, m));
@@ -2995,7 +3002,7 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
   cur_key_down_kc = e.keyCode;
   cur_key_down_slot = win_slot_of(wid) ?: slot_of_window(self.window);
   BOOL prevOffered = key_down_offered;
-  key_down_offered = mac_key_offered(e);
+  key_down_offered = mac_key_offered(e) || mac_page_typed(self.window, e);
   if (!mb_mac_keycode_is_modifier(e.keyCode)) {
     mb_non_mod_keys_down(cur_key_down_slot ? &cur_key_down_slot->physNonModKeys : &mac_orphan_non_mod_keys,
                          (uint32_t)e.keyCode);
@@ -3009,6 +3016,14 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
 }
 
 static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
+
+// A key the canvas does not hand the app (a function key, one the text system does nothing with), nothing having taken
+// it: said as the last of them alone, so what the app's own views are told of stays as it was.
+static void mac_canvas_key_left(MBView *v, NSEvent *e, int32_t mods) {
+  int code = mac_named_key_code(e.keyCode);
+  if (!code || !window_key || v.markedLen > 0) return;
+  IN_EXPLICIT_WINDOW(view_wid(v), window_key(wid_, code, mods | MB_KEY_LEFT_OVER));
+}
 
 - (void)keyUp:(NSEvent *)e {
   // (a window that has closed: the key let go of as held, handed to no window)
@@ -3048,8 +3063,12 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
   if (m & NSEventModifierFlagCommand) {
     NSString *c = e.charactersIgnoringModifiers.lowercaseString;
     if (editing) {
-      if (self.imeActive) [self interpretKeyEvents:@[ e ]];
-      else mac_send_key(wid, editing, mods);
+      if (self.imeActive) {
+        NSUInteger wasMarked = self.markedLen;
+        self.imeHandled = NO;
+        [self interpretKeyEvents:@[ e ]];
+        if (!self.imeHandled && wasMarked == 0) mac_canvas_key_left(self, e, mods);
+      } else mac_send_key(wid, editing, mods);
     } else if (e.keyCode == 36 || e.keyCode == 76) {
       // ⌘Return: the Enter key held with ⌘ (a message sent where Enter is a new line); a composition under way keeps it
       if (self.markedLen > 0) [self interpretKeyEvents:@[ e ]];
@@ -3059,7 +3078,10 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
     else if ([c isEqualToString:@"c"]) mac_send_key(wid, 13, mods);
     else if ([c isEqualToString:@"x"]) mac_send_key(wid, 14, mods);
     else if ([c isEqualToString:@"v"]) paste_from(self, wid, NSPasteboard.generalPasteboard, mods);
-    else if (c.length == 1) {
+    else if (c.length == 1 && [c characterAtIndex:0] >= 0xF700 && mac_named_key_code(e.keyCode)) {
+      // (Home, End, Page Up, Page Down, F1 to F12: by their own codes, no character's)
+      mac_send_key(wid, mac_named_key_code(e.keyCode), mods);
+    } else if (c.length == 1) {
       // any other ⌘ key: the app's shortcut (1000 + the character)
       mac_send_key(wid, 1000 + [c characterAtIndex:0], mods);
     }
@@ -3093,13 +3115,13 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
     [self interpretKeyEvents:@[ e ]];
     // Send Control keys not handled by the text system (such as ⌃1..⌃9) to the app when no composition is active.
     // Cocoa Control editing bindings (⌃A, ⌃E, ⌃K, and user key bindings) already ran in doCommandBySelector:.
-    if (!self.imeHandled && wasMarked == 0 && self.markedLen == 0 && (m & NSEventModifierFlagControl)) {
-      if (arrow) {
-        mac_send_key(wid, arrow, mods);
-      } else if (!editing && e.keyCode != 36 && e.keyCode != 76) {
-        int code = mac_char_key_code(e, m);
-        if (code) mac_send_key(wid, code, mods);
-      }
+    if (!self.imeHandled && wasMarked == 0 && self.markedLen == 0) {
+      int code = !(m & NSEventModifierFlagControl)                    ? 0
+                 : arrow                                              ? arrow
+                 : !editing && e.keyCode != 36 && e.keyCode != 76 ? mac_char_key_code(e, m)
+                                                                      : 0;
+      if (code) mac_send_key(wid, code, mods);
+      else mac_canvas_key_left(self, e, mods);
     }
     return;
   }
@@ -3121,6 +3143,7 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
       // a character with no field to take it (Space, a letter): the app's, as 1000 + it
       int code = mac_char_key_code(e, m);
       if (code) mac_send_key(wid, code, mods);
+      else mac_canvas_key_left(self, e, mods);
     }
   }
 }
@@ -3169,7 +3192,14 @@ static int shift_down(void) {
   if (code == 7 && shift_down()) mods |= 1;
   if (code) {
     self.imeHandled = YES;
+    mac_page_refused = NO;
     mac_send_key(wid, code, mods);
+  } else if (mac_page_refuse(self)) {
+    // (a page's, which WebKit sends up from the page to see whether anything over it has a use for the command: said
+    // honestly, so WebKit gives the key back. The last of the responders is WebKit's own, listening for that.)
+    NSResponder *last = self;
+    while (last.nextResponder) last = last.nextResponder;
+    if (last != self) [last doCommandBySelector:sel];
   }
 }
 
@@ -3512,7 +3542,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
        t == NSEventTypeKeyDown) &&
       mb_views_count() > 0)
     mb_views_note_input(win_of(self), e);
-  if (mac_page_key_first(self, e)) return YES;
+  if (mac_page_key_first(self, e, YES)) return YES;
   if (t == NSEventTypeMouseMoved || t == NSEventTypeMouseEntered || t == NSEventTypeMouseExited ||
       t == NSEventTypeCursorUpdate || t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown ||
       t == NSEventTypeOtherMouseDown) {
@@ -3596,7 +3626,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   if (mb_window_send_event_pre(self, e)) return;
   [super sendEvent:e];
 }
-- (BOOL)performKeyEquivalent:(NSEvent *)e { return mac_page_key_first(self, e) || [super performKeyEquivalent:e]; }
+- (BOOL)performKeyEquivalent:(NSEvent *)e { return mac_page_key_first(self, e, NO) || [super performKeyEquivalent:e]; }
 // The first window minimized (its button, Cmd+M, a double click on its title bar, the app's own) goes to the tray icon
 // instead while the app hides to it (mac_minimize_to_tray): no Genie into the Dock first, the window gone after.
 - (void)miniaturize:(id)sender {
@@ -3649,7 +3679,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   if (mb_window_send_event_pre(self, e)) return;
   [super sendEvent:e];
 }
-- (BOOL)performKeyEquivalent:(NSEvent *)e { return mac_page_key_first(self, e) || [super performKeyEquivalent:e]; }
+- (BOOL)performKeyEquivalent:(NSEvent *)e { return mac_page_key_first(self, e, NO) || [super performKeyEquivalent:e]; }
 - (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
   (void)s;
   return r;
