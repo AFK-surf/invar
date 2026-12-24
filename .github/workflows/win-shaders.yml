@@ -1947,20 +1947,35 @@ jobs:
           $hostErr = Join-Path $root 'build_win_embed\host_build.err'
           $launchLog = Join-Path $rt 'early-host-build.launch.log'
           $tWall = [System.Diagnostics.Stopwatch]::StartNew()
-          $tGuest = [System.Diagnostics.Stopwatch]::StartNew()
+          $guestOut = Join-Path $root 'build_win_embed\embed_guest_build.out'
+          $guestErrLog = Join-Path $root 'build_win_embed\embed_guest_build.err'
+          $guestProc = $null
+          $guestStartUtc = [DateTimeOffset]::UtcNow
+          $guestCapMs = 120000
+          $guestTimedOut = $false
           $guestRC = -1
           $guestErr = $null
+          $guestMs = -1
           $hostRC = -1
           $hostMs = -1
           $hostStatus = 'not-checked'
           $hostCapMs = 120000
+          $gpuWaitMs = 0
+          $remoteWaitMs = 0
+          $remoteLinkMs = 0
+          $updaterMs = 0
+          $preflightErrs = @()
           try {
-            & $env:PIONC build --no-main --emit-cdylib build_win_embed\embed_guest.dll examples\embed_host\guest
-            $guestRC = $LASTEXITCODE
-          } catch {
-            $guestErr = $_
-          } finally {
-            $guestMs = $tGuest.ElapsedMilliseconds
+            # pionc build --emit-cdylib defaults to jobs=16 in pinned pion@3ce68b25 (main.pion:10405).
+            $guestStartUtc = [DateTimeOffset]::UtcNow
+            $guestProc = Start-Process -FilePath $env:PIONC `
+              -ArgumentList @('build', '--no-main', '--emit-cdylib', 'build_win_embed\embed_guest.dll', 'examples\embed_host\guest') `
+              -NoNewWindow -PassThru -RedirectStandardOutput $guestOut -RedirectStandardError $guestErrLog
+            $null = $guestProc.Handle
+            try { $guestStartUtc = $guestProc.StartTime.ToUniversalTime() } catch {}
+
+            # Wait for early host_win.exe first (~0.5-3s into embed_guest.dll) so the rest of the
+            # guest build tail overlaps pure C/C++ remote builds and updater E2E (no HWND, no WARP, no WGC).
             $t0Ms = $null
             $t0Raw = ''
             if (Test-Path $t0Path) {
@@ -2030,17 +2045,189 @@ jobs:
               if (Test-Path $hostErr) { Write-Host "--- host_build.err ---"; Get-Content $hostErr }
               if (Test-Path $launchLog) { Write-Host "--- early-host-build.launch.log ---"; Get-Content $launchLog }
             }
+
+            if ($hostStatus -eq 'ok') {
+              $tGpu = [System.Diagnostics.Stopwatch]::StartNew()
+              $gpuRcPath = Join-Path $env:RUNNER_TEMP 'early-gpu-native.rc'
+              $gpuLogPath = Join-Path $env:RUNNER_TEMP 'early-gpu-native.log'
+              $gpuDeadline = [DateTimeOffset]::UtcNow.AddSeconds(60)
+              while (-not (Test-Path $gpuRcPath)) {
+                if ([DateTimeOffset]::UtcNow -ge $gpuDeadline) {
+                  if (Test-Path $gpuLogPath) { Get-Content $gpuLogPath }
+                  throw 'Timed out waiting for background gpu_native fetch'
+                }
+                Start-Sleep -Milliseconds 100
+              }
+              if (Test-Path $gpuLogPath) { Get-Content $gpuLogPath }
+              $gpuRc = (Get-Content -Raw $gpuRcPath).Trim()
+              if ($gpuRc -ne '0') { throw "Background gpu_native fetch failed (rc=$gpuRc)" }
+              foreach ($gf in @('pion_gpu.h', 'pion_gpu_host.h', 'pion_gpu_backend.h', 'pion_gpu.c', 'pion_gpu_d3d11.c')) {
+                if (-not (Test-Path (Join-Path $root "build_win_embed\gpu_native\$gf") -PathType Leaf)) {
+                  throw "Missing fetched gpu_native file: $gf"
+                }
+              }
+              $gpuWaitMs = $tGpu.ElapsedMilliseconds
+
+              # Overlap pure C/C++ remote host & pixel-test compiles and updater E2E with embed_guest.dll.
+              # None of these depend on embed_guest.dll, create HWNDs, or touch WARP/WGC.
+              $pxObj = 'build_win_embed\remote_pixels_obj'
+              New-Item -ItemType Directory -Force -Path $pxObj | Out-Null
+              $remoteBuildSpecs = @(
+                @{
+                  Name = 'remote_smoke_win.exe'
+                  Out = "$root\build_win_embed\remote_smoke_build.out"
+                  Err = "$root\build_win_embed\remote_smoke_build.err"
+                  Args = @(
+                    '/nologo', '/O2', '/std:c11', '/W4', '/WX', '/utf-8', '/D_CRT_SECURE_NO_WARNINGS',
+                    '/Ipackages\host_remote\native', '/Ipackages\host\remote', '/Ipackages\host\wire',
+                    'examples\embed_host\remote_smoke_win.c', 'packages\host\wire\iv_wire.c',
+                    '/Fo:build_win_embed\', '/Fe:build_win_embed\remote_smoke_win.exe'
+                  )
+                },
+                @{
+                  Name = 'iv_wire.obj'
+                  Out = "$root\build_win_embed\px_c1.out"
+                  Err = "$root\build_win_embed\px_c1.err"
+                  Args = @(
+                    '/nologo', '/c', '/O2', '/std:c11', '/W4', '/WX', '/utf-8', '/D_CRT_SECURE_NO_WARNINGS',
+                    'packages\host\wire\iv_wire.c', "/Fo:$pxObj\"
+                  )
+                },
+                @{
+                  Name = 'pion_gpu.obj'
+                  Out = "$root\build_win_embed\px_c2.out"
+                  Err = "$root\build_win_embed\px_c2.err"
+                  Args = @(
+                    '/nologo', '/c', '/O2', '/DPION_GPU_HOST_ONLY', '/Ibuild_win_embed\gpu_native',
+                    'build_win_embed\gpu_native\pion_gpu.c', 'build_win_embed\gpu_native\pion_gpu_d3d11.c', "/Fo:$pxObj\"
+                  )
+                },
+                @{
+                  Name = 'remote_pixels_win.obj'
+                  Out = "$root\build_win_embed\px_c3.out"
+                  Err = "$root\build_win_embed\px_c3.err"
+                  Args = @(
+                    '/nologo', '/c', '/O2', '/EHsc', '/W3', '/WX', '/utf-8', '/D_CRT_SECURE_NO_WARNINGS',
+                    '/Ipackages\host_remote\native', '/Ipackages\host\native', '/Ipackages\host\remote', '/Ipackages\host\wire', '/Ibuild_win_embed\gpu_native',
+                    'examples\embed_host\remote_pixels_win.cpp', 'packages\host\remote\iv_d3d11.cpp', "/Fo:$pxObj\"
+                  )
+                }
+              )
+              $remoteProcs = @()
+              $remoteBuildFails = @()
+              $remoteLaunchErr = $null
+              $remoteCapMs = 90000
+              try {
+                foreach ($spec in $remoteBuildSpecs) {
+                  $startedUtc = [DateTimeOffset]::UtcNow
+                  $p = Start-Process -FilePath 'cl.exe' -NoNewWindow -PassThru -ArgumentList $spec.Args `
+                    -RedirectStandardOutput $spec.Out -RedirectStandardError $spec.Err
+                  $null = $p.Handle
+                  try { $startedUtc = $p.StartTime.ToUniversalTime() } catch {}
+                  $remoteProcs += @{ Spec = $spec; Proc = $p; StartedUtc = $startedUtc }
+                }
+              } catch {
+                $remoteLaunchErr = $_
+                foreach ($item in $remoteProcs) {
+                  try { if (-not $item.Proc.HasExited) { $item.Proc.Kill($true) } } catch {}
+                }
+              } finally {
+                $tWait = [System.Diagnostics.Stopwatch]::StartNew()
+                foreach ($item in $remoteProcs) {
+                  $spec = $item.Spec
+                  $proc = $item.Proc
+                  $startUtc = $item.StartedUtc
+                  $failedThis = $false
+                  if (-not $proc.HasExited) {
+                    $remMs = [int][Math]::Max(0, $remoteCapMs - ([DateTimeOffset]::UtcNow - $startUtc).TotalMilliseconds)
+                    if (-not $proc.WaitForExit($remMs)) {
+                      try { $proc.Kill($true) } catch {}
+                      try { $proc.WaitForExit(5000) | Out-Null } catch {}
+                      $elapsedMs = [int]([DateTimeOffset]::UtcNow - $startUtc).TotalMilliseconds
+                      $remoteBuildFails += "$($spec.Name) (timeout after ${elapsedMs}ms, cap ${remoteCapMs}ms)"
+                      $failedThis = $true
+                    }
+                  }
+                  if (-not $failedThis) {
+                    try { $proc.WaitForExit(5000) | Out-Null } catch {}
+                    $endUtc = [DateTimeOffset]::UtcNow
+                    try { $endUtc = $proc.ExitTime.ToUniversalTime() } catch {}
+                    $runMs = [int]($endUtc - $startUtc).TotalMilliseconds
+                    $ec = $proc.ExitCode
+                    if ($runMs -gt $remoteCapMs) {
+                      $remoteBuildFails += "$($spec.Name) (exceeded cap: ${runMs}ms > ${remoteCapMs}ms, exit $ec)"
+                      $failedThis = $true
+                    } elseif ($null -eq $ec -or $ec -ne 0) {
+                      $remoteBuildFails += "$($spec.Name) (exit $ec)"
+                      $failedThis = $true
+                    }
+                  }
+                  if ($failedThis) {
+                    if (Test-Path $spec.Out) { Get-Content $spec.Out }
+                    if (Test-Path $spec.Err) { Get-Content $spec.Err }
+                  }
+                }
+                $remoteWaitMs = $tWait.ElapsedMilliseconds
+              }
+              if ($null -ne $remoteLaunchErr) { $preflightErrs += "remote build launch error: $($remoteLaunchErr.Exception.Message)" }
+              if ($remoteBuildFails.Count -gt 0) { $preflightErrs += "remote C/C++ build(s) failed: $($remoteBuildFails -join ', ')" }
+              if ($null -eq $remoteLaunchErr -and $remoteBuildFails.Count -eq 0) {
+                $tLink = [System.Diagnostics.Stopwatch]::StartNew()
+                & cl.exe /nologo "$pxObj\remote_pixels_win.obj" "$pxObj\iv_d3d11.obj" "$pxObj\iv_wire.obj" "$pxObj\pion_gpu.obj" "$pxObj\pion_gpu_d3d11.obj" /Fe:build_win_embed\remote_pixels_win.exe /link d3d11.lib d3dcompiler.lib
+                if ($LASTEXITCODE -ne 0) { $preflightErrs += "link remote_pixels_win.exe failed ($LASTEXITCODE)" }
+                $remoteLinkMs = $tLink.ElapsedMilliseconds
+              }
+
+              # Run updater E2E sequentially after the 4 cl.exe compiles so we never pile 7 cl.exe onto 4 cores
+              # and so WARP remote_pixels_win.exe in the next step runs free of all updater compile contention.
+              try {
+                $tUpd = [System.Diagnostics.Stopwatch]::StartNew()
+                & .\scripts\ci-win-updater.ps1
+                if ($LASTEXITCODE -ne 0) { $preflightErrs += "Updater E2E exited $LASTEXITCODE" }
+                $updaterMs = $tUpd.ElapsedMilliseconds
+              } catch {
+                $preflightErrs += "updater E2E failed: $($_.Exception.Message)"
+              }
+            }
+          } catch {
+            $preflightErrs += $_.Exception.Message
+          } finally {
+            if ($null -ne $guestProc) {
+              if (-not $guestProc.HasExited) {
+                $remMs = [int][Math]::Max(0, $guestCapMs - ([DateTimeOffset]::UtcNow - $guestStartUtc).TotalMilliseconds)
+                if (-not $guestProc.WaitForExit($remMs)) {
+                  $guestTimedOut = $true
+                  try { $guestProc.Kill($true) } catch {}
+                  try { $guestProc.WaitForExit(5000) | Out-Null } catch {}
+                }
+              }
+              if (-not $guestTimedOut) {
+                try { $guestProc.WaitForExit(5000) | Out-Null } catch {}
+                $guestRC = $guestProc.ExitCode
+                if ($null -eq $guestRC) { $guestRC = -1 }
+              }
+              $guestMs = [int]([DateTimeOffset]::UtcNow - $guestStartUtc).TotalMilliseconds
+              if (Test-Path $guestOut) { Get-Content $guestOut }
+              if (Test-Path $guestErrLog) { Get-Content $guestErrLog }
+            }
           }
-          Write-Host "embed_build timing: guest=${guestMs}ms host_total=${hostMs}ms host_status=$hostStatus wall=$($tWall.ElapsedMilliseconds)ms"
+          Write-Host "embed_build timing: guest=${guestMs}ms host_total=${hostMs}ms host_status=$hostStatus gpu_wait=${gpuWaitMs}ms remote_c_wait=${remoteWaitMs}ms remote_link=${remoteLinkMs}ms updater=${updaterMs}ms wall=$($tWall.ElapsedMilliseconds)ms"
           $errs = @()
           if ($null -ne $guestErr) { $errs += "guest build exception: $($guestErr.Exception.Message)" }
+          elseif ($guestTimedOut) { $errs += "guest build timed out after ${guestMs}ms (cap ${guestCapMs}ms)" }
           elseif ($guestRC -ne 0) { $errs += "guest build exited $guestRC" }
           if ($hostStatus -ne 'ok') { $errs += "host build $hostStatus" }
+          $errs += $preflightErrs
           if ($errs.Count -gt 0) {
             throw ($errs -join '; ')
           }
           if (-not (Test-Path (Join-Path $root 'build_win_embed\host_win.exe') -PathType Leaf)) {
             throw 'Missing build_win_embed\host_win.exe after early host build'
+          }
+          foreach ($req in @('build_win_embed\remote_smoke_win.exe', 'build_win_embed\remote_pixels_win.exe')) {
+            if (-not (Test-Path (Join-Path $root $req) -PathType Leaf)) {
+              throw "Missing $req after preflight build"
+            }
           }
 
       - name: Verify DLL exports, run host and updater E2Es, then run standalone BackdropWarp probe
@@ -2086,151 +2273,19 @@ jobs:
           $smoke = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c scripts\ci-win-embed.cmd --skip-gate9-pump1' -NoNewWindow -PassThru -RedirectStandardOutput $hostOut -RedirectStandardError $hostErr
           try {
             $tFg = [System.Diagnostics.Stopwatch]::StartNew()
-            $gpuRcPath = Join-Path $env:RUNNER_TEMP 'early-gpu-native.rc'
-            $gpuLogPath = Join-Path $env:RUNNER_TEMP 'early-gpu-native.log'
-            $gpuDeadline = [DateTimeOffset]::UtcNow.AddSeconds(60)
-            while (-not (Test-Path $gpuRcPath)) {
-              if ([DateTimeOffset]::UtcNow -ge $gpuDeadline) {
-                if (Test-Path $gpuLogPath) { Get-Content $gpuLogPath }
-                throw 'Timed out waiting for background gpu_native fetch'
-              }
-              Start-Sleep -Milliseconds 100
-            }
-            if (Test-Path $gpuLogPath) { Get-Content $gpuLogPath }
-            $gpuRc = (Get-Content -Raw $gpuRcPath).Trim()
-            if ($gpuRc -ne '0') { throw "Background gpu_native fetch failed (rc=$gpuRc)" }
-            foreach ($gf in @('pion_gpu.h', 'pion_gpu_host.h', 'pion_gpu_backend.h', 'pion_gpu.c', 'pion_gpu_d3d11.c')) {
-              if (-not (Test-Path (Join-Path $root "build_win_embed\gpu_native\$gf") -PathType Leaf)) {
-                throw "Missing fetched gpu_native file: $gf"
-              }
-            }
-
-            # Start pure C/C++ remote host & pixel-test compiles immediately (no pionc dependency, no nested pwsh),
-            # overlapping with pionc builds for backdrop_probe and remote_guest.dll.
-            $pxObj = 'build_win_embed\remote_pixels_obj'
-            New-Item -ItemType Directory -Force -Path $pxObj | Out-Null
-            $remoteBuildSpecs = @(
-              @{
-                Name = 'remote_smoke_win.exe'
-                Out = "$root\build_win_embed\remote_smoke_build.out"
-                Err = "$root\build_win_embed\remote_smoke_build.err"
-                Args = @(
-                  '/nologo', '/O2', '/std:c11', '/W4', '/WX', '/utf-8', '/D_CRT_SECURE_NO_WARNINGS',
-                  '/Ipackages\host_remote\native', '/Ipackages\host\remote', '/Ipackages\host\wire',
-                  'examples\embed_host\remote_smoke_win.c', 'packages\host\wire\iv_wire.c',
-                  '/Fo:build_win_embed\', '/Fe:build_win_embed\remote_smoke_win.exe'
-                )
-              },
-              @{
-                Name = 'iv_wire.obj'
-                Out = "$root\build_win_embed\px_c1.out"
-                Err = "$root\build_win_embed\px_c1.err"
-                Args = @(
-                  '/nologo', '/c', '/O2', '/std:c11', '/W4', '/WX', '/utf-8', '/D_CRT_SECURE_NO_WARNINGS',
-                  'packages\host\wire\iv_wire.c', "/Fo:$pxObj\"
-                )
-              },
-              @{
-                Name = 'pion_gpu.obj'
-                Out = "$root\build_win_embed\px_c2.out"
-                Err = "$root\build_win_embed\px_c2.err"
-                Args = @(
-                  '/nologo', '/c', '/O2', '/DPION_GPU_HOST_ONLY', '/Ibuild_win_embed\gpu_native',
-                  'build_win_embed\gpu_native\pion_gpu.c', 'build_win_embed\gpu_native\pion_gpu_d3d11.c', "/Fo:$pxObj\"
-                )
-              },
-              @{
-                Name = 'remote_pixels_win.obj'
-                Out = "$root\build_win_embed\px_c3.out"
-                Err = "$root\build_win_embed\px_c3.err"
-                Args = @(
-                  '/nologo', '/c', '/O2', '/EHsc', '/W3', '/WX', '/utf-8', '/D_CRT_SECURE_NO_WARNINGS',
-                  '/Ipackages\host_remote\native', '/Ipackages\host\native', '/Ipackages\host\remote', '/Ipackages\host\wire', '/Ibuild_win_embed\gpu_native',
-                  'examples\embed_host\remote_pixels_win.cpp', 'packages\host\remote\iv_d3d11.cpp', "/Fo:$pxObj\"
-                )
-              }
-            )
-            $remoteProcs = @()
-            $remoteBuildFails = @()
-            $remoteBuildWaitErr = $null
-            $remoteCapMs = 90000
             $buildMs = 0
             $remoteGuestMs = 0
-            $remoteWaitMs = 0
-            $remoteLinkMs = 0
-            $updaterMs = 0
             $remotePxMs = 0
-            try {
-              foreach ($spec in $remoteBuildSpecs) {
-                $startedUtc = [DateTimeOffset]::UtcNow
-                $p = Start-Process -FilePath 'cl.exe' -NoNewWindow -PassThru -ArgumentList $spec.Args `
-                  -RedirectStandardOutput $spec.Out -RedirectStandardError $spec.Err
-                $null = $p.Handle
-                try { $startedUtc = $p.StartTime.ToUniversalTime() } catch {}
-                $remoteProcs += @{ Spec = $spec; Proc = $p; StartedUtc = $startedUtc }
-              }
 
-              $t0 = [System.Diagnostics.Stopwatch]::StartNew()
-              & $env:PIONC build examples/backdrop_probe -o $probeExe
-              if ($LASTEXITCODE -ne 0) { throw "pionc build examples/backdrop_probe failed ($LASTEXITCODE)" }
-              $buildMs = $t0.ElapsedMilliseconds
+            $t0 = [System.Diagnostics.Stopwatch]::StartNew()
+            & $env:PIONC build examples/backdrop_probe -o $probeExe
+            if ($LASTEXITCODE -ne 0) { throw "pionc build examples/backdrop_probe failed ($LASTEXITCODE)" }
+            $buildMs = $t0.ElapsedMilliseconds
 
-              $tRg = [System.Diagnostics.Stopwatch]::StartNew()
-              & $env:PIONC build --no-main --emit-cdylib build_win_embed\remote_guest.dll examples\embed_host\remote_guest
-              if ($LASTEXITCODE -ne 0) { throw "pionc build examples/embed_host/remote_guest failed ($LASTEXITCODE)" }
-              $remoteGuestMs = $tRg.ElapsedMilliseconds
-            } catch {
-              $remoteBuildWaitErr = $_
-              foreach ($item in $remoteProcs) {
-                try { if (-not $item.Proc.HasExited) { $item.Proc.Kill($true) } } catch {}
-              }
-            } finally {
-              $tWait = [System.Diagnostics.Stopwatch]::StartNew()
-              foreach ($item in $remoteProcs) {
-                $spec = $item.Spec
-                $proc = $item.Proc
-                $startUtc = $item.StartedUtc
-                $failedThis = $false
-                if (-not $proc.HasExited) {
-                  $remMs = [int][Math]::Max(0, $remoteCapMs - ([DateTimeOffset]::UtcNow - $startUtc).TotalMilliseconds)
-                  if (-not $proc.WaitForExit($remMs)) {
-                    try { $proc.Kill($true) } catch {}
-                    try { $proc.WaitForExit(5000) | Out-Null } catch {}
-                    $elapsedMs = [int]([DateTimeOffset]::UtcNow - $startUtc).TotalMilliseconds
-                    $remoteBuildFails += "$($spec.Name) (timeout after ${elapsedMs}ms, cap ${remoteCapMs}ms)"
-                    $failedThis = $true
-                  }
-                }
-                if (-not $failedThis) {
-                  try { $proc.WaitForExit(5000) | Out-Null } catch {}
-                  $endUtc = [DateTimeOffset]::UtcNow
-                  try { $endUtc = $proc.ExitTime.ToUniversalTime() } catch {}
-                  $runMs = [int]($endUtc - $startUtc).TotalMilliseconds
-                  $ec = $proc.ExitCode
-                  if ($runMs -gt $remoteCapMs) {
-                    $remoteBuildFails += "$($spec.Name) (exceeded cap: ${runMs}ms > ${remoteCapMs}ms, exit $ec)"
-                    $failedThis = $true
-                  } elseif ($null -eq $ec -or $ec -ne 0) {
-                    $remoteBuildFails += "$($spec.Name) (exit $ec)"
-                    $failedThis = $true
-                  }
-                }
-                if ($failedThis) {
-                  if (Test-Path $spec.Out) { Get-Content $spec.Out }
-                  if (Test-Path $spec.Err) { Get-Content $spec.Err }
-                }
-              }
-              $remoteWaitMs = $tWait.ElapsedMilliseconds
-            }
-            $remoteErrs = @()
-            if ($null -ne $remoteBuildWaitErr) { $remoteErrs += "remote build step error: $($remoteBuildWaitErr.Exception.Message)" }
-            if ($remoteBuildFails.Count -gt 0) { $remoteErrs += "remote C/C++ build(s) failed: $($remoteBuildFails -join ', ')" }
-            if ($remoteErrs.Count -gt 0) { throw ($remoteErrs -join '; ') }
-
-            $tLink = [System.Diagnostics.Stopwatch]::StartNew()
-            & cl.exe /nologo "$pxObj\remote_pixels_win.obj" "$pxObj\iv_d3d11.obj" "$pxObj\iv_wire.obj" "$pxObj\pion_gpu.obj" "$pxObj\pion_gpu_d3d11.obj" /Fe:build_win_embed\remote_pixels_win.exe /link d3d11.lib d3dcompiler.lib
-            if ($LASTEXITCODE -ne 0) { throw "link remote_pixels_win.exe failed ($LASTEXITCODE)" }
-            $remoteLinkMs = $tLink.ElapsedMilliseconds
+            $tRg = [System.Diagnostics.Stopwatch]::StartNew()
+            & $env:PIONC build --no-main --emit-cdylib build_win_embed\remote_guest.dll examples\embed_host\remote_guest
+            if ($LASTEXITCODE -ne 0) { throw "pionc build examples/embed_host/remote_guest failed ($LASTEXITCODE)" }
+            $remoteGuestMs = $tRg.ElapsedMilliseconds
 
             $remImps = & dumpbin /nologo /imports build_win_embed\remote_guest.dll
             if ($LASTEXITCODE -ne 0) { throw "dumpbin /imports remote_guest.dll failed ($LASTEXITCODE)" }
@@ -2242,8 +2297,8 @@ jobs:
             & build_win_embed\remote_smoke_win.exe build_win_embed\remote_guest.dll
             if ($LASTEXITCODE -ne 0) { throw "remote_smoke_win.exe failed ($LASTEXITCODE)" }
 
-            # Run offscreen WARP remote_pixels_win.exe (no HWND, no WGC capture) concurrently with updater E2E.
-            # Wait for it before leaving the try block so it always exits before backdrop_probe runs.
+            # Run offscreen WARP remote_pixels_win.exe (no HWND, no WGC capture) with zero competing compiles
+            # or updater processes, and wait for it before gate9-pump1 or backdrop_probe starts.
             $pxOut = "$root\build_win_embed\remote_pixels.out"
             $pxErr = "$root\build_win_embed\remote_pixels.err"
             $pxProc = $null
@@ -2252,8 +2307,6 @@ jobs:
             $pxFinished = $false
             $pxExceededCap = $false
             $pxExit = $null
-            $updaterErr = $null
-            $tPx = [System.Diagnostics.Stopwatch]::StartNew()
             try {
               $pxStartUtc = [DateTimeOffset]::UtcNow
               $pxProc = Start-Process -FilePath "$root\build_win_embed\remote_pixels_win.exe" `
@@ -2261,12 +2314,6 @@ jobs:
                 -NoNewWindow -PassThru -RedirectStandardOutput $pxOut -RedirectStandardError $pxErr
               $null = $pxProc.Handle
               try { $pxStartUtc = $pxProc.StartTime.ToUniversalTime() } catch {}
-              $tUpd = [System.Diagnostics.Stopwatch]::StartNew()
-              & .\scripts\ci-win-updater.ps1
-              if ($LASTEXITCODE -ne 0) { throw "Updater E2E exited $LASTEXITCODE" }
-              $updaterMs = $tUpd.ElapsedMilliseconds
-            } catch {
-              $updaterErr = $_
             } finally {
               if ($null -ne $pxProc) {
                 if (-not $pxProc.HasExited) {
@@ -2292,9 +2339,8 @@ jobs:
                 if (Test-Path $pxErr) { Get-Content $pxErr }
               }
             }
-            Write-Host "fg_preflight timing: probe_build=${buildMs}ms remote_guest=${remoteGuestMs}ms remote_c_wait=${remoteWaitMs}ms remote_link=${remoteLinkMs}ms updater=${updaterMs}ms remote_pixels=${remotePxMs}ms total=$($tFg.ElapsedMilliseconds)ms"
+            Write-Host "fg_preflight timing: probe_build=${buildMs}ms remote_guest=${remoteGuestMs}ms remote_pixels=${remotePxMs}ms total=$($tFg.ElapsedMilliseconds)ms"
             $fgErrs = @()
-            if ($null -ne $updaterErr) { $fgErrs += "updater E2E failed: $($updaterErr.Exception.Message)" }
             if ($null -eq $pxProc) { $fgErrs += 'remote_pixels_win.exe was not started' }
             elseif (-not $pxFinished) { $fgErrs += "remote_pixels_win.exe timed out after ${remotePxMs}ms (cap ${pxCapMs}ms)" }
             elseif ($pxExceededCap) { $fgErrs += "remote_pixels_win.exe exceeded cap: ${remotePxMs}ms > ${pxCapMs}ms (exit $pxExit)" }
