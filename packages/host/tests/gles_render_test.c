@@ -13303,9 +13303,11 @@ int main(int argc, char **argv) {
       free(px[0]);
       free(px[1]);
     }
-    // over a surface that is not opaque (over_other: what the window shows under it composited after): the glass's
-    // alpha 0 at the top bar's cut, whole where its blur is, its rise from row to row changing no more than whole
-    // size's
+    // over a surface that is not opaque (over_other: what the window shows under it composited after):
+    // top-level clear progressive kind 5 enables through=1 and disables half-res (m->half == 0), so:
+    //  (a) over an empty transparent surface, the band writes nothing (alpha == 0);
+    //  (b) over an opaque white backing, the band + its rounded top corners stay alpha == 255 (no dark seam);
+    //  (c) inside an internal offscreen layer (in_layer_render=1), through stays 0.
     {
       int n = 0;
       for (int i = 0; i < 40; i++)
@@ -13313,51 +13315,378 @@ int main(int argc, char **argv) {
       float *g = a + n++ * MB_INST;
       prog_top_at(g, 0, W, TOP, -1, W, H);
       g[7] = 8.5f;
+      g[11] = 0.0f;
       for (int i = 0; i < n - 1; i++) a[i * MB_INST + 11] = 0.0f;
-      int a_cut[2], jump[2], whole[2], a_rim[2];
-      for (int off = 1; off >= 0; off--) {
-        prog_half_off = off;
-        int prev_over = over_other;
-        over_other = 1;
-        // (with its edge's rim lit: the pixel at the cut as whole size's, the rim faded out with the glass there)
-        g[12] = 1.0f;
+      int prev_over = over_other;
+      over_other = 1;
+      prog_half_off = 0;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, n, 0.0, 0.0, 0.0);
+      int found_slot = 0, got_through = 0, got_half = -1;
+      for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+        if (slots[i].valid && slots[i].grab.progressive) {
+          found_slot = 1;
+          got_through = slots[i].grab.through;
+          got_half = slots[i].grab.half;
+        }
+      }
+      unsigned char *px = pixels_of_fb(target_fb);
+      int cut = PH - (int)(TOP * 3.0);
+      int max_empty_a = 0;
+      for (int y = cut; y < PH; y++) {
+        for (int x = 0; x < PW; x++) {
+          int al = px[((size_t)y * PW + x) * 4 + 3];
+          if (al > max_empty_a) max_empty_a = al;
+        }
+      }
+      free(px);
+      // (b) Opaque white backing covering the band with rounded corners (r=16) to test antialiased cover division in Pass 1
+      //     and verify RGB stays white (catches dark opaque seams that alpha==255 alone would miss):
+      int nb = 0;
+      rect_at(a + nb++ * MB_INST, 0, 0, W, H, 0, 1.0, 1.0, 1.0, 0, W, H);
+      float *gb = a + nb++ * MB_INST;
+      prog_top_at(gb, 0, W, TOP, -2, W, H);
+      gb[7] = 8.5f;
+      gb[11] = 0.0f;
+      gb[36] = 16.0f; gb[37] = 16.0f; gb[38] = 16.0f; gb[39] = 16.0f;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nb, 0.0, 0.0, 0.0);
+      px = pixels_of_fb(target_fb);
+      int min_opaque_a = 255, min_opaque_rgb = 255;
+      for (int y = cut; y < PH; y++) {
+        for (int x = 0; x < PW; x++) {
+          const unsigned char *q = px + ((size_t)y * PW + x) * 4;
+          if (q[3] < min_opaque_a) min_opaque_a = q[3];
+          for (int c = 0; c < 3; c++)
+            if (q[c] < min_opaque_rgb) min_opaque_rgb = q[c];
+        }
+      }
+      free(px);
+      // (b2) Uniform 0.5-alpha white backing + rounded clip (rclip=20pt, so `cover` is fractional on the curved edge):
+      //      Pass 1 eraseK must divide by `cover` so the antialiased clip edge keeps alpha==128 (+-2), no bulge.
+      int nc = 0;
+      rect_at(a + nc++ * MB_INST, 0, 0, W, H, 0, 1.0, 1.0, 1.0, 0, W, H);
+      a[11] = 0.5f;
+      float *gc = a + nc++ * MB_INST;
+      prog_top_at(gc, 0, W, TOP, -3, W, H);
+      gc[7] = 8.5f;
+      gc[11] = 0.0f;
+      gc[24] = 20.0f; gc[25] = 20.0f; gc[26] = 20.0f; gc[27] = 20.0f;
+      round_clip_of(gc);
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nc, 0.0, 0.0, 0.0);
+      px = pixels_of_fb(target_fb);
+      int max_half_a = 0, min_half_a = 255;
+      for (int y = cut; y < PH; y++) {
+        for (int x = 0; x < PW; x++) {
+          int al = px[((size_t)y * PW + x) * 4 + 3];
+          if (al > max_half_a) max_half_a = al;
+          if (al < min_half_a) min_half_a = al;
+        }
+      }
+      free(px);
+      // (c) Internal layer isolation (in_layer_render=1): through must stay 0.
+      int prev_layer = in_layer_render;
+      in_layer_render = 1;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nb, 0.0, 0.0, 0.0);
+      int layer_through = -1;
+      for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+        if (slots[i].valid && slots[i].grab.progressive) layer_through = slots[i].grab.through;
+      }
+      in_layer_render = prev_layer;
+      // (d) Opaque vs transparent equivalence (tint + rim + saturation all on) and active-rim check:
+      //     rim at the band foot follows the same edge_a fade as the opaque path (unchanged by this commit).
+      int nd = 0;
+      rect_at(a + nd++ * MB_INST, 0, 0, W, H, 0, 0.12, 0.22, 0.42, 0, W, H);
+      float *gd = a + nd++ * MB_INST;
+      prog_top_at(gd, 0, W, TOP, -4, W, H);
+      gd[55] = 20.0f; // keep fade ramp fixed even when dump mode raises TOP from 40 to 100
+      gd[6] = 1.3f;
+      gd[7] = 16.0f;
+      gd[8] = 0.95f; gd[9] = 0.97f; gd[10] = 1.0f; gd[11] = 0.55f;
+      gd[12] = 0.25f; gd[13] = 0.45f; gd[14] = 0.25f; gd[15] = 1.0f;
+      // 1) Opaque surface (old path): through must be 0
+      over_other = 0;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nd, 0.12, 0.22, 0.42);
+      int opaque_through = -1;
+      for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+        if (slots[i].valid && slots[i].grab.progressive) opaque_through = slots[i].grab.through;
+      }
+      unsigned char *op_px = pixels_of_fb(target_fb);
+      // 2) Transparent surface (through path)
+      over_other = 1;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nd, 0.0, 0.0, 0.0);
+      unsigned char *tr_px = pixels_of_fb(target_fb);
+      int mid_x = PW / 2;
+      int equiv_max_diff = 0;
+      for (int y = cut - 1; y < PH; y++) {
+        const unsigned char *p0 = op_px + ((size_t)y * PW + mid_x) * 4;
+        const unsigned char *p1 = tr_px + ((size_t)y * PW + mid_x) * 4;
+        for (int c = 0; c < 4; c++) {
+          int d = abs((int)p1[c] - (int)p0[c]);
+          if (d > equiv_max_diff) equiv_max_diff = d;
+        }
+      }
+      // 3) Transparent surface with rim zeroed: cut+1 must differ >= 20/255 from the rim-lit render
+      gd[12] = 0.0f; gd[13] = 0.0f; gd[14] = 0.0f;
+      glass_forget();
+      canvas_lost();
+      gl_present(a, nd, 0.0, 0.0, 0.0);
+      unsigned char *norim_px = pixels_of_fb(target_fb);
+      int rim_cut1_diff = 0;
+      {
+        const unsigned char *p_rim = tr_px + ((size_t)(cut + 1) * PW + mid_x) * 4;
+        const unsigned char *p_no = norim_px + ((size_t)(cut + 1) * PW + mid_x) * 4;
+        for (int c = 0; c < 3; c++) {
+          int d = abs((int)p_rim[c] - (int)p_no[c]);
+          if (d > rim_cut1_diff) rim_cut1_diff = d;
+        }
+      }
+      free(op_px);
+      free(tr_px);
+      free(norim_px);
+      // (e) In-frame blur/composition layers (kind 14 -> 50%-opaque sharp-edged block -> progressive kind 5 -> kind 15)
+      //     on transparent surface: both sigma == 0 (slot 6 = 1) and sigma > 0 follow top-level replace rule:
+      //     - Untinted pass: green half matches outside green byte-for-byte, empty probe stays (0,0,0,0), 50% block
+      //       interior has alpha in [124,132] (skipping erase yields ~191), and sharp edge +-1pt shows outward blur.
+      //     - Tinted pass vs no-glass baseline (separates "glass drew" from "glass skipped" even when sigma > 0 blurs
+      //       the block edge by itself): block premul RGBA is (0.1, 0.3, 0.45, 0.5) => baseline R - G = -0.2 (-51/255).
+      //       Pure red tint (1, 0, 0, ta=0.5) at fade_r=1 (soft_w=1, sat=1) gives g3 = b4.rgb*(1-ta) + col*ta =
+      //       (0.55, 0.15, 0.225) => R - G = +0.40 (~102/255, delta ~153/255 over baseline), and empty gap ga = 0.5 (~128).
+      float layer_sigmas[2] = {0.0f, 4.0f};
+      for (int si = 0; si < 2; si++) {
+        int ne = 0;
+        rect_at(a + ne++ * MB_INST, 0, 0, 60.0, H, 0, 0.1, 0.8, 0.2, 0, W, H);
+        float *l14 = a + ne++ * MB_INST;
+        rect_at(l14, 0, 0, W, TOP, 14, 0, 0, 0, 0, W, H);
+        l14[6] = 1.0f; l14[7] = layer_sigmas[si]; l14[11] = 1.0f;
+        float *hb = a + ne++ * MB_INST;
+        rect_at(hb, 104.0, 0.0, 44.0, 28.0, 0, 0.2, 0.6, 0.9, 0, W, H);
+        hb[11] = 0.5f;
+        float *ge = a + ne++ * MB_INST;
+        prog_top_at(ge, 0, W, TOP, -10 - si, W, H);
+        ge[6] = 1.0f; ge[7] = 6.0f; ge[11] = 0.0f;
+        float *l15 = a + ne++ * MB_INST;
+        rect_at(l15, 0, 0, W, TOP, 15, 0, 0, 0, 0, W, H);
+        l15[7] = layer_sigmas[si]; l15[11] = 1.0f;
         glass_forget();
         canvas_lost();
-        gl_present(a, n, 0.0, 0.0, 0.0);
-        unsigned char *px = pixels_of_fb(target_fb);
-        int cut = PH - (int)(TOP * 3.0);
-        a_rim[off] = px[((size_t)cut * PW + PW / 2) * 4 + 3];
-        free(px);
-        g[12] = 0.0f;
-        glass_forget();
-        canvas_lost();
-        gl_present(a, n, 0.0, 0.0, 0.0);
-        over_other = prev_over;
+        gl_present(a, ne, 0.0, 0.0, 0.0);
         px = pixels_of_fb(target_fb);
-        // (GL's rows from the foot: the top bar's cut at row PH - 3 TOP, its whole from PH - 1.5 TOP)
-        a_cut[off] = px[((size_t)(cut + 1) * PW + PW / 2) * 4 + 3];
-        whole[off] = px[((size_t)(PH - 10) * PW + PW / 2) * 4 + 3];
-        int prev_a = -1, prev_rise = 0;
-        jump[off] = 0;
-        for (int y = cut + 1; y < PH - (int)(TOP * 1.5); y++) {
-          int al = px[((size_t)y * PW + PW / 2) * 4 + 3];
-          if (prev_a >= 0) {
-            int rise = al - prev_a;
-            if (rise < -1) jump[off] = 999;
-            if (abs(rise - prev_rise) > jump[off]) jump[off] = abs(rise - prev_rise);
-            prev_rise = rise;
+        int gy = PH - 10 * 3;
+        const unsigned char *out_g = px + ((size_t)24 * PW + 25 * 3) * 4;
+        const unsigned char *in_g = px + ((size_t)gy * PW + 25 * 3) * 4;
+        const unsigned char *in_e = px + ((size_t)gy * PW + 78 * 3) * 4;
+        size_t half_off = ((size_t)gy * PW + 126 * 3) * 4;
+        size_t empty_off = ((size_t)gy * PW + 78 * 3) * 4;
+        int half_a = px[half_off + 3];
+        int edge_out_a = px[((size_t)gy * PW + 103 * 3) * 4 + 3];
+        int edge_in_a = px[((size_t)gy * PW + 105 * 3) * 4 + 3];
+
+        // Tinted pass: same layer & sigma with pure red tint (1, 0, 0, alpha 0.5)
+        ge[8] = 1.0f; ge[9] = 0.0f; ge[10] = 0.0f; ge[11] = 0.5f;
+        ge[20] = (float)(-14 - si);
+        glass_forget();
+        canvas_lost();
+        gl_present(a, ne, 0.0, 0.0, 0.0);
+        unsigned char *tpx = pixels_of_fb(target_fb);
+        int tint_rg = (int)tpx[half_off + 0] - (int)tpx[half_off + 1];
+        int tint_empty_a = tpx[empty_off + 3];
+
+        // No-glass baseline: same layer & sigma with progressive kind 5 removed
+        int nb0 = 0;
+        rect_at(a + nb0++ * MB_INST, 0, 0, 60.0, H, 0, 0.1, 0.8, 0.2, 0, W, H);
+        l14 = a + nb0++ * MB_INST;
+        rect_at(l14, 0, 0, W, TOP, 14, 0, 0, 0, 0, W, H);
+        l14[6] = 1.0f; l14[7] = layer_sigmas[si]; l14[11] = 1.0f;
+        hb = a + nb0++ * MB_INST;
+        rect_at(hb, 104.0, 0.0, 44.0, 28.0, 0, 0.2, 0.6, 0.9, 0, W, H);
+        hb[11] = 0.5f;
+        l15 = a + nb0++ * MB_INST;
+        rect_at(l15, 0, 0, W, TOP, 15, 0, 0, 0, 0, W, H);
+        l15[7] = layer_sigmas[si]; l15[11] = 1.0f;
+        glass_forget();
+        canvas_lost();
+        gl_present(a, nb0, 0.0, 0.0, 0.0);
+        unsigned char *bpx = pixels_of_fb(target_fb);
+        int base_rg = (int)bpx[half_off + 0] - (int)bpx[half_off + 1];
+        int tint_delta = tint_rg - base_rg;
+        const unsigned char *base_e = bpx + empty_off;
+
+        printf("gles_render: prog_half inframe_layer sigma=%.0f out_g=(%u,%u,%u,%u) in_g=(%u,%u,%u,%u) in_e=(%u,%u,%u,%u) half_a=%d edge_out=%d edge_in=%d tint_rg=%d base_rg=%d delta=%d tint_empty_a=%d base_e=(%u,%u,%u,%u)\n",
+               layer_sigmas[si], out_g[0], out_g[1], out_g[2], out_g[3],
+               in_g[0], in_g[1], in_g[2], in_g[3], in_e[0], in_e[1], in_e[2], in_e[3],
+               half_a, edge_out_a, edge_in_a,
+               tint_rg, base_rg, tint_delta, tint_empty_a,
+               base_e[0], base_e[1], base_e[2], base_e[3]);
+        CHECK(memcmp(in_g, out_g, 4) == 0);
+        CHECK(in_e[0] == 0 && in_e[1] == 0 && in_e[2] == 0 && in_e[3] == 0);
+        CHECK(half_a >= 124 && half_a <= 132);
+        CHECK(edge_out_a >= 8 && edge_in_a <= 120);
+        CHECK(base_rg <= 4);
+        CHECK(tint_delta >= 75);
+        CHECK(tint_empty_a > 0);
+        CHECK(base_e[0] == 0 && base_e[1] == 0 && base_e[2] == 0 && base_e[3] == 0);
+        free(px);
+        free(tpx);
+        free(bpx);
+      }
+      // (g) Saturation alpha legalization, synchronized dither (flat + white tail), and non-progressive kind 5
+      //     opaque guard on transparent surface:
+      int a_plain = 0, a_sat13 = 0;
+      for (int si = 0; si < 2; si++) {
+        int ng = 0;
+        float *rb = a + ng++ * MB_INST;
+        rect_at(rb, 0, 0, 48.0, TOP, 0, 1.0, 0.0, 0.0, 0, W, H);
+        rb[11] = 0.85f;
+        float *gg = a + ng++ * MB_INST;
+        prog_top_at(gg, 0, W, TOP, -30 - si, W, H);
+        gg[6] = si ? 1.3f : 1.0f;
+        gg[7] = 8.5f; gg[11] = 0.0f;
+        glass_forget(); canvas_lost();
+        gl_present(a, ng, 0.0, 0.0, 0.0);
+        px = pixels_of_fb(target_fb);
+        int al = px[((size_t)(PH - 10 * 3) * PW + 50 * 3) * 4 + 3];
+        if (si == 0) a_plain = al; else a_sat13 = al;
+        free(px);
+      }
+      // Flat-region sync dither (white ta = 128.5/255 over empty transparent surface: r==g==b==a and 128/129 split)
+      // + white-tail r==g==b==a
+      int dither_128 = 0, dither_129 = 0, dither_other = 0, dither_total = 0;
+      {
+        int ng = 0;
+        float *gg = a + ng++ * MB_INST;
+        prog_top_at(gg, 0, W, TOP, -32, W, H);
+        gg[6] = 1.0f; gg[7] = 8.5f;
+        gg[8] = 1.0f; gg[9] = 1.0f; gg[10] = 1.0f; gg[11] = 128.5f / 255.0f;
+        glass_forget(); canvas_lost();
+        gl_present(a, ng, 0.0, 0.0, 0.0);
+        px = pixels_of_fb(target_fb);
+        for (int y = PH - 16 * 3; y < PH - 4 * 3; y++) {
+          for (int x = 16; x < PW - 16; x++) {
+            const unsigned char *q = px + ((size_t)y * PW + x) * 4;
+            int al = q[3];
+            if (q[0] != al || q[1] != al || q[2] != al) dither_other++;
+            else if (al == 128) dither_128++;
+            else if (al == 129) dither_129++;
+            else dither_other++;
+            dither_total++;
           }
-          prev_a = al;
         }
         free(px);
       }
-      prog_half_off = 0;
-      printf("gles_render: prog_half over_other alpha at the cut %d -> %d (its rim lit %d -> %d), whole %d -> %d, "
-             "largest change of its rise %d -> %d\n", a_cut[1], a_cut[0], a_rim[1], a_rim[0], whole[1], whole[0],
-             jump[1], jump[0]);
-      CHECK(a_cut[0] <= 8 && whole[0] == 255);
-      CHECK(a_rim[0] <= a_rim[1] + 2);
-      CHECK(jump[0] <= jump[1]);
+      int tail_px = 0, tail_bad = 0;
+      {
+        int ng = 0;
+        rect_at(a + ng++ * MB_INST, 0, 0, 48.0, TOP, 0, 1.0, 1.0, 1.0, 0, W, H);
+        float *gg = a + ng++ * MB_INST;
+        prog_top_at(gg, 0, W, TOP, -33, W, H);
+        gg[6] = 1.0f; gg[7] = 8.5f; gg[11] = 0.0f;
+        glass_forget(); canvas_lost();
+        gl_present(a, ng, 0.0, 0.0, 0.0);
+        px = pixels_of_fb(target_fb);
+        for (int y = PH - 16 * 3; y < PH - 4 * 3; y++) {
+          for (int x = 50 * 3; x < 64 * 3; x++) {
+            const unsigned char *q = px + ((size_t)y * PW + x) * 4;
+            if (q[3] > 0 && q[3] < 255) {
+              tail_px++;
+              if (q[0] != q[3] || q[1] != q[3] || q[2] != q[3]) tail_bad++;
+            }
+          }
+        }
+        free(px);
+      }
+      int nonprog_a = 0, nonprog_through = -1;
+      {
+        int ng = 0;
+        float *gg = a + ng++ * MB_INST;
+        prog_top_at(gg, 0, W, TOP, -34, W, H);
+        gg[7] = 8.5f; gg[11] = 0.0f; gg[22] = 0.0f;
+        glass_forget(); canvas_lost();
+        gl_present(a, ng, 0.0, 0.0, 0.0);
+        for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+          if (slots[i].valid && slots[i].tid == -34) nonprog_through = slots[i].grab.through;
+        }
+        px = pixels_of_fb(target_fb);
+        nonprog_a = px[((size_t)(PH - 10 * 3) * PW + PW / 2) * 4 + 3];
+        free(px);
+      }
+      // (f) Real partial redraw on transparent surface (over_other=1): place progressive glass in top-left
+      //     (x=0..60, y=0..30, blur=6) and a sentinel rect at (110..142, 76..92) well outside both dirty and
+      //     glass capture. After cold draw, mutate both bar 2 (inside dirty) and the sentinel's color (outside
+      //     dirty), report only (0, 0, 64, 34) dirty, and present:
+      //     1) sentinel pixel must keep its old color (proves partial redraw, not a full-frame fallback);
+      //     2) restoring sentinel to old color and cold-drawing must match pixel-for-pixel.
+      int prev_off = offscreen, prev_pw = gl_parts_whole, prev_vhp = vhp, prev_vy0 = vy0;
+      offscreen = 1; gl_parts_whole = 0; vhp = PH; vy0 = 0;
+      int nf = 0;
+      rect_at(a + nf++ * MB_INST, 8, 8, 44, 5, 0, 0.1, 0.3, 0.9, 0, W, H);
+      rect_at(a + nf++ * MB_INST, 8, 18, 44, 5, 0, 0.9, 0.2, 0.2, 0, W, H);
+      rect_at(a + nf++ * MB_INST, 110, 76, 32, 16, 0, 0.2, 0.8, 0.2, 0, W, H);
+      float *gf = a + nf++ * MB_INST;
+      prog_top_at(gf, 0, 60, 30, -20, W, H);
+      gf[7] = 6.0f; gf[11] = 0.0f;
+      glass_forget();
+      canvas_lost();
+      dirty_told = dirty_whole = dirty_n = 0;
+      gl_present(a, nf, 0.0, 0.0, 0.0);
+      unsigned char *init_px = pixels_of_fb(target_fb);
+      int sent_off = ((PH - 84 * 3) * PW + 126 * 3) * 4;
+      unsigned char sent_old[4];
+      memcpy(sent_old, init_px + sent_off, 4);
+      free(init_px);
+      // Mutate bar 2 inside dirty and sentinel color outside dirty; mark only top-left dirty
+      a[1 * MB_INST + 1] = 22.0f;
+      a[2 * MB_INST + 8] = 0.9f; a[2 * MB_INST + 9] = 0.1f; a[2 * MB_INST + 10] = 0.8f;
+      gl_dirty_add(0.0, 0.0, 64.0, 34.0);
+      gl_present(a, nf, 0.0, 0.0, 0.0);
+      unsigned char *part_px = pixels_of_fb(target_fb);
+      unsigned char sent_after[4];
+      memcpy(sent_after, part_px + sent_off, 4);
+      int sent_kept = (memcmp(sent_after, sent_old, 4) == 0);
+      // Restore sentinel to old color and cold-draw full frame; must match partial frame pixel-for-pixel
+      a[2 * MB_INST + 8] = 0.2f; a[2 * MB_INST + 9] = 0.8f; a[2 * MB_INST + 10] = 0.2f;
+      glass_forget();
+      canvas_lost();
+      dirty_told = dirty_whole = dirty_n = 0;
+      gl_present(a, nf, 0.0, 0.0, 0.0);
+      unsigned char *cold_px = pixels_of_fb(target_fb);
+      int part_diff = 0;
+      for (int i = 0; i < PW * PH; i++) {
+        if (memcmp(part_px + (size_t)i * 4, cold_px + (size_t)i * 4, 4) != 0) part_diff++;
+      }
+      free(part_px);
+      free(cold_px);
+      offscreen = prev_off; gl_parts_whole = prev_pw; vhp = prev_vhp; vy0 = prev_vy0;
+      over_other = prev_over;
+      printf("gles_render: prog_half over_other through=%d half=%d max_empty_a=%d min_opaque_a=%d min_opaque_rgb=%d half_a=[%d,%d] layer_through=%d opaque_through=%d equiv_max_diff=%d rim_cut1_diff=%d sat_lift=%d->%d dither=(%d,%d,%d/%d) tail=(%d/%d) nonprog=(a=%d,thr=%d) partial(sent_old=(%u,%u,%u,%u),sent_after=(%u,%u,%u,%u),kept=%d,diff=%d)\n",
+             got_through, got_half, max_empty_a, min_opaque_a, min_opaque_rgb, min_half_a, max_half_a, layer_through,
+             opaque_through, equiv_max_diff, rim_cut1_diff, a_plain, a_sat13,
+             dither_128, dither_129, dither_other, dither_total, tail_bad, tail_px, nonprog_a, nonprog_through,
+             sent_old[0], sent_old[1], sent_old[2], sent_old[3],
+             sent_after[0], sent_after[1], sent_after[2], sent_after[3],
+             sent_kept, part_diff);
+      CHECK(found_slot == 1 && got_through == 1 && got_half == 0);
+      CHECK(max_empty_a == 0);
+      CHECK(min_opaque_a == 255 && min_opaque_rgb >= 254);
+      CHECK(min_half_a >= 126 && max_half_a <= 130);
+      CHECK(layer_through == 0);
+      CHECK(opaque_through == 0);
+      CHECK(equiv_max_diff <= 3 && rim_cut1_diff >= 20);
+      CHECK(a_sat13 > a_plain);
+      CHECK(dither_other == 0 && dither_128 * 100 >= dither_total * 35 && dither_129 * 100 >= dither_total * 35);
+      CHECK(tail_px > 0 && tail_bad == 0);
+      CHECK(nonprog_through == 0 && nonprog_a == 255);
+      CHECK(sent_kept == 1 && part_diff == 0);
     }
     // the soft edge's halo half size as whole: a blue band just under the top bar's foot (blur 32: a 32 pt halo, the
     // capture reaching 64 pt past the foot) comes up into the bar's fading half no less than whole size's (the halo

@@ -4599,6 +4599,58 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   let a = clamp(0.5 - d * u.scale, 0.0, 1.0);
   if (kind == 5) {
+    if (prog_glass && u.opt_f.x > 0.5) {
+      let b4 = backdrop4(p);
+      var g3 = b4.rgb;
+      var ga = b4.a;
+      let f_clamped = clamp(fade_r, 0.0, 1.0);
+      let s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
+      let s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
+      let m_soft = 0.52 * s3 + 0.48 * s5;
+      let soft_w = pow(max(m_soft, 0.0), 0.92);
+      let ps = soft_w;
+      let sat = mix(1.0, v_p.z, ps);
+      g3 = max(mix(vec3<f32>(luma(g3)), g3, sat), vec3<f32>(0.0));
+      ga = min(max(ga, max(g3.r, max(g3.g, g3.b))), 1.0);
+      let ta = col.a * soft_w;
+      g3 = g3 * (1.0 - ta) + col.rgb * ta;
+      ga = ga * (1.0 - ta) + ta;
+      if (in.v_c2.x + in.v_c2.y + in.v_c2.z > 0.0) {
+        let edge = clamp(0.5 + (d + 0.5) * u.scale, 0.0, 1.0);
+        var dLit: f32 = sd_rr(p - vec2<f32>(0.5), in.v_rect, in.v_rr);
+        var dBack: f32 = sd_rr(p + vec2<f32>(0.5), in.v_rect, in.v_rr);
+        if (!SHORT_CLIP) {
+          dLit = select(notch_cut(dLit, p - vec2<f32>(0.5), in.v_rect, in.v_pad), sd_bubble_shape(p - vec2<f32>(0.5), in.v_rect, s_rr0, in.v_pad.w), tail_05);
+          dBack = select(notch_cut(dBack, p + vec2<f32>(0.5), in.v_rect, in.v_pad), sd_bubble_shape(p + vec2<f32>(0.5), in.v_rect, s_rr0, in.v_pad.w), tail_05);
+        }
+        let lit = clamp(0.5 + dLit * u.scale, 0.0, 1.0);
+        let back = clamp(0.5 + dBack * u.scale, 0.0, 1.0);
+        var w4 = vec4<f32>(g3, ga);
+        w4 = mix(w4, vec4<f32>(1.0), in.v_c2.x * edge);
+        w4 = mix(w4, vec4<f32>(1.0), in.v_c2.y * lit);
+        w4 = mix(w4, vec4<f32>(1.0), in.v_c2.z * back);
+        g3 = w4.rgb;
+        ga = w4.a;
+      }
+      let dn = mb_dither(p * u.scale) * ps / 255.0;
+      if (ga > 0.0 && ga < 1.0) {
+        ga = clamp(ga + dn, 0.0, 1.0);
+      }
+      g3 = clamp(g3 + vec3<f32>(dn), vec3<f32>(0.0), vec3<f32>(ga));
+      let edge_a = smoothstep(0.0, 0.04, fade_r);
+      let visA = a * in.v_c2.w * edge_a;
+      if (u.opt_f.x > 1.5) {
+        let outA = clamp(visA * ga, 0.0, 1.0) * cover;
+        let covA = clamp(visA, 0.0, 1.0) * cover;
+        var eraseK = 0.0;
+        if (1.0 - outA > 1e-4) {
+          eraseK = clamp((covA - outA) / (1.0 - outA), 0.0, 1.0);
+        }
+        return vec4<f32>(0.0, 0.0, 0.0, eraseK);
+      }
+      o = vec4<f32>(g3, ga) * visA;
+      return o * cover;
+    }
     var g3 = backdrop(p);
     // UIScrollEdgeEffect.soft's veil and saturation follow its mask, Core Animation's easeInEaseOut
     // (cubic-bezier(0.42, 0, 0.58, 1)) closed form within 1/255: 0.52 smoothstep + 0.48 smootherstep, to the 0.92
@@ -8076,7 +8128,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       const csP = csReady ? st.blurCsPipes : null;
       const canSkipBlit = csReady && !contained && !m.progressive && (k >= 1 || ((m.dualScale || m.sg > 0.3) && canComputeBlurSg(m.sg)));
       const lv0Fmt = m.through ? targetFmt : 'rgba8unorm';
-      const pyFmt = m.through ? 'rgb10a2unorm' : 'rgba8unorm';
+      const pyFmt = (m.through && !m.progressive) ? 'rgb10a2unorm' : 'rgba8unorm';
       ensureWgpuLevels(ww, w, h, lv0Fmt, pyFmt, state);
       if (!canSkipBlit) {
         if (wgpuBlitPass(enc, state, targetView, ww.lv[0].view, ww.lv[0].fmt, w, h, m.px0, py0) < 0) return -1;
@@ -9252,7 +9304,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                     if (!isShortClipInst(arr, gi * INST, kind, sc)) { gShort = false; break; }
                   }
                 }
-                const res = drawGlass(kind, gShort, start, drawCount, end, kind === 6 && B.gthrough > 0.5);
+                const res = drawGlass(kind, gShort, start, drawCount, end, (kind === 6 || (kind === 5 && arr[start * INST + 22] < -0.5)) && B.gthrough > 0.5);
                 if (res !== 1) { endPass(); return res; }
               }
             }
@@ -9911,8 +9963,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         if (!getPipelineFor(k, fmt, blendMode, false, false, useCore)) ready = false;
       };
       // A frame does not wait for a glass pipeline: a plain fill takes the shape's place (glassStandIn).
-      const checkGlass = (k, isRgba8, sc) => {
-        const maybeThrough = k !== 5 && (seenHole || clearBg);
+      const checkGlass = (k, isRgba8, sc, isProg = false) => {
+        const maybeThrough = isProg ? clearBg : (k !== 5 && (seenHole || clearBg));
         if (pictureKept()) {
           checkPipe(k, isRgba8, 'premul', sc, true);
           if (maybeThrough) checkPipe(k, isRgba8, 'destout', sc, true);
@@ -10013,7 +10065,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             checkGlass(gk, isRgba8, isShortClipInst(arr, b, gk, B.dpr));
           } else {
             if (kind !== prevRunKind || tid !== prevRunTid) { runCount++; prevRunKind = kind; prevRunTid = tid; prevRunSub = 0; }
-            if (kind === 5 || kind === 6) checkGlass(kind, isRgba8, isShortClipInst(arr, b, kind, B.dpr));
+            if (kind === 5 || kind === 6) checkGlass(kind, isRgba8, isShortClipInst(arr, b, kind, B.dpr), kind === 5 && arr[b + 22] < -0.5);
             else checkPipe(kind, isRgba8, kind === 9 ? 'destout' : 'premul', kind !== 9 && isShortClipInst(arr, b, kind, B.dpr), true);
           }
           i++;

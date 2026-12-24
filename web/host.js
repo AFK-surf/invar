@@ -3922,6 +3922,48 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // frosted: the blurred copy, saturated, the tint over it; the rim (a hairline inside the edge, the top left lit,
       // the foot and right less), 0.5 wide
       bool prog_glass = (v_pad.z < -0.5);
+      if (prog_glass && u_through > 0.5) {
+        vec4 b4 = backdrop4(p);
+        vec3 g3 = b4.rgb;
+        float ga = b4.a;
+        float f_clamped = clamp(fade_r, 0.0, 1.0);
+        float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
+        float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
+        float m_soft = 0.52 * s3 + 0.48 * s5;
+        float soft_w = pow(max(m_soft, 0.0), 0.92);
+        float ps = soft_w;
+        float sat = mix(1.0, v_p.z, ps);
+        g3 = max(mix(vec3(luma(g3)), g3, sat), vec3(0.0));
+        ga = min(max(ga, max(g3.r, max(g3.g, g3.b))), 1.0);
+        float ta = col.a * soft_w;
+        g3 = g3 * (1.0 - ta) + col.rgb * ta;
+        ga = ga * (1.0 - ta) + ta;
+        if (v_c2.x + v_c2.y + v_c2.z > 0.0) {
+          float edge = clamp(0.5 + (d + 0.5) * u_scale, 0.0, 1.0);
+          float lit = clamp(0.5 + (tail_05 ? sd_bubble_shape(p - 0.5, v_rect, s_rr0, v_pad.w) : notch_cut(sd_rr(p - 0.5, v_rect, v_rr), p - 0.5, v_rect, v_pad)) * u_scale, 0.0, 1.0);
+          float back = clamp(0.5 + (tail_05 ? sd_bubble_shape(p + 0.5, v_rect, s_rr0, v_pad.w) : notch_cut(sd_rr(p + 0.5, v_rect, v_rr), p + 0.5, v_rect, v_pad)) * u_scale, 0.0, 1.0);
+          vec4 w4 = vec4(g3, ga);
+          w4 = mix(w4, vec4(1.0), v_c2.x * edge);
+          w4 = mix(w4, vec4(1.0), v_c2.y * lit);
+          w4 = mix(w4, vec4(1.0), v_c2.z * back);
+          g3 = w4.rgb;
+          ga = w4.a;
+        }
+        float dn = mb_dither(p * u_scale) * ps / 255.0;
+        if (ga > 0.0 && ga < 1.0) ga = clamp(ga + dn, 0.0, 1.0);
+        g3 = clamp(g3 + dn, vec3(0.0), vec3(ga));
+        float edge_a = smoothstep(0.0, 0.04, fade_r);
+        float visA = a * v_c2.w * edge_a;
+        if (u_through > 1.5) {
+          float outA = clamp(visA * ga, 0.0, 1.0) * cover;
+          float covA = clamp(visA, 0.0, 1.0) * cover;
+          float eraseK = (1.0 - outA > 1e-4 && cover > 1e-4) ? clamp((covA - outA) / (1.0 - outA), 0.0, 1.0) / cover : 0.0;
+          o = vec4(0.0, 0.0, 0.0, eraseK);
+          return;
+        }
+        o = vec4(g3, ga) * visA;
+        return;
+      }
       vec3 g3 = backdrop(p);
       // UIScrollEdgeEffect.soft's veil and saturation follow its mask, Core Animation's easeInEaseOut
       // (cubic-bezier(0.42, 0, 0.58, 1)) closed form within 1/255: 0.52 smoothstep + 0.48 smootherstep, to the 0.92
@@ -7721,7 +7763,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (vy1 <= vy0) { vy0 = 0; vy1 = h; }
       visX = vx0; visY = vy0; visW = vx1 - vx0; visH = vy1 - vy0;
     }
-    let through = kind === 6 && clearBg;
+    let through = (kind === 6 || isProgressive) && clearBg;
     if (kind === 6) {
       const gx0 = capX0 - margin, gy0 = capY0 - margin, gx1 = capX1 + margin, gy1 = capY1 + margin;
       // (the holes before it: frameIndex's)
@@ -7892,6 +7934,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   function grabBlurred(m) {
     const dualCut = m.k > 0 ? 0.55 : 0.3;
+    if (m.useRgba8Py) return blPy[4];
     if (m.progressive || (m.contained && m.k === 0)) return lv[4];
     if (m.dualScale && m.sg <= dualCut) return lvScratch(m.k);
     return lv[m.k];
@@ -7945,13 +7988,22 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const w = m.w, h = m.h, k = m.k, contained = m.contained;
     const fusedOn = H.env('INVAR_BLUR_FUSED') !== '0' && !(coldDraws && winActive === 0);
     const directCv = !!(target && cv && target === cv.fb && cv.t && k >= 1 && !m.progressive && !contained);
-    ensureLevels(w, h);
+    const useRgba8Py = !!(m.progressive && m.through && !(blPy && target === blPy[0].fb));
+    m.useRgba8Py = useRgba8Py;
+    if (useRgba8Py) {
+      ensureBlurPy(w, h);
+      blPyCache = null;
+    } else {
+      ensureLevels(w, h);
+    }
+    const py = useRgba8Py ? blPy : lv;
+    const pyScratch = useRgba8Py ? blPyScratch : lvScratch;
     gl.disable(gl.BLEND);
     // (the copy and the passes whole, not cut to the part: a blit is cut by the scissor too)
     gl.disable(gl.SCISSOR_TEST);
     if (!directCv) {
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target);
-      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, lv[0].fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, py[0].fb);
       if (!isWebKitBrowser() && typeof gl.invalidateFramebuffer === 'function') {
         gl.invalidateFramebuffer(gl.DRAW_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);
       }
@@ -8003,10 +8055,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (m.progressive) {
       if (contained) {
         // (cut round, contained.h: the capture's pixels outside the cut taken from inside it first, mode 3, then back
-        // in lv[0], which the levels and mode 4 read; lv[4] the levels' scratch after)
-        if (!postPass(lv[0], w, h, lv[4], w, h, 3, 0, 0, 0, false, m.edge)) return;
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, lv[4].fb);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, lv[0].fb);
+        // in py[0], which the levels and mode 4 read; py[4] the levels' scratch after)
+        if (!postPass(py[0], w, h, py[4], w, h, 3, 0, 0, 0, false, m.edge)) return;
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, py[4].fb);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, py[0].fb);
         gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
       }
       let prevVar = 0;
@@ -8017,16 +8069,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         const sgJ = Math.sqrt(needVar) / (1 << j);
         const small = lw[j] * lh[j] <= MB_BLUR_2D_PX;
         const onePass = fusedOn && sgJ > 0.3 && (small ? sgJ <= MB_BLUR_2D_SG : sgJ <= MB_BLUR_7X7_SG);
-        const sj = lvScratch(j);
+        const sj = pyScratch(j);
         if (onePass) {
-          if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], sj, lw[j], lh[j], 1, 0, 0, 0)) return;
+          if (!postPass(py[j - 1], lw[j - 1], lh[j - 1], sj, lw[j], lh[j], 1, 0, 0, 0)) return;
           blur2dLooks(sgJ, !small, blurParams);
-          if (!postPass(sj, lw[j], lh[j], lv[j], lw[j], lh[j], 7, sgJ, 0, 0, false, blurParams)) return;
+          if (!postPass(sj, lw[j], lh[j], py[j], lw[j], lh[j], 7, sgJ, 0, 0, false, blurParams)) return;
         } else {
-          if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0)) return;
+          if (!postPass(py[j - 1], lw[j - 1], lh[j - 1], py[j], lw[j], lh[j], 1, 0, 0, 0)) return;
           if (sgJ > 0.3) {
-            if (!postPass(lv[j], lw[j], lh[j], sj, lw[j], lh[j], 2, sgJ, 1, 0)) return;
-            if (!postPass(sj, lw[j], lh[j], lv[j], lw[j], lh[j], 2, sgJ, 0, 1)) return;
+            if (!postPass(py[j], lw[j], lh[j], sj, lw[j], lh[j], 2, sgJ, 1, 0)) return;
+            if (!postPass(sj, lw[j], lh[j], py[j], lw[j], lh[j], 2, sgJ, 0, 1)) return;
           }
         }
         prevVar = Math.max(haveVar, targetPx * targetPx);
@@ -8039,18 +8091,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       for (let i = 0; i < 4; i++) { prog[4 + i] = m.fade[i]; prog[8 + i] = m.fadex[i]; }
       prog[12] = m.sp; prog[13] = k;
       for (let j = 0; j < 4; j++) {
-        const dj = 1 << j, tw = lv[j].w, th = lv[j].h;
+        const dj = 1 << j, tw = py[j].w, th = py[j].h;
         prog[16 + j * 4 + 0] = 1 / (dj * tw);
         prog[16 + j * 4 + 1] = 1 / (dj * th);
         prog[16 + j * 4 + 2] = (lw[j] - 0.5) / tw;
         prog[16 + j * 4 + 3] = (lh[j] - 0.5) / th;
       }
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, lv[1].t);
-      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, lv[2].t);
-      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, py[1].t);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, py[2].t);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, py[3].t);
       gl.enable(gl.SCISSOR_TEST);
       gl.scissor(m.visX, m.visY, m.visW, m.visH);
-      postPass(lv[0], w, h, lv[4], w, h, 4, 0, 0, 0, false, prog);
+      postPass(py[0], w, h, py[4], w, h, 4, 0, 0, 0, false, prog);
       gl.disable(gl.SCISSOR_TEST);
       unbindPostExtra();
       return;
@@ -14920,7 +14972,7 @@ void main() {
           } else {
             const gkind = kind === 6 ? 6 : (hasOwnProg(kind) ? kind : MB_KINDS);
             useProg(gkind);
-            drawGlassRun(start, mergedLiquid ? 1 : end - start, kind === 6 && gthrough > 0.5);
+            drawGlassRun(start, mergedLiquid ? 1 : end - start, (kind === 6 || (kind === 5 && f32[start * INST + 22] < -0.5)) && gthrough > 0.5);
           }
         }
         start = end;
