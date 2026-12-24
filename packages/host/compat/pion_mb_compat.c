@@ -379,6 +379,12 @@ extern void mb_host_clipboard_image(moonbit_bytes_t data);
 extern int32_t mb_host_clipboard_image_result(moonbit_bytes_t data);
 extern void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms);
 extern int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+extern int32_t mb_host_clipboard_set_result_async(moonbit_string_t s, int32_t req_id);
+extern int32_t mb_host_clipboard_set_html_result_async(moonbit_string_t text, moonbit_string_t html, int32_t req_id);
+extern int32_t mb_host_clipboard_image_result_async(moonbit_bytes_t data, int32_t req_id);
+extern int32_t mb_host_clipboard_secret_result_async(moonbit_string_t s, double clear_ms, int32_t req_id);
+#endif
 extern void mb_host_log(moonbit_string_t s);
 extern void mb_host_frame_awaiting(int32_t awaiting, moonbit_string_t what);
 extern void mb_host_perf_line(moonbit_string_t line);
@@ -1212,6 +1218,68 @@ int32_t pion_host_clipboard_secret_result(const char *s, int64_t len, double cle
   int32_t put = mb_host_clipboard_secret_result(ms, clear_ms);
   moonbit_decref(ms);
   return put ? 1 : 0;
+}
+
+// Async-capable clipboard write confirmation entry points for `clipboard_set*_then`:
+// returns 0 (sync failure), 1 (sync success), or 2 (pending; delivered later via MB_OUTSIDE_CLIP_WRITE on iOS).
+int32_t pion_host_clipboard_set_result_async(const char *s, int64_t len, int32_t req_id) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  moonbit_string_t ms = pion_mb_str_from_utf8(s, len);
+  if (!ms) return 0;
+  int32_t state = mb_host_clipboard_set_result_async(ms, req_id);
+  moonbit_decref(ms);
+  return state;
+#else
+  (void)req_id;
+  return pion_host_clipboard_set_result(s, len);
+#endif
+}
+
+int32_t pion_host_clipboard_set_html_result_async(const char *text, int64_t text_len, const char *html,
+                                                  int64_t html_len, int32_t req_id) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  moonbit_string_t mt = pion_mb_str_from_utf8(text, text_len);
+  if (!mt) return 0;
+  moonbit_string_t mh = pion_mb_str_from_utf8(html, html_len);
+  if (!mh) {
+    moonbit_decref(mt);
+    return 0;
+  }
+  int32_t state = mb_host_clipboard_set_html_result_async(mt, mh, req_id);
+  moonbit_decref(mt);
+  moonbit_decref(mh);
+  return state;
+#else
+  (void)req_id;
+  return pion_host_clipboard_set_html_result(text, text_len, html, html_len);
+#endif
+}
+
+int32_t pion_host_clipboard_image_result_async(const uint8_t *data, int64_t len, int32_t req_id) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  if (!data || len <= 0 || len > INT32_MAX) return 0;
+  moonbit_bytes_t mb = pion_mb_bytes_from_raw(data, len);
+  if (!mb) return 0;
+  int32_t state = mb_host_clipboard_image_result_async(mb, req_id);
+  moonbit_decref(mb);
+  return state;
+#else
+  (void)req_id;
+  return pion_host_clipboard_image_result(data, len);
+#endif
+}
+
+int32_t pion_host_clipboard_secret_result_async(const char *s, int64_t len, double clear_ms, int32_t req_id) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  moonbit_string_t ms = pion_mb_str_from_utf8(s, len);
+  if (!ms) return 0;
+  int32_t state = mb_host_clipboard_secret_result_async(ms, clear_ms, req_id);
+  moonbit_decref(ms);
+  return state;
+#else
+  (void)req_id;
+  return pion_host_clipboard_secret_result(s, len, clear_ms);
+#endif
 }
 
 void pion_host_log(const char *s, int64_t len) {

@@ -237,6 +237,47 @@ static int clip_make_png(NSData *src, NSData **out) {
   return kind;
 }
 
+static int32_t clip_read_finish(NSString *text, NSData *pic, NSArray<NSURL *> *urls) {
+  if (!clip_reads) clip_reads = [NSMutableDictionary new];
+  int32_t id = clip_next++;
+  clip_reads[@(id)] = @{@"state" : @0};
+  NSString *textCopy = text ?: @"";
+  NSArray<NSURL *> *urlsCopy = urls ?: @[];
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSData *png = nil;
+    int kind = pic ? clip_make_png(pic, &png) : CLIP_NONE;
+    // each file read whole (one unreadable or past clip_file_max left out), a folder by its path alone
+    NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new], *folders = [NSMutableArray new];
+    for (NSURL *u in urlsCopy) {
+      NSNumber *dir = nil;
+      [u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil];
+      if (dir.boolValue) {
+        if (u.path.length) [folders addObject:u.path];
+        continue;
+      }
+      NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
+      if (!d || d.length > clip_file_max) continue;
+      [names addObject:u.lastPathComponent ?: @"file"];
+      [datas addObject:d];
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!clip_reads[@(id)]) return;
+      clip_reads[@(id)] = @{
+        @"state" : @1,
+        @"text" : textCopy,
+        @"picture" : @(kind),
+        @"png" : png ?: [NSData data],
+        @"names" : names,
+        @"datas" : datas,
+        @"folders" : folders,
+      };
+      mb_host_outside(MB_OUTSIDE_CLIP, id, 1);
+      mb_host_request_frame();
+    });
+  });
+  return id;
+}
+
 // The pasteboard read now (its words, its picture's bytes as they are there, its files' URLs), the picture made a PNG
 // and the files read off the main thread, then told (MB_OUTSIDE_CLIP).
 #if TARGET_OS_IPHONE
@@ -244,9 +285,6 @@ static int32_t clip_read_of(UIPasteboard *pb) {
 #else
 static int32_t clip_read_of(NSPasteboard *pb) {
 #endif
-  if (!clip_reads) clip_reads = [NSMutableDictionary new];
-  int32_t id = clip_next++;
-  clip_reads[@(id)] = @{@"state" : @0};
 #if TARGET_OS_IPHONE
   NSString *text = pb.hasStrings ? (pb.string ?: @"") : @"";
   NSData *pic = nil;
@@ -274,43 +312,15 @@ static int32_t clip_read_of(NSPasteboard *pb) {
     }
   }
 #endif
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    NSData *png = nil;
-    int kind = pic ? clip_make_png(pic, &png) : CLIP_NONE;
-    // each file read whole (one unreadable or past clip_file_max left out), a folder by its path alone
-    NSMutableArray *names = [NSMutableArray new], *datas = [NSMutableArray new], *folders = [NSMutableArray new];
-    for (NSURL *u in urls) {
-      NSNumber *dir = nil;
-      [u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil];
-      if (dir.boolValue) {
-        if (u.path.length) [folders addObject:u.path];
-        continue;
-      }
-      NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
-      if (!d || d.length > clip_file_max) continue;
-      [names addObject:u.lastPathComponent ?: @"file"];
-      [datas addObject:d];
-    }
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (!clip_reads[@(id)]) return;
-      clip_reads[@(id)] = @{
-        @"state" : @1,
-        @"text" : text,
-        @"picture" : @(kind),
-        @"png" : png ?: [NSData data],
-        @"names" : names,
-        @"datas" : datas,
-        @"folders" : folders,
-      };
-      mb_host_outside(MB_OUTSIDE_CLIP, id, 1);
-      mb_host_request_frame();
-    });
-  });
-  return id;
+  return clip_read_finish(text, pic, urls);
 }
 
 int32_t mb_host_clip_read(void) {
 #if TARGET_OS_IPHONE
+  MBIosPasteboardWrite *pending = nil;
+  if ([mb_ios_pasteboard_shared() copyPendingWrite:&pending]) {
+    return clip_read_finish(mb_ios_pasteboard_shadow_strings(pending), mb_ios_pasteboard_shadow_image_data(pending), @[]);
+  }
   return clip_read_of(UIPasteboard.generalPasteboard);
 #else
   return clip_read_of(NSPasteboard.generalPasteboard);
@@ -360,11 +370,15 @@ void mb_host_clip_end(int32_t id) { [clip_reads removeObjectForKey:@(id)]; }
 
 void mb_host_clip_set(moonbit_string_t text, moonbit_bytes_t png, moonbit_string_t label) {
   (void)label;
-  int32_t n = Moonbit_array_length(png);
+  int32_t n = png ? Moonbit_array_length(png) : 0;
 #if TARGET_OS_IPHONE
-  UIPasteboard *pb = UIPasteboard.generalPasteboard;
-  if (n > 0) pb.items = @[ @{@"public.png" : [NSData dataWithBytes:png length:n]} ];
-  else pb.string = mb_ns_from_string(text);
+  MBIosPasteboardWrite *w = nil;
+  if (n > 0) {
+    w = mb_ios_pasteboard_write_png_item([NSData dataWithBytes:png length:(NSUInteger)n]);
+  } else if (text) {
+    w = mb_ios_pasteboard_write_string(mb_ns_from_string(text));
+  }
+  (void)[mb_ios_pasteboard_shared() enqueue:w reqId:0];
 #else
   NSPasteboard *pb = NSPasteboard.generalPasteboard;
   [pb clearContents];

@@ -2087,6 +2087,82 @@ test "doc_surface_cut_empty_atom_and_unconfirmable_host_preserve_state" {
   t2.dispose()
 }
 
+test "doc_surface_cut_waits_for_async_clipboard_confirmation" {
+  // 1. Plain cut via deferred clipboard_set_then: blocked keeps selection, false keeps selection, true deletes once.
+  let h = TestDocHarness::new([("b0", "Hello world")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  ds.focus()
+  h.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 5))))
+  t.draw()
+  let host = hostapi::host()
+  let pending : Array[(Bool) -> Unit] = []
+  let prev_set = host.clipboard_set_then
+  host.clipboard_set_then = Some(fn(_s, done) { pending.push(done) })
+  let sid = tree_said_id(collections::opt_unwrap(ds.surface_node))
+  field_edit_now(sid, hostapi::text_menu_cut)
+  t.draw()
+  debug_assert(pending.length() == 1 && h.deletes.length() == 0, "pending async cut must not delete selection yet")
+  (pending[0])(false)
+  t.draw()
+  debug_assert(h.deletes.length() == 0, "failed async cut must not delete selection")
+  field_edit_now(sid, hostapi::text_menu_cut)
+  t.draw()
+  debug_assert(pending.length() == 2 && h.deletes.length() == 0, "second pending async cut must keep selection")
+  (pending[1])(true)
+  t.draw()
+  debug_assert(h.deletes.length() == 1 && h.deletes[0] == DocDelete::Selection, "confirmed async cut deletes selection once")
+  host.clipboard_set_then = prev_set
+  t.dispose()
+
+  // 2. Rich HTML cut via deferred clipboard_set_html_then: same contract.
+  let h2 = TestDocHarness::new([("b0", "Alpha")])
+  let ds2 = DocSurface::new(h2.make_model(copy_text=fn(_) { ("Alpha", "<p>Alpha</p>") }))
+  let t2 = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds2) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds2, "b0", fn() { h2.text_of("b0") }) |> ignore })
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t2.draw()
+  ds2.focus()
+  h2.sel.set(Some(DocSelection::range(DocPos::new("b0", 0), DocPos::new("b0", 5))))
+  t2.draw()
+  let host2 = hostapi::host()
+  let pending2 : Array[(Bool) -> Unit] = []
+  let prev_html = host2.clipboard_set_html_then
+  host2.clipboard_set_html_then = Some(fn(_text, _html, done) { pending2.push(done) })
+  let sid2 = tree_said_id(collections::opt_unwrap(ds2.surface_node))
+  field_edit_now(sid2, hostapi::text_menu_cut)
+  t2.draw()
+  debug_assert(pending2.length() == 1 && h2.deletes.length() == 0, "pending async html cut must not delete selection yet")
+  (pending2[0])(false)
+  t2.draw()
+  debug_assert(h2.deletes.length() == 0, "failed async html cut must not delete selection")
+  field_edit_now(sid2, hostapi::text_menu_cut)
+  t2.draw()
+  debug_assert(pending2.length() == 2 && h2.deletes.length() == 0, "second pending async html cut must keep selection")
+  (pending2[1])(true)
+  t2.draw()
+  debug_assert(h2.deletes.length() == 1 && h2.deletes[0] == DocDelete::Selection, "confirmed async html cut deletes selection once")
+  host2.clipboard_set_html_then = prev_html
+  t2.dispose()
+}
+
 test "doc_surface_cut_then_paste_fifo_and_overlapping_paste_drains_stale_tickets" {
   // 1. Cut followed immediately by Paste before Cut ack runs both Cut delete and subsequent Paste in order.
   let h = TestDocHarness::new([("b0", "Alpha")])

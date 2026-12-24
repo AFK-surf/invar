@@ -199,6 +199,7 @@ static void send_text(int kind, NSString *s, int a, int b) {
 }
 
 // the device beyond the window (device.pion): a key catcher's keys, the soft keyboard, the clipboard, awake, haptics
+#import "ios_pasteboard.h"
 #include "apple_device.h"
 
 static void run_script_step(int step);
@@ -885,7 +886,13 @@ MB_TEXT_DOC_POSITIONS
 // Android's menu has none of either.
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
   if (!self.imeActive || key_catching) return NO;
-  if (action == @selector(paste:)) return UIPasteboard.generalPasteboard.hasStrings || UIPasteboard.generalPasteboard.hasImages;
+  if (action == @selector(paste:)) {
+    MBIosPasteboardWrite *pending = nil;
+    if ([mb_ios_pasteboard_shared() copyPendingWrite:&pending]) {
+      return mb_ios_pasteboard_shadow_has_pasteable(pending);
+    }
+    return UIPasteboard.generalPasteboard.hasStrings || UIPasteboard.generalPasteboard.hasImages;
+  }
   if (action == @selector(cut:)) return (menu_can & 1) != 0;
   if (action == @selector(copy:)) return (menu_can & 2) != 0;
   if (action == @selector(selectAll:)) return (menu_can & 8) != 0;
@@ -895,6 +902,17 @@ MB_TEXT_DOC_POSITIONS
   return NO;
 }
 - (void)paste:(id)sender {
+  MBIosPasteboardWrite *pending = nil;
+  if ([mb_ios_pasteboard_shared() copyPendingWrite:&pending]) {
+    if (mb_ios_pasteboard_shadow_image_data(pending)) {
+      ios_tap_key(1000 + 'v', 8);
+      [self requestFrame];
+      return;
+    }
+    NSString *s = mb_ios_pasteboard_shadow_strings(pending);
+    if (s.length) send_text(8, s, 0, 0);
+    return;
+  }
   UIPasteboard *pb = UIPasteboard.generalPasteboard;
   if (pb.hasImages) {
     ios_tap_key(1000 + 'v', 8);
@@ -2323,7 +2341,7 @@ void mb_host_wake_now(void) {
 
 // A message posted from outside the frames (post.h), on whatever thread: its frame asked for on the main thread.
 // (who is told what the host did: set as the app starts, below)
-static mb_outside_fn outside_cb;
+static _Atomic(mb_outside_fn) outside_cb;
 // Asked once till it is told (post_woken: set as it is asked, cleared on the main thread before what was posted is
 // taken, so a post after the take finds it clear and asks again), as Linux's (linux_app.c posting): a burst of posts
 // from a core's thread, each the first since a frame took the last, queues one block, not one each.
@@ -2334,7 +2352,8 @@ static void mb_post_wake(void) {
   // where something is left for one
   dispatch_async(dispatch_get_main_queue(), ^{
     atomic_store_explicit(&post_woken, 0, memory_order_release);
-    if (outside_cb) outside_cb(MB_OUTSIDE_POSTED, 0, 0);
+    mb_outside_fn cb = atomic_load_explicit(&outside_cb, memory_order_acquire);
+    if (cb) cb(MB_OUTSIDE_POSTED, 0, 0);
     else mb_host_request_frame();
   });
 }
@@ -2526,38 +2545,40 @@ void mb_host_text_menu_own(moonbit_string_t words) {
   menu_own = s.length == 0 ? @[] : [s componentsSeparatedByString:@"\n"];
 }
 
-// Words on the clipboard, and whether they were put there (@hostapi.clipboard_set_then): 1 put, 0 not (no words to
-// put, no pasteboard).
+static int mb_host_has_outside(void);
+
+static int32_t ios_clipboard_enqueue_async(MBIosPasteboardWrite *w, int32_t req_id) {
+  if (!w || req_id <= 0 || !mb_host_has_outside()) return 0;
+  return [mb_ios_pasteboard_shared() enqueue:w reqId:req_id] ? 2 : 0;
+}
+
+// Words on the clipboard, and whether they were accepted for writing (@hostapi.clipboard_set_then): fire-and-forget
+// entry points queue onto the serial background pasteboard queue (never blocking the main thread on pasteboardd /
+// Universal Clipboard XPC); `*_result_async` returns 2 and resolves via MB_OUTSIDE_CLIP_WRITE after the actual write.
 int32_t mb_host_clipboard_set_result(moonbit_string_t s) {
-  NSString *ns = mb_ns_from_string(s);
-  UIPasteboard *pb = UIPasteboard.generalPasteboard;
-  if (!ns || !pb) return 0;
-  pb.string = ns;
-  return 1;
+  NSString *ns = s ? mb_ns_from_string(s) : nil;
+  return [mb_ios_pasteboard_shared() enqueue:mb_ios_pasteboard_write_string(ns) reqId:0];
+}
+
+int32_t mb_host_clipboard_set_result_async(moonbit_string_t s, int32_t req_id) {
+  NSString *ns = s ? mb_ns_from_string(s) : nil;
+  return ios_clipboard_enqueue_async(mb_ios_pasteboard_write_string(ns), req_id);
 }
 
 void mb_host_clipboard_set(moonbit_string_t s) { (void)mb_host_clipboard_set_result(s); }
 
 // Words on the clipboard with their HTML (@hostapi.clipboard_set_html / clipboard_set_html_then):
-// one atomic pasteboard item with plain text and/or public.html; 1 taken, 0 not.
+// one atomic pasteboard item with plain text and/or public.html queued on the serial pasteboard queue.
 int32_t mb_host_clipboard_set_html_result(moonbit_string_t text, moonbit_string_t html) {
-  NSString *ns_text = mb_ns_from_string(text);
-  NSString *ns_html = mb_ns_from_string(html);
-  BOOL has_text = ns_text && ns_text.length > 0;
-  BOOL has_html = ns_html && ns_html.length > 0;
-  UIPasteboard *pb = UIPasteboard.generalPasteboard;
-  if ((!has_text && !has_html) || !pb) return 0;
-  NSMutableDictionary *item = [NSMutableDictionary dictionaryWithCapacity:2];
-  if (has_text) item[@"public.utf8-plain-text"] = ns_text;
-  if (has_html) {
-    // (as UTF-8 bytes: other apps read public.html as data, and a string there is not taken for HTML by all of them)
-    NSString *page = [NSString stringWithFormat:@"<meta charset=\"utf-8\">%@", ns_html];
-    NSData *html_data = [page dataUsingEncoding:NSUTF8StringEncoding];
-    if (!html_data) return 0;
-    item[@"public.html"] = html_data;
-  }
-  pb.items = @[ item ];
-  return 1;
+  NSString *ns_text = text ? mb_ns_from_string(text) : nil;
+  NSString *ns_html = html ? mb_ns_from_string(html) : nil;
+  return [mb_ios_pasteboard_shared() enqueue:mb_ios_pasteboard_write_html(ns_text, ns_html) reqId:0];
+}
+
+int32_t mb_host_clipboard_set_html_result_async(moonbit_string_t text, moonbit_string_t html, int32_t req_id) {
+  NSString *ns_text = text ? mb_ns_from_string(text) : nil;
+  NSString *ns_html = html ? mb_ns_from_string(html) : nil;
+  return ios_clipboard_enqueue_async(mb_ios_pasteboard_write_html(ns_text, ns_html), req_id);
 }
 
 void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
@@ -2567,32 +2588,40 @@ void mb_host_clipboard_set_html(moonbit_string_t text, moonbit_string_t html) {
 int32_t mb_host_clipboard_files_supported(void) { return 0; }
 int64_t mb_host_clipboard_gen(void) { return -1; }
 
-// A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): the image the bytes are, as
-// other apps paste one. 1 put, 0 not (no bytes, not a picture UIImage reads, no pasteboard).
+// A picture on the clipboard (@hostapi.clipboard_set_image / clipboard_set_image_then): validates frame-0 decode
+// synchronously (ImageIO + UIImage on iOS), then writes the prepared UIImage on the serial pasteboard queue.
 int32_t mb_host_clipboard_image_result(moonbit_bytes_t data) {
   size_t len = data ? (size_t)Moonbit_array_length(data) : 0;
   if (!len) return 0;
-  UIImage *img = [UIImage imageWithData:[NSData dataWithBytes:data length:len]];
-  if (!img) return 0;
-  UIPasteboard *pb = UIPasteboard.generalPasteboard;
-  if (!pb) return 0;
-  pb.image = img;
-  return 1;
+  NSData *raw = [NSData dataWithBytes:data length:len];
+  return [mb_ios_pasteboard_shared() enqueue:mb_ios_pasteboard_write_image(raw) reqId:0];
+}
+
+int32_t mb_host_clipboard_image_result_async(moonbit_bytes_t data, int32_t req_id) {
+  size_t len = data ? (size_t)Moonbit_array_length(data) : 0;
+  if (!len) return 0;
+  NSData *raw = [NSData dataWithBytes:data length:len];
+  return ios_clipboard_enqueue_async(mb_ios_pasteboard_write_image(raw), req_id);
 }
 
 void mb_host_clipboard_image(moonbit_bytes_t data) { (void)mb_host_clipboard_image_result(data); }
 
 // A secret on the clipboard (@hostapi.clipboard_set_secret / clipboard_set_secret_then, as Android's sensitive clip
 // cleared later): kept to this device (not handed to the person's other devices' universal clipboard), and gone from
-// it `clear_ms` later. 1 put, 0 not (no words to put, no pasteboard).
+// it `clear_ms` later. Queued on the serial pasteboard queue; expiration is computed at enqueue time and skipped on
+// the worker if already expired before writing.
 int32_t mb_host_clipboard_secret_result(moonbit_string_t s, double clear_ms) {
-  NSString *ns = mb_ns_from_string(s);
-  UIPasteboard *pb = UIPasteboard.generalPasteboard;
-  if (!ns || !pb) return 0;
-  NSMutableDictionary *opts = [@{UIPasteboardOptionLocalOnly : @YES} mutableCopy];
-  if (clear_ms > 0) opts[UIPasteboardOptionExpirationDate] = [NSDate dateWithTimeIntervalSinceNow:clear_ms / 1000.0];
-  [pb setItems:@[ @{UTTypeUTF8PlainText.identifier : ns} ] options:opts];
-  return 1;
+  NSString *ns = s ? mb_ns_from_string(s) : nil;
+  MBIosPasteboardWrite *w = mb_ios_pasteboard_write_secret(
+      ns, clear_ms, UTTypeUTF8PlainText.identifier, UIPasteboardOptionLocalOnly, UIPasteboardOptionExpirationDate);
+  return [mb_ios_pasteboard_shared() enqueue:w reqId:0];
+}
+
+int32_t mb_host_clipboard_secret_result_async(moonbit_string_t s, double clear_ms, int32_t req_id) {
+  NSString *ns = s ? mb_ns_from_string(s) : nil;
+  MBIosPasteboardWrite *w = mb_ios_pasteboard_write_secret(
+      ns, clear_ms, UTTypeUTF8PlainText.identifier, UIPasteboardOptionLocalOnly, UIPasteboardOptionExpirationDate);
+  return ios_clipboard_enqueue_async(w, req_id);
 }
 
 void mb_host_clipboard_secret(moonbit_string_t s, double clear_ms) {
@@ -2966,9 +2995,11 @@ int32_t mb_host_own_clock(void) { return 0; }
 int32_t mb_host_reduce_motion(void) { return UIAccessibilityIsReduceMotionEnabled() ? 1 : 0; }
 
 // What the host did for the app, told as it is done (apple.h's mb_host_outside: images, native views).
-static mb_outside_fn outside_cb;
+static int mb_host_has_outside(void) {
+  return atomic_load_explicit(&outside_cb, memory_order_acquire) != NULL;
+}
 int32_t mb_host_set_outside(mb_outside_fn f) {
-  outside_cb = f;
+  atomic_store_explicit(&outside_cb, f, memory_order_release);
   return 1;
 }
 // How many of the app's asks are not answered yet, as the frame just built left it (host_native.pion's
@@ -2978,9 +3009,10 @@ void mb_host_frame_awaiting(int32_t awaiting, moonbit_string_t what) {
   (void)what;
 }
 void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
-  if (outside_cb) {
+  mb_outside_fn cb = atomic_load_explicit(&outside_cb, memory_order_acquire);
+  if (cb) {
     // Note: iOS has no macOS-style settle/offscreen awaiting mode; if added later, wake on MB_OUTSIDE_IMAGE there too.
-    outside_cb(kind, id, state);
+    cb(kind, id, state);
   } else {
     mb_host_request_frame();
   }

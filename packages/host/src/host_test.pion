@@ -1838,6 +1838,45 @@ test "native clipboard_set_image_then: bytes no host can read told false at once
   assert(told.length() == 3 && !told[2], "truncated PNG told false before returning")
 }
 
+test "native clipboard write confirmation: sync 0/1 settle immediately, deferred 2 resolves once on outside 26" {
+  let prev_waiting = clip_write_sets.waiting.length()
+  let told : Array[(String, Bool)] = []
+  let mut saved_id = 0
+
+  clip_write_start(fn(ok) { told.push(("sync0", ok)) }, fn(_id) { 0 })
+  clip_write_start(fn(ok) { told.push(("sync1", ok)) }, fn(_id) { 1 })
+  assert(told.length() == 2 && !told[0].1 && told[1].1, "sync 0/1 resolve immediately")
+  assert(clip_write_sets.waiting.length() == prev_waiting, "sync writes leave no waiting slot")
+
+  clip_write_start(fn(ok) {
+    told.push(("async_first", ok))
+    // Re-entrant start inside completion must get its own slot and not be lost.
+    clip_write_start(fn(ok2) { told.push(("reentrant", ok2)) }, fn(id2) {
+      saved_id = id2
+      2
+    })
+  }, fn(id) {
+    saved_id = id
+    2
+  })
+  let first_id = saved_id
+  assert(told.length() == 2, "deferred write (res=2) waits for outside 26")
+  assert(clip_write_sets.waiting.length() == prev_waiting + 1, "waiting slot held while pending")
+
+  pion_cb_outside(26, first_id, 0)
+  let second_id = saved_id
+  assert(second_id != first_id, "re-entrant write receives a distinct id")
+  assert(told.length() == 3 && told[2].0 == "async_first" && !told[2].1, "outside 26 false settles async_first")
+
+  // Duplicate delivery for first_id must be ignored.
+  pion_cb_outside(26, first_id, 1)
+  assert(told.length() == 3, "duplicate completion ignored")
+
+  pion_cb_outside(26, second_id, 1)
+  assert(told.length() == 4 && told[3].0 == "reentrant" && told[3].1, "outside 26 true settles re-entrant write")
+  assert(clip_write_sets.waiting.length() == prev_waiting, "all waiting slots cleared")
+}
+
 extern "C" fn test_mb_post(
   channel : Ptr,
   json : Ptr,
