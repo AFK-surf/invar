@@ -672,10 +672,15 @@ test "list_window keep_alive: offscreen kept slots skip paint walk and words_ahe
   }
 
   // Visible rows 0..5 are already painted & warmed above; now idle-prebuild all 75 rows in keep_alive
-  // and immediately trigger open shared-element flight (`flies_now() == true`, which disables `view_skip`).
+  // (their words' new glyphs asked for once, as those of any row kept out of sight are: view_exact_ahead) and trigger
+  // the open shared-element flight (`flies_now() == true`, which disables `view_skip`).
   asked.clear()
   kept.set(lka_make_keys(75))
   t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let built_ahead = asked.length()
+  lka_assert(built_ahead > 0 && built_ahead < 40, "rows kept out of sight must have their new glyphs asked for, each once (asked=\{built_ahead})")
+  asked.clear()
   open.set(true)
   t.frame(ms=16.0)
   lka_assert(tree.flies_now(), "open transition must have active flies_now()")
@@ -685,7 +690,7 @@ test "list_window keep_alive: offscreen kept slots skip paint walk and words_ahe
   }
   let open_ahead = asked.length()
   lka_assert(open_walked < 100, "offscreen keep_alive slots must be skipped during open flight (walked=\{open_walked})")
-  lka_assert(open_ahead == 0, "offscreen keep_alive rows must trigger 0 words_ahead during idle prebuild + open flight (asked=\{open_ahead})")
+  lka_assert(open_ahead == 0, "offscreen keep_alive rows must trigger 0 words_ahead during open flight (asked=\{open_ahead})")
 
   // Finish open flight and run close flight back to row 0.
   let _ = t.frames(12, ms=16.0)

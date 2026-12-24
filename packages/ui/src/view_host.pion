@@ -925,6 +925,7 @@ fn view_measure_origin(tree : view::Tree, known : Bool) -> Double {
 fn view_words_later(tree : view::Tree) -> Bool {
   let id = tree.perf.own_words
   if id.at < 0 || !laid_ahead_enabled() || paint_ahead_able() { return false }
+  if !tree.perf.words_pending.is_empty() { tree.perf.words_pending.remove(id.at) }
   tree.perf.words_shaped.set(id.at, id)
   true
 }
@@ -1085,12 +1086,20 @@ fn view_tree_measure_shorter(made : signals::Ref[Option[view::Tree]], words : St
 }
 
 ///|
+/// Whether the glyphs of words are asked ahead of their being drawn, outside the paint, by view_exact_ahead: kept on
+/// `tree`, whose words then wait for it as they are set.
+fn view_words_ahead_told(tree : view::Tree) -> Unit {
+  tree.perf.words_ahead = laid_ahead_enabled() && !paint_ahead_able()
+}
+
+///|
 /// Build a `view::Tree` with the runtime's text measurement callbacks without yet registering it as active.
 fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
   let made : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
   let prev_building = building_tree.v
   let t = view::Tree::new(fn(root) {
     made.v = Some(root.tree)
+    view_words_ahead_told(root.tree)
     building_tree.v = Some((root.tree.phys_id(), current_window_inst_id()))
     if boxes_change_track.v {
       root.tree.keep_boxes_changed(true)
@@ -1370,6 +1379,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
       t.perf.words_pending.clear()
       t.perf.words_shaped.clear()
       t.perf.words_far.clear()
+      t.perf.words_idle.clear()
       t.on_look_set(None)
       dispose_primary_tree(t)
       // the nodes lending a scope of picked words let go with their tree, all at once (each let go as its
@@ -1765,7 +1775,8 @@ fn view_line_layout(words : String, look : view::WordsLook, size : Double, line 
 ///|
 /// Asks ahead for the glyphs of the words measured since the last placement, each at the phase it is drawn at now that
 /// it is placed: those in the window first, then the rest (a list's rows made before they come in). Of the lines
-/// measured by their width alone, never shaped, only those within a window of it: a long column's far ones wait.
+/// measured by their width alone or not at all, never shaped, only those within a window of it: a long column's far
+/// ones wait till the window is idle (view_idle_ahead).
 /// However long the column, no more than view_ahead_most nodes are placed in one window's frame, however often it is
 /// asked in it (view_ahead_spent), those left waiting out of sight by a frame before among them, and of what is out of
 /// sight no more glyphs are gone through than the host keeps waiting: none of a node with more than that itself. Either
@@ -1778,6 +1789,8 @@ fn view_exact_ahead(tree : view::Tree) -> Int {
   let far = tree.perf.words_far
   if pending.is_empty() && shaped.is_empty() && far.is_empty() { return 0 }
   if !laid_ahead_enabled() || paint_ahead_able() {
+    // (nothing asked here: words set wait no more, till the host says it asks again)
+    tree.perf.words_ahead = false
     pending.clear()
     shaped.clear()
     far.clear()
@@ -1809,7 +1822,14 @@ fn view_exact_ahead(tree : view::Tree) -> Int {
     if far.slot_live(i) {
       if done.length() < old && placed + ids.length() + done.length() >= view_ahead_most { break }
       let (id, past) = far.slot_val(i)
-      unseen = unseen + imax(view_exact_ahead_one(tree, id, w, h, prev, past), 1)
+      let n = view_exact_ahead_one(tree, id, w, h, prev, past)
+      let idle = tree.perf.words_idle
+      if n < 0 {
+        idle.set(id.at, (id, 0.0, -1.0, 1.0))
+      } else if n > 0 {
+        idle.set(id.at, (id, view_ahead_laid[0], view_ahead_laid[1], view_ahead_laid[2]))
+      }
+      unseen = unseen + imax(n, 1)
       done.push(far.slot_key(i))
     }
   }
@@ -1829,6 +1849,63 @@ let view_ahead_most : Int = 1024
 /// Of view_ahead_most, the nodes placed and the glyphs of words out of sight gone through since the window's frame began
 /// (app.pion): an image come in the frame has it drawn again, and what an event lays out is asked for after it.
 let view_ahead_spent : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
+
+///|
+/// Where the words view_exact_ahead_one last went through start across, how wide the box they are set in is (the padding
+/// of their own node taken off both), and its scale.
+// invar-process-global: written by each call and read by its caller as it returns, never kept past that
+let view_ahead_laid : FixedArray[Double] = [0.0, 0.0, 1.0]
+
+///|
+/// Asks ahead, while the window is idle, for the glyphs of the lines view_exact_ahead left as too far out of sight
+/// (PerfAux::words_idle), those set first first: a page laid out once, far longer than its window, has none left to draw
+/// as a flick shows them. And again for those it asked for out of sight that have moved across since (a chart's labels,
+/// put in their places once it knows its width) or are drawn at another scale: other glyphs, or the same at another
+/// phase. However many wait, no more glyphs are gone through in one idle moment than view_idle_ahead_most.
+fn view_idle_ahead(tree : view::Tree) -> Unit {
+  if tree.perf.words_idle.is_empty() || tree.perf.words_idle_asked { return }
+  tree.perf.words_idle_asked = true
+  let _ = when_idle(fn(d) {
+    // (something set by what ran before it in this moment: looked at once that is laid out)
+    if view_owes(tree) { return false }
+    let far = tree.perf.words_idle
+    if !laid_ahead_enabled() || paint_ahead_able() { far.clear() }
+    let (w, h) = view_window.v
+    let prev = text_cache.defer_glyphs
+    let prev_x = measuring_origin_x.v
+    let prev_known = measuring_origin_known.v
+    measuring_origin_known.v = false
+    let done : Array[Int] = []
+    let mut seen = 0
+    for i in 0..<far.slot_len() {
+      if seen >= view_idle_ahead_most || d.time_left() <= 0.0 { break }
+      if far.slot_live(i) {
+        let (id, was_x, was_w, was_s) = far.slot_val(i)
+        // (what is seen at no opacity may never be: asked for near the window alone, as the paint passes it over)
+        let n = match tree.drawn_one(id) {
+          Some((c, _, _, a, s, ux, _, _)) if a > 0.0 => {
+            let (tx, _, tw, _, _) = words_box_of(tree, id, c.w, c.h)
+            if ux + tx != was_x || tw != was_w || s != was_s { view_exact_ahead_one(tree, id, w, h, prev, -1.0) } else { 0 }
+          }
+          _ => 0
+        }
+        seen = seen + imax(n, 1)
+        done.push(far.slot_key(i))
+      }
+    }
+    for at in done { far.remove(at) }
+    measuring_origin_known.v = prev_known
+    measuring_origin_x.v = prev_x
+    if seen > 0 { glyphs_ahead() }
+    tree.perf.words_idle_asked = !far.is_empty()
+    far.is_empty()
+  })
+}
+
+///|
+/// The most glyphs view_idle_ahead goes through in one idle moment (the last line of them whole): a quarter of what the
+/// host keeps waiting, so what a frame then asks for finds room.
+let view_idle_ahead_most : Int = 256
 
 ///|
 /// Moves the nodes waiting longest in `from` to `ids`, till it holds `most`.
@@ -1874,6 +1951,9 @@ fn view_exact_ahead_one(tree : view::Tree, id : view::NodeId, w : Double, h : Do
   if kept && past == 0.0 { return -1 }
   if !(s > 0.0) { return 0 }
   let (tx, ty, tw, th, _) = words_box_of(tree, id, c.w, c.h)
+  view_ahead_laid[0] = ux + tx
+  view_ahead_laid[1] = tw
+  view_ahead_laid[2] = s
   if !(tw > 0.0 && th > 0.0) { return 0 }
   if past > 0.0 && !(x < w * (1.0 + past) && y < h * (1.0 + past) && x + c.w * s > -w * past && y + c.h * s > -h * past) { return -1 }
   if past == 0.0 {
@@ -1943,7 +2023,11 @@ fn view_exact_ahead_one(tree : view::Tree, id : view::NodeId, w : Double, h : Do
 
 ///|
 fn view_flush_glyphs_ahead() -> Unit {
-  if paint_phase.v != 1 && view_app.v is Some(tree) { view_exact_ahead(tree) }
+  if paint_phase.v != 1 && view_app.v is Some(tree) {
+    view_words_ahead_told(tree)
+    view_exact_ahead(tree)
+    view_idle_ahead(tree)
+  }
   glyphs_ahead()
 }
 

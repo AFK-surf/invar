@@ -10664,6 +10664,16 @@ fn Tree::fixed_runs(self : Tree, at : Int, n : Node, rs : Array[text::Run]) -> B
   true
 }
 
+///|
+/// Node `n`'s words are set: waiting for their glyphs to be asked ahead, where the host asks so (PerfAux::words_ahead).
+/// Those measured are taken out as they are; a line placed ahead of time (View::words_placed) is not asked for here.
+fn Tree::words_wait_ahead(self : Tree, at : Int, n : Node) -> Unit {
+  if self.perf.words_ahead && n.words != "" && self.placed_words_n == 0 {
+    self.perf.words_pending.set(at, NodeId::{ at: at, gen: n.gen() })
+  }
+}
+
+///|
 fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   let nd = tree.nodes[at]
   let fixed = nd.words != "" && s != "" && nd.look.extra_part.runs.is_empty() &&
@@ -10681,6 +10691,7 @@ fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   }
   // (on one line in a column: no wider than it, Tree::capped_applied)
   tree.capped_applied(at)
+  tree.words_wait_ahead(at, nd)
   // (words alone again: whether its shorter words hold, how it gives way with them, as they do now)
   if nd.interact.motion.shorter.length() > 0 {
     tree.give_way_applied(at)
@@ -11132,6 +11143,7 @@ fn apply_runs(tree : Tree, at : Int, rs : Array[text::Run]) -> Unit {
     tree.words_padded_track(at)
   }
   tree.capped_applied(at)
+  tree.words_wait_ahead(at, nd)
   // (in pieces: its shorter words hold of words alone, how it gives way without them, as now)
   if nd.interact.motion.shorter.length() > 0 {
     tree.give_way_applied(at)
