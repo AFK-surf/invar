@@ -10011,6 +10011,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             !self.tree.layout_due &&
             !self.tree.nodes[0].flex.dirty() &&
             self.tree.bindings_due.is_empty() &&
+            self.tree.moves_due.is_empty() &&
             self.tree.after_bindings.is_empty() &&
             self.tree.pulls_marked.is_empty() &&
             self.tree.boxes_held_at.is_empty() &&

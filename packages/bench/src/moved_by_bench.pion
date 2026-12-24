@@ -1,0 +1,73 @@
+import "signals"
+import "view"
+
+// ── 10b. moved_by_1k_* ─────────────────────────────────────────────────
+// 1,000 boxes in a column each moved by View::moved_by, 60 frames of a tree timed as one: on their way (each asked and
+// placed every frame), standing still before their end (asked, placed no more), all placed again as the box above them
+// grows (their own size and what they read the same), and laid out another size every frame. `none`: placed again the
+// same with nothing moving them, what the others are held against.
+
+pub enum MovedBy {
+  Unmoved
+  Moving
+  Standing
+  PlacedAgain
+  Resized
+}
+
+pub fn bench_moved_by_1k(name : String, kind : MovedBy, warmup~ : Int = 1, iters~ : Int = 10) -> BenchResult {
+  let above = signals::signal(10.0)
+  let tall = signals::signal(10.0)
+  let boxes : Array[view::View] = []
+  let tree = view::Tree::new(fn(root : view::View) {
+    root.width(400.0).height(100000.0)
+    root.box(fn(b : view::View) { b.width(10.0).height(fn() { Some(above.get()) }) })
+    for _ in 0..<1000 {
+      boxes.push(root.box(fn(b : view::View) {
+        b.width(100.0)
+        match kind {
+          MovedBy::Resized => b.height(fn() { Some(tall.get()) })
+          _ => b.height(10.0)
+        }
+        match kind {
+          MovedBy::Unmoved => ()
+          MovedBy::Moving => b.moved_by(fn(_, _, now) { (now * 0.01, 0.0) }, fn(_, _) { 1.0e9 }) |> ignore
+          MovedBy::Standing => b.moved_by(fn(_, _, _) { (0.0, 0.0) }, fn(_, _) { 1.0e9 }) |> ignore
+          MovedBy::PlacedAgain | MovedBy::Resized => b.moved_by(fn(_, h, _) { (0.0, h) }, fn(_, _) { -1.0 }) |> ignore
+        }
+      }))
+    }
+  })
+  let mut k = 0
+  let step = fn() {
+    k += 1
+    let grown = 10.0 + (k % 7).to_double()
+    match kind {
+      MovedBy::Unmoved | MovedBy::PlacedAgain => above.set(grown)
+      MovedBy::Resized => tall.set(grown)
+      _ => ()
+    }
+    let ms = k.to_double() * 8.0
+    tree.at(ms)
+    tree.frame(400.0, 100000.0, now=ms) |> ignore
+  }
+  step()
+  let samples : Array[Double] = []
+  let mut checksum : Int64 = 1469598103934665603L
+  let hw = hw_sampler()
+  for i in 0..<(warmup + iters) {
+    let timed = i >= warmup
+    if timed { hw.begin() }
+    let t0 = now_ms()
+    for _ in 0..<60 { step() }
+    let t1 = now_ms()
+    if timed {
+      hw.end()
+      samples.push(t1 - t0)
+      let (x, y, _, _) = boxes[999].placed_now()
+      checksum = mix_hash(checksum, (x * 100.0 + y).to_int64())
+    }
+  }
+  tree.dispose()
+  summarize_samples(name, samples, checksum, hw.with_counters([counter_int("boxes", 1000), counter_int("frames", 60)]))
+}

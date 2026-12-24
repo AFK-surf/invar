@@ -1053,6 +1053,21 @@ pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   if want("motion_springs_50x120f") {
     out.push(bench_motion_springs_50x120f().result)
   }
+  if want("moved_by_1k_none") {
+    out.push(bench_moved_by_1k("moved_by_1k_none", MovedBy::Unmoved))
+  }
+  if want("moved_by_1k_moving") {
+    out.push(bench_moved_by_1k("moved_by_1k_moving", MovedBy::Moving))
+  }
+  if want("moved_by_1k_standing") {
+    out.push(bench_moved_by_1k("moved_by_1k_standing", MovedBy::Standing))
+  }
+  if want("moved_by_1k_placed_again") {
+    out.push(bench_moved_by_1k("moved_by_1k_placed_again", MovedBy::PlacedAgain))
+  }
+  if want("moved_by_1k_resized") {
+    out.push(bench_moved_by_1k("moved_by_1k_resized", MovedBy::Resized))
+  }
   if want("texture_warp_2560x1440_b0") {
     out.push(bench_texture_warp("texture_warp_2560x1440_b0", 0.0))
   }

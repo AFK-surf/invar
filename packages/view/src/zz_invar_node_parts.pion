@@ -2199,7 +2199,7 @@ struct NodeMotion {
   mut scroll_by : Int
   mut drawn_off : (Double, Double, Double, Double)
   mut glyphs_fn : Option[(GlyphAt) -> GlyphLook]
-  mut moved_by : Option[(Double, Double, Double) -> (Double, Double)]
+  mut moved_by : Option[Moves]
   mut moved : (Double, Double)
   mut flip_in : (Double, Double, Double, Double)
   mut flip_across : (Double, Double)

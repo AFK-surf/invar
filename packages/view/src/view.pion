@@ -482,6 +482,10 @@ pub struct Tree {
   mut advance_host_clock : Bool
   mut logic : Double
   bindings_due : Array[Bound]
+  // (what moves a node told since: asked as things are placed, never with the bindings due: Tree::moves_run)
+  moves_due : Array[Bound]
+  mut moves_pass : Int
+  mut moves_asking : Bool
   after_bindings : Array[() -> Unit]
   mut told_passes : Int
   mut laid_depth : Int
@@ -1015,6 +1019,7 @@ let bound_unowned : Int = 128
 let bound_phase_shift : Int = 8
 let bound_affects_sel : Int = 2048
 let bound_is_turn : Int = 4096
+let bound_as_placed : Int = 8192
 
 ///|
 /// What View::bind's property `prop` set in phase `phase` is, kept in its binding's flags (no field more, nothing more
@@ -1278,6 +1283,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     places_due: [],
     hits_place_due: false,
     bindings_due: [],
+    moves_due: [],
+    moves_pass: 0,
+    moves_asking: false,
     after_bindings: [],
     told_passes: 0,
     laid_depth: 0,
@@ -2715,7 +2723,7 @@ pub fn Tree::cycle_read(self : Tree) -> Bool {
     _ => return false
   }
   let now = self.beat.untracked()
-  let settled = self.looks_due.is_empty() && self.places_due.is_empty() && self.bindings_due.is_empty()
+  let settled = self.looks_due.is_empty() && self.places_due.is_empty() && self.bindings_due.is_empty() && self.moves_due.is_empty()
   let mut gone : Option[Array[Int]] = Option::None
   let mut visible = false
   if !readers.is_empty() {
@@ -3122,6 +3130,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.pointer_still = Option::None
   self.pointer_again = false
   self.bindings_due.clear()
+  self.moves_due.clear()
   self.room_probes.clear()
   self.after_boxes.clear()
   self.after_bindings.clear()
@@ -4204,7 +4213,11 @@ fn Tree::bound_on_changed(self : Tree, b : Bound) -> Unit {
       }
     }
     b.set_by_clock(self.ticking || self.laying || self.handing)
-    self.bindings_due.push(b)
+    if !b.flag(bound_as_placed) {
+      self.bindings_due.push(b)
+    } else if !b.marked() {
+      self.moves_due.push(b)
+    }
     self.marked()
     // (where things stand once the change that told it is told whole, a frame drawn after or none: placed then, where
     // something asks, View::laid_before_causes)
@@ -4237,6 +4250,12 @@ fn Tree::bound_on_marked(self : Tree, b : Bound) -> Unit {
       b.set_by_clock(self.ticking || self.laying || self.handing)
     }
     b.set_marked(true)
+    // (asked as it is placed alone, by what is laid out then: nothing asked at once works it out, Tree::pull; placed in
+    // the change that marked it, before that tells it, asked all the same: Tree::move_due)
+    if b.flag(bound_as_placed) {
+      if !b.queued() { self.moves_due.push(b) }
+      return
+    }
     self.pulls_marked.push(b)
   }
 }
@@ -4417,6 +4436,10 @@ fn Tree::queued[T](self : Tree, read : () -> T, then : (T) -> Unit, at? : Int, m
 /// once (View::laid_size, Tree::bring_to). Nothing else run: what shows, which is picked and what effects do wait for
 /// the change's end; those not marked are not looked at.
 fn Tree::pull(self : Tree) -> Unit {
+  // (what moves a node, marked by a change not told yet: asked as it is placed, by the layout this makes due)
+  if !self.due && self.moves_left() {
+    self.marked()
+  }
   if self.pulls_marked.is_empty() {
     return
   }
@@ -8337,18 +8360,20 @@ pub fn View::offset_snapped(self : View, into d : Live[(Double, Double)], loc~ :
 }
 
 ///|
-/// Moved off where it is laid out by what `f` gives from how big it is laid out and the moment it is drawn at (w, h, t),
-/// what it holds with it: its place's, as big as it is laid out in the frame drawing it (a sheet rising by its own
-/// height over a time its own height says). Asked as it is placed, nothing laid out again for it, and a frame laying
-/// it out another size places it by that size. `ends`: the moment its move is over at that size (said, as a motion's
-/// end is: Anim::over), worked out as `f` is; the clock followed till then, each frame drawn placing it again, and from
-/// then on not (nothing to draw anew for it: what hosts the tree asks for no frames for it), `f` asked at the moment
-/// drawn as what else it reads changes (a move said again: followed again till its own end). `holds_leaving`: what is
-/// leaving that holds it (View::show's, View::leave) is let go no sooner than its move is over, `ends` asked at the
-/// size it is laid out as that leaving's end is worked out (a sheet sinking away by its own height: its layer gone as
-/// it is out of sight, however tall it is). `f` reads no clock
-/// itself; it gives the same for the same state, time and size, however often asked. Ctx::moved_by's, a node's: what
-/// that becomes once old views go.
+/// Moved off where it is laid out by what `f` gives from how big it is laid out and the moment it is drawn at (w, h,
+/// t), what it holds with it: its place's, as big as it is laid out in the frame drawing it (a sheet rising by its own
+/// height over a time its own height says). Asked as it is placed, nothing laid out again for it, and a frame laying it
+/// out another size places it by that size. Not asked before it is first laid out and placed: never at (0, 0) as it is
+/// said. Asked again as its size or a signal it read changes, and each time it is placed again, for whatever else: what
+/// it reads that tells nothing (a plain cell, a way said to nobody) is read as it stands then, and moves it no sooner
+/// than something places it. `ends`: the moment its move is over at that size (said, as a motion's end is: Anim::over),
+/// worked out as `f` is; the clock followed till then, each frame drawn placing it again, and from then on not (nothing
+/// to draw anew for it: what hosts the tree asks for no frames for it), `f` asked at the moment drawn as what else it
+/// reads changes (a move said again: followed again till its own end). `holds_leaving`: what is leaving that holds it
+/// (View::show's, View::leave) is let go no sooner than its move is over, `ends` asked at the size it is laid out as
+/// that leaving's end is worked out (a sheet sinking away by its own height: its layer gone as it is out of sight,
+/// however tall it is). `f` reads no clock itself; it gives the same for the same state, time and size, however often
+/// asked. Ctx::moved_by's, a node's: what that becomes once old views go.
 
 pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Double), ends : (Double, Double) -> Double, holds_leaving? : Bool, loc~ : String = "") -> View {
   let holds_leaving = holds_leaving.unwrap_or(false)
@@ -8356,7 +8381,6 @@ pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Doub
   guard self.live() is Some(n) else { return self }
   self.cancel_hand_at_end(0)
   let motion = n.motion_mut()
-  motion.moved_by = Some(f)
   // (what is leaving that holds it kept till its move is over, its end said: Tree::leave_ends)
   motion.set_flag(motion_holds_leaving, holds_leaving)
   motion.moved_ends = Some(ends)
@@ -8364,44 +8388,269 @@ pub fn View::moved_by(self : View, f : (Double, Double, Double) -> (Double, Doub
     self.tree.leave_holders.push(self.id())
   }
   let tree = self.tree
-  let at = self.at
-  self.bind(loc=loc, .MovedBy, // (followed at the size it is laid out, told as all of it is laid out and worked out again in that same pass
-    // (Tree::sizes_told): what `f` and `ends` read at that size followed from the frame it comes to it; none laid out
-    // yet, as nothing big. The clock followed only till its end, as that is drawn: View::drawn_past, told once then)
-    By(fn() {
-      let (w, h) = self.laid_size_told().unwrap_or((0.0, 0.0))
-      // (a move's end: what is under a still pointer worked out again then, not as it goes;
-      // owned by (node, 0) so replacing, resizing to a new end, settling, or unmounting cancels it)
-      let end_t = ends(w, h)
-      self.own_hand_at_end(0, end_t)
-      // A negative end means already placed (Way::ends_at). Only moves have
-      // that convention: drawn_past itself must compare even negative times.
-      let t = if end_t < 0.0 || self.drawn_past(end_t) {
-        tree.clock.untracked()
-      } else {
-        tree.clock_followed()
-      }
-      // (what draws its ground by how tall this shows, View::shown_by: placed again each time this is worked out on
-      // its way, the frame that comes past its end too, whether or not this lands elsewhere; a ground read from the
-      // frame's moment would else be drawn from a frame before where this stood still before its end)
-      match collections::ordered_map_get_mapkey(tree.shown_followers, at) {
-        Some(fs) =>
-        { for x in fs {
-          tree.place_marked_at(x)
-        } }
-        Option::None => ()
-      }
-      f(w, h, t)
-    }), .Place, fn(tree, at, d) { tree.nodes[at].motion_mut().moved = d })
+  let gen = self.gen
+  guard self.bind_by_enter(n, .MovedBy, loc) else { return self }
+  let prev_room = current_tree_room_ref.v
+  // (its size followed from the first, `f` and `ends` read as it is first placed: Tree::move_asked)
+  let pf = signals::probe_enter()
+  self.laid_size_told() |> ignore
+  let b = tree.bind_bound_make(self.at, gen, .MovedBy, .Place, pf)
+  b.set_flag(bound_as_placed, true)
+  if tree.bind_first_commit_stopped(n, gen, b, prev_room) {
+    return self
+  }
+  b.run = fn() { self.move_worked() }
+  n.motion_mut().moved_by = Some(Moves::{ f, b, loc, w: 0.0, h: 0.0, end: -1.0, asked: false, pass: -1, times: 0 })
+  tree.bind_first_hold(n, .MovedBy, b)
+  let was = tree.cause_at
+  let saves = tree.bind_apply_enter(b)
+  if tree.bind_run_live(b, n, gen) {
+    tree.bind_first_done(b, gen)
+  }
+  tree.bind_apply_leave(saves, was, prev_room, empty_transition_scopes)
   self
 }
 
 ///|
-/// How far node `n` of `tree` is moved by what moves it by how big it is laid out (View::moved_by), as laid out now, at
-/// the moment drawn.
+/// What moves a node by how big it is laid out (View::moved_by), and what it was last asked with. How far it is moved
+/// (NodeMotion's `moved`), the deadline its end is and whether it follows the clock are all written by one asking of it
+/// (Tree::move_asked), at the size it is laid out as things are placed.
+struct Moves {
+  f : (Double, Double, Double) -> (Double, Double)
+  b : Bound
+  loc : String
+  mut w : Double
+  mut h : Double
+  mut end : Double
+  mut asked : Bool
+  // (how often it was asked as told in the pass `pass`: Tree::moves_run)
+  mut pass : Int
+  mut times : Int
+}
+
+///|
+/// `ends` and `f` read at the size it is asked at (Tree::move_asked), by its watch: what its move reads.
+fn View::move_worked(self : View) -> Unit {
+  guard self.live() is Some(n) && n.interact.motion.moved_by is Some(m) && n.interact.motion.moved_ends is Some(ends) else { return }
+  // (told as all of it is laid out, its size what it was last told or not: what is kept of a size told, a plain cell a
+  // View::on_layout writes, read by `f` as it stands then)
+  self.laid_size_told() |> ignore
+  let tree = self.tree
+  // (a move's end: what is under a still pointer worked out again then, not as it goes;
+  // owned by (node, 0) so replacing, resizing to a new end, settling, or unmounting cancels it)
+  let end_t = ends(m.w, m.h)
+  // (the same end as it was last asked: owned already, or passed)
+  if !m.asked || end_t != m.end {
+    m.end = end_t
+    self.own_hand_at_end(0, end_t)
+  }
+  m.asked = true
+  // (the clock followed only till its end, as that is drawn: View::drawn_past, told once then.) A negative end means
+  // already placed (Way::ends_at). Only moves have that convention: drawn_past itself must compare even negative times.
+  let t = if end_t < 0.0 || self.drawn_past(end_t) { tree.clock.untracked() } else { tree.clock_followed() }
+  let d = (m.f)(m.w, m.h, t)
+  if n.is_live() {
+    n.set_moved(d)
+  }
+}
+
+///|
+/// What moves node `n` asked, at the size it is laid out now: the one writer of how far it is moved, of the deadline
+/// its end is and of whether it follows the clock. What is asked of sizes as it is asked reads this layout as it stands
+/// (Tree::measured_now).
+fn Tree::move_asked(self : Tree, at : Int, n : Node, m : Moves) -> Unit {
+  let w = n.flex.width
+  let h = n.flex.height
+  // (laid out nowhere, or left out: no size of its own; asked at the last it had, its deadline kept for when it is back)
+  if !m.asked || (w != 0.0 && h != 0.0) || !(self.nowhere_at(at) || self.out_at(at)) {
+    m.w = w
+    m.h = h
+  }
+  let was = self.moves_asking
+  self.moves_asking = true
+  if m.b.live() {
+    m.b.watch.read(m.b.run)
+  } else {
+    let v = View::{ tree: self, at, gen: n.gen() }
+    signals::untracked(fn() { v.move_worked() })
+  }
+  self.moves_asking = was
+}
+
+///|
+/// Node `n` placed: it stands where its move gives now, asked anew (what it reads followed, Tree::move_asked) where its
+/// size or anything it read changed since it was, or it gives otherwise.
+fn Tree::move_placed(self : Tree, at : Int, n : Node, m : Moves) -> Unit {
+  let w = n.flex.width
+  let h = n.flex.height
+  if m.asked && m.w == w && m.h == h {
+    // (none told or marked is left out of that queue: Tree::bound_on_changed, Tree::bound_on_marked)
+    let told = !self.moves_due.is_empty() && (m.b.watch.is_stale() || (m.b.marked() && m.b.watch.changed_now()))
+    if !told && self.move_given(m, w, h) == n.interact.motion.moved {
+      return
+    }
+  }
+  let was = n.interact.motion.moved
+  let room_was = current_tree_room_ref.v
+  let reads = self.bind_read_enter(at, true, self.room_some())
+  self.move_asked(at, n, m)
+  self.bind_read_leave(reads, false)
+  current_tree_room_ref.v = room_was
+  if n.interact.motion.moved != was {
+    self.drawn_stale_from(n.parent())
+    self.shown_followers_marked(at)
+  }
+}
+
+///|
+/// What move `m` gives now at `w` by `h`, its reads followed by none: told nothing since it was asked, it may read what
+/// tells nothing (a plain cell, a way said to nobody, the moment drawn past its end), as that stands now.
+fn Tree::move_given(self : Tree, m : Moves, w : Double, h : Double) -> (Double, Double) {
+  let was = self.moves_asking
+  self.moves_asking = true
+  let d = signals::untracked(fn() { (m.f)(w, h, self.clock.untracked()) })
+  self.moves_asking = was
+  d
+}
+
+///|
+/// What draws its ground by how tall node `at` shows (View::shown_by) marked to be placed again.
+fn Tree::shown_followers_marked(self : Tree, at : Int) -> Unit {
+  if collections::ordered_map_get_mapkey(self.shown_followers, at) is Some(fs) {
+    for x in fs {
+      self.place_marked_at(x)
+    }
+  }
+}
+
+///|
+/// What moves nodes, told since: each asked once all of it is laid out and before anything is placed, a node marked to
+/// be placed again only where it is moved otherwise (one that stands still before its end placed no more each frame).
+/// One told again as another is asked asked again in its turn; past `told_passes_most` times in a pass left for the
+/// next, those that never settle stopped as a binding told without end is (Tree::layout_finished).
+fn Tree::moves_run(self : Tree) -> Unit {
+  if self.moves_due.is_empty() { return }
+  self.draining += 1
+  let left : Array[Bound] = []
+  let mut i = 0
+  while i < self.moves_due.length() {
+    let b = self.moves_due[i]
+    i += 1
+    guard self.move_due(b) else {
+      b.set_marked(false)
+      continue
+    }
+    let at = b.at()
+    let n = self.nodes[at]
+    guard n.interact.motion.moved_by is Some(m) && physical_equal(m.b, b) else { continue }
+    if m.pass != self.moves_pass {
+      m.pass = self.moves_pass
+      m.times = 0
+    }
+    if m.times >= told_passes_most {
+      left.push(b)
+      continue
+    }
+    m.times += 1
+    self.move_told(at, n, m, b)
+  }
+  self.moves_due.clear()
+  self.moves_due.extend(left)
+  self.draining -= 1
+}
+
+///|
+/// What moves node `n`, told, asked as a binding is run: for what told it, by the clock or not, answering or not.
+fn Tree::move_told(self : Tree, at : Int, n : Node, m : Moves, b : Bound) -> Unit {
+  let gen = n.gen()
+  guard self.bind_run_begin(b, b.watch) is Some(frame) else { return }
+  let was = n.interact.motion.moved
+  // (asked since it was told, as it was placed: where it stands)
+  if b.watch.changed_now() {
+    self.move_asked(at, n, m)
+  }
+  if self.bind_run_apply_enter(b, gen, frame) {
+    // (what draws its ground by how tall this shows, View::shown_by: placed again each time this is asked on its way, the
+    // frame that comes past its end too, whether or not this lands elsewhere; a ground read from the frame's moment
+    // would else be drawn from a frame before where this stood still before its end)
+    self.shown_followers_marked(at)
+    if n.interact.motion.moved == was {
+      self.bind_run_same(b)
+    } else {
+      self.bind_run_set(b, gen, frame)
+    }
+  }
+  self.bind_run_end(frame)
+}
+
+///|
+/// Whether what moves a node is to be asked: told, or marked by a change not told yet that did change what it read.
+fn Tree::move_due(self : Tree, b : Bound) -> Bool {
+  b.live() && (b.queued() || (b.marked() && b.watch.changed_now()))
+}
+
+///|
+/// Whether what moves a node is told and not asked.
+fn Tree::moves_told(self : Tree) -> Bool {
+  for b in self.moves_due {
+    if b.queued() && b.live() {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether what moves a node is still to be asked.
+fn Tree::moves_left(self : Tree) -> Bool {
+  for b in self.moves_due {
+    if self.move_due(b) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Which View::moved_by moves node `at`, as a fault names it: where it was said, else where its node was made, and the
+/// node itself.
+fn Tree::move_said(self : Tree, at : Int) -> String {
+  let n = self.nodes[at]
+  let loc = match n.interact.motion.moved_by {
+    Some(m) => m.loc
+    Option::None => ""
+  }
+  let said = if loc == "" { "" } else { ", said at \{source_place(loc)}" }
+  let source = match self.source_of(NodeId::{ at, gen: n.gen() }) {
+    ("", _) => ""
+    (made, "") => ", made at \{made}"
+    (made, asked) => ", made at \{made}, in what was asked for at \{asked}"
+  }
+  let words = self.first_words_under(at)
+  let words = if words == "" { "" } else { " \"\{words}\"" }
+  "View::moved_by of node \{at}\{words} (\{n.flex.width}×\{n.flex.height})\{said}\{source}"
+}
+
+///|
+/// The first words drawn by node `at` or under it, for a fault to name it by.
+fn Tree::first_words_under(self : Tree, at : Int) -> String {
+  let n = self.nodes[at]
+  if n.words != "" { return n.words }
+  let kid0 = self.kid0(at)
+  if kid0 >= 0 { return self.first_words_under(kid0) }
+  for c in n.kids_arr() {
+    let s = self.first_words_under(c)
+    if s != "" { return s }
+  }
+  ""
+}
+
+///|
+/// How far node `n` of `tree` would be moved by what moves it by how big it is laid out (View::moved_by), as laid out
+/// now, at the moment drawn: asked by what reads where it goes, nothing kept of it.
 fn Tree::moved_of(self : Tree, n : Node) -> (Double, Double) {
   match n.interact.motion.moved_by {
-    Some(f) => signals::untracked(fn() { f(n.flex.width, n.flex.height, self.clock.get()) })
+    Some(m) => signals::untracked(fn() { (m.f)(n.flex.width, n.flex.height, self.clock.get()) })
     Option::None => (0.0, 0.0)
   }
 }
@@ -9524,7 +9773,8 @@ fn Tree::measured_now(self : Tree) -> Unit {
   // (asked as that layout is under way, by what a room's fill makes in it reading how tall it is laid out as it is made
   // (reveal_node): that layout as it stands, none begun inside it, which would place what it lays out from its own
   // generation and leave what the one under way laid out unplaced)
-  if self.last_w <= 0.0 || self.measuring {
+  // (or as what moves a node is asked, all of it laid out: Tree::move_asked)
+  if self.last_w <= 0.0 || self.measuring || self.moves_asking {
     return
   }
   // (asked as what is under the pointer is worked out (Tree::withins_told, its observations: Tree::piece_in): read as
@@ -10156,7 +10406,7 @@ fn Tree::has_drawn_pivot_ancestor(self : Tree, at : Int) -> Bool {
 ///|
 /// Whether any pending layout, hit-moving place, or hit-moving binding can change what is under the pointer.
 fn Tree::has_withins_work(self : Tree) -> Bool {
-  if self.layout_due || self.hits_place_due {
+  if self.layout_due || self.hits_place_due || self.moves_left() {
     return true
   }
   for b in self.bindings_due {
@@ -18443,6 +18693,7 @@ fn Tree::has_settle_work(self : Tree) -> Bool {
   !self.looks_due.is_empty() ||
   self.order_due ||
   !self.bindings_due.is_empty() ||
+  !self.moves_due.is_empty() ||
   !self.pulls_marked.is_empty()
 }
 
@@ -18478,6 +18729,8 @@ fn Tree::settle_unsettled_layout_now(self : Tree) -> Unit {
   self.clear_unsettled()
   let saved_bindings = self.bindings_due.copy()
   self.bindings_due.clear()
+  let saved_moves = self.moves_due.copy()
+  self.moves_due.clear()
   let saved_pulls = self.pulls_marked.copy()
   self.pulls_marked.clear()
   let saved_after = self.after_bindings.copy()
@@ -18487,9 +18740,10 @@ fn Tree::settle_unsettled_layout_now(self : Tree) -> Unit {
   self.settle_layout_at(at)
   self.cause_at = cause_was
   self.bindings_due.extend(saved_bindings)
+  self.moves_due.extend(saved_moves)
   self.pulls_marked.extend(saved_pulls)
   self.after_bindings.extend(saved_after)
-  if !self.bindings_due.is_empty() || !self.pulls_marked.is_empty() {
+  if !self.bindings_due.is_empty() || !self.moves_due.is_empty() || !self.pulls_marked.is_empty() {
     self.due = true
   }
 }
@@ -19626,6 +19880,22 @@ fn Tree::layout_finished(self : Tree, upto : Double) -> Unit {
     fault("a binding told as the window's tree was laid out, left with no frame asked for it: told again by each of the \{told_passes_most} passes given to what a layout tells, or where none is made")
     self.marked()
   }
+  // (a move told so)
+  if !self.due && self.moves_told() {
+    let said : Array[String] = []
+    // (all that were asked as often as a pass allows: of several that tell each other, not only the one told last)
+    for at in 0..<self.nodes.length() {
+      let n = self.nodes[at]
+      if n.is_live() && n.interact.motion.moved_by is Some(m) && m.pass == self.moves_pass && m.times >= told_passes_most && said.length() < 4 {
+        said.push(self.move_said(at))
+      }
+    }
+    for b in self.moves_due {
+      if b.queued() && b.live() && said.is_empty() { said.push(self.move_said(b.at())) }
+    }
+    fault("a move that never settles: what its function sets it reads itself, or another move does that sets what it reads, so each asking tells it again (\{told_passes_most} passes, \{told_passes_most} times in each, given): " + said.join("; "))
+    self.marked()
+  }
 }
 
 ///|
@@ -19780,7 +20050,15 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     return
   }
   // (what is first due in it, for a pass said by its causes: pass_logged)
-  let bound_first = if self.sources && !self.bindings_due.is_empty() { self.bindings_due[0].at() } else { -1 }
+  let bound_first = if !self.sources {
+    -1
+  } else if !self.bindings_due.is_empty() {
+    self.bindings_due[0].at()
+  } else if !self.moves_due.is_empty() {
+    self.moves_due[0].at()
+  } else {
+    -1
+  }
   // the bindings whose reads changed since, each once, in the order they were told (what they make runs its own now,
   // what they set again marks what it marks)
   let t_bound = if self.bindings_timing == 0 { self.part_began() } else { -1.0 }
@@ -19796,7 +20074,8 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   // (laid out in a change holding its boxes, a host drawing a frame at once as it is told of one: those put first)
   self.boxes_flushed()
   // (what goes beside another placed by it only where anything was laid out or placed again: View::beside)
-  let placing = self.layout_due || !self.places_due.is_empty()
+  let mut placing = self.layout_due || !self.places_due.is_empty()
+  self.moves_pass += 1
   // (a pass is one that lays out or places something: one that only runs bindings or changes looks is none)
   if placing {
     self.work.passes = self.work.passes + 1
@@ -19833,6 +20112,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     }
     self.measured_gen = -1
     self.walk_from = -1
+    // (what moves nodes, told: asked by this layout, before any is placed by it)
+    self.moves_run()
+    guard self.nodes[0].is_live() else { return }
     if self.nodes[0].flex.laid_out_at() >= gen {
       self.walk(0, gen, true)
     }
@@ -19866,6 +20148,15 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     self.measured_ms = 0.0
   }
   let t_placed = self.part_began()
+  // (where nothing was laid out, or told since by what was placed: a pass that places where any is moved otherwise)
+  self.moves_run()
+  if !placing && !self.places_due.is_empty() {
+    placing = true
+    self.work.passes = self.work.passes + 1
+    if self.sources {
+      self.pass_logged(upto, bound_first)
+    }
+  }
   // (placed or faded by its own: it alone composed again)
   self.places_due_run()
   if placing {
@@ -19914,7 +20205,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   // for Tree::brought to tell)
   // (or marked to be placed again as others were placed: Tree::places_due_run)
   if self.told_passes < told_passes_most &&
-  (!self.places_due.is_empty() || (!self.bindings_due.is_empty() && self.bindings_left())) {
+  (!self.places_due.is_empty() || (!self.bindings_due.is_empty() && self.bindings_left()) || self.moves_left()) {
     self.told_passes = self.told_passes + 1
     self.due = true
     self.again_said(0)
@@ -21306,7 +21597,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   // anything about it is)
   if (n.interact.motion.motion_flags & motion_owned) != 0 {
     match n.interact.motion.moved_by {
-      Some(_) => n.set_moved(self.moved_of(n))
+      Some(m) => self.move_placed(at, n, m)
       Option::None => if n.interact.motion.moved.0 != 0.0 || n.interact.motion.moved.1 != 0.0 { n.motion_mut().moved = zero2 }
     }
   }
@@ -24538,12 +24829,12 @@ fn Tree::projected(self : Tree, at : Int, drawn~ : Bool = false, for_beside~ : B
       ox = doff.0
       oy = doff.1
     }
-    if settled && m.interact.motion.moved_by is Some(f) && m.interact.motion.moved_ends is Some(ends) && m.interact.input.extra.beside is None {
+    if settled && m.interact.motion.moved_by is Some(mv) && m.interact.motion.moved_ends is Some(ends) && m.interact.input.extra.beside is None {
       let w = m.flex.width
       let h = m.flex.height
       let (dx, dy) = signals::untracked(fn() {
         let end = ends(w, h)
-        if end > self.clock.untracked() { f(w, h, end) } else { m.interact.motion.moved }
+        if end > self.clock.untracked() { (mv.f)(w, h, end) } else { m.interact.motion.moved }
       })
       ox += dx - m.interact.motion.moved.0
       oy += dy - m.interact.motion.moved.1
