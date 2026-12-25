@@ -682,10 +682,12 @@ pub fn atomic_swap(a : String, b : String) -> Result[Unit, String] {
   }
 }
 
-pub fn strip_quarantine(path : String) -> Bool {
+/// Takes macOS's quarantine mark off every file of the app at `path`. Err (its errno) where one still has it, or it
+/// cannot be told: macOS would stop such an app with a question instead of opening it, so it must not be put in place.
+pub fn strip_quarantine(path : String) -> Result[Unit, String] {
   let r = up_strip_quarantine(path.as_cstr())
   let _ = path.length()
-  r == 0
+  if r == 0 { Ok(()) } else { Err("errno=" + (0 - r).to_string()) }
 }
 
 pub fn resolve_translocated(bundle_path : String) -> String {

@@ -856,7 +856,16 @@ pub fn cmd_apply_mac(args : Array[String]) -> Int {
     write_build_id_marker(target, effective_prev)
     write_build_id_marker(staged, build)
   }
-  let _ = updater_sys::strip_quarantine(staged)
+  match updater_sys::strip_quarantine(staged) {
+    Ok(_) => ()
+    Err(why) => {
+      // (before the app is told to end: it stays open, and the build is not called bad)
+      log_msg(state_dir, "apply-mac: quarantine mark left on the staged bundle (" + why + "); not swapped")
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("apply-mac: quarantine mark left on the staged bundle\n")
+      return 1
+    }
+  }
   if !updater_sys::same_volume(target, staged) {
     let _ = updater_sys::lock_release(lock_h)
     updater_sys::write_stderr("apply-mac: cross-volume swap refused\n")
