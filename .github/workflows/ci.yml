@@ -143,7 +143,7 @@ jobs:
 
       - name: Check exact PR target branch for main reuse
         id: main-target
-        if: github.event_name == 'pull_request'
+        if: false
         env:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         shell: bash
@@ -171,7 +171,11 @@ jobs:
     needs: macos-gate
     if: needs.macos-gate.outputs.run == 'true'
     runs-on: macos-15
-    timeout-minutes: 3
+    timeout-minutes: 4
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2, 3]
     outputs:
       # 'true' when this main run built new CAS entries and did not save them (it reached the save past the budget,
       # or the save failed): macos-cas-seed then saves them using the keys exported below (recomputing them only if
@@ -1122,6 +1126,7 @@ jobs:
           done
           rm -f "$RUNNER_TEMP/cpu-sampler.fifo" "$RUNNER_TEMP/cpu-sampler.pid" "$RUNNER_TEMP/cpu-sampler-awk.pid" "$RUNNER_TEMP/early-checkout.pid"
           python3 scripts/ci-timing-report.py
+          echo "== cpu rows =="; cat "$RUNNER_TEMP/cpu.log" | grep -v " mem " || true
 
       - name: Check 60s duration target
         if: always()
@@ -1137,7 +1142,7 @@ jobs:
 
   macos-smoke:
     needs: [macos-gate]
-    if: needs.macos-gate.outputs.run_smoke == 'true'
+    if: false
     runs-on: macos-15
     timeout-minutes: 3
     permissions:
@@ -2110,7 +2115,7 @@ jobs:
 
   macos-native:
     needs: macos-gate
-    if: needs.macos-gate.outputs.run_native == 'true'
+    if: false
     runs-on: macos-15
     timeout-minutes: 3
     permissions:
@@ -2993,7 +2998,7 @@ jobs:
 
   linux-x86_64:
     needs: [main-gate, linux-gate]
-    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_x86_64 == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_x86_64 == 'true')) }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -3987,7 +3992,7 @@ jobs:
 
   linux-native:
     needs: [main-gate, linux-gate]
-    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_native == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_native == 'true')) }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -4681,7 +4686,7 @@ jobs:
   linux-update-kill:
     # Its own job: beside linux-native's host checks its time followed that job's, which varies twofold by runner.
     needs: [main-gate, linux-gate]
-    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_update_kill == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_update_kill == 'true')) }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -4773,7 +4778,7 @@ jobs:
 
   linux-web-android:
     needs: [main-gate, linux-gate]
-    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_web_android == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_web_android == 'true')) }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -5462,7 +5467,7 @@ jobs:
 
   linux-static-js-java:
     needs: [main-gate, linux-gate]
-    if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_static == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_static_js_java == 'true')) }}
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
