@@ -383,6 +383,7 @@ static void browser_page_gone(View *v, bool browser_process) {
     v->audio_playing = false;
     said_push(v, L"{\"audio_playing\":false}");
   }
+  v->web_focused = false;
   if (browser_process && v->browser_focused) {
     v->browser_focused = false;
     said_push(v, L"{\"focus\":false}");
@@ -1480,7 +1481,9 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             // On a fresh physical press (not auto-repeat), drain any stale held entry first so an untaken
             // new press cannot leave a phantom entry behind, while auto-repeat never releases an active hold.
             if (!was_down) mb_host_window_key_up(wid, (uint16_t)key, mods);
-            if (code && (mb_host_window_key(wid, code, mods) || mb_host_window_key(wid, code, mods | MB_KEY_LEFT_OVER))) {
+            int32_t ask_mods = mods | (was_down ? MB_KEY_REPEAT : 0);
+            if (code && (mb_host_window_key(wid, code, ask_mods) ||
+                         mb_host_window_key(wid, code, ask_mods | MB_KEY_LEFT_OVER))) {
               mb_host_window_key_record(wid, (uint16_t)key, code);
               a->put_Handled(TRUE);
             }
@@ -1653,6 +1656,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 if (!v || v->closed) return S_OK;
                 int wid = v->wid;
                 bool release_keys = is_web(v);
+                v->web_focused = false;
                 if (v->kind == 5 && v->browser_focused) {
                   v->browser_focused = false;
                   if (window_out_of_use(wid)) v->focus_back = true;
@@ -1668,6 +1672,27 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               .Get(),
           &v->lost_focus_tok))) {
     v->lost_focus_watched = true;
+  }
+  if (is_web(v) && SUCCEEDED(v->ctl->add_GotFocus(
+          Callback<ICoreWebView2FocusChangedEventHandler>(
+              [vid](ICoreWebView2Controller *, IUnknown *) -> HRESULT {
+                View *v = find(vid);
+                if (!v || v->closed) return S_OK;
+                v->web_focused = true;
+                if (v->kind == 5) {
+                  browser_focus_elsewhere(v);
+                  v->focus_back = false;
+                  if (!v->browser_focused) {
+                    v->browser_focused = true;
+                    said_push(v, L"{\"focus\":true}");
+                    mb_host_request_frame();
+                  }
+                }
+                return S_OK;
+              })
+              .Get(),
+          &v->got_focus_tok))) {
+    v->got_focus_watched = true;
   }
   if (v->kind == 5) {
     // (a document's own change of its address: pushState, a hash. A new document's comes here before it is known to be
@@ -1687,24 +1712,6 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 .Get(),
             &v->src_tok))) {
       v->src_watched = true;
-    }
-    if (SUCCEEDED(v->ctl->add_GotFocus(
-            Callback<ICoreWebView2FocusChangedEventHandler>(
-                [vid](ICoreWebView2Controller *, IUnknown *) -> HRESULT {
-                  View *v = find(vid);
-                  if (!v || v->closed) return S_OK;
-                  browser_focus_elsewhere(v);
-                  v->focus_back = false;
-                  if (!v->browser_focused) {
-                    v->browser_focused = true;
-                    said_push(v, L"{\"focus\":true}");
-                    mb_host_request_frame();
-                  }
-                  return S_OK;
-                })
-                .Get(),
-            &v->got_focus_tok))) {
-      v->got_focus_watched = true;
     }
     // HTML element fullscreen transitions stay in-place; the app resizes the view.
     if (SUCCEEDED(v->web->add_ContainsFullScreenElementChanged(

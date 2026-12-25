@@ -58,4 +58,14 @@ static inline int mb_win_ime_change_session(int32_t *current, int32_t session) {
   return 1;
 }
 
+// Whether an activating field (0 -> 1) or newly focused field session may reclaim keyboard focus from a same-window
+// Invar-owned web view child. Non-foreground windows, non-activating embedded surfaces, external controls, and
+// cross-window web views are never stolen from.
+static inline int mb_win_ime_should_steal_focus(int ime_active, int was_active, int recovery_pending, int is_foreground,
+                                                int may_focus, const void *slot_hwnd, const void *focus_hwnd,
+                                                int is_child, int web_owns_focus) {
+  return ime_active != 0 && (!was_active || recovery_pending != 0) && is_foreground != 0 && may_focus != 0 &&
+         slot_hwnd != NULL && focus_hwnd != NULL && focus_hwnd != slot_hwnd && is_child != 0 && web_owns_focus != 0;
+}
+
 #endif

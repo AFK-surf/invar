@@ -123,6 +123,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && ( ! command -v c++ >/dev/null 2>&1 || [ -x "$OUT_DIR/browser_settings_test_cpp" ] ) \
   && [ -x "$OUT_DIR/compat_int32_stride_test" ] \
   && [ -x "$OUT_DIR/linux_grab_page_test" ] \
+  && [ -x "$OUT_DIR/linux_page_keys_test" ] \
   && [ -x "$OUT_DIR/linux_pick_test" ] \
   && [ -x "$OUT_DIR/linux_frame_sni_test" ] \
   && [ -x "$OUT_DIR/role_size_test" ] \
@@ -718,6 +719,16 @@ compat_int32_stride_test() {
     printf 'ready\n' > "${GRAB_READY_FILE}.tmp" && mv -f "${GRAB_READY_FILE}.tmp" "$GRAB_READY_FILE"
   fi
   run_t "$OUT_DIR/linux_grab_page_test"
+  echo "==> Linux page_keys dedup & held-key repeat (linux_page_keys.h) unit test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_page_keys_test.c "$OUT_DIR/linux_page_keys_test" \
+      -O1 -g -Wall -Wextra -Werror \
+      -fsanitize=address,undefined -fno-sanitize-recover=all \
+      -Ipackages/host/native \
+      -- -fsanitize=address,undefined -fno-sanitize-recover=all
+  fi
+  run_t "$OUT_DIR/linux_page_keys_test"
   echo "==> Linux desktop zero-copy file pick (linux_app.c) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046,SC2086

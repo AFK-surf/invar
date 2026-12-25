@@ -281,6 +281,7 @@ WEBKIT_PROBE_CLOSURE_OTHERS = (
     "packages/host/native/linux.h",
     "packages/host/native/linux_browser_download.h",
     "packages/host/native/linux_gst.h",
+    "packages/host/native/linux_page_keys.h",
     "packages/host/native/linux_player.h",
     "packages/host/native/mini_json.h",
     "packages/host/native/sha256.h",

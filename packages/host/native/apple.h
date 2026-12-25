@@ -58,6 +58,16 @@ typedef void (*mb_text_fn)(int32_t, int32_t, moonbit_string_t, int32_t, int32_t)
 typedef void (*mb_outside_fn)(int32_t, int32_t, int32_t);
 typedef void (*mb_back_fn)(int32_t, int32_t, double, double, int32_t);
 typedef int32_t (*mb_window_key_fn)(int32_t, int32_t, int32_t);
+// Internal modifier bits passed to mb_window_key_fn / mb_key_fn (stripped before app callbacks).
+#ifndef MB_KEY_OFFERED
+#define MB_KEY_OFFERED (1 << 16)
+#endif
+#ifndef MB_KEY_LEFT_OVER
+#define MB_KEY_LEFT_OVER (1 << 17)
+#endif
+#ifndef MB_KEY_REPEAT
+#define MB_KEY_REPEAT (1 << 18)
+#endif
 // A browser's page (view `opener`) asks for a window: `child` the view its popup would be, `json` what is asked
 // (@hostapi.browser_popup_ask, which says the answers), UTF-8, good for the call alone
 typedef int32_t (*mb_browser_popup_fn)(int32_t opener, int32_t child, const char *json);

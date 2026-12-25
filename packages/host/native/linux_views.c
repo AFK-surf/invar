@@ -1692,14 +1692,37 @@ static void on_trusted_press(void *ucm, void *value, gpointer data) {
 }
 
 // the wheel's upright scroll over a page that gives it to the canvas (a page in a list of messages): the app's
+#include "linux_page_keys.h"
+
+static MBLinuxOfferedEvents offered_page_keys;
+
 // (and a person's own press on its page, noted before anything else has it: a mouse button, a touch or a key, GTK's
 // from the system, none a page's script makes; a screen reader's: on_trusted_press)
 static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer data) {
   (void)c;
-  View *v = find(GPOINTER_TO_INT(data));
+  int vid = GPOINTER_TO_INT(data);
+  View *v = find(vid);
   if (!v) return FALSE;
   GdkEventType t = gdk_event_get_event_type(ev);
   if (t == GDK_BUTTON_PRESS || t == GDK_TOUCH_BEGIN || t == GDK_KEY_PRESS) page_pressed(v);
+  if ((v->kind == 2 || v->kind == 3 || v->kind == 5) && t == GDK_KEY_PRESS) {
+    uint32_t kv = gdk_key_event_get_keyval(ev);
+    uint32_t kc = gdk_key_event_get_keycode(ev);
+    uint32_t st = (uint32_t)gdk_event_get_modifier_state(ev);
+    uint32_t tm = gdk_event_get_time(ev);
+    if (mb_linux_offered_consume(&offered_page_keys, ev, tm, kc, kv, st)) return FALSE;
+    if (mb_host_page_key(v->wid, kv, kc, st)) return TRUE;
+    mb_linux_offered_mark(&offered_page_keys, ev, tm, kc, kv, st);
+    v = find(vid);
+    if (!v) return FALSE;
+  }
+  if ((v->kind == 2 || v->kind == 3 || v->kind == 5) && t == GDK_KEY_RELEASE) {
+    if (mb_host_page_key_up(v->wid, gdk_key_event_get_keycode(ev),
+                            (uint32_t)gdk_event_get_modifier_state(ev)))
+      return TRUE;
+    v = find(vid);
+    if (!v) return FALSE;
+  }
   if (strcmp(v->touch, "vertical") || t != GDK_SCROLL) return FALSE;
   double dx = 0, dy = 0;
   GdkScrollDirection d = gdk_scroll_event_get_direction(ev);
@@ -3859,6 +3882,16 @@ static int covered_at(View *v, double x, double y) {
 
 // Whether a press at (x, y), points in the canvas, is a view's: one shown there that takes the mouse, where the app
 // draws nothing that takes it over the view (the canvas holds no press there, so the view under it has it).
+int mb_views_owns_focus(int wid, void *widget) {
+  GtkWidget *fw = (GtkWidget *)widget;
+  if (wid < 0 || !fw) return 0;
+  for (View *v = views; v; v = v->next) {
+    if (v->wid != wid || (v->kind != 2 && v->kind != 3 && v->kind != 5) || !v->web) continue;
+    if (fw == v->web || gtk_widget_is_ancestor(fw, v->web)) return 1;
+  }
+  return 0;
+}
+
 int mb_views_pass_through(double x, double y) {
   int at = 0;
   for (View *v = views; v; v = v->next) {

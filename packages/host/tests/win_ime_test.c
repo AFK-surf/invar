@@ -72,6 +72,32 @@ int main(void) {
   check(mb_win_ime_answers_char_pos(1, h0, NULL, 0, 0) == 0, "no window answers char 0 when focus is NULL");
   check(mb_win_ime_answers_char_pos(0, h0, h0, 0, 0) == 0, "focused window without an active field does not answer");
 
+  // WebView focus recovery guard matrix:
+  int child_tag = 0;
+  const void *child_hwnd = &child_tag;
+  check(mb_win_ime_should_steal_focus(1, 0, 0, 1, 1, h0, child_hwnd, 1, 1) == 1,
+        "activating field reclaims focus from same-window Invar web view");
+  check(mb_win_ime_should_steal_focus(1, 1, 1, 1, 1, h0, child_hwnd, 1, 1) == 1,
+        "switching field session (was==1, recovery_pending==1) reclaims focus from same-window Invar web view");
+  check(mb_win_ime_should_steal_focus(1, 1, 0, 1, 1, h0, child_hwnd, 1, 1) == 0,
+        "already-active field without session change does not re-steal focus on redraw");
+  check(mb_win_ime_should_steal_focus(0, 0, 1, 1, 1, h0, child_hwnd, 1, 1) == 0,
+        "inactive field does not steal focus even when recovery_pending is set");
+  check(mb_win_ime_should_steal_focus(1, 0, 0, 0, 1, h0, child_hwnd, 1, 1) == 0,
+        "non-foreground window never steals focus");
+  check(mb_win_ime_should_steal_focus(1, 0, 0, 1, 0, h0, child_hwnd, 1, 1) == 0,
+        "non-activating embedded surface never steals focus");
+  check(mb_win_ime_should_steal_focus(1, 0, 0, 1, 1, h0, h0, 0, 1) == 0,
+        "window already holding focus does not call SetFocus again");
+  check(mb_win_ime_should_steal_focus(1, 0, 0, 1, 1, h0, child_hwnd, 0, 1) == 0,
+        "cross-window child hwnd never steals focus");
+  check(mb_win_ime_should_steal_focus(1, 0, 0, 1, 1, h0, child_hwnd, 1, 0) == 0,
+        "external non-Invar control never loses focus");
+  check(mb_win_ime_should_steal_focus(1, 0, 0, 1, 1, NULL, child_hwnd, 1, 1) == 0,
+        "NULL slot hwnd never steals focus");
+  check(mb_win_ime_should_steal_focus(1, 0, 0, 1, 1, h0, NULL, 1, 1) == 0,
+        "NULL focus hwnd never steals focus");
+
   if (failures > 0) {
     fprintf(stderr, "win_ime_test: %d failure(s)\n", failures);
     return 1;

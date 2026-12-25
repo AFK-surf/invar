@@ -752,10 +752,17 @@ static BOOL mac_key_offered(NSEvent *e) { return objc_getAssociatedObject(e, &ma
 static void mac_key_offer(NSEvent *e) {
   objc_setAssociatedObject(e, &mac_key_offered_key, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+#ifndef MB_KEY_OFFERED
 #define MB_KEY_OFFERED (1 << 16)
+#endif
 // Asked of the app (mb_window_key_fn) about a key nothing took, last of all (@ui.set_window_key_left_handler): with it
 // and no key, whether anyone is there to ask.
+#ifndef MB_KEY_LEFT_OVER
 #define MB_KEY_LEFT_OVER (1 << 17)
+#endif
+#ifndef MB_KEY_REPEAT
+#define MB_KEY_REPEAT (1 << 18)
+#endif
 static BOOL key_down_offered;
 // (what a page left, mac_page_keys.h)
 static BOOL mac_page_refused;
@@ -779,6 +786,7 @@ static void win_text(int32_t wid, int32_t k, moonbit_string_t s, int32_t a, int3
   win_use(back_);
 }
 static BOOL cur_key_down_active;
+static BOOL cur_key_down_repeat;
 static unsigned short cur_key_down_kc;
 static MBWinSlot *cur_key_down_slot;
 static MBNonModKeys mac_orphan_non_mod_keys;
@@ -808,8 +816,9 @@ static void mac_held_release_all(MBWinSlot *slot) {
   }
 }
 static void mac_send_key(int wid, int32_t code, int32_t mods) {
-  if (cur_key_down_active && code != 0 && cur_key_down_slot) {
-    mac_held_record(cur_key_down_slot, cur_key_down_kc, code);
+  if (cur_key_down_active && code != 0) {
+    if (cur_key_down_slot) mac_held_record(cur_key_down_slot, cur_key_down_kc, code);
+    if (cur_key_down_repeat) mods |= MB_KEY_REPEAT;
   }
   mb_cb.key(wid, code, mods);
 }
@@ -3115,9 +3124,11 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
   }
   [self frameBeforeKey];
   BOOL prevActive = cur_key_down_active;
+  BOOL prevRepeat = cur_key_down_repeat;
   unsigned short prevKc = cur_key_down_kc;
   MBWinSlot *prevSlot = cur_key_down_slot;
   cur_key_down_active = YES;
+  cur_key_down_repeat = e.isARepeat;
   cur_key_down_kc = e.keyCode;
   cur_key_down_slot = win_slot_of(wid) ?: slot_of_window(self.window);
   BOOL prevOffered = key_down_offered;
@@ -3131,6 +3142,7 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
   [self handleKeyDown:e];
   key_down_offered = prevOffered;
   cur_key_down_active = prevActive;
+  cur_key_down_repeat = prevRepeat;
   cur_key_down_kc = prevKc;
   cur_key_down_slot = prevSlot;
 }
@@ -3150,7 +3162,8 @@ static int32_t mac_ask_window_key(int wid, unsigned short kc, int32_t code, int3
 static void mac_canvas_key_left(MBView *v, NSEvent *e, int32_t mods) {
   int code = mac_named_key_code(e.keyCode);
   if (!code || !window_key || v.markedLen > 0) return;
-  IN_EXPLICIT_WINDOW(view_wid(v), (void)mac_ask_window_key(wid_, e.keyCode, code, mods | MB_KEY_LEFT_OVER));
+  int ask_mods = mods | MB_KEY_LEFT_OVER | (e.isARepeat ? MB_KEY_REPEAT : 0);
+  IN_EXPLICIT_WINDOW(view_wid(v), (void)mac_ask_window_key(wid_, e.keyCode, code, ask_mods));
 }
 
 - (void)keyUp:(NSEvent *)e {
@@ -3177,6 +3190,7 @@ static void mac_canvas_key_left(MBView *v, NSEvent *e, int32_t mods) {
     int caught = catch_key_down_code(e, &cmods);
     if (caught) {
       if (cur_key_down_slot) mac_held_record(cur_key_down_slot, e.keyCode, caught);
+      if (e.isARepeat) cmods |= MB_KEY_REPEAT;
       mb_cb.key(wid, caught, cmods);
       return;
     }

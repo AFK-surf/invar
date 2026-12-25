@@ -26,7 +26,9 @@ import "hostapi"
 /// - Windows: with Ctrl, Alt or Win any key but Alt+F4 and what AltGr types; else the same keys as macOS.
 ///   One with Alt that types a character, taken, still types it where the page has a field with the keyboard: WebView2
 ///   keeps the key from the page, not its character.
-/// - Elsewhere (iOS, Android, Linux), and on macOS embedded in another app's window: not asked while a page has it.
+/// - Linux (WebKitGTK): any key with Ctrl or Super, else Escape, the arrows, Home, End, Page Up, Page Down and F1 to
+///   F12.
+/// - Elsewhere (iOS, Android), and on macOS embedded in another app's window: not asked while a page has it.
 pub fn set_window_key_handler(f : (Int, Int) -> Bool) -> Unit {
   window_key_handler.v = Some(f)
 }
@@ -44,9 +46,9 @@ pub fn set_window_key_handler(f : (Int, Int) -> Bool) -> Unit {
 /// - In a web page, only the shortcuts set_window_key_handler's doc lists, never typing:
 ///   - macOS: once the page and what it lies on left it. Not Page Up, Page Down, Home and End, which WebKit says it
 ///     took whatever came of them.
-///   - Windows: before the page, for WebView2 never says a page left a key: `true` takes it from the page. So never the
-///     keys a page edits with: Ctrl+A, C, V, X, Y and Z, Ctrl+Shift+V and Z.
-///   - Elsewhere (iOS, Android, Linux, the web), and on macOS embedded in another app's window: not asked.
+///   - Windows and Linux (WebKitGTK): before the page, for neither says a page left a key: `true` takes it from the
+///     page. So never the keys a page edits with: Ctrl+A, C, V, X, Y and Z, Ctrl+Shift+V and Z.
+///   - Elsewhere (iOS, Android, the web), and on macOS embedded in another app's window: not asked.
 pub fn set_window_key_left_handler(f : (Int, Int) -> Bool) -> Unit {
   window_key_left_handler.v = Some(f)
 }
@@ -77,16 +79,30 @@ fn page_key_edits(code : Int, mods : Int) -> Bool {
 }
 
 ///|
+/// Whether the `set_window_key_handler` or `set_window_key_left_handler` callback currently executing was triggered by
+/// an OS key auto-repeat press. Returns `false` outside those callbacks and for initial presses.
+/// Supported on macOS, Windows, Linux, Android, and Web; on iOS, UIKit hardware-keyboard `UIPressesEvent` does not
+/// emit auto-repeat presses, so this always returns `false` there.
+/// Repeat state travels in an internal high bit stripped before callbacks run, so `mods` stays exact.
+pub fn window_key_is_repeat() -> Bool {
+  window_key_repeat_now.v
+}
+
+///|
 /// The window's keys as a host asks about them, before a page or for what one left (`key_left_over` in `said`; with no
 /// key, whether anyone is there to ask).
 fn window_key_asked(code : Int, said : Int) -> Bool {
-  guard (said & key_left_over) != 0 else { return window_key_taken(code, said) }
-  let mods = said - key_left_over
+  let is_repeat = (said & key_repeat) != 0
+  let clean_said = said & (key_repeat - 1)
+  guard (clean_said & key_left_over) != 0 else {
+    return window_key_taken(code, clean_said & (key_offered - 1), repeat=is_repeat)
+  }
+  let mods = clean_said & (key_offered - 1)
   if code == 0 { return window_key_left_handler.v is Some(_) }
-  if !page_key_asked(code, mods) || (h_platform() == 3 && page_key_edits(code, mods)) || keys_composing() {
+  if !page_key_asked(code, mods) || ((h_platform() == 3 || h_platform() == 5) && page_key_edits(code, mods)) || keys_composing() {
     return false
   }
-  window_key_left_taken(code, mods)
+  window_key_left_taken(code, mods, repeat=is_repeat)
 }
 
 ///|
@@ -101,8 +117,13 @@ fn keys_composing() -> Bool {
 }
 
 ///|
-fn window_key_left_taken(code : Int, mods : Int) -> Bool {
-  guard !key_catching_close() && window_key_left_handler.v is Some(handle) && handle(code, mods) else { return false }
+fn window_key_left_taken(code : Int, mods : Int, repeat~ : Bool = false) -> Bool {
+  guard !key_catching_close() && window_key_left_handler.v is Some(handle) else { return false }
+  let prev = window_key_repeat_now.v
+  window_key_repeat_now.v = repeat
+  let took = handle(code, mods)
+  window_key_repeat_now.v = prev
+  guard took else { return false }
   menu_taken()
   h_request_frame()
   true
@@ -145,6 +166,7 @@ fn window_zoom_reset() -> Unit {
   tree_window_zoom.v.set(1.0)
   window_key_handler.v = None
   window_key_left_handler.v = None
+  window_key_repeat_now.v = false
   zoom_wheel_kept.v = false
 }
 

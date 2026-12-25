@@ -217,7 +217,17 @@ test "a page's keys: before it, the page, after it" {
 
   log.clear()
   let linux = keys_left_window(5, log, fn(_ : view::View) { () })
-  debug_assert(!linux.page_key(b, mods=mod_ctrl) && log.is_empty(), "Linux keeps a page's keys: \{log.join(" ")}")
+  debug_assert(linux.page_key(b, mods=mod_ctrl, page_takes=true), "Linux asks before the page")
+  debug_assert(log == ["before:\{b}/\{mod_ctrl}", "left:\{b}/\{mod_ctrl}"], "Linux: \{log.join(" ")}")
+  for k in [
+    (key_of_char('a'), mod_ctrl), (c, mod_ctrl), (key_of_char('v'), mod_ctrl), (key_of_char('x'), mod_ctrl),
+    (key_of_char('y'), mod_ctrl), (key_of_char('z'), mod_ctrl), (key_of_char('v'), mod_ctrl | mod_shift_key),
+    (key_of_char('z'), mod_ctrl | mod_shift_key),
+  ] {
+    log.clear()
+    debug_assert(!linux.page_key(k.0, mods=k.1), "Linux page edits with it")
+    debug_assert(log == ["before:\{k.0}/\{k.1}"], "Linux edits: \{log.join(" ")}")
+  }
   linux.dispose()
 }
 
@@ -248,4 +258,98 @@ test "each window has its own, and a restart has none" {
   t.key(f5)
   debug_assert(log.is_empty(), "let go of at a restart: \{log.join(" ")}")
   t.dispose()
+}
+
+///|
+test "window_key_is_repeat tracks auto-repeat without mutating mods, preserves page_key_edits, and restores on reentrancy" {
+  let log : Array[String] = []
+  let t = Tester::tree(fn(_ : view::View) { () }, w=320.0, h=240.0, platform=0)
+  t.frame()
+  let k = key_of_char('k')
+  let inner_code = key_of_char('j')
+  let reenter = signals::ref_new(false)
+  set_window_key_handler(fn(code, mods) {
+    let rep = window_key_is_repeat()
+    log.push("h:\{code}/\{mods == mod_cmd}/\{rep}")
+    if reenter.v && code == k {
+      reenter.v = false
+      let _ = window_key_asked(inner_code, mod_cmd)
+      log.push("after_inner:\{window_key_is_repeat()}")
+    }
+    code == k || code == inner_code
+  })
+  set_window_key_left_handler(fn(code, mods) {
+    log.push("l:\{code}/\{mods}/\{window_key_is_repeat()}")
+    true
+  })
+  debug_assert(!window_key_is_repeat(), "false outside callback")
+  t.key(k, mods=mod_cmd)
+  t.key(k, mods=mod_cmd, repeat=true)
+  debug_assert(!window_key_is_repeat(), "restored false after key callback")
+  debug_assert(log == ["h:\{k}/true/false", "h:\{k}/true/true"], "exact mods and repeat flag: \{log.join(" ")}")
+
+  log.clear()
+  let _ = t.page_key(k, mods=mod_cmd, repeat=true)
+  debug_assert(log == ["h:\{k}/true/true"], "page_key repeat: \{log.join(" ")}")
+
+  log.clear()
+  reenter.v = true
+  let _ = window_key_asked(k, mod_cmd | key_repeat)
+  debug_assert(!window_key_is_repeat(), "restored false after nested reentrancy")
+  debug_assert(log == ["h:\{k}/true/true", "h:\{inner_code}/true/false", "after_inner:true"], "nested save/restore: \{log.join(" ")}")
+
+  // code == 0 probe must ignore repeat bit
+  log.clear()
+  debug_assert(window_key_asked(0, key_left_over | key_repeat), "probe reports left handler")
+  debug_assert(log.is_empty(), "probe does not invoke handlers")
+
+  // window_key_left_handler receives clean mods and repeat flag
+  log.clear()
+  let f5 = key_code_f1 + 4
+  t.key(f5, repeat=true)
+  debug_assert(log == ["h:\{f5}/false/true", "l:\{f5}/0/true"], "left handler repeat: \{log.join(" ")}")
+  debug_assert(!window_key_is_repeat(), "restored false after left callback")
+
+  window_zoom_reset()
+  debug_assert(!window_key_is_repeat(), "reset clears repeat flag")
+  t.dispose()
+
+  // Windows & Linux page_key_edits must still protect Ctrl+C even when auto-repeat bit is set
+  for plat in [3, 5] {
+    let wlog : Array[String] = []
+    let w = Tester::tree(fn(_ : view::View) { () }, w=320.0, h=240.0, platform=plat)
+    w.frame()
+    set_window_key_handler(fn(_, _) { false })
+    set_window_key_left_handler(fn(code, mods) {
+      wlog.push("w:\{code}/\{mods}/\{window_key_is_repeat()}")
+      true
+    })
+    let c = key_of_char('c')
+    debug_assert(!w.page_key(c, mods=mod_ctrl, repeat=true), "platform \{plat}: Ctrl+C repeat still kept by page")
+    debug_assert(wlog.is_empty(), "platform \{plat}: left handler not called for Ctrl+C repeat: \{wlog.join(" ")}")
+    w.dispose()
+  }
+
+  // Key catcher held-key repeat sequence must report false, true, true (0, 1, 1)
+  let kc_reps : Array[String] = []
+  let kc_at : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let kc_t = Tester::tree(fn(root : view::View) {
+    kc_at.v = Some(key_catcher_node(
+      root, "term", fn(_ : KeyIn) { () },
+      fn(v : view::View) { v.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(100.0))) |> ignore },
+    ))
+  }, w=320.0, h=240.0, platform=0)
+  kc_t.frame()
+  set_window_key_handler(fn(_, _) {
+    kc_reps.push(if window_key_is_repeat() { "1" } else { "0" })
+    false
+  })
+  guard kc_at.v is Some(kc) else { panic() }
+  key_catcher_focus_set(kc, true)
+  kc_t.draw()
+  kc_t.key(key_right)
+  kc_t.key(key_right, repeat=true)
+  kc_t.key(key_right, repeat=true)
+  debug_assert(kc_reps == ["0", "1", "1"], "key catcher repeat sequence: \{kc_reps.join(",")}")
+  kc_t.dispose()
 }
