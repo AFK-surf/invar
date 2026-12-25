@@ -13,6 +13,8 @@
 //   5. Closed window or stale view replaced in win_slots fires safely with zero crash, zero
 //      rebind, and zero draw.
 //   6. Watchdog defers while in_app_frame or present_now_depth is active and heals once cleared.
+//   7. Embedded surfaces in windows just shown: the window server's word that they are seen, however late, draws one
+//      frame of each and never tells the app it was hidden; no word in time, or a word that they are covered, does.
 //
 //   cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc \
 //     -Ipackages/host/compat -Ipackages/host/native packages/host/tests/mac_link_watchdog_test.m \
@@ -58,6 +60,9 @@ static id mb_watchdog_make_fake_link(NSView *view, id target, SEL sel) {
 }
 
 #define MB_MAKE_DISPLAY_LINK(view, target, sel) ((id<MBDisplayLink>)mb_watchdog_make_fake_link((view), (target), (sel)))
+
+static CFTimeInterval g_clock_ahead;
+#define MB_HOST_MEDIA_TIME() (CACurrentMediaTime() + g_clock_ahead)
 
 #include "mac_app.m"
 
@@ -583,6 +588,134 @@ static void test_frame_and_present_guards(void) {
   (void)win;
 }
 
+static int g_states[16], g_state_n;
+static void embed_state_cb(int32_t s) {
+  if (g_state_n < 16) g_states[g_state_n] = s;
+  g_state_n++;
+  if (s & 1) mb_host_request_frame();  // (as ui does: app_state_taken)
+}
+
+static void drain_main(void) {
+  __block BOOL done = NO;
+  dispatch_async(dispatch_get_main_queue(), ^{ done = YES; });
+  pump_main_until(1.0, ^BOOL { return done; });
+  CHECK(done);
+}
+
+// (each link's tick, the frame asked of it drawn: at any moment the display may give it)
+static void tick_embeds(void) {
+  for (int k = 1; k <= 2; k++) {
+    MBView *v = win_slot_of(k).view;
+    if (v.link && !v.link.paused) fire_fake_tick(v);
+  }
+}
+
+static MBWatchdogFakeWindow *embed_window(void) {
+  MBWatchdogFakeWindow *w = [[MBWatchdogFakeWindow alloc] initWithContentRect:NSMakeRect(100, 100, 320, 240)
+                                                                    styleMask:NSWindowStyleMaskTitled
+                                                                      backing:NSBackingStoreBuffered
+                                                                        defer:NO];
+  w.releasedWhenClosed = NO;
+  w.fakeVisible = YES;  // (ordered in; its occlusion, 0, not said yet)
+  return w;
+}
+
+static void server_says(MBWatchdogFakeWindow *w, BOOL seen) {
+  w.fakeOcc = seen ? NSWindowOcclusionStateVisible : 0;
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification object:w];
+}
+
+static void begin_embeds(MBWatchdogFakeWindow *__strong win[2]) {
+  reset_host_state();
+  told_state = -1;
+  told_windows = UINT64_MAX;
+  g_state_n = 0;
+  mb_host_set_app_state(embed_state_cb);
+  mb_embed_start(watchdog_frame_cb, NULL, NULL, NULL, NULL);
+  mb_cb.frame = watchdog_frame_cb;
+  for (int i = 0; i < 2; i++) {
+    win[i] = embed_window();
+    CHECK(mb_embed_attach((__bridge void *)win[i].contentView, 0) == i + 1);
+  }
+  tick_embeds();
+  drain_main();
+  tick_embeds();
+  drain_main();
+  tick_embeds();
+  clear_counters();
+}
+
+static void end_embeds(void) {
+  mb_embed_detach(1);
+  mb_embed_detach(2);
+  drain_main();
+  mb_host_set_app_state(NULL);
+  g_clock_ahead = 0;
+  reset_host_state();
+}
+
+static void test_embed_window_servers_word(void) {
+  MBWatchdogFakeWindow *win[2];
+  // Seen, each window told of apart from the other, a tick at every moment one may come: one frame of each, no more
+  begin_embeds(win);
+  for (int i = 0; i < 2; i++) {
+    server_says(win[i], YES);
+    tick_embeds();
+    drain_main();
+    tick_embeds();
+  }
+  drain_main();
+  tick_embeds();
+  if (g_frame_count_by_wid[1] != 1 || g_frame_count_by_wid[2] != 1)
+    fprintf(stderr, "frames once the windows are said seen: %d and %d (want 1 and 1)\n", g_frame_count_by_wid[1],
+            g_frame_count_by_wid[2]);
+  CHECK(g_frame_count_by_wid[1] == 1);
+  CHECK(g_frame_count_by_wid[2] == 1);
+  CHECK(g_state_n >= 1);
+  for (int i = 0; i < g_state_n && i < 16; i++) CHECK(g_states[i] & 1);  // (never told hidden)
+  // Covered, then seen again: told each time, one frame as they are seen
+  server_says(win[0], NO);
+  server_says(win[1], NO);
+  drain_main();
+  CHECK((g_states[g_state_n - 1] & 1) == 0);
+  tick_embeds();
+  clear_counters();
+  server_says(win[0], YES);
+  server_says(win[1], YES);
+  tick_embeds();
+  drain_main();
+  tick_embeds();
+  drain_main();
+  tick_embeds();
+  CHECK((g_states[g_state_n - 1] & 1) == 1);
+  CHECK(g_frame_count_by_wid[1] == 1);
+  CHECK(g_frame_count_by_wid[2] == 1);
+  end_embeds();
+
+  // No word at all (a screen locked): told hidden once it was waited for
+  begin_embeds(win);
+  CHECK((g_states[g_state_n - 1] & 1) == 1);
+  g_clock_ahead = MB_EMBED_OCC_WORD + 0.1;
+  tell_state();
+  CHECK((g_states[g_state_n - 1] & 1) == 0);
+  g_clock_ahead = 0;
+  end_embeds();
+
+  // (and by itself, nothing else asking)
+  begin_embeds(win);
+  pump_main_until(5.0, ^BOOL { return (g_states[g_state_n - 1] & 1) == 0; });
+  CHECK((g_states[g_state_n - 1] & 1) == 0);
+  end_embeds();
+
+  // Said covered: told so at once, nothing waited for
+  begin_embeds(win);
+  server_says(win[0], NO);
+  server_says(win[1], NO);
+  drain_main();
+  CHECK((g_states[g_state_n - 1] & 1) == 0);
+  end_embeds();
+}
+
 int main(void) {
   @autoreleasepool {
     [NSApplication sharedApplication];
@@ -599,6 +732,7 @@ int main(void) {
     test_hidden_occluded_sleep_no_trigger();
     test_closed_and_replaced_view_safe();
     test_frame_and_present_guards();
+    test_embed_window_servers_word();
   }
   if (g_failed) {
     fprintf(stderr, "mac_link_watchdog_test: FAILED\n");
