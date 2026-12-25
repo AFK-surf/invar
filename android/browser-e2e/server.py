@@ -72,6 +72,14 @@ class H(http.server.BaseHTTPRequestHandler):
         elif u.path == '/held':
             # (never answered, till the client goes away or half a minute is over)
             time.sleep(30)
+        elif u.path == '/cut':
+            # (its first part alone, and the connection closed right after)
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', '90000')
+            self.end_headers()
+            self.wfile.write(b'<!doctype html><html><head><title>cut</title></head><body>' + b'x' * 4000)
+            self.close_connection = True
         elif u.path == '/redir':
             self.send(302, b'', extra=[('Location', q.get('to', '/clear'))])
         elif u.path == '/clear':

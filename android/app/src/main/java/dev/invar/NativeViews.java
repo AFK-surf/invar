@@ -4215,9 +4215,9 @@ public final class NativeViews {
                     dismissDialogs(true);
                     denyPendingMedia(true);
                     icon = "";
-                    pageStarted();
-                    doc.started(u);
-                    moved(view, true);
+                    boolean loads = doc.started(u);
+                    if (loads) pageStarted();
+                    moved(view, loads ? true : null);
                 }
 
                 @Override
