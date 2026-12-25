@@ -1569,7 +1569,7 @@ static int frames_round(void) {
           win_slots[k].deferred_frame = 1;
         } else {
           uint64_t orig_gen = win_slots[k].live_gen;
-          int step_res = mb_render_adaptive_step(k);
+          int step_res = mb_win_step_in_place(k, win_active, win_use, win_put_back, mb_render_adaptive_step);
           int same_slot = (win_slots[k].live_gen == orig_gen && win_slot_live(&win_slots[k]));
           if (step_res > 0) {
             any = 1;

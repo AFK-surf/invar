@@ -157,6 +157,9 @@ int mb_win_data_dir_only(void) { return 0; }
 static int test_request_frame_calls = 0;
 static int test_wake_after_calls = 0;
 static double test_last_wake_ms = -1.0;
+// (the window in place, as win_app.c's win_active, and the one the last wake was filed under)
+static int test_win_active = 0;
+static int test_last_wake_win = -1;
 static int test_image_lost_calls = 0;
 static int test_image_restored_calls = 0;
 static int test_stream_lost_calls = 0;
@@ -168,6 +171,7 @@ void mb_host_wake_now(void) {}
 void mb_host_wake_after(double ms) {
   test_wake_after_calls++;
   test_last_wake_ms = ms;
+  test_last_wake_win = test_win_active;
 }
 // (a window alone woken: a strict surface's next try for its composed chain, win_chain_wait.h)
 static int test_wake_window_calls = 0;
@@ -6567,6 +6571,45 @@ int main(int argc, char **argv) {
       CHECK(mb_render_adaptive_step(0) == 1);
       CHECK((sc_res.present_full_calls + sc_res.present1_calls) == ad_pres0 + 1);
       CHECK(rw->present_drop_streak == 0 && rw->present_backoff_until_ms == 0);
+      // Stepped by a round with another window in place (win_app.c frames_round), refused for the GPU busy, held to its
+      // backoff, then refused by Present: each next try is asked of the window stepped, and the one before is put back.
+      {
+        void (*use)(int) = [](int k) {
+          test_win_active = k;
+          mb_render_use(k);
+        };
+        use(1);
+        for (int refused = 0; refused < 3; refused++) {
+          RenderWin *w0 = &render_wins[0];
+          win_present_retry_reset(w0);
+          fence_clear(w0);
+          if (refused == 0) {
+            w0->present_drop_streak = 1;
+            fence_busy(w0);
+          } else if (refused == 1) {
+            w0->present_drop_streak = 1;
+            w0->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
+          } else {
+            sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+            sc_res.persist_count = 5;
+          }
+          int wakes0 = test_wake_after_calls;
+          test_last_wake_win = -1;
+          CHECK(mb_win_step_in_place(0, test_win_active, use, use, mb_render_adaptive_step) == 0);
+          if (test_last_wake_win != 0)
+            fprintf(stderr, "win_vbuf_test: window 0's step refused (%d): its next try asked of window %d\n", refused,
+                    test_last_wake_win);
+          CHECK(test_wake_after_calls == wakes0 + 1 && test_last_wake_win == 0);
+          CHECK(test_win_active == 1 && rw == &render_wins[1]);
+          sc_res.persist_count = 0;
+        }
+        use(0);
+        force_fence_busy_count = 0;
+        CHECK(fence_drain(rw) == 1);
+        win_present_retry_reset(rw);
+        rw->present_pending = 0;
+        rw->swap_needs_full = 1;
+      }
       rw->ad_settling = 0;
       memset(&rw->ad_slots[0], 0, sizeof rw->ad_slots[0]);
     }

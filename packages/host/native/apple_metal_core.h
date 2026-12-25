@@ -171,6 +171,12 @@ static int at_gamut_p3 = 0;
 static atomic_int offscreen_gamut_mode = -1;
 static os_unfair_lock present_mu = OS_UNFAIR_LOCK_INIT;
 
+// Monotonic per-slot close generation incremented ONLY by mb_render_forget() so Metal completion handlers can
+// distinguish a closed window slot from transient adaptive-readback resets (glass_free/memory_warning). Bumped before
+// the slot's reset under present_mu, so a handler that finds it unchanged under present_mu (gpu_record_frame) writes
+// before that reset, never after it.
+static atomic_uint win_forget_epoch[MB_WINS];
+
 // Adaptive readback epoch kept outside `MBRenderWin` so `mb_render_forget()` can reset `*w` without ever
 // non-atomically zeroing the epoch under an in-flight Metal completion handler.
 static atomic_uint win_ad_rb_epoch[MB_WINS];
@@ -3863,6 +3869,8 @@ typedef struct {
   int32_t whole, picked;
   Grab grab;
   double key[7];
+  // the window it was made for (slot_owner)
+  uint64_t owner;
   int gamut_p3;
   int valid;
   int tid;
@@ -4970,12 +4978,23 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   return 1;
 }
 
-// The slot whose blur is of what the capture now is (under_now), or -1.
+// Whose a blur made or looked for now is: the window drawn (a layer's or a picture's, drawn on the main thread: the one
+// in place), as it was opened. A window shows only the blurs its own frames made, so one whose commands failed is never
+// another window's, which would hear nothing of it.
+static uint64_t slot_owner(void) {
+  const MBRenderWin *w = at_win ? at_win : rw;
+  if (!w) return UINT64_MAX;
+  ptrdiff_t wid = w - render_wins;
+  return (uint64_t)atomic_load_explicit(&win_forget_epoch[wid], memory_order_relaxed) << 8 | (uint64_t)wid;
+}
+
+// This window's slot whose blur is of what the capture now is (under_now), or -1.
 static int slot_same(const Grab *m, const double key[7]) {
   int cur_p3 = at_gamut_p3 ? 1 : 0;
+  uint64_t owner = slot_owner();
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     GlassSlot *s = &slots[i];
-    if (s->valid && s->gamut_p3 == cur_p3 && s->under_n == under_now_n && s->whole == under_whole &&
+    if (s->valid && s->owner == owner && s->gamut_p3 == cur_p3 && s->under_n == under_now_n && s->whole == under_whole &&
         s->picked == under_picked && memcmp(&s->grab, m, sizeof *m) == 0 &&
         memcmp(s->key, key, sizeof s->key) == 0 &&
         memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0)
@@ -5432,6 +5451,7 @@ static void slot_keep(int i, const Grab *m, const double key[7]) {
   s->grab = *m;
   memcpy(s->key, key, sizeof s->key);
   s->gamut_p3 = at_gamut_p3 ? 1 : 0;
+  s->owner = slot_owner();
   s->valid = 1;
 }
 
