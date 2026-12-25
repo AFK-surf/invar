@@ -115,7 +115,7 @@ fn Tree::words_face_put(self : Tree, at : Int, face : Int) -> Bool {
     n.set_look_words_face(self, at, face)
     n.words_told()
     if n.interact.motion.shorter.length() > 0 {
-      self.give_way_applied(at)
+      self.least_applied(at)
     }
     self.bind_set_marked(at, .WordsFace, .Both)
   }

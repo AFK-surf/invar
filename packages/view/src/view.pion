@@ -1843,8 +1843,8 @@ fn Tree::retire_exhausted_free(self : Tree) -> Unit {
 ///|
 /// A node made in `parent` (-1: the root), its scope its own (made with nothing reading: owned by nothing else),
 /// made at `loc` in the source (kept where the tree keeps that: source.pion), its words at the size they are said where
-/// `words_as_said` (what it is made in's, or its own: View::box).
-fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ : Bool = false, has_loc~ : Bool = false, loc~ : String = "") -> View {
+/// `words_as_said` (what it is made in's, or its own: View::box); a `slot`, laying out nothing itself (View::slot).
+fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ : Bool = false, slot~ : Bool = false, has_loc~ : Bool = false, loc~ : String = "") -> View {
   self.work.made = self.work.made + 1
   self.hits_bump()
   // invalidate comes_end_flow / come_set_out_in caches when adding a node
@@ -1934,9 +1934,15 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
     self.order_of[at] = -1
     self.tops[at] = -2
   }
+  // (how narrow it may be pressed (Tree::soft_min_applied), nothing said of it and nothing in it yet: by what lays it
+  // out alone)
+  if slot {
+    n.set_slot(true)
+  } else if !self.held_firm(at) {
+    n.flex.style_soft_min_to(-1.0) |> ignore
+  }
   // (put in the order by what holds it as it is laid out there: View::box_appended by its own run, View::slot from what
   // holds it)
-  self.soft_min_applied(at)
   View::{ tree: self, at: at, gen: (n.gen_parent >> 32).to_int() }
 }
 
@@ -6216,8 +6222,14 @@ fn apply_width(tree : Tree, at : Int, w : Option[Double]) -> Unit {
     Some(x) => tree.nodes[at].flex.set_style_width_pt(tree.line_sized(at, x, line_of_w))
     Option::None => tree.nodes[at].flex.set_style_width_auto()
   }
-  // (words as wide as said: not held to their column's width)
-  tree.capped_applied(at)
+  tree.width_told(at)
+}
+
+///|
+/// Node `at` said another width: words as wide as said not held to their column's width, nor pressed narrower.
+fn Tree::width_told(self : Tree, at : Int) -> Unit {
+  self.capped_applied(at)
+  self.soft_min_applied(at)
 }
 
 ///|
@@ -6279,8 +6291,7 @@ fn apply_width_edge(tree : Tree, at : Int, w : Edge) -> Unit {
       }
     }
   }
-  // (words as wide as said: not held to their column's width)
-  tree.capped_applied(at)
+  tree.width_told(at)
 }
 
 ///|
@@ -6566,6 +6577,9 @@ fn Tree::slot_row(self : Tree, at : Int) -> signals::Computed[Bool] {
 fn apply_grow(tree : Tree, at : Int, g : Double) -> Unit {
   tree.nodes[at].flex.set_style_grow(g)
   tree.give_way_applied(at)
+  if tree.nodes[at].flex.style.min_held() {
+    tree.soft_min_applied(at)
+  }
 }
 
 ///|
@@ -11012,10 +11026,11 @@ fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   }
   // (on one line in a column: no wider than it, Tree::capped_applied)
   tree.capped_applied(at)
+  tree.soft_min_applied(at)
   tree.words_wait_ahead(at, nd)
   // (words alone again: whether its shorter words hold, how it gives way with them, as they do now)
   if nd.interact.motion.shorter.length() > 0 {
-    tree.give_way_applied(at)
+    tree.shorter_applied(at)
   }
   // (how its words are set said: what follows it told, once this is)
   nd.words_told()
@@ -11132,11 +11147,11 @@ pub fn View::shorter(self : View, into alts : Live[Array[String]], loc~ : String
   let tree = self.tree
   // (how narrow it may be follows how its words look as the system's size of words changes: worked out again then)
   if self.live() is Some(n) && !n.prop_has(Prop::Shorter.ord()) {
-    self.reacts(fn() { self.words_redone() }, fn(_) { tree.give_way_applied(at) })
+    self.reacts(fn() { self.words_redone() }, fn(_) { tree.least_applied(at) })
   }
   self.bind(loc=loc, .Shorter, alts, .Layout, fn(tree, at, a) {
     tree.nodes[at].set_shorter(a)
-    tree.give_way_applied(at)
+    tree.shorter_applied(at)
   })
   self
 }
@@ -11461,10 +11476,11 @@ fn apply_runs(tree : Tree, at : Int, rs : Array[text::Run]) -> Unit {
     tree.words_padded_track(at)
   }
   tree.capped_applied(at)
+  tree.soft_min_applied(at)
   tree.words_wait_ahead(at, nd)
   // (in pieces: its shorter words hold of words alone, how it gives way without them, as now)
   if nd.interact.motion.shorter.length() > 0 {
-    tree.give_way_applied(at)
+    tree.shorter_applied(at)
   }
   // (how its words are set said: what follows it told, once this is)
   nd.words_told()
@@ -14738,9 +14754,7 @@ pub fn View::lays_out_alone(self : View) -> View {
 /// structure was asked for).
 fn View::slot(self : View, loc : String) -> View {
   guard self.live() is Some(n) else { return self.tree.none() }
-  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), round=n.draw_flag(node_corners_round), has_loc=true, loc=loc)
-  self.tree.nodes[v.at].set_slot(true)
-  self.tree.soft_min_applied(v.at)
+  let v = self.tree.made(self.at, words_as_said=n.draw_flag(node_words_as_said), round=n.draw_flag(node_corners_round), slot=true, has_loc=true, loc=loc)
   self.tree.add_kid(n, self.at, v.at)
   // clear parked source slot and notify both source (on cross-slot transfer) and destination slots.
   self.tree.slot_received(self.at, v.at)
@@ -21101,11 +21115,8 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
 fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   guard n.is_live() else { return }
-  let mut p = n.parent()
-  while p >= 0 && self.nodes[p].slot() {
-    p = self.nodes[p].parent()
-  }
-  let in_column = p >= 0 && !((match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }))
+  let p = self.box_holder(at)
+  let in_column = p >= 0 && !self.lays_in_row(p)
   // (read here, written below through the node: flex::Node::set_style_<name>)
   let st = n.flex.style
   let one_line = (n.words != "" || !n.look.extra_part.runs.is_empty()) && !n.look.words_look.wrap
@@ -21127,8 +21138,28 @@ fn Tree::capped_applied(self : Tree, at : Int) -> Unit {
   if n.flex.set_style_max_width_raw(max_k, max_v) {
     self.layout_marked_at(at)
   }
-  self.soft_min_applied(at)
   self.structure_row_sync(at)
+}
+
+///|
+/// Whether node `at` lays out what it holds along a row.
+fn Tree::lays_in_row(self : Tree, at : Int) -> Bool {
+  match self.nodes[at].flex.style.direction() {
+    flex::FlexDirection::Row | .RowReverse => true
+    _ => false
+  }
+}
+
+///|
+/// Whether node `at` says shorter words that hold (View::shorter) and is laid out along a row: it gives way there down to
+/// the last of them.
+fn Tree::shorter_along(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  if physical_equal(n.interact, no_node_interact) || n.interact.motion.shorter.length() == 0 || !n.look.extra_part.runs.is_empty() || n.look.words_look.wrap {
+    return false
+  }
+  let p = self.box_holder(at)
+  p >= 0 && self.lays_in_row(p)
 }
 
 ///|
@@ -21139,32 +21170,40 @@ fn Tree::set_measuring_words(self : Tree, tabular : Option[Bool], face : Int, tr
 }
 
 ///|
-/// How node `at` gives way and how narrow it may be, of what is said of it (View::shrink, View::min_width) and what
-/// its words say (View::shorter): what is said its own; else, saying shorter words on one line, giving way along a row
-/// down to the last of them as its words look now (an old view's one-line words said shorter ways, their least
-/// one_line_least_w's); else as a node gives way of itself (none, as narrow as nothing). Cut short (View::cuts):
-/// how it gives way its own (Tree::cut_applied).
+/// Node `at`'s shorter words (View::shorter) said, or whether they hold changed: how it gives way and how narrow it may be
+/// with them.
+fn Tree::shorter_applied(self : Tree, at : Int) -> Unit {
+  self.give_way_applied(at)
+  self.least_applied(at)
+}
+
+///|
+/// How node `at` gives way, of what is said of it (View::shrink) and what its words say (View::shorter): what is said its
+/// own; else, saying shorter words on one line, along a row; else where it grows, and not else. Cut short (View::cuts):
+/// its own (Tree::cut_applied).
 fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   guard n.is_live() else { return }
-  let shorter = !physical_equal(n.interact, no_node_interact) && n.interact.motion.shorter.length() > 0 && n.look.extra_part.runs.is_empty() && !n.look.words_look.wrap
-  let mut p = n.parent()
-  while p >= 0 && self.nodes[p].slot() {
-    p = self.nodes[p].parent()
-  }
-  let along = p >= 0 && (match self.nodes[p].flex.style.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false })
-  // (read here, written below through the node: flex::Node::set_style_<name>)
-  let st = n.flex.style
   if !n.interact.input.bit(input_cut) {
     let s = match n.shrink_said() {
       Some(s) => s
-      Option::None => if (shorter && along) || st.grow > 0.0 { 1.0 } else { 0.0 }
+      Option::None => if n.flex.style.grow > 0.0 || self.shorter_along(at) { 1.0 } else { 0.0 }
     }
-    if st.shrink != s {
+    if n.flex.style.shrink != s {
       n.flex.set_style_shrink(s)
       self.layout_marked_at(at)
     }
   }
+  self.structure_row_sync(at)
+}
+
+///|
+/// How narrow node `at` may be, of what is said of it (View::min_width) and what its words say (View::shorter): what is
+/// said its own; else, saying shorter words on one line along a row, the last of them as its words look now (an old
+/// view's one-line words said shorter ways, their least one_line_least_w's); else as narrow as nothing.
+fn Tree::least_applied(self : Tree, at : Int) -> Unit {
+  let n = self.nodes[at]
+  guard n.is_live() else { return }
   // (its kind and number, as a Style keeps them: nothing boxed)
   let mut min_k = flex::LEN_AUTO
   let mut min_v = 0.0
@@ -21176,7 +21215,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
     Some(Option::None) => ()
     // (along a row alone, as an old view's least of one-line words is: in a column, cut to the column's width)
     Option::None =>
-    if shorter && along {
+    if self.shorter_along(at) {
       min_k = flex::LEN_PT
       let prev_tabular = self.measuring_tabular
       let prev_face = self.measuring_face
@@ -21189,12 +21228,23 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
   if n.flex.set_style_min_width_raw(min_k, min_v) {
     self.layout_marked_at(at)
   }
-  self.soft_min_applied(at)
   self.structure_row_sync(at)
 }
 
 ///|
-/// Last-resort soft minimum width for node `at` (@flex.Style.soft_min):
+/// Whether what lays out node `at` has it pressed no narrower as a last resort (Tree::soft_min_applied): it is one
+/// thing pressed or focused, or it scrolls across.
+fn Tree::held_firm(self : Tree, at : Int) -> Bool {
+  let p = self.box_holder(at)
+  if p < 0 || physical_equal(self.nodes[p].interact, no_node_interact) {
+    return false
+  }
+  let i = self.nodes[p].interact
+  i.input.has_on_press() || i.input.bit(input_focusable) || i.motion.scroll_across()
+}
+
+///|
+/// Last-resort soft minimum width for node `at` (@flex.Style.soft_min), worked out where what it reads is said:
 /// - `>= 0.0`: one-line text leaf floor width (padding + border or explicit min_width)
 /// - `-1.0`: ordinary unclipped container eligible to participate recursively in `last_resort`
 /// - `NaN`: ineligible (control, clipped, scrolling, fixed width, wrapped text, measured leaf, absolute, etc.)
@@ -21204,26 +21254,16 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   guard df < 0L else { return }
   // (read here, written below through the node: flex::Node::set_style_<name>)
   let st = n.flex.style
-  let mut p = unpack_lo(n.gen_parent)
-  while p >= 0 {
-    let pn = self.nodes[p]
-    if (pn.draw_flags & node_slot) == 0L { break }
-    p = unpack_lo(pn.gen_parent)
-  }
   let ineligible = (df & node_slot) != 0L ||
   st.absolute_dropping_or_clipped() ||
   n.interact.motion.min_w_within() ||
   n.interact.input.has_on_press() ||
   n.interact.input.bit(input_focusable) ||
   (df & node_hosted) != 0L ||
-  (p >= 0 && {
-    let pn = self.nodes[p]
-    pn.interact.input.has_on_press() || pn.interact.input.bit(input_focusable)
-  }) ||
   n.interact.motion.clips_said ||
   n.scroll_held() >= 0 ||
-  (p >= 0 && self.nodes[p].interact.motion.scroll_across()) ||
-  !(st.width_kind() == flex::LEN_AUTO || (st.grow > 0.0 && st.min_held()))
+  !(st.width_kind() == flex::LEN_AUTO || (st.grow > 0.0 && st.min_held())) ||
+  self.held_firm(at)
   let soft = if ineligible {
     Double::from_bits(0x7ff8000000000000L)
   } else if (n.words != "" || !n.look.extra_part.runs.is_empty()) &&

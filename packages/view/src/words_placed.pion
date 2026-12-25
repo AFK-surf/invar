@@ -76,6 +76,7 @@ fn apply_placed(tree : Tree, at : Int, spans : Array[text::PlacedSpan]) -> Unit 
     tree.words_padded_track(at)
   }
   tree.capped_applied(at)
+  tree.soft_min_applied(at)
   // (how its words are set said: what follows it told, once this is)
   nd.words_told()
 }

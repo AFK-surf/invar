@@ -134,7 +134,7 @@ fn View::said_now(self : View, what : SaidNow, x : Double, loc : String) -> Unit
       .MinHeight => tree.nodes[at].flex.set_style_min_height_pt(tree.line_sized(at, x, line_of_min_h))
       .Width => {
         tree.nodes[at].flex.set_style_width_pt(tree.line_sized(at, x, line_of_w))
-        tree.capped_applied(at)
+        tree.width_told(at)
       }
       .Height => tree.nodes[at].flex.set_style_height_pt(tree.line_sized(at, x, line_of_h))
       .LiesMiddle => apply_lies_along(tree, at, Lies::Middle)

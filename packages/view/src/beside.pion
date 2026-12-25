@@ -952,7 +952,7 @@ pub fn Tree::words_again_for_face(self : Tree, face : Int) -> Unit {
       self.words_wait_ahead(at, n)
       self.cut_applied(at)
       if n.interact.motion.shorter.length() > 0 {
-        self.give_way_applied(at)
+        self.least_applied(at)
       }
     }
   }

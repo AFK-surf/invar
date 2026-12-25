@@ -1,0 +1,111 @@
+// How wide a node may be at most, how it gives way, how narrow it may be and how narrow it may be pressed
+// (Tree::capped_applied, give_way_applied, least_applied, soft_min_applied) are each worked out where what they read is
+// said, and nowhere else: working them all out again changes nothing.
+
+///|
+fn styles_said_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("styles_said_test: " + msg)
+  }
+}
+
+///|
+fn styles_said_of(t : Tree, at : Int) -> String {
+  let st = t.nodes[at].flex.style
+  "shrink \{st.shrink}, least \{st.min_width_kind()} \{st.min_width_value()}, most \{st.max_width_kind()} \{st.max_width_value()}, pressed \{st.soft_min()}"
+}
+
+///|
+test "styles said: what a node is laid out by is what working it out again gives, whatever is said, made, shown and let go" {
+  let shown = signals::signal(true)
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let nodes : Array[View] = [t.root().box(fn(_) { () })]
+  // (what holds words holds nothing that comes and goes, nor what is put over the rest: words are told nothing of it)
+  let holds = fn(v : View) { !t.nodes[v.at].flex.has_measure() }
+  let mut seed = 4242
+  let mut now = 0.0
+  let seen : Array[Int] = [0, 0, 0, 0, 0]
+  for step in 0..<1200 {
+    seed = (seed * 1103 + 12289) % 1000003
+    let v = nodes[(seed / 7) % nodes.length()]
+    let on = (seed / 53) % 2 == 0
+    let w : Option[Double] = if (seed / 59) % 3 == 0 { Option::None } else { Some(((seed / 61) % 5).to_double() * 20.0) }
+    if v.alive() {
+      match seed % 24 {
+        0 | 1 | 2 => v.box(fn(b : View) { nodes.push(b) }) |> ignore
+        3 if holds(v) =>
+        v.row(Is(true)).show(fn() { shown.get() }, fn(b : View) {
+          b.box(fn(k : View) { nodes.push(k.cuts(Is(true))) }) |> ignore
+        }, at_once=true)
+        4 if holds(v) =>
+        v.contents(fn(s : View) {
+          s.box(fn(b : View) { nodes.push(b) }) |> ignore
+        })
+        |> ignore
+        5 | 6 if t.kid_count(v.at) == 0 => v.words(Is(if on { "some words" } else { "" }), one_line=true) |> ignore
+        7 => v.width(Is(w)) |> ignore
+        8 => v.width_share(Is(0.5)) |> ignore
+        9 => v.width_edge(Is(if on { Edge::Auto } else { Edge::Share(0.25) })) |> ignore
+        10 => v.min_width(Is(w), within=on) |> ignore
+        11 => v.max_width(Is(w), within=on) |> ignore
+        12 => v.shrink(Is(if on { 1.0 } else { 0.0 })) |> ignore
+        13 => v.cuts(Is(on)) |> ignore
+        14 => v.grow(Is(if on { 1.0 } else { 0.0 })) |> ignore
+        15 => v.keeps_held(Is(on)) |> ignore
+        16 => v.shorter(Is(if on { ["words", "w"] } else { [] })) |> ignore
+        17 => v.words_look(Is(WordsLook::of(12.0, line=16.0, wrap=on))) |> ignore
+        18 => v.padding(Is((if on { 6.0 } else { 0.0 }, 0.0, 2.0, 0.0))) |> ignore
+        19 => v.row(Is(on)) |> ignore
+        20 =>
+        match v.box_holder() {
+          Some(h) if holds(h) => v.over(Is(on)) |> ignore
+          _ => ()
+        }
+        21 => if on { v.on_press(fn() { () }) |> ignore } else { v.clear_on_press() |> ignore }
+        22 => if step % 2 == 0 { v.focusable(Is(on)) |> ignore } else { v.clips(Is(on)) |> ignore }
+        _ =>
+        if step % 5 == 0 {
+          shown.set(!shown.untracked())
+        } else if step % 7 == 0 && v.parent() is Some(p) && p.at != 0 {
+          p.drop(v)
+        }
+      }
+    }
+    now = now + 16.0
+    t.frame(300.0, 200.0, now~)
+    // (all but the root, as big as the window)
+    for at in 1..<t.nodes.length() {
+      let n = t.nodes[at]
+      if n.is_live() && !n.slot() {
+        let was = styles_said_of(t, at)
+        t.capped_applied(at)
+        t.give_way_applied(at)
+        t.least_applied(at)
+        t.soft_min_applied(at)
+        styles_said_check(styles_said_of(t, at) == was, "step \{step} (\{seed % 24}), node \{at}: \{was}; worked out again: \{styles_said_of(t, at)}")
+        let st = n.flex.style
+        let soft = st.soft_min()
+        seen[0] += if soft > 0.0 { 1 } else { 0 }
+        seen[1] += if soft == -1.0 { 1 } else { 0 }
+        seen[2] += if n.draw_flag(node_structure_synced) { 1 } else { 0 }
+        seen[3] += if st.shrink > 0.0 && n.shrink_said() is Option::None { 1 } else { 0 }
+        seen[4] += if st.max_width_kind() == flex::LEN_PCT { 1 } else { 0 }
+      }
+    }
+  }
+  for i, k in seen {
+    styles_said_check(k > 100, "of kind \{i}: \{k} seen (\{nodes.length()} made)")
+  }
+  t.dispose()
+}
+
+///|
+test "styles said: what has no box of its own asks for no layout as it is made" {
+  let t = Tree::new(fn(root : View) { root.box(fn(b : View) { b.words(Is("here")) |> ignore }) |> ignore }, time=fn() { 0.0 })
+  t.frame(300.0, 200.0, now=0.0)
+  let computes = t.work.computes
+  t.root().contents(fn(_) { () }) |> ignore
+  t.frame(300.0, 200.0, now=16.0)
+  styles_said_check(t.work.computes == computes, "laid out \{t.work.computes - computes} times more for nothing in it")
+  t.dispose()
+}
