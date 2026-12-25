@@ -552,3 +552,82 @@ test "canvas: unified Live[Edge] width/height (static Pt/Share/Auto + reactive P
   debug_assert(canvas_near(last_dyn_h.v, 60.0, 0.01), "dynamic Pt(60) restores 200x60")
   t.dispose()
 }
+
+///|
+fn canvas_circle_sagitta(pts : Array[Double], cx : Double, cy : Double, r : Double) -> Double {
+  let n = pts.length() / 2
+  let mut max_err = 0.0
+  for i in 0..<n {
+    let j = (i + 1) % n
+    let mx = (pts[i * 2] + pts[j * 2]) * 0.5 - cx
+    let my = (pts[i * 2 + 1] + pts[j * 2 + 1]) * 0.5 - cy
+    let err = r - (mx * mx + my * my).sqrt()
+    if err > max_err {
+      max_err = err
+    }
+  }
+  max_err
+}
+
+///|
+test "canvas: reactive pixel_scale refines circle and cubic_to to curve_tol(scale)" {
+  let draws = ref_new(0)
+  let circle_pts : signals::Ref[Array[Double]] = ref_new([])
+  let cubic_pts : signals::Ref[Array[Double]] = ref_new([])
+  let t = Tester::tree(
+    fn(root : view::View) {
+      <Box in={root} fill>
+        <Canvas
+          width={120.0}
+          height={120.0}
+          draw={fn(_w : Double, _h : Double, pen : paint::Pen) {
+            draws.v = draws.v + 1
+            pen.circle(60.0, 60.0, 8.5)
+            pen.stroke(0xFFFFFFFFL, width=1.0)
+            pen.begin()
+            pen.move_to(10.0, 60.0)
+            pen.cubic_to(30.0, 10.0, 90.0, 110.0, 110.0, 60.0)
+            pen.stroke(0x00FF00FFL, width=1.0)
+            let sh = pen.shapes()
+            circle_pts.v = sh[0].outlines[0].0.copy()
+            cubic_pts.v = sh[1].outlines[0].0.copy()
+          }}
+        />
+      </Box>
+    },
+    w=160.0,
+    h=160.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+  let c1_n = circle_pts.v.length() / 2
+  let b1_n = cubic_pts.v.length() / 2
+  let c1_err = canvas_circle_sagitta(circle_pts.v, 60.0, 60.0, 8.5)
+  let tol1 = paint::curve_tol(1.0)
+  debug_assert(c1_err <= tol1 + 1.0e-9, "1x circle sagitta <= curve_tol(1.0) (\{tol1}), got \{c1_err} (n=\{c1_n})")
+
+  let draws_before_3x = draws.v
+  t.fake.scale = 3.0
+  t.frame(ms=16.0)
+  debug_assert(draws.v == draws_before_3x + 1, "canvas redrew once on 1x -> 3x pixel_scale change")
+  let c3_n = circle_pts.v.length() / 2
+  let b3_n = cubic_pts.v.length() / 2
+  let c3_err = canvas_circle_sagitta(circle_pts.v, 60.0, 60.0, 8.5)
+  let tol3 = paint::curve_tol(3.0)
+  debug_assert(c3_n > c1_n, "3x circle refined: \{c1_n} -> \{c3_n}")
+  debug_assert(b3_n > b1_n, "3x cubic refined: \{b1_n} -> \{b3_n}")
+  debug_assert(c3_err <= tol3 + 1.0e-9, "3x circle sagitta <= curve_tol(3.0) (\{tol3}), got \{c3_err} (n=\{c3_n})")
+
+  let draws_before_8x = draws.v
+  t.fake.scale = 8.0
+  t.frame(ms=16.0)
+  debug_assert(draws.v == draws_before_8x + 1, "canvas redrew once on 3x -> 8x pixel_scale change")
+  let c8_n = circle_pts.v.length() / 2
+  let b8_n = cubic_pts.v.length() / 2
+  let c8_err = canvas_circle_sagitta(circle_pts.v, 60.0, 60.0, 8.5)
+  let tol8 = paint::curve_tol(8.0)
+  debug_assert(c8_n > c3_n, "8x circle refined: \{c3_n} -> \{c8_n}")
+  debug_assert(b8_n > b3_n, "8x cubic refined: \{b3_n} -> \{b8_n}")
+  debug_assert(c8_err <= tol8 + 1.0e-9, "8x circle sagitta <= curve_tol(8.0) (\{tol8}), got \{c8_err} (n=\{c8_n})")
+  t.dispose()
+}

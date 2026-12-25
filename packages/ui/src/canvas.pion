@@ -107,7 +107,7 @@ pub fn Canvas(
         if !(w > 0.0 && canvas_finite(w) && h > 0.0 && canvas_finite(h)) {
           return []
         }
-        let pen = paint::Pen::new()
+        let pen = paint::Pen::new(tol=paint::curve_tol(held.pixel_scale()))
         draw(w, h, pen)
         pen.shapes()
       }),
