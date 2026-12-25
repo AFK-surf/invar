@@ -825,6 +825,12 @@ jobs:
         run: |
           $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # Diagnostic: what the first download's trace listens to.
+          @('{22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716} 0x50 0xff', '{6AD52B32-D609-4BE9-AE07-CE8DAE937E39} 0xffffffffffffffff 0xff',
+            '{1C95126E-7EEA-49A9-A3FE-A378B03DDB4D} 0xffffffffffffffff 0xff', '{7D44233D-3055-4B9C-BA64-0D47CA40A232} 0xffffffffffffffff 0xff',
+            '{BF406804-6AFA-46E7-8A48-6C357E1D6D61} 0xffffffffffffffff 0xff', '{5BBCA4A8-B209-48DC-A8C7-B23D3E5216FB} 0xffffffffffffffff 0xff',
+            '{3A5F2396-5C8F-4F1F-9B67-6CCA6C990E61} 0xffffffffffffffff 0xff', '{E16EC3D2-BB0F-4E8F-BDB8-DE0BEA82DC3D} 0xffffffffffffffff 0xff') |
+            Set-Content -Encoding ascii -Path "$env:RUNNER_TEMP\dl-providers.txt"
           # Throwaway runner: Defender's real-time scan sits in every file the checkout, cache restore/save and
           # compilers write and in every test .exe start. Call native CimCmdlets directly to avoid loading the
           # Defender CDXML/WinCompat module on pwsh, turn real-time monitoring off first, and only add path
@@ -1105,6 +1111,54 @@ jobs:
         if: steps.build.outputs.tests_ran != 'true'
         shell: pwsh
         run: ./scripts/ci-win-run.ps1 -Suite host -BuildDir build_win_host
+
+      - name: What the first download waited for (diagnostic)
+        if: always()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"; ls -l dl.etl* || true
+          f=$(ls dl*.etl | head -1); timeout 50 tracerpt "$f" -o dl.csv -of CSV -y > tracerpt.txt 2>&1 || tail -5 tracerpt.txt
+          cat > dl.py <<'PY'
+          import collections, csv
+          names = {}
+          try:
+              for r in csv.reader(open('dl-tasks.csv', errors='replace')): names[r[1]] = r[0] + (' ' + r[2] if len(r) > 2 and r[2] != 'N/A' else '')
+          except Exception as e: print('tasks', e)
+          rows = []
+          for r in csv.reader(open('dl.csv', errors='replace')):
+              r = [x.strip() for x in r]
+              if len(r) < 18: continue
+              try: t = int(r[16]); pid = int(r[9], 16); tid = int(r[10], 16)
+              except ValueError:
+                  if len(rows) < 3: print('head', r[:20])
+                  continue
+              rows.append((t, r[0], r[1], r[2], pid, tid, r[14], ' '.join(r[19:])[:260]))
+          rows.sort()
+          print(len(rows), 'events'); t0 = rows[0][0]; ms = lambda t: (t - t0) / 1e4
+          who = lambda p: f"{names.get(str(p), '?')[:40]}:{p}"
+          print('span', round(ms(rows[-1][0])), 'ms; first at', t0)
+          c = collections.Counter((r[1], who(r[4])) for r in rows)
+          for k, n in c.most_common(45): print('count', n, k)
+          print('=== RPC and COM calls of 100 ms or more')
+          open_ = {}
+          for t, n, ty, i, pid, tid, act, data in rows:
+              if 'RPC' not in n and 'COM' not in n: continue
+              k = (n, pid, tid)
+              if ty.lower() == 'start': open_.setdefault(k, []).append((t, i, data))
+              elif ty.lower() == 'stop' and open_.get(k):
+                  a, ai, d = open_[k].pop()
+                  if t - a >= 1000000: print(f'{ms(a):8.0f} +{(t-a)/1e4:6.0f} ms {n} {ai} {who(pid)} tid {tid} {d}')
+          for k, l in open_.items():
+              for a, ai, d in l: print(f'{ms(a):8.0f} not over {k[0]} {ai} {who(k[1])} tid {k[2]} {d}'[:330])
+          print('=== everything but RPC and COM')
+          n = 0
+          for t, nme, ty, i, pid, tid, act, data in rows:
+              if 'RPC' in nme or 'COMRuntime' in nme: continue
+              n += 1
+              if n > 2500: break
+              print(f'{ms(t):8.1f} {nme} {ty} {i} {who(pid)}/{tid} {data}'[:300])
+          PY
+          python dl.py || true
 
       - name: Check 60s duration target
         if: always()

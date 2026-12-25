@@ -966,16 +966,6 @@ static void test_live_downloads(View *v) {
   if (dir.empty()) return;
   v->opts.download_ask = 1;
   configure_webview_core(v);
-  {
-    ComPtr<ICoreWebView2Settings> set;
-    ComPtr<ICoreWebView2Settings8> set8;
-    BOOL was = FALSE;
-    HRESULT got = v->web->get_Settings(&set);
-    HRESULT as8 = SUCCEEDED(got) ? set.As(&set8) : got;
-    if (SUCCEEDED(as8)) set8->get_IsReputationCheckingRequired(&was);
-    HRESULT put = SUCCEEDED(as8) ? set8->put_IsReputationCheckingRequired(FALSE) : as8;
-    printf("  diag reputation checking was %d, off: 0x%08lx\n", (int)was, (unsigned long)put);
-  }
   CHECK(watch_downloads(v));
   EventRegistrationToken request = {}, nav = {};
   CHECK(SUCCEEDED(v->web->add_NavigationStarting(
@@ -1027,12 +1017,22 @@ static void test_live_downloads(View *v) {
     std::wstring url = L"https://dl" + std::to_wstring(i) + L".example.invalid/" +
                        (i == 1 ? L"page-blob" : i == 2 ? L"page-data" : L"attachment");
     ULONGLONG t0 = GetTickCount64();
-    printf("  diag %llu ms: navigate\n", GetTickCount64());
+    if (i == 0) {
+      system("logman start invdl -ets -pf %RUNNER_TEMP%\\dl-providers.txt -o %RUNNER_TEMP%\\dl.etl -bs 1024 -nb 64 256 -max 400");
+      Sleep(300);
+    }
+    SYSTEMTIME st;
+    GetSystemTime(&st);
+    printf("  diag %02d:%02d:%02d.%03d %llu ms: navigate\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+           GetTickCount64());
     CHECK(SUCCEEDED(v->web->Navigate(url.c_str())));
     ULONGLONG t_nav = GetTickCount64();
     bool asked = download_wait([&] { return v->downloads.count(id) != 0; }, 12000);
     ULONGLONG t_ask = GetTickCount64();
-    printf("  diag %llu ms: download starting seen\n", GetTickCount64());
+    GetSystemTime(&st);
+    printf("  diag %02d:%02d:%02d.%03d %llu ms: download starting seen\n", st.wHour, st.wMinute, st.wSecond,
+           st.wMilliseconds, GetTickCount64());
+    if (i == 0) system("tasklist /svc /fo csv > %RUNNER_TEMP%\\dl-tasks.csv & logman stop invdl -ets");
     CHECK(asked);
     if (!asked) {
       aborted = true;
