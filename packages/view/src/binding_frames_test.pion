@@ -296,6 +296,23 @@ test "words repaint: empty spans need layout" {
   gd_check(!runs_keep_size([], []), "empty runs")
 }
 
+test "runs_keep_size: Ground equality changes on linked pill runs trigger relayout" {
+  let g1 = Some(text::ground(room=0.3, height=1.3, corner=0.2, edge_w=1.0, edge_color=0x112233FFL))
+  let g2 = Some(text::ground(room=0.3, height=1.3, corner=0.2, edge_w=1.0, edge_color=0x445566FFL))
+  let mk = fn(ga : Option[text::Ground], gb : Option[text::Ground]) {
+    [
+      text::span("one ", bg=0xDDEEFFFFL, ground=ga, link="https://example.com"),
+      text::span("two", bg=0xDDEEFFFFL, ground=gb, link="https://example.com"),
+    ]
+  }
+  // 1. Joined pill splits when only one run's edge_color changes -> must relayout (false)
+  gd_check(!runs_keep_size(mk(g1, g1), mk(g1, g2)), "splitting joined pill via edge_color must return false")
+  // 2. Split pill re-joins when edge_color matches again -> must relayout (false)
+  gd_check(!runs_keep_size(mk(g1, g2), mk(g1, g1)), "re-joining pill via edge_color must return false")
+  // 3. Both runs change edge_color to the same new value, staying joined -> keep size (true)
+  gd_check(runs_keep_size(mk(g1, g1), mk(g2, g2)), "updating both runs to identical edge_color keeps pill joined")
+}
+
 test "words repaint: infinite dimensions need layout" {
   let inf = Double::from_bits(0x7ff0000000000000L)
   let tree = Tree::new(fn(root) {

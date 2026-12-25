@@ -205,7 +205,7 @@ test "words repaint: theme" {
 }
 
 test "words repaint: run layout fields" {
-  let g = text::Ground::{ room: 0.2, height: 1.0, corner: 0.2, after: 0.1 }
+  let g = text::ground(room=0.2, height=1.0, corner=0.2, after=0.1)
   let d = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [], words: [] }
   let old = [text::span("x")]
   repaint_runs("count", false, old, [text::span("x"), text::span("")])
@@ -457,7 +457,7 @@ test "fixed runs: a link can split without moving its box" {
 }
 
 test "fixed runs: a shared background can split within the box" {
-  let g = text::Ground::{ room: 0.2, height: 1.0, corner: 0.2, after: 0.1 }
+  let g = text::ground(room=0.2, height=1.0, corner=0.2, after=0.1)
   let part = fn(s : String, color : Int64) { text::span(s, link="a", ground=Some(g), bg=color) }
   repaint_fixed_runs("ground", [part("A", 0xD0D0D0FFL), part("B", 0xD0D0D0FFL)], [part("A", 0xD0D0D0FFL), part("BCD", 0xFFE0D0FFL)], base=true)
 }

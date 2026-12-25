@@ -2507,7 +2507,13 @@ fn Ctx::emit_inline_grounds(self : Ctx, tl : TextLayout, ox : Double, oy : Doubl
     let top = oy + line.to_double() * tl.line_h
     let base = top + tl.ascent
     let (y, h, radius) = match g.ground {
-      Some(spec) => pill_ground_rect(spec, g.size, base - g.mid, base - g.mid, top, tl.line_h)
+      Some(spec) => {
+        let mid_y = match spec.align {
+          text::GroundAlign::Ink => base - g.mid
+          text::GroundAlign::LineBox => base - (g.asc - g.desc) * 0.5
+        }
+        pill_ground_rect(spec, g.size, mid_y, mid_y, top, tl.line_h)
+      }
       Option::None => (base - g.asc - 1.0, g.asc + g.desc + 2.0, dmin(4.0, (g.asc + g.desc) / 2.0))
     }
     if y > cy1 || y + h < cy0 {
@@ -2529,8 +2535,12 @@ fn Ctx::emit_inline_grounds(self : Ctx, tl : TextLayout, ox : Double, oy : Doubl
     } else {
       (tl.x_at(g.first), tl.x_at(last) + tl.adv_at(last))
     }
+    let (edge_w, edge_color) = match g.ground {
+      Some(spec) if spec.has_edge() => (spec.edge_w, spec.edge_color)
+      _ => (0.0, 0L)
+    }
     let dx = words_line_dx(center_in, tl.line_w_of(line))
-    self.emit_rect(ox + dx + x0, y, x1 - x0 - g.after, h, radius, g.bg, 0.0, 0L, alpha)
+    self.emit_rect(ox + dx + x0, y, x1 - x0 - g.after, h, radius, g.bg, edge_w, edge_color, alpha)
   }
 }
 

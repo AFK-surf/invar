@@ -262,7 +262,7 @@ test "rich layout reuses geometry across paint changes and invalidates on geomet
   debug_assert(!physical_equal(layout_rich(tab_on, 200.0), lt_off), "tabular change must invalidate rich layout")
   debug_assert(!physical_equal(layout_rich(frac_on, 200.0), lt_off), "diagonal_fractions change must invalidate rich layout")
   // Same-pill link transitions change interior capsule padding and must invalidate rich_kept.
-  let chip = Some(text::Ground::{ room: 5.0 / 14.0, height: 22.0 / 14.0, corner: 6.0 / 14.0, after: 2.0 / 14.0 })
+  let chip = Some(text::ground(room=5.0 / 14.0, height=22.0 / 14.0, corner=6.0 / 14.0, after=2.0 / 14.0))
   let bg = 0xFFFFFF33L
   let split_pill = opt_kept_rich([
     text::span("@", bg=bg, ground=chip),

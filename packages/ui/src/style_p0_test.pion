@@ -58,7 +58,7 @@ fn p0_2a_weight_eq(opt : Option[Weight], want : Weight) -> Bool {
 }
 
 test "p0-2a: text::span and ui::span full fields and weight-over-bold precedence" {
-  let g = text::Ground::{ room: 0.4, height: 1.2, corner: 0.25, after: 0.3 }
+  let g = text::ground(room=0.4, height=1.2, corner=0.25, after=0.3)
   let d = text::InlineDrawing::{
     width: 1.5,
     height: 1.0,

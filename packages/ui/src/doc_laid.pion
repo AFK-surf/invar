@@ -272,7 +272,7 @@ fn doc_runs_picked(lay : RichLayout, a : Int, b : Int, past_end : Bool) -> Array
 /// Whether anything of `r` laid out as `lay` is drawn as a shape (a drawing, a ground torn where its line wraps).
 fn doc_runs_shapes(r : Rich, lay : RichLayout) -> Bool {
   for run in r.runs {
-    if run.drawing is Some(_) || (lay.lines.length() > 1 && r.run_bg(run) != 0L) { return true }
+    if run.drawing is Some(_) || (lay.lines.length() > 1 && r.run_has_ground(run)) { return true }
   }
   false
 }

@@ -35,23 +35,68 @@ pub struct Run {
   pub diagonal_fractions : Bool
 }
 ///|
+/// Whether two `Ground` values produce identical layout geometry (paint-only `edge_color`, `breaks`, and the width
+/// of a visible `edge_w` are excluded).
+pub fn Ground::lays_alike(self : Ground, other : Ground) -> Bool {
+  self.room == other.room &&
+  self.height == other.height &&
+  self.corner == other.corner &&
+  self.after == other.after &&
+  self.has_edge() == other.has_edge() &&
+  self.align == other.align &&
+  self.wrap == other.wrap
+}
+
+///|
 /// When adding a Run field, decide here whether it changes layout. Callers check
 /// effective backgrounds and joins between adjacent links in their own context.
 /// `emph` records emphasis for copying. Only `italic` changes the slant here.
 pub fn Run::lays_alike(self : Run, other : Run) -> Bool {
+  let ground_alike = match (self.ground, other.ground) {
+    (Some(a), Some(b)) => a.lays_alike(b)
+    (None, None) => true
+    _ => false
+  }
   physical_equal(self, other) ||
   (self.text == other.text && self.weight == other.weight && self.italic == other.italic &&
     self.code == other.code && self.mono == other.mono && self.serif == other.serif &&
     self.scale == other.scale && self.leads() == other.leads() && self.face == other.face &&
-    self.ground == other.ground && self.drawing == other.drawing &&
+    ground_alike && self.drawing == other.drawing &&
     self.drawing_strokes == other.drawing_strokes && self.tabular == other.tabular &&
     self.diagonal_fractions == other.diagonal_fractions)
 }
 
 ///|
+/// How a wrapped `Ground` shapes its broken edges across lines.
+#derive(Eq)
+pub enum GroundBreak {
+  /// Default jagged teeth extending past the broken edge so wrapped pieces read as torn.
+  Torn
+  /// Straight flat cut at broken edges with corner rounding kept only on unbroken outer ends (CSS `box-decoration-break: slice`).
+  Slice
+  /// Each wrapped line piece draws its own complete rounded rectangle and closed border. `room` is reserved on the run's outer start/end only (not repeated at inner wrap breaks).
+  Clone
+}
+
+///|
+/// Vertical alignment reference for a `Ground` box relative to its text line.
+#derive(Eq)
+pub enum GroundAlign {
+  /// Default: centered on the run's glyph ink middle.
+  Ink
+  /// Centered on the font line-box middle (`base - (asc - desc) * 0.5`) so mixed glyph heights share the same top and height.
+  LineBox
+}
+
+///|
 /// A run's ground shaped as a label on its line rather than code's (CSS's inline-block: a tag before words), in ems of
-/// the run's size: `room` either side of its words on it, `height` (centred on its words' ink), its `corner`, and
-/// `after` it, off it, before what follows.
+/// the run's size: `room` either side of its words on it, `height` (centred on its words' ink or font line box per
+/// `align`; must be `> 0.0` to draw a visible ground or border box), its `corner`, `after` it off it before what
+/// follows, optional border (`edge_w` in logical pt, `edge_color` RRGGBBAA), wrap edge shape (`breaks`), and whether
+/// the ground may break mid-run (`wrap`).
+///
+/// In `Field` (`InlineGround`), `edge_w`, `edge_color`, and `align` are honored; `Field` grounds are unbreakable and
+/// ignore `breaks` and `wrap`.
 
 #derive(Eq)
 pub struct Ground {
@@ -59,6 +104,34 @@ pub struct Ground {
   pub height : Double
   pub corner : Double
   pub after : Double
+  pub edge_w : Double
+  pub edge_color : Int64
+  pub breaks : GroundBreak
+  pub align : GroundAlign
+  pub wrap : Bool
+}
+
+///|
+/// Construct a `Ground` with defaults preserving the historical pill/torn/ink-centered/no-wrap behavior.
+/// Pass `height > 0.0` (e.g. `1.2`–`1.4`) when constructing a visible ground or border-only box.
+pub fn ground(
+  room~ : Double = 0.0,
+  height~ : Double = 0.0,
+  corner~ : Double = 0.0,
+  after~ : Double = 0.0,
+  edge_w~ : Double = 0.0,
+  edge_color~ : Int64 = 0L,
+  breaks~ : GroundBreak = GroundBreak::Torn,
+  align~ : GroundAlign = GroundAlign::Ink,
+  wrap~ : Bool = false,
+) -> Ground {
+  Ground::{ room, height, corner, after, edge_w, edge_color, breaks, align, wrap }
+}
+
+///|
+/// Whether this ground draws a visible border (`edge_w > 0.0` and non-zero alpha in `edge_color`).
+pub fn Ground::has_edge(self : Ground) -> Bool {
+  self.edge_w > 0.0 && (self.edge_color & 0xFFL) != 0L
 }
 ///|
 /// A drawing within text, measured in em. Its paths are already laid out, from its top left, y down. Words outside
@@ -172,7 +245,7 @@ pub fn link(text : String, href : String) -> Run {
 // moved to 00_init_order.pion: leads
 
 ///|
-/// Whether the run leads its line (its `ground` the shape `leads`, no ground drawn of it).
+/// Whether the run leads its line (its `ground` the shape `leads`, no ground or border drawn of it).
 pub fn Run::leads(self : Run) -> Bool {
-  self.bg == 0L && !self.code && self.ground is Some(g) && g.height == 0.0 && g.room == 0.0
+  self.bg == 0L && !self.code && self.ground is Some(g) && g.height == 0.0 && g.room == 0.0 && !g.has_edge()
 }

@@ -441,7 +441,7 @@ test "field_inlines 12: inlines a closure gives again changed in place are measu
 
 ///|
 test "field_inlines 13: one capsule under a texture, vectors and text, with the gap outside" {
-  let spec = Some(text::Ground::{ room: 0.2, height: 0.6, corner: 0.2, after: 0.15 })
+  let spec = Some(text::ground(room=0.2, height=0.6, corner=0.2, after=0.15))
   let icon = text::Run::{ ..fi_icon(), bg: 0x123456FFL, ground: spec, drawing_image: Some(71) }
   let label = text::span("AB", bg=icon.bg, ground=spec)
   let fld = Field::new(text="@!")

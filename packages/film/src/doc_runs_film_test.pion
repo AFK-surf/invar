@@ -14,7 +14,7 @@ fn drf_check(cond : Bool, msg : String) -> Unit {
 
 fn drf_paragraphs() -> Array[Array[text::Run]] {
   let code = fn(s : String) {
-    text::Run::{ ..text::plain(s), mono: true, bg: 0xE4E7ECFFL, scale: 0.9, ground: Some(text::Ground::{ room: 0.32, height: 1.35, corner: 0.32, after: 0.0 }) }
+    text::Run::{ ..text::plain(s), mono: true, bg: 0xE4E7ECFFL, scale: 0.9, ground: Some(text::ground(room=0.32, height=1.35, corner=0.32, after=0.0)) }
   }
   let box = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [[([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], true)]], words: [] }
   [

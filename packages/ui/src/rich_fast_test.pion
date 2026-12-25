@@ -696,7 +696,7 @@ test "rich_fast: whatever a glyph may be given beyond its place goes the glyph-a
   rft_check(!rich_glyphs_plain(lay, 1.0, Some([]), rises), "zoomed keys")
   rft_check(!rich_glyphs_plain(lay, 1.0, zoomed, [0.0, 1.0]), "rises")
   // a capsule's runs raised to its middle (a status in Latin figures beside a Chinese title, one link on one ground)
-  let pill_ground = Some(text::Ground::{ room: 0.5, height: 1.6, corner: 0.8, after: 0.3 })
+  let pill_ground = Some(text::ground(room=0.5, height=1.6, corner=0.8, after=0.3))
   let pill_runs = [
     text::span("\u{4E2D}\u{6587}", ground=pill_ground, bg=0x22334455L, link="https://example.com/pill"),
     text::span("12", ground=pill_ground, bg=0x22334455L, link="https://example.com/pill", scale=0.7),

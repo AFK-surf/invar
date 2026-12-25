@@ -1,0 +1,670 @@
+///|
+fn gba_near(a : Double, b : Double, eps : Double) -> Bool {
+  (a - b).abs() <= eps
+}
+
+///|
+fn gba_check(ok : Bool, msg : String) -> Unit {
+  debug_assert(ok, msg)
+}
+
+///|
+fn gba_look(wrap~ : Bool = true) -> view::WordsLook {
+  view::WordsLook::{ ..view::words_plain, size: 14.0, line: 22.0, wrap }
+}
+
+///|
+fn gba_rects(t : Tester) -> Array[Array[Double]] {
+  let out : Array[Array[Double]] = []
+  for i in t.drawn_instances() {
+    if (i[5] - 0.0).abs() < 0.01 {
+      out.push(i)
+    }
+  }
+  out
+}
+
+///|
+fn gba_shapes(t : Tester) -> Array[Array[Double]] {
+  let out : Array[Array[Double]] = []
+  for i in t.drawn_instances() {
+    if (i[5] - 11.0).abs() < 0.01 {
+      out.push(i)
+    }
+  }
+  out
+}
+
+///|
+fn gba_has_cover(px : FixedArray[Byte], w : Int, h : Int, x : Int, y : Int, min_a : Int) -> Bool {
+  if x < 0 || y < 0 || x >= w || y >= h {
+    return false
+  }
+  let idx = y * w + x
+  if idx < 0 || idx >= px.length() {
+    return false
+  }
+  px[idx].to_int() >= min_a
+}
+
+///|
+test "ground border: Rich emits 0.5pt and 1.0pt borders including transparent border-only" {
+  for ew in [0.5, 1.0] {
+    let g_fill = text::ground(room=0.35, height=1.35, corner=0.25, edge_w=ew, edge_color=0xCC2211FFL)
+    let g_only = text::ground(room=0.35, height=1.35, corner=0.25, edge_w=ew, edge_color=0x1144CCFFL)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.words_runs(
+          [
+            text::span("filled", bg=0xFFEECCFFL, ground=Some(g_fill)),
+            text::plain(" "),
+            text::span("border", bg=0L, ground=Some(g_only)),
+          ],
+          look=gba_look(wrap=false),
+        )
+      },
+      w=240.0,
+      h=48.0,
+      scale=2.0,
+    )
+    let mut found_fill = 0
+    let mut found_only = 0
+    for r in gba_rects(t) {
+      if gba_near(r[6], ew, 0.01) {
+        if r[11] > 0.99 && r[15] > 0.99 {
+          found_fill += 1
+        } else if r[11] < 0.01 && r[15] > 0.99 {
+          found_only += 1
+        }
+      }
+    }
+    gba_check(found_fill == 1, "Rich ew=\{ew}: expected 1 filled+bordered rect, got \{found_fill}")
+    gba_check(found_only == 1, "Rich ew=\{ew}: expected 1 border-only rect, got \{found_only}")
+    t.dispose()
+  }
+}
+
+///|
+test "ground border and LineBox align: Field emits border-only and aligns on/close identically" {
+  let g_only = text::ground(room=0.25, height=1.35, corner=0.2, edge_w=1.0, edge_color=0x1144CCFFL, align=text::GroundAlign::LineBox)
+  let g_line = text::ground(room=0.25, height=1.35, corner=0.2, edge_w=0.5, edge_color=0x228833FFL, align=text::GroundAlign::LineBox)
+  let fld = Field::new(text="ab")
+  fld.inlines(fn(_s) {
+    [
+      WordsInline::{
+        from: 0,
+        to: 1,
+        hold_after: false,
+        runs: [text::span("on", bg=0xDDEEFFFFL, ground=Some(g_line))],
+      },
+      WordsInline::{
+        from: 1,
+        to: 2,
+        hold_after: false,
+        runs: [text::span("close", bg=0L, ground=Some(g_only))],
+      },
+    ]
+  })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld, font_size=14.0, max_lines=1, label="Grounds")
+    },
+    w=220.0,
+    h=48.0,
+    scale=2.0,
+  )
+  t.draw()
+  let mut line_y = -1.0
+  let mut line_h = -1.0
+  let mut only_y = -1.0
+  let mut only_h = -1.0
+  for r in gba_rects(t) {
+    if gba_near(r[6], 0.5, 0.01) && r[15] > 0.99 {
+      line_y = r[1]
+      line_h = r[3]
+    }
+    if gba_near(r[6], 1.0, 0.01) && r[15] > 0.99 {
+      only_y = r[1]
+      only_h = r[3]
+    }
+  }
+  gba_check(line_y >= 0.0 && only_y >= 0.0, "Field must emit both filled(0.5pt) and border-only(1.0pt) grounds")
+  gba_check(gba_near(line_y, only_y, 0.001) && gba_near(line_h, only_h, 0.001), "Field LineBox must align on/close identically: (\{line_y}, \{line_h}) vs (\{only_y}, \{only_h})")
+  t.dispose()
+}
+
+///|
+test "ground breaks: Slice keeps broken edges open, Torn keeps teeth, Clone closes all 3 lines" {
+  // Raster check for slice_outline / slice_edge_outlines across all 3 wrapped pieces
+  let w = 60.0
+  let h = 20.0
+  let corner = 5.0
+  let ew = 2.0
+  let hw = ew * 0.5
+  let sc = 2.0
+
+  let gba_raster = fn(ols : Array[(Array[Double], Bool)]) -> (Int, Int, FixedArray[Byte]) {
+    match shape_rasterize_pure(ols, false, hw, false, 0.0, 0.0, w, h, sc, 0, 0) {
+      Some(res) => res
+      Option::None => {
+        gba_check(false, "shape_rasterize_pure returned None")
+        (0, 0, FixedArray::make(0, 0.to_byte()))
+      }
+    }
+  }
+
+  // First line: left closed/rounded, right open
+  let first_ols = slice_edge_outlines(w, h, hw, corner, false, true)
+  let c_first = shape_content_intern(first_ols, false, hw, false)
+  gba_check(!c_first.empty, "slice first edge outline non-empty")
+  let (fw, fh, px_first) = gba_raster(first_ols)
+  let fx_r = ((w - hw) * sc).to_int()
+  let fx_l = (hw * sc).to_int() + 1
+  let fy_t = (hw * sc).to_int() + 1
+  let fy_b = ((h - hw) * sc).to_int()
+  gba_check(!gba_has_cover(px_first, fw, fh, fx_r, fh / 2, 128), "slice first line must have NO right vertical edge")
+  gba_check(gba_has_cover(px_first, fw, fh, fx_l, fh / 2, 128), "slice first line must have left vertical edge")
+  gba_check(gba_has_cover(px_first, fw, fh, fw / 2, fy_t, 128), "slice first line must have top edge")
+  gba_check(gba_has_cover(px_first, fw, fh, fw / 2, fy_b, 128), "slice first line must have bottom edge")
+
+  // Middle line: left open, right open, top+bottom present
+  let mid_ols = slice_edge_outlines(w, h, hw, corner, true, true)
+  let c_mid = shape_content_intern(mid_ols, false, hw, false)
+  gba_check(!c_mid.empty, "slice middle edge outline non-empty")
+  let (mw, mh, px_mid) = gba_raster(mid_ols)
+  let mx_l = (hw * sc).to_int() + 1
+  let mx_r = ((w - hw) * sc).to_int()
+  let my_t = (hw * sc).to_int() + 1
+  let my_b = ((h - hw) * sc).to_int()
+  gba_check(!gba_has_cover(px_mid, mw, mh, mx_l, mh / 2, 128), "slice middle line must have NO left vertical edge")
+  gba_check(!gba_has_cover(px_mid, mw, mh, mx_r, mh / 2, 128), "slice middle line must have NO right vertical edge")
+  gba_check(gba_has_cover(px_mid, mw, mh, mw / 2, my_t, 128), "slice middle line must have top edge")
+  gba_check(gba_has_cover(px_mid, mw, mh, mw / 2, my_b, 128), "slice middle line must have bottom edge")
+
+  // Last line: left open, right closed/rounded
+  let last_ols = slice_edge_outlines(w, h, hw, corner, true, false)
+  let c_last = shape_content_intern(last_ols, false, hw, false)
+  gba_check(!c_last.empty, "slice last edge outline non-empty")
+  let (lw, lh, px_last) = gba_raster(last_ols)
+  let lx_l = (hw * sc).to_int() + 1
+  let lx_r = ((w - hw) * sc).to_int()
+  let ly_t = (hw * sc).to_int() + 1
+  let ly_b = ((h - hw) * sc).to_int()
+  gba_check(!gba_has_cover(px_last, lw, lh, lx_l, lh / 2, 128), "slice last line must have NO left vertical edge")
+  gba_check(gba_has_cover(px_last, lw, lh, lx_r, lh / 2, 128), "slice last line must have right vertical edge")
+  gba_check(gba_has_cover(px_last, lw, lh, lw / 2, ly_t, 128), "slice last line must have top edge")
+  gba_check(gba_has_cover(px_last, lw, lh, lw / 2, ly_b, 128), "slice last line must have bottom edge")
+
+  // Rich 3-line wrap check across Torn / Slice / Clone
+  let long_txt = "alpha beta gamma delta epsilon zeta eta theta"
+  for mode in [text::GroundBreak::Torn, text::GroundBreak::Slice, text::GroundBreak::Clone] {
+    let g = text::ground(room=0.2, height=1.3, corner=0.25, edge_w=1.0, edge_color=0x334455FFL, breaks=mode, wrap=true)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(v : view::View) {
+          v.width(110.0).words_runs(
+            [text::span(long_txt, bg=0xE8ECEFFFL, ground=Some(g))],
+            look=gba_look(wrap=true),
+          )
+        })
+      },
+      w=140.0,
+      h=120.0,
+      scale=2.0,
+    )
+    let rects = gba_rects(t)
+    let shapes = gba_shapes(t)
+    let mut bordered_rects = 0
+    for r in rects {
+      if gba_near(r[6], 1.0, 0.01) && r[15] > 0.99 {
+        bordered_rects += 1
+      }
+    }
+    match mode {
+      text::GroundBreak::Clone => {
+        gba_check(bordered_rects >= 3, "Clone 3-line wrap must emit >= 3 bordered rects, got \{bordered_rects}")
+        gba_check(shapes.is_empty(), "Clone must not emit kind=11 shape outlines")
+      }
+      text::GroundBreak::Slice => {
+        gba_check(bordered_rects == 0, "Slice must not emit closed bordered rects")
+        gba_check(shapes.length() >= 5, "Slice 3-line wrap (fill+stroke) must emit shapes for first/mid/last, got \{shapes.length()}")
+      }
+      text::GroundBreak::Torn => {
+        gba_check(bordered_rects == 0, "Torn must not emit closed bordered rects")
+        gba_check(shapes.length() >= 6, "Torn 3-line wrap (fill+stroke) must emit >= 6 shapes, got \{shapes.length()}")
+      }
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "ground align: LineBox makes on and close share exact top and height in Rich" {
+  let g_box = text::ground(room=0.25, height=1.3, corner=0.2, align=text::GroundAlign::LineBox)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.words_runs(
+        [
+          text::span("on", bg=0xFFE0B2FFL, ground=Some(g_box)),
+          text::plain(" "),
+          text::span("close", bg=0xC8E6C9FFL, ground=Some(g_box)),
+          text::plain(" "),
+          text::span("你好", bg=0xBBDEFBFFL, ground=Some(g_box)),
+        ],
+        look=gba_look(wrap=false),
+      )
+    },
+    w=260.0,
+    h=48.0,
+    scale=2.0,
+  )
+  let rects = gba_rects(t)
+  gba_check(rects.length() >= 3, "expected >= 3 ground rects for on/close/CJK, got \{rects.length()}")
+  let y0 = rects[0][1]
+  let h0 = rects[0][3]
+  for r in rects {
+    gba_check(gba_near(r[1], y0, 0.001) && gba_near(r[3], h0, 0.001), "LineBox must share exact y/h: (\{r[1]}, \{r[3]}) vs (\{y0}, \{h0})")
+  }
+  t.dispose()
+}
+
+///|
+test "ground wrap: wrap=false moves whole capsule to next line, wrap=true starts on current line and breaks mid-run" {
+  let g_nowarp = text::ground(room=0.25, height=1.3, corner=0.2, wrap=false)
+  let g_wrap = text::ground(room=0.25, height=1.3, corner=0.2, wrap=true)
+  let prefix = text::plain("start ")
+  let code_txt = "alpha beta gamma"
+
+  let t_no = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.width(150.0).words_runs(
+          [prefix, text::span(code_txt, code=true, bg=0xE8ECEFFFL, ground=Some(g_nowarp))],
+          look=gba_look(wrap=true),
+        )
+      })
+    },
+    w=190.0,
+    h=90.0,
+    scale=2.0,
+  )
+  let r_no = gba_rects(t_no)
+  gba_check(r_no.length() == 1, "wrap=false fitting run must stay as 1 whole rect on line 2, got \{r_no.length()} (shapes=\{gba_shapes(t_no).length()})")
+  gba_check(r_no[0][1] > 18.0, "wrap=false must jump down to next line, y=\{r_no[0][1]}")
+  t_no.dispose()
+
+  let t_yes = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.width(150.0).words_runs(
+          [prefix, text::span(code_txt, code=true, bg=0xE8ECEFFFL, ground=Some(g_wrap))],
+          look=gba_look(wrap=true),
+        )
+      })
+    },
+    w=190.0,
+    h=90.0,
+    scale=2.0,
+  )
+  let s_yes = gba_shapes(t_yes)
+  gba_check(s_yes.length() >= 2, "wrap=true must break mid-run across lines, shapes=\{s_yes.length()}")
+  gba_check(s_yes[0][1] < 14.0, "wrap=true must start in remaining space on line 1, y=\{s_yes[0][1]}")
+  t_yes.dispose()
+}
+
+///|
+test "ground pieces: trailing inter-word space keeps background with no uncolored gap" {
+  let y = 0xFFEE88FFL
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.words_runs(
+        [
+          text::span("hello ", bg=y),
+          text::span("world", bold=true, bg=y),
+        ],
+        look=gba_look(wrap=false),
+      )
+    },
+    w=220.0,
+    h=48.0,
+    scale=2.0,
+  )
+  let rects = gba_rects(t)
+  gba_check(rects.length() == 2, "expected 2 ground rects, got \{rects.length()}")
+  let end0 = rects[0][0] + rects[0][2]
+  let start1 = rects[1][0]
+  gba_check(end0 >= start1 - 0.5, "trailing space ground must meet next run without gap: end0=\{end0}, start1=\{start1}")
+  t.dispose()
+}
+
+///|
+test "ground border-only paragraph alone renders in words_runs single-line and wrapped, and doc_runs_shapes detects it" {
+  let g_single = text::ground(room=0.35, height=1.35, corner=0.25, edge_w=1.0, edge_color=0x1144CCFFL)
+  let t1 = Tester::tree(
+    fn(root : view::View) {
+      root.words_runs(
+        [text::span("border only", bg=0L, ground=Some(g_single))],
+        look=gba_look(wrap=false),
+      )
+    },
+    w=220.0,
+    h=48.0,
+    scale=2.0,
+  )
+  let mut single_only = 0
+  for r in gba_rects(t1) {
+    if gba_near(r[6], 1.0, 0.01) && r[11] < 0.01 && r[15] > 0.99 {
+      single_only += 1
+    }
+  }
+  gba_check(single_only == 1, "border-only single-line paragraph must draw 1 border-only rect, got \{single_only}")
+  t1.dispose()
+
+  let g_wrap = text::ground(room=0.2, height=1.3, corner=0.25, edge_w=1.0, edge_color=0x1144CCFFL, breaks=text::GroundBreak::Slice, wrap=true)
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.width(100.0).words_runs(
+          [text::span("alpha beta gamma delta epsilon", bg=0L, ground=Some(g_wrap))],
+          look=gba_look(wrap=true),
+        )
+      })
+    },
+    w=140.0,
+    h=100.0,
+    scale=2.0,
+  )
+  let wrap_shapes = gba_shapes(t2)
+  gba_check(wrap_shapes.length() >= 2, "border-only wrapped paragraph must emit Slice edge shapes, got \{wrap_shapes.length()}")
+  t2.dispose()
+
+  // Verify doc_runs_shapes returns true for a wrapped border-only ground so DocSurface won't cache a clipped stroke.
+  let t_doc = Tester::tree(fn(_root : view::View) { () }, w=200.0, h=100.0, scale=2.0)
+  let r_doc = Rich::{
+    ..rc_rich([text::span("alpha beta gamma delta epsilon", bg=0L, ground=Some(g_wrap))]),
+    size: 14.0,
+    line: 22.0,
+    wrap: true,
+  }
+  let lay_doc = layout_rich(r_doc, 80.0)
+  gba_check(lay_doc.lines.length() > 1, "doc test paragraph must wrap to >1 lines, got \{lay_doc.lines.length()}")
+  gba_check(doc_runs_shapes(r_doc, lay_doc), "doc_runs_shapes must return true for wrapped border-only ground")
+  t_doc.dispose()
+}
+
+///|
+test "ground RTL: trailing space on a highlighted Hebrew run does not stretch over adjacent plain word" {
+  let runs = [
+    text::plain("שלום "),
+    text::span("עולם ", bg=0xFFEE88FFL),
+  ]
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.width(180.0).words_runs(runs, look=gba_look(wrap=false))
+      })
+    },
+    w=220.0,
+    h=48.0,
+    scale=2.0,
+  )
+  let rects = gba_rects(t)
+  gba_check(rects.length() == 1, "expected 1 highlight rect on RTL line, got \{rects.length()}")
+  // Verify the highlight rect covers only the highlighted word (strictly narrower than the full line width).
+  let r_lay = layout_rich(
+    Rich::{ ..rc_rich(runs), size: 14.0, line: 22.0, wrap: false },
+    180.0,
+  )
+  let (word_x0, word_x1) = r_lay.span_x(r_lay.prep.runs[1].c0, r_lay.prep.runs[1].c1 - 1)
+  let word_w = word_x1 - word_x0
+  gba_check(rects[0][2] <= word_w + 1.0, "RTL highlight width \{rects[0][2]} must not stretch past word width \{word_w}")
+  t.dispose()
+}
+
+///|
+test "ground pieces: cross-run soft-wrap overflow spaces are stripped" {
+  let t_x = Tester::tree(fn(_root : view::View) { () }, w=200.0, h=100.0, scale=2.0)
+  let r = Rich::{
+    ..rc_rich([
+      text::span("alpha beta ", bg=0xFFEE88FFL),
+      text::plain(" "),
+      text::plain("gamma"),
+    ]),
+    size: 14.0,
+    line: 22.0,
+    wrap: true,
+  }
+  let lay = layout_rich(r, 70.0)
+  gba_check(lay.lines.length() >= 2, "expected soft wrap to >= 2 lines, got \{lay.lines.length()}")
+  let gp = lay.ground_pieces(0)
+  gba_check(!gp.is_empty(), "expected ground piece for run 0")
+  let (l0, _c0, c1) = gp[0]
+  if l0 == 0 && l0 + 1 < lay.lines.length() {
+    gba_check(lay.prep.cu[c1 - 1] != 32, "cross-run soft-wrap overflow space must be stripped from line 0 ground piece")
+  }
+  t_x.dispose()
+}
+
+///|
+test "ground slice open ends stay flat within [0, w] without round-cap overshoot" {
+  let w = 60.0
+  let h = 20.0
+  let hw = 2.0
+  let corner = 5.0
+  let mid_ols = slice_edge_outlines(w, h, hw, corner, true, true)
+  for pair in mid_ols {
+    let pts = pair.0
+    gba_check(pts[0] >= hw - 0.001 && pts[2] <= w - hw + 0.001, "slice mid open ends must pull in by hw so round caps stay inside [0, w]")
+  }
+  let first_ols = slice_edge_outlines(w, h, hw, corner, false, true)
+  let fpts = first_ols[0].0
+  gba_check(fpts[0] <= w - hw + 0.001 && fpts[fpts.length() - 2] <= w - hw + 0.001, "slice first open right end must pull in by hw")
+  let last_ols = slice_edge_outlines(w, h, hw, corner, true, false)
+  let lpts = last_ols[0].0
+  gba_check(lpts[0] >= hw - 0.001 && lpts[lpts.length() - 2] >= hw - 0.001, "slice last open left end must pull in by hw")
+}
+
+///|
+test "ground BiDi mixed: trailing space on mid-line highlighted Hebrew run does not cover adjacent plain word" {
+  let runs = [
+    text::plain("say שלום "),
+    text::span("עולם ", bg=0xFFEE88FFL),
+    text::plain("now"),
+  ]
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.width(240.0).words_runs(runs, look=gba_look(wrap=false))
+      })
+    },
+    w=260.0,
+    h=48.0,
+    scale=2.0,
+  )
+  let rects = gba_rects(t)
+  gba_check(rects.length() == 1, "expected 1 highlight rect on mixed BiDi line, got \{rects.length()}")
+  let r_lay = layout_rich(
+    Rich::{ ..rc_rich(runs), size: 14.0, line: 22.0, wrap: false },
+    240.0,
+  )
+  // Find visible clusters of run 1 (exclude trailing space) and the Hebrew word inside run 0.
+  let mut r1_last = r_lay.prep.runs[1].c1 - 1
+  while r1_last > r_lay.prep.runs[1].c0 && r_lay.prep.cu[r1_last] == 32 {
+    r1_last = r1_last - 1
+  }
+  let (hi_x0, hi_x1) = r_lay.span_x(r_lay.prep.runs[1].c0, r1_last + 1)
+  // Plain Hebrew word in run 0: starts after "say " (4 clusters) and ends before trailing space.
+  let r0_heb_start = r_lay.prep.runs[0].c0 + 4
+  let mut r0_heb_end = r_lay.prep.runs[0].c1 - 1
+  while r0_heb_end > r0_heb_start && r_lay.prep.cu[r0_heb_end] == 32 {
+    r0_heb_end = r0_heb_end - 1
+  }
+  let (plain_x0, plain_x1) = r_lay.span_x(r0_heb_start, r0_heb_end + 1)
+  let rx0 = rects[0][0]
+  let rx1 = rects[0][0] + rects[0][2]
+  gba_check(
+    gba_near(rx0, hi_x0, 1.0) && gba_near(rx1, hi_x1, 1.0),
+    "mixed BiDi highlight [\{rx0}, \{rx1}] must match highlighted word [\{hi_x0}, \{hi_x1}]",
+  )
+  let overlaps_plain = rx1 > plain_x0 + 0.5 && rx0 < plain_x1 - 0.5
+  gba_check(
+    !overlaps_plain,
+    "mixed BiDi highlight [\{rx0}, \{rx1}] must not overlap plain Hebrew word [\{plain_x0}, \{plain_x1}]",
+  )
+  t.dispose()
+}
+
+///|
+test "ground wrap: multi-run joined capsule with wrap=true wraps across lines without clipping to ellipsis" {
+  let g_wrap = text::ground(room=0.25, height=1.3, corner=0.2, wrap=true)
+  let bg = 0xE8ECEFFFL
+  let link = "https://example.com/path"
+  let t = Tester::tree(fn(_root : view::View) { () }, w=160.0, h=140.0, scale=2.0)
+  let r_one = Rich::{
+    ..rc_rich([
+      text::span("alpha beta gamma delta epsilon zeta", bg=bg, link=link, ground=Some(g_wrap)),
+    ]),
+    size: 14.0,
+    line: 22.0,
+    wrap: true,
+  }
+  let r_two = Rich::{
+    ..rc_rich([
+      text::span("alpha beta ", bg=bg, link=link, ground=Some(g_wrap)),
+      text::span("gamma delta epsilon zeta", bold=true, bg=bg, link=link, ground=Some(g_wrap)),
+    ]),
+    size: 14.0,
+    line: 22.0,
+    wrap: true,
+  }
+  let lay_one = layout_rich(r_one, 110.0)
+  let lay_two = layout_rich(r_two, 110.0)
+  gba_check(
+    lay_one.lines.length() >= 2,
+    "single-run wrap=true capsule must wrap to >= 2 lines, got \{lay_one.lines.length()}",
+  )
+  gba_check(
+    lay_two.lines.length() >= 2,
+    "two-run joined wrap=true capsule must wrap to >= 2 lines instead of truncating, got \{lay_two.lines.length()}",
+  )
+  // Verify no cluster was replaced with a zero-width cut (adv == 0.0) by rich_pill_cut.
+  let mut hidden = 0
+  for i in 0..<lay_two.prep.starts.length() {
+    if lay_two.prep.cu[i] != 32 && lay_two.adv[i] <= 0.0 {
+      hidden = hidden + 1
+    }
+  }
+  gba_check(hidden == 0, "two-run joined wrap=true capsule must hide 0 characters, hid \{hidden}")
+  // Also verify rich_least_w matches single-run behavior (not cut to one cluster + ellipsis).
+  let lw_one = rich_least_w(r_one)
+  let lw_two = rich_least_w(r_two)
+  gba_check(
+    lw_two >= lw_one - 1.0,
+    "two-run wrap=true capsule min-content width \{lw_two} must not shrink via pill cut below \{lw_one}",
+  )
+  t.dispose()
+}
+
+///|
+test "ground wrap multi-run parity: 1-run vs 2-run wrap=true capsules emit identical per-line ground bounds (Latin & Hebrew)" {
+  let g_wrap = text::ground(room=0.25, height=1.3, corner=0.2, breaks=text::GroundBreak::Clone, wrap=true)
+  let bg = 0xE8ECEFFFL
+  let link = "https://example.com/parity"
+
+  // Latin wrapped capsule: width 70 must match line-by-line between 1 run and 2 runs (no trailing-space overshoot).
+  let lat_one = [
+    text::span("aaa bbb ccc ddd eee fff", bg=bg, link=link, ground=Some(g_wrap)),
+  ]
+  let lat_two = [
+    text::span("aaa bbb ", bg=bg, link=link, ground=Some(g_wrap)),
+    text::span("ccc ddd eee fff", bg=bg, link=link, ground=Some(g_wrap)),
+  ]
+  let t_l1 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.width(70.0).words_runs(lat_one, look=gba_look(wrap=true))
+      })
+    },
+    w=100.0,
+    h=140.0,
+    scale=2.0,
+  )
+  let rl1 = gba_rects(t_l1)
+  t_l1.dispose()
+  let t_l2 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v.width(70.0).words_runs(lat_two, look=gba_look(wrap=true))
+      })
+    },
+    w=100.0,
+    h=140.0,
+    scale=2.0,
+  )
+  let rl2 = gba_rects(t_l2)
+  t_l2.dispose()
+  gba_check(rl1.length() >= 2, "Latin 1-run wrap=true must emit >= 2 line rects, got \{rl1.length()}")
+  gba_check(rl1.length() == rl2.length(), "Latin 1-run (\{rl1.length()}) and 2-run (\{rl2.length()}) must emit same rect count")
+  for i in 0..<rl1.length() {
+    let a0 = rl1[i][0]
+    let a1 = rl1[i][0] + rl1[i][2]
+    let b0 = rl2[i][0]
+    let b1 = rl2[i][0] + rl2[i][2]
+    gba_check(
+      gba_near(a0, b0, 0.01) && gba_near(a1, b1, 0.01),
+      "Latin line \{i}: 2-run [\{b0}, \{b1}] must match 1-run [\{a0}, \{a1}]",
+    )
+    gba_check(b1 <= 70.5, "Latin line \{i}: 2-run right edge \{b1} must not overshoot box width 70")
+  }
+
+  // Hebrew mixed BiDi wrapped capsule: 1-run vs 2-run must match at both 75pt and 105pt widths without covering plain word.
+  for w_box in [75.0, 105.0] {
+    let heb_one = [
+      text::plain("say שלום "),
+      text::span("עולם אבג דהו ", bg=bg, link=link, ground=Some(g_wrap)),
+      text::plain("now"),
+    ]
+    let heb_two = [
+      text::plain("say שלום "),
+      text::span("עולם ", bg=bg, link=link, ground=Some(g_wrap)),
+      text::span("אבג דהו ", bg=bg, link=link, ground=Some(g_wrap)),
+      text::plain("now"),
+    ]
+    let t_h1 = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(v : view::View) {
+          v.width(w_box).words_runs(heb_one, look=gba_look(wrap=true))
+        })
+      },
+      w=160.0,
+      h=140.0,
+      scale=2.0,
+    )
+    let rh1 = gba_rects(t_h1)
+    t_h1.dispose()
+    let t_h2 = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(v : view::View) {
+          v.width(w_box).words_runs(heb_two, look=gba_look(wrap=true))
+        })
+      },
+      w=160.0,
+      h=140.0,
+      scale=2.0,
+    )
+    let rh2 = gba_rects(t_h2)
+    t_h2.dispose()
+    gba_check(!rh1.is_empty(), "Hebrew w=\{w_box}: 1-run must emit ground rects")
+    gba_check(rh1.length() == rh2.length(), "Hebrew w=\{w_box}: 1-run (\{rh1.length()}) and 2-run (\{rh2.length()}) must emit same rect count")
+    for i in 0..<rh1.length() {
+      let a0 = rh1[i][0]
+      let a1 = rh1[i][0] + rh1[i][2]
+      let b0 = rh2[i][0]
+      let b1 = rh2[i][0] + rh2[i][2]
+      gba_check(
+        gba_near(a0, b0, 0.01) && gba_near(a1, b1, 0.01),
+        "Hebrew w=\{w_box} line \{i}: 2-run [\{b0}, \{b1}] must match 1-run [\{a0}, \{a1}]",
+      )
+    }
+  }
+}

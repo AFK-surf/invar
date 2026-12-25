@@ -388,14 +388,27 @@ fn Rich::run_bg(self : Rich, r : text::Run) -> Int64 {
 }
 
 ///|
+fn run_ground_edge(r : text::Run) -> Bool {
+  match r.ground {
+    Some(g) => g.has_edge()
+    Option::None => false
+  }
+}
+
+///|
+fn Rich::run_has_ground(self : Rich, r : text::Run) -> Bool {
+  self.run_bg(r) != 0L || run_ground_edge(r)
+}
+
+///|
 /// Whether consecutive runs `a` and `b` share one continuous inline pill ground (same non-empty link, same non-zero
-/// background, and same `Ground`).
+/// background or border, and same `Ground`).
 fn Rich::same_pill(self : Rich, a : text::Run, b : text::Run) -> Bool {
   a.link != "" &&
   a.link == b.link &&
   a.ground is Some(_) &&
   a.ground == b.ground &&
-  self.run_bg(a) != 0L &&
+  self.run_has_ground(a) &&
   self.run_bg(a) == self.run_bg(b)
 }
 
@@ -598,7 +611,11 @@ fn rich_pill_rises(r : Rich, runs : Array[RichRun], mids : Array[Double]) -> Arr
   let mut k = 0
   while k < r.runs.length() {
     let k_end = r.pill_end(k)
-    if k_end > k {
+    let is_line_box = match r.runs[k].ground {
+      Some(g) => g.align == text::GroundAlign::LineBox
+      Option::None => false
+    }
+    if k_end > k && !is_line_box {
       let mid = r.pill_mid(runs, k, k_end, mids)
       // (in a capsule of drawings alone, each by its own box's middle, as the capsule is centred)
       let drawings_only = r.runs[r.pill_ref(runs, k, k_end)].drawing is Some(_)
@@ -752,7 +769,7 @@ fn Rich::run_pill_edges(self : Rich, k : Int, size : Double) -> (Double, Double)
 /// The room a run of `size` has on its ground either side of its words, and after it off its ground (none without
 /// one), to the half pixel.
 fn Rich::run_room(self : Rich, r : text::Run, size : Double) -> (Double, Double) {
-  if self.run_bg(r) == 0L {
+  if !self.run_has_ground(r) {
     (0.0, 0.0)
   } else {
     ground_room(r.ground, size)
@@ -827,6 +844,109 @@ fn torn_outline(w : Double, h : Double, corner : Double, from : Bool, on : Bool)
     arc(corner, h - corner, Double::from_bits(0x400921fb54442d18L) / 2.0)
   }
   out
+}
+
+///|
+/// A ground `w` by `h` from (0, 0), flat-cut at broken edges (`from`/`on`) and rounded with `corner` at unbroken ends
+/// (CSS `box-decoration-break: slice`). One closed outline (x, y, x, y, …), clockwise.
+fn slice_outline(w : Double, h : Double, corner : Double, from : Bool, on : Bool) -> Array[Double] {
+  let out = []
+  if w <= 0.0 || h <= 0.0 {
+    return out
+  }
+  let r = dmax(0.0, dmin(corner, dmin(w * 0.5, h * 0.5)))
+  let half_pi = Double::from_bits(0x400921fb54442d18L) / 2.0
+  let arc = fn(cx : Double, cy : Double, a0 : Double) {
+    let steps = 6
+    for i in 0..=steps {
+      let a = a0 + half_pi * i.to_double() / steps.to_double()
+      out.push(cx + r * dmath::cos(a))
+      out.push(cy + r * dmath::sin(a))
+    }
+  }
+  if from {
+    out.push(0.0)
+    out.push(0.0)
+  } else {
+    arc(r, r, half_pi * 2.0)
+  }
+  if on {
+    out.push(w)
+    out.push(0.0)
+    out.push(w)
+    out.push(h)
+  } else {
+    arc(w - r, r, -half_pi)
+    arc(w - r, h - r, 0.0)
+  }
+  if from {
+    out.push(0.0)
+    out.push(h)
+  } else {
+    arc(r, h - r, half_pi)
+  }
+  out
+}
+
+///|
+/// Open stroke polylines for the visible outer edges of a sliced ground (`box-decoration-break: slice`), inset by
+/// `hw = edge_w * 0.5` along unbroken edges so broken edges stay open without closing caps.
+fn slice_edge_outlines(w : Double, h : Double, hw : Double, corner : Double, from : Bool, on : Bool) -> Array[(Array[Double], Bool)] {
+  if w <= 0.0 || h <= 0.0 || hw <= 0.0 {
+    return []
+  }
+  let y0 = dmin(hw, h * 0.5)
+  let y1 = dmax(y0, h - hw)
+  let half_pi = Double::from_bits(0x400921fb54442d18L) / 2.0
+  let steps = 6
+  let arc_dir = fn(out : Array[Double], cx : Double, cy : Double, r : Double, a0 : Double, dir : Double) {
+    for i in 0..=steps {
+      let a = a0 + dir * half_pi * i.to_double() / steps.to_double()
+      out.push(cx + r * dmath::cos(a))
+      out.push(cy + r * dmath::sin(a))
+    }
+  }
+  if from && on {
+    let xl = dmin(hw, w * 0.5)
+    let xr = dmax(xl, w - hw)
+    [([xl, y0, xr, y0], false), ([xl, y1, xr, y1], false)]
+  } else if !from && on {
+    let xl = dmin(hw, w)
+    let xr = dmax(xl, w - hw)
+    let r = dmax(0.0, dmin(corner - hw, dmin(xr - xl, (y1 - y0) * 0.5)))
+    let out = [xr, y0]
+    if r > 0.0 {
+      arc_dir(out, xl + r, y0 + r, r, -half_pi, -1.0)
+      arc_dir(out, xl + r, y1 - r, r, half_pi * 2.0, -1.0)
+    } else {
+      out.push(xl)
+      out.push(y0)
+      out.push(xl)
+      out.push(y1)
+    }
+    out.push(xr)
+    out.push(y1)
+    [(out, false)]
+  } else if from && !on {
+    let xr = dmax(0.0, w - hw)
+    let xl = dmin(hw, xr)
+    let r = dmax(0.0, dmin(corner - hw, dmin(xr - xl, (y1 - y0) * 0.5)))
+    let out = [xl, y0]
+    if r > 0.0 {
+      arc_dir(out, xr - r, y0 + r, r, -half_pi, 1.0)
+      arc_dir(out, xr - r, y1 - r, r, 0.0, 1.0)
+    } else {
+      out.push(xr)
+      out.push(y0)
+      out.push(xr)
+      out.push(y1)
+    }
+    out.push(xl)
+    out.push(y1)
+    [(out, false)]
+  } else {
+    []
+  }
 }
 
 ///|
@@ -916,7 +1036,11 @@ fn rich_least_w(r : Rich) -> Double {
     let mut k = 0
     while k < r.runs.length() {
       let k_end = r.pill_end(k)
-      if k_end > k {
+      let g_wraps = match r.runs[k].ground {
+        Some(g) => g.wrap
+        Option::None => false
+      }
+      if k_end > k && !g_wraps {
         match rich_pill_cut(r, p, k, k_end, 0.0, least=true) {
           Some(edits) => {
             let arr = match cut {
@@ -963,10 +1087,10 @@ fn rich_within_ground(r : Rich, p : RichPrep, i : Int) -> Bool {
   let k = p.run_of_at(i)
   let run = r.runs[k]
   let pr = p.runs[k]
-  if i > pr.c0 && pr.c1 - pr.c0 >= 2 && run.ground is Some(_) && r.run_bg(run) != 0L {
+  if i > pr.c0 && pr.c1 - pr.c0 >= 2 && run.ground is Some(g) && !g.wrap && r.run_has_ground(run) {
     return true
   }
-  (i == pr.c0 && k > 0 && r.same_pill(r.runs[k - 1], run)) || rich_trails(p, i)
+  (i == pr.c0 && k > 0 && r.same_pill(r.runs[k - 1], run) && !(run.ground is Some(g) && g.wrap)) || rich_trails(p, i)
 }
 
 ///|
@@ -1244,7 +1368,7 @@ fn rich_geom_eq(a : Rich, b : Rich) -> Bool {
   let mut b_lead = 0
   for i, x in a.runs {
     let y = b.runs[i]
-    if (a.run_bg(x) != 0L) != (b.run_bg(y) != 0L) ||
+    if (a.run_has_ground(x)) != (b.run_has_ground(y)) ||
     a.run_link_layout_bits(i, a_lead) != b.run_link_layout_bits(i, b_lead) {
       return false
     }
@@ -1298,7 +1422,7 @@ fn rich_key(r : Rich) -> Int64 {
     h = mix(h, if run.code { 1L } else { 0L })
     h = mix(h, if run.mono { 1L } else { 0L })
     h = mix(h, if run.serif { 1L } else { 0L })
-    h = mix(h, if r.run_bg(run) != 0L { 1L } else { 0L })
+    h = mix(h, if r.run_has_ground(run) { 1L } else { 0L })
     h = mix(h, r.run_link_layout_bits(i, lead).to_int64())
     lead = r.run_link_lead(i, lead)
     h = mix(h, match run.face {
@@ -1810,7 +1934,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
         }
         let (left_room, right_room) = r.run_pill_edges(k, size)
         let mut flags = held_flag(k)
-        let starts_pill = run.ground is Some(_) && r.run_bg(run) != 0L && (k == 0 || !r.same_pill(r.runs[k - 1], run))
+        let starts_pill = run.ground is Some(_) && r.run_has_ground(run) && (k == 0 || !r.same_pill(r.runs[k - 1], run))
         if utf16::len(run.text) == 0 &&
         starts.length() > 0 &&
         !starts_pill &&
@@ -2209,7 +2333,11 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
     let mut k = 0
     while k < r.runs.length() {
       let k_end = r.pill_end(k)
-      if k_end > k {
+      let g_wraps = match r.runs[k].ground {
+        Some(g) => g.wrap
+        Option::None => false
+      }
+      if k_end > k && !g_wraps {
         match rich_pill_cut(r, p, k, k_end, max_w) {
           Some(edits) => {
             if !cut_own {
@@ -2258,7 +2386,11 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
       let c0 = runs[k].c0
       let c1 = runs[k_end].c1
       k = k_end + 1
-      if run.ground is Option::None || r.run_bg(run) == 0L || c1 - c0 < 2 {
+      let g_wraps = match run.ground {
+        Some(g) => g.wrap
+        Option::None => true
+      }
+      if g_wraps || !r.run_has_ground(run) || c1 - c0 < 2 {
         continue
       }
       let mut w = 0.0
@@ -2510,7 +2642,7 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
           let c_end = runs[k_end].c1
           let p0 = if c_start > a { c_start } else { a }
           let p1 = if c_end < e { c_end } else { e }
-          if p0 < p1 && r.run_bg(run) != 0L {
+          if p0 < p1 && r.run_has_ground(run) {
             let left_room = r.run_pill_edges(k, runs[k].size).0
             let right_room = r.run_pill_edges(k_end, runs[k_end].size).1
             if left_room != 0.0 || right_room != 0.0 {
@@ -2998,6 +3130,78 @@ fn RichLayout::pieces(self : RichLayout, k : Int) -> Array[(Int, Int, Int)] {
     c = e
   }
   out
+}
+
+///|
+/// Cluster range `[c0, c1)`'s pieces of lines for ground painting: keeps inline trailing and inter-word spaces, stripping
+/// newlines, soft-wrapped line-end overflow spaces (including across runs), trailing spaces excluded from bidi
+/// reordering, and trailing spaces on a bidi line whose level differs from the range's last visible cluster.
+fn RichLayout::ground_pieces_range(self : RichLayout, c0 : Int, c1 : Int) -> Array[(Int, Int, Int)] {
+  let out = []
+  let cu = self.prep.cu
+  let line_of = self.line_of
+  let n_lines = self.lines.length()
+  let is_bidi = !self.lv.is_empty()
+  let mut c = c0
+  while c < c1 {
+    let l = if line_of.is_empty() { 0 } else { line_of[c] }
+    let mut e = c
+    if line_of.is_empty() {
+      e = c1
+    } else {
+      while e < c1 && line_of[e] == l {
+        e = e + 1
+      }
+    }
+    let mut t = e
+    let mut saw_nl = false
+    while t > c && is_nl(cu[t - 1]) {
+      saw_nl = true
+      t = t - 1
+    }
+    let line_end = self.lines[l].end
+    let mut only_sp_to_end = true
+    let mut q = e
+    while q < line_end {
+      let ch = cu[q]
+      if is_nl(ch) {
+        saw_nl = true
+      } else if ch != 32 {
+        only_sp_to_end = false
+        break
+      }
+      q = q + 1
+    }
+    if only_sp_to_end && (is_bidi || (!saw_nl && l + 1 < n_lines)) {
+      while t > c && cu[t - 1] == 32 {
+        t = t - 1
+      }
+    }
+    if is_bidi {
+      let mut last_vis = t
+      while last_vis > c && cu[last_vis - 1] == 32 {
+        last_vis = last_vis - 1
+      }
+      if last_vis > c && last_vis < t && last_vis - 1 < self.lv.length() {
+        let vis_lv = self.lv[last_vis - 1]
+        while t > last_vis && t - 1 < self.lv.length() && self.lv[t - 1] != vis_lv {
+          t = t - 1
+        }
+      }
+    }
+    if t > c {
+      out.push((l, c, t))
+    }
+    c = e
+  }
+  out
+}
+
+///|
+/// Run k's pieces of lines for ground painting (thin wrapper over `ground_pieces_range`).
+fn RichLayout::ground_pieces(self : RichLayout, k : Int) -> Array[(Int, Int, Int)] {
+  let run = self.prep.runs[k]
+  self.ground_pieces_range(run.c0, run.c1)
 }
 
 // ---------------------------------------------------------------------------
@@ -3535,7 +3739,79 @@ fn Ctx::run_pressed(self : Ctx, r : Rich, k : Int, held : Int, targets : Bool) -
 }
 
 ///|
-/// Paint run grounds under the words, tearing wrapped edges and centering capsules on their ink.
+///|
+/// Emit one inline ground piece with optional border and wrap break shape (`Torn`, `Slice`, or `Clone`).
+fn Ctx::paint_ground_box(
+  self : Ctx,
+  bx0 : Double,
+  by : Double,
+  bw : Double,
+  bh : Double,
+  corner : Double,
+  bg : Int64,
+  edge_w : Double,
+  edge_color : Int64,
+  breaks : text::GroundBreak,
+  from : Bool,
+  on : Bool,
+  alpha : Double,
+  unplaced_shapes : Option[Array[UnplacedShape]],
+  bstart : Int,
+  shape_scale_mult? : Double,
+) -> Unit {
+  let has_edge = edge_w > 0.0 && (edge_color & 0xFFL) != 0L
+  let eff_ew = if has_edge { edge_w } else { 0.0 }
+  let eff_ec = if has_edge { edge_color } else { 0L }
+  if (!from && !on) || breaks == text::GroundBreak::Clone {
+    self.emit_rect(bx0, by, bw, bh, corner, bg, eff_ew, eff_ec, alpha)
+    return
+  }
+  match breaks {
+    text::GroundBreak::Slice => {
+      if bg != 0L {
+        if from && on {
+          self.emit_rect(bx0, by, bw, bh, 0.0, bg, 0.0, 0L, alpha)
+        } else {
+          let ol = slice_outline(bw, bh, corner, from, on)
+          if !ol.is_empty() {
+            self.emit_shape_or_defer(bx0, by, [(ol, true)], true, 0.0, false, bg, alpha, unplaced_shapes, bstart, scale_mult?=shape_scale_mult, snap_phase=true)
+          }
+        }
+      }
+      if has_edge {
+        let hw = edge_w * 0.5
+        let ols = slice_edge_outlines(bw, bh, hw, corner, from, on)
+        if !ols.is_empty() {
+          self.emit_shape_or_defer(bx0, by, ols, false, hw, false, edge_color, alpha, unplaced_shapes, bstart, scale_mult?=shape_scale_mult, snap_phase=true)
+        }
+      }
+    }
+    text::GroundBreak::Torn => {
+      let tooth = torn_tooth(bh)
+      let gx0 = if from { bx0 - tooth } else { bx0 }
+      let gx1 = if on { bx0 + bw + tooth } else { bx0 + bw }
+      let ol = torn_outline(gx1 - gx0, bh, corner, from, on)
+      if bg != 0L {
+        self.emit_shape_or_defer(gx0, by, [(ol, true)], true, 0.0, false, bg, alpha, unplaced_shapes, bstart, scale_mult?=shape_scale_mult, snap_phase=true)
+      }
+      if has_edge {
+        let hw = edge_w * 0.5
+        let ix0 = gx0 + hw
+        let iy0 = by + hw
+        let iw = dmax(0.0, (gx1 - gx0) - hw * 2.0)
+        let ih = dmax(0.0, bh - hw * 2.0)
+        let ic = dmax(0.0, corner - hw)
+        let eol = torn_outline(iw, ih, ic, from, on)
+        self.emit_shape_or_defer(ix0, iy0, [(eol, true)], false, hw, false, edge_color, alpha, unplaced_shapes, bstart, scale_mult?=shape_scale_mult, snap_phase=true)
+      }
+    }
+    text::GroundBreak::Clone =>
+    self.emit_rect(bx0, by, bw, bh, corner, bg, eff_ew, eff_ec, alpha)
+  }
+}
+
+///|
+/// Paint run grounds under the words, breaking wrapped edges per `GroundBreak` and aligning per `GroundAlign`.
 fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, alpha : Double, held : Int, clip : Option[(Double, Double, Double, Double)], mids : Array[Double], center_in? : Double, unplaced_shapes? : Array[UnplacedShape], block_start? : Int, shape_scale_mult? : Double, ink_dy? : Double) -> Unit {
   let center_in = center_in.unwrap_or(-1.0)
   let bstart = block_start.unwrap_or(0)
@@ -3558,9 +3834,14 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
         }
       }
       let bg = if is_pressed { r.pressed_bg } else { r.run_bg(run) }
+      let (edge_w, edge_color, breaks) = match run.ground {
+        Some(g) => (if g.has_edge() { g.edge_w } else { 0.0 }, if g.has_edge() { g.edge_color } else { 0L }, g.breaks)
+        Option::None => (0.0, 0L, text::GroundBreak::Torn)
+      }
+      let has_edge = edge_w > 0.0 && (edge_color & 0xFFL) != 0L
       let c_start = lay.prep.runs[k].c0
       let c_end = lay.prep.runs[k_end].c1
-      if bg != 0L && c_start < c_end {
+      if (bg != 0L || has_edge) && c_start < c_end {
         let mut ref_a = lay.prep.runs[k].a
         let mut ref_d = lay.prep.runs[k].d
         let mut ref_size = lay.prep.runs[k].size
@@ -3578,35 +3859,34 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
         // (its middle over each line's baseline, once for all its lines)
         let pill_mid = if run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k_end, mids) } else { 0.0 }
         let rule_mid = if run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k_end, no_ink_mids) } else { 0.0 }
-        let mut c = c_start
-        while c < c_end {
-          let l = lay.line_of_at(c)
-          let mut ce = c + 1
-          while ce < c_end && lay.line_of_at(ce) == l {
-            ce = ce + 1
-          }
+        let pieces = lay.ground_pieces_range(c_start, c_end)
+        let n_pieces = pieces.length()
+        for pi in 0..<n_pieces {
+          let (l, pc0, pc1) = pieces[pi]
           let ox = rich_line_x(lay, l, ox0, center_in)
           let top = oy + lay.lines[l].y
-          let (sx0, sx1) = lay.span_x(c, ce)
+          let (sx0, sx1) = lay.span_x(pc0, pc1)
           let bx0 = ox + sx0
-          let bx1 = ox + sx1 - (if ce == c_end { tail_after } else { 0.0 })
+          let bx1 = ox + sx1 - (if pc1 == c_end { tail_after } else { 0.0 })
           let base = top + lay.lines[l].base
-          let from = lay.line_of_at(c_start) != l
-          let on = lay.line_of_at(c_end - 1) != l
+          let from = pi > 0
+          let on = pi + 1 < n_pieces
           let (by, bh, corner) = match run.ground {
             Option::None => (base - ref_a - 1.0, ref_a + ref_d + 2.0, dmin(4.0, (ref_a + ref_d) / 2.0))
-            // (centred on its words' ink middle, Rich::pill_mid, not on their face's ascent and descent; within its line)
-            Some(g) => pill_ground_rect(g, ref_size, base + ink_dy - pill_mid, base - rule_mid, top, lay.lines[l].h)
+            // (centred on its words' ink middle, Rich::pill_mid, or line box middle per align; within its line)
+            Some(g) => {
+              let mid_y = match g.align {
+                text::GroundAlign::Ink => base + ink_dy - pill_mid
+                text::GroundAlign::LineBox => base - (ref_a - ref_d) * 0.5
+              }
+              let rule_y = match g.align {
+                text::GroundAlign::Ink => base - rule_mid
+                text::GroundAlign::LineBox => base - (ref_a - ref_d) * 0.5
+              }
+              pill_ground_rect(g, ref_size, mid_y, rule_y, top, lay.lines[l].h)
+            }
           }
-          if from || on {
-            let tooth = torn_tooth(bh)
-            let gx0 = if from { bx0 - tooth } else { bx0 }
-            let gx1 = if on { bx1 + tooth } else { bx1 }
-            self.emit_shape_or_defer(gx0, by, [(torn_outline(gx1 - gx0, bh, corner, from, on), true)], true, 0.0, false, bg, alpha, unplaced_shapes, bstart, scale_mult?=shape_scale_mult, snap_phase=true)
-          } else {
-            self.emit_rect(bx0, by, bx1 - bx0, bh, corner, bg, 0.0, 0L, alpha)
-          }
-          c = ce
+          self.paint_ground_box(bx0, by, bx1 - bx0, bh, corner, bg, edge_w, edge_color, breaks, from, on, alpha, unplaced_shapes, bstart, shape_scale_mult?=shape_scale_mult)
         }
       }
       match clip {
@@ -3629,54 +3909,75 @@ fn Ctx::paint_run_grounds(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, 
     let link = run.link != ""
     let pressed = link && self.run_pressed(r, k, held, targets)
     let bg = if pressed { r.pressed_bg } else { r.run_bg(run) }
-    if bg == 0L && (!link || !targets) {
+    let (edge_w, edge_color, breaks) = match run.ground {
+      Some(g) => (if g.has_edge() { g.edge_w } else { 0.0 }, if g.has_edge() { g.edge_color } else { 0L }, g.breaks)
+      Option::None => (0.0, 0L, text::GroundBreak::Torn)
+    }
+    let has_edge = edge_w > 0.0 && (edge_color & 0xFFL) != 0L
+    let draws_ground = bg != 0L || has_edge
+    if !draws_ground && (!link || !targets) {
       k = k + 1
       continue
     }
-    // (its middle over each line's baseline, once for all its lines)
-    let pill_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k, mids) } else { 0.0 }
-    let rule_mid = if bg != 0L && run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k, no_ink_mids) } else { 0.0 }
-    for p in lay.pieces(k) {
-      let (l, c0, c1) = p
-      let ox = rich_line_x(lay, l, ox0, center_in)
-      let top = oy + lay.lines[l].y
-      let (sx0, sx1) = lay.span_x(c0, c1)
-      let x0 = ox + sx0
-      let x1 = ox + sx1
-      if bg != 0L {
+    if draws_ground {
+      // (its middle over each line's baseline, once for all its lines)
+      let pill_mid = if run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k, mids) } else { 0.0 }
+      let rule_mid = if run.ground is Some(_) { r.pill_mid(lay.prep.runs, k, k, no_ink_mids) } else { 0.0 }
+      let bare_pressed = pressed && !r.run_has_ground(run)
+      let pieces = lay.ground_pieces(k)
+      let n_pieces = pieces.length()
+      for pi in 0..<n_pieces {
+        let (l, c0, c1) = pieces[pi]
+        let ox = rich_line_x(lay, l, ox0, center_in)
+        let top = oy + lay.lines[l].y
+        let (sx0, sx1) = lay.span_x(c0, c1)
+        let x0 = ox + sx0
+        let x1 = ox + sx1
         let base = top + lay.lines[l].base
         let a = lay.prep.runs[k].a
         let d = lay.prep.runs[k].d
-        // a ground carried on to the next line, or from the last, is torn there: its edge a row of teeth past the
-        // words, so its pieces read as one broken across lines
-        let from = lay.line_of_at(lay.prep.runs[k].c0) != l
-        let on = lay.line_of_at(lay.prep.runs[k].c1 - 1) != l
-        let (bx0, bx1) = if pressed && r.run_bg(run) == 0L {
+        let from = pi > 0
+        let on = pi + 1 < n_pieces
+        let (bx0, bx1) = if bare_pressed {
           (x0 - 2.0, x1 + 2.0)
         } else if c1 == lay.prep.runs[k].c1 {
           (x0, x1 - r.run_room(run, lay.prep.runs[k].size).1)
         } else {
           (x0, x1)
         }
-        // a code run's: its ink and a pixel either way; a label's centred on its ink middle within its line, as a
-        // capsule of many runs is (pill_ground_rect)
+        // a code run's: its ink and a pixel either way; a label's centred on its ink middle or line box within its line
         let (by, bh, corner) = match run.ground {
           Option::None => (base - a - 1.0, a + d + 2.0, dmin(3.0, (a + d) / 2.0))
-          Some(g) => pill_ground_rect(g, lay.prep.runs[k].size, base + ink_dy - pill_mid, base - rule_mid, top, lay.lines[l].h)
+          Some(g) => {
+            let mid_y = match g.align {
+              text::GroundAlign::Ink => base + ink_dy - pill_mid
+              text::GroundAlign::LineBox => base - (a - d) * 0.5
+            }
+            let rule_y = match g.align {
+              text::GroundAlign::Ink => base - rule_mid
+              text::GroundAlign::LineBox => base - (a - d) * 0.5
+            }
+            pill_ground_rect(g, lay.prep.runs[k].size, mid_y, rule_y, top, lay.lines[l].h)
+          }
         }
-        if (from || on) && !(pressed && r.run_bg(run) == 0L) {
-          let tooth = torn_tooth(bh)
-          let gx0 = if from { bx0 - tooth } else { bx0 }
-          let gx1 = if on { bx1 + tooth } else { bx1 }
-          self.emit_shape_or_defer(gx0, by, [(torn_outline(gx1 - gx0, bh, corner, from, on), true)], true, 0.0, false, bg, alpha, unplaced_shapes, bstart, scale_mult?=shape_scale_mult, snap_phase=true)
-        } else {
+        if bare_pressed {
           self.emit_rect(bx0, by, bx1 - bx0, bh, corner, bg, 0.0, 0L, alpha)
+        } else {
+          self.paint_ground_box(bx0, by, bx1 - bx0, bh, corner, bg, edge_w, edge_color, breaks, from, on, alpha, unplaced_shapes, bstart, shape_scale_mult?=shape_scale_mult)
         }
       }
-      match clip {
-        Some((cx0, cy0, cx1, cy1)) if link => self.rich_link_target(link_id(r.base, r.runs, k), x0, top, x1, top + lay.lines[l].h, cx0, cy0, cx1, cy1)
-        _ => ()
+    }
+    match clip {
+      Some((cx0, cy0, cx1, cy1)) if link => {
+        for p in lay.pieces(k) {
+          let (l, c0, c1) = p
+          let ox = rich_line_x(lay, l, ox0, center_in)
+          let top = oy + lay.lines[l].y
+          let (sx0, sx1) = lay.span_x(c0, c1)
+          self.rich_link_target(link_id(r.base, r.runs, k), ox + sx0, top, ox + sx1, top + lay.lines[l].h, cx0, cy0, cx1, cy1)
+        }
       }
+      _ => ()
     }
     k = k + 1
   }
