@@ -557,6 +557,16 @@ static int failed;
     }                                                                 \
   } while (0)
 
+static void drain_main_queue(void) {
+  __block BOOL drained = NO;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    drained = YES;
+  });
+  for (double deadline = CACurrentMediaTime() + 5.0; !drained && CACurrentMediaTime() < deadline;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+  CHECK(drained);
+}
+
 static void pump_until(BOOL (^cond)(void), double timeoutSec);
 static BOOL wait_until(BOOL (^cond)(void), double most, const char *what, NSString *(^left)(void));
 // (how long a wait for what is on its way may take at most: long, as it ends the moment the condition holds)
@@ -3193,7 +3203,7 @@ static void test_mac_low_power_effective_hz(MBView *v0) {
 
   test_low_power_mode = 1;
   [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  drain_main_queue();
   NSInteger expLow = mb_apple_effective_max_hz(rawHz, 1);
   CHECK(v0.cachedScreenMaxHz == expLow);
   CHECK(v0.linkAppliedMaxHz == expLow);
@@ -3207,7 +3217,7 @@ static void test_mac_low_power_effective_hz(MBView *v0) {
 
   test_low_power_mode = 0;
   [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  drain_main_queue();
   NSInteger expNorm = mb_apple_effective_max_hz(rawHz, 0);
   CHECK(v0.cachedScreenMaxHz == expNorm);
   CHECK(v0.linkAppliedMaxHz == expNorm);
@@ -6178,7 +6188,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
   bring_back();
   CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
   CHECK(mw.mockVisible == YES && window_hidden == 0);
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  drain_main_queue();
   CHECK(mw.mockVisible == YES);
 
   // f. Closed (an app bundle's put away): ordered out, then Accessory; a regular window beside it shown keeps the Dock.
@@ -6304,7 +6314,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
   CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
   bring_back();
   CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  drain_main_queue();
 
   // m. A regular window of the run shown while the first is in the tray (window_set_visible): the Dock back first; the
   // last such hidden again: out of it again. A panel shown so leaves the app out of the Dock.
@@ -11581,13 +11591,7 @@ static void cl_power(int low) {
   [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
   // (the observer hands the refresh to the main queue: a block queued after it runs after it, however late a loaded
   // machine gets to either; never a fixed wait)
-  __block BOOL drained = NO;
-  dispatch_async(dispatch_get_main_queue(), ^{
-    drained = YES;
-  });
-  for (double deadline = CACurrentMediaTime() + 5.0; !drained && CACurrentMediaTime() < deadline;)
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
-  CHECK(drained);
+  drain_main_queue();
 }
 static void cl_tick(MBView *v, MockQuietLink *l, double at) {
   test_media_held = at;
