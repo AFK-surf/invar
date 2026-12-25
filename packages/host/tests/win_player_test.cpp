@@ -189,6 +189,15 @@ static void win_player_test_before_end(IMFMediaEngine *engine) {
   g_ended_loud += !engine->GetMuted();
   if (g_hold_ends) WaitForSingleObject(g_hold_ends, INFINITE);
 }
+// While g_hold_opens is not signalled, no engine is made. Each one made, or about to be, on the UI thread is counted.
+static HANDLE g_hold_opens;
+static std::atomic<int> g_opens{0}, g_opens_ui{0};
+static DWORD g_ui_thread = GetCurrentThreadId();
+static void win_player_test_before_open() {
+  ++g_opens;
+  g_opens_ui += GetCurrentThreadId() == g_ui_thread;
+  if (g_hold_opens) WaitForSingleObject(g_hold_opens, INFINITE);
+}
 #include "win_player.h"
 
 WinPlayerTestCall::~WinPlayerTestCall() {
@@ -4480,6 +4489,72 @@ static void check_close_held(const std::vector<uint8_t> &bytes) {
   g_hold_ends = NULL;
 }
 
+// An engine that is never made holds nothing up, and one that comes late comes to its own player only: closed, made
+// again or opened again with another clip under the same view id before that. What was asked of a player and what its
+// engine said before it came are not lost.
+static void check_open_held(const std::vector<uint8_t> &bytes, const std::vector<uint8_t> &clip) {
+  CHECK(ends_over());
+  auto shown = [](View *w) { return w->ready && w->player->presented && w->drawn; };
+  View *other = open_view(76);
+  bool ok = await_player(other, bytes, "open held: the other shown", [&] { return shown(other); });
+  g_hold_opens = CreateEventW(NULL, TRUE, FALSE, NULL);
+  int opens = g_opens;
+  ULONGLONG longest = 0;
+  auto start = [&](View *v, const std::vector<uint8_t> &from) {
+    ULONGLONG t0 = GetTickCount64();
+    pump_ui(v, &from, (double)from.size(), 0);
+    longest = (std::max)(longest, GetTickCount64() - t0);
+    CHECK(v->player->opening && !v->player->engine && !v->ready);
+  };
+  View *closed = open_view(77);
+  start(closed, bytes);
+  close_view(closed);
+  View *v = open_view(77);  // another clip under its id
+  start(v, clip);
+  int gen = v->player->gen;
+  win_player_start_engine(v);  // made again before it was made
+  CHECK(v->player->gen != gen && v->player->opening && win_player_ends == 2);
+  win_player_control(v, 10, 0.25);
+  win_player_control(v, 4, 0.5);
+  win_player_control(v, 3, 500);
+  if (ok) {
+    int drawn = other->probe.successes;
+    win_player_control(other, 1, 0);
+    await_player(other, bytes, "open held: the other plays on", [&] { return other->probe.successes >= drawn + 5; });
+    win_player_device_lost(other);
+    win_player_device_restored(other);
+    CHECK(shown(other));
+  }
+  win_player_device_lost(v);
+  win_player_device_restored(v);
+  CHECK(!v->ready && !v->failed && v->pos == 500);
+  SetEvent(g_hold_opens);
+  await_player(v, clip, "open held: shown", [&] { return shown(v) && !v->player->seeking; });
+  CHECK(ends_over());
+  CHECK(v->vh == 48 && v->dur < 1500 && v->tells == 1);  // the second clip, told once
+  if (v->player->engine) {
+    CHECK(v->player->engine->GetVolume() == 0.25 && v->player->engine->GetPlaybackRate() == 0.5);
+    CHECK(fabs(v->player->engine->GetCurrentTime() - 0.5) < 0.1);
+  }
+  close_view(v);
+
+  // Made, and let go of before the UI thread took it.
+  v = open_view(78);
+  start(v, bytes);
+  std::shared_ptr<WinEngineOpen> open = v->player->opening;
+  ULONGLONG t0 = GetTickCount64();
+  while (open->state == WinEngineOpen::Opening && GetTickCount64() - t0 < 15000) Sleep(1);
+  CHECK(open->state == WinEngineOpen::Opened && open->engine);
+  close_view(v);
+  CHECK(ends_over() && !open->engine);
+  close_view(other);
+  CHECK(ends_over());
+  vlog("open held: %d engines asked for, the UI thread at most %llu ms to ask", g_opens - opens, longest);
+  CHECK(g_opens - opens == 4 && !g_opens_ui && longest < 500);
+  CloseHandle(g_hold_opens);
+  g_hold_opens = NULL;
+}
+
 // Twenty players opened and closed one right after another, at every stage of opening, leave no thread and no handle.
 // Media Foundation keeps threads of its own a while: the first twenty make them, and what comes after
 // counts.
@@ -4489,7 +4564,7 @@ static void check_close_quickly(const std::vector<uint8_t> &bytes) {
   for (int batch = 0; batch < 3; ++batch) {
     for (int i = 0; i < 20; ++i) {
       View *v = open_view(72);
-      if (i % 4 == 1) pump_ui(v, &bytes, (double)bytes.size(), 0);  // its engine made and its source set
+      if (i % 4 == 1) pump_ui(v, &bytes, (double)bytes.size(), 0);  // its engine being made
       if (i % 4 >= 2) {
         await_player(v, bytes, "close quickly: ready", [&] { return v->ready != 0; });
         if (i % 4 == 3) win_player_control(v, 1, 0);
@@ -4559,24 +4634,25 @@ static void check_close_playing(const std::vector<uint8_t> &bytes) {
   CHECK(longest_close < 500);
 }
 
-static int quit_closing(bool terminate) {
+static int quit_closing(const char *how) {
   std::vector<uint8_t> bytes;
   if (!load_file("packages/host/tests/fixtures/playcheck-audio.mp4", bytes) || !start_warp()) return 3;
   View *v = open_view(74);
+  bool opening = !strcmp(how, "return-opening");  // its engine still being made; else made and still opening
   ULONGLONG t0 = GetTickCount64();
-  while (GetTickCount64() - t0 < 300) {
+  do {
     pump_ui(v, &bytes, (double)bytes.size(), 0);
-    Sleep(5);
-  }
-  bool made = v->player->engine != NULL;
+    Sleep(1);
+  } while (!opening && !v->player->engine && GetTickCount64() - t0 < 15000);
+  bool made = opening ? v->player->opening != nullptr : v->player->engine != NULL;
   close_view(v);
-  vlog("quit closing: engine made %d, still shutting down %d", made, (int)win_player_ends);
-  if (terminate) TerminateProcess(GetCurrentProcess(), made ? 7 : 4);
+  vlog("quit closing: %s, as it should be %d, still shutting down %d", how, made, (int)win_player_ends);
+  if (!strcmp(how, "terminate")) TerminateProcess(GetCurrentProcess(), made ? 7 : 4);
   return made ? 7 : 4;
 }
 
 static void check_quit_closing() {
-  for (const wchar_t *how : {L"--quit-closing=terminate", L"--quit-closing=return"}) {
+  for (const wchar_t *how : {L"--quit-closing=terminate", L"--quit-closing=return", L"--quit-closing=return-opening"}) {
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(NULL, exe, MAX_PATH);
     std::wstring line = std::wstring(L"\"") + exe + L"\" " + how;
@@ -4600,7 +4676,7 @@ int main(int argc, char **argv) {
   InitializeCriticalSection(&g_call_mu);
   HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CHECK(SUCCEEDED(co));
-  if (argc > 1 && !strncmp(argv[1], "--quit-closing=", 15)) return quit_closing(!strcmp(argv[1] + 15, "terminate"));
+  if (argc > 1 && !strncmp(argv[1], "--quit-closing=", 15)) return quit_closing(argv[1] + 15);
   UiHangWatch hang_watch;
   hang_watch.start();
 
@@ -4913,6 +4989,7 @@ int main(int argc, char **argv) {
     CHECK(load_file("packages/host/tests/fixtures/playcheck-audio.mp4", audio_mp4));
     if (!bframes_mp4.empty() && g_dc) {
       check_close_held(bframes_mp4);
+      check_open_held(bframes_mp4, mp4);
       check_close_quickly(bframes_mp4);
       check_close_opening(audio_mp4);
       check_close_playing(audio_mp4);

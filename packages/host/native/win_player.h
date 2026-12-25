@@ -15,8 +15,9 @@
 //
 // Threads: UI thread owns View / WinPlayer state, IMFMediaEngine calls, DComp / D3D11 swap-chain presentation, and
 // mb_host_view_* entry points. Media Foundation callbacks (IMFMediaEngineNotify) and background threadpool workers
-// (grab_frame, MP4 frame-table scan) marshal results back to the UI thread via mb_app_call. An engine let go of is shut
-// down on a thread of its own (win_player_end_engine), which no one waits for. Included by win_views.cpp.
+// (grab_frame, MP4 frame-table scan) marshal results back to the UI thread via mb_app_call. An engine is made and given
+// its source on a thread of its own, then handed over whole (WinEngineOpen): one thread has it at a time. One let go of
+// is shut down on a thread of its own too (win_player_end_engine). No one waits for either. Included by win_views.cpp.
 //
 // With no sound output, Media Foundation opens clips with a sound track one after another, about 2.15 s each: as it
 // makes the audio renderer, its thread sleeps and tries again (10 silent clips open in 0.1 s). Neither
@@ -35,6 +36,7 @@
 #include <mfreadwrite.h>
 #include <mmdeviceapi.h>
 #include <atomic>
+#include <functional>
 #include <memory>
 
 #ifdef MB_WIN_PLAYER_TEST  // the test times the calls that can hold the UI thread and names a slow one
@@ -67,6 +69,9 @@ static bool win_player_ensure_mf(void) {
   if (win_player_mf_started) return true;
   if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET))) {
     win_player_mf_started = true;
+    // Engines are made on threads that end: the apartment they are made in must not end with them.
+    CO_MTA_USAGE_COOKIE cookie;
+    CoIncrementMTAUsage(&cookie);
     return true;
   }
   return false;
@@ -1754,7 +1759,17 @@ static bool win_mf_grab_frame_png(WinMediaCache *cache, const std::wstring &mime
 // ---------------------------------------------------------------------------
 // Per-view native Media Foundation player state (owned by UI thread)
 
+struct WinMfEventMsg {
+  int vid;
+  int gen;
+  DWORD event;
+  DWORD_PTR p1;
+  DWORD p2;
+  LONG seek_id = 0;
+};
+
 class WinEngineNotify;
+struct WinEngineOpen;
 struct WinScrubCancel;
 struct WinScrubFrames;
 
@@ -1766,6 +1781,8 @@ struct WinPlayer {
   ComPtr<WinEngineNotify> notify;
   ComPtr<IMFMediaEngine> engine;
   ComPtr<IMFMediaEngineEx> engine_ex;
+  std::shared_ptr<WinEngineOpen> opening;  // the engine being made on its own thread; `engine` is NULL until it comes
+  std::vector<WinMfEventMsg> opening_events;  // what it said before it came
   bool engine_started = false;
   // When each stage of opening was reached (GetTickCount64), told with "player ready": a slow open names its stage.
   ULONGLONG t_init = 0, t_start = 0, t_mf = 0, t_engine = 0, t_audio = 0, t_source = 0;
@@ -1946,15 +1963,6 @@ static int win_player_state(View *v) {
   return v->ready ? 1 : 0;
 }
 
-struct WinMfEventMsg {
-  int vid;
-  int gen;
-  DWORD event;
-  DWORD_PTR p1;
-  DWORD p2;
-  LONG seek_id = 0;
-};
-
 static void win_player_on_mf_event_ui(void *arg);
 
 class WinEngineNotify : public IMFMediaEngineNotify {
@@ -2008,6 +2016,52 @@ static void tell(View *v, int state);
 static void fail(View *v, const char *why, HRESULT hr);
 
 static int win_player_next_gen = 0;
+static std::atomic<int> win_player_ends{0};  // engines being shut down away from the UI thread
+
+// An engine and what it calls back into, held by one thread at a time.
+struct WinEngineRefs {
+  int vid = 0;
+  ComPtr<WinByteStream> stream;
+  ComPtr<WinEngineNotify> notify;
+  ComPtr<IMFMediaEngine> engine;
+  ComPtr<IMFMediaEngineEx> engine_ex;
+
+  // The last of an engine its player let go of.
+  void finish() {
+    if (engine) {
+#ifdef MB_WIN_PLAYER_TEST
+      win_player_test_before_end(engine.Get());
+#endif
+      ULONGLONG began = GetTickCount64();
+      engine->Shutdown();
+      ULONGLONG took = GetTickCount64() - began;
+      if (took >= 1000) vlog("view %d: its player's engine took %llu ms to shut down", vid, (unsigned long long)took);
+    }
+    engine_ex.Reset();
+    engine.Reset();
+    notify.Reset();
+    stream.Reset();
+    --win_player_ends;
+  }
+};
+
+// An engine on its way to its player. The thread that makes it is the only one to touch it until `state` is Opened;
+// from then on only the UI thread is. A player that lets go of it before that leaves it to its thread (Dropped).
+struct WinEngineOpen : WinEngineRefs {
+  std::wstring url;
+  ComPtr<IMFDXGIDeviceManager> mgr;  // NULL: software
+  double volume = 1.0, rate = 1.0;
+  bool scrubbing = false, muted = false;
+  bool use_dxgi = false;
+  HRESULT hr = S_OK;
+  const char *why = NULL;  // it failed
+  std::atomic<ULONGLONG> t_engine{0}, t_audio{0}, t_source{0};  // WinPlayer's stages, told while it is under way
+  enum State { Opening, Opened, Dropped };
+  std::atomic<int> state{Opening};
+
+  void open();
+  HRESULT make(IMFMediaEngineClassFactory *factory, IMFDXGIDeviceManager *manager);
+};
 
 // Says how long after win_player_init each stage of opening was reached (0: not reached in this engine's start), so
 // an open that is slow, or never ends, names the stage it waits in. `what`: where it is told (ready, failed, ...).
@@ -2016,9 +2070,11 @@ static void win_player_tell_stages(View *v, const char *what) {
   if (!p || !p->t_init) return;
   ULONGLONG now = GetTickCount64();
   auto at = [&](ULONGLONG t) -> unsigned long long { return t ? (unsigned long long)(t - p->t_init) : 0ull; };
+  WinEngineOpen *o = p->opening.get();
   vlog("view %d: player open stages (%s): engine start +%llu, Media Foundation +%llu, engine +%llu, audio device +%llu, "
        "source set +%llu, now +%llu ms",
-       v->vid, what, at(p->t_start), at(p->t_mf), at(p->t_engine), at(p->t_audio), at(p->t_source), at(now));
+       v->vid, what, at(p->t_start), at(p->t_mf), at(o ? o->t_engine.load() : p->t_engine),
+       at(o ? o->t_audio.load() : p->t_audio), at(o ? o->t_source.load() : p->t_source), at(now));
 }
 
 inline void WinMediaCache::notify_ui_cb(void *arg) {
@@ -3329,75 +3385,151 @@ static void win_player_seek_to(View *v, double ms, bool approximate);
 
 #include "win_scrub.h"
 
-static std::atomic<int> win_player_ends{0};  // engines being shut down away from the UI thread
-
-// An engine its player let go of: nothing else uses it, and the thread that has it lets go of it last.
-struct WinEngineEnd {
-  int vid = 0;
+// Runs `work` on a thread of its own, which no one waits for; here only where there can be no such thread.
+struct WinPlayerAway {
+  std::function<void()> work;
   HMODULE module = NULL;  // a host's DLL stays loaded until the thread is over
-  ComPtr<WinByteStream> stream;
-  ComPtr<WinEngineNotify> notify;
-  ComPtr<IMFMediaEngine> engine;
-  ComPtr<IMFMediaEngineEx> engine_ex;
-
-  void finish() {
-#ifdef MB_WIN_PLAYER_TEST
-    win_player_test_before_end(engine.Get());
-#endif
-    ULONGLONG began = GetTickCount64();
-    engine->Shutdown();
-    ULONGLONG took = GetTickCount64() - began;
-    if (took >= 1000) vlog("view %d: its player's engine took %llu ms to shut down", vid, (unsigned long long)took);
-    delete this;
-    --win_player_ends;
-  }
 
   static DWORD WINAPI run(LPVOID arg) {
-    WinEngineEnd *end = (WinEngineEnd *)arg;
-    HMODULE module = end->module;
+    WinPlayerAway *away = (WinPlayerAway *)arg;
+    HMODULE module = away->module;
     HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    end->finish();
+    away->work();
+    delete away;
     if (SUCCEEDED(co)) CoUninitialize();
     FreeLibraryAndExitThread(module, 0);
   }
 };
 
-// Let go of the player's engine. Shutdown waits for what the engine is in the middle of (seconds, when it is still
-// opening), so it is called on a thread of its own; here only where there can be no such thread.
+static void win_player_away(std::function<void()> work) {
+  WinPlayerAway *away = new WinPlayerAway{std::move(work)};
+  HANDLE thread = NULL;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&WinPlayerAway::run, &away->module)) {
+    HMODULE module = away->module;
+    thread = CreateThread(NULL, 0, WinPlayerAway::run, away, 0, NULL);
+    if (!thread) FreeLibrary(module);
+  }
+  if (thread) {
+    CloseHandle(thread);
+  } else {
+    away->work();
+    delete away;
+  }
+}
+
+// Let go of the player's engine, or of the one being made for it. Shutdown waits for what the engine is in the middle
+// of (seconds, when it is still opening), so it is called away from this thread.
 static void win_player_end_engine(View *v, WinPlayer *p) {
   if (p->notify) p->notify->detach();
   if (p->stream) p->stream->Close();  // wake a blocking Read: Shutdown waits for it
-  if (p->engine) {
+  if (p->opening) {
+    std::shared_ptr<WinEngineOpen> open = std::move(p->opening);
+    p->opening_events.clear();
+    ++win_player_ends;
+    int was = WinEngineOpen::Opening;
+    if (!open->state.compare_exchange_strong(was, WinEngineOpen::Dropped)) win_player_away([open] { open->finish(); });
+  } else if (p->engine) {
     // Its sound goes with its picture, however long the rest takes.
     if (p->want_play) WIN_PLAYER_CALL(v, "SetMuted", p->engine->SetMuted(TRUE));
-    WinEngineEnd *end = new WinEngineEnd;
+    auto end = std::make_shared<WinEngineRefs>();
     end->vid = v->vid;
     end->stream.Swap(p->stream);
     end->notify.Swap(p->notify);
     end->engine.Swap(p->engine);
     end->engine_ex.Swap(p->engine_ex);
     ++win_player_ends;
-    HANDLE thread = NULL;
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&WinEngineEnd::run, &end->module)) {
-      HMODULE module = end->module;
-      thread = CreateThread(NULL, 0, WinEngineEnd::run, end, 0, NULL);
-      if (!thread) FreeLibrary(module);
-    }
-    if (thread) CloseHandle(thread);
-    else end->finish();
+    win_player_away([end] { end->finish(); });
   }
   p->engine_ex.Reset();
   p->notify.Reset();
   p->stream.Reset();
 }
 
+HRESULT WinEngineOpen::make(IMFMediaEngineClassFactory *factory, IMFDXGIDeviceManager *manager) {
+  ComPtr<IMFAttributes> attrs;
+  HRESULT ok = MFCreateAttributes(&attrs, 4);
+  if (FAILED(ok)) return ok;
+  attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, notify.Get());
+  attrs->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
+  attrs->SetUINT32(MF_MEDIA_ENGINE_AUDIO_CATEGORY, AudioCategory_Media);
+  if (manager) ok = attrs->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, manager);
+  if (SUCCEEDED(ok)) ok = factory->CreateInstance(0, attrs.Get(), &engine);
+  return SUCCEEDED(ok) && !engine ? E_FAIL : ok;
+}
+
+void WinEngineOpen::open() {
+#ifdef MB_WIN_PLAYER_TEST
+  win_player_test_before_open();
+#endif
+  ComPtr<IMFMediaEngineClassFactory> factory;
+  hr = CoCreateInstance(CLSID_MFMediaEngineClassFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+  if (FAILED(hr)) {
+    why = "Media Foundation Media Engine unavailable";
+    return;
+  }
+  use_dxgi = mgr && SUCCEEDED(make(factory.Get(), mgr.Get()));
+  if (!use_dxgi) {
+    engine.Reset();
+    hr = make(factory.Get(), NULL);
+  }
+  if (SUCCEEDED(hr)) hr = engine.As(&engine_ex);
+  if (FAILED(hr)) {
+    why = "Media Foundation Media Engine could not be created";
+    return;
+  }
+  t_engine = GetTickCount64();
+  muted = muted || !win_player_has_audio_device();
+  t_audio = GetTickCount64();
+  engine->SetVolume(volume);
+  engine->SetMuted((scrubbing || muted) ? TRUE : FALSE);
+  win_player_rate(engine.Get(), rate);
+  engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
+  BSTR bstr = SysAllocString(url.c_str());
+  // SetSourceFromByteStream starts loading the byte stream directly; calling Load() afterwards
+  // discards the byte stream and attempts to reload `bstr` via IMFSourceResolver::CreateObjectFromURL.
+  hr = engine_ex->SetSourceFromByteStream(stream.Get(), bstr);
+  SysFreeString(bstr);
+  t_source = GetTickCount64();
+  if (FAILED(hr)) why = "Media Foundation could not load media stream";
+}
+
+static void win_player_on_mf_event(const WinMfEventMsg &m);
+
+// The engine is made: the player takes it, with what was asked of the player and what the engine said meanwhile.
+static void win_player_opened_ui(void *arg) {
+  std::shared_ptr<WinEngineOpen> o = std::move(*(std::shared_ptr<WinEngineOpen> *)arg);
+  delete (std::shared_ptr<WinEngineOpen> *)arg;
+  View *v = find(o->vid);
+  if (!v || !v->player || v->player->opening != o) return;  // let go of since: win_player_end_engine saw to it
+  WinPlayer *p = v->player;
+  p->opening.reset();
+  p->t_engine = o->t_engine;
+  p->t_audio = o->t_audio;
+  p->t_source = o->t_source;
+  p->engine.Swap(o->engine);
+  p->engine_ex.Swap(o->engine_ex);
+  p->use_dxgi = o->use_dxgi;
+  p->muted_headless = o->muted;
+  std::vector<WinMfEventMsg> events = std::move(p->opening_events);
+  p->opening_events.clear();
+  if (o->why) {
+    win_player_tell_stages(v, "failed");
+    win_player_fail(v, o->why, o->hr);
+    return;
+  }
+  if (p->volume != o->volume) p->engine->SetVolume(p->volume);
+  if (p->rate != o->rate) win_player_set_rate(p, p->rate);
+  if (p->scrubbing != o->scrubbing) p->engine->SetMuted((p->scrubbing || p->muted_headless) ? TRUE : FALSE);
+  for (const WinMfEventMsg &m : events) win_player_on_mf_event(m);
+}
+
 static void win_player_start_engine(View *v, bool force_muted = false) {
   WinPlayer *p = v->player;
   if (!p || v->closed || v->failed) return;
-  if (p->engine) {
+  if (p->engine || p->opening) {
     win_scrub_reset(p);
     if (!p->has_pending_seek && !p->seeking && !p->recovering) {
-      double t = p->engine->GetCurrentTime();
+      double t = p->engine ? p->engine->GetCurrentTime() : 0.0;
       p->pending_seek_ms = isfinite(t) && t > 0.0 ? win_player_position_ms(t, v->dur) : v->pos;
       p->pending_seek_near = false;
     }
@@ -3427,68 +3559,34 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
     return;
   }
   p->t_mf = GetTickCount64();
-  ComPtr<IMFMediaEngineClassFactory> factory;
-  if (FAILED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
-    win_player_tell_stages(v, "failed");
-    win_player_fail(v, "Media Foundation Media Engine unavailable", E_FAIL);
-    return;
-  }
   p->gen = ++win_player_next_gen;
   p->notify.Attach(new WinEngineNotify(v->vid, p->gen));
-
-  auto make_engine = [&](bool try_dxgi) -> HRESULT {
-    ComPtr<IMFAttributes> attrs;
-    HRESULT hr = MFCreateAttributes(&attrs, 4);
-    if (FAILED(hr)) return hr;
-    attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, p->notify.Get());
-    attrs->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
-    attrs->SetUINT32(MF_MEDIA_ENGINE_AUDIO_CATEGORY, AudioCategory_Media);
-    if (try_dxgi) {
-      IMFDXGIDeviceManager *mgr = win_player_get_dxgi_manager();
-      if (!mgr) return E_NOINTERFACE;
-      hr = attrs->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, mgr);
-      if (FAILED(hr)) return hr;
-    }
-    return factory->CreateInstance(0, attrs.Get(), &p->engine);
-  };
-
-  p->use_dxgi = false;
-  HRESULT hr = p->software_only ? E_NOINTERFACE : make_engine(true);
-  if (SUCCEEDED(hr) && p->engine) {
-    p->use_dxgi = true;
-  } else {
-    p->engine.Reset();
-    hr = make_engine(false);
-  }
-  if (FAILED(hr) || !p->engine || FAILED(p->engine.As(&p->engine_ex)) || !p->engine_ex) {
-    win_player_tell_stages(v, "failed");
-    win_player_fail(v, "Media Foundation Media Engine could not be created", hr);
-    return;
-  }
-
-  p->t_engine = GetTickCount64();
-  p->muted_headless = force_muted || !win_player_has_audio_device();
-  p->t_audio = GetTickCount64();
-  p->engine->SetVolume(p->volume);
-  p->engine->SetMuted((p->scrubbing || p->muted_headless) ? TRUE : FALSE);
-  win_player_set_rate(p, p->rate);
-  p->engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
-
   std::wstring url = win_player_url_for_mime(v->mime);
   p->stream.Attach(new WinByteStream(p->cache, v->mime, url));
   p->stream->take_probe();
-  BSTR bstr = SysAllocString(url.c_str());
-  // SetSourceFromByteStream starts loading the byte stream directly; calling Load() afterwards
-  // discards the byte stream and attempts to reload `bstr` via IMFSourceResolver::CreateObjectFromURL.
-  hr = p->engine_ex->SetSourceFromByteStream(p->stream.Get(), bstr);
-  SysFreeString(bstr);
-  p->t_source = GetTickCount64();
-  if (FAILED(hr)) {
-    win_player_tell_stages(v, "failed");
-    win_player_fail(v, "Media Foundation could not load media stream", hr);
-    return;
-  }
+  p->use_dxgi = false;
+  p->muted_headless = force_muted;
+  p->t_engine = p->t_audio = p->t_source = 0;
+
+  auto o = std::make_shared<WinEngineOpen>();
+  o->vid = v->vid;
+  o->url = url;
+  o->stream = p->stream;
+  o->notify = p->notify;
+  if (!p->software_only) o->mgr = win_player_get_dxgi_manager();
+  o->volume = p->volume;
+  o->rate = p->rate;
+  o->scrubbing = p->scrubbing;
+  o->muted = force_muted;
+  p->opening = o;
   p->engine_started = true;
+  win_player_away([o] {
+    o->open();
+    int was = WinEngineOpen::Opening;
+    if (!o->state.compare_exchange_strong(was, WinEngineOpen::Opened)) return o->finish();
+    auto *msg = new std::shared_ptr<WinEngineOpen>(o);
+    if (!mb_app_call(win_player_opened_ui, msg)) delete msg;
+  });
 }
 
 // Restart outside the event/render stack. The queued callback owns no View,
@@ -3657,17 +3755,24 @@ static void win_player_enter_start_wait(View *v) {
 }
 
 static void win_player_on_mf_event_ui(void *arg) {
-  WinMfEventMsg *m = (WinMfEventMsg *)arg;
-  int vid = m->vid, gen = m->gen;
-  DWORD ev = m->event;
-  DWORD_PTR p1 = m->p1;
-  DWORD p2 = m->p2;
-  LONG seek_id = m->seek_id;
-  delete m;
+  WinMfEventMsg m = *(WinMfEventMsg *)arg;
+  delete (WinMfEventMsg *)arg;
+  win_player_on_mf_event(m);
+}
 
-  View *v = find(vid);
-  if (!v || v->closed || v->failed || v->kind != 1 || !v->player || v->player->gen != gen || !v->player->engine) return;
+static void win_player_on_mf_event(const WinMfEventMsg &m) {
+  DWORD ev = m.event;
+  DWORD_PTR p1 = m.p1;
+  DWORD p2 = m.p2;
+  LONG seek_id = m.seek_id;
+  View *v = find(m.vid);
+  if (!v || v->closed || v->failed || v->kind != 1 || !v->player || v->player->gen != m.gen) return;
   WinPlayer *p = v->player;
+  if (p->opening) {
+    p->opening_events.push_back(m);
+    return;
+  }
+  if (!p->engine) return;
 
   if (p->recovering) return;
   if (ev == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR) p->check_streams = true;
