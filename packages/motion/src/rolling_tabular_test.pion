@@ -1,0 +1,89 @@
+import "signals"
+import "ui"
+import "view"
+
+// The digits rolling_slots_node rolls are set as their style says: all one width, the one coming in and the one going
+// out alike, and so as the dark's and the narrow window's own patches of the style change it.
+
+/// The widths of the nodes saying `w` in `t`, in the order drawn.
+fn widths_of(t : ui::Tester, w : String) -> Array[Double] {
+  let out : Array[Double] = []
+  for d in t.drawn() {
+    if d.words == w {
+      out.push(d.w)
+    }
+  }
+  out
+}
+
+/// `n` rolling in `style` under a theme setting digits proportional, digits set all one width drawn half an em wider than set otherwise.
+fn rolling_in(style : ui::TextStyle, n : signals::Signal[String], on : signals::Signal[Bool], dark : signals::Signal[Bool]) -> ui::Tester {
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { on.get() }, fn(b : view::View) {
+        b.row(true)
+        rolling_slots_node(b, fn() { n.get() }, fn() { 1.0 }, fn() { style }, fn() { 0x000000FFL }, spec=tween(200.0, ease=.Out))
+      })
+    },
+    w=300.0,
+    h=200.0,
+    theme=fn() {
+      let base = if dark.get() { ui::Theme::dark() } else { ui::Theme::light() }
+      ui::Theme::{ ..base, tabular: false }
+    },
+  )
+  // (shown once the fake host sets such digits wider: shaped then)
+  t.tabular_wider(0.5)
+  on.set(true)
+  t.frame(ms=16.0)
+  t
+}
+
+/// The widths of the digit coming in and of the one going out, part way from 8 to 7.
+fn both_widths(style : ui::TextStyle) -> (Double, Double) {
+  let n = signals::signal("8")
+  let t = rolling_in(style, n, signals::signal(false), signals::signal(false))
+  n.set("7")
+  t.frame(ms=16.0)
+  t.frame(ms=64.0)
+  let (come, go) = (widths_of(t, "7"), widths_of(t, "8"))
+  debug_assert(come.length() == 1 && go.length() == 1, "both drawn part way: \{come.length()} coming, \{go.length()} going")
+  t.dispose()
+  (come[0], go[0])
+}
+
+test "rolling_slots: digits coming in and going out are both as wide as their style says" {
+  let size = ui::TextSize::Exact(20.0, 24.0)
+  let (in0, out0) = both_widths(ui::text_style(size~))
+  let (in1, out1) = both_widths(ui::text_style(size~, tabular=true))
+  let (in2, out2) = both_widths(ui::text_style(size~, tabular=false))
+  debug_assert((in1 - in0 - 10.0).abs() < 0.01, "coming in: half an em wider: \{in0} -> \{in1}")
+  debug_assert((out1 - out0 - 10.0).abs() < 0.01, "going out: half an em wider: \{out0} -> \{out1}")
+  debug_assert(in2 == in0 && out2 == out0, "said not to be: as with nothing said: \{in0} \{in2}, \{out0} \{out2}")
+}
+
+test "rolling_slots: digits follow the dark's and the narrow window's patch of their style" {
+  let size = ui::TextSize::Exact(20.0, 24.0)
+  let n = signals::signal("8")
+  let dark = signals::signal(false)
+  let t = rolling_in(ui::text_style(size~, dark=ui::text_patch(tabular=true)), n, signals::signal(false), dark)
+  let w0 = widths_of(t, "8")[0]
+  dark.set(true)
+  t.frame(ms=16.0)
+  let w1 = widths_of(t, "8")[0]
+  dark.set(false)
+  t.frame(ms=16.0)
+  let w2 = widths_of(t, "8")[0]
+  debug_assert((w1 - w0 - 10.0).abs() < 0.01 && w2 == w0, "wider in the dark alone: \{w0} -> \{w1} -> \{w2}")
+  t.dispose()
+
+  let t = rolling_in(ui::text_style(size~, narrow=ui::text_patch(tabular=true)), n, signals::signal(false), signals::signal(false))
+  ui::set_narrow_enabled(false)
+  t.frame(ms=16.0)
+  let w0 = widths_of(t, "8")[0]
+  ui::set_narrow_enabled(true)
+  t.frame(ms=16.0)
+  let w1 = widths_of(t, "8")[0]
+  debug_assert((w1 - w0 - 10.0).abs() < 0.01, "wider in a narrow window alone: \{w0} -> \{w1}")
+  t.dispose()
+}
