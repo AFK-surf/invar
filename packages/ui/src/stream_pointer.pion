@@ -21,10 +21,10 @@ struct PointerTold {
 
 ///|
 /// Whether its picture is shown by its system video layer (a stream made with `layer`, the host's own layer open for it,
-/// an H.264 frame of it shown): what `Ctx::stream` with `layer` shows there, a pointer told it drawn over it.
+/// an H.264 or external frame of it shown): what `Ctx::stream` with `layer` shows there, a pointer told it drawn over it.
 pub fn Stream::layered(self : Stream) -> Bool {
   match self.view {
-    Some(v) => !v.closed && self.h264 && !self.closed && self.at is Some(_)
+    Some(v) => !v.closed && (self.h264 || self.external) && !self.closed && self.at is Some(_)
     Option::None => false
   }
 }

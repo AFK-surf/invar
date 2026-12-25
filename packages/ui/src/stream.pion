@@ -923,11 +923,22 @@ fn streams_after_paint() -> Unit {
 }
 
 ///|
+/// The native video/external layer view for `self` when `layer` is enabled, a frame is shown
+/// on an H.264 or external stream, `fit` is `FitFill`, corners are square (`radius == 0.0`),
+/// and the stream is still open. Shared by `Ctx::stream` and `Ctx::paint_tree_stream`.
+fn Stream::layer_view(self : Stream, layer : Bool, fit : Fit, radius : Double) -> Option[NativeView] {
+  match self.view {
+    Some(v) if layer && (self.h264 || self.external) && fit is Fit::FitFill && radius == 0.0 && !self.closed && self.at is Some(_) => Some(v)
+    _ => Option::None
+  }
+}
+
+///|
 /// Where `s` is drawn: a node of `w` × `h` (filling its parent by default), its picture stretched to it (`fit`: as an
 /// image's), or drawn at `at` (x, y, w, h from the node's top left: zoomed, panned; only what is inside the clip it is
 /// painted in shows). Drawn as an image is, at the box's opacity, in its clip and transforms, under what is painted
 /// after it; nothing until a frame shows. `layer`: a stream shown by its system video layer (Stream::new's `layer`)
-/// shown there, under the canvas, once an H.264 frame of it shows (JPEG's are drawn here; stretched to its rect: `fit` FitFill; whole, not faded:
+/// shown there, under the canvas, once an H.264 or external frame of it shows (JPEG's are drawn here; stretched to its rect: `fit` FitFill; whole, not faded:
 /// what is painted over it draws over it, a glass over it frosts the canvas alone); else drawn by the app.
 pub fn Ctx::stream(self : Ctx, s : Stream, w? : Size, h? : Size, fit? : Fit, radius? : Double, at? : Option[(Double, Double, Double, Double)], layer? : Bool) -> Int {
   let w = match w { Some(v) => v, None => Size::Fill(1.0) }
@@ -937,10 +948,9 @@ pub fn Ctx::stream(self : Ctx, s : Stream, w? : Size, h? : Size, fit? : Fit, rad
   let at = match at { Some(v) => v, None => Option::None }
   let layer = layer.unwrap_or(true)
 
-  match s.view {
-    Some(v) if layer && (s.h264 || s.external) && fit is Fit::FitFill && radius == 0.0 && !s.closed && s.at is Some(_) =>
-    return self.native(v, w=w, h=h, content=at)
-    _ => ()
+  match s.layer_view(layer, fit, radius) {
+    Some(v) => return self.native(v, w=w, h=h, content=at)
+    Option::None => ()
   }
   let i = self.image("", w=w, h=h, fit=fit, radius=radius, bg=0L, fade=false)
   stream_nodes.set(i, (s, at))

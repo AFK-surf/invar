@@ -111,18 +111,20 @@ fn tree_stream_gone(id : view::NodeId) -> Unit {
 /// shows.
 fn Ctx::paint_tree_stream(self : Ctx, id : view::NodeId, ts : TreeStream, x : Double, y : Double, w : Double, h : Double, radius : Double, a : Double) -> Unit {
   let s = ts.stream
-  // (on its layer as Ctx::stream puts an old view's there: an H.264 frame of it shown, stretched, square, whole; a shot
-  // shows the picture, drawn here)
-  match s.view {
-    Some(v) if !shooting.v && s.h264 && ts.fit is Fit::FitFill && radius == 0.0 && a >= 1.0 && !s.closed && s.at is Some(_) && (ts.layer)() => {
-      let radii = FixedArray::from_array([0.0, 0.0, 0.0, 0.0])
-      if v.paint_in(self, x, y, w, h, Option::None, radii, 1.0) && !looks_ref_pass.v {
-        v.island = Some(id)
-        v.hits_before = tree_hits_passed.v
+  // (on its layer as Ctx::stream puts an old view's there: an H.264 or external frame of it shown, stretched, square,
+  // whole; a shot shows the picture, drawn here)
+  if !shooting.v && a >= 1.0 {
+    match s.layer_view(true, ts.fit, radius) {
+      Some(v) if (ts.layer)() => {
+        let radii = FixedArray::from_array([0.0, 0.0, 0.0, 0.0])
+        if v.paint_in(self, x, y, w, h, Option::None, radii, 1.0) && !looks_ref_pass.v {
+          v.island = Some(id)
+          v.hits_before = tree_hits_passed.v
+        }
+        return
       }
-      return
+      _ => ()
     }
-    _ => ()
   }
   let (pw, ph) = match s.size {
     Some((pw, ph)) if !s.closed && s.id != 0 && pw > 0 && ph > 0 => (pw.to_double(), ph.to_double())
