@@ -321,15 +321,37 @@ static BOOL iv_mac_view_wants_ignore(IVInputView *v, NSPoint screenPt, NSPoint *
   return eff ? YES : NO;
 }
 
+static BOOL iv_mac_view_is_input_container(NSView *view) {
+  if (!view || view.isHidden) return YES;
+  if ([view isKindOfClass:[IVInputView class]]) return YES;
+  BOOL sawVisibleInput = NO;
+  for (NSView *sub in view.subviews) {
+    if (sub.isHidden) continue;
+    if (!iv_mac_view_is_input_container(sub)) return NO;
+    sawVisibleInput = YES;
+  }
+  return sawVisibleInput;
+}
+
+static BOOL iv_mac_window_is_pure_overlay(NSWindow *w) {
+  if (!w || w.isOpaque) return NO;
+  // NSWindowStyleMaskBorderless is 0, so mask off only the non-activating/full-size overlay bits.
+  if ((w.styleMask & ~(NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskFullSizeContentView)) !=
+      NSWindowStyleMaskBorderless) {
+    return NO;
+  }
+  NSView *content = w.contentView;
+  if (!content || content.isHidden) return NO;
+  return iv_mac_view_is_input_container(content);
+}
+
 static void iv_mac_recompute_window_ignores(NSWindow *w, NSPoint screenPt) {
   if (!w) return;
-  BOOL anyHitOnWin = NO;
   BOOL anyVisibleHit = NO;
   BOOL allWantIgnore = YES;
   if (iv_hit_views) {
     for (IVInputView *v in [iv_hit_views copy]) {
       if (v.window != w || !v->hitRects.active) continue;
-      anyHitOnWin = YES;
       if (v.hiddenOrHasHiddenAncestor) continue;
       anyVisibleHit = YES;
       if (!iv_mac_view_wants_ignore(v, screenPt, NULL, NULL)) {
@@ -337,12 +359,12 @@ static void iv_mac_recompute_window_ignores(NSWindow *w, NSPoint screenPt) {
       }
     }
   }
-  if (!anyVisibleHit) {
+  if (!anyVisibleHit || !iv_mac_window_is_pure_overlay(w)) {
     NSNumber *saved = iv_hit_saved_ignores ? [iv_hit_saved_ignores objectForKey:w] : nil;
     if (saved) {
       BOOL orig = saved.boolValue;
       if (w.ignoresMouseEvents != orig) w.ignoresMouseEvents = orig;
-      if (!anyHitOnWin) [iv_hit_saved_ignores removeObjectForKey:w];
+      [iv_hit_saved_ignores removeObjectForKey:w];
     }
     return;
   }

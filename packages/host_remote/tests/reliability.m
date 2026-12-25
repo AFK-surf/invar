@@ -4504,6 +4504,133 @@ static void op_image_backoff_tests(NSView *parent) {
   }
 }
 
+static void mac_remote_hit_rects_tests(void) {
+  iv_mac_input inp = {0};
+  inp.struct_size = sizeof(inp);
+  inp.abi_version = IV_WIRE_V1;
+  double rect[4] = {20.0, 20.0, 60.0, 40.0};
+  double invalid_rect[4] = {0.0, 0.0, 0.0, 0.0};
+
+  // (a) Regular titled host window with a sibling NSView below IVInputView:
+  //     w.ignoresMouseEvents stays NO, hits inside go to IVInputView, hits outside fall through to sibling.
+  {
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 100)
+                                              styleMask:NSWindowStyleMaskTitled
+                                                backing:NSBackingStoreBuffered
+                                                  defer:NO];
+    w.releasedWhenClosed = NO;
+    [w setOpaque:NO];
+    [w setIgnoresMouseEvents:NO];
+    NSView *content = w.contentView;
+    NSView *sibling = [[NSView alloc] initWithFrame:content.bounds];
+    [content addSubview:sibling];
+    void *viewPtr = NULL;
+    assert(iv_mac_attach((__bridge void *)content, &inp, 0, &viewPtr) == IV_OK);
+    NSView *ivView = (__bridge NSView *)viewPtr;
+
+    iv_mac_set_hit_rects(viewPtr, rect, 1);
+    assert(w.ignoresMouseEvents == NO);
+    // content is non-flipped (200x100); logical y_top in [20, 60) -> y_bottom in (40, 80].
+    assert([content hitTest:NSMakePoint(50.0, 60.0)] == ivView);
+    assert([content hitTest:NSMakePoint(50.0, 90.0)] == sibling);
+    assert([content hitTest:NSMakePoint(80.0, 60.0)] == sibling);
+    // Even with all-invalid rects (0 clickable regions), regular host window stays clickable.
+    iv_mac_set_hit_rects(viewPtr, invalid_rect, 1);
+    assert(w.ignoresMouseEvents == NO);
+    assert([content hitTest:NSMakePoint(50.0, 60.0)] == sibling);
+    // Empty array restores full-surface hit-testing.
+    iv_mac_set_hit_rects(viewPtr, NULL, 0);
+    assert(w.ignoresMouseEvents == NO);
+    assert([content hitTest:NSMakePoint(50.0, 90.0)] == ivView);
+
+    iv_mac_detach(viewPtr);
+    [w close];
+  }
+
+  // (b) Pure non-opaque borderless window with a visible sibling NSView still keeps w.ignoresMouseEvents == NO.
+  {
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 100)
+                                              styleMask:NSWindowStyleMaskBorderless
+                                                backing:NSBackingStoreBuffered
+                                                  defer:NO];
+    w.releasedWhenClosed = NO;
+    [w setOpaque:NO];
+    [w setIgnoresMouseEvents:NO];
+    NSView *content = w.contentView;
+    NSView *sibling = [[NSView alloc] initWithFrame:content.bounds];
+    [content addSubview:sibling];
+    void *viewPtr = NULL;
+    assert(iv_mac_attach((__bridge void *)content, &inp, 0, &viewPtr) == IV_OK);
+    NSView *ivView = (__bridge NSView *)viewPtr;
+
+    iv_mac_set_hit_rects(viewPtr, invalid_rect, 1);
+    assert(w.ignoresMouseEvents == NO);
+    assert([content hitTest:NSMakePoint(50.0, 60.0)] == sibling);
+
+    iv_mac_set_hit_rects(viewPtr, rect, 1);
+    assert(w.ignoresMouseEvents == NO);
+    assert([content hitTest:NSMakePoint(50.0, 60.0)] == ivView);
+    assert([content hitTest:NSMakePoint(50.0, 90.0)] == sibling);
+
+    // (c) Hiding the sibling makes the window a pure overlay, so window-level passthrough engages.
+    [sibling setHidden:YES];
+    iv_mac_set_hit_rects(viewPtr, invalid_rect, 1);
+    assert(w.ignoresMouseEvents == YES);
+
+    // Unhiding the sibling restores w.ignoresMouseEvents == NO and drops the saved snapshot.
+    [sibling setHidden:NO];
+    iv_mac_set_hit_rects(viewPtr, invalid_rect, 1);
+    assert(w.ignoresMouseEvents == NO);
+
+    // Host explicitly enabling ignoresMouseEvents after exiting pure overlay mode must not be overwritten.
+    [w setIgnoresMouseEvents:YES];
+    iv_mac_set_hit_rects(viewPtr, invalid_rect, 1);
+    assert(w.ignoresMouseEvents == YES);
+
+    // Restoring NO and hiding the sibling again takes a fresh snapshot and re-engages passthrough.
+    [w setIgnoresMouseEvents:NO];
+    [sibling setHidden:YES];
+    iv_mac_set_hit_rects(viewPtr, invalid_rect, 1);
+    assert(w.ignoresMouseEvents == YES);
+    [sibling setHidden:NO];
+    iv_mac_set_hit_rects(viewPtr, invalid_rect, 1);
+    assert(w.ignoresMouseEvents == NO);
+
+    // Empty array restores full-surface hit-testing.
+    iv_mac_set_hit_rects(viewPtr, NULL, 0);
+    assert(w.ignoresMouseEvents == NO);
+    assert([content hitTest:NSMakePoint(50.0, 90.0)] == ivView);
+
+    iv_mac_detach(viewPtr);
+    [w close];
+  }
+
+  // (d) Pure non-opaque borderless overlay window (only IVInputView inside plain container) toggles ignoresMouseEvents.
+  {
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 100)
+                                              styleMask:NSWindowStyleMaskBorderless
+                                                backing:NSBackingStoreBuffered
+                                                  defer:NO];
+    w.releasedWhenClosed = NO;
+    [w setOpaque:NO];
+    [w setIgnoresMouseEvents:NO];
+    NSView *content = w.contentView;
+    NSView *container = [[NSView alloc] initWithFrame:content.bounds];
+    [content addSubview:container];
+    void *viewPtr = NULL;
+    assert(iv_mac_attach((__bridge void *)container, &inp, 0, &viewPtr) == IV_OK);
+
+    iv_mac_set_hit_rects(viewPtr, invalid_rect, 1);
+    assert(w.ignoresMouseEvents == YES);
+
+    iv_mac_set_hit_rects(viewPtr, NULL, 0);
+    assert(w.ignoresMouseEvents == NO);
+
+    iv_mac_detach(viewPtr);
+    [w close];
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V1, NULL, notify, receive_packet};
@@ -4526,6 +4653,7 @@ int main(void) {
     ops_report_reentrancy_tests(parent);
     drain_drops_reentry_clears_ops(parent);
     op_image_backoff_tests(parent);
+    mac_remote_hit_rects_tests();
     puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery, configurable live_bytes, layer_import guest, ops report re-entrancy, idle wake and op-image backoff ok");
   }
 }

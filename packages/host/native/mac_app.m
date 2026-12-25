@@ -257,6 +257,7 @@ static NSView *the_box;
 @property(nonatomic) BOOL noActivate;
 @property(nonatomic) BOOL ignoresMouseEvents;
 @property(nonatomic) BOOL hitDragActive;
+@property(nonatomic) NSUInteger hitButtonMask;
 @property(nonatomic) BOOL hitPassiveHovered;
 @property(nonatomic) BOOL wantsKeyNoActivate;
 @property(nonatomic) BOOL excludeFromCapture;
@@ -1471,6 +1472,33 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
   return !s || mb_embed_should_focus(s.embedded ? 1 : 0, s.embedFlags);
 }
 
+static NSUInteger mac_hit_button_mask(NSEvent *e) {
+  NSUInteger b = (NSUInteger)e.buttonNumber;
+  return b < sizeof(NSUInteger) * 8 ? ((NSUInteger)1 << b) : 0;
+}
+
+static void mac_embed_hit_clear_drag(MBWinSlot *slot) {
+  if (!slot) return;
+  slot.hitButtonMask = 0;
+  slot.hitDragActive = NO;
+}
+
+static void mac_embed_hit_button_down(int32_t wid, NSEvent *e) {
+  if (!embed_mode || !win_slots || wid <= 0 || wid >= MB_WINS || !e) return;
+  MBWinSlot *slot = win_slot_of(wid);
+  if (!slot || !slot.embedded || !slot->hitRects.active) return;
+  slot.hitButtonMask |= mac_hit_button_mask(e);
+  slot.hitDragActive = (slot.hitButtonMask != 0);
+}
+
+static void mac_embed_hit_button_up(int32_t wid, NSEvent *e) {
+  if (!embed_mode || !win_slots || wid <= 0 || wid >= MB_WINS || !e) return;
+  MBWinSlot *slot = win_slot_of(wid);
+  if (!slot || !slot.embedded) return;
+  slot.hitButtonMask &= ~mac_hit_button_mask(e);
+  slot.hitDragActive = (slot.hitButtonMask != 0);
+}
+
 // The box an embedded surface's views are in (mb_embed_attach_ex): hit by no press while the surface is
 // click-through, the press then the views' under it (its own native views and canvas passed over with it).
 @interface MBEmbedBox : NSView
@@ -1480,6 +1508,16 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
 @implementation MBEmbedBox
 - (NSView *)hitTest:(NSPoint)p {
   if (self.clickThrough) return nil;
+  MBView *v = self.canvasView;
+  if (v && embed_mode && win_slots && v.wid > 0 && v.wid < MB_WINS) {
+    MBWinSlot *slot = win_slot_of(v.wid);
+    if (slot && slot.embedded && slot.view == v && slot->hitRects.active && !slot.hitDragActive) {
+      NSPoint q = [self convertPoint:p fromView:self.superview];
+      double lx = q.x - self.bounds.origin.x;
+      double ly = self.isFlipped ? (q.y - self.bounds.origin.y) : (NSMaxY(self.bounds) - q.y);
+      if (!mb_hit_rects_contains(&slot->hitRects, lx, ly)) return nil;
+    }
+  }
   return [super hitTest:p];
 }
 - (void)doCommandBySelector:(SEL)sel {
@@ -1729,6 +1767,13 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
   // (a click-through embedded surface: the press the host's views' under it)
   if (mb_embed_is_click_through(1, mac_view_embed_flags(self))) return nil;
   NSPoint q = [self convertPoint:p fromView:self.superview];
+  if (embed_mode && win_slots && self.wid > 0 && self.wid < MB_WINS) {
+    MBWinSlot *slot = win_slot_of(self.wid);
+    if (slot && slot.embedded && slot.view == self && slot->hitRects.active && !slot.hitDragActive &&
+        !mb_hit_rects_contains(&slot->hitRects, q.x, q.y)) {
+      return nil;
+    }
+  }
   // (its own window's views, whichever window is in place now)
   mb_views_use(self.wid);
   int through = mb_views_pass_through(q.x, q.y);
@@ -1750,7 +1795,14 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 #define MB_EMBED_OCC_WORD 1.0
 
 - (void)viewWillMoveToWindow:(NSWindow *)w {
-  if (!w) mac_pinch_cancel_view(self, view_wid(self));
+  if (!w) {
+    int32_t wid = view_wid(self);
+    mac_pinch_cancel_view(self, wid);
+    if (embed_mode && win_slots && wid > 0 && wid < MB_WINS) {
+      MBWinSlot *slot = win_slot_of(wid);
+      if (slot && slot.embedded) mac_embed_hit_clear_drag(slot);
+    }
+  }
   [super viewWillMoveToWindow:w];
   NSNotificationCenter *told = [NSNotificationCenter defaultCenter];
   NSArray<NSNotificationName> *names = @[ NSWindowDidChangeOcclusionStateNotification,
@@ -2618,6 +2670,7 @@ void mb_app_sync_canvas_hover(int wid) {
   if (wid < 0) return;
   mac_pinch_pointer_event(self, e, wid);
   clear_stale_sleep_if_active(self.window);
+  mac_embed_hit_button_down(wid, e);
   mac_canvas_enter(self);
   NSPoint p = [self pt:e];
   // (a non-activating embedded surface: the press the app's, the keys left where they are and the window not ordered)
@@ -2647,6 +2700,10 @@ void mb_app_sync_canvas_hover(int wid) {
   (void)session; (void)point; (void)operation;
   // AppKit consumes the mouse-up, including when the user cancels.
   int wid = view_wid(self);
+  if (wid > 0 && embed_mode && win_slots) {
+    MBWinSlot *slot = win_slot_of(wid);
+    if (slot && slot.embedded) mac_embed_hit_clear_drag(slot);
+  }
   if (wid >= 0 && mb_cb.pointer) mb_cb.pointer(wid, 3, -1, -1, 0);
 }
 - (void)mouseDragged:(NSEvent *)e {
@@ -2690,6 +2747,7 @@ void mb_app_sync_canvas_hover(int wid) {
   if (wid < 0) return;
   mac_pinch_pointer_event(self, e, wid);
   if (e.buttonNumber == 2) {
+    mac_embed_hit_button_down(wid, e);
     mac_canvas_enter(self);
     mouse_button(wid, 0, [self pt:e], e, 3);
   }
@@ -2697,6 +2755,7 @@ void mb_app_sync_canvas_hover(int wid) {
 - (void)mouseUp:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  mac_embed_hit_button_up(wid, e);
   if (down_secondary) {
     down_secondary = 0;
     mouse_button(wid, 2, [self pt:e], e, 2);
@@ -2710,12 +2769,14 @@ void mb_app_sync_canvas_hover(int wid) {
   if (wid < 0) return;
   mac_pinch_pointer_event(self, e, wid);
   clear_stale_sleep_if_active(self.window);
+  mac_embed_hit_button_down(wid, e);
   mac_canvas_enter(self);
   mouse_button(wid, 0, [self pt:e], e, 2);
 }
 - (void)rightMouseUp:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  mac_embed_hit_button_up(wid, e);
   mouse_button(wid, 2, [self pt:e], e, 2);
   mac_canvas_sync_after_up(self, e);
 }
@@ -2793,6 +2854,7 @@ static NSCursor *cursor_of(int kind) {
   int wid = view_wid(self);
   if (wid < 0) return;
   if (e.buttonNumber == 2) {
+    mac_embed_hit_button_up(wid, e);
     mouse_button(wid, 2, [self pt:e], e, 3);
     mac_canvas_sync_after_up(self, e);
   } else if (e.buttonNumber == 3) {
@@ -4736,7 +4798,16 @@ int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
   if (wid < 0 || !win_slots) return;
   MBWinSlot *slot = win_slot_of(wid);
-  if (!slot || !slot.win || slot.embedded || slot.overlay) return;
+  if (!slot || slot.overlay) return;
+  if (slot.embedded) {
+    (void)mb_hit_rects_set(&slot->hitRects, rects, count);
+    if (!slot->hitRects.active) {
+      mac_embed_hit_clear_drag(slot);
+      slot.hitPassiveHovered = NO;
+    }
+    return;
+  }
+  if (!slot.win) return;
   (void)mb_hit_rects_set(&slot->hitRects, rects, count);
   if (!slot->hitRects.active) {
     slot.hitDragActive = NO;
@@ -6750,7 +6821,7 @@ static void win_closed(int wid) {
   mac_backdrop_rect_reset_slot(slot);
   mb_render_set_clear(wid, 0);
   mb_hit_rects_free(&slot->hitRects);
-  slot.hitDragActive = NO;
+  mac_embed_hit_clear_drag(slot);
   BOOL was_app_closing = slot.closing;
   mac_stream_window_closed(wid);
   win_slot_remove(wid);
@@ -10022,7 +10093,10 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
     id obs = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
                                                           usingBlock:^(NSNotification *n) {
       MBView *sv = wv;
-      if (sv && (n.object == sv.window || n.object == NSApp)) mac_pinch_cancel_view(sv, wid);
+      if (sv && (n.object == sv.window || n.object == NSApp)) {
+        mac_pinch_cancel_view(sv, wid);
+        mac_embed_hit_clear_drag(wslot);
+      }
     }];
     [slot.observers addObject:obs];
   }
@@ -10032,6 +10106,7 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
     id obs = [ws addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
       (void)n;
       mac_pinch_cancel_view(wv, wid);
+      mac_embed_hit_clear_drag(wslot);
     }];
     [slot.observers addObject:obs];
   }
@@ -10061,6 +10136,7 @@ void mb_embed_set_flags(int32_t wid, int32_t flags) {
   // Click-through turned on under the pointer: the app told it left, as when it moves onto what is not the canvas.
   if (mb_embed_is_click_through(1, flags) && !mb_embed_is_click_through(1, before)) {
     mac_pinch_cancel_view(v, wid);
+    mac_embed_hit_clear_drag(slot);
     mac_canvas_leave(v, wid, NO);
   }
 }
@@ -10091,7 +10167,7 @@ void mb_embed_detach(int32_t wid) {
   mac_backdrop_rect_reset_slot(slot);
   [slot.box removeFromSuperview];
   mb_hit_rects_free(&slot->hitRects);
-  slot.hitDragActive = NO;
+  mac_embed_hit_clear_drag(slot);
   mac_stream_window_closed(wid);
   win_slot_remove(wid);
   mac_page_keys_sync_embed_monitor();
