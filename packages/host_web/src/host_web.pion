@@ -292,6 +292,7 @@ extern "C" fn mb_web_scroll_shift(cx : Double, cy : Double, cw : Double, ch : Do
 extern "C" fn mb_web_glass_light_angle(rad : Double) -> Unit = "mb_web_glass_light_angle"
 extern "C" fn web_layer_supported() -> Int = "mb_web_layer_supported"
 extern "C" fn web_layer_render(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : Ptr, count : Int) -> Int = "mb_web_layer_render"
+extern "C" fn web_layer_ready(id : Int) -> Int = "mb_web_layer_ready"
 extern "C" fn web_layer_destroy(id : Int) -> Unit = "mb_web_layer_destroy"
 extern "C" fn web_layer_read_rgba(id : Int, out : Ptr, max_len : Int) -> Int = "mb_web_layer_read_rgba"
 extern "C" fn web_layer_upload_rgba(id : Int, pw : Int, ph : Int, rgba : Ptr, len : Int) -> Int = "mb_web_layer_upload_rgba"
@@ -1354,6 +1355,7 @@ pub fn web_host_ext() -> hostapi::HostExt {
     let ptr = if count == 0 { ptr_null() } else { unsafe { array_data_ptr(inst) } }
     unsafe { web_layer_render(id, phys_w, phys_h, scale, ptr, count) } != 0
   }
+  ext.layer_ready = fn(id : Int) -> Bool { unsafe { web_layer_ready(id) } != 0 }
   ext.layer_destroy = fn(id : Int) -> Unit {
     unsafe { web_layer_destroy(id) }
   }

@@ -1420,14 +1420,17 @@ fn shader_target_on_layer_lost(id : Int, wids : Array[Int]) -> Unit {
 
 /// A layer write the host had accepted failed later (`hostapi::outside_layer_lost`). What was cached on that
 /// layer is asked for again on the next paint: a write the host now refuses takes the flat fallback that a
-/// refused write always took. Any `ShaderTarget` that matched `id` (`0` = any) is reset to undrawn
-/// (`rendered_w/h = 0`, `cleared_empty = true`) with its `rev` bumped so one-shot callers know to redraw.
+/// refused write always took. A sliding page is drawn live, a snapshot is no longer live. Any `ShaderTarget`
+/// that matched `id` (`0` = any) is reset to undrawn (`rendered_w/h = 0`, `cleared_empty = true`) with its `rev`
+/// bumped so one-shot callers know to redraw.
 /// Only the windows that held the layer owe a frame; apps are not told directly.
 fn layer_lost_heard(id : Int) -> Unit {
   let wids : Array[Int] = []
   perspective_on_layer_lost(id, wids)
   texture_warp_on_layer_lost(id, wids)
   shader_target_on_layer_lost(id, wids)
+  nav_page_layer_on_layer_lost(id, wids)
+  snapshot_on_layer_lost(id, wids)
   layer_lost_epoch_sig.set(layer_lost_epoch_sig.untracked() + 1)
   owe_repaint_windows(wids)
 }

@@ -175,11 +175,14 @@ test('expanded WebGL2 shaderSource inputs avoid Mali S0032', () => {
 const VERTEX_SHADER = 0x8b31;
 const FRAGMENT_SHADER = 0x8b30;
 
-function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, completionStatus = null, syncStatus = null, fenceReturnsNull = null, gpu = null }) {
+function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, completionStatus = null, syncStatus = null, fenceReturnsNull = null, gpu = null, room = null }) {
   let nextId = 1;
+  let boundTex = null, boundFb = null;
+  const refused = new Set(), shownIn = new Map();
   let lost = false;
   let queuedErr = 0;
   const ops = [];
+  const drawnIn = [];  // the framebuffer bound at each instanced draw
   const shaderSrc = new Map();
   const progShaders = new Map();
   const createdProgs = new Set();
@@ -274,7 +277,11 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
         if (name === 'isContextLost') return () => lost;
         if (name === 'getError') return () => { const e = queuedErr; queuedErr = 0; return e; };
         if (name === 'texStorage2D') {
-          return (_t, _l, fmt) => {
+          return (_t, _l, fmt, w, h) => {
+            ops.push(['layerStorage', fmt, w, h]);
+            if (room && fmt === target.RGBA8 && !room(w, h)) {
+              refused.add(boundTex);
+            }
             if (!f16) return;
             if (fmt === target.RGBA16F) {
               f16.f16Calls++;
@@ -303,14 +310,17 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
         if (name === 'bindFramebuffer') {
           return (t, fb) => {
             if (f16 && t === 0x8ca8) f16.readFb = fb;
+            boundFb = fb;
           };
         }
+        if (name === 'bindTexture') return (t, tex) => { if (t === 0x0de1) boundTex = tex; };
+        if (name === 'framebufferTexture2D') return (_t, _a, _k, tex) => { shownIn.set(boundFb, tex); };
         if (name === 'readPixels') {
           return (x, y, w, h, fmt, type, buf) => {
             if (f16?.onReadPixels) f16.onReadPixels(x, y, w, h, fmt, type, buf);
           };
         }
-        if (name === 'checkFramebufferStatus') return () => 0x8cd5;
+        if (name === 'checkFramebufferStatus') return () => (refused.has(shownIn.get(boundFb)) ? 0x8cd6 : 0x8cd5);
         if (name === 'createShader') {
           return (type) => {
             const s = { id: nextId++, type };
@@ -357,7 +367,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
         if (name === 'getUniformLocation') return (p, u) => ({ p: p.id, u });
         if (name === 'useProgram') return (p) => { ops.push(['useProgram', p ? p.id : null]); };
         if (name === 'drawArrays') return (...a) => { ops.push(['drawArrays', ...a]); };
-        if (name === 'drawArraysInstanced') return (...a) => { ops.push(['drawArraysInstanced', ...a]); };
+        if (name === 'drawArraysInstanced') return (...a) => { ops.push(['drawArraysInstanced', ...a]); drawnIn.push(boundFb); };
         if (name === 'blitFramebuffer') return (...a) => { ops.push(['blitFramebuffer', ...a]); };
         return () => ({});
       },
@@ -372,12 +382,14 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
     .filter((op) => op[0] === 'shaderSource' && /^#version 300 es\n#define POST_MODE \d+\n/.test(op[2]))
     .map((op) => Number(op[2].match(/#define POST_MODE (\d+)/)[1]));
   return {
-    gl, ops, shaderSrc, progShaders, createdProgs, createdShaders, createdVs, deletedProgs, deletedShaders, createdSyncs, deletedSyncs, count, oneKinds, postModes,
+    gl, ops, shaderSrc, progShaders, createdProgs, createdShaders, createdVs, deletedProgs, deletedShaders, createdSyncs, deletedSyncs, drawnIn, count, oneKinds, postModes,
     setLost(v) { lost = v; },
+    // (an error of whatever GL was told to do, the framebuffers as they are)
+    setError(e) { queuedErr = e; },
   };
 }
 
-function makeBrowser({ parallel = true, gpu = null, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null, ctx2d = null, besideParallel = parallel, separateIdlePrewarm = true } = {}, hostSource = source) {
+function makeBrowser({ parallel = true, gpu = null, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null, ctx2d = null, besideParallel = parallel, separateIdlePrewarm = true, room = null } = {}, hostSource = source) {
   const element = () => ({
     style: {},
     attributes: [],
@@ -389,7 +401,7 @@ function makeBrowser({ parallel = true, gpu = null, fenceSync = false, webdriver
     removeEventListener(name, f) { this.listeners.set(name, (this.listeners.get(name) || []).filter((x) => x !== f)); },
     dispatch(name, e = {}) { for (const f of [...(this.listeners.get(name) || [])]) f(e); },
   });
-  const main = makeMockGl({ parallel, fenceSync, failLink, f16, completionStatus, syncStatus, fenceReturnsNull, gpu });
+  const main = makeMockGl({ parallel, fenceSync, failLink, f16, completionStatus, syncStatus, fenceReturnsNull, gpu, room });
   const canvas = {
     ...element(),
     width: 0,
@@ -4722,4 +4734,610 @@ test('shader prewarm and scroll idle prewarm coexist in an unfiltered requestIdl
   assert.deepEqual(b.gl.oneKinds(), PREWARM_KINDS, 'shader prewarm linked all kinds alongside scroll idle prewarm');
   assert.deepEqual(b.gl.postModes(), PREWARM_POST_MODES, 'shader prewarm linked all post modes alongside scroll idle prewarm');
   b.H.stop();
+});
+
+const LAYER_TEX = 12582912;
+// A page that shows layers, its GPU's answers in the test's hands: `linked`, whether the programs asked for since the
+// first frame are compiled; `reached`, whether the GPU process has come to the fences; `room(w, h)`, whether a texture
+// gets its memory (its framebuffer incomplete where not; GL's one error for all is `b.gl.setError`'s).
+function layerPage({ webdriver = false, parallel = true } = {}) {
+  const on = { linked: true, reached: true, room: () => true };
+  const nowRef = { now: 1000 };
+  const b = makeBrowser({
+    parallel, fenceSync: true, webdriver, nowRef, useIdle: false,
+    completionStatus: () => on.linked, syncStatus: (sy) => (typeof on.reached === 'function' ? on.reached(sy) : on.reached), room: (w, h) => on.room(w, h),
+  });
+  const lost = [], ready = [];
+  b.H.setOutside((kind, id) => { if (kind === 27) lost.push(id); if (kind === 31) ready.push(id); });
+  const box = makeInst(0); box.set([6, 6, 6, 6], 36);
+  const shows = (...ids) => frameOf(...ids.map((id) => makeInst(4, 0, LAYER_TEX + id)));
+  const present = (buf) => b.H.present(buf, buf.length / INST, 1, 1, 1);
+  assert.equal(present(frameOf(box, makeInst(4, 0, LAYER_TEX + 99))), 'presented');
+  const waits = () => b.H.gpuWaits()[1];
+  // (what a page's timers do: the layers' own among them)
+  const timers = () => {
+    const due = b.pendingTasks().filter((t) => t.kind === 'timeout' && t.delay <= 10);
+    for (const t of due) { t.ran = true; t.fn(); }
+    return due.length;
+  };
+  const layerDraws = () => b.gl.drawnIn.filter((fb) => fb).length;
+  const render = (id, w, h, ...insts) => b.H.layerRender(id, w, h, 2, frameOf(...insts), insts.length);
+  return { b, on, nowRef, lost, ready, box, shows, present, waits, timers, layerDraws, render };
+}
+
+test('a layer whose programs are not compiled is not waited for: the frame that shows it is held, then both are drawn', () => {
+  const p = layerPage();
+  p.render(5, 64, 64, p.box);
+  p.timers();
+  assert.equal(p.present(p.shows(5)), 'presented');
+  const drawn = p.layerDraws(), waits = p.waits(), all = p.b.gl.drawnIn.length;
+  p.on.linked = false;
+  assert.equal(p.render(5, 64, 64, p.box, makeInst(1)), 1, 'taken');
+  assert.ok(p.b.gl.oneKinds().includes(1), 'its program is being compiled');
+  assert.equal(p.present(p.shows(5)), 'deferred');
+  p.nowRef.now += 16;
+  p.b.runNextRaf();
+  assert.equal(p.waits() - waits, 0, 'nothing in these frames waited for the GPU process');
+  assert.equal(p.b.gl.drawnIn.length, all, 'nothing drawn: the picture before stays up');
+  p.on.linked = true;
+  p.nowRef.now += 16;
+  p.b.runNextRaf();
+  assert.equal(p.layerDraws() - drawn, 2, 'the layer, its box and its word');
+  assert.equal(p.b.gl.drawnIn.at(-1) ?? null, null, 'then the page');
+  assert.equal(p.b.H.isShaderWaiting(), false);
+  assert.deepEqual(p.lost, []);
+});
+
+test('the instances of a layer that waits are its own: the caller writes over them at once', () => {
+  const p = layerPage();
+  p.on.linked = false;
+  const buf = frameOf(p.box, makeInst(1), p.box);
+  const sent = [];
+  const upload = p.b.gl.gl.texSubImage2D;
+  p.b.gl.gl.texSubImage2D = (...a) => { if (a[8]?.length) sent.push(a[8][a[9] || 0]); return upload(...a); };
+  p.b.H.layerRender(5, 64, 64, 2, buf, 3);
+  buf.fill(-77);
+  assert.equal(p.present(p.shows(5)), 'deferred');
+  p.timers();
+  p.on.linked = true;
+  p.b.runNextRaf();
+  assert.equal(p.b.H.isShaderWaiting(), false);
+  assert.ok(sent.length > 0);
+  assert.ok(!sent.includes(-77), 'as they were when asked for');
+});
+
+test('the memory of a layer is asked about between frames, once; a normal frame waits for nothing', () => {
+  const p = layerPage();
+  const start = p.waits(), draws = p.layerDraws();
+  p.on.reached = false;
+  assert.equal(p.render(5, 64, 64, p.box), 1);
+  assert.equal(p.present(p.shows(5)), 'deferred', 'not known yet');
+  p.timers();
+  p.b.runNextRaf();
+  assert.equal(p.waits(), start, 'not asked before the GPU process has come to it');
+  assert.equal(p.layerDraws(), draws);
+  p.on.reached = true;
+  p.timers();
+  const asked = p.waits();
+  assert.equal(asked - start, 2, 'the error and the framebuffer');
+  p.b.runNextRaf();
+  assert.equal(p.layerDraws(), draws + 1);
+  assert.equal(p.b.H.isShaderWaiting(), false);
+  // (another as large: not known either, and its frame held no longer than that takes)
+  const before = p.waits();
+  assert.equal(p.render(6, 64, 64, p.box), 1);
+  assert.equal(p.present(p.shows(6)), 'deferred');
+  assert.equal(p.waits(), before);
+  p.timers();
+  const known = p.waits();
+  p.b.runNextRaf();
+  assert.equal(p.b.H.isShaderWaiting(), false);
+  // (drawn again in the one it has: shown at once)
+  for (let k = 0; k < 3; k++) {
+    const drawn = p.layerDraws();
+    assert.equal(p.render(6, 64, 64, p.box), 1);
+    assert.equal(p.present(p.shows(6)), 'presented');
+    assert.equal(p.layerDraws(), drawn + 1);
+    p.timers();
+  }
+  assert.equal(p.waits(), known, 'a normal frame waits for nothing');
+});
+
+test('no room for a layer: its frame is never drawn, the app is told, and its next frame is', async () => {
+  const p = layerPage();
+  p.on.room = () => false;
+  assert.equal(p.render(5, 64, 64, p.box), 1);
+  assert.equal(p.present(p.shows(5)), 'deferred');
+  const all = p.b.gl.drawnIn.length;
+  p.timers();
+  await flushMicrotasks();
+  assert.deepEqual(p.lost, [5]);
+  p.b.runNextRaf();
+  assert.equal(p.b.gl.drawnIn.length, all, 'the frame made with it is not drawn without it');
+  // (the app asks again: told at once, nothing made)
+  const made = p.b.gl.count('layerStorage');
+  assert.equal(p.render(5, 64, 64, p.box), 0);
+  assert.equal(p.b.gl.count('layerStorage'), made);
+  assert.equal(p.present(frameOf(p.box)), 'presented');
+  assert.ok(p.b.gl.drawnIn.length > all);
+  assert.deepEqual(p.lost, [5], 'told once');
+  // (one that fits is made; as large a one again later)
+  assert.equal(p.render(6, 32, 32, p.box), 1);
+  p.b.H.layerDestroy(6);
+  p.on.room = () => true;
+  p.nowRef.now += 10001;
+  assert.equal(p.render(5, 64, 64, p.box), 1);
+});
+
+test('out of memory said of something, the layers whole: none is kept, but as large ones are refused only when it is said again at once', async () => {
+  const OOM = 0x0505;
+  // (what GL says as each layer asked for is asked about, how long after the one before; what the app gets for the next)
+  for (const [said, next] of [
+    [[[OOM, 0]], 1],
+    [[[OOM, 0], [OOM, 999]], 0],
+    [[[OOM, 0], [OOM, 1000]], 1],
+    [[[OOM, 0], [0, 100], [OOM, 1000]], 1],
+    [[[0x0502, 0], [0x0502, 100]], 1],
+  ]) {
+    const p = layerPage(), lost = [];
+    let id = 4;
+    for (const [err, ms] of said) {
+      p.nowRef.now += ms;
+      assert.equal(p.render(++id, 64, 64, p.box), 1);
+      const waits = p.waits();
+      p.b.gl.setError(err);
+      assert.equal(p.present(p.shows(id)), 'deferred');
+      assert.equal(p.waits(), waits, 'not asked as it draws');
+      const all = p.b.gl.drawnIn.length;
+      p.timers();
+      if (err === OOM) lost.push(id);
+      await flushMicrotasks();
+      assert.deepEqual(p.lost, lost);
+      for (let n = p.b.mainRafs.filter((r) => !r.cancelled && !r.ran).length; n > 0; n--) p.b.runNextRaf();
+      assert.equal(p.b.gl.drawnIn.length > all, err !== OOM, 'never drawn with nothing where the layer was');
+      assert.equal(p.present(frameOf(p.box)), 'presented');
+      if (err !== OOM) p.b.H.layerDestroy(id);
+    }
+    assert.equal(p.render(++id, 64, 64, p.box), next, JSON.stringify(said));
+  }
+  // (one asked for and drawn at once: told by the answer)
+  const p = layerPage({ webdriver: true });
+  p.b.gl.setError(OOM);
+  assert.equal(p.render(5, 64, 64, p.box), 0);
+  assert.equal(p.render(5, 64, 64, p.box), 1);
+});
+
+test('one layer there is no room for, others whole: all of them are let go, only as large a one is refused', async () => {
+  const p = layerPage();
+  p.on.room = (w) => w < 640;
+  p.render(5, 640, 640, p.box);
+  p.render(6, 64, 64, p.box);
+  p.b.gl.setError(0x0505);
+  p.timers();
+  await flushMicrotasks();
+  assert.deepEqual(p.lost, [5, 6]);
+  assert.deepEqual([p.render(5, 640, 640, p.box), p.render(6, 64, 64, p.box)], [0, 1]);
+  p.timers();
+  assert.equal(p.present(p.shows(6)), 'presented');
+});
+
+test('an app that makes no other frame gets the one it made, a second after its layer was refused', async () => {
+  const p = layerPage();
+  p.on.room = () => false;
+  p.render(5, 64, 64, p.box);
+  p.present(p.shows(5));
+  p.timers();
+  await flushMicrotasks();
+  const rafs = () => { for (let n = p.b.mainRafs.filter((r) => !r.cancelled && !r.ran).length; n > 0; n--) p.b.runNextRaf(); };
+  p.nowRef.now += 900;
+  rafs();
+  assert.equal(p.b.H.isShaderWaiting(), true);
+  p.nowRef.now += 101;
+  rafs();
+  assert.equal(p.b.H.isShaderWaiting(), false);
+});
+
+test('where frames are not held a layer is drawn, or refused, as it is asked for', async () => {
+  const p = layerPage({ webdriver: true });
+  const draws = p.layerDraws();
+  assert.equal(p.render(5, 64, 64, p.box), 1);
+  assert.equal(p.layerDraws(), draws + 1);
+  p.on.room = () => false;
+  assert.equal(p.render(6, 64, 64, p.box), 0);
+  assert.equal(p.layerDraws(), draws + 1);
+  await flushMicrotasks();
+  assert.deepEqual(p.lost, [], 'told by the answer');
+  assert.equal(p.present(frameOf(p.box)), 'presented');
+});
+
+test('a layer of another size every frame holds the picture for the first of them alone', () => {
+  const p = layerPage();
+  p.on.reached = false;
+  const said = [];
+  for (let k = 0; k < 4; k++) {
+    assert.equal(p.render(5, 64 + k, 64, p.box), 1);
+    said.push(p.present(p.shows(5)));
+    p.nowRef.now += 16;
+  }
+  assert.deepEqual(said, ['deferred', 'presented', 'presented', 'presented']);
+  // (one that stood: held once again)
+  p.nowRef.now += 100;
+  p.render(5, 80, 64, p.box);
+  assert.equal(p.present(p.shows(5)), 'deferred');
+});
+
+test('a frame that shows no layer that waits is not held, and the app is told once each may be shown', async () => {
+  const p = layerPage();
+  const { H } = p.b;
+  p.render(4, 64, 64, p.box);
+  p.present(p.shows(4));
+  p.timers();
+  p.b.runNextRaf();
+  p.on.linked = false;
+  p.on.reached = false;
+  assert.equal(p.render(5, 64, 64, p.box, makeInst(1)), 1);
+  assert.equal(p.render(6, 64, 64, p.box), 1);
+  assert.equal(p.render(7, 64, 64, p.box), 1);
+  assert.deepEqual([4, 5, 6, 99].map(H.layerReady), [1, 0, 0, 0], 'one there is, two that wait, none');
+  const live = p.shows(4), start = p.waits();
+  for (let k = 0; k < 3; k++) {
+    assert.equal(p.present(live), 'presented', 'drawn live meanwhile');
+    p.timers();
+    p.nowRef.now += 16;
+  }
+  assert.equal(p.waits(), start);
+  p.on.reached = true;
+  p.timers();
+  p.timers();
+  p.present(live);
+  await flushMicrotasks();
+  assert.deepEqual(p.ready, [6], 'one with nothing left to wait for, not behind one that has');
+  p.on.linked = true;
+  p.present(live);
+  await flushMicrotasks();
+  assert.deepEqual(p.ready, [6, 5], 'those asked about');
+  assert.deepEqual([5, 6, 7].map(H.layerReady), [1, 1, 1]);
+  p.present(p.shows(5, 6, 7));
+  assert.equal(H.isShaderWaiting(), false);
+  await flushMicrotasks();
+  assert.deepEqual(p.ready, [6, 5], 'told once');
+  p.on.linked = false;
+  p.render(5, 64, 64, makeInst(2));
+  p.on.linked = true;
+  p.present(live);
+  await flushMicrotasks();
+  assert.equal(H.layerReady(5), 1);
+  assert.deepEqual(p.ready, [6, 5], 'not asked about since');
+});
+
+test('two layers drawn from each other do not wait for each other', () => {
+  const p = layerPage();
+  p.render(5, 64, 64, p.box);
+  p.render(6, 64, 64, p.box);
+  p.present(p.shows(5, 6));
+  p.timers();
+  p.timers();
+  p.b.runNextRaf();
+  const draws = p.layerDraws();
+  p.on.linked = false;
+  p.render(5, 64, 64, makeInst(1), makeInst(4, 0, LAYER_TEX + 6));
+  p.render(6, 64, 64, makeInst(4, 0, LAYER_TEX + 5));
+  p.render(5, 64, 64, makeInst(1), makeInst(4, 0, LAYER_TEX + 6));
+  assert.equal(p.layerDraws(), draws);
+  p.on.linked = true;
+  assert.equal(p.present(p.shows(5, 6)), 'presented');
+  assert.ok(p.layerDraws() - draws >= 2);
+});
+
+test('no room for a layer the app does without meanwhile: no frame is held for it', async () => {
+  const p = layerPage();
+  p.on.room = () => false;
+  p.render(5, 64, 64, p.box);
+  assert.equal(p.b.H.layerReady(5), 0);
+  assert.equal(p.present(frameOf(p.box)), 'presented');
+  // (held for its own programs as the layer is refused: drawn once they are there. So too one made after the app was
+  // told, whatever it shows)
+  const drawn = () => {
+    p.on.linked = true;
+    p.nowRef.now += 16;
+    p.b.runNextRaf();
+    p.b.runNextRaf();
+    return !p.b.H.isShaderWaiting();
+  };
+  p.on.linked = false;
+  assert.equal(p.present(frameOf(p.box, makeInst(1))), 'deferred');
+  p.timers();
+  await flushMicrotasks();
+  assert.deepEqual([p.lost, p.ready], [[5], []]);
+  assert.equal(p.b.H.layerReady(5), 0);
+  assert.ok(drawn());
+  p.on.linked = false;
+  assert.equal(p.present(frameOf(makeInst(2), makeInst(4, 0, LAYER_TEX + 5))), 'deferred');
+  assert.ok(drawn());
+});
+
+test('a layer wanted by something else than a frame is drawn there and then, those before it too', () => {
+  const p = layerPage();
+  p.on.linked = false;
+  p.on.reached = false;
+  assert.equal(p.render(5, 64, 64, p.box, makeInst(1)), 1);
+  assert.equal(p.render(6, 64, 64, makeInst(4, 0, LAYER_TEX + 5)), 1);
+  assert.equal(p.render(7, 64, 64, p.box), 1);
+  const draws = p.layerDraws();
+  assert.equal(p.b.H.layerReadRgba(6, new Uint8Array(64 * 64 * 4)), 64 * 64 * 4);
+  assert.equal(p.layerDraws() - draws, 3, 'the one it shows and itself, not the last');
+  p.b.H.layerDestroy(7);
+  p.on.linked = true;
+  assert.equal(p.present(p.shows(6)), 'presented');
+  assert.equal(p.layerDraws() - draws, 3, 'none drawn twice, none let go drawn');
+  // (one there turns out to be no room for is not read)
+  p.on.reached = false;
+  p.on.room = () => false;
+  assert.equal(p.render(8, 640, 640, p.box), 1);
+  assert.equal(p.b.H.layerReadRgba(8, new Uint8Array(640 * 640 * 4)), 0);
+});
+
+// A page whose layer `id` waits, and how many times a layer was drawn since.
+function waitingPage(id, ...insts) {
+  const p = layerPage();
+  p.on.linked = false;
+  assert.equal(p.render(id, 64, 64, ...insts, makeInst(1)), 1);
+  const draws = p.layerDraws();
+  assert.equal(draws, 0, 'it waits');
+  return { ...p, drawn: () => p.layerDraws() - draws };
+}
+const glyphAt = (kind, x, y, w, h) => { const g = makeInst(kind); g.set([x, y, w, h], 12); return g; };
+
+test('a glyph is put over in the atlas only once the layers that wait and show it are drawn', () => {
+  for (const kind of [1, 3, 7, 11]) {
+    const p = waitingPage(5, glyphAt(kind, 100, 40, 20, 30));
+    const { H, gl } = p.b, put = gl.gl.texSubImage3D, at = [];
+    gl.gl.texSubImage3D = (...a) => { at.push(p.drawn() > 0); return put?.(...a); };
+    // (beside it, each side, and on another page: nothing is waited for)
+    const waits = p.waits();
+    for (const [x, y] of [[80, 40], [120, 40], [100, 20], [100, 70]]) assert.equal(H.atlasPut(x, y, 20, y < 40 ? 20 : 30, new Uint8Array(600)), true);
+    assert.deepEqual([p.drawn() > 0, p.waits() - waits], [false, 0]);
+    assert.equal(H.atlasPut(119, 69, 4, 4, new Uint8Array(16)), true);
+    assert.deepEqual(at, [false, false, false, false, true], 'drawn before the last is put');
+    const once = p.drawn();
+    H.atlasPut(100, 40, 20, 30, new Uint8Array(600));
+    assert.equal(p.drawn(), once, 'once');
+  }
+});
+
+test('a page of the atlas is given back only once the layers that wait and show a glyph on it are drawn', () => {
+  for (const y of [4095, 4096]) {
+    const p = layerPage();
+    assert.equal(p.b.H.atlasPages(false, 2), true);
+    p.on.linked = false;
+    p.render(5, 64, 64, glyphAt(1, 0, y, 20, 1));
+    assert.equal(p.b.H.atlasPages(false, 1), true);
+    assert.equal(p.layerDraws() > 0, y === 4096);
+  }
+});
+
+test('a picture or a stream is let go only once the layers that wait and show it are drawn', () => {
+  for (const [open, close, base] of [
+    [(H) => H.imageLoadBytes(new Uint8Array(4), 0), (H, id) => H.imageFree(id), 0],
+    [(H) => H.streamOpen(), (H, id) => H.streamClose(id), 4194304],
+  ]) {
+    const p = layerPage(), { H } = p.b, id = open(H), other = open(H);
+    p.on.linked = false;
+    p.render(5, 64, 64, makeInst(4, 0, base + id), makeInst(1));
+    close(H, other);
+    assert.equal(p.layerDraws(), 0);
+    close(H, id);
+    assert.ok(p.layerDraws() > 0);
+  }
+});
+
+test('a layer is let go, made of another size, or for a snapshot drawn again only once those that show it are drawn', () => {
+  const SNAP = 1048576, VIEW_SNAP = 2097151;
+  for (const [id, over, first] of [
+    [6, (p) => p.b.H.layerDestroy(5), true],
+    [6, (p) => p.render(5, 32, 64, p.box), true],
+    [6, (p) => p.render(5, 64, 64, p.box), false],
+    [6, (p) => p.b.H.layerUploadRgba(5, 64, 64, new Uint8Array(64 * 64 * 4)), false],
+    [SNAP, (p) => p.render(5, 64, 64, p.box), true],
+    [VIEW_SNAP, (p) => p.render(5, 64, 64, p.box), true],
+    [VIEW_SNAP + 1, (p) => p.render(5, 64, 64, p.box), false],
+    [SNAP, (p) => p.b.H.layerUploadRgba(5, 64, 64, new Uint8Array(64 * 64 * 4)), true],
+  ]) {
+    const p = layerPage(), { H } = p.b;
+    p.render(5, 64, 64, p.box);
+    p.present(p.shows(5));
+    p.timers();
+    p.b.runNextRaf();
+    p.on.linked = false;
+    p.render(id, 64, 64, makeInst(4, 0, LAYER_TEX + 5), makeInst(1));
+    p.timers();
+    assert.deepEqual([H.layerReady(5), H.layerReady(id)], [1, 0]);
+    over(p);
+    assert.equal(H.layerReady(id), first ? 1 : 0, String(over) + ' ' + id);
+  }
+});
+
+test('a layer that waits shows one asked for again since with something in it', () => {
+  const p = waitingPage(5);
+  p.render(6, 64, 64, makeInst(4, 0, LAYER_TEX + 5));
+  p.render(5, 64, 64, p.box, p.box, makeInst(1));
+  p.timers();
+  p.timers();
+  p.on.linked = true;
+  assert.equal(p.present(p.shows(6)), 'presented');
+  assert.ok(p.b.H.layerReady(5) && p.b.H.layerReady(6));
+  // (the page's own frame last, the one that shows before it, the one shown before both)
+  const fbs = p.b.gl.drawnIn.filter((fb) => fb);
+  assert.notEqual(fbs[0], fbs.at(-1));
+  assert.equal(fbs.lastIndexOf(fbs[0]) + 1, fbs.indexOf(fbs.at(-1)), 'one whole, then the other');
+  assert.equal(fbs.filter((fb) => fb === fbs.at(-1)).length, 1, 'the last is the one that shows it');
+});
+
+test('no room for a layer: one that waits and shows it is let go with it, the app told of both', async () => {
+  const p = layerPage();
+  p.on.room = (w) => w < 640;
+  p.on.linked = false;
+  p.render(5, 640, 640, p.box);
+  p.render(6, 64, 64, makeInst(4, 0, LAYER_TEX + 5), makeInst(1));
+  p.render(7, 64, 64, makeInst(1));
+  p.timers();
+  p.timers();
+  await flushMicrotasks();
+  assert.deepEqual([...p.lost].sort(), [5, 6]);
+  p.on.linked = true;
+  assert.equal(p.present(p.shows(7)), 'presented');
+  assert.deepEqual([5, 6, 7].map(p.b.H.layerReady), [0, 0, 1]);
+});
+
+// Whatever puts something in the atlas, lets a picture go or draws in a layer does it through the one function that draws
+// what waits first (atlasWrite, texTake, layerOver). A place found here that was not known: take it through that one, or, where no
+// layer that waits can show what it changes, name it with why.
+test('nothing is put over or let go in the host but through what draws the layers that wait first', () => {
+  const src = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8').split('\n');
+  const found = {}, bodies = {};
+  let fn = '';
+  for (const line of src) {
+    const at = /^  (?:async )?function (\w+)|^  (?:const|let) (\w+) = (?:async )?(?:\([^)]*\)|\w+) =>|^  H\.(\w+) = /.exec(line);
+    if (at) fn = at[1] || at[2] || at[3];
+    if (/^\s*\/\//.test(line)) continue;
+    bodies[fn] = (bodies[fn] || '') + line + '\n';
+    for (const [what, re] of [
+      ['atlas', /texSubImage3D\(|\batlasTex = (?!null)/],
+      ['gone', /\b(?:images|streams|views|layers)\.(?:delete|clear)\(/],
+      ['drawn', /\blayers\.set\(|slotsForget\(LAYER_TEX/],
+    ]) if (re.test(line)) (found[what] ||= new Set()).add(fn);
+  }
+  assert.deepEqual(Object.fromEntries(Object.entries(found).map(([k, v]) => [k, [...v].sort()])), {
+    // (atlasAgain: where there was none; contextRestored, setupGL: a context's first; slotAtlas: a window's beside the page)
+    atlas: ['atlasAgain', 'atlasPages', 'atlasWrite', 'contextRestored', 'setupGL', 'slotAtlas'],
+    // (layersForget: their context is gone; layerGone: those that show it go too)
+    gone: ['glLayerRender', 'layerGone', 'layersForget'],
+    drawn: ['glGpu3dPassRun', 'glLayerRender', 'layerJobDraw', 'layerUploadRgba', 'meshDrawBatch', 'shaderRun'],
+  });
+  found.drawn.delete('layerJobDraw');  // (what waited, drawn)
+  assert.match(bodies.atlasPages, /atlasLeaves\(/);
+  for (const f of found.drawn) assert.match(bodies[f], /layerOver\(/, f);
+});
+
+test('a layer that shows one that waits, waits', () => {
+  const p = layerPage();
+  p.render(5, 64, 64, p.box);
+  p.render(6, 64, 64, p.box);
+  p.present(p.shows(5, 6));
+  p.timers();
+  p.timers();
+  p.b.runNextRaf();
+  const draws = p.layerDraws();
+  p.on.linked = false;
+  p.render(5, 64, 64, makeInst(1));
+  p.render(6, 64, 64, makeInst(4, 0, LAYER_TEX + 5));
+  assert.equal(p.layerDraws(), draws);
+  p.on.linked = true;
+  assert.equal(p.present(p.shows(5, 6)), 'presented');
+  assert.equal(p.layerDraws() - draws, 2);
+});
+
+test('programs that never compile are waited for in the end, 20 s after the layer was first asked for', () => {
+  const p = layerPage();
+  p.render(5, 64, 64, p.box);
+  p.timers();
+  const draws = p.layerDraws();
+  p.on.linked = false;
+  const said = [];
+  for (let k = 0; k < 6; k++) {
+    p.render(5, 64 + (k & 1), 64, makeInst(1));
+    said.push(p.present(p.shows(5)));
+    p.timers();
+    p.nowRef.now += 5000;
+  }
+  assert.equal(said.indexOf('presented'), 4);
+  assert.ok(p.layerDraws() > draws);
+});
+
+test('a layer that waits is lit as when it was asked for', () => {
+  const p = layerPage();
+  p.on.linked = false;
+  p.b.H.glassLightAngle(1);
+  const glass = makeInst(6, 0, -1); glass[7] = 10;
+  p.render(5, 64, 64, glass);
+  p.b.H.glassLightAngle(2);
+  assert.equal(p.present(frameOf(p.box, glass)), 'deferred');
+  p.timers();
+  const lit = [];
+  p.b.gl.gl.uniform2f = (loc, x) => { if (loc?.u === 'u_glight') lit.push(+x.toFixed(4)); };
+  p.on.linked = true;
+  p.b.runNextRaf();
+  assert.equal(p.b.H.isShaderWaiting(), false);
+  assert.deepEqual([...new Set(lit)], [Math.cos(1), Math.cos(2)].map((x) => +x.toFixed(4)));
+});
+
+test('a program new to a frame is not asked about while the GPU process is still at the frame before', () => {
+  const p = layerPage();
+  const waits = p.waits(), all = p.b.gl.drawnIn.length, words = frameOf(p.box, makeInst(1));
+  p.on.reached = false;
+  assert.equal(p.present(words), 'deferred', 'compiled, but its first question would wait for the first frame');
+  p.nowRef.now += 16;
+  p.b.runNextRaf();
+  assert.equal(p.waits() - waits, 0);
+  assert.equal(p.b.gl.drawnIn.length, all);
+  p.on.reached = true;
+  p.nowRef.now += 16;
+  p.b.runNextRaf();
+  assert.equal(p.b.H.isShaderWaiting(), false);
+  assert.ok(p.b.gl.drawnIn.length > all);
+  p.on.reached = false;
+  const gl = p.b.gl.gl, fence = gl.fenceSync;
+  let fences = 0;
+  gl.fenceSync = (...a) => { fences++; return fence(...a); };
+  assert.equal(p.present(words), 'presented', 'nothing new to it: nothing to ask');
+  assert.equal(fences, 0, 'nor to fence');
+});
+
+test('a layer whose programs the page has taken meanwhile does not wait for that frame', () => {
+  const p = layerPage(), gl = p.b.gl.gl, fence = gl.fenceSync;
+  p.on.reached = false;
+  p.render(5, 64, 64, p.box, makeInst(1));
+  let page = null;
+  let at = -1;
+  gl.fenceSync = (...a) => { at = p.b.gl.drawnIn.length; return (page = fence(...a)); };
+  p.on.reached = () => page === null;
+  assert.equal(p.present(frameOf(p.box, makeInst(1))), 'presented');
+  assert.ok(page && at === p.b.gl.drawnIn.length, 'the page drew with a program new to it: fenced after it');
+  p.on.reached = (sy) => sy !== page;
+  p.timers();
+  const drawn = p.layerDraws();
+  assert.equal(p.present(p.shows(5)), 'presented');
+  assert.ok(p.layerDraws() > drawn);
+});
+
+test('the programs of layers drawn together are all taken before any of them is drawn', () => {
+  const p = layerPage();
+  p.on.linked = false;
+  p.render(5, 64, 64, p.box, makeInst(1));
+  p.render(6, 64, 64, p.box, makeInst(2));
+  p.timers();
+  p.timers();
+  const all = p.b.gl.drawnIn.length, gl = p.b.gl.gl, ask = gl.getProgramParameter;
+  let asked = 0, late = 0;
+  gl.getProgramParameter = (prog, what) => {
+    if (what === gl.LINK_STATUS) { asked++; if (p.b.gl.drawnIn.length > all) late++; }
+    return ask(prog, what);
+  };
+  p.on.linked = true;
+  assert.equal(p.present(p.shows(5, 6)), 'presented');
+  assert.equal(asked, 2);
+  assert.equal(late, 0);
+});
+
+test('a lost context forgets the layers that wait', () => {
+  const p = layerPage();
+  p.on.linked = false;
+  p.render(5, 64, 64, p.box, makeInst(1));
+  p.b.gl.setLost(true);
+  p.b.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+  p.b.gl.setLost(false);
+  p.b.canvas.dispatch('webglcontextrestored');
+  p.on.linked = true;
+  assert.doesNotThrow(() => { p.timers(); p.timers(); });
+  assert.equal(p.present(frameOf(p.box)), 'presented');
 });
