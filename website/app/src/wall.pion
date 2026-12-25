@@ -1,0 +1,644 @@
+// The wall: components at work, each a card anyone can use where it stands, all of them turned by the look chosen
+// beside them, one card after another across the wall.
+
+import "headless"
+import "motion"
+import "paint"
+import "signals"
+import "view"
+
+///|
+/// What a card is made with: the page, what it wears, and its node.
+struct Card {
+  site : Site
+  skin : Skin
+}
+
+///|
+/// How many columns the wall has in a window `w` wide.
+pub fn wall_columns(w : Double) -> Int {
+  let room = if w >= split_min { w - second(w) } else { w }
+  if room >= 1040.0 { 3 } else if room >= 580.0 { 2 } else { 1 }
+}
+
+///|
+/// How tall the wall is in a window `w` by `h`: down to the window's foot beside the words, a little of each column
+/// under them. What does not fit is cut by its foot.
+pub fn wall_height(w : Double, h : Double) -> Double {
+  if w >= split_min {
+    let room = h - 80.0
+    if room < 640.0 { 640.0 } else if room > 820.0 { 820.0 } else { room }
+  } else if w >= 580.0 {
+    720.0
+  } else {
+    760.0
+  }
+}
+
+///|
+pub fn wall(site : Site, h : view::View) -> Unit {
+  let root = site.root
+  h.box(fn(outer : view::View) {
+    site.anchor("wall", outer)
+    let all = looks()
+    let ground = Skin::new(all[site.look.untracked()])
+    outer.clips(true).min_width(Some(0.0)).grow(fn() { if site.split.get() { 1.0 } else { 0.0 } }).basis(fn() { if site.split.get() { Some(0.0) } else { None } })
+    outer.height(fn() { Some(wall_height(root.window_w(), root.window_h())) })
+    outer.ground(ground.color(outer, fn(l : Look) { l.wall }))
+    outer.reacts(fn() { site.look.get() }, fn(i : Int) { ground.turn(outer, all[i], 0.0, (site.cfg.reduce_motion)()) }, at_start=false)
+    outer.pick(fn() { wall_columns(root.window_w()) }, fn(grid : view::View, n : Int) {
+      let pad = if n == 1 { 20.0 } else { 28.0 }
+      grid.width_share(1.0).row(true).gap(if n == 1 { 20.0 } else { 24.0 }).padding((pad, if n == 1 { 24.0 } else { pad }, pad, 0.0)).lines_up(Some(view::Along::Start))
+      let cards : Array[(Card, view::View) -> Unit] = [revenue, evening, playing, notices, today, team, display, plan, month]
+      let deal : Array[Array[Int]] = if n == 3 { [[0, 4, 7], [2, 5, 6], [1, 3, 8]] } else if n == 2 { [[0, 5, 4], [2, 1, 3]] } else { [[2, 1, 3]] }
+      for c in 0..<deal.length() {
+        grid.box(fn(col : view::View) {
+          col.grow(1.0).basis(Some(0.0)).min_width(Some(0.0)).gap(if n == 1 { 20.0 } else { 24.0 })
+          for r in 0..<deal[c].length() {
+            card(site, col, c + r, cards[deal[c][r]])
+          }
+        })
+      }
+    }, at_once=true)
+  })
+}
+
+///|
+/// One card, `nth` from the wall's near corner: it comes up in its turn as the page opens, and turns in it.
+fn card(site : Site, col : view::View, nth : Int, body : (Card, view::View) -> Unit) -> Unit {
+  let all = looks()
+  let skin = Skin::new(all[site.look.untracked()])
+  let c = Card::{ site, skin }
+  col.box(fn(v : view::View) {
+    let k = motion::Eased::new(0.0)
+    opens_with(site, v, k, 1000.0, 160.0 + 70.0 * nth.to_double())
+    v.width_share(1.0).padding((20.0, 18.0, 20.0, 20.0))
+    let shown = shown_by(k, v)
+    v.offset(fn() { (0.0, 36.0 * (1.0 - shown())) }).group_alpha(fn() { shown() })
+    v.ground(skin.color(v, fn(l : Look) { l.card })).radius(skin.size(v, fn(l : Look) { l.radius }))
+    let shade = skin.color(v, fn(l : Look) { l.shade })
+    v.shadow(fn() { (14.0, 4.0, shade()) })
+    let edge = skin.color(v, fn(l : Look) { l.rule })
+    v.edge(fn() { (0.5, edge()) })
+    v.reacts(fn() { site.look.get() }, fn(i : Int) { skin.turn(v, all[i], turn_step_ms * (nth + 1).to_double(), (site.cfg.reduce_motion)()) }, at_start=false)
+    body(c, v)
+  })
+}
+
+// ── What the cards are made of ─────────────────────────────────────────────────────────────────────────────────
+
+///|
+fn Card::words(self : Card, at : view::View, kind : Type, s : () -> String, of~ : (Look) -> Int64 = fn(l) { l.ink }, weight~ : Int = 400, tabular~ : Bool = false) -> view::View {
+  let seen : signals::Ref[Option[() -> Int64]] = signals::ref_new(None)
+  let v = words(self.site, at, kind, s, one_line=true, weight=weight, tabular=tabular, color=fn() {
+    match seen.v {
+      Some(f) => f()
+      None => of(self.skin.to.v)
+    }
+  })
+  seen.v = Some(self.skin.color(v, of))
+  v.ink(self.skin.color(v, of))
+  v
+}
+
+///|
+/// A card's head: its name, and a quiet line under it.
+fn Card::head(self : Card, at : view::View, name : () -> String, line : () -> String) -> Unit {
+  self.words(at, Type::Row, name, weight=500)
+  self.words(at, Type::Small, line, of=fn(l) { l.ink_2 }) |> ignore
+}
+
+///|
+/// A ring round a control while the keyboard is on it.
+fn Card::ring(self : Card, v : view::View, on : () -> Bool) -> Unit {
+  let c = self.skin.color(v, fn(l : Look) { l.fill })
+  v.edge(fn() { if on() { (2.0, c()) } else { (0.0, none) } })
+}
+
+///|
+/// `v`'s width as it is laid out.
+fn width_of(v : view::View) -> signals::Signal[Double] {
+  let w = signals::signal(0.0)
+  v.on_layout(fn(_x : Double, _y : Double, ww : Double, _h : Double) { if w.untracked() != ww { w.set(ww) } })
+  w
+}
+
+///|
+/// A switch.
+fn Card::switch(self : Card, at : view::View, label : () -> String, on : signals::Signal[Bool]) -> view::View {
+  let still = self.site.cfg.reduce_motion
+  headless::toggle(at, headless::ToggleKind::Switch, label, fn() { on.get() }, fn(to : Bool) { on.set(to) }, fn(v : view::View, t : headless::Toggle) {
+    v.width(Some(40.0)).height(Some(24.0)).shrink(0.0).cursor(Some(view::Cursor::Hand)).radius(12.0)
+    let k = motion::Eased::new(if on.untracked() { 1.0 } else { 0.0 })
+    v.reacts(fn() { on.get() }, fn(o : Bool) {
+      let to = if o { 1.0 } else { 0.0 }
+      if still() { k.put(to) } else { k.go_by(v, to, motion::spring(ratio=0.86, stiffness=520.0, threshold=0.001)) }
+    }, at_start=false)
+    let off = self.skin.color(v, fn(l : Look) { l.track })
+    let full = self.skin.color(v, fn(l : Look) { l.fill })
+    let lit = shown_by(k, v)
+    v.ground(fn() { mix(off(), full(), lit()) })
+    self.ring(v, fn() { t.focus_shown() })
+    v.box(fn(knob : view::View) {
+      knob.over(true, edges=(Some(3.0), Some(3.0), None, None)).width(Some(18.0)).height(Some(18.0)).radius(9.0).points(false)
+      let dark = self.skin.color(knob, fn(l : Look) { l.on_fill })
+      let gone = shown_by(k, knob)
+      knob.ground(fn() { mix(0xFFFFFFFFL, dark(), gone()) }).shadow((2.0, 1.0, 0x00000026L))
+      knob.offset(fn() { (16.0 * gone(), 0.0) })
+    })
+  })
+}
+
+///|
+/// A slider, `value` 0..1.
+fn Card::slider(self : Card, at : view::View, label : () -> String, value : signals::Signal[Double]) -> view::View {
+  headless::slider(at, label, fn() { value.get() }, min=0.0, max=1.0, step=0.01, fn(x : Double) { value.set(x) }, fn(v : view::View, s : headless::Slider) {
+    v.width_share(1.0).height(Some(28.0)).cursor(Some(view::Cursor::Hand)).radius(6.0)
+    let w = width_of(v)
+    let track = self.skin.color(v, fn(l : Look) { l.track })
+    let full = self.skin.color(v, fn(l : Look) { l.fill })
+    v.rects(fn() {
+      let x = 8.0 + (w.get() - 16.0) * s.part()
+      let r = (2.0, 2.0, 2.0, 2.0)
+      [paint::rect(0.0, 12.0, w.get(), 4.0, color=track(), corners=r), paint::rect(0.0, 12.0, x, 4.0, color=full(), corners=r)]
+    })
+    v.box(fn(knob : view::View) {
+      knob.over(true, edges=(Some(0.0), Some(6.0), None, None)).width(Some(16.0)).height(Some(16.0)).radius(8.0).points(false)
+      knob.ground(0xFFFFFFFFL).shadow((4.0, 1.0, 0x00000033L)).offset(fn() { ((w.get() - 16.0) * s.part(), 0.0) })
+      let ring = self.skin.color(knob, fn(l : Look) { l.fill })
+      knob.edge(fn() { if s.focus_shown() { (2.0, ring()) } else { (0.5, 0x0000001FL) } })
+    })
+  }, thumb_room=8.0, value_text=fn(x : Double) { "\{(x * 100.0).round().to_int()}%" })
+}
+
+///|
+/// One of a few: the chosen one's ground slides under it.
+fn Card::choices(self : Card, at : view::View, label : () -> String, of : Array[() -> String], chosen : signals::Signal[Int]) -> Unit {
+  let still = self.site.cfg.reduce_motion
+  headless::radio_group(at, label, fn() { chosen.get() }, fn(i : Int) { chosen.set(i) }, fn(g : view::View, rg : headless::RadioGroup[Int]) {
+    let track = self.skin.color(g, fn(l : Look) { l.track })
+    let face = self.skin.color(g, fn(l : Look) { l.card })
+    let round = self.skin.size(g, fn(l : Look) { l.round })
+    let k = motion::Eased::new(chosen.untracked().to_double())
+    g.reacts(fn() { chosen.get() }, fn(i : Int) {
+      if still() { k.put(i.to_double()) } else { k.go_by(g, i.to_double(), motion::spring(ratio=0.95, stiffness=480.0, threshold=0.001)) }
+    }, at_start=false)
+    let w = width_of(g)
+    let n = of.length().to_double()
+    let slid = shown_by(k, g)
+    g.width_share(1.0).row(true).height(Some(36.0)).ground(track).radius(round)
+    g.rects(fn() {
+      let one = (w.get() - 4.0) / n
+      let r0 = round() - 2.0
+      let r = if r0 < 0.0 { 0.0 } else if r0 > 16.0 { 16.0 } else { r0 }
+      [paint::rect(2.0 + one * slid(), 2.0, one, 32.0, color=face(), corners=(r, r, r, r))]
+    })
+    for i in 0..<of.length() {
+      rg.item(g, fn() { i }, of[i], fn(b : view::View, it : headless::RadioItem) {
+        b.grow(1.0).basis(Some(0.0)).min_width(Some(0.0)).height(Some(36.0)).row(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle).cursor(Some(view::Cursor::Hand)).radius(8.0)
+        self.ring(b, fn() { it.focus_shown() })
+        let v = self.words(b, Type::Small, of[i], weight=500)
+        let lit = self.skin.color(v, fn(l : Look) { l.ink })
+        let dim = self.skin.color(v, fn(l : Look) { l.ink_2 })
+        v.ink(fn() { if it.chosen() || it.hovered() { lit() } else { dim() } })
+      })
+    }
+  }) |> ignore
+}
+
+// ── The cards ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+// Three ranges of one figure: its total and its line (0..1 up the chart).
+pub let ranges : Array[(Double, Array[Double])] = [
+  (12480.0, [0.42, 0.36, 0.52, 0.48, 0.66, 0.60, 0.78]),
+  (48920.0, [0.30, 0.44, 0.40, 0.58, 0.54, 0.74, 0.86]),
+  (571300.0, [0.18, 0.24, 0.38, 0.46, 0.62, 0.70, 0.92]),
+]
+
+///|
+/// `n` with its thousands set off.
+pub fn grouped(n : Int) -> String {
+  let s = n.to_string()
+  let out = StringBuilder()
+  for i in 0..<s.length() {
+    if i > 0 && (s.length() - i) % 3 == 0 {
+      out.write_string(",")
+    }
+    out.write_string(s.slice(i, i + 1))
+  }
+  out.to_string()
+}
+
+///|
+/// The figure and the line `t` of the way from `a` to `b`.
+pub fn range_between(a : (Double, Array[Double]), b : (Double, Array[Double]), t : Double) -> (Double, Array[Double]) {
+  let ys : Array[Double] = []
+  for i in 0..<b.1.length() {
+    ys.push(a.1[i] + (b.1[i] - a.1[i]) * t)
+  }
+  (a.0 + (b.0 - a.0) * t, ys)
+}
+
+///|
+/// A smooth line through `ys`, `x` 0..1 along it.
+fn along(ys : Array[Double], x : Double) -> Double {
+  let last = ys.length() - 1
+  let at = x * last.to_double()
+  let i0 = at.floor().to_int()
+  let i = if i0 >= last { last - 1 } else { i0 }
+  let t = at - i.to_double()
+  let p1 = ys[i]
+  let p2 = ys[i + 1]
+  let p0 = if i > 0 { ys[i - 1] } else { p1 }
+  let p3 = if i + 2 <= last { ys[i + 2] } else { p2 }
+  let m1 = (p2 - p0) / 2.0
+  let m2 = (p3 - p1) / 2.0
+  let t2 = t * t
+  let t3 = t2 * t
+  p1 * (2.0 * t3 - 3.0 * t2 + 1.0) + m1 * (t3 - 2.0 * t2 + t) + p2 * (3.0 * t2 - 2.0 * t3) + m2 * (t3 - t2)
+}
+
+///|
+fn revenue(c : Card, v : view::View) -> Unit {
+  let site = c.site
+  let at = signals::signal(1)
+  // (what the line and the figure set out from: what they showed as the range was chosen)
+  let from = signals::signal(ranges[1])
+  let k = motion::Eased::new(1.0)
+  v.reacts(fn() { at.get() }, fn(_i : Int) {
+    if (site.cfg.reduce_motion)() { k.put(1.0) } else { k.go_from(v, 0.0, 1.0, motion::spring(ratio=1.0, stiffness=110.0, threshold=0.001)) }
+  }, at_start=false)
+  c.head(v, site.tr("Revenue", "收入"), site.tr("After refunds", "已扣除退款"))
+  v.box(fn(n : view::View) {
+    n.padding((0.0, 10.0, 0.0, 10.0))
+    c.words(n, Type::Title(30.0), fn() {
+      let now = range_between(from.get(), ranges[at.get()], k.shown(n))
+      "$" + grouped((now.0 / 10.0).round().to_int() * 10)
+    }, weight=450, tabular=true) |> ignore
+  })
+  v.box(fn(chart : view::View) {
+    chart.width_share(1.0).height(Some(120.0)).margin((0.0, 0.0, 0.0, 16.0)).points(false)
+    let said = site.tr("Revenue, rising", "收入，在上升")
+    chart.says(fn() { Some(view::said(view::Role::Image, label=said())) })
+    let w = width_of(chart)
+    let line = c.skin.color(chart, fn(l : Look) { l.fill })
+    let ruled = c.skin.color(chart, fn(l : Look) { l.rule })
+    let drawn = shown_by(k, chart)
+    chart.shapes(fn() {
+      let ys = range_between(from.get(), ranges[at.get()], drawn()).1
+      let wide = w.get()
+      let top : Array[Double] = []
+      for i in 0..=48 {
+        let x = i.to_double() / 48.0
+        let y = along(ys, x)
+        top.push(1.0 + (wide - 2.0) * x)
+        top.push(118.0 - 112.0 * y)
+      }
+      let under : Array[Double] = []
+      for p in top {
+        under.push(p)
+      }
+      for p in [wide - 1.0, 119.0, 1.0, 119.0] {
+        under.push(p)
+      }
+      let ink = line()
+      [
+        paint::shape_of([([0.0, 119.5, wide, 119.5], false)], stroke=ruled(), width=1.0),
+        paint::shape_of([(under, true)], fill_gradient=Some(paint::linear_gradient(from=(ink & 0xFFFFFF00L) | 0x2AL, to=ink & 0xFFFFFF00L, angle=180.0))),
+        paint::shape_of([(top, false)], stroke=ink, width=2.0),
+      ]
+    })
+  })
+  let pick = signals::signal(1)
+  v.reacts(fn() { pick.get() }, fn(i : Int) {
+    from.set(range_between(from.untracked(), ranges[at.untracked()], k.shown(v)))
+    at.set(i)
+  }, at_start=false)
+  c.choices(v, site.tr("Range", "范围"), [site.tr("Week", "周"), site.tr("Month", "月"), site.tr("Year", "年")], pick)
+}
+
+///|
+fn evening(c : Card, v : view::View) -> Unit {
+  let site = c.site
+  let guests = signals::signal(2)
+  let time = signals::signal(1)
+  let booked = signals::signal(false)
+  c.head(v, site.tr("Dinner on Friday", "周五晚餐"), site.tr("A table by the window", "靠窗的一桌"))
+  v.box(fn(b : view::View) {
+    b.gap(12.0).padding((0.0, 16.0, 0.0, 0.0))
+    c.choices(b, site.tr("Time", "时间"), [fn() { "18:30" }, fn() { "19:00" }, fn() { "19:30" }], time)
+    b.box(fn(r : view::View) {
+      r.width_share(1.0).row(true).lines_up(Some(view::Along::Middle)).height(Some(36.0))
+      r.box(fn(l : view::View) {
+        l.grow(1.0)
+        c.words(l, Type::Row, site.tr("Guests", "人数")) |> ignore
+      })
+      let step = fn(label : () -> String, by : Int) {
+        headless::button(r, label, fn(_v : view::View) { guests.set(guests.untracked() + by) }, fn(s : view::View, st : headless::Button) {
+          s.width(Some(32.0)).height(Some(32.0)).shrink(0.0).cursor(Some(view::Cursor::Hand)).radius(c.skin.size(s, fn(l : Look) { if l.round > 16.0 { 16.0 } else { l.round } }))
+          s.ground(c.skin.color(s, fn(l : Look) { l.track }))
+          c.ring(s, fn() { st.focus_shown() })
+          s.alpha(fn() { if st.disabled() { 0.4 } else { 1.0 } })
+          let i = c.skin.color(s, fn(l : Look) { l.ink })
+          s.shapes(fn() {
+            let level = paint::shape_of([([11.0, 16.0, 21.0, 16.0], false)], stroke=i(), width=1.5)
+            if by > 0 { [level, paint::shape_of([([16.0, 11.0, 16.0, 21.0], false)], stroke=i(), width=1.5)] } else { [level] }
+          })
+        }, disabled=fn() { if by > 0 { guests.get() >= 8 } else { guests.get() <= 1 } }) |> ignore
+      }
+      step(site.tr("One guest fewer", "减一位"), -1)
+      r.box(fn(n : view::View) {
+        n.width(Some(36.0)).shrink(0.0).lines_up(Some(view::Along::Middle))
+        c.words(n, Type::Row, fn() { guests.get().to_string() }, tabular=true, weight=500) |> ignore
+      })
+      step(site.tr("One guest more", "加一位"), 1)
+    })
+    headless::button(b, fn() { if booked.get() { if site.zh.get() { "已订好，点按取消" } else { "Booked, press to cancel" } } else if site.zh.get() { "订位" } else { "Book a table" } }, fn(_v : view::View) { booked.toggle() }, fn(s : view::View, st : headless::Button) {
+      s.width_share(1.0).height(Some(40.0)).row(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle).cursor(Some(view::Cursor::Hand)).radius(c.skin.size(s, fn(l : Look) { l.round }))
+      let full = c.skin.color(s, fn(l : Look) { l.fill })
+      let soft = c.skin.color(s, fn(l : Look) { l.track })
+      let k = motion::hover_fade(s, fn() { booked.get() }, duration_ms=260.0)
+      s.ground(fn() { mix(full(), soft(), k()) })
+      s.alpha(fn() { if st.pressed() { 0.8 } else { 1.0 } })
+      c.ring(s, fn() { st.focus_shown() })
+      let w = c.words(s, Type::Row, fn() { if booked.get() { if site.zh.get() { "已订好" } else { "Booked" } } else if site.zh.get() { "订位" } else { "Book a table" } }, weight=500)
+      let on = c.skin.color(w, fn(l : Look) { l.on_fill })
+      let off = c.skin.color(w, fn(l : Look) { l.ink })
+      w.ink(fn() { mix(on(), off(), k()) })
+    }) |> ignore
+  })
+}
+
+// The track's length, seconds.
+let track_s : Double = 222.0
+
+///|
+/// `s` seconds as minutes and seconds ("1:24").
+pub fn clock_text(s : Double) -> String {
+  let t = s.to_int()
+  let r = t % 60
+  "\{t / 60}:" + (if r < 10 { "0" } else { "" }) + r.to_string()
+}
+
+///|
+fn playing(c : Card, v : view::View) -> Unit {
+  let site = c.site
+  let on = signals::signal(false)
+  let at = signals::signal(0.38)
+  v.box(fn(cover : view::View) {
+    cover.width_share(1.0).aspect(1.9).clips(true).margin((0.0, 2.0, 0.0, 16.0)).radius(c.skin.size(cover, fn(l : Look) { if l.radius > 12.0 { l.radius - 8.0 } else { l.radius * 0.5 } }))
+    cover.points(false).ground(c.skin.color(cover, fn(l : Look) { l.track }))
+    // (a moon over water, in the look's own colour)
+    let size = signals::signal((0.0, 0.0))
+    cover.on_layout(fn(_x : Double, _y : Double, w : Double, h : Double) { if size.untracked() != (w, h) { size.set((w, h)) } })
+    let moon = c.skin.color(cover, fn(l : Look) { l.fill })
+    let water = c.skin.color(cover, fn(l : Look) { l.track })
+    cover.box(fn(art : view::View) {
+      art.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))).points(false)
+      art.rects(fn() {
+        let (w, h) = size.get()
+        let r = (h * 0.33).round()
+        let (x, y) = ((w / 2.0).round(), (h / 2.0).round())
+        let of = [paint::rect(x - r, y - r, 2.0 * r, 2.0 * r, color=moon(), corners=(r, r, r, r))]
+        for i in 0..<6 {
+          let k = i.to_double()
+          of.push(paint::rect(x - r - 2.0, y + r * (0.08 + 0.155 * k), 2.0 * r + 4.0, r * (0.022 + 0.018 * k), color=water()))
+        }
+        of
+      })
+    })
+  })
+  v.box(fn(r : view::View) {
+    r.width_share(1.0).row(true).lines_up(Some(view::Along::Middle)).gap(12.0)
+    r.box(fn(l : view::View) {
+      l.grow(1.0).shrink(1.0).min_width(Some(0.0))
+      c.head(l, fn() { "Nocturne No. 2" }, site.tr("Night studies", "夜间练习曲"))
+    })
+    headless::button(r, fn() { if on.get() { if site.zh.get() { "暂停" } else { "Pause" } } else if site.zh.get() { "播放" } else { "Play" } }, fn(_v : view::View) { on.toggle() }, fn(b : view::View, st : headless::Button) {
+      b.width(Some(40.0)).height(Some(40.0)).shrink(0.0).radius(20.0).cursor(Some(view::Cursor::Hand)).ground(c.skin.color(b, fn(l : Look) { l.fill }))
+      c.ring(b, fn() { st.focus_shown() })
+      let i = c.skin.color(b, fn(l : Look) { l.on_fill })
+      b.shapes(fn() {
+        if on.get() {
+          [paint::shape_of([([14.5, 13.0, 18.0, 13.0, 18.0, 27.0, 14.5, 27.0], true)], fill=i()), paint::shape_of([([22.0, 13.0, 25.5, 13.0, 25.5, 27.0, 22.0, 27.0], true)], fill=i())]
+        } else {
+          [paint::shape_of([([15.5, 12.5, 28.0, 20.0, 15.5, 27.5], true)], fill=i())]
+        }
+      })
+    }) |> ignore
+  })
+  v.box(fn(s : view::View) {
+    s.padding((0.0, 8.0, 0.0, 0.0))
+    c.slider(s, site.tr("Position", "播放位置"), at)
+    s.box(fn(t : view::View) {
+      t.width_share(1.0).row(true)
+      t.box(fn(l : view::View) {
+        l.grow(1.0)
+        c.words(l, Type::Small, fn() { clock_text(at.get() * track_s) }, of=fn(l) { l.ink_2 }, tabular=true) |> ignore
+      })
+      c.words(t, Type::Small, fn() { clock_text(track_s) }, of=fn(l) { l.ink_2 }, tabular=true) |> ignore
+    })
+  })
+  // (it goes on a second at a time while it shows; nothing moves between)
+  let seen = on_screen(v)
+  let ticking = signals::ref_new(false)
+  v.reacts(fn() { on.get() && seen.get() }, fn(go : Bool) {
+    if go && !ticking.v {
+      ticking.v = true
+      v.at_moment(v.cause_at() + 1000.0, fn() { tick(v, on, seen, at, ticking) })
+    }
+  }, at_start=false)
+}
+
+///|
+/// One second of the track played, and the next one after it while it plays and shows.
+fn tick(v : view::View, on : signals::Signal[Bool], seen : signals::Signal[Bool], at : signals::Signal[Double], ticking : signals::Ref[Bool]) -> Unit {
+  if v.alive() && on.untracked() && seen.untracked() {
+    let next = at.untracked() + 1.0 / track_s
+    at.set(if next >= 1.0 { 0.0 } else { next })
+    v.at_moment(v.cause_at() + 1000.0, fn() { tick(v, on, seen, at, ticking) })
+  } else {
+    ticking.v = false
+  }
+}
+
+///|
+fn notices(c : Card, v : view::View) -> Unit {
+  let site = c.site
+  c.head(v, site.tr("Notifications", "通知"), site.tr("What may interrupt you", "什么可以打扰你"))
+  v.box(fn(list : view::View) {
+    list.padding((0.0, 10.0, 0.0, 0.0))
+    for q in [("Mentions", "提到我", true), ("Replies", "回复", true), ("Weekly summary", "每周摘要", false)] {
+      let on = signals::signal(q.2)
+      list.box(fn(r : view::View) {
+        r.width_share(1.0).row(true).height(Some(40.0)).lines_up(Some(view::Along::Middle)).gap(12.0)
+        r.box(fn(l : view::View) {
+          l.grow(1.0).shrink(1.0).min_width(Some(0.0))
+          c.words(l, Type::Row, site.tr(q.0, q.1)) |> ignore
+        })
+        let s = c.switch(r, site.tr(q.0, q.1), on)
+        site.anchor("switch:" + q.0, s)
+      })
+    }
+  })
+}
+
+///|
+fn today(c : Card, v : view::View) -> Unit {
+  let site = c.site
+  let things = [("Send the invoice", "寄出发票", true), ("Water the plants", "给植物浇水", false), ("Call the printer", "联系印刷厂", false), ("Pack for Lisbon", "收拾去里斯本的行李", false)]
+  let done : Array[signals::Signal[Bool]] = []
+  for t in things {
+    done.push(signals::signal(t.2))
+  }
+  c.head(v, site.tr("Today", "今天"), fn() {
+    let mut left = 0
+    for d in done {
+      if !d.get() {
+        left = left + 1
+      }
+    }
+    if site.zh.get() { "还剩 \{left} 件" } else { "\{left} left" }
+  })
+  v.box(fn(list : view::View) {
+    list.padding((0.0, 10.0, 0.0, 0.0))
+    for i in 0..<things.length() {
+      let name = site.tr(things[i].0, things[i].1)
+      headless::toggle(list, headless::ToggleKind::Checkbox, name, fn() { done[i].get() }, fn(to : Bool) { done[i].set(to) }, fn(r : view::View, t : headless::Toggle) {
+        r.width_share(1.0).row(true).height(Some(36.0)).lines_up(Some(view::Along::Middle)).gap(12.0).cursor(Some(view::Cursor::Hand)).radius(6.0)
+        let k = motion::hover_fade(r, fn() { done[i].get() }, duration_ms=220.0)
+        r.box(fn(b : view::View) {
+          b.width(Some(18.0)).height(Some(18.0)).shrink(0.0).points(false).radius(c.skin.size(b, fn(l : Look) { if l.round > 9.0 { 9.0 } else { l.round * 0.6 } }))
+          let full = c.skin.color(b, fn(l : Look) { l.fill })
+          let rule = c.skin.color(b, fn(l : Look) { l.ink_2 })
+          let tick = c.skin.color(b, fn(l : Look) { l.on_fill })
+          b.ground(fn() { mix(full() & 0xFFFFFF00L, full(), k()) })
+          b.edge(fn() { if t.focus_shown() { (2.0, full()) } else { (1.2, mix(rule(), full(), k())) } })
+          b.shapes(fn() { [paint::shape_of([([4.5, 9.3, 7.8, 12.5, 13.5, 6.0], false)], stroke=mix(tick() & 0xFFFFFF00L, tick(), k()), width=1.7)] })
+        })
+        let w = c.words(r, Type::Row, name)
+        let lit = c.skin.color(w, fn(l : Look) { l.ink })
+        let dim = c.skin.color(w, fn(l : Look) { l.ink_2 })
+        w.ink(fn() { mix(lit(), dim(), k()) })
+      })
+    }
+  })
+}
+
+///|
+fn team(c : Card, v : view::View) -> Unit {
+  let site = c.site
+  c.head(v, site.tr("Your team", "你的团队"), site.tr("Four people can see this project", "四个人能看到这个项目"))
+  v.box(fn(list : view::View) {
+    list.padding((0.0, 10.0, 0.0, 0.0))
+    for p in [("AP", "Ada Park", "Owner", "所有者"), ("LW", "Lin Wu", "Can edit", "可编辑"), ("MS", "Mina Sato", "Can edit", "可编辑"), ("JW", "Jonas Weber", "Can view", "可查看")] {
+      list.box(fn(r : view::View) {
+        r.width_share(1.0).row(true).height(Some(44.0)).lines_up(Some(view::Along::Middle)).gap(12.0)
+        r.box(fn(a : view::View) {
+          a.width(Some(32.0)).height(Some(32.0)).shrink(0.0).row(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle)
+          a.ground(c.skin.color(a, fn(l : Look) { l.track })).radius(c.skin.size(a, fn(l : Look) { if l.round > 8.0 { 16.0 } else { l.round * 2.0 } }))
+          c.words(a, Type::Small, fn() { p.0 }, weight=500) |> ignore
+        })
+        r.box(fn(l : view::View) {
+          l.grow(1.0).shrink(1.0).min_width(Some(0.0))
+          c.words(l, Type::Row, fn() { p.1 }) |> ignore
+        })
+        c.words(r, Type::Small, site.tr(p.2, p.3), of=fn(l) { l.ink_2 }) |> ignore
+      })
+    }
+  })
+}
+
+///|
+fn display(c : Card, v : view::View) -> Unit {
+  let site = c.site
+  c.head(v, site.tr("Display", "显示"), site.tr("Studio monitor", "工作室显示器"))
+  v.box(fn(list : view::View) {
+    list.padding((0.0, 12.0, 0.0, 0.0)).gap(6.0)
+    for s in [("Brightness", "亮度", 0.7), ("Warmth", "色温", 0.3)] {
+      let at = signals::signal(s.2)
+      list.box(fn(r : view::View) {
+        r.width_share(1.0).row(true)
+        r.box(fn(l : view::View) {
+          l.grow(1.0)
+          c.words(l, Type::Row, site.tr(s.0, s.1)) |> ignore
+        })
+        c.words(r, Type::Row, fn() { "\{(at.get() * 100.0).round().to_int()}%" }, of=fn(l) { l.ink_2 }, tabular=true) |> ignore
+      })
+      site.anchor("slider:" + s.0, c.slider(list, site.tr(s.0, s.1), at))
+    }
+  })
+}
+
+///|
+/// A choice down a list, one ring filled.
+fn plan(c : Card, v : view::View) -> Unit {
+  let site = c.site
+  let on = signals::signal(1)
+  let all = [("Free", "免费", "$0"), ("Studio", "工作室", "$12"), ("Company", "公司", "$40")]
+  c.head(v, site.tr("Plan", "套餐"), site.tr("Billed each month", "按月付费"))
+  headless::radio_group(v, site.tr("Plan", "套餐"), fn() { on.get() }, fn(i : Int) { on.set(i) }, fn(g : view::View, rg : headless::RadioGroup[Int]) {
+    g.width_share(1.0).padding((0.0, 10.0, 0.0, 0.0))
+    for i in 0..<all.length() {
+      let p = all[i]
+      rg.item(g, fn() { i }, site.tr(p.0, p.1), fn(r : view::View, it : headless::RadioItem) {
+        r.width_share(1.0).row(true).height(Some(44.0)).gap(12.0).lines_up(Some(view::Along::Middle)).cursor(Some(view::Cursor::Hand)).radius(6.0)
+        let k = motion::hover_fade(r, fn() { it.chosen() }, duration_ms=220.0)
+        r.box(fn(b : view::View) {
+          b.width(Some(18.0)).height(Some(18.0)).shrink(0.0).points(false).radius(9.0)
+          let full = c.skin.color(b, fn(l : Look) { l.fill })
+          let rule = c.skin.color(b, fn(l : Look) { l.ink_2 })
+          b.edge(fn() { if it.focus_shown() { (2.0, full()) } else { (1.2 + 4.3 * k(), mix(rule(), full(), k())) } })
+        })
+        r.box(fn(l : view::View) {
+          l.grow(1.0).shrink(1.0).min_width(Some(0.0))
+          c.words(l, Type::Row, site.tr(p.0, p.1)) |> ignore
+        })
+        c.words(r, Type::Row, fn() { p.2 }, of=fn(l) { l.ink_2 }, tabular=true) |> ignore
+      })
+    }
+  }) |> ignore
+}
+
+///|
+/// A month to pick a day of: 31 days from a Tuesday.
+fn month(c : Card, v : view::View) -> Unit {
+  let site = c.site
+  let day = signals::signal(18)
+  c.head(v, site.tr("December", "十二月"), fn() { if site.zh.get() { "已选 \{day.get()} 日" } else { "The \{nth_text(day.get())} is chosen" } })
+  headless::radio_group(v, site.tr("Day", "日期"), fn() { day.get() }, fn(d : Int) { day.set(d) }, fn(g : view::View, rg : headless::RadioGroup[Int]) {
+    g.width_share(1.0).padding((0.0, 12.0, 0.0, 0.0)).gap(2.0)
+    for w in 0..<5 {
+      g.box(fn(r : view::View) {
+        r.width_share(1.0).row(true)
+        for i in 0..<7 {
+          let d = w * 7 + i
+          if d < 1 || d > 31 {
+            r.box(fn(e : view::View) { e.grow(1.0).basis(Some(0.0)).height(Some(36.0)) }) |> ignore
+          } else {
+            rg.item(r, fn() { d }, fn() { d.to_string() }, fn(b : view::View, it : headless::RadioItem) {
+              b.grow(1.0).basis(Some(0.0)).min_width(Some(0.0)).height(Some(36.0)).row(true).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Middle).cursor(Some(view::Cursor::Hand))
+              b.radius(c.skin.size(b, fn(l : Look) { if l.round > 18.0 { 18.0 } else { l.round } }))
+              let k = motion::hover_fade(b, fn() { it.chosen() }, duration_ms=200.0)
+              let full = c.skin.color(b, fn(l : Look) { l.fill })
+              b.ground(fn() { mix(full() & 0xFFFFFF00L, full(), k()) })
+              c.ring(b, fn() { it.focus_shown() })
+              let t = c.words(b, Type::Small, fn() { d.to_string() }, tabular=true)
+              let lit = c.skin.color(t, fn(l : Look) { l.on_fill })
+              let dim = c.skin.color(t, fn(l : Look) { l.ink })
+              t.ink(fn() { mix(dim(), lit(), k()) })
+            }) |> ignore
+          }
+        }
+      })
+    }
+  }) |> ignore
+}
+
+///|
+/// `n` as a day is said ("18th").
+pub fn nth_text(n : Int) -> String {
+  let teen = n % 100 >= 11 && n % 100 <= 13
+  let end = if teen { "th" } else if n % 10 == 1 { "st" } else if n % 10 == 2 { "nd" } else if n % 10 == 3 { "rd" } else { "th" }
+  n.to_string() + end
+}

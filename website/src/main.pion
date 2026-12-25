@@ -118,22 +118,17 @@ pub fn app_wasm_name() -> String {
 ///|
 /// The page's fonts and icon (`web/assets`).
 pub fn site_font_files() -> Array[String] {
-  ["inter.woff2", "jetbrains-mono.woff2", "invar-favicon.svg"]
+  ["inter.woff2", "inter-display.woff2", "jetbrains-mono.woff2", "invar-favicon.svg"]
 }
 
 ///|
 /// The pictures and clips the app asks for by name, each only as it nears the screen (`web/assets`).
 pub fn site_media_files() -> Array[String] {
   [
-    "album-cover.webp",
-    "invar-arc-light.webp",
-    "invar-shadcn-light.webp",
     "pinshot-markup-en.webp",
     "pinshot-markup-zh.webp",
-    "screenreplay-demo.mp4",
     "screenreplay-clips-en.webp",
     "screenreplay-clips-zh.webp",
-    "kitebar-demo.mp4",
     "kitebar-poster.webp",
     "mujica-daw.webp",
     "kozo-editor.webp",
@@ -366,6 +361,7 @@ pub fn build_site(world : World, a : SiteArgs) -> Result[Unit, String] {
     }
   }
   names.push(("__INTER_FONT__", put_hashed(world, web_src + "/assets/inter.woff2", "inter.woff2", assets_out)?))
+  names.push(("__INTER_DISPLAY_FONT__", put_hashed(world, web_src + "/assets/inter-display.woff2", "inter-display.woff2", assets_out)?))
   names.push(("__MONO_FONT__", put_hashed(world, web_src + "/assets/jetbrains-mono.woff2", "jetbrains-mono.woff2", assets_out)?))
   names.push(("__FAVICON__", put_hashed(world, web_src + "/assets/invar-favicon.svg", "invar-favicon.svg", assets_out)?))
   let media : Array[(String, String)] = []
