@@ -53,13 +53,14 @@ pub fn vector_shapes(v : pixels::Vector, w : Double, scale : Double, tint? : Int
 ///|
 /// The dashes of a rounded frame `w` by `h` (its corner `r`) drawn `line` wide (CSS's `dashed`: a dash three of its
 /// widths, a gap two, spread to come round evenly), each a run of points along the frame clockwise from its top's
-/// start, from its top left: what a stroke `line` wide draws with its middle on the frame.
+/// start, from its top left: what a stroke `line` wide with round ends draws with its middle on the frame. A run is two
+/// widths long, as each of its ends adds half of one.
 pub fn dashed_outlines(w : Double, h : Double, r : Double, line : Double) -> Array[(Array[Double], Bool)] {
   let r = dclamp(r, 0.0, dmin(w, h) / 2.0)
   let (n, step) = dash_steps(w, h, r, line)
   let out : Array[(Array[Double], Bool)] = []
   for k in 0..<n {
-    out.push((dash_points(w, h, r, k.to_double() * step, step * 3.0 / 5.0), false))
+    out.push((dash_points(w, h, r, k.to_double() * step, dash_run(step, line)), false))
   }
   out
 }
@@ -83,7 +84,7 @@ pub fn frame_dashes(w : Double, h : Double, r : Double, line : Double) -> Array[
   let half_pi = Double::from_bits(0x400921fb54442d18L) / 2.0
   let r = dclamp(r, 0.0, dmin(w, h) / 2.0)
   let (n, step) = dash_steps(w, h, r, line)
-  let dash = step * 3.0 / 5.0
+  let dash = dash_run(step, line)
   let arc = half_pi * r
   let mids = [(w - r, r), (w - r, h - r), (r, h - r), (r, r)]
   let out : Array[Dash] = []
@@ -117,6 +118,12 @@ fn dash_steps(w : Double, h : Double, r : Double, line : Double) -> (Int, Double
   let whole = 2.0 * (w + h - 4.0 * r) + 2.0 * Double::from_bits(0x400921fb54442d18L) * r
   let n = dmax(1.0, (whole / (5.0 * line)).round())
   (n.to_int(), whole / n)
+}
+
+///|
+/// How long a dash's own line is: three fifths of a step, less the half width that each of its round ends adds.
+fn dash_run(step : Double, line : Double) -> Double {
+  dmax(0.0, step * 3.0 / 5.0 - line)
 }
 
 ///|
