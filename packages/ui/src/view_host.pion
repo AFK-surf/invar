@@ -510,6 +510,9 @@ let vb_dense_plain_glyphs : Int64 = 0x10000L
 // (its runs draw a texture of their own (`drawing_image`): each marked used as the block is composed, view_blit)
 let vb_has_inline_images : Int64 = 0x20000L
 let vb_y_sorted_glyphs : Int64 = 0x40000L
+// (lines of its drawn as their pieces, or each blended once, told by how faint they were drawn: Ctx::emit_lines)
+let vb_lines_apart : Int64 = 0x80000L
+let vb_lines_whole : Int64 = 0x100000L
 // (the three a sliding block's phases clear at once)
 let vb_slide_marks : Int64 = 0x1C0L
 // (ring_at + 1 in bits 36..49, ring_count in 50..62)
@@ -7386,8 +7389,9 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       view_paint_work.copied = view_paint_work.copied + 1
       return no_view_rings
     }
+    let lines_not = if a < line_solid_alpha || no_split_shapes { vb_lines_apart } else { vb_lines_whole }
     let block = match kept_block {
-      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok, id=cid))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
+      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && (b.bits & lines_not) == 0L && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok, id=cid))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
         block_hit = true
         b
       }
@@ -9991,6 +9995,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   // (its rounded rects under its shapes and lines: native kind 0 instances, no path banding)
   let mut shape_marks : Array[(Int, Int, Int)] = empty_shape_marks
   let mut dynamic_shapes = false
+  let mut lines_drawn = 0L
   let mut lines_at = -1
   match content {
     Some(c) => {
@@ -10268,7 +10273,13 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       }
       // (its lines over them, as an old view's box draws its own: Ctx::lines)
       if bones == 0L && !c.lines.is_empty() {
-        self.emit_lines(0.0, 0.0, c.lines, 1.0)
+        let faint = alpha < line_solid_alpha || no_split_shapes
+        if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
+          unplaced_shapes = []
+        }
+        if self.emit_lines(0.0, 0.0, c.lines, 1.0, faint, defer_into=unplaced_shapes, block_start=start) {
+          lines_drawn = if faint { vb_lines_whole } else { vb_lines_apart }
+        }
       }
     }
     Option::None => {
@@ -10343,7 +10354,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let ux = glyph_origin_x.v - glyphs_carried[0]
   // (its bits as vb_bits_of tells them, and whether it needs an extra part as vb_extra_wanted does, worked out here
   // where every block is made, no call for either)
-  let mut bits = 0L
+  let mut bits = lines_drawn
   if dynamic_shapes {
     bits = bits | vb_dynamic_shapes
   }

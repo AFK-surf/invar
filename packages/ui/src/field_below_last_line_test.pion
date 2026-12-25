@@ -1,0 +1,371 @@
+// Multi-line `ui::field` clicks, drags, Shift+clicks, and `Field::pick_at` below the last line land at the end of text,
+// including unfocused `FieldPaintCache` hits, while single-line fields (`max_lines <= 1`) keep projecting by `x`.
+// All assertions panic on failure so they hold in release builds too.
+
+import "signals"
+import "utf16"
+import "view"
+
+fn fbll_assert(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("field_below_last_line_test: " + msg)
+  }
+}
+
+struct FbllLayout {
+  ox : Double
+  oy : Double
+  line_h : Double
+  lines : Int
+  last_w : Double
+  room_h : Double
+}
+
+fn fbll_layout(f : Field, label : String) -> FbllLayout {
+  match f.st.tl {
+    Some(tl) => {
+      let lines = tl.line_count()
+      let last_w = if lines > 0 { tl.line_w_of(lines - 1) } else { 0.0 }
+      FbllLayout::{ ox: f.st.ox, oy: f.st.oy, line_h: tl.line_h, lines, last_w, room_h: f.st.room_h }
+    }
+    Option::None => {
+      panic("field_below_last_line_test: " + label + ": field was not laid out")
+      abort("")
+    }
+  }
+}
+
+fn fbll_click(t : Tester, x : Double, y : Double) -> Unit {
+  t.press_at(x, y)
+  t.release(x, y)
+}
+
+fn fbll_single_click(t : Tester, x : Double, y : Double) -> Unit {
+  t.frame(ms=1000.0)
+  fbll_click(t, x, y)
+}
+
+fn fbll_make_field(
+  text : String,
+  min_lines : Int,
+  max_lines : Int,
+  w? : Double,
+  explicit_h? : Double,
+  shift_h? : signals::Signal[Double],
+) -> (Field, Tester, view::NodeId) {
+  let f = Field::new(text=text)
+  let width = w.unwrap_or(300.0)
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(width)
+        match shift_h {
+          Some(sh) => b.box(fn(sp : view::View) { sp.height(fn() { Some(sh.get()) }) |> ignore }) |> ignore
+          Option::None => ()
+        }
+        let fv = field(b, f, min_lines=min_lines, max_lines=max_lines, font_size=15.0, line=22.0, label="Below")
+        match explicit_h {
+          Some(h) => fv.height(h) |> ignore
+          Option::None => ()
+        }
+        ids.push(fv.id())
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=320.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t.frame(ms=16.0)
+  (f, t, ids[0])
+}
+
+test "field_below_last_line 01: single-line text in multi-line field lands at end for left/mid/right clicks below" {
+  let text = "Hello world."
+  let end = utf16::len(text)
+  let (f, t, _) = fbll_make_field(text, 4, 5)
+  let lay = fbll_layout(f, "single-line text")
+  fbll_assert(lay.lines == 1, "expected 1 line, got \{lay.lines}")
+  fbll_assert(lay.room_h >= 4.0 * lay.line_h - 0.5, "expected room_h >= 4 lines, got \{lay.room_h}")
+  // Clicking directly on line 0 left still projects by x.
+  f.pick(end, end)
+  fbll_single_click(t, lay.ox + 5.0, lay.oy + 0.5 * lay.line_h)
+  fbll_assert(f.selection().0 < end && f.selection().0 == f.selection().1, "click on line 0 left should stay before end, got (\{f.selection().0}, \{f.selection().1})")
+  // Clicking below line 0 at left/mid/right must land at end.
+  let below_y = lay.oy + lay.line_h + 18.0
+  fbll_assert(below_y < f.st.room_y + lay.room_h - 2.0, "below_y must stay inside field box")
+  let xs = [lay.ox + 5.0, lay.ox + lay.last_w * 0.5, lay.ox + 260.0]
+  let names = ["left", "mid", "right"]
+  for i in 0..<xs.length() {
+    f.pick(0, 0)
+    fbll_single_click(t, xs[i], below_y)
+    fbll_assert(f.selection() == (end, end), "\{names[i]} click below single-line text expected (\{end}, \{end}), got (\{f.selection().0}, \{f.selection().1})")
+  }
+  t.dispose()
+}
+
+test "field_below_last_line 02: multi-line text clicks below last line and exact y boundary" {
+  let text = "First line\nSecond line."
+  let end = utf16::len(text)
+  let (f, t, _) = fbll_make_field(text, 4, 5)
+  let lay = fbll_layout(f, "multi-line text")
+  fbll_assert(lay.lines == 2, "expected 2 lines, got \{lay.lines}")
+  fbll_assert(lay.room_h >= 4.0 * lay.line_h - 0.5, "expected room_h >= 4 lines, got \{lay.room_h}")
+  // On line 1 left (and 1pt above the bottom edge of line 1), still projects by x.
+  let left_x = lay.ox + 5.0
+  f.pick(0, 0)
+  fbll_single_click(t, left_x, lay.oy + 1.5 * lay.line_h)
+  fbll_assert(f.selection().0 > 10 && f.selection().0 < end && f.selection().0 == f.selection().1, "click on line 1 left should land near start of line 1, got (\{f.selection().0}, \{f.selection().1})")
+  f.pick(0, 0)
+  fbll_single_click(t, left_x, lay.oy + 2.0 * lay.line_h - 1.0)
+  fbll_assert(f.selection().0 > 10 && f.selection().0 < end && f.selection().0 == f.selection().1, "click 1pt above last-line bottom should stay on line 1, got (\{f.selection().0}, \{f.selection().1})")
+  // Exactly at the bottom edge of the last line and further below: lands at end across left/mid/right.
+  let below_y = lay.oy + 2.0 * lay.line_h + 16.0
+  fbll_assert(below_y < f.st.room_y + lay.room_h - 2.0, "below_y must stay inside field box")
+  f.pick(0, 0)
+  fbll_single_click(t, left_x, lay.oy + 2.0 * lay.line_h)
+  fbll_assert(f.selection() == (end, end), "click at exact bottom boundary expected (\{end}, \{end}), got (\{f.selection().0}, \{f.selection().1})")
+  let xs = [left_x, lay.ox + lay.last_w * 0.5, lay.ox + 260.0]
+  let names = ["left", "mid", "right"]
+  for i in 0..<xs.length() {
+    f.pick(0, 0)
+    fbll_single_click(t, xs[i], below_y)
+    fbll_assert(f.selection() == (end, end), "\{names[i]} click below multi-line text expected (\{end}, \{end}), got (\{f.selection().0}, \{f.selection().1})")
+  }
+  t.dispose()
+}
+
+test "field_below_last_line 03: trailing newline empty last line clicks below land at end" {
+  let text = "Line one\nLine two\n"
+  let end = utf16::len(text)
+  let (f, t, _) = fbll_make_field(text, 5, 6)
+  let lay = fbll_layout(f, "trailing newline")
+  fbll_assert(lay.lines == 3, "expected 3 lines with trailing newline, got \{lay.lines}")
+  fbll_assert(lay.room_h >= 5.0 * lay.line_h - 0.5, "expected room_h >= 5 lines, got \{lay.room_h}")
+  // On empty last line -> end.
+  f.pick(0, 0)
+  fbll_single_click(t, lay.ox + 5.0, lay.oy + 2.5 * lay.line_h)
+  fbll_assert(f.selection() == (end, end), "click on empty trailing line expected end, got (\{f.selection().0}, \{f.selection().1})")
+  // Below empty last line at left/mid/right -> end.
+  let below_y = lay.oy + 3.0 * lay.line_h + 14.0
+  fbll_assert(below_y < f.st.room_y + lay.room_h - 2.0, "below_y must stay inside field box")
+  let xs = [lay.ox + 5.0, lay.ox + 60.0, lay.ox + 240.0]
+  let names = ["left", "mid", "right"]
+  for i in 0..<xs.length() {
+    f.pick(0, 0)
+    fbll_single_click(t, xs[i], below_y)
+    fbll_assert(f.selection() == (end, end), "\{names[i]} click below trailing newline expected (\{end}, \{end}), got (\{f.selection().0}, \{f.selection().1})")
+  }
+  t.dispose()
+}
+
+test "field_below_last_line 04: mouse drag, Shift+click, and double-click drag below last line extend to end" {
+  let text = "Hello world."
+  let end = utf16::len(text)
+  let (f, t, _) = fbll_make_field(text, 4, 5)
+  let lay = fbll_layout(f, "drag select")
+  let left_x = lay.ox + 4.0
+  let line_y = lay.oy + 0.5 * lay.line_h
+  let below_y = lay.oy + lay.line_h + 24.0
+  // Mouse drag straight down from near start to left blank area below last line.
+  t.press_at(left_x, line_y)
+  let drag_start = f.selection().0
+  fbll_assert(drag_start < end, "drag start should be before end, got \{drag_start}")
+  t.move_to(left_x, below_y)
+  t.release(left_x, below_y)
+  fbll_assert(f.selection() == (drag_start, end), "mouse drag below last line expected (\{drag_start}, \{end}), got (\{f.selection().0}, \{f.selection().1})")
+  // Shift+click at left blank area below last line.
+  f.pick(2, 2)
+  t.hold_mods(mod_shift_key)
+  fbll_single_click(t, left_x, below_y)
+  t.hold_mods(0)
+  fbll_assert(f.selection() == (2, end), "Shift+click below last line expected (2, \{end}), got (\{f.selection().0}, \{f.selection().1})")
+  // Double-click first word then drag down to left blank area below last line (`widen_to`).
+  let word_x = lay.ox + 12.0
+  fbll_single_click(t, word_x, line_y)
+  t.press_at(word_x, line_y)
+  fbll_assert(f.selection() == (0, 5), "double-click should pick Hello (0, 5), got (\{f.selection().0}, \{f.selection().1})")
+  t.move_to(left_x, below_y)
+  t.release(left_x, below_y)
+  fbll_assert(f.selection() == (0, end), "double-click drag below last line expected (0, \{end}), got (\{f.selection().0}, \{f.selection().1})")
+  t.dispose()
+}
+
+test "field_below_last_line 05: unfocused cache-hit path syncs wrap and lands at end" {
+  let text = "Hello world."
+  let end = utf16::len(text)
+  // Part A: natural unfocused cache-hit click after integer pixel shift.
+  let shift_h = signals::signal(8.0)
+  let (f, t, id) = fbll_make_field(text, 4, 5, shift_h=shift_h)
+  let cached_1 = match tree_fields.get(id) {
+    Some(tf) => tf.paint_cache is Some(_)
+    Option::None => false
+  }
+  fbll_assert(cached_1, "unfocused multi-line field should populate paint_cache on frame 1")
+  fbll_assert(f.st.wrap, "wrap should be true after frame 1 layout")
+  shift_h.set(18.0)
+  t.draw()
+  let cached_2 = match tree_fields.get(id) {
+    Some(tf) => tf.paint_cache is Some(_)
+    Option::None => false
+  }
+  fbll_assert(cached_2, "integer shift should stay on paint_cache hit")
+  let lay = fbll_layout(f, "cache hit natural")
+  fbll_single_click(t, lay.ox + 5.0, lay.oy + lay.line_h + 18.0)
+  fbll_assert(f.selection() == (end, end), "cache-hit click below last line expected (\{end}, \{end}), got (\{f.selection().0}, \{f.selection().1})")
+  t.dispose()
+
+  // Part B: force stale st.wrap = false before a cache-hit repaint so missing `st.wrap = c.wrap` fails.
+  let shift_h2 = signals::signal(8.0)
+  let (f2, t2, id2) = fbll_make_field(text, 4, 5, shift_h=shift_h2)
+  let cached_b1 = match tree_fields.get(id2) {
+    Some(tf) => tf.paint_cache is Some(_)
+    Option::None => false
+  }
+  fbll_assert(cached_b1, "part B should populate paint_cache on frame 1")
+  f2.st.wrap = false
+  shift_h2.set(18.0)
+  t2.draw()
+  let cached_b2 = match tree_fields.get(id2) {
+    Some(tf) => tf.paint_cache is Some(_)
+    Option::None => false
+  }
+  fbll_assert(cached_b2, "part B integer shift should hit paint_cache")
+  fbll_assert(f2.st.wrap, "cache-hit branch must restore st.wrap = c.wrap")
+  let lay2 = fbll_layout(f2, "cache hit stale wrap")
+  fbll_single_click(t2, lay2.ox + 5.0, lay2.oy + lay2.line_h + 18.0)
+  fbll_assert(f2.selection() == (end, end), "cache-hit click with restored wrap expected (\{end}, \{end}), got (\{f2.selection().0}, \{f2.selection().1})")
+  t2.dispose()
+}
+
+test "field_below_last_line 06: single-line field vertical blank area still projects by x" {
+  let text = "Hello world."
+  let end = utf16::len(text)
+  // Tree field with explicit height larger than line height.
+  let (f, t, _) = fbll_make_field(text, 1, 1, explicit_h=90.0)
+  let lay = fbll_layout(f, "single-line tree field")
+  fbll_assert(!f.st.wrap, "single-line field must keep wrap == false")
+  fbll_assert(lay.room_h >= 60.0, "single-line field must have vertical blank room, got \{lay.room_h}")
+  let mid_x = lay.ox + lay.last_w * 0.5
+  let left_x = lay.ox + 5.0
+  let below_y = lay.oy + lay.line_h + 18.0
+  fbll_single_click(t, mid_x, lay.oy + 0.5 * lay.line_h)
+  let want_mid = f.selection()
+  fbll_assert(want_mid.0 == want_mid.1 && want_mid.0 > 0 && want_mid.0 < end, "on-line mid click expected interior offset, got (\{want_mid.0}, \{want_mid.1})")
+  f.pick(0, 0)
+  fbll_single_click(t, mid_x, below_y)
+  fbll_assert(f.selection() == want_mid, "single-line mid click below text must keep x projection (\{want_mid.0}, \{want_mid.1}), got (\{f.selection().0}, \{f.selection().1})")
+  f.pick(end, end)
+  fbll_single_click(t, left_x, below_y)
+  fbll_assert(f.selection().0 < end && f.selection().0 == f.selection().1, "single-line left click below text must not jump to end, got (\{f.selection().0}, \{f.selection().1})")
+  t.dispose()
+
+  // Legacy editor with plain=false (bottom padding below single line).
+  let f2 = Field::new(text=text)
+  let t2 = Tester::new(
+    fn(c : Ctx) { c.editor("single", field=f2, max_lines=1, font_size=15.0, line=22.0) |> ignore },
+    w=300.0,
+    h=160.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t2.frame(ms=16.0)
+  let lay2 = fbll_layout(f2, "single-line legacy editor")
+  fbll_assert(!f2.st.wrap, "legacy single-line editor must keep wrap == false")
+  let mid_x2 = lay2.ox + lay2.last_w * 0.5
+  let below_y2 = lay2.oy + lay2.line_h + 4.0
+  fbll_single_click(t2, mid_x2, lay2.oy + 0.5 * lay2.line_h)
+  let want_mid2 = f2.selection()
+  fbll_assert(want_mid2.0 > 0 && want_mid2.0 < end, "legacy on-line mid click expected interior offset, got (\{want_mid2.0}, \{want_mid2.1})")
+  f2.pick(0, 0)
+  fbll_single_click(t2, mid_x2, below_y2)
+  fbll_assert(f2.selection() == want_mid2, "legacy single-line bottom-padding click must keep x projection (\{want_mid2.0}, \{want_mid2.1}), got (\{f2.selection().0}, \{f2.selection().1})")
+  t2.dispose()
+}
+
+test "field_below_last_line 07: Field::pick_at below last line lands at end" {
+  let text = "Hello world."
+  let end = utf16::len(text)
+  let (ref_f, ref_t, _) = fbll_make_field(text, 4, 5)
+  let lay = fbll_layout(ref_f, "pick_at ref")
+  ref_t.dispose()
+
+  let f = Field::new(text=text)
+  let shown = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(view::Live::Is(Some(300.0)))
+        b.show(fn() { shown.get() }, fn(s : view::View) {
+          field(s, f, min_lines=4, max_lines=5, font_size=15.0, line=22.0, label="PickBelow") |> ignore
+        })
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=320.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t.frame(ms=16.0)
+  shown.set(true)
+  f.pick(0, 0)
+  f.focus()
+  f.pick_at(lay.ox + 5.0, lay.oy + lay.line_h + 18.0)
+  t.draw()
+  fbll_assert(f.selection() == (end, end), "pick_at below last line expected (\{end}, \{end}), got (\{f.selection().0}, \{f.selection().1})")
+  t.dispose()
+}
+
+test "field_below_last_line 08: touch caret teardrop handle dragged below last line projects by x" {
+  let f = Field::new(text="hello\nworld")
+  let t = Tester::new(fn(_c) { }, w=390.0, h=400.0, platform=2, pointing=Pointing::Finger, native=Pointing::Finger)
+  set_view_app(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      b.over(.Is(true)).offset(.Is((20.0, 260.0))).width(.Is(Some(300.0)))
+      let _ = field(b, f, label="field", font_size=17.0, max_lines=4)
+    })
+  })
+  t.draw()
+  t.tap(40.0, 270.0)
+  t.draw()
+  let st = f.st
+  fbll_assert(st.handle_on, "caret handle raised on tap")
+  let (hx, hy) = (st.handle_x + 6.0, st.handle_y + handle_r + 6.0)
+  t.press_at(hx, hy)
+  t.draw()
+  // Drag below the left of the last line: must project by x to line 1 start (6), not jump to end (11).
+  t.move_to(2.0, hy + 60.0)
+  t.draw()
+  fbll_assert(f.selection() == (6, 6), "touch caret handle dragged below last line left expected (6, 6), got (\{f.selection().0}, \{f.selection().1})")
+  t.release(2.0, hy + 60.0)
+  t.dispose()
+}
+
+test "field_below_last_line 09: vertically scrolled multi-line field click below last line lands at end" {
+  let text = "L0\nL1\nL2\nL3\nL4"
+  let end = utf16::len(text)
+  let line4_start = 12
+  let f = Field::new(text=text)
+  let t = Tester::new(
+    fn(c : Ctx) { c.editor("scrolled", field=f, min_lines=3, max_lines=3, font_size=15.0, line=22.0) |> ignore },
+    w=300.0,
+    h=200.0,
+    platform=0,
+    pointing=Pointing::Mouse,
+  )
+  t.frame(ms=16.0)
+  f.focus()
+  f.pick(line4_start, line4_start)
+  t.frame(ms=16.0)
+  let lay = fbll_layout(f, "scrolled multi-line")
+  fbll_assert(f.st.wrap, "scrolled multi-line editor must set wrap == true")
+  fbll_assert(f.st.scroll > 0.0, "scrolled multi-line editor must have scroll > 0, got \{f.st.scroll}")
+  let bottom_y = lay.oy + lay.lines.to_double() * lay.line_h
+  fbll_single_click(t, lay.ox + 2.0, bottom_y + 4.0)
+  fbll_assert(f.st.scroll > 0.0, "field must remain scrolled after clicking below last line")
+  fbll_assert(f.selection() == (end, end), "scrolled click below last line expected (\{end}, \{end}), got (\{f.selection().0}, \{f.selection().1})")
+  t.dispose()
+}

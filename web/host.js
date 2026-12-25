@@ -12730,8 +12730,8 @@ void main() {
           glLayerDropFlip(L);
           if (L.fb) gl.deleteFramebuffer(L.fb);
           if (L.tex) gl.deleteTexture(L.tex);
-          slotsForget(LAYER_TEX + targetLayerId);
-          slotsInvalidateLayer(LAYER_TEX + targetLayerId);
+          if (winsOpen) invalidatePopupImage(LAYER_TEX + targetLayerId);
+          else slotsInvalidateLayer(LAYER_TEX + targetLayerId);
         }
         L = { tex, fb, w: physW, h: physH, isF16: wantF16, mipmaps, mips: levels, f16Oom: false, topDown: false };
         layers.set(targetLayerId, L);
@@ -12904,8 +12904,8 @@ void main() {
     if (!ok) return 0;
     L.topDown = true;
     L.gamutP3 = undefined;
-    slotsForget(LAYER_TEX + targetLayerId);
-    slotsInvalidateLayer(LAYER_TEX + targetLayerId);
+    if (winsOpen) invalidatePopupImage(LAYER_TEX + targetLayerId);
+    else slotsInvalidateLayer(LAYER_TEX + targetLayerId);
     cvOk = false;
     return 1;
   }
@@ -13027,7 +13027,7 @@ void main() {
     }
     return activeBackendKind === 'pending' ? -1 : glGpu3dPipelineStatus(id | 0);
   }) ?? -1;
-  // Of the last pass: none (0) for one that only waits for its pipelines, else what refuses it is `invalid` (2).
+  // Of the last pass: none (0) where it ran, `waits` (4) for one that only waits for its pipelines, else `invalid` (2).
   let gpu3dLastErr = 0;
   H.gpu3dLastError = () => gpu3dLastErr;
   H.gpu3dPassRun = (targetLayerId, physW, physH, targetFlags, passBytes) => {
@@ -13039,7 +13039,7 @@ void main() {
       if (activeBackendKind === 'pending') return 0;
       return glGpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes);
     });
-    gpu3dLastErr = ran ? 0 : 2;
+    gpu3dLastErr = ran === GPU3D_PASS_WAITS ? 4 : ran ? 0 : 2;
     return ran && ran !== GPU3D_PASS_WAITS ? 1 : 0;
   };
   // What WebGPU finds wrong after the call that asked for it has answered (WebGL2 says it in the call). A resource's:

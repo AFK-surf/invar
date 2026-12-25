@@ -1333,6 +1333,7 @@ static void configure_webview_core(View *v) {
 
 static std::string kept_hex(const std::string &partition);
 static bool kept_made(const std::string &hex, ICoreWebView2 *web, DWORD *pid);
+static void win_kept_anchor_close(const std::string &hex, const std::string &next);
 static bool kept_late(View *v);
 static void kept_say_late(View *v);
 static void kept_proc_ended(const std::string &hex, DWORD pid);
@@ -1365,6 +1366,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
       if (kept_late(v)) kept_say_late(v);
       return;
     }
+    win_kept_anchor_close(kept_hex(v->partition), "");  // (its cookies are this one's now)
   }
   cc->put_RootVisualTarget(v->content.Get());
   // (made with the first window as its own: its window the one it is in, if another; keep hidden_parent_hwnd until

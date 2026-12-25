@@ -2,6 +2,7 @@
 
 import "hostapi"
 import "paint"
+import "signals"
 import "view"
 
 test "FakeHost::shape uses 0.5*size for proportional Latin, 0.6*size for mono, and 1.0*size for CJK" {
@@ -338,5 +339,66 @@ test "analytic arc bounds include only crossed axes across a turn boundary" {
     }
   }
   debug_assert(count == 1, "one major arc")
+  t.dispose()
+}
+
+/// The lines' instances of the last frame: how many pieces (kind 10), whether quads (kind 18), how many strokes (kind 11).
+fn line_kinds(t : Tester) -> String {
+  let c = t.scene()
+  let mut pieces = 0
+  let mut quads = false
+  let mut strokes = 0
+  for i in 0..<c.ninst {
+    let kind = c.inst[i * inst_size + 5]
+    if kind == 10.0f { pieces = pieces + 1 }
+    if kind == 18.0f { quads = true }
+    if kind == 11.0f { strokes = strokes + 1 }
+  }
+  "\{pieces} pieces, \{if quads { "quads, " } else { "" }}\{strokes} strokes"
+}
+
+test "View::lines: pieces while a line hides what is under it, quads side by side while it does not, pieces again after" {
+  let bend = [(5.0, 10.0), (45.0, 10.0), (45.0, 40.0)]
+  let alpha = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(h : view::View) {
+      h.alpha(alpha)
+      h.box(fn(v : view::View) { v.size(60.0, 60.0).lines([paint::line(bend, width=3.0, color=0x224466FFL)]) |> ignore })
+    })
+  }, w=100.0, h=100.0)
+  let made = t.drawn_instances()
+  debug_assert(line_kinds(t) == "2 pieces, 0 strokes", "two pieces: \{line_kinds(t)}")
+  // (drawn still for long enough to be recorded, then faded)
+  for _ in 0..<30 { t.frame() }
+  alpha.set(0.5)
+  t.frame()
+  debug_assert(line_kinds(t) == "0 pieces, quads, 0 strokes", "faded, quads: \{line_kinds(t)}")
+  for _ in 0..<30 { t.frame() }
+  debug_assert(line_kinds(t) == "0 pieces, quads, 0 strokes", "still faded, quads: \{line_kinds(t)}")
+  alpha.set(1.0)
+  t.frame()
+  debug_assert(t.drawn_instances() == made, "whole again, drawn as at first")
+  t.dispose()
+}
+
+test "View::lines: a translucent line of one piece stays a piece, one of several is cut into quads, or a single stroke where it cannot be" {
+  let color = 0x22446633L
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) { v.size(60.0, 60.0).lines([
+      paint::line([(5.0, 10.0), (45.0, 10.0)], width=3.0, color=color),
+      paint::line([(5.0, 20.0), (45.0, 20.0), (45.0, 40.0)], width=3.0, color=color, upto=0.5),
+      // (over itself)
+      paint::line([(5.0, 45.0), (45.0, 45.0), (25.0, 55.0), (25.0, 42.0)], width=3.0, color=color, upto=0.99),
+    ]) |> ignore })
+  }, w=100.0, h=100.0)
+  debug_assert(line_kinds(t) == "1 pieces, quads, 1 strokes", "one piece, quads, one stroke: \{line_kinds(t)}")
+  let c = t.scene()
+  let mut right = 0.0f
+  for i in 0..<c.ninst {
+    let at = i * inst_size
+    if c.inst[at + 5] == 18.0f && c.inst[at + 1] < 40.0f { right = if c.inst[at] + c.inst[at + 2] > right { c.inst[at] + c.inst[at + 2] } else { right } }
+  }
+  // (30 of its 60 pt, half its width and the pixel around a quad)
+  debug_assert(right > 36.0f && right < 38.5f, "the line ends as far as it is drawn: \{right}")
   t.dispose()
 }

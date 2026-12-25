@@ -1920,7 +1920,9 @@ fn encode_gpu3d_pass(
 /// too; a read back finds just that). It is drawn as a frame begins, after `on_before_frame`. Whatever comes after it and
 /// needs it waits with it, accepted the same: what samples the target, draws there, or writes what the pass is still to
 /// read, be it this, a `CustomShader`, a mesh batch, an upload or `Gpu3dBuffer::update`. So all of it ends as if nothing
-/// had waited, and everything a draw uses may be released right after the call. (Not so a display capture or an imported
+/// had waited, and everything a draw uses may be released right after the call. A pass waits the same way for a pipeline
+/// that is `Ready` where the host has to compile it once more, for a depth or 32-bit float texture it samples as a color
+/// (WebGPU). (Not so a display capture or an imported
 /// texture: it is in the target as soon as it comes, in the place of what was to be drawn there. What was drawn there after
 /// the import was asked for still comes over it.)
 ///
@@ -2020,23 +2022,29 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
   let lid = self.lid
   let px = if self.f16 { 8 } else { 4 }
   let attached = gpu_attached_bytes(pw, ph, px, pass.has_depth, pass.sample_count, caps.depth_resolve_4x)
+  let pending = !gpu3d_pending.v.is_empty() && collections::arr_iter(pass.draws).any(fn(d) {
+    d.pipeline.state.untracked() == Some(Gpu3dPipelineStatus::Pending)
+  })
+  let mut told = false
+  if !pending && gpu_owed.v.is_empty() {
+    if self.run_3d(lid, pw, ph, flags, blob, has_draw, attached) {
+      return true
+    }
+    if gpu3d_err_state.v is Some(_) {
+      return false
+    }
+    told = true
+  }
   // (each once, however many draws use it)
   let pipes : Array[(Gpu3dPipeline, Int)] = []
-  if !gpu3d_pending.v.is_empty() {
-    for d in pass.draws {
-      let id = d.pipeline.rid
-      if d.pipeline.state.untracked() == Some(Gpu3dPipelineStatus::Pending) && !collections::arr_iter(pipes).any(fn(q) { q.1 == id }) {
-        pipes.push((d.pipeline, id))
-      }
-    }
-  }
-  if pipes.is_empty() && gpu_owed.v.is_empty() {
-    return self.run_3d(lid, pw, ph, flags, blob, has_draw, attached, false)
-  }
   let reads : Array[Int] = []
   let uses : Array[(Gpu3dResKind, Int)] = []
   for d in pass.draws {
-    uses.push((Gpu3dResKind::Pipeline, d.pipeline.rid))
+    let id = d.pipeline.rid
+    if !collections::arr_iter(pipes).any(fn(q) { q.1 == id }) {
+      pipes.push((d.pipeline, id))
+    }
+    uses.push((Gpu3dResKind::Pipeline, id))
     for b in d.vertex_buffers {
       reads.push(-b.rid)
     }
@@ -2053,7 +2061,7 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
       uses.push((Gpu3dResKind::Sampler, t.3.rid))
     }
   }
-  gpu_draw_or_owe(GpuOwedDraw::{
+  let owed = GpuOwedDraw::{
     target: Some(self),
     lid,
     whole: pass.clear_color is Some(_),
@@ -2064,12 +2072,15 @@ pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool 
     size: blob.length().to_int64(),
     makes: gpu_picture_bytes(pw, ph, px, self.mipmaps) + attached,
     n: 0,
-    draw: fn() { self.run_3d(lid, pw, ph, flags, blob, has_draw, attached, !pipes.is_empty()) },
-  })
+    told,
+    draw: fn() { self.run_3d(lid, pw, ph, flags, blob, has_draw, attached) },
+  }
+  // (what the host just said is not asked again)
+  if told { gpu_owe([], owed) } else { gpu_draw_or_owe(owed) }
 }
 
-/// `waits`: one of its pipelines may still be compiling. `false` with no error: it is, and the host has nothing else
-/// against the pass.
+/// `false` with no error: the host has nothing against the pass but a pipeline that is still compiled
+/// (`hostapi::gpu3d_err_waits`).
 fn ShaderTarget::run_3d(
   self : ShaderTarget,
   lid : Int,
@@ -2079,10 +2090,9 @@ fn ShaderTarget::run_3d(
   blob : Bytes,
   has_draw : Bool,
   attached : Int64,
-  waits : Bool,
 ) -> Bool {
   if !hostapi::gpu3d_pass_run(lid, pw, ph, flags, blob) {
-    if !waits || hostapi::gpu3d_last_error() != hostapi::gpu3d_err_none {
+    if hostapi::gpu3d_last_error() != hostapi::gpu3d_err_waits {
       gpu3d_record_host_error()
     }
     return false

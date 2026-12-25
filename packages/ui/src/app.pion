@@ -4084,7 +4084,8 @@ fn handle_move(c : Ctx, x : Double, y : Double, t : Double) -> Unit {
     match st.tl {
       Some(tl) => {
         let tip = y - c.handle_dy
-        st.caret_to_point(tl, x, tip - tl.line_h / 2.0)
+        // Touch caret handle stays below the last line while sliding left/right; keep projecting by x there.
+        st.caret_to_point(tl, x, tip - tl.line_h / 2.0, below_to_end=false)
         st.anchor = st.caret
         st.blink0 = t
         h_request_frame()

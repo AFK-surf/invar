@@ -104,10 +104,14 @@ static bool apply_one_cookie_to_cm(ICoreWebView2CookieManager *cm, const MbWinCo
 static bool win_cookie_commit_pending_to_cm(bool persistent, const std::string &partition,
                                             bool is_new_ephemeral_profile, ICoreWebView2CookieManager *cm,
                                             std::string &err_out,
-                                            const std::set<std::wstring> *skip_keys = NULL) {
+                                            const std::set<std::wstring> *skip_keys = NULL, bool *session = NULL) {
   return win_cookie_store.commit_into(
       persistent, partition, is_new_ephemeral_profile,
-      [cm](const MbWinCookie &c, std::string &cerr) { return apply_one_cookie_to_cm(cm, c, cerr); }, err_out,
+      [cm, session](const MbWinCookie &c, std::string &cerr) {
+        bool ok = apply_one_cookie_to_cm(cm, c, cerr);
+        if (ok && session && !(c.expires > 0)) *session = true;
+        return ok;
+      }, err_out,
       skip_keys);
 }
 
@@ -484,7 +488,6 @@ struct WinCookieJob {
   unsigned req_gen = 0;
   std::string hex;
   bool held_kept_op = false;
-  bool handoff_retried = false;
   bool opened_new_ephemeral_profile = false;
   bool finished = false;
   // Its browser process: `web` watched while it is asked of (win_cookie_watch), `run` counted up as it is asked over
@@ -497,6 +500,7 @@ struct WinCookieJob {
   HWND temp_hwnd = NULL;
   DWORD browser_pid = 0;  // the browser process asked
   ComPtr<ICoreWebView2Controller> temp_ctrl;
+  bool session = false;  // `temp_ctrl`'s browser process has cookies kept nowhere else (WinKeptAnchor)
   std::vector<WinCookieSetItem> items;
 
   bool is_dropped() const {
@@ -693,6 +697,95 @@ static void win_cookie_unwatch(WinCookieJob *job) {
   job->devtools = nullptr;
 }
 
+// The web view a cookie job opened of a kept partition with no view open, held on to once it is done. An app asks its next
+// thing as it is told of the last, when nothing is queued yet: closed after each, the browser process ended between them,
+// and the cookies of a session, which are in no file, were gone with it though told as written. So it is the next job's, for
+// win_kept_idle_ms; with such cookies in it for win_kept_session_ms, each job beginning it anew, or till a view of the
+// partition is there to have them (made): then they last as long as the partition's last view, as in any browser. (Not
+// without end: an app that wrote them may never open the view, and has no word to say so.)
+struct WinKeptAnchor {
+  ComPtr<ICoreWebView2Controller> ctrl;
+  ComPtr<ICoreWebView2> web;
+  EventRegistrationToken failed{};
+  HWND hwnd = NULL;
+  DWORD pid = 0;
+  bool session = false;
+  UINT_PTR timer = 0;  // its end
+};
+static UINT win_kept_idle_ms = 10000, win_kept_session_ms = 60000;  // (a test's own)
+static std::map<std::string, WinKeptAnchor> &win_kept_anchors = *new std::map<std::string, WinKeptAnchor>();  // by hash
+
+static WinKeptAnchor win_kept_anchor_out(const std::string &hex) {
+  auto it = win_kept_anchors.find(hex);
+  WinKeptAnchor a = std::move(it->second);
+  win_kept_anchors.erase(it);
+  if (a.timer) KillTimer(NULL, a.timer);
+  if (win_cookie_cm_of(a.web.Get())) a.web->remove_ProcessFailed(a.failed);
+  a.web.Reset();
+  return a;
+}
+
+// Closed, where there is one: a view of the partition is there, it is dropped, or its browser process ended. `next`: the
+// queue of cookie jobs that goes on then.
+static void win_kept_anchor_close(const std::string &hex, const std::string &next) {
+  if (!win_kept_anchors.count(hex)) return;
+  WinKeptAnchor a = win_kept_anchor_out(hex);
+  WinCookieDeferredClose *d = new WinCookieDeferredClose();
+  d->ctrl = std::move(a.ctrl);
+  d->hwnd = a.hwnd;
+  d->hex = hex;
+  d->held_kept_op = true;
+  d->next_qkey = next;
+  win_cookie_post_deferred_close(d);
+}
+
+static VOID CALLBACK win_kept_idle_proc(HWND, UINT, UINT_PTR id, DWORD) {
+  KillTimer(NULL, id);
+  for (auto &kv : win_kept_anchors) {
+    if (kv.second.timer != id) continue;
+    kv.second.timer = 0;
+    win_kept_anchor_close(std::string(kv.first), "");
+    return;
+  }
+}
+
+// `job`'s web view held on to; not one that has no use (a view of the partition open, it dropped, or its browser gone).
+static bool win_kept_anchor_put(const std::shared_ptr<WinCookieJob> &job) {
+  if (!job->want_persistent || !job->temp_ctrl || !job->held_kept_op || job->is_dropped() ||
+      win_kept_anchors.count(job->hex) || win_cookie_find_live_view(job->partition, true, job->req_gen))
+    return false;
+  ComPtr<ICoreWebView2> web;
+  if (FAILED(job->temp_ctrl->get_CoreWebView2(&web)) || !win_cookie_cm_of(web.Get())) return false;
+  UINT_PTR timer = SetTimer(NULL, 0, job->session ? win_kept_session_ms : win_kept_idle_ms, win_kept_idle_proc);
+  if (!timer) return false;
+  std::string hex = job->hex;
+  DWORD pid = job->browser_pid;
+  WinKeptAnchor &a = win_kept_anchors[hex];
+  web->add_ProcessFailed(
+      Callback<ICoreWebView2ProcessFailedEventHandler>(
+          [hex, pid](ICoreWebView2 *, ICoreWebView2ProcessFailedEventArgs *e) -> HRESULT {
+            COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+            e->get_ProcessFailedKind(&kind);
+            auto it = win_kept_anchors.find(hex);
+            if (kind != COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED || it == win_kept_anchors.end() ||
+                it->second.pid != pid)
+              return S_OK;
+            win_kept_anchor_close(std::string(hex), "");
+            kept_proc_ended(std::string(hex), pid);
+            return S_OK;
+          }).Get(),
+      &a.failed);
+  a.web = std::move(web);
+  a.ctrl = std::move(job->temp_ctrl);
+  a.hwnd = job->temp_hwnd;
+  a.pid = pid;
+  a.session = job->session;
+  a.timer = timer;
+  job->temp_hwnd = NULL;
+  job->held_kept_op = false;
+  return true;
+}
+
 static void win_cookie_finish_msg(const std::shared_ptr<WinCookieJob> &job, const std::string &msg,
                                   bool reuse_temp = false) {
   if (job->finished) return;
@@ -700,7 +793,6 @@ static void win_cookie_finish_msg(const std::shared_ptr<WinCookieJob> &job, cons
   win_cookie_unwatch(job.get());
   mb_post("system", msg.data(), msg.size(), NULL, 0);
   std::string next_q;
-  std::shared_ptr<WinCookieJob> next_job;
   if (!job->qkey.empty()) {
     auto qit = win_cookie_queues.find(job->qkey);
     if (qit != win_cookie_queues.end()) {
@@ -711,23 +803,11 @@ static void win_cookie_finish_msg(const std::shared_ptr<WinCookieJob> &job, cons
         win_cookie_queues.erase(qit);
       } else {
         next_q = job->qkey;
-        next_job = qit->second.front();
       }
     }
   }
-  // When another queued op on the same persistent partition is immediately ready behind a healthy
-  // headless persistent controller, transfer ownership of that controller directly to the next job
-  // instead of closing the last controller and immediately respawning a new one (which races Edge
-  // WebView2 browser-process shutdown and SQLite cookie store teardown/reload).
-  if (reuse_temp && job->want_persistent && job->temp_ctrl && next_job && !next_job->temp_ctrl &&
-      !next_job->is_dropped() && !kept_being_deleted(next_job->partition)) {
-    next_job->temp_ctrl = std::move(job->temp_ctrl);
-    next_job->temp_hwnd = job->temp_hwnd;
-    job->temp_hwnd = NULL;
-    next_job->hex = job->hex;
-    next_job->held_kept_op = job->held_kept_op;
-    job->held_kept_op = false;
-    win_cookie_schedule_pump(next_q);
+  if ((reuse_temp || job->session) && win_kept_anchor_put(job)) {
+    if (!next_q.empty()) win_cookie_schedule_pump(next_q);
     return;
   }
   if (job->temp_ctrl || job->temp_hwnd || job->held_kept_op) {
@@ -967,8 +1047,15 @@ static void win_cookie_read_back(const std::shared_ptr<WinCookieJob> &job, ComPt
         it.error = verr;
       }
     }
+    for (const auto &it : job->items) job->session = job->session || (it.status == 0 && !(it.cookie.expires > 0));
     win_cookie_finish_msg(job, win_cookie_build_set_json(*job, true, ""), true);
   }, only);
+}
+
+static bool win_cookie_any_session(const std::vector<WinCookieObserved> &recs) {
+  for (const auto &rec : recs)
+    if (rec.is_session) return true;
+  return false;
 }
 
 // Which of a deletion's cookies the store has, or false, the job ended: without DevTools' word their partition keys are
@@ -998,6 +1085,7 @@ static void win_cookie_deleted_read(const std::shared_ptr<WinCookieJob> &job, Co
     }
     for (auto &it : job->items)
       if (keys.count(it.slot_key)) it.status = 2;
+    job->session = win_cookie_any_session(recs);
     win_cookie_finish_msg(job, win_cookie_build_delete_json(*job, true, ""), true);
   });
 }
@@ -1122,6 +1210,7 @@ static void win_cookie_tell_for_url(const std::shared_ptr<WinCookieJob> &job,
 }
 
 static void win_cookie_tell_all(const std::shared_ptr<WinCookieJob> &job, const std::vector<WinCookieObserved> &recs) {
+  job->session = win_cookie_any_session(recs);
   std::string o = "{\"browser_cookies_get\":{\"id\":" + std::to_string(job->req_id) +
                   ",\"ok\":true,\"error\":\"\",\"cookies\":[";
   for (size_t i = 0; i < recs.size(); i++) {
@@ -1158,6 +1247,7 @@ static void win_cookie_browser_ended(const std::shared_ptr<WinCookieJob> &job) {
   if (job->finished) return;
   if (job->want_persistent) kept_proc_ended(kept_hex(job->partition), job->browser_pid);
   job->run++;
+  job->session = false;
   if (job->is_set || job->is_delete || job->lost) {
     bool again = job->lost;
     job->lost = false;
@@ -1217,7 +1307,7 @@ static void win_cookie_run_on_cm(const std::shared_ptr<WinCookieJob> &job, ComPt
   // fresh empty InPrivate profile) via the single shared commit_into() helper; fail closed on error.
   std::string ferr;
   if (!win_cookie_commit_pending_to_cm(job->want_persistent, job->partition, job->opened_new_ephemeral_profile,
-                                       cm.Get(), ferr)) {
+                                       cm.Get(), ferr, NULL, &job->session)) {
     win_cookie_finish_err(job, ferr);
     return;
   }
@@ -1525,35 +1615,31 @@ static void win_cookie_start_job(const std::shared_ptr<WinCookieJob> &job) {
     return;
   }
   if (job->want_persistent) {
-    if (job->temp_ctrl) {
-      ComPtr<ICoreWebView2> web;
-      ComPtr<ICoreWebView2CookieManager> cm;
-      if (SUCCEEDED(job->temp_ctrl->get_CoreWebView2(&web))) cm = win_cookie_cm_of(web.Get());
-      if (!cm) {
-        if (!job->handoff_retried) {
-          job->handoff_retried = true;
-          WinCookieDeferredClose *d = new WinCookieDeferredClose();
-          d->ctrl = std::move(job->temp_ctrl);
-          d->hwnd = job->temp_hwnd;
-          job->temp_hwnd = NULL;
-          d->hex = job->hex;
-          d->held_kept_op = job->held_kept_op;
-          job->held_kept_op = false;
-          d->next_qkey = job->qkey;
-          win_cookie_post_deferred_close(d);
-          return;
-        }
-        win_cookie_finish_err(job, "WebView2 CookieManager unavailable");
-        return;
-      }
-      win_cookie_run_on_cm(job, cm, web.Get());
-      return;
-    }
     std::string phex = kept_hex(job->partition);
     ComPtr<ICoreWebView2> live;
     if (auto cm = win_cookie_live_cm(job->partition, true, job->req_gen, &live)) {
       win_cookie_wake(phex);
       win_cookie_run_on_cm(job, cm, live.Get());
+      return;
+    }
+    auto held = win_kept_anchors.find(phex);
+    if (held != win_kept_anchors.end()) {
+      if (kept_left(phex) != KEPT_FREE || !kept_runs(held->second.pid)) {
+        job->lost = true;
+        win_kept_anchor_close(phex, job->qkey);  // (started again after it)
+        return;
+      }
+      WinKeptAnchor a = win_kept_anchor_out(phex);
+      job->temp_ctrl = std::move(a.ctrl);
+      job->temp_hwnd = a.hwnd;
+      job->hex = phex;
+      job->held_kept_op = true;
+      job->session = a.session;
+      ComPtr<ICoreWebView2> web;
+      ComPtr<ICoreWebView2CookieManager> cm;
+      if (SUCCEEDED(job->temp_ctrl->get_CoreWebView2(&web))) cm = win_cookie_cm_of(web.Get());
+      if (cm) win_cookie_run_on_cm(job, cm, web.Get());
+      else win_cookie_close_temp(job);
       return;
     }
     if (job->web && !kept_runs(job->browser_pid)) {  // (asked already, of a browser process that has ended since)

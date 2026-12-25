@@ -31,8 +31,10 @@ struct GpuOwedDraw {
   reads : Array[Int]
   // what else it uses of what an app can release
   uses : Array[(Gpu3dResKind, Int)]
-  // the pipelines it draws with that were compiling, each with its id
+  // the pipelines it draws with, each with its id
   pipes : Array[(Gpu3dPipeline, Int)]
+  // the host refused it for one of them, maybe one that is ready but for this pass: how far they are is the host's to say
+  mut told : Bool
   // the bytes copied to draw it later: its pixels, meshes, pass
   size : Int64
   // the bytes of the layer it writes, once it is drawn
@@ -128,6 +130,7 @@ fn gpu_owed_update(id : Int, offset : Int, data : Bytes) -> Bool {
     reads: [],
     uses: [],
     pipes: [],
+    told: false,
     size: bytes.length().to_int64(),
     makes: 0L,
     n: 0,
@@ -158,7 +161,10 @@ fn gpu_draw_or_owe(d : GpuOwedDraw) -> Bool {
     }
     match gpu3d_err_state.v {
       // (only its pipelines are not done)
-      None => gpu_owe(left, d)
+      None => {
+        d.told = true
+        gpu_owe(left, d)
+      }
       Some(_) => false
     }
   })
@@ -359,11 +365,13 @@ fn gpu_owed_free(ends : Array[(Gpu3dResKind, Int)], left : Array[GpuOwedDraw]) -
   }
 }
 
-/// How far a pipeline is that the app may have released since.
-fn gpu_owed_pipe_status(p : Gpu3dPipeline, id : Int) -> Option[Gpu3dPipelineStatus] {
-  if p.alive {
-    p.state.untracked()
-  } else if gpu_owed_holds(Gpu3dResKind::Pipeline, id) {
+/// How far a pipeline is that the app may have released since. `told`: for a pass refused for its pipelines, which one
+/// that is ready may still have to be compiled for.
+fn gpu_owed_pipe_status(p : Gpu3dPipeline, id : Int, told : Bool) -> Option[Gpu3dPipelineStatus] {
+  let known = p.state.untracked()
+  if p.alive && !(told && known == Some(Gpu3dPipelineStatus::Ready)) {
+    known
+  } else if p.alive || gpu_owed_holds(Gpu3dResKind::Pipeline, id) {
     Some(gpu3d_ids_status([id]))
   } else {
     None
@@ -396,7 +404,8 @@ fn gpu_owed_draw() -> Unit {
     let left : Array[GpuOwedDraw] = []
     // the layers that lack a draw at this point, each with its target
     let lack : collections::OrderedMap[Int, Option[ShaderTarget]] = collections::ordered_map_new()
-    // how far each pipeline is: the host is asked once a frame, however many draws wait for it
+    // how far each pipeline is (negated: for a pass the host refused for it): the host is asked once a frame, however
+    // many draws wait for it
     let far : collections::OrderedMap[Int, Option[Gpu3dPipelineStatus]] = collections::ordered_map_new()
     let owed = gpu_owed_seen(0)
     // What was released goes as soon as the last draw that needs it is over, not once all are: each may have a picture of
@@ -416,11 +425,12 @@ fn gpu_owed_draw() -> Unit {
         }
       }
       for q in e.pipes {
-        let status = match far.get(q.1) {
+        let key = if e.told { -q.1 } else { q.1 }
+        let status = match far.get(key) {
           Some(s) => s
           None => {
-            let s = gpu_owed_pipe_status(q.0, q.1)
-            far.set(q.1, s)
+            let s = gpu_owed_pipe_status(q.0, q.1, e.told)
+            far.set(key, s)
             s
           }
         }
@@ -452,6 +462,11 @@ fn gpu_owed_draw() -> Unit {
         match gpu3d_err_state.v {
           // (no room in the host's queue: in the next frame, asked for with the error)
           Some(Gpu3dError::QueueFull) => left.push(e)
+          // (a pipeline that was ready is compiled once more, for what it is to sample here)
+          None => {
+            e.told = true
+            left.push(e)
+          }
           _ => lack.set(e.lid, e.target)
         }
       }

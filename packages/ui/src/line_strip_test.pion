@@ -1,0 +1,135 @@
+/// How far (`x`, `y`) is from the line through `run`.
+fn strip_far(run : Array[Double], x : Double, y : Double) -> Double {
+  let mut best = 1.0e30
+  for i in 0..<(run.length() / 2 - 1) {
+    let ax = run[2 * i]
+    let ay = run[2 * i + 1]
+    let dx = run[2 * i + 2] - ax
+    let dy = run[2 * i + 3] - ay
+    let l = dx * dx + dy * dy
+    let u = if l == 0.0 { 0.0 } else { dmax(0.0, dmin(1.0, ((x - ax) * dx + (y - ay) * dy) / l)) }
+    let ex = x - ax - u * dx
+    let ey = y - ay - u * dy
+    best = dmin(best, (ex * ex + ey * ey).sqrt())
+  }
+  best
+}
+
+/// How many of `quads` have (`x`, `y`) further than `slack` within them.
+fn strip_over(quads : Array[Double], x : Double, y : Double, slack : Double) -> Int {
+  let mut n = 0
+  for i in 0..<(quads.length() / strip_quad) {
+    let q = i * strip_quad
+    let mut inside = true
+    for k in 0..<4 {
+      let j = (k + 1) % 4
+      let px = quads[q + 2 * k]
+      let py = quads[q + 2 * k + 1]
+      let ex = quads[q + 2 * j] - px
+      let ey = quads[q + 2 * j + 1] - py
+      let len = (ex * ex + ey * ey).sqrt()
+      // (clockwise, y down: what is within is to the right)
+      if len > 1.0e-9 && ex * (y - py) - ey * (x - px) < slack * len {
+        inside = false
+        break
+      }
+    }
+    if inside { n = n + 1 }
+  }
+  n
+}
+
+/// What is wrong with the quads of a line at a grid of points a third of a pixel apart, told by the line itself.
+fn strip_faults(run : Array[Double], hw : Double, sc : Double, quads : Array[Double]) -> String {
+  let mut x0 = 1.0e30
+  let mut y0 = 1.0e30
+  let mut x1 = -1.0e30
+  let mut y1 = -1.0e30
+  for i in 0..<(run.length() / 2) {
+    x0 = dmin(x0, run[2 * i])
+    x1 = dmax(x1, run[2 * i])
+    y0 = dmin(y0, run[2 * i + 1])
+    y1 = dmax(y1, run[2 * i + 1])
+  }
+  let step = 0.3371 / sc
+  let mut y = y0 - hw - 1.0
+  while y < y1 + hw + 1.0 {
+    let mut x = x0 - hw - 1.0
+    while x < x1 + hw + 1.0 {
+      let far = (strip_far(run, x, y) - hw) * sc
+      if strip_over(quads, x, y, 0.03 / sc) > 1 { return "(\{x}, \{y}) is covered twice" }
+      // (a corner left square is past round by less than this)
+      if far > 0.75 && strip_over(quads, x, y, 0.0) > 0 { return "(\{x}, \{y}), \{far} px outside, is covered" }
+      if far < -0.15 && strip_over(quads, x, y, -0.001) == 0 { return "(\{x}, \{y}), \{-far} px within, is not covered" }
+      x += step
+    }
+    y += step
+  }
+  ""
+}
+
+test "line_strip: no point of a line is covered twice, none left out, whatever its turns" {
+  let mut seed = 7L
+  let next = fn() -> Double {
+    seed = (seed * 1103515245L + 12345L) % 2147483648L
+    seed.to_double() / 2147483648.0
+  }
+  let mut cut = 0
+  let mut whole = 0
+  let mut faults = ""
+  for k in 0..<240 {
+    let n = 3 + (next() * 7.0).to_int()
+    let hw = 0.5 + next() * 2.0
+    let sc = [1.0, 2.0, 3.0][k % 3]
+    let run : Array[Double] = []
+    // (one kept to the right, one that goes any way)
+    let mut x = 0.0
+    let mut y = 0.0
+    for _ in 0..<n {
+      run.push(x)
+      run.push(y)
+      x += if k % 2 == 0 { next() * 8.0 } else { next() * 24.0 - 12.0 }
+      y += next() * 24.0 - 12.0
+    }
+    match line_strip(run, hw, sc) {
+      Some(strip) => {
+        cut = cut + 1
+        let wrong = strip_faults(run, hw, sc, strip.quads)
+        if wrong != "" { faults = faults + "\n  \{k}: half as wide \{hw}, at \{sc}: \{wrong};\{strip_told(run)}" }
+      }
+      Option::None => { whole = whole + 1 }
+    }
+  }
+  debug_assert(faults == "", "cut right:" + faults)
+  debug_assert(cut > 60 && whole > 60, "both ways are met: \{cut} cut, \{whole} not")
+}
+
+test "line_strip: a closed line has no ends, one over itself or straight back is not cut" {
+  let ring : Array[Double] = []
+  for k in 0..<61 {
+    let a = k.to_double() / 60.0 * 2.0 * 3.141592653589793
+    ring.push(20.0 + 12.0 * dmath::cos(a))
+    ring.push(20.0 + 12.0 * dmath::sin(a))
+  }
+  match line_strip(ring, 1.5, 3.0) {
+    Some(strip) => {
+      debug_assert(strip.quads.length() == 60 * strip_quad, "a quad a piece: \{strip.quads.length() / strip_quad}")
+      let wrong = strip_faults(ring, 1.5, 3.0, strip.quads)
+      debug_assert(wrong == "", "the ring: " + wrong)
+    }
+    Option::None => debug_assert(false, "a ring is cut")
+  }
+  let not_cut = fn(run : Array[Double], what : String) -> Unit {
+    debug_assert(match line_strip(run, 1.5, 3.0) { Some(_) => false, Option::None => true }, what)
+  }
+  not_cut([0.0, 0.0, 20.0, 0.0, 0.0, 0.0], "straight back")
+  not_cut([0.0, 0.0, 20.0, 20.0, 20.0, 0.0, 0.0, 20.0], "over itself")
+  not_cut([0.0, 0.0, 20.0, 0.0, 21.0, 1.0, 1.0, 1.0], "beside itself, nearer than it is wide")
+  not_cut([3.0, 4.0, 3.0, 4.0], "of one point")
+}
+
+fn strip_told(run : Array[Double]) -> String {
+  let mut s = ""
+  for v in run { s = s + " \{v}" }
+  s
+}

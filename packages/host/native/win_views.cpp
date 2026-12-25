@@ -1706,6 +1706,7 @@ extern "C" void mb_views_shutdown(void) {
     if (h) DestroyWindow(h);
     if (!j->finished) win_cookie_finish_err(j, "shutdown");
   }
+  while (!win_kept_anchors.empty()) win_kept_anchor_close(std::string(win_kept_anchors.begin()->first), "");
   while (!win_cookie_pending_closes.empty()) {
     std::vector<WinCookieDeferredClose *> pending_closes(
         win_cookie_pending_closes.begin(), win_cookie_pending_closes.end());

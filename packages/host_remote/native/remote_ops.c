@@ -2348,7 +2348,7 @@ int ivo_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int
     return 0;
   if (compiling) {
     // (nothing else against it)
-    ivo_g.g3d_error = MB_GPU3D_ERR_NONE;
+    ivo_g.g3d_error = MB_GPU3D_ERR_WAITS;
     return 0;
   }
   ivo_blob *blob = ivo_blob_new(pass_bytes, (size_t)pass_len);

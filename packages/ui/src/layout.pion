@@ -1566,6 +1566,7 @@ fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox, focused : Boo
   let iw = dmax(fb.w - fb.pad_l - fb.pad_r, 0.0)
   st.centered = fb.centered
   st.rtl = fb.rtl
+  st.wrap = fb.wrap
   st.center_w = iw
   let sets = st.sets_shown()
   let tl = layout_field_words(st.shown(), fb.font_size, fb.weight, iw, fb.wrap, line=fb.line_h, trim=fb.trim, spacing=fb.spacing, style=st.face_style(), set=sets, inl=st.inlines_shown(), rtl=fb.rtl)

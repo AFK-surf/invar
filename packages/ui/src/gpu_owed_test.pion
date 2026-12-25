@@ -36,6 +36,10 @@ struct GodHost {
   mut asked : Int
   // the most layers there were at once as one was drawn by a pass
   mut most : Int
+  // pipelines that are ready but need another version compiled for the next pass -> whether one has asked for it
+  again : Map[Int, Bool]
+  // pipelines still compiled that are done just as a pass is refused for them
+  ends : Map[Int, Bool]
 }
 
 fn god_mix(a : Int, b : Int) -> Int {
@@ -87,7 +91,7 @@ fn god_word(b : Bytes, at : Int) -> Int {
 }
 
 fn god_install() -> GodHost {
-  let h = GodHost::{ said: Map::new(), shows: Map::new(), passes: 0, refused: 0, runs: 0, err: hostapi::gpu3d_err_none, wide: Map::new(), holds: Map::new(), gone: Map::new(), dead: 0, waits: false, mute: false, asked: 0, most: 0 }
+  let h = GodHost::{ said: Map::new(), shows: Map::new(), passes: 0, refused: 0, runs: 0, err: hostapi::gpu3d_err_none, wide: Map::new(), holds: Map::new(), gone: Map::new(), dead: 0, waits: false, mute: false, asked: 0, most: 0, again: Map::new(), ends: Map::new() }
   let drop = fn(id : Int) { h.let_go(id) }
   let ext = hostapi::host_ext()
   ext.layer_supported = fn() { true }
@@ -146,6 +150,15 @@ fn god_install() -> GodHost {
       if h.said.get(pipe) != Some(hostapi::gpu3d_pipeline_ready) {
         h.refused = h.refused + 1
         h.waits = h.said.get(pipe) is None
+        if h.ends.contains(pipe) {
+          h.said.set(pipe, hostapi::gpu3d_pipeline_ready)
+        }
+        return false
+      }
+      if h.again.contains(pipe) {
+        h.again.set(pipe, true)
+        h.refused = h.refused + 1
+        h.waits = true
         return false
       }
       let mark = god_word(blob, 17) + match h.holds.get(vb) {
@@ -163,6 +176,9 @@ fn god_install() -> GodHost {
     fn() { () },
     pipeline_status=Some(fn(id : Int) -> Int {
       h.asked = h.asked + 1
+      if h.again.get(id) == Some(true) {
+        return hostapi::gpu3d_pipeline_pending
+      }
       match h.said.get(id) {
         Some(s) => s
         None => hostapi::gpu3d_pipeline_pending
@@ -173,7 +189,9 @@ fn god_install() -> GodHost {
     last_error=Some(fn() {
       if h.mute {
         hostapi::gpu3d_err_none
-      } else if h.err != hostapi::gpu3d_err_none || h.waits { h.err } else { hostapi::gpu3d_err_invalid }
+      } else if h.err != hostapi::gpu3d_err_none {
+        h.err
+      } else if h.waits { hostapi::gpu3d_err_waits } else { hostapi::gpu3d_err_invalid }
     }),
   )
   hostapi::set_shader_hooks(
@@ -918,6 +936,112 @@ test "ui: gpu3d owed: a pass refused with an error is the app's to draw again, o
   gpu3d_clear_error()
   pair.destroy()
   god_check(!pair.step(sh) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "nor one on nothing")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: a pass waits too for a pipeline that was ready and is compiled once more for it" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let (a, b) = (ShaderTarget::new(16, 16), ShaderTarget::new(16, 16))
+  let (pipe, other) = (god_pipe(), god_pipe())
+  h.ready(pipe)
+  h.ready(other)
+  t.frame()
+  god_check(a.draw_3d(god_pass(pipe, 1, true, [])) && h.passes == 1, "ready: drawn at once")
+  // Nothing waits as it is asked for, and the app draws it only once.
+  h.again.set(pipe.id(), false)
+  let pass = god_pass(pipe, 2, true, [])
+  god_check(a.draw_3d(pass) && gpu3d_last_error() is None, "accepted, no error")
+  god_check(gpu_owed.v.length() == 1 && h.on(a) == god_after(0, true, 1, []) && a.rev() == 1, "kept, the target as it was")
+  god_release(pass)
+  god_check(b.draw_3d(god_pass(other, 3, true, [a])) && gpu_owed.v.length() == 2, "what samples it comes after it")
+  t.frame()
+  t.frame()
+  god_check(gpu_owed.v.length() == 2 && h.passes == 1, "kept as long as it is compiled")
+  god_check(h.refused == 1, "the host refused it once: not asked for it twice, nor in every frame")
+  h.again.remove(pipe.id()) |> ignore
+  t.frame()
+  let made = god_after(0, true, 2, [])
+  god_check(gpu_owed.v.is_empty() && h.on(a) == made && h.on(b) == god_after(0, true, 3, [made]), "each drawn once, in order")
+  god_check(h.passes == 3 && h.dead == 0, "with what the app has released since")
+
+  // One kept for a pipeline still compiled, which then needs the other version of it: it waits on.
+  let late = god_pipe()
+  let late_id = late.id()
+  h.again.set(late_id, false)
+  god_check(a.draw_3d(god_pass(late, 4, true, [])), "accepted")
+  h.ready(late)
+  t.frame()
+  god_check(gpu_owed.v.length() == 1 && h.on(a) == made, "ready, and still kept")
+  // Let go of meanwhile: the host keeps it until then.
+  late.release()
+  t.frame()
+  god_check(gpu_owed.v.length() == 1 && !h.gone.contains(late_id), "released, and still kept")
+  h.again.remove(late_id) |> ignore
+  t.frame()
+  god_check(gpu_owed.v.is_empty() && h.on(a) == god_after(0, true, 4, []) && h.gone.contains(late_id), "drawn, then let go of")
+
+  // The other version fails: said once by the next draw there.
+  h.again.set(other.id(), false)
+  god_check(a.draw_3d(god_pass(other, 5, true, [])), "accepted")
+  h.again.remove(other.id()) |> ignore
+  h.err = hostapi::gpu3d_err_invalid
+  t.frame()
+  h.err = hostapi::gpu3d_err_none
+  god_check(gpu_owed.v.is_empty(), "not kept once it is refused")
+  god_check(!a.draw_3d(god_pass(pipe, 6, true, [])) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "the app is told")
+  god_check(a.draw_3d(god_pass(pipe, 6, true, [])) && h.on(a) == god_after(0, true, 6, []), "once")
+
+  // Refused with nothing said, and nothing compiled: an error, not to wait for ever.
+  h.mute = true
+  h.err = hostapi::gpu3d_err_invalid
+  god_check(!a.draw_3d(god_pass(pipe, 7, true, [])) && gpu3d_last_error() == Some(Gpu3dError::Invalid), "an error")
+  god_check(gpu_owed.v.is_empty(), "nothing kept")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: a pass is kept that its pipeline is done for just as it is refused" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let a = ShaderTarget::new(16, 16)
+  let pipe = god_pipe()
+  h.ends.set(pipe.id(), true)
+  god_check(a.draw_3d(god_pass(pipe, 1, true, [])) && gpu3d_last_error() is None, "accepted, no error")
+  god_check(gpu_owed.v.length() == 1 && h.passes == 0, "and kept")
+  t.frame()
+  god_check(gpu_owed.v.is_empty() && h.on(a) == god_after(0, true, 1, []) && h.passes == 1, "drawn in the next frame")
+  t.dispose()
+}
+
+test "ui: gpu3d owed: a pass keeps a pipeline let go of right after it, compiled once more for it" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let h = god_install()
+  let a = ShaderTarget::new(16, 16)
+  // (whether it is ready as the pass is asked for, or compiled for the first time and then once more)
+  for ready in [true, false] {
+    let pipe = god_pipe()
+    let id = pipe.id()
+    if ready {
+      h.ready(pipe)
+      t.frame()
+    }
+    h.again.set(id, false)
+    let mark = if ready { 1 } else { 2 }
+    let (was, passes, refused) = (h.on(a), h.passes, h.refused)
+    god_check(a.draw_3d(god_pass(pipe, mark, true, [])) && gpu3d_last_error() is None, "ready \{ready}: accepted")
+    pipe.release()
+    t.frame()
+    h.said.set(id, hostapi::gpu3d_pipeline_ready)
+    for _ in 0..<3 {
+      t.frame()
+      god_check(gpu_owed.v.length() == 1 && !h.gone.contains(id) && h.on(a) == was, "ready \{ready}: kept, and its pipeline")
+    }
+    god_check(h.refused == refused + if ready { 1 } else { 2 }, "ready \{ready}: refused once for each compile")
+    h.again.remove(id) |> ignore
+    t.frame()
+    god_check(gpu_owed.v.is_empty() && h.on(a) == god_after(0, true, mark, []) && h.passes == passes + 1, "ready \{ready}: drawn once")
+    god_check(h.gone.contains(id) && h.dead == 0 && !a.owed_failed, "ready \{ready}: then let go of")
+  }
   t.dispose()
 }
 

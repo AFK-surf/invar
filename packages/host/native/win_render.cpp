@@ -8075,7 +8075,7 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
   int waits = mb_gpu3d_exec_pass_waits(&win_gpu3d_exec, pass_bytes, pass_len, phys_w, phys_h, depth_fmt, samples,
                                        MB_LAYER_TEX + target_layer_id, win_gpu3d_lookup_tex, NULL);
   if (waits) {
-    if (waits > 0) win_gpu3d_last_err = MB_GPU3D_ERR_NONE;
+    if (waits > 0) win_gpu3d_last_err = MB_GPU3D_ERR_WAITS;
     return 0;
   }
 

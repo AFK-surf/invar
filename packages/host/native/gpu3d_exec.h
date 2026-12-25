@@ -1951,7 +1951,7 @@ static inline void mb_gpu3d_exec_clear(mb_gpu3d_exec *ex) {
 }
 
 // What `mb_host_gpu3d_last_error` says (hostapi's `gpu3d_err_*`).
-enum { MB_GPU3D_ERR_NONE = 0, MB_GPU3D_ERR_FULL = 1, MB_GPU3D_ERR_INVALID = 2, MB_GPU3D_ERR_LOST = 3 };
+enum { MB_GPU3D_ERR_NONE = 0, MB_GPU3D_ERR_FULL = 1, MB_GPU3D_ERR_INVALID = 2, MB_GPU3D_ERR_LOST = 3, MB_GPU3D_ERR_WAITS = 4 };
 
 enum {
   MB_GPU3D_SCAN_PIPELINE = 1,
@@ -2112,7 +2112,7 @@ static inline int mb_gpu3d_waits_cb(void *ctx, int kind, int32_t id) {
 // 1: the pass draws with a pipeline still being compiled, and could be drawn but for that. -1: with one, and there is
 // something else against it (a resource the host does not have, bytes that do not validate). 0: with none.
 // `mb_gpu3d_exec_pass` refuses the first two anyway: a host asks first, so as not to make a target or start a command
-// buffer for it, frame after frame, and to say no error of the first (`mb_host_gpu3d_last_error`).
+// buffer for it, frame after frame, and to say of the first that it waits (`MB_GPU3D_ERR_WAITS`).
 static inline int mb_gpu3d_exec_pass_waits(const mb_gpu3d_exec *ex, const void *pass_bytes, int64_t pass_len,
                                            int target_w, int target_h, int depth_fmt, int samples, int32_t target_tid,
                                            mb_gpu3d_lookup_tex_fn lookup_tex, void *lookup_ctx) {

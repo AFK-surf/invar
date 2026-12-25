@@ -12,6 +12,9 @@ The rules of AGENTS.md 1.7 for merging a pull request, kept here to keep AGENTS.
      150s for an in-progress run to end before re-running. If the run is still going after 150s, or on a pull request from a
      fork (which gets a read-only token), the maintainer re-runs `macos-gate` on the run's page.
      `macos-native` still runs only for Apple native or Web shader inputs, regardless of the label.
+     On a pull request `macos-native`, `linux-native` and `linux-static-js-java` are skipped when an earlier run of the same
+     pull request passed them within 2 hours and none of their inputs, `main`'s included, changed since
+     (`scripts/ci-pr-reuse.py`; the gate's log names that run). A re-run always runs them.
      A green `ci-wait.sh` with either required job skipped is insufficient.
   2. Wait for the maintainer's comment that starts `Maintainer: ok to merge` and names the head commit, and for the status `maintainer-ok` the maintainer sets on that head: `main` requires that status, and without it the pull request does not merge. A different head is not cleared: a head that changes is cleared anew.
   3. Read the pull request's comments once more before you merge. After a change to `PION_SHA`, core packages, or host inputs merges, wait for its `main` cache to warm before pushing a pull request that depends on it.
