@@ -2171,6 +2171,19 @@ static bool win_player_layer_ok(View *v) {
   return false;
 }
 
+static double win_player_next_frame_ms(const WinFrameTiming &timing, double shown_ms);
+
+// The timeline's last picture was taken from the engine and play has not gone back since: there is no other to ask for
+// until a seek (which drops frame_current). Asking anyway, as the engine runs out of samples but has not ended yet,
+// has kept the UI thread 812 ms in OnVideoStreamTick. An ended engine told to play starts over by itself: once its
+// clock is well before the last picture it is asked again. With no known timeline it is always asked.
+template <class Engine>
+static bool win_player_last_picture_taken(const WinPlayer *p, Engine *engine) {
+  if (!p->frame_current || p->sample_pts < 0 || (p->timing.pts_ms.empty() && p->timing.max_gap_ms <= 0.0)) return false;
+  double last = p->sample_pts / 10000.0;
+  return win_player_next_frame_ms(p->timing, last) < 0.0 && engine->GetCurrentTime() * 1000.0 >= last / 2;
+}
+
 // MF may need the old frame drained to finish seeking. Classify it before
 // ticking: consuming that frame can itself clear IsSeeking.
 template <class Engine>
@@ -2179,6 +2192,7 @@ static bool win_player_sample(View *v, Engine *engine, bool force, bool discard 
   bool landed = p->picture == WinPlayer::Picture::Landed;
   bool drain = discard || (!v->ready && p->has_pending_seek) ||
                (p->seeking && !landed && engine->IsSeeking());
+  if (!drain && !p->seeking && win_player_last_picture_taken(p, engine)) return force;  // drawn again only when asked
   LONGLONG pts = 0;
   HRESULT tick = engine->OnVideoStreamTick(&pts);
   if (FAILED(tick) && !drain && (!p->seeking || landed) && v->ready && p->visible && p->pic &&
