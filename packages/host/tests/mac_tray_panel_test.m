@@ -10967,6 +10967,161 @@ static void prl_frame(int32_t wid, double w, double h, double scale, double t) {
   prl_frames++;
   mb_host_frames_paced(20.0);
 }
+static void test_mac_key_down_watchdog_reentry(void) {
+  TestClock saved_clock = save_clock();
+  mb_callbacks saved_mb = mb_cb;
+  int saved_active = win_active;
+  MBView *saved_view = the_view;
+  BOOL saved_embed = embed_mode;
+  BOOL saved_key_active = cur_key_down_active;
+  int saved_present_depth = present_now_depth;
+  uint64_t saved_asleep = asleep_at;
+  int saved_screens = screens_asleep;
+  NSMutableDictionary<NSNumber *, MBWinSlot *> *saved_slots = win_slots;
+  win_slots = [NSMutableDictionary new];
+  win_slots_reset_mirror();
+  MBWinSlot *sentinel = [MBWinSlot new];
+  sentinel.wid = 0;
+  sentinel.embedded = YES;
+  sentinel.zoom = 1.0;
+  win_slot_set(0, sentinel);
+  win_active = 0;
+  the_view = nil;
+  embed_mode = YES;
+  cur_key_down_active = NO;
+  present_now_depth = 0;
+  asleep_at = 0;
+  screens_asleep = 0;
+  mb_cb = (mb_callbacks){pw_frame, win_pointer, win_wheel, win_key, win_text};
+  memset(pw_frames, 0, sizeof pw_frames);
+  memset(pw_hz, 0, sizeof pw_hz);
+  wake_met();
+
+  MockStateWindow *wa = nil;
+  MBWinSlot *sa = nil;
+  MockQuietLink *la = nil;
+  MBView *a = pw_surface(5, &wa, &sa, &la);
+  test_media_held = 60.0;
+
+  // (a) Overdue frame (0.5s > 0.25s watchdog) during keyDown must draw 0 synchronous frames.
+  a.wantFrame = YES;
+  a.imeOwed = NO;
+  a.linkAskedAt = 59.5;
+  cur_key_down_active = YES;
+  int before = pw_frames[5];
+  [a requestFrame];
+  if (pw_frames[5] != before) {
+    fprintf(stderr, "FAIL: overdue requestFrame during keyDown drew %d frame(s) synchronously\n",
+            pw_frames[5] - before);
+    failed = 1;
+  }
+  wake_view_link(a);
+  if (pw_frames[5] != before) {
+    fprintf(stderr, "FAIL: overdue wake_view_link during keyDown drew %d frame(s) synchronously\n",
+            pw_frames[5] - before);
+    failed = 1;
+  }
+
+  // (b) After keyDown unwinds, deferred embed recovery draws the overdue frame asynchronously.
+  cur_key_down_active = NO;
+  CFTimeInterval deadline = CACurrentMediaTime() + 0.5;
+  while (pw_frames[5] == before && CACurrentMediaTime() < deadline) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  }
+  CHECK(pw_frames[5] == before + 1);
+
+  // (c) Embed 100ms dispatch_after fallback firing during keyDown must defer, not draw synchronously.
+  // Replace the link rebound by step (b) with a quiet mock so only the 100ms fallback can draw.
+  [a.link invalidate];
+  MockQuietLink *lc = [MockQuietLink new];
+  lc.paused = YES;
+  a.link = lc;
+  a.wantFrame = NO;
+  a.linkAskedAt = 0;
+  before = pw_frames[5];
+  [a requestFrame];
+  cur_key_down_active = YES;
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.15]];
+  if (pw_frames[5] != before) {
+    fprintf(stderr, "FAIL: embed 100ms fallback during keyDown drew %d frame(s) synchronously\n",
+            pw_frames[5] - before);
+    failed = 1;
+  }
+  CHECK(a.wantFrame);
+  cur_key_down_active = NO;
+  deadline = CACurrentMediaTime() + 0.5;
+  while (pw_frames[5] == before && CACurrentMediaTime() < deadline) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  }
+  CHECK(pw_frames[5] == before + 1);
+
+  // (d) Standalone watchdog firing during keyDown must re-arm without drawing synchronously.
+  [a.link invalidate];
+  MockQuietLink *ld = [MockQuietLink new];
+  ld.paused = YES;
+  a.link = ld;
+  embed_mode = NO;
+  the_view = a;
+  a.wantFrame = YES;
+  a.linkAskedAt = 59.5;
+  a.standaloneWatchdogArmed = NO;
+  before = pw_frames[5];
+  cur_key_down_active = YES;
+  arm_standalone_link_watchdog(a, 5.0);
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];
+  if (pw_frames[5] != before) {
+    fprintf(stderr, "FAIL: standalone watchdog during keyDown drew %d frame(s) synchronously\n",
+            pw_frames[5] - before);
+    failed = 1;
+  }
+  CHECK(a.standaloneWatchdogArmed);
+  cur_key_down_active = NO;
+
+  // (e) imeOwed == YES keeps frameBeforeKey drawing 1 synchronous frame before cur_key_down_active.
+  embed_mode = YES;
+  the_view = nil;
+  a.wantFrame = YES;
+  a.imeOwed = YES;
+  a.linkAskedAt = 59.9;
+  before = pw_frames[5];
+  [a frameBeforeKey];
+  CHECK(pw_frames[5] == before + 1);
+
+  // (f) wake_view_link must not synchronously call requestFrame inside present_now_depth > 0.
+  a.wantFrame = YES;
+  a.imeOwed = NO;
+  a.linkAskedAt = 59.5;
+  before = pw_frames[5];
+  present_now_depth = 1;
+  wake_view_link(a);
+  if (pw_frames[5] != before) {
+    fprintf(stderr, "FAIL: overdue wake_view_link during present_now drew %d frame(s) synchronously\n",
+            pw_frames[5] - before);
+    failed = 1;
+  }
+  present_now_depth = 0;
+
+  // Tear down synthetic view before restoring win_slots so delayed watchdogs are no-ops.
+  a.wantFrame = NO;
+  a.linkAskedAt = 0;
+  [a.link invalidate];
+  a.link = nil;
+  wa.releasedWhenClosed = NO;
+  [wa close];
+  win_slots = saved_slots;
+  win_slots_reset_mirror();
+  win_active = saved_active;
+  the_view = saved_view;
+  embed_mode = saved_embed;
+  cur_key_down_active = saved_key_active;
+  present_now_depth = saved_present_depth;
+  asleep_at = saved_asleep;
+  screens_asleep = saved_screens;
+  mb_cb = saved_mb;
+  restore_clock(saved_clock);
+  wake_met();
+}
+
 static void test_mac_embed_paced_real_link(void) {
   mb_callbacks saved_mb = mb_cb;
   int saved_active = win_active;
@@ -14292,6 +14447,7 @@ int main(int argc, char **argv) {
       test_mac_panel_outside_click();
       test_mac_stream_kept_windows();
       test_mac_framework_overlay_window();
+      test_mac_key_down_watchdog_reentry();
       // (last: its second on the run loop would age the frames the windows of the tests before asked for past the
       // 0.25 s watchdog, which those after it do not expect)
       test_mac_embed_paced_real_link();
