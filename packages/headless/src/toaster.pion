@@ -228,7 +228,8 @@ pub fn toaster_rest(key : String, in_tree? : view::Tree) -> Option[Double] {
 /// how its toasts are laid out in it), and `look` each toast's node and its `ToastItem` once as each is made (all that
 /// is drawn of it, how it comes in and goes out). Each stays `duration(toast)` ms (as it says now); `acted` and `gone`
 /// told with a toast's id as its action is taken and as it goes otherwise (its time out, swiped away, closed), each
-/// once, each its own. A toast no longer given is held `leave` ms for its way out. Its times asked as `key`'s
+/// once, each its own. Given otherwise under the same id (not equal: "Uploading" turned "Uploaded"), it stays all of its
+/// time from then; one alike whose `duration` alone says otherwise is moved by the difference. A toast no longer given is held `leave` ms for its way out. Its times asked as `key`'s
 /// (toaster_due, toaster_rest). With `tap_slop`, a tap within that distance runs the card's on_press.
 /// Otherwise the card handles raw drags. The region's node.
 
@@ -253,8 +254,19 @@ pub fn toaster[T : Eq](parent : view::View, toasts : () -> Array[T], id : (T) ->
 ///|
 /// Toast `item` in `row` (toaster's): its time, its hold, its swipe (`ToastLife`, the same for every kind of toast), what
 /// it is read out as; its node in `row`, built by `look`.
-fn toast_lives[T](row : view::View, item : signals::Signal[T], id_of : (T) -> String, said : (T) -> (String, String), duration : (T) -> Double, held : signals::Signal[Int], times : ToasterTimes, look : (view::View, ToastItem[T]) -> Unit, acted : (String) -> Unit, gone : (String) -> Unit, tap_slop : Option[Double], loc : String) -> Unit {
-  let t = toast_life(row, signals::untracked(fn() { id_of(item.get()) }), fn() { duration(item.get()) }, held, times, gone)
+fn toast_lives[T : Eq](row : view::View, item : signals::Signal[T], id_of : (T) -> String, said : (T) -> (String, String), duration : (T) -> Double, held : signals::Signal[Int], times : ToasterTimes, look : (view::View, ToastItem[T]) -> Unit, acted : (String) -> Unit, gone : (String) -> Unit, tap_slop : Option[Double], loc : String) -> Unit {
+  // (how many times it has been given otherwise: told of as a count, so a toast's life is the same whatever it says)
+  let mut given = item.untracked()
+  let mut turns = 0
+  let turned = fn() {
+    let now = item.get()
+    if now != given {
+      given = now
+      turns = turns + 1
+    }
+    turns
+  }
+  let t = toast_life(row, signals::untracked(fn() { id_of(item.get()) }), fn() { duration(item.get()) }, turned, held, times, gone)
   let s : ToastItem[T] = ToastItem::{ item: item, row: row, dx: t.dx, live: t.live, focus_in: t.focus_in, leave: t.leaver(), acted: acted, gone: gone, rest: t.rest }
   row.box(made_for=loc, fn(b) {
     look(b, s)
@@ -297,6 +309,10 @@ struct ToastLife {
   mut ends : Option[Double]
   mut due : () -> Unit
   mut was_leaving : Bool
+  // (it went, told so: what was left of its time is no more)
+  mut went : Bool
+  // (how many times it had been given otherwise as its time was last told: toast_lives)
+  mut turns : Int
   // its swipe: where the finger came down, where and when it was last, how quick it went
   mut x0 : Double
   mut units : Double
@@ -306,9 +322,10 @@ struct ToastLife {
 }
 
 ///|
-/// Toast `id` in `row`: its time counted (`duration` as it says now, followed; all of them stopped while `held`), told
+/// Toast `id` in `row`: its time counted (`duration` as it says now, followed; all of them stopped while `held`; all of
+/// it anew as `turned` says another number: given otherwise), told
 /// `gone` as it is out, kept in `times` while it lives.
-fn toast_life(row : view::View, id : String, duration : () -> Double, held : signals::Signal[Int], times : ToasterTimes, gone : (String) -> Unit) -> ToastLife {
+fn toast_life(row : view::View, id : String, duration : () -> Double, turned : () -> Int, held : signals::Signal[Int], times : ToasterTimes, gone : (String) -> Unit) -> ToastLife {
   let stays = signals::untracked(duration)
   let t = ToastLife::{
     row,
@@ -323,6 +340,8 @@ fn toast_life(row : view::View, id : String, duration : () -> Double, held : sig
     ends: Option::None,
     due: toast_noop,
     was_leaving: false,
+    went: false,
+    turns: 0,
     x0: 0.0,
     units: 1.0,
     last_x: 0.0,
@@ -330,9 +349,10 @@ fn toast_life(row : view::View, id : String, duration : () -> Double, held : sig
     quick: 0.0,
   }
   // (the one place its time is counted from: as it is made, as the toasts are held and let go, as it says it stays
-  // otherwise, as it goes)
-  row.reacts(fn() { (held.get() > 0 || !t.live.get(), duration()) }, fn(now) { t.counts(now.0, now.1) })
-  // (no longer given, it goes; given again by its id as it goes, it is there again, its time from what it had left)
+  // otherwise, as it is given otherwise, as it goes)
+  row.reacts(fn() { (held.get() > 0 || !t.live.get(), duration(), turned()) }, fn(now) { t.counts(now.0, now.1, now.2) })
+  // (no longer given, it goes; given again by its id as it goes, it is there again: its time from what it had left, or
+  // all of it where it had gone by then (its time out, put away, its action taken))
   row.reacts(fn() { t.row.leaving() }, fn(l) { t.leaving(l) })
   // (done, as of the moment the frames are at, when its look's way ends and, going out, as it is let go: the later)
   times.rows.set(id, (fn() { t.ends.unwrap_or(-1.0) }, fn() { t.done_at() }))
@@ -365,6 +385,7 @@ fn ToastLife::stop(self : ToastLife, at : Double) -> Unit {
 fn ToastLife::go(self : ToastLife, f : (String) -> Unit) -> Unit {
   if self.live.untracked() {
     self.live.set(false)
+    self.went = true
     self.dx.set(0.0)
     self.stop(self.row.cause_at())
     f(self.id)
@@ -386,9 +407,16 @@ fn ToastLife::count(self : ToastLife, e : Double) -> Unit {
 }
 
 ///|
-/// Its time as it is `stopped` (held, or going) or not, saying it stays `d` ms.
-fn ToastLife::counts(self : ToastLife, stopped : Bool, d : Double) -> Unit {
+/// Its time as it is `stopped` (held, or going) or not, saying it stays `d` ms, given otherwise `turns` times by now.
+fn ToastLife::counts(self : ToastLife, stopped : Bool, d : Double, turns : Int) -> Unit {
   let at = self.row.cause_at()
+  if turns != self.turns {
+    // (another toast to who reads it: all of its time from now)
+    self.turns = turns
+    self.stop(at)
+    self.stays = d
+    self.left = d
+  }
   let more = d - self.stays
   self.stays = d
   match (stopped, self.ends) {
@@ -412,6 +440,11 @@ fn ToastLife::leaving(self : ToastLife, l : Bool) -> Unit {
     self.live.set(false)
     self.dx.set(0.0)
   } else if !l && self.was_leaving {
+    // (`counts` follows, as it is live: what it now says it stays longer or shorter than `stays` is added there)
+    if self.went {
+      self.went = false
+      self.left = self.stays
+    }
     self.live.set(true)
   }
   self.was_leaving = l
@@ -452,6 +485,8 @@ fn ToastLife::bind(self : ToastLife, b : view::View, held : signals::Signal[Int]
 
 ///|
 fn ToastLife::moved(self : ToastLife, b : view::View, d : view::Drag) -> Unit {
+  // (a finger still on it as it goes draws it no more)
+  guard self.live.untracked() else { return }
   let delta = (d.wx - self.x0) * self.units
   let distance = if rtl_at(None, b) { -delta } else { delta }
   self.dx.set(if distance > 0.0 { distance } else { 0.0 })

@@ -133,6 +133,135 @@ test "toaster life: counted, held by the focus and let go on, its length changed
   tn_assert(toaster_due("tn_toaster") is None && toaster_rest("tn_toaster") is None, "let go with the tree")
 }
 
+/// Toast "a" of `lasts` ms in toaster "tn_again", held 200 ms on its way out: its tree, its item, its node.
+fn tn_again(toasts : signals::Signal[Array[String]], lasts : signals::Signal[Double], gone : Array[String]) -> (view::Tree, ToastItem[String], view::View) {
+  let items : Array[ToastItem[String]] = []
+  let rows : Array[view::View] = []
+  let tree = tn_tree(fn(root : view::View) {
+    root.width(400.0).height(400.0) |> ignore
+    toaster(root, fn() { toasts.get() }, fn(s) { s }, fn(s) { (s, "") }, fn(_) { lasts.get() }, fn(_) { () }, fn(b, item) {
+      items.push(item)
+      rows.push(b)
+      b.width(300.0).height(50.0) |> ignore
+    }, fn(_) { () }, fn(id) { gone.push(id) }, key="tn_again", leave=200.0)
+    |> ignore
+  })
+  tree.frame(400.0, 400.0, now=0.0) |> ignore
+  (tree, items[0], rows[0])
+}
+
+test "toaster again: gone (its time out, closed) and given again before it is let go, it stays its whole time anew" {
+  // (said to stay as long as before, longer and shorter as it is given again)
+  for by in ["time", "close"] {
+    for d in [1000.0, 1500.0, 400.0] {
+      let what = "\{by}, \{d}"
+      let toasts : signals::Signal[Array[String]] = signals::signal_by(["a"], same=tn_strings_same)
+      let lasts = signals::signal(1000.0)
+      let gone : Array[String] = []
+      let (tree, item, _) = tn_again(toasts, lasts, gone)
+      let at = if by == "time" { 1000.0 } else { 900.0 }
+      tree.advance(at)
+      if by == "close" {
+        item.close()
+      }
+      tree.frame(400.0, 400.0, now=at) |> ignore
+      tn_assert(gone == ["a"] && !item.live() && tn_due("tn_again") == -1.0, what + ": gone, once: \{gone.length()} \{item.live()} \{tn_due("tn_again")}")
+      toasts.set([])
+      tree.frame(400.0, 400.0, now=at) |> ignore
+      tree.advance(at + 100.0)
+      signals::batch(fn() {
+        lasts.set(d)
+        toasts.set(["a"])
+      })
+      tree.frame(400.0, 400.0, now=at + 100.0) |> ignore
+      let due = at + 100.0 + d
+      tn_assert(item.live() && item.dx() == 0.0 && tn_due("tn_again") == due, what + ": there again, its whole time before it: \{item.live()}, due \{tn_due("tn_again")}, not \{due}")
+      tree.advance(due - 1.0)
+      tree.frame(400.0, 400.0, now=due - 1.0) |> ignore
+      tn_assert(item.live() && gone.length() == 1, what + ": there till its time is out")
+      tree.advance(due)
+      tree.frame(400.0, 400.0, now=due) |> ignore
+      tn_assert(gone == ["a", "a"] && !item.live() && tn_due("tn_again") == -1.0, what + ": gone again, once: \{gone.length()}")
+      tree.dispose()
+    }
+  }
+}
+
+test "toaster again: given otherwise by its id, it stays its whole time from then" {
+  // (what is on, how long it says it stays, when it is given otherwise, how long it stays then)
+  for c in [("Uploading to Uploaded", 1.0e12, 5100.0, 4000.0), ("as long as before, 12 ms short of its end", 1000.0, 988.0, 1000.0), ("shorter", 1000.0, 600.0, 300.0)] {
+    let (what, before, at, after) = c
+    for how in ["counting", "held", "given again as it goes"] {
+      let what = "\{what}, \{how}"
+      let toasts : signals::Signal[Array[(String, Double)]] = signals::signal_by([("one", before)], same=fn(a : Array[(String, Double)], b : Array[(String, Double)]) { a == b })
+      let gone : Array[String] = []
+      let items : Array[ToastItem[(String, Double)]] = []
+      let actions : Array[view::View] = []
+      let tree = tn_tree(fn(root : view::View) {
+        root.width(400.0).height(400.0) |> ignore
+        toaster(root, fn() { toasts.get() }, fn(_) { "a" }, fn(t) { (t.0, "") }, fn(t) { t.1 }, fn(_) { () }, fn(b, item) {
+          items.push(item)
+          b.width(300.0).height(50.0) |> ignore
+          b.box(fn(a : view::View) {
+            a.width(60.0).height(30.0) |> ignore
+            actions.push(item.action(a, fn() { "Undo" }))
+          })
+          |> ignore
+        }, fn(_) { () }, fn(id) { gone.push(id) }, key="tn_turned", leave=200.0)
+        |> ignore
+      })
+      let frame = fn(now : Double) { tree.frame(400.0, 400.0, now~) |> ignore }
+      frame(0.0)
+      if how == "held" {
+        tree.focus_to(Some(actions[0].id()), visible=true) |> ignore
+        frame(0.0)
+      }
+      if how == "given again as it goes" {
+        tree.advance(at - 100.0)
+        toasts.set([])
+        frame(at - 100.0)
+        tn_assert(!items[0].live(), what + ": going")
+      }
+      tree.advance(at)
+      toasts.set([("two", after)])
+      frame(at)
+      tn_assert(items.length() == 1 && items[0].live() && items[0].toast().0 == "two", what + ": the same toast, saying the new")
+      let mut from = at
+      if how == "held" {
+        tn_assert(tn_due("tn_turned") == -1.0, what + ": its time still stopped")
+        from = at + 700.0
+        tree.advance(from)
+        tree.focus_to(None) |> ignore
+        frame(from)
+      }
+      tn_assert(tn_due("tn_turned") == from + after, what + ": due \{tn_due("tn_turned")}, not \{from + after}")
+      tree.advance(from + after - 1.0)
+      frame(from + after - 1.0)
+      tn_assert(items[0].live() && gone.length() == 0, what + ": there till its time is out")
+      tree.advance(from + after)
+      frame(from + after)
+      tn_assert(gone == ["a"] && !items[0].live(), what + ": gone, once: \{gone.length()}")
+      tree.dispose()
+    }
+  }
+}
+
+test "toaster again: a finger still on it as its time is out draws it no more" {
+  let toasts : signals::Signal[Array[String]] = signals::signal_by(["a"], same=tn_strings_same)
+  let gone : Array[String] = []
+  let (tree, item, b) = tn_again(toasts, signals::signal(1000.0), gone)
+  tree.drag_at(b.id(), view::DragIs::Down, 20.0, 25.0, 900.0) |> ignore
+  tree.drag_at(b.id(), view::DragIs::Moved, 60.0, 25.0, 950.0) |> ignore
+  tn_assert(item.dx() == 40.0, "followed: \{item.dx()}")
+  tree.advance(1000.0)
+  tree.frame(400.0, 400.0, now=1000.0) |> ignore
+  tn_assert(gone == ["a"] && item.dx() == 0.0, "its time out: \{item.dx()}")
+  tree.drag_at(b.id(), view::DragIs::Moved, 150.0, 25.0, 1010.0) |> ignore
+  tree.drag_at(b.id(), view::DragIs::Up, 150.0, 25.0, 1020.0) |> ignore
+  tn_assert(item.dx() == 0.0 && gone.length() == 1, "drawn no more: \{item.dx()}")
+  tree.dispose()
+}
+
 test "toaster life: goes by itself once, its action taken once, the time of all held by one" {
   let toasts : signals::Signal[Array[Int]] = signals::signal_by([1, 2], same=fn(a : Array[Int], b : Array[Int]) { a == b })
   let gone : Array[String] = []
