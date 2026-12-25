@@ -1,0 +1,79 @@
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// A menu of three items opened over a still pointer at (40, `y`): in each frame, the item lit and where the second
+/// one's top is drawn, down the window.
+fn still_dropdown_opened(y : Double) -> Array[(String, Double)] {
+  let open = signals::signal(false)
+  let held : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
+  let t = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      held.v = Some(root.tree)
+      root.fill()
+      let _ = dropdown_menu(root, [menu_item("copy", "Copy"), menu_item("paste", "Paste"), menu_item("cut", "Cut")], fn() { open.get() }, fn(_) { }, fn() { open.set(false) })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.frame(ms=16.0)
+  t.move_to(40.0, y)
+  t.by_hand(fn() { open.set(true) })
+  let seen : Array[(String, Double)] = []
+  for _ in 0..<40 {
+    t.frame(ms=1000.0 / 60.0)
+    let lit = match held.v {
+      Some(tree) =>
+      match tree.pointed_now() {
+        Some(id) => tree.said_label(id)
+        None => ""
+      }
+      None => ""
+    }
+    seen.push((lit, still_dropdown_item(t, "Paste").0))
+  }
+  t.dispose()
+  seen
+}
+
+///|
+/// The top and the foot of the item of `words`, as drawn.
+fn still_dropdown_item(t : ui::Tester, words : String) -> (Double, Double) {
+  match t.rect_of(words) {
+    Some(r) => (r.1, r.1 + r.3)
+    None => (-1.0, -1.0)
+  }
+}
+
+test "kit dropdown: opened over a still pointer, the item lit as it opens stays lit till it has grown" {
+  // (heights by where the items rest, a little to each side of the top of the second: as the menu grows that top passes
+  // some of them, however tall the menu is)
+  let still = ui::Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill()
+      let _ = dropdown_menu(root, [menu_item("copy", "Copy"), menu_item("paste", "Paste"), menu_item("cut", "Cut")], fn() { true }, fn(_) { }, fn() { })
+    },
+    w=300.0,
+    h=200.0,
+  )
+  still.run_shown(600.0)
+  let between = (still_dropdown_item(still, "Copy").1 + still_dropdown_item(still, "Paste").0) / 2.0
+  still.dispose()
+  let mut passed = 0
+  for i in 0..<17 {
+    let y = between - 2.0 + i.to_double() * 0.25
+    let seen = still_dropdown_opened(y)
+    let (rests_lit, rests_at) = seen[seen.length() - 1]
+    let mut grew = 0
+    for j, s in seen {
+      if s.1 != rests_at {
+        grew = grew + 1
+        debug_assert(s.0 == seen[0].0, "at \{y}, frame \{j}: \{s.0} lit while the menu grows, \{seen[0].0} as it opened")
+      }
+    }
+    debug_assert(grew > 2, "at \{y}: the menu grew for \{grew} frames")
+    if rests_lit != seen[0].0 { passed = passed + 1 }
+  }
+  debug_assert(passed > 0, "the second item's top passed none of the heights about \{between}")
+}

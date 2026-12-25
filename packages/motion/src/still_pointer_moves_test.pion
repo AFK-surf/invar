@@ -1,0 +1,115 @@
+// What a pointer held still points at follows what motion draws under it: a spring pushing a control away and back,
+// and chips sliding to where a change lays them out, wherever they are drawn on their way.
+
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// Whether the button `name` is drawn under (`x`, `y`).
+fn sp_under(t : ui::Tester, name : String, x : Double, y : Double) -> Bool {
+  match t.drawn_by_name(name, role=view::Role::Button) {
+    Some(d) => x >= d.x && x < d.x + d.w && y >= d.y && y < d.y + d.h
+    None => false
+  }
+}
+
+test "still pointer: a spring that pushes a button out from under it and brings it back is followed each way" {
+  let down = signals::signal(false)
+  let on = signals::signal(false)
+  let told = signals::ref_new(0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(hold : view::View) {
+      let y = springs_to(hold, fn() { if down.get() { 160.0 } else { 0.0 } })
+      hold.padding(view::Live::By(fn() { (0.0, y(), 0.0, 0.0) }))
+      hold.box(fn(b : view::View) {
+        b.width(100.0).height(40.0).on_press(fn() { () }).says(Some(view::said(view::Role::Button, label="Pushed")))
+        b.reacts(fn() { b.pointed() }, fn(v : Bool) { told.v += 1; on.set(v) }, at_start=false)
+      })
+    })
+  }, w=300.0, h=300.0)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  t.move_to(50.0, 20.0)
+  debug_assert(on.untracked(), "pointed at first")
+  for to in [true, false] {
+    let was = told.v
+    down.set(to)
+    let mut turned_at = -1
+    let mut rest_at = -1
+    let mut last = -1.0
+    for f in 0..<120 {
+      t.frame(ms=16.0)
+      let under = sp_under(t, "Pushed", 50.0, 20.0)
+      debug_assert(on.untracked() == under, "to \{to}, frame \{f}: drawn under it \{under}, pointed at \{on.untracked()}")
+      if told.v > was && turned_at < 0 { turned_at = f }
+      let y = match t.drawn_by_name("Pushed", role=view::Role::Button) { Some(d) => d.y; None => -1.0 }
+      if y != last { rest_at = f; last = y }
+    }
+    debug_assert(told.v == was + 1, "to \{to}: told once, \{told.v - was}")
+    debug_assert(turned_at >= 0 && turned_at < rest_at, "to \{to}: told at frame \{turned_at}, at rest at \{rest_at}")
+  }
+  t.dispose()
+}
+
+///|
+/// Chips in rows 300 wide, seven and one that folds them, then two and that one: it slides from the third row to the
+/// first. `bounds`: what holds them, as tall as the rows laid out, bounds what they take (and cuts what they draw).
+fn sp_chips(open : signals::Signal[Bool], on : Array[String], bounds : Bool) -> ui::Tester {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(frame : view::View) {
+      frame.width(300.0).clips(bounds).bounds_input(bounds)
+      frame.box(fn(g : view::View) {
+        g.row(true).wrap_on(line_gap=8.0).gap(8.0).fills_across(true).shrink(0.0)
+        let told = signals::signal(true)
+        let moves = moves_for(g, fn() { told.get() })
+        let chip = fn(cell : view::View, name : String) {
+          moves.moves_with(cell)
+          cell.shrink(0.0).drawn_over_in(g, fn() { !moves.over() })
+          cell.box(fn(b : view::View) {
+            b.width(90.0).height(30.0).on_press(fn() { () }).says(Some(view::said(view::Role::Button, label=name)))
+            b.reacts(fn() { b.pointed() }, fn(v : Bool) { on.push(if v { name } else { "" }) }, at_start=false)
+          })
+        }
+        g.each(
+          fn() { if open.get() { ["a", "b", "c", "d", "e", "f", "g"] } else { ["a", "b"] } },
+          fn(s) { s },
+          fn(cell : view::View, s : signals::Signal[String]) { chip(cell, s.untracked()) },
+          leave=80.0,
+          pop_leave=true,
+        )
+        g.show(fn() { true }, fn(cell : view::View) { chip(cell, "fold") }, leave=80.0, pop_leave=true)
+        // (told once the chips have come and gone, so what stays goes to where it is laid out without them)
+        g.reacts(fn() { open.get() }, fn(o : Bool) { told.set(o) })
+      })
+    })
+  }, w=400.0, h=300.0)
+  t.check_looks(false)
+  t.frame(ms=16.0)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+test "still pointer: a chip sliding past where its rows are laid out is pointed at where it is drawn, and cut where they bound input" {
+  for bounds in [false, true] {
+    // (in the gap over the second row, in it, and in the third)
+    for y in [35.0, 45.0, 60.0, 80.0] {
+      let open = signals::signal(true)
+      let on : Array[String] = []
+      let t = sp_chips(open, on, bounds)
+      t.move_to(180.0, y)
+      view::transition(fn() { open.set(false) })
+      let mut past = 0
+      for f in 0..<40 {
+        t.frame(ms=16.0)
+        let under = sp_under(t, "fold", 180.0, y)
+        if under { past += 1 }
+        let said = on.length() > 0 && on[on.length() - 1] == "fold"
+        // (the rows laid out one high now, 30: all of these are past them)
+        debug_assert(said == (under && !bounds), "bounds \{bounds}, y \{y}, frame \{f}: drawn under it \{under}, pointed at \{said}")
+      }
+      debug_assert(past > 0, "bounds \{bounds}, y \{y}: slid under it")
+      t.dispose()
+    }
+  }
+}
