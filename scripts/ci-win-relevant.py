@@ -143,6 +143,7 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_tray_menu.h",
     "packages/host/native/win_update.h",
     "packages/host/native/win_views.cpp",
+    "packages/host/native/win_webview.cpp",
     "packages/host/native/win_web*.h",
     "packages/host/native/win_window_act.h",
 )
@@ -600,6 +601,7 @@ CASES = {
     ("host", "embed"): (
         "packages/host/tools/fetch-webview2.sh", "examples/embed_host/host_win.c",
         "packages/host/native/win_app.c", "packages/host/native/win_views.cpp",
+        "packages/host/native/win_webview.cpp",
         "packages/host/native/win_a11y.cpp", "packages/host/native/win_player.h",
         "packages/host/native/win_files.h", "packages/host/native/win_tray_menu.h",
         "packages/host/native/win_mic.h", "packages/host/native/win_midi.h",
