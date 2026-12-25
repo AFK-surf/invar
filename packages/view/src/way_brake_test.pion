@@ -1,0 +1,53 @@
+import "signals"
+
+///|
+test "way_brake: a slowing is told of what it can move apart alone, the last to turn, and let go with its node" {
+  let shown = signals::signal(true)
+  let vs : Array[View] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(holder) {
+      vs.push(holder)
+      holder.box(fn(a) {
+        vs.push(a)
+        a.width(20.0).height(20.0) |> ignore
+      })
+      holder.box(fn(b) {
+        vs.push(b)
+        b.width(20.0).height(20.0) |> ignore
+      })
+      holder.show(fn() { shown.get() }, at_once=true, fn(part) {
+        vs.push(part)
+        part.width(20.0).height(20.0) |> ignore
+      })
+    }) |> ignore
+    root.box(fn(aside) {
+      vs.push(aside)
+      aside.width(20.0).height(20.0) |> ignore
+    }) |> ignore
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  let (holder, a, b, part, aside) = (vs[0], vs[1], vs[2], vs[3], vs[4])
+  let apex = fn(from : Double, now : Double) { tree.way_brake_apex(Some(holder.id()), a.id(), b.id(), from, now) }
+  let apart = fn(from : Double, now : Double) { tree.way_brake_apex(Option::None, a.id(), b.id(), from, now) }
+  gd_check(!tree.has_way_brakes() && apex(0.0, 100.0) == -1.0, "none said")
+  aside.note_way_brake(10.0, 60.0)
+  gd_check(tree.has_way_brakes() && apex(0.0, 100.0) == -1.0 && apart(0.0, 100.0) == -1.0, "one beside is not of them")
+  part.note_way_brake(10.0, 50.0)
+  gd_check(apex(0.0, 100.0) == 50.0, "one in what holds both")
+  gd_check(apart(0.0, 100.0) == -1.0, "with no holder known, only of the two and what holds either")
+  gd_check(apex(10.5, 100.0) == -1.0 && apex(0.0, 9.0) == -1.0, "said before, or not yet")
+  holder.note_way_brake(12.0, 40.0)
+  gd_check(apex(0.0, 100.0) == 50.0 && apart(0.0, 100.0) == 40.0, "the last to turn")
+  holder.note_way_brake(12.0, 70.0)
+  holder.note_way_brake(12.0, 55.0)
+  gd_check(apex(0.0, 100.0) == 70.0, "of two said at once, the one turning last")
+  holder.note_way_brake(11.0, 90.0)
+  gd_check(apex(0.0, 100.0) == 70.0, "one said before is not kept over a later")
+  holder.note_way_brake(20.0, 45.0)
+  gd_check(apex(0.0, 100.0) == 50.0 && apart(0.0, 100.0) == 45.0, "a later one kept over one before")
+  a.note_way_brake(30.0, 30.0)
+  gd_check(apart(25.0, 100.0) == -1.0, "one with no slowing says nothing")
+  shown.set(false)
+  tree.frame(200.0, 200.0, now=40.0) |> ignore
+  gd_check(tree.way_brakes.length() == 2 && apex(0.0, 100.0) == 45.0, "let go with its node")
+}

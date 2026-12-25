@@ -1,0 +1,150 @@
+// gaps_steady across what the hand does: the room between two lines is judged from there anew, and where the hand turned
+// back something that slows before it turns (View::note_way_brake) in what holds both, its going on and then back is the
+// one turn let pass. Anything else that opens and closes is a fault as ever.
+
+import "signals"
+import "view"
+
+///|
+/// Where the slowing is said: nowhere, or on what holds both lines, a node in it beside them, one beside it, what holds it.
+#derive(Eq)
+enum GbtAt {
+  GbtNowhere
+  GbtHolder
+  GbtWithin
+  GbtAside
+  GbtAbove
+}
+
+///|
+/// The faults of two lines going down 10 a frame, 16 ms apart, the room between them changing by each of `before`, then
+/// the hand doing a thing of its own (`acts`) with a slowing said at `at` that turns `brake` ms later, then by each of
+/// `after`; `room` as it starts, under 0 one over the other. `rest`: that many frames with nothing moving just before the hand does it. `one`: before it the lower goes alone; `alone`: on that
+/// frame after it. `still`: that many frames with nothing moving once the hand did it, before the slowing is said.
+/// `idle`: that long (ms) with no frame judged before the hand did it.
+fn gbt_faults(before : Array[Double], after : Array[Double], at~ : GbtAt, brake~ : Double = 30.0, acts~ : Bool = true, rest~ : Int = 0, one~ : Bool = false, said_ago~ : Double = 0.0, room~ : Double = 180.0, alone~ : Int = -1, still~ : Int = 0, idle~ : Double = 0.0) -> Int {
+  let top = signals::signal(100.0)
+  let bottom = signals::signal(120.0 + room)
+  let nodes : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(above : view::View) {
+      above.width(380.0).height(900.0)
+      above.box(fn(holder : view::View) {
+        holder.width(380.0).height(800.0)
+        gsc_line(holder, "Top", top, signals::signal(1.0))
+        gsc_line(holder, "Bottom", bottom, signals::signal(1.0))
+        holder.box(fn(within : view::View) {
+          within.width(10.0).height(10.0)
+          nodes.push(holder)
+          nodes.push(within)
+        })
+      })
+      above.box(fn(aside : view::View) {
+        aside.width(10.0).height(10.0)
+        nodes.push(aside)
+      })
+      nodes.push(above)
+    })
+  }, w=400.0, h=900.0, corners_held=false, words_over_held=false)
+  gsc_step(t) |> ignore
+  let mut faults = 0
+  let step = fn(d : Double, both : Bool) {
+    if both { top.update(fn(y) { y + 10.0 }) }
+    bottom.update(fn(y) { y + d + (if both { 10.0 } else { 0.0 }) })
+    faults += gsc_step(t).length()
+  }
+  for d in before {
+    step(d, !one)
+  }
+  for _ in 0..<rest {
+    faults += gsc_step(t).length()
+  }
+  t.fake.time = t.fake.time + idle
+  if acts {
+    rows_steady_action()
+  }
+  for _ in 0..<still {
+    faults += gsc_step(t).length()
+  }
+  let now = t.fake.time - said_ago
+  match at {
+    GbtNowhere => ()
+    GbtHolder => nodes[0].note_way_brake(now, now + brake)
+    GbtWithin => nodes[1].note_way_brake(now, now + brake)
+    GbtAside => nodes[2].note_way_brake(now, now + brake)
+    GbtAbove => nodes[3].note_way_brake(now, now + brake)
+  }
+  for i, d in after {
+    step(d, i != alone)
+  }
+  t.dispose()
+  faults
+}
+
+test "gaps_steady: a room the hand turned back as it opened goes on till what slows turns, then closes: one way" {
+  if test_at_a_rate() { return }
+  for s in [1.0, -1.0] {
+    let before = [6.0 * s, 6.0 * s]
+    let after = [6.0 * s, 3.0 * s, -4.0 * s, -4.0 * s, -4.0 * s]
+    gsc_check(gbt_faults(before, after, at=GbtHolder) == 0, "a slowing of what holds both said a fault")
+    gsc_check(gbt_faults(before, after, at=GbtWithin) == 0, "a slowing in what holds both said a fault")
+    gsc_check(gbt_faults(before, after, at=GbtHolder, one=true) == 0, "one line alone going before it said a fault")
+    // (turned at once, as a tween sets off the other way: a new answer to a new thing asked, nothing said of a slowing)
+    gsc_check(gbt_faults([6.0 * s, 6.0 * s], [-4.0 * s, -4.0 * s], at=GbtNowhere) == 0, "a room turned at once by the hand said a fault")
+    // (the same with nothing done by the hand: a fault as ever)
+    gsc_check(gbt_faults([6.0 * s, 6.0 * s], [-4.0 * s, -4.0 * s], at=GbtNowhere, acts=false) == 1, "a turn no hand made missed")
+  }
+}
+
+test "gaps_steady: what opens and closes after the hand is still a fault but for that one turn" {
+  if test_at_a_rate() { return }
+  for s in [1.0, -1.0] {
+    let before = [6.0 * s, 6.0 * s]
+    let after = [6.0 * s, 3.0 * s, -4.0 * s, -4.0 * s, -4.0 * s]
+    gsc_check(gbt_faults(before, after, at=GbtNowhere) == 1, "a turn with nothing slowing missed")
+    gsc_check(gbt_faults(before, after, at=GbtHolder, acts=false) == 1, "a slowing no hand asked for let a turn pass")
+    gsc_check(gbt_faults(before, after, at=GbtAside) == 1, "a slowing beside what holds both let a turn pass")
+    gsc_check(gbt_faults(before, after, at=GbtAbove) == 1, "a slowing of what holds more than both let a turn pass")
+    gsc_check(gbt_faults(before, after, at=GbtHolder, said_ago=100.0, brake=200.0) == 1, "a slowing said long before the hand let a turn pass")
+    // (the room stood, all three ways of standing, before the hand)
+    gsc_check(gbt_faults([], after, at=GbtHolder) == 1, "a room at rest: nothing was turned back")
+    gsc_check(gbt_faults([6.0 * s, 6.0 * s, 0.0], after, at=GbtHolder) == 1, "a room the lines kept as they went: nothing was turned back")
+    gsc_check(gbt_faults(before, after, at=GbtHolder, rest=30) == 1, "a room that came to rest: nothing was turned back")
+    // (the one turn, then another; or back at once, then on and back)
+    gsc_check(gbt_faults(before, [6.0 * s, -4.0 * s, -4.0 * s, 4.0 * s, 4.0 * s], at=GbtHolder) == 1, "a second turn missed")
+    gsc_check(gbt_faults(before, [-4.0 * s, -4.0 * s, 4.0 * s, 4.0 * s], at=GbtHolder) == 1, "a turn the other way missed")
+    // (back at once, one line standing a frame, then on and back while what slows still may: spent as it went back)
+    gsc_check(gbt_faults(before, [-4.0 * s, -1.0 * s, 4.0 * s, -4.0 * s, -4.0 * s], at=GbtHolder, alone=1) == 1, "a turn after the way back missed")
+    // (back at once by both, then on and back while what slows still may: each a turn of its own)
+    gsc_check(gbt_faults(before, [-4.0 * s, -4.0 * s, 4.0 * s, 4.0 * s, -4.0 * s, -4.0 * s], at=GbtHolder, brake=90.0) == 2, "a turn after both went back missed")
+    // (on by too little to count, then back: that was its turn; on and back again is another)
+    gsc_check(gbt_faults(before, [1.0 * s, -4.0 * s, 4.0 * s, -4.0 * s], at=GbtHolder) == 1, "a turn after one too small to count missed")
+    gsc_check(gbt_faults(before, [1.0 * s, -4.0 * s, -4.0 * s, 4.0 * s, -4.0 * s, -4.0 * s], at=GbtHolder, brake=90.0) == 1, "a turn after a long way back missed")
+    // (back at once by one line alone; on, then back by one alone: spent either way)
+    gsc_check(gbt_faults(before, [-4.0 * s, 4.0 * s, -4.0 * s, -4.0 * s], at=GbtHolder, alone=0) == 1, "a turn after one line went back missed")
+    gsc_check(gbt_faults(before, [4.0 * s, -4.0 * s, 4.0 * s, -4.0 * s, -4.0 * s], at=GbtHolder, brake=60.0, alone=1) == 1, "a turn after one line turned back missed")
+    // (still going its way 1.5 frames after what slows has turned)
+    gsc_check(gbt_faults(before, [3.0 * s, 3.0 * s, 3.0 * s, 3.0 * s, -4.0 * s, -4.0 * s], at=GbtHolder) == 1, "a late turn missed")
+    gsc_check(gbt_faults(before, [3.0 * s, 3.0 * s, 3.0 * s, -4.0 * s, -4.0 * s], at=GbtHolder) == 0, "a turn within the frame it turns in said")
+  }
+}
+
+test "gaps_steady: a line out from over another only since the hand turned it back goes on and back with what slows" {
+  if test_at_a_rate() { return }
+  let after = [6.0, 3.0, 3.0, -4.0, -4.0, -4.0]
+  // (one over the other till the frame after the hand: the room was opening all the same)
+  gsc_check(gbt_faults([6.0, 6.0], after, at=GbtHolder, room=-14.0) == 0, "a line out since the hand said a fault")
+  gsc_check(gbt_faults([6.0, 6.0], after, at=GbtHolder, room=-19.0) == 0, "a line out two frames since the hand said a fault")
+  gsc_check(gbt_faults([6.0, 6.0], after, at=GbtNowhere, room=-14.0) == 1, "nothing slowing let a turn pass")
+  gsc_check(gbt_faults([6.0, 6.0], after, at=GbtAside, room=-14.0) == 1, "a slowing beside let a turn pass")
+  gsc_check(gbt_faults([6.0, 6.0], after, at=GbtHolder, room=-14.0, acts=false) == 1, "a slowing no hand asked for let a turn pass")
+  gsc_check(gbt_faults([0.0, 0.0], after, at=GbtHolder, room=-2.0) == 1, "a room that stood let a turn pass")
+  gsc_check(gbt_faults([6.0, 6.0], after, at=GbtHolder, room=-14.0, rest=30) == 1, "a room come to rest let a turn pass")
+  // (the hand did it long before, all still since: a slowing said by no hand then is none of its doing)
+  gsc_check(gbt_faults([6.0, 6.0], after, at=GbtHolder, room=-14.0, still=60) == 1, "a slowing said long after the hand let a turn pass")
+  gsc_check(gbt_faults([6.0, 6.0], after, at=GbtHolder, room=-14.0, still=2) == 1, "a slowing said a frame after the hand's first let a turn pass")
+  // (no frame judged for long before the hand: how the room went by then is not known)
+  gsc_check(gbt_faults([6.0, 6.0], after, at=GbtHolder, room=-14.0, idle=500.0) == 1, "a room last seen going long before the hand let a turn pass")
+  gsc_check(gbt_faults([-6.0, -6.0], after, at=GbtHolder, room=10.0) == 1, "a room that was closing let it open and close")
+  gsc_check(gbt_faults([6.0, 6.0], [6.0, 3.0, -4.0, -1.0, 4.0, 4.0, -4.0, -4.0], at=GbtHolder, room=-10.0) >= 1, "a second turn missed")
+}

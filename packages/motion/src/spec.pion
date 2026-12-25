@@ -479,6 +479,41 @@ fn spring_turn_at(ratio : Double, stiffness : Double, p0 : Double, v0 : Double) 
 }
 
 ///|
+/// How long (ms) a spring let go `d` from its rest at `v` (per second) away from it goes on before it turns, where its
+/// speed is first 0: none let go at rest or toward it, nor for what is no spring. Under-damped, its speed
+/// e^(r·t)·(v·cos(wd·t) - q·sin(wd·t)), q = wd·d - r·sn of `v`'s sign, is first 0 within a quarter of its swing.
+fn spring_turn_brake_ms(ratio : Double, stiffness : Double, d : Double, v : Double) -> Double {
+  if !(v * d > 0.0) || !ui::spring_sound(ratio, stiffness) {
+    return 0.0
+  }
+  if ratio >= 1.0 {
+    return spring_turn_at(ratio, stiffness, d, v) * 1000.0
+  }
+  let w = stiffness.sqrt()
+  let r = -ratio * w
+  let wd = w * (1.0 - ratio * ratio).sqrt()
+  let sn = (v - r * d) / wd
+  dmath::atan(v / (wd * d - r * sn)) / wd * 1000.0
+}
+
+///|
+/// How long (ms) `spec` said with no delay of what goes at `v` (per second) away from `to` carries it on before it turns: a
+/// spring's or a Move's slowing. None for a spec that keeps no speed.
+fn Spec::turn_brake_ms(self : Spec, from : Double, to : Double, v : Double) -> Double {
+  if !(v * (to - from) < 0.0) {
+    return 0.0
+  }
+  match self {
+    Spec::Spring(ratio, k, _, delay) if delay <= 0.0 => spring_turn_brake_ms(ratio, k, from - to, v)
+    Spec::Moved(per, over, delay) if delay <= 0.0 => {
+      let (u, along) = moved_turn_scale(per, over, from, to, v)
+      flex::come_turn_brake_ms(0.0, v / 1000.0 * u, (to - from) * u, along?=along)
+    }
+    _ => 0.0
+  }
+}
+
+///|
 /// How long `spec` runs (ms, its delay included) from `from` to `to` with
 /// velocity `v` (per second).
 pub fn Spec::duration(self : Spec, from : Double, to : Double, v : Double) -> Double {
