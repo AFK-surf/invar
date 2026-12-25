@@ -46,7 +46,7 @@ if ($App) {
     $c = $_; $apps = $using:apps; $work = $using:work
     $dir = "$apps\$($c.Name)"; $install = "$dir\install"; $data = "$dir\data"; $state = "$data\updater"
     $said = [Collections.Generic.List[string]]::new(); $bad = [Collections.Generic.List[string]]::new()
-    $held = $null; $upd = $null; $old = $null
+    $held = $null; $upd = $null; $old = $null; $reader = $null
     # Started with an environment of its own: the cases share this process's.
     function Start-In([string]$exe, [string[]]$list) {
       $i = [Diagnostics.ProcessStartInfo]::new($exe)
@@ -89,7 +89,12 @@ if ($App) {
       if ((Get-AppLog) -match 'update app: build') { $bad.Add('the app ran on files half put in place') }
       if ($person.HasExited) { $bad.Add("the app opened then ended at once ($($person.ExitCode))") }
       if ($c.Kill) { $upd.Kill(); $upd.WaitForExit(5000) | Out-Null }
+      # The journal read by another as the updater writes the trial down, by one that shares it for deleting (as the app
+      # does, all the while) or by one that does not (a scanner, for a moment): no reason to take the update back.
+      $share = @{ new_file = 'ReadWrite,Delete'; old_file = 'ReadWrite' }[$c.Name]
+      if ($share) { $reader = [IO.File]::Open("$state\state.json", 'Open', 'Read', $share) }
       $held.Dispose(); $held = $null
+      if ($c.Name -eq 'old_file') { Start-Sleep -Milliseconds 1000; $reader.Dispose() }
       # The build that crashed is a while in going: what makes it the app's one run is held here (as its process holds it
       # till all of it is gone) until the two started after it, by the updater and by the one that waited, are both there.
       $gone = $null
@@ -129,6 +134,7 @@ if ($App) {
       }
     } catch { $bad.Add("$_") } finally {
       if ($held) { $held.Dispose() }
+      if ($reader) { $reader.Dispose() }
       if ($bad.Count) {
         $said.Add("state.json: $(Get-Content -Raw "$state\state.json" -ErrorAction SilentlyContinue)")
         foreach ($f in "$state\host-update.log", "$state\updater.log") { if (Test-Path $f) { $said.Add("--- $f"); $said.Add((Get-Content -Raw $f)) } }
