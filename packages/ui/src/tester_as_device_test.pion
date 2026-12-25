@@ -1,0 +1,47 @@
+// What a frame keeps for the Tester's own checks alone (TesterKeeps): kept by a Tester as it is made, none of it once a
+// run is said to be a device's, kept again by the next Tester made.
+
+import "signals"
+import "view"
+
+fn tad_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("tester_as_device_test: " + msg, loc="tester_as_device_test.pion")
+  }
+}
+
+fn tad_words(t : Tester) -> Int {
+  let mut n = 0
+  for r in t.text_runs() {
+    if r.text == "One" || r.text == "Two" {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "tester_as_device: a frame keeps nothing for the Tester's checks, the next Tester's frames all of it again" {
+  let said = signals::signal("One")
+  let tree = fn(root : view::View) {
+    root.width(240.0).height(120.0)
+    root.box(fn(b : view::View) { b.width(120.0).height(40.0).words(said) }) |> ignore
+  }
+  let t = Tester::tree(tree)
+  t.frame()
+  tad_check(tad_words(t) == 1, "a Tester keeps the words drawn: \{tad_words(t)}")
+  tad_check(tester_keeps().damage && tester_keeps().owners, "and who drew them, and what differs from the frame before")
+  tester_as_device()
+  let none = tester_keeps()
+  tad_check(!none.owners && !none.runs && !none.boxes && !none.tree_boxes && !none.damage, "a device's run keeps none of it")
+  said.set("Two")
+  t.frame()
+  tad_check(text_runs.runs.length() == 0, "none of the words drawn since: \{text_runs.runs.length()}")
+  tad_check(inst_owners.owner.length() == 0, "no instance's owner: \{inst_owners.owner.length()}")
+  tad_check(view_last_damage_report() is DamageReport::Full, "no frame held against the one before")
+  t.dispose()
+  said.set("One")
+  let t = Tester::tree(tree)
+  t.frame()
+  tad_check(tad_words(t) == 1 && tester_keeps().damage && tester_keeps().owners, "the next Tester keeps them again: \{tad_words(t)}")
+  t.dispose()
+}

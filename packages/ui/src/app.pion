@@ -1423,7 +1423,7 @@ fn frame_paint(c : Ctx, root : Int, alone? : Bool) -> Unit {
   finger_ends_done.v = false
   hostapi::work_part(fn() { "paint/view" }, fn() {
     c.view_paint(root)
-    if fake.v is Some(_) {
+    if frame_damage_kept.v {
       record_frame_damage(c)
     }
   })
@@ -3605,8 +3605,8 @@ fn on_key_said(code : Int, mods : Int, said : Int) -> Unit {
     // (before anything has it: a key that ends a composition was the input method's)
     let left = (said & key_left_over) == 0 && !keys_composing() && (!paged || page_key_asked(code, mods))
     key_app_took.v = (!paged && window_key_taken(code, mods, escape=escape)) ||
-      on_key_now(code, mods) ||
-      (left && window_key_left_taken(code, mods))
+    on_key_now(code, mods) ||
+    (left && window_key_left_taken(code, mods))
     // (what a field of the window's tree gave up of its words by it, told at its moment: tree_field.pion)
     tree_field_said()
   }, what="key", input=view_settle_deferred())

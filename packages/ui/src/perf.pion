@@ -430,6 +430,66 @@ fn bench_frame_ends() -> Unit {
 }
 
 ///|
+/// What a frame keeps for the Tester's own checks alone, a device's keeping none of it: who drew each instance (the
+/// words-over check's; noted as it is drawn and copied as a list's rows are kept), each line of words drawn
+/// (Tester::text_runs; the same), the boxes that changed (sizes_steady, rows_steady), and what differs from the frame
+/// before, each of its instances compared and copied (view_last_damage_report).
+struct TesterKeeps {
+  owners : Bool
+  runs : Bool
+  boxes : Bool
+  tree_boxes : Bool
+  damage : Bool
+}
+
+///|
+let tester_keeps_none : TesterKeeps = TesterKeeps::{ owners: false, runs: false, boxes: false, tree_boxes: false, damage: false }
+
+///|
+fn tester_keeps() -> TesterKeeps {
+  TesterKeeps::{
+    owners: inst_owners.track,
+    runs: text_runs.on,
+    boxes: boxes_change_track.v,
+    tree_boxes: match view_tree() {
+      Some(tr) => tr.keeps_boxes_changed()
+      Option::None => false
+    },
+    damage: frame_damage_kept.v,
+  }
+}
+
+///|
+/// Kept from here on as `keeps` says, what was kept so far let go of where it says no more.
+fn tester_keep(keeps : TesterKeeps) -> Unit {
+  if !keeps.owners && inst_owners.track {
+    inst_owners_clear()
+  }
+  inst_owners.track = keeps.owners
+  if !keeps.runs && text_runs.on {
+    text_runs.runs.clear()
+  }
+  text_runs.on = keeps.runs
+  boxes_change_track.v = keeps.boxes
+  match view_tree() {
+    Some(tr) => tr.keep_boxes_changed(keeps.tree_boxes)
+    Option::None => ()
+  }
+  if keeps.damage != frame_damage_kept.v {
+    frame_damage_kept.v = keeps.damage
+    reset_frame_damage()
+  }
+}
+
+///|
+/// From here on the run's frames keep nothing for the Tester's own checks, as a device's keep none (TesterKeeps): for
+/// what measures a frame's work and walks the frames itself (Tester::bench does so for a script's), said as the run
+/// begins (`begun`, Tester::tree's) for its first frame to be measured so too. The next Tester made keeps them again.
+pub fn tester_as_device() -> Unit {
+  tester_keep(tester_keeps_none)
+}
+
+///|
 /// `script` run (Tester::drive's steps) on the display's frames at `fps` a second, a frame drawn at one only where the
 /// app asks for it there, as a host draws (Tester::wanted_after): `each` told, at each of the display's frames from the
 /// script's step `log measure` on (what comes before it, the app opening, not measured), whether one was drawn there.
@@ -443,28 +503,9 @@ pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, 
   let max = max.unwrap_or(20000)
 
   self.fake.clear_logs()
-  // (who drew each instance not kept, as a device keeps it not: the Tester's words-over check's, each instance's owner
-  // noted as it is drawn and copied as a list's rows are kept, ~7% of a frame's instructions; from the script's start,
-  // the rows it keeps made so before what is measured)
-  let tracked = inst_owners.track
-  inst_owners.track = false
-  inst_owners_clear()
-  // (nor the lines of words drawn, as a device keeps them not: Tester::text_runs's, each line of words noted as it is
-  // drawn and copied as a list's rows are kept again)
-  let runs = text_runs.on
-  text_runs.on = false
-  text_runs.runs.clear()
-  // (nor box changes for sizes_steady/rows_steady, as a device keeps them not)
-  let boxes_track_was = boxes_change_track.v
-  boxes_change_track.v = false
-  let tree_boxes_was = match view_tree() {
-    Some(tr) => {
-      let was = tr.keeps_boxes_changed()
-      tr.keep_boxes_changed(false)
-      was
-    }
-    Option::None => false
-  }
+  // (from the script's start: the rows it keeps made so before what is measured)
+  let kept = tester_keeps()
+  tester_keep(tester_keeps_none)
   drive_start(script, "")
   // (a frame asked for the script's first step, as a host's start draws one: its steps are taken by the frames, each
   // asking for the next it waits for (drive_frame), but nothing asks for the first on a tree already at rest, and the
@@ -500,13 +541,7 @@ pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, 
     n = n + 1
   }
   bench_measuring.v = false
-  inst_owners.track = tracked
-  text_runs.on = runs
-  boxes_change_track.v = boxes_track_was
-  match view_tree() {
-    Some(tr) => tr.keep_boxes_changed(tree_boxes_was)
-    Option::None => ()
-  }
+  tester_keep(kept)
   self.fake.logs_copy()
 }
 

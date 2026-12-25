@@ -33,13 +33,9 @@ bench "tree_field: 200 styled fields, 10 keystrokes in block 0" {
     platform=0,
     pointing=Pointing::Mouse,
   )
-  let tracked = inst_owners.track
-  let runs = text_runs.on
+  let kept = tester_keeps()
   let saved_look = frame_look.v
-  inst_owners.track = false
-  inst_owners_clear()
-  text_runs.on = false
-  text_runs.runs.clear()
+  tester_keep(tester_keeps_none)
   frame_look.v = Option::None
   t.draw()
   fields[0].focus()
@@ -57,6 +53,5 @@ bench "tree_field: 200 styled fields, 10 keystrokes in block 0" {
     }
   }
   frame_look.v = saved_look
-  inst_owners.track = tracked
-  text_runs.on = runs
+  tester_keep(kept)
 }
