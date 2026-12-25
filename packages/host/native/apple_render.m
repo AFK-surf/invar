@@ -28,6 +28,8 @@ static atomic_int mb_test_cb_fail;
 static atomic_int mb_test_no_drawable;
 // (3D passes that complete taken as failed: counted down)
 static atomic_int mb_test_gpu3d_fail;
+// (3D passes committed and not over: the GPU done with each, and its failure, if it failed, told on the main thread)
+static atomic_int mb_test_gpu3d_on_way;
 // (layer pictures copied for frames made before a write: layer_keep_for_frames)
 static int mb_test_layer_copies;
 // (told on the queue as a frame is drawn: its textures read by commands not committed yet, or about to ask for its
@@ -4926,15 +4928,22 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
     MBPassLayer *l = pass_layers[@(target_layer_id)];
     if (!l) pass_layers[@(target_layer_id)] = l = [MBPassLayer new];
     uint64_t n = ++l->passes;
+#ifdef MB_RENDER_TEST_HOOKS
+    atomic_fetch_add(&mb_test_gpu3d_on_way, 1);
+#endif
     [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
       int failed = done.status != MTLCommandBufferStatusCompleted;
 #ifdef MB_RENDER_TEST_HOOKS
       if (!failed && atomic_load(&mb_test_gpu3d_fail) > 0) failed = atomic_fetch_sub(&mb_test_gpu3d_fail, 1) > 0;
+      if (!failed) atomic_fetch_sub(&mb_test_gpu3d_on_way, 1);
 #endif
       if (!failed) return;
       NSLog(@"invar gpu3d: pass into layer %d failed on the GPU: %@", target_layer_id, done.error);
       dispatch_async(dispatch_get_main_queue(), ^{
         gpu3d_pass_lost(target_layer_id, l, n);
+#ifdef MB_RENDER_TEST_HOOKS
+        atomic_fetch_sub(&mb_test_gpu3d_on_way, 1);
+#endif
       });
     }];
     [cb commit];
