@@ -1979,6 +1979,11 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   // held, then no more than still shows of it)
   let press_pin : signals::Ref[Option[(View, Array[View], Double, Double, Bool)]] = signals::ref_new(Option::None)
   let press_put = signals::ref_new(0.0)
+  // (the app's puts counted as of the press: one past its end again reads as it did)
+  let press_put_rev = signals::ref_new(0)
+  // (what grew over what shows and was said (Scroll::grew_above), all of it, as of how far it can go as last told: what
+  // it moved since is of a layout to come)
+  let grown_told = signals::ref_new(s.corrected)
   let press_ends = signals::ref_new(false)
   let press_unpin : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   // (each pin set counted, and whether the last was asked by the app's code (View::hold_position): what a press
@@ -1996,6 +2001,13 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     }
     h
   }
+  // (moved since it was put for what was pressed, by the hand or put elsewhere: told by where it is said to be, never
+  // by where that shows. Said past its end (`put` further than it goes, or its foot however far that comes to be), put
+  // so again it is the same number: by the app's puts then)
+  let press_moved = fn() -> Bool {
+    let x = s.x.untracked()
+    x != press_put.v || (s.put_rev.untracked() != press_put_rev.v && x > s.most())
+  }
   // (held by what was pressed, as it is laid out showing `shown` of `whole`: put where that is, the room under
   // it as that asks; held no more, that room no more than still shows)
   let press_held = fn(held : View, held_w : Double, whole : Double, shown : Double) -> Bool {
@@ -2005,7 +2017,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     match press_pin.v {
       // (moved since by the hand, or put elsewhere, or what was pressed or what was over it let go: held no more)
       Some((v, over, _, _, _)) => {
-        let mut release = x != press_put.v || !v.alive()
+        let mut release = press_moved() || !v.alive()
         if !release {
           for o in over {
             if !o.alive() {
@@ -2031,13 +2043,17 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         } else {
           over_h(over)
         }
-        let want = dmax(0.0, x0 + now_y - was)
+        // (no higher than its top, or than where it showed as it was pressed, its top held open: Scroll::holds_top)
+        let want = dmax(dmin(x0, 0.0), x0 + (now_y - was))
         // (at its top no room is ever asked: what shows under what it holds there is its own, as a page's list's)
         press_room.set(if want <= 0.0 { 0.0 } else { dmax(0.0, want - (base - shown)) })
+        // (at its foot however far that comes to be, and that still its foot, the room under it counted: there still,
+        // so it goes on following it; short of its foot (what was pressed opened), held where it is)
+        let to = if s.at_foot() && want >= base - shown { x } else { want }
         // (where it is put said first: nothing that reads the scroll takes it for the hand's)
-        press_put.v = want
-        if want != x {
-          s.x.set(want)
+        press_put.v = to
+        if to != x {
+          s.x.set(to)
           s.offset_said()
         }
         if press_ends.v {
@@ -2046,7 +2062,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         }
       }
       Option::None => {
-        let left = if x <= 0.0 { 0.0 } else { dmax(0.0, x + shown - base) }
+        // (put past its end, or at its foot however far that comes to be: at its end as last laid out, moved by what
+        // grew over it since, so what comes under it takes the room first)
+        let from = dmin(x, s.most() + s.corrected - grown_told.v)
+        let left = if from <= 0.0 { 0.0 } else { dmax(0.0, from + shown - base) }
         if left < press_room.untracked() {
           press_room.set(left)
         }
@@ -2083,7 +2102,11 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         Some(y) => (y, true)
         Option::None => (over_h(over), false)
       }
-      let x0 = s.x.untracked()
+      // (where it shows, never where it is said to be: that may be past its end. What is said kept beside it, to know
+      // it moved since)
+      let x0 = s.at(tree)
+      let said_then = s.x.untracked()
+      let rev_then = s.put_rev.untracked()
       let gen_then = press_gen.v
       fn() {
         // (the press's handler held what it chose itself after this was said: that hold stands)
@@ -2094,7 +2117,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         press_gen.v = press_gen.v + 1
         press_explicit.v = explicit
         press_pin.v = Some((v, over, was, x0, used_y))
-        press_put.v = x0
+        press_put.v = said_then
+        press_put_rev.v = rev_then
         press_ends.v = false
         press_unpin.v = self.at_moment(tree.change_now() + flex::move_most_ms, fn() {
           press_ends.v = true
@@ -2105,7 +2129,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (the room under what it holds no more than still shows of it as it is scrolled back down once scrolled up off it,
     // as a page's list's: read only while there is any, nothing followed once it is gone; not while what was pressed
     // holds it, unless the hand moved it since. Taken down to what shows of it where it is turned back, so where it is
-    // stays within how far it can go, nothing it shows moving)
+    // stays within how far it can go, nothing it shows moving. Kept less what grew over it and was said
+    // (Scroll::grew_above): moved by that, it is not scrolled)
     let room_x : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
     self.reacts(fn() {
       guard press_room.get() > 0.0 else { return None }
@@ -2116,9 +2141,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         return
       }
       let was = room_x.v
-      room_x.v = if s.at_foot() { Option::None } else { Some(x) }
+      room_x.v = if s.at_foot() { Option::None } else { Some(x - s.corrected) }
       // (moved by the hand any way since it was put for what was pressed: held no more, whichever way it went)
-      if press_pin.v is Some(_) && s.x.untracked() != press_put.v {
+      if press_pin.v is Some(_) && press_moved() {
         press_pin.v = Option::None
         (press_unpin.v)()
         press_unpin.v = fn() { }
@@ -2129,7 +2154,8 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         tree.layout_marked_at(me, within=true)
         return
       }
-      guard was is Some(w) && x > w + 0.000001 else { return }
+      guard was is Some(seen) && x > seen + s.corrected + 0.000001 else { return }
+      let w = seen + s.corrected
       if press_pin.v is Some(_) {
         return
       }
@@ -2176,6 +2202,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     put()
     s.seen.set(seen_now)
     reach.set(reach_now)
+    grown_told.v = s.corrected
     s.tuck_exact.set(exact_now)
     signals::end_batch()
     tree.room_bindings_run()
