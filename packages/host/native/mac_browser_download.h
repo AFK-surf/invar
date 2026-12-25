@@ -7,6 +7,7 @@ API_AVAILABLE(macos(11.3))
 @property(nonatomic, weak) MBNative *owner;
 @property(nonatomic) NSNumber *key;
 @property(nonatomic) WKDownload *task;
+@property(nonatomic) NSURLResponse *response;  // as its destination was asked for
 @property(nonatomic, copy) void (^destination)(NSURL *);
 @property(nonatomic) MBDownloadTarget *target;
 @property(nonatomic) NSTimer *timer;
@@ -27,6 +28,7 @@ API_AVAILABLE(macos(11.3))
     return;
   }
   self.asked = YES;
+  self.response = response;
   self.destination = done;
   char clean[MB_DOWNLOAD_NAME_MAX + 1];
   mb_download_name_clean(name.UTF8String, clean, sizeof clean);
