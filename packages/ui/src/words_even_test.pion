@@ -1,0 +1,405 @@
+import "collections"
+import "text"
+import "utf16"
+import "view"
+// Wrapped lines broken otherwise than each as full as it goes (words_even.pion): no paragraph ending on one short word
+// (WordsLook's `pretty`), and even lines (`balance`), of words of one string and in pieces alike.
+
+let ev_samples : Array[String] = [
+  "Set your workspace up once and every device you sign in on will follow it.",
+  "A short note about something that ends on a word of its own, as most of them do, so it does.",
+  "We measured each of them twice and wrote what we found down here\nThe second paragraph goes on for a while and then stops at a",
+  "\u{8FD9}\u{4E2A}\u{7248}\u{672C}\u{4FEE}\u{597D}\u{4E86}\u{957F}\u{6807}\u{9898}\u{6362}\u{884C}\u{7684}\u{95EE}\u{9898}\u{FF0C}\u{4E5F}\u{8BA9}\u{6BB5}\u{843D}\u{7684}\u{6700}\u{540E}\u{4E00}\u{884C}\u{4E0D}\u{518D}\u{53EA}\u{5269}\u{4E00}\u{4E2A}\u{5B57}\u{3002}",
+  "\u{6211}\u{8BFB}\u{4E86}\u{4E24}\u{672C}\u{4E66}\u{300A}\u{4E66}\u{300B}\u{548C}\u{300C}\u{53E6}\u{4E00}\u{672C}\u{300D}\u{7136}\u{540E}\u{518D}\u{8BFB}\u{4E00}\u{6B21}\u{300A}\u{4E66}\u{300B}",
+  "Hello \u{6B22}\u{8FCE}\u{4F7F}\u{7528} the new editor \u{4ECA}\u{5929}\u{66F4}\u{65B0} well-known fix",
+  "supercalifragilisticexpialidocious is",
+  "one",
+  "",
+]
+
+fn ev_words(words : String, w : Double, pretty~ : Bool = false, balance~ : Bool = false, max_lines~ : Int = 0, rtl~ : Bool = false) -> TextLayout {
+  layout_words(words, 10.0, 400, w, true, balance=balance, pretty=pretty, line=0.0, spacing=0.0, style=0, max_lines=max_lines, rtl=rtl)
+}
+
+fn ev_rich(runs : Array[text::Run], pretty~ : Bool = false, balance~ : Bool = false, max_lines~ : Int = 0, rtl~ : Bool = false) -> Rich {
+  Rich::{ ..opt_kept_rich(runs), pretty: pretty, balance: balance, max_lines: max_lines, rtl: rtl }
+}
+
+fn ev_lines(tl : TextLayout) -> Array[String] {
+  let out : Array[String] = []
+  for l in 0..<tl.line_count() {
+    let (a, b) = tl.line_range(l)
+    out.push(utf16::substr(tl.text(), start=a, end=b))
+  }
+  out
+}
+
+fn ev_rich_lines(lay : RichLayout) -> Array[String] {
+  let out : Array[String] = []
+  for l in 0..<lay.line_count() {
+    let (a, b) = lay.line_range(l)
+    out.push(utf16::substr(lay.prep.text, start=a, end=b))
+  }
+  out
+}
+
+fn ev_last(lines : Array[String]) -> String {
+  if lines.is_empty() { "" } else { lines[lines.length() - 1] }
+}
+
+/// Its clusters one after another from each line's start, each line within `w`, their lines as `line_of` says.
+fn ev_sound(tl : TextLayout, w : Double, what : String) -> Unit {
+  let mut c = 0
+  for l in 0..<tl.line_count() {
+    debug_assert(tl.line_start_of(l) == c, "\{what}: line \{l} starts where the one before ends")
+    let mut x = 0.0
+    for i in c..<tl.line_end_of(l) {
+      debug_assert(tl.line_of_at(i) == l, "\{what}: cluster \{i} on its line")
+      debug_assert((tl.x_at(i) - x).abs() < 1.0e-9, "\{what}: cluster \{i} after the one before it")
+      let lead = if i < tl.lead().length() { tl.lead()[i] } else { 0.0 }
+      debug_assert(lead == 0.0 || (i == c && l > 0), "\{what}: room left out only where a line starts")
+      x = x + tl.shaped.adv[i] - lead
+    }
+    c = tl.line_end_of(l)
+    debug_assert(tl.line_w_of(l) <= tl.w + 1.0e-9 && tl.line_w_of(l) <= w + 0.01, "\{what}: line \{l} within its width")
+  }
+  debug_assert(c == tl.shaped.count(), "\{what}: every cluster on a line")
+}
+
+test "words even: words said pretty end no paragraph on one short word" {
+  opt_spaced_here()
+  let prose = "Set your workspace up once and every device you sign in on will follow it."
+  debug_assert(ev_lines(ev_words(prose, 129.0)) == ["Set your workspace up ", "once and every device you ", "sign in on will follow ", "it."], "as full as they go")
+  debug_assert(ev_lines(ev_words(prose, 129.0, pretty=true)) == ["Set your workspace up ", "once and every device you ", "sign in on will ", "follow it."], "a word comes down")
+  // (two words still short: another)
+  debug_assert(ev_last(ev_lines(ev_words("Most of them do so and it is as it was or so it is a", 129.0, pretty=true))).length() >= 5, "words come down till it is no runt")
+  // (each paragraph of them by itself; what ends well stays)
+  let two = "We measured each of them twice and wrote what we found down here\nThe second paragraph goes on for a while and then stops at a"
+  debug_assert(
+    ev_lines(ev_words(two, 152.0, pretty=true)) ==
+    ["We measured each of them twice ", "and wrote what we found ", "down here\n", "The second paragraph goes on ", "for a while and then ", "stops at a"],
+    "each paragraph's last line",
+  )
+  debug_assert(physical_equal(ev_words(prose, 200.0, pretty=true), ev_words(prose, 200.0)), "no runt: the very layout")
+  // (one ideograph and a full stop; two and one are no runt)
+  let han = "\u{8FD9}\u{4E2A}\u{7248}\u{672C}\u{4FEE}\u{597D}\u{4E86}\u{957F}\u{6807}\u{9898}\u{6362}\u{884C}\u{7684}\u{95EE}\u{9898}\u{3002}"
+  debug_assert(ev_last(ev_lines(ev_words(han, 71.0))) == "\u{9898}\u{3002}", "one ideograph alone")
+  debug_assert(ev_last(ev_lines(ev_words(han, 71.0, pretty=true))) == "\u{95EE}\u{9898}\u{3002}", "two, once said pretty")
+  // (nothing to bring down, or not without the last line reaching past the one before)
+  for words in ["supercalifragilisticexpialidocious is", "a supercalifragilistic is"] {
+    debug_assert(ev_lines(ev_words(words, 110.0, pretty=true)) == ev_lines(ev_words(words, 110.0)), "\{words}: as they were")
+  }
+  // (a word the hyphen of parts it brought back whole, not cut at its hyphen)
+  debug_assert(ev_last(ev_lines(ev_words("this is what I would call well-known", 160.0, pretty=true))) == "well-known", "a word parted at its hyphen")
+}
+
+test "words even: words said pretty change nothing but their paragraphs' last two lines, in one string and in pieces" {
+  opt_spaced_here()
+  let mut moved = 0
+  for words in ev_samples {
+    let mut w = 24.0
+    while w < 330.0 {
+      let what = "\{words} in \{w}"
+      let full = ev_words(words, w)
+      let tl = ev_words(words, w, pretty=true)
+      ev_sound(tl, w, what)
+      let a = ev_lines(full)
+      let b = ev_lines(tl)
+      debug_assert(a.length() == b.length() && tl.w == full.w && tl.h == full.h, "\{what}: as many lines, as wide")
+      for l in 0..<a.length() {
+        let last = l + 1 == a.length() || a[l].ends_with("\n")
+        let before = l + 1 < a.length() && (l + 2 == a.length() || a[l + 1].ends_with("\n"))
+        debug_assert(a[l] == b[l] || last || before, "\{what}: line \{l} as it was")
+      }
+      if a != b {
+        moved = moved + 1
+      }
+      // (measured, then drawn as wide as it measured: the same lines; and again)
+      debug_assert(ev_lines(ev_words(words, tl.w, pretty=true)) == b || tl.w == 0.0, "\{what}: the same in its own width")
+      full.shaped.clear_lays()
+      debug_assert(ev_lines(ev_words(words, tl.w, pretty=true)) == b || tl.w == 0.0, "\{what}: the same in its own width, laid out anew")
+      // in one piece, and cut into pieces anywhere
+      let n = utf16::len(words)
+      let runs = [text::plain(words)]
+      let pieces = if n < 6 { runs } else {
+        [text::plain(utf16::substr(words, end=n / 3)), text::plain(utf16::substr(words, start=n / 3, end=n - 2)), text::plain(utf16::substr(words, start=n - 2))]
+      }
+      let lay = layout_rich(ev_rich(runs, pretty=true), w)
+      debug_assert(ev_rich_lines(lay) == b, "\{what}: in one piece the same lines")
+      for i in 0..<lay.xs.length() {
+        debug_assert((lay.xs[i] - tl.x_at(i)).abs() < 1.0e-6 && lay.line_of_at(i) == tl.line_of_at(i), "\{what}: in one piece cluster \{i} where it is")
+      }
+      for l in 0..<b.length() {
+        debug_assert((lay.lines[l].w - tl.line_w_of(l)).abs() < 1.0e-6, "\{what}: in one piece line \{l} as wide")
+      }
+      let cut = ev_rich(pieces, pretty=true)
+      let r_full = layout_rich(Rich::{ ..cut, pretty: false }, w)
+      let r_lay = layout_rich(cut, w)
+      debug_assert(!physical_equal(r_full, r_lay) || words == "", "\{what}: kept apart from the paragraph as full lines")
+      debug_assert(r_full.lines.length() == r_lay.lines.length() && r_full.w == r_lay.w, "\{what}: in pieces as many lines, as wide")
+      w = w + 13.0
+    }
+  }
+  debug_assert(moved > 15, "\{moved} of them moved")
+}
+
+test "words even: words right to left said pretty: each line in its own visual order" {
+  opt_spaced_here()
+  let words = "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627} \u{0628}\u{0643} \u{0641}\u{064A} hello \u{0647}\u{0630}\u{0627} \u{0627}\u{0644}\u{0646}\u{0635} \u{0644}\u{0627}"
+  let mut moved = 0
+  let mut w = 40.0
+  while w < 160.0 {
+    let full = ev_words(words, w, rtl=true)
+    let tl = ev_words(words, w, pretty=true, rtl=true)
+    let lay = layout_rich(ev_rich([text::plain(words)], pretty=true, rtl=true), w)
+    debug_assert(ev_rich_lines(lay) == ev_lines(tl), "in \{w}: in one piece the same lines")
+    if ev_lines(full) != ev_lines(tl) {
+      moved = moved + 1
+    }
+    for l in 0..<tl.line_count() {
+      // (its clusters fill its width once each)
+      let xs : Array[(Double, Double)] = []
+      let mut e = tl.line_end_of(l)
+      while e > tl.line_start_of(l) && tl.shaped.cu_at(e - 1) == 32 {
+        e = e - 1
+      }
+      for c in tl.line_start_of(l)..<e {
+        xs.push((tl.xs_raw[c], tl.shaped.adv[c]))
+        debug_assert((lay.xs[c] - tl.xs_raw[c]).abs() < 1.0e-6, "in \{w}: in one piece cluster \{c} where it is")
+      }
+      collections::arr_sort_by(xs, fn(a, b) { if a.0 < b.0 { -1 } else if a.0 > b.0 { 1 } else { 0 } })
+      let mut x = 0.0
+      for p in xs {
+        debug_assert((p.0 - x).abs() < 1.0e-6, "in \{w}: line \{l} whole from its start")
+        x = x + p.1
+      }
+    }
+    w = w + 7.0
+  }
+  debug_assert(moved > 0, "some of them moved")
+}
+
+test "words even: words cut after so many lines are cut as they were, pretty or not" {
+  opt_spaced_here()
+  let prose = ev_samples[0]
+  for most in 1..<4 {
+    debug_assert(ev_lines(ev_words(prose, 129.0, pretty=true, max_lines=most)) == ev_lines(ev_words(prose, 129.0, max_lines=most)), "cut after \{most}")
+    for even in [false, true] {
+      let r = ev_rich([text::plain(prose)], pretty=!even, balance=even, max_lines=most)
+      let (_, lay, over) = view_runs_cut(r, layout_rich(r, 129.0), 129.0)
+      let plain = ev_rich([text::plain(prose)], max_lines=most)
+      let (_, want, _) = view_runs_cut(plain, layout_rich(plain, 129.0), 129.0)
+      debug_assert(over && ev_rich_lines(lay) == ev_rich_lines(want), "in pieces cut after \{most}")
+    }
+  }
+  // (on just as many lines as they may take, not cut: brought down)
+  debug_assert(ev_last(ev_lines(ev_words(prose, 129.0, pretty=true, max_lines=4))) == "follow it.", "not cut")
+}
+
+test "words even: words in pieces said pretty keep what hangs, and what is kept whole, together" {
+  opt_spaced_here()
+  // (a list item's mark leads its line: what follows hangs after it, the last line too)
+  let item = [text::span("\u{2022} ", ground=Some(text::leads)), text::plain("keep it as it was for now a")]
+  let r = ev_rich(item, pretty=true)
+  let mut moved = 0
+  let mut w = 60.0
+  while w < 160.0 {
+    let full = layout_rich(Rich::{ ..r, pretty: false }, w)
+    let lay = layout_rich(r, w)
+    if ev_rich_lines(full) != ev_rich_lines(lay) {
+      moved = moved + 1
+      let last = lay.lines[lay.lines.length() - 1]
+      let old = full.lines[full.lines.length() - 1]
+      debug_assert(lay.xs[last.start] == full.xs[old.start] && lay.xs[last.start] > 0.0, "in \{w}: the last line hangs as it did")
+      debug_assert(lay.lines[lay.lines.length() - 2].end > lay.lines[lay.lines.length() - 2].start, "in \{w}: the line before holds words")
+    }
+    w = w + 5.0
+  }
+  debug_assert(moved > 0, "some of them moved")
+  // (a label on a ground of its own comes down whole)
+  let g = ev_rich([text::plain("look at what is in "), text::span("the big file", bg=0x224488FFL, ground=Some(text::Ground::{ room: 0.3, height: 1.2, corner: 0.3, after: 0.0 })), text::plain(" a")], pretty=true)
+  let mut w = 60.0
+  while w < 200.0 {
+    let lines = ev_rich_lines(layout_rich(g, w))
+    if ev_rich_lines(layout_rich(Rich::{ ..g, pretty: false }, w)).join("|").contains("the big file") {
+      debug_assert(lines.join("|").contains("the big file"), "in \{w}: the label whole")
+    }
+    w = w + 5.0
+  }
+}
+
+test "words even: words in pieces said to balance break where one string does" {
+  opt_spaced_here()
+  for words in ev_samples {
+    let mut w = 24.0
+    while w < 330.0 {
+      let what = "\{words} in \{w}"
+      let tl = ev_words(words, w, balance=true)
+      let lay = layout_rich(ev_rich([text::plain(words)], balance=true), w)
+      debug_assert(ev_rich_lines(lay) == ev_lines(tl), "\{what}: the same lines")
+      let bold = layout_rich(ev_rich([text::bold(words)], balance=true), w)
+      let full = layout_rich(ev_rich([text::bold(words)]), w)
+      debug_assert(bold.lines.length() == full.lines.length() && bold.w <= full.w, "\{what}: on as many lines, no wider")
+      w = w + 13.0
+    }
+  }
+  // (a heading of pieces: its short last line drawn in)
+  let head = [text::plain("What changed in "), text::code("workspace"), text::plain(" this week and why")]
+  let full = layout_rich(ev_rich(head), 190.0)
+  let lay = layout_rich(ev_rich(head, balance=true), 190.0)
+  debug_assert(full.lines.length() == 2 && lay.lines.length() == 2, "on two lines")
+  let gap = fn(l : RichLayout) { (l.lines[0].w - l.lines[1].w).abs() }
+  debug_assert(gap(lay) < gap(full), "more even: \{gap(lay)} of \{gap(full)}")
+  // (kept: asked again, the same layout; in the width it measures, as many lines)
+  debug_assert(physical_equal(lay, layout_rich(ev_rich(head, balance=true), 190.0)), "kept")
+  debug_assert(layout_rich(ev_rich(head, balance=true), lay.w).lines.length() == 2, "drawn as wide as it measures")
+}
+
+test "words even: balancing words cuts none of them" {
+  opt_spaced_here()
+  // (room for the long word, not for it and the next: narrower, the word would break to even the two lines out)
+  let words = "supercalifragilistic is"
+  let full = ev_words(words, 105.0)
+  debug_assert(ev_lines(full) == ["supercalifragilistic ", "is"], "on two lines")
+  debug_assert(ev_lines(ev_words(words, 105.0, balance=true)) == ev_lines(full), "one string")
+  debug_assert(ev_rich_lines(layout_rich(ev_rich([text::plain(words)], balance=true), 105.0)) == ev_lines(full), "in pieces")
+  let both = fn(words : String, w : Double, what : String) {
+    let full = ev_lines(ev_words(words, w))
+    let even = ev_words(words, w, balance=true)
+    ev_sound(even, w, what)
+    // (every word whole on a line as full as it goes is whole on one)
+    for part in words.split("\n") {
+      for word in part.split(" ") {
+        let word = word.to_string()
+        if full.join("|").contains(word) {
+          debug_assert(ev_lines(even).join("|").contains(word), "\{what}: \{word} whole")
+        }
+      }
+    }
+    debug_assert(ev_rich_lines(layout_rich(ev_rich([text::plain(words)], balance=true), w)) == ev_lines(even), "\{what}: in pieces alike")
+  }
+  // (a long word whose mark leaves out its empty half at the line's end; one beside a word longer than any line)
+  both("supercalifragilistic\u{FF0C} is", 105.0, "with a full-width comma")
+  both("supercalifragilisticexpialidocious\ncounterrevolutionary is", 105.0, "beside one cut already")
+  // (a label on a ground of its own, whole, beside a word longer than any line)
+  let chip = ev_rich([text::plain("supercalifragilisticexpialidocious\n"), text::span("the very big file", bg=0x224488FFL, ground=Some(text::Ground::{ room: 0.3, height: 1.2, corner: 0.3, after: 0.0 })), text::plain(" is")])
+  debug_assert(ev_rich_lines(layout_rich(chip, 105.0)).join("|").contains("the very big file"), "a label, as full lines")
+  debug_assert(ev_rich_lines(layout_rich(Rich::{ ..chip, balance: true }, 105.0)).join("|").contains("the very big file"), "a label, balanced")
+}
+
+test "words even: balancing cuts no capsule's title nor parts it over two lines" {
+  opt_spaced_here()
+  let chip = Some(text::Ground::{ room: 0.3, height: 1.5, corner: 0.4, after: 0.1 })
+  let piece = fn(s : String) { text::span(s, link="https://example.test/c/1", bg=0xFFFFFF33L, ground=chip) }
+  let r = ev_rich([text::plain("see "), piece("@"), piece("a rather long title"), text::plain(" and then what it is about")])
+  let mut even = 0
+  let mut w = 100.0
+  while w < 320.0 {
+    let full = layout_rich(r, w)
+    let lay = layout_rich(Rich::{ ..r, balance: true }, w)
+    let title = "@a rather long title"
+    if physical_equal(full.keys, full.prep.keys) {
+      debug_assert(physical_equal(lay.keys, lay.prep.keys), "in \{w}: its title whole")
+      debug_assert(ev_rich_lines(lay).join("|").contains(title), "in \{w}: on one line")
+      if ev_rich_lines(full) != ev_rich_lines(lay) {
+        even = even + 1
+      }
+    }
+    w = w + 5.0
+  }
+  debug_assert(even > 0, "some of them evened")
+}
+
+test "words even: what is held to a link's lone `@` is not parted from it" {
+  opt_spaced_here()
+  let piece = fn(s : String) { text::span(s, link="https://example.test/c/1") }
+  let r = ev_rich([text::plain("\u{8FD9}\u{4E00}\u{6BB5}\u{8BDD}\u{8981}\u{95EE}\u{7684}\u{4EBA}\u{662F}"), piece("@"), piece("\u{738B}\u{5C0F}\u{660E}")])
+  let mut moved = 0
+  let mut w = 60.0
+  while w < 240.0 {
+    let full = ev_rich_lines(layout_rich(r, w))
+    for lay in [layout_rich(Rich::{ ..r, pretty: true }, w), layout_rich(Rich::{ ..r, balance: true }, w), layout_rich(Rich::{ ..r, pretty: true, balance: true }, w)] {
+      let lines = ev_rich_lines(lay)
+      debug_assert(lines.length() == full.length(), "in \{w}: as many lines")
+      for l in lines {
+        debug_assert(!l.ends_with("@"), "in \{w}: \{l}")
+      }
+      if lines != full {
+        moved = moved + 1
+      }
+    }
+    w = w + 2.0
+  }
+  debug_assert(moved > 0, "some of them broken elsewhere")
+}
+
+test "words even: balanced words in pieces hang after what leads their line as they did" {
+  opt_spaced_here()
+  let mark = text::span("Label 123456: ", ground=Some(text::leads))
+  let chip = text::span("the very big file", bg=0x224488FFL, ground=Some(text::Ground::{ room: 0.3, height: 1.2, corner: 0.3, after: 0.0 }))
+  let mut hung = 0
+  let mut mark_alone = 0
+  for words in [
+    [text::plain("alpha beta gamma delta epsilon zeta counterrevolutionary")],
+    // (too long to stand beside what leads them: the first line breaks right after it)
+    [text::plain("supercalifragilistic is")],
+    [text::plain("acknowledgement is")],
+    [chip, text::plain(" is it")],
+  ] {
+    let runs = [mark]
+    for x in words {
+      runs.push(x)
+    }
+    let r = ev_rich(runs)
+    let mut w = 100.0
+    while w < 330.0 {
+      let full = layout_rich(r, w)
+      let lay = layout_rich(Rich::{ ..r, balance: true }, w)
+      let again = layout_rich(Rich::{ ..r, balance: true }, lay.w)
+      debug_assert(full.lines.length() == lay.lines.length(), "in \{w}: as many lines")
+      if full.lines.length() > 1 && full.lines[0].end == 14 && full.xs[14] > 0.0 {
+        mark_alone = mark_alone + 1
+      }
+      for l in 1..<full.lines.length() {
+        let x = full.xs[full.lines[l].start]
+        if x > 0.0 {
+          hung = hung + 1
+        }
+        debug_assert(lay.xs[lay.lines[l].start] == x, "in \{w}: line \{l} hangs as it did")
+        debug_assert(lay.lines.length() == again.lines.length() && again.xs[again.lines[l].start] == x, "in \{w}: line \{l} hangs so in its own width")
+      }
+      for word in ["counterrevolutionary", "supercalifragilistic", "acknowledgement", "the very big file"] {
+        if ev_rich_lines(full).join("|").contains(word) {
+          debug_assert(ev_rich_lines(lay).join("|").contains(word), "in \{w}: \{word} whole")
+        }
+      }
+      w = w + 3.0
+    }
+  }
+  debug_assert(hung > 10 && mark_alone > 3, "\{hung} lines hung, \{mark_alone} right after what leads them")
+  // (led, with words right to left in them: broken as they were)
+  let rtl = ev_rich([mark, text::plain("\u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{5E2}\u{5D5}\u{5DC}\u{5DD} alpha beta gamma delta epsilon")], rtl=true)
+  for w in [150.0, 170.0, 200.0] {
+    debug_assert(ev_rich_lines(layout_rich(Rich::{ ..rtl, balance: true }, w)) == ev_rich_lines(layout_rich(rtl, w)), "in \{w}: right to left")
+  }
+}
+
+test "words even: a node of words said pretty measures and draws the same lines" {
+  opt_spaced_here()
+  let prose = "Set your workspace up once and every device you sign in on will follow it."
+  let look = view::WordsLook::of(10.0)
+  for pretty in [false, true] {
+    let k = view::WordsLook::{ ..look, pretty: pretty }
+    let (w, h) = view_words_measure(prose, k, 129.0, 1.0)
+    let (rw, rh) = view_runs_measure([text::plain(prose)], k, view::runs_plain, 129.0, 1.0)
+    debug_assert((w - rw).abs() < 1.0e-6 && h == rh, "one string and in pieces measure alike")
+    let drawn = view_words_drawn_layout(prose, k, 1.0, w, false, Option::None)
+    let (_, lay, _) = view_runs_laid([text::plain(prose)], k, view::runs_plain, rw, 1.0)
+    debug_assert(drawn.h == h && lay.h == rh, "drawn as tall as they measure")
+    debug_assert(ev_last(ev_lines(drawn)) == (if pretty { "follow it." } else { "it." }), "one string")
+    debug_assert(ev_rich_lines(lay) == ev_lines(drawn), "in pieces")
+  }
+  // (said both, balanced)
+  let both = view_rich([text::plain(prose)], view::WordsLook::{ ..look, pretty: true, balance: true }, view::runs_plain, 1.0, false)
+  debug_assert(both.balance && !both.pretty, "balanced")
+}

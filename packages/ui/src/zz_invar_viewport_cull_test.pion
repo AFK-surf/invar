@@ -392,6 +392,8 @@ test "viewport cull: glyphs wholly past a clip across left out, each one shown a
     cjk_override: Option::None,
     code_cjk_override: Option::None,
     rtl: false,
+    balance: false,
+    pretty: false,
   }
   let lay = layout_rich(r, 1000.0)
   for each in [false, true] {

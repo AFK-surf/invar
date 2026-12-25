@@ -1447,7 +1447,7 @@ pub fn FrameOutbox::takes[T : Send](self : FrameOutbox[T]) -> Int {
 // --- Additional Invar test & runtime compat bridges ---
 
 pub fn host_words_measure(words : String, look : view::WordsLook, width : Double, scale : Double) -> (Double, Double) {
-  let m = words_measured(view_words_set(words, look, false), view_sp(scale, look.size), look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(look=look), max_lines=look.max_lines)
+  let m = words_measured(view_words_set(words, look, false), view_sp(scale, look.size), look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, pretty=look.pretty, line=view_line(scale, look), spacing=view_spacing(scale, look), style=view_words_style(look=look), max_lines=look.max_lines)
   (m.w, m.h)
 }
 

@@ -88,7 +88,7 @@ fn make_mixed_200_page(
                 balance: false,
                 max_lines: 0,
                 tabular: None,
-                diagonal_fractions: false,
+                diagonal_fractions: false, pretty: false,
               },
             )
           })

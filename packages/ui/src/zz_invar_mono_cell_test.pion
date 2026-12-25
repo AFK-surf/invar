@@ -598,7 +598,7 @@ fn mct_row(u : Int, n : Int) -> String {
 /// One code run of `s` in a paragraph at 13 pt, its code at 13 pt too.
 fn mct_rich13(s : String) -> Rich {
   let r = rft_rich([text::code(s)])
-  Rich::{ runs: r.runs, size: 13.0, weight: r.weight, color: r.color, line: r.line, trim: r.trim, wrap: false, link_color: r.link_color, pressed_bg: r.pressed_bg, code_color: r.code_color, code_bg: r.code_bg, code_scale: 1.0, spacing: r.spacing, base: r.base, select: r.select, max_lines: r.max_lines, faces: r.faces, shaped_in: r.shaped_in, cjk_override: r.cjk_override, code_cjk_override: r.code_cjk_override, rtl: r.rtl }
+  Rich::{ runs: r.runs, size: 13.0, weight: r.weight, color: r.color, line: r.line, trim: r.trim, wrap: false, link_color: r.link_color, pressed_bg: r.pressed_bg, code_color: r.code_color, code_bg: r.code_bg, code_scale: 1.0, spacing: r.spacing, base: r.base, select: r.select, max_lines: r.max_lines, faces: r.faces, shaped_in: r.shaped_in, cjk_override: r.cjk_override, code_cjk_override: r.code_cjk_override, rtl: r.rtl, balance: r.balance, pretty: r.pretty }
 }
 
 ///|

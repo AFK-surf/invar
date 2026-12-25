@@ -121,6 +121,8 @@ pub struct RichPrewarmSpec {
   cjk_override : Option[view::CjkOverride]
   code_cjk_override : Option[view::CjkOverride]
   rtl : Bool
+  balance : Bool
+  pretty : Bool
   max_w : Double
   origin_x : Double
   origin_known : Bool
@@ -169,6 +171,8 @@ pub fn RichPrewarmSpec::new(
     cjk_override,
     code_cjk_override,
     rtl,
+    balance: false,
+    pretty: false,
     max_w,
     fit_w: -1.0,
     ltr_too: false,
@@ -216,6 +220,8 @@ pub fn RichPrewarmSpec::of_words(
     cjk_override: r.cjk_override,
     code_cjk_override: r.code_cjk_override,
     rtl: r.rtl,
+    balance: r.balance,
+    pretty: r.pretty,
     max_w: if r.wrap { max_w } else { 1.0e9 },
     fit_w: max_w,
     ltr_too: r.rtl,
@@ -250,6 +256,8 @@ fn RichPrewarmSpec::rich(self : RichPrewarmSpec) -> Rich {
     cjk_override: self.cjk_override,
     code_cjk_override: self.code_cjk_override,
     rtl: self.rtl,
+    balance: self.balance,
+    pretty: self.pretty,
   }
 }
 

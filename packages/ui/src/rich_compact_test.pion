@@ -50,6 +50,8 @@ fn rc_rich(runs : Array[text::Run], wrap~ : Bool = true, rtl~ : Bool = false) ->
     cjk_override: Option::None,
     code_cjk_override: Option::None,
     rtl,
+    balance: false,
+    pretty: false,
   }
 }
 

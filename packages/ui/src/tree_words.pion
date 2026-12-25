@@ -41,7 +41,7 @@ pub fn style_words(style : TextStyle) -> view::WordsLook {
     balance: st.balance.unwrap_or(false),
     max_lines: st.max_lines.unwrap_or(0),
     tabular: None,
-    diagonal_fractions: false,
+    diagonal_fractions: false, pretty: false,
   }
 }
 

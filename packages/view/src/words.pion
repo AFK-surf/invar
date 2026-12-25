@@ -15,6 +15,13 @@ import "text"
 /// system's size of words applied: -1.4, 1.4 times it), whether they wrap within
 /// the width they are given (else one line, as wide as they are, cut to what it is given ending in an ellipsis where it
 /// is given less: View::shrink; what is read out of them all of them).
+///
+/// How lines they wrap onto are broken, none of it where they are cut after their `max_lines`th: each as full as it goes,
+/// but `balance` breaks them where they come out even, on as many lines (CSS's text-wrap: balance, a title's), and
+/// `pretty` keeps each paragraph from ending on a line of one short word, a word or more of the line before brought down
+/// to it, every other line as it was (CSS's text-wrap: pretty, for words read as prose; not for words still being
+/// written, whose last line would go back and forth). Words said both are balanced. Words of one string and in pieces
+/// (View::words_runs) alike.
 
 #derive(Eq)
 pub struct WordsLook {
@@ -27,6 +34,7 @@ pub struct WordsLook {
   pub max_lines : Int
   pub tabular : Option[Bool]
   pub diagonal_fractions : Bool
+  pub pretty : Bool
 }
 ///|
 /// How far apart a node's letters are set besides their own spacing (ui's Tracking as it is resolved): a share of
@@ -84,8 +92,8 @@ fn words_look_mix(h : Int64, v : Int64) -> Int64 {
 }
 
 // Set of a WordsLook in words_look_cache (0 .. 127), from every field's bits, with no allocation.
-fn words_look_hash(size : Double, weight : Int, line : Double, wrap : Bool, tracking : Spacing, balance : Bool, max_lines : Int, tabular : Option[Bool], diagonal_fractions : Bool) -> Int {
-  let flags = (if wrap { 1 } else { 0 }) | (if balance { 2 } else { 0 }) | (if diagonal_fractions { 4 } else { 0 }) |
+fn words_look_hash(size : Double, weight : Int, line : Double, wrap : Bool, tracking : Spacing, balance : Bool, max_lines : Int, tabular : Option[Bool], diagonal_fractions : Bool, pretty : Bool) -> Int {
+  let flags = (if wrap { 1 } else { 0 }) | (if balance { 2 } else { 0 }) | (if diagonal_fractions { 4 } else { 0 }) | (if pretty { 128 } else { 0 }) |
   (tabular_code(tabular) << 3) | (spacing_kind(tracking) << 5)
   let mut h = 0xCBF29CE484222325L
   h = words_look_mix(h, size.to_bits())
@@ -101,28 +109,28 @@ fn words_look_hash(size : Double, weight : Int, line : Double, wrap : Bool, trac
   h.to_int() & 127
 }
 
-fn words_look_same(e : WordsLook, size : Double, weight : Int, line : Double, wrap : Bool, tracking : Spacing, balance : Bool, max_lines : Int, tabular : Option[Bool], diagonal_fractions : Bool) -> Bool {
+fn words_look_same(e : WordsLook, size : Double, weight : Int, line : Double, wrap : Bool, tracking : Spacing, balance : Bool, max_lines : Int, tabular : Option[Bool], diagonal_fractions : Bool, pretty : Bool) -> Bool {
   e.size.to_bits() == size.to_bits() && e.line.to_bits() == line.to_bits() && e.weight == weight && e.wrap == wrap &&
-  e.balance == balance && e.max_lines == max_lines && e.diagonal_fractions == diagonal_fractions &&
+  e.balance == balance && e.max_lines == max_lines && e.diagonal_fractions == diagonal_fractions && e.pretty == pretty &&
   tabular_code(e.tabular) == tabular_code(tabular) && spacing_same_bits(e.tracking, tracking)
 }
 
 /// The one WordsLook of these fields while it stays in its set of a bounded table of 128 sets of 2 ways, the set's most
 /// recent first (WordsLook is immutable, so looks of the same fields, bit for bit, are shared rather than made again; a
 /// third look of a set puts out its least recent).
-fn words_look_intern(size : Double, weight : Int, line : Double, wrap : Bool, tracking : Spacing, balance : Bool, max_lines : Int, tabular : Option[Bool], diagonal_fractions : Bool) -> WordsLook {
-  let base = words_look_hash(size, weight, line, wrap, tracking, balance, max_lines, tabular, diagonal_fractions) << 1
+fn words_look_intern(size : Double, weight : Int, line : Double, wrap : Bool, tracking : Spacing, balance : Bool, max_lines : Int, tabular : Option[Bool], diagonal_fractions : Bool, pretty : Bool) -> WordsLook {
+  let base = words_look_hash(size, weight, line, wrap, tracking, balance, max_lines, tabular, diagonal_fractions, pretty) << 1
   let e0 = words_look_cache[base]
-  if words_look_same(e0, size, weight, line, wrap, tracking, balance, max_lines, tabular, diagonal_fractions) {
+  if words_look_same(e0, size, weight, line, wrap, tracking, balance, max_lines, tabular, diagonal_fractions, pretty) {
     return e0
   }
   let e1 = words_look_cache[base + 1]
-  if words_look_same(e1, size, weight, line, wrap, tracking, balance, max_lines, tabular, diagonal_fractions) {
+  if words_look_same(e1, size, weight, line, wrap, tracking, balance, max_lines, tabular, diagonal_fractions, pretty) {
     words_look_cache[base + 1] = e0
     words_look_cache[base] = e1
     return e1
   }
-  let made = WordsLook::{ size, weight, line, wrap, tracking, balance, max_lines, tabular, diagonal_fractions }
+  let made = WordsLook::{ size, weight, line, wrap, tracking, balance, max_lines, tabular, diagonal_fractions, pretty }
   words_look_cache[base + 1] = e0
   words_look_cache[base] = made
   made
@@ -130,15 +138,15 @@ fn words_look_intern(size : Double, weight : Int, line : Double, wrap : Bool, tr
 
 ///|
 /// Construct a `WordsLook` from its size with defaults (`weight=400`, `line=0.0` for the font's own line height,
-/// `wrap=true`, `tracking=letters_own`, `balance=false`, `max_lines=0`).
-pub fn WordsLook::of(size : Double, weight? : Int, line? : Double, wrap? : Bool, tracking? : Spacing, balance? : Bool, max_lines? : Int, tabular~ : Option[Bool] = None, diagonal_fractions~ : Bool = false) -> WordsLook {
+/// `wrap=true`, `tracking=letters_own`, `balance=false`, `max_lines=0`, `pretty=false`).
+pub fn WordsLook::of(size : Double, weight? : Int, line? : Double, wrap? : Bool, tracking? : Spacing, balance? : Bool, max_lines? : Int, tabular~ : Option[Bool] = None, diagonal_fractions~ : Bool = false, pretty~ : Bool = false) -> WordsLook {
   let weight = weight.unwrap_or(400)
   let line = line.unwrap_or(0.0)
   let wrap = wrap.unwrap_or(true)
   let tracking = match tracking { Some(v) => v, None => letters_own }
   let balance = balance.unwrap_or(false)
   let max_lines = max_lines.unwrap_or(0)
-  words_look_intern(size, weight, line, wrap, tracking, balance, max_lines, tabular, diagonal_fractions)
+  words_look_intern(size, weight, line, wrap, tracking, balance, max_lines, tabular, diagonal_fractions, pretty)
 }
 
 ///|
@@ -147,7 +155,7 @@ pub fn WordsLook::one_line(self : WordsLook) -> WordsLook {
   if !self.wrap {
     return self
   }
-  words_look_intern(self.size, self.weight, self.line, false, self.tracking, self.balance, self.max_lines, self.tabular, self.diagonal_fractions)
+  words_look_intern(self.size, self.weight, self.line, false, self.tracking, self.balance, self.max_lines, self.tabular, self.diagonal_fractions, self.pretty)
 }
 
 ///|
@@ -160,7 +168,7 @@ pub fn WordsLook::clipped(self : WordsLook) -> WordsLook {
   if !self.wrap && self.max_lines < 0 {
     return self
   }
-  words_look_intern(self.size, self.weight, self.line, false, self.tracking, self.balance, -1, self.tabular, self.diagonal_fractions)
+  words_look_intern(self.size, self.weight, self.line, false, self.tracking, self.balance, -1, self.tabular, self.diagonal_fractions, self.pretty)
 }
 
 ///|
@@ -176,7 +184,7 @@ pub fn WordsLook::with_line(self : WordsLook, line : Double) -> WordsLook {
   if self.line.to_bits() == line.to_bits() {
     return self
   }
-  words_look_intern(self.size, self.weight, line, self.wrap, self.tracking, self.balance, self.max_lines, self.tabular, self.diagonal_fractions)
+  words_look_intern(self.size, self.weight, line, self.wrap, self.tracking, self.balance, self.max_lines, self.tabular, self.diagonal_fractions, self.pretty)
 }
 
 ///|
@@ -185,7 +193,7 @@ pub fn WordsLook::with_weight(self : WordsLook, weight : Int) -> WordsLook {
   if self.weight == weight {
     return self
   }
-  words_look_intern(self.size, weight, self.line, self.wrap, self.tracking, self.balance, self.max_lines, self.tabular, self.diagonal_fractions)
+  words_look_intern(self.size, weight, self.line, self.wrap, self.tracking, self.balance, self.max_lines, self.tabular, self.diagonal_fractions, self.pretty)
 }
 
 ///|
@@ -195,7 +203,7 @@ pub fn WordsLook::with_size(self : WordsLook, size : Double, line? : Double) -> 
   if self.size.to_bits() == size.to_bits() && self.line.to_bits() == l.to_bits() {
     return self
   }
-  words_look_intern(size, self.weight, l, self.wrap, self.tracking, self.balance, self.max_lines, self.tabular, self.diagonal_fractions)
+  words_look_intern(size, self.weight, l, self.wrap, self.tracking, self.balance, self.max_lines, self.tabular, self.diagonal_fractions, self.pretty)
 }
 
 ///|
@@ -204,7 +212,7 @@ pub fn WordsLook::with_max_lines(self : WordsLook, max_lines : Int) -> WordsLook
   if self.wrap && self.max_lines == max_lines {
     return self
   }
-  words_look_intern(self.size, self.weight, self.line, true, self.tracking, self.balance, max_lines, self.tabular, self.diagonal_fractions)
+  words_look_intern(self.size, self.weight, self.line, true, self.tracking, self.balance, max_lines, self.tabular, self.diagonal_fractions, self.pretty)
 }
 
 ///|
