@@ -129,6 +129,7 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_passwords.c",
     "packages/host/native/win_place.h",
     "packages/host/native/win_player.h",
+    "packages/host/native/win_player_thread.h",
     "packages/host/native/win_pointer_route.h",
     "packages/host/native/win_put_away.h",
     "packages/host/native/win_quit.h",

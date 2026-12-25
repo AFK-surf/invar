@@ -2,7 +2,7 @@
 // each exact seek while scrubbing decodes a bounded window of frames in order on a background threadpool worker
 // via IMFSourceReader (sharing WinMediaCache so bytes are never fetched twice), stores tight BGRA frames sized
 // to the view's placed rect (capped at 256 MB / 360 frames), and presents hits directly to the player's swap chain
-// on the UI thread without seeking IMFMediaEngine. Releasing the scrubber drops the cache immediately and hands
+// on its thread without seeking IMFMediaEngine. Releasing the scrubber drops the cache immediately and hands
 // off a single exact landing seek to IMFMediaEngine without flashing black. Included by win_player.h.
 #pragma once
 
@@ -218,11 +218,11 @@ static bool win_scrub_extract_bgra(const uint8_t *scan0, int pitch, int crop_x, 
 static bool win_player_present_bgra(View *v, int w, int h, const uint8_t *bgra) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p || !bgra || w <= 0 || h <= 0) return false;
-  if (!win_player_layer_ok(v) || p->device_removed || p->layer_waiting || !p->visible || !p->pic ||
-      !mb_render_device()) {
+  if (!win_player_layer_ok(v) || p->device_removed || p->layer_waiting || !p->visible || !p->has_layer() ||
+      !win_player_device()) {
     return false;
   }
-  ID3D11DeviceContext *ctx = (ID3D11DeviceContext *)mb_render_context();
+  ID3D11DeviceContext *ctx = win_player_context();
   if (!ctx) return false;
 
   auto upload_and_present = [&]() -> HRESULT {
@@ -253,7 +253,7 @@ static bool win_player_present_bgra(View *v, int w, int h, const uint8_t *bgra) 
   HRESULT hr = upload_and_present();
   if (FAILED(hr)) {
     if (win_player_device_removed(p)) return false;
-    p->pic->SetContent(NULL);
+    if (p->pic) p->pic->SetContent(NULL);
     p->chain.Reset();
     p->chain_w = p->chain_h = 0;
     hr = upload_and_present();
@@ -263,10 +263,10 @@ static bool win_player_present_bgra(View *v, int w, int h, const uint8_t *bgra) 
 #ifdef MB_WIN_PLAYER_TEST
   win_player_test_presented(v);
 #endif
-  mb_render_commit_soon();
+  win_player_shown(v);
   if (!v->drawn) {
     v->drawn = 1;
-    stood(v);
+    win_player_stood(v);
   }
   return true;
 }
@@ -310,7 +310,7 @@ static void win_scrub_schedule(View *v, double ms, int dir);
 
 static void win_scrub_preview_ui(void *arg) {
   WinScrubPreviewMsg *m = (WinScrubPreviewMsg *)arg;
-  View *v = find(m->vid);
+  View *v = win_player_view(m->vid);
   if (v && !v->closed && !v->failed && v->kind == 1 && v->player) {
     WinPlayer *p = v->player;
     if (p->gen == m->player_gen && p->scrubbing && p->scrub_cancel &&
@@ -323,8 +323,8 @@ static void win_scrub_preview_ui(void *arg) {
         p->scrub_shown_ms = p->scrub_last_ms >= 0.0 ? p->scrub_last_ms : m->frame_ms;
         v->pos = p->scrub_shown_ms;
         v->ended = 0;
-        stood(v);
-        mb_host_request_frame();
+        win_player_stood(v);
+        win_player_ask_frame();
       }
     }
   }
@@ -333,7 +333,7 @@ static void win_scrub_preview_ui(void *arg) {
 
 static void win_scrub_window_ui(void *arg) {
   WinScrubWindowMsg *m = (WinScrubWindowMsg *)arg;
-  View *v = find(m->vid);
+  View *v = win_player_view(m->vid);
   if (v && !v->closed && !v->failed && v->kind == 1 && v->player) {
     WinPlayer *p = v->player;
     if (p->gen == m->player_gen && p->scrub_cancel && p->scrub_cancel->gen.load() == m->scrub_gen) {
@@ -354,7 +354,7 @@ static void win_scrub_window_ui(void *arg) {
           p->has_pending_seek = false;
           v->pos = now;
           v->ended = 0;
-          stood(v);
+          win_player_stood(v);
         } else if (p->scrub_want_ms >= 0.0 && !p->scrub_unavailable) {
           double want = p->scrub_want_ms;
           int dir = p->scrub_want_dir;
@@ -528,7 +528,7 @@ static std::shared_ptr<WinScrubFrames> win_scrub_decode(const WinScrubJob &job, 
           pm->width = pw;
           pm->height = ph;
           pm->bgra = bgra;
-          if (!mb_app_call(win_scrub_preview_ui, pm)) delete pm;
+          if (!win_player_post(job.cache->home, win_scrub_preview_ui, pm)) delete pm;
         };
 
         auto push_frame = [&](double fms, std::vector<uint8_t> &&bgra) {
@@ -680,7 +680,11 @@ static void CALLBACK win_scrub_worker(PTP_CALLBACK_INSTANCE, void *arg) {
   WinScrubJob *job = (WinScrubJob *)arg;
   bool reader_failed = false;
   std::shared_ptr<WinScrubFrames> frames = win_scrub_decode(*job, reader_failed);
-  if (job->cache) job->cache->release();
+  std::shared_ptr<WinPlayerThread> home;
+  if (job->cache) {
+    home = job->cache->home;
+    job->cache->release();
+  }
 
   WinScrubWindowMsg *msg = new WinScrubWindowMsg();
   msg->vid = job->vid;
@@ -690,7 +694,7 @@ static void CALLBACK win_scrub_worker(PTP_CALLBACK_INSTANCE, void *arg) {
   msg->frames = std::move(frames);
   delete job;
 
-  if (!mb_app_call(win_scrub_window_ui, msg)) delete msg;
+  if (!win_player_post(home, win_scrub_window_ui, msg)) delete msg;
 }
 
 static void win_scrub_reset(WinPlayer *p) {
@@ -720,7 +724,7 @@ static bool win_scrub_show(View *v, double ms) {
   p->scrub_served = true;
   p->scrub_owed_ms = -1.0;
   p->scrub_shown_ms = ms;
-  mb_host_request_frame();
+  win_player_ask_frame();
   return true;
 }
 
