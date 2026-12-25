@@ -2877,8 +2877,10 @@ static uint64_t win_player_reader_need(uint64_t reader_off, uint64_t reader_end,
 // which is never the case while a read waits. Media Foundation's MP4 source reads ahead in 256 KB blocks and gives out no sample, cached or not, while one
 // of them waits: started with less, it stops again within a frame or two. Without a table: kIoResumeBytesFallback
 // after the byte it stopped at. Keeps read-ahead going while it says no.
+// `running` (asked before a stop): while no read waits, the demuxer is giving samples out, so the media after the clock
+// is enough. Its bytes ahead do not count: stopping for them would hold back pictures already on their way.
 static bool win_player_resume_ready_locked(View *v, double clock_ms, bool io_blocked, uint64_t blocked_off,
-                                           uint64_t blocked_end, ULONGLONG now, bool &notify) {
+                                           uint64_t blocked_end, ULONGLONG now, bool &notify, bool running = false) {
   WinPlayer *p = v->player;
   WinMediaCache *c = p->cache;
   WinByteStream *s = p->stream.Get();
@@ -2921,7 +2923,7 @@ static bool win_player_resume_ready_locked(View *v, double clock_ms, bool io_blo
     if (to_end)
       ready = !io_blocked || (total > 0 && c->cached_end_locked(blocked_off) >= win_min_u64((uint64_t)total, blocked_end));
     else if (pos >= v->dur - 50.0) ready = !io_blocked;  // the very end: no margin left to ask for
-    else ready = tracks_ready && reader_free;
+    else ready = tracks_ready && (reader_free || (running && !io_blocked));
     if (!ready && s->allow_prefetch) {
       if (c->prefetch_play_locked(s)) notify = true;
       if (io_blocked && blocked_off < (uint64_t)total && blocked_off != s->pos && c->prefetch_ahead_locked(s, blocked_off))
@@ -3034,17 +3036,20 @@ static void win_player_io_buffering_on(View *v, Engine *engine) {
     // Stopped for many short waits rather than one: no read to wait for, the demuxer's headroom decides.
     p->io_pause_need_end = !io_blocked ? p->io_pause_anchor : blocked_end > blocked_off ? blocked_end : blocked_off + 1;
     p->io_pause_given = p->cache->given;
-    bool would_resume = win_player_resume_ready_locked(v, clock_ms, io_blocked, blocked_off, blocked_end, now, notify_pf);
+    bool would_resume =
+        win_player_resume_ready_locked(v, clock_ms, io_blocked, blocked_off, blocked_end, now, notify_pf, true);
+    ULONGLONG waited_at = p->stream->last_io_blocked_ms;
     LeaveCriticalSection(&p->cache->mu);
     if (notify_pf) p->cache->schedule_notify();
     if (would_resume) return;
     p->io_paused = true;
     ++p->io_pause_count;
     p->observations = 0;
-    vlog("view %d: io pause #%d at %.0f ms, picture %.0f ms (blocked %llu ms at bytes %llu..%llu)", v->vid,
-         p->io_pause_count, clock_ms, p->presented_pts >= 0 ? p->presented_pts / 10000.0 : -1.0,
-         (unsigned long long)blocked_ms, (unsigned long long)p->io_pause_anchor,
-         (unsigned long long)p->io_pause_need_end);
+    vlog("view %d: io pause #%d at %.0f ms, picture %.0f ms (blocked %llu ms at bytes %llu..%llu, last wait %llu ms ago, "
+         "ahead %.0f ms)", v->vid, p->io_pause_count, clock_ms,
+         p->presented_pts >= 0 ? p->presented_pts / 10000.0 : -1.0, (unsigned long long)blocked_ms,
+         (unsigned long long)p->io_pause_anchor, (unsigned long long)p->io_pause_need_end,
+         (unsigned long long)(waited_at && now > waited_at ? now - waited_at : 0), win_player_buffered_at(v, clock_ms));
     if (!engine->IsPaused()) engine->Pause();
     win_player_refresh_state(v);
     win_player_update_timer();
