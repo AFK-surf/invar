@@ -6149,12 +6149,27 @@ static void test_capture_refused(void) {
   if (failed == f0) printf("apple_render_batch_test: capture_refused ok\n");
 }
 
-// (every pass begun so far done on the GPU and its handler called: what those left for the main thread is still to come)
+// (every pass begun so far done on the GPU and its handler through: what those left for the main thread is queued there,
+// and still to come)
 static void lost_wait(void) {
-  for (double end = CACurrentMediaTime() + 5; atomic_load(&mb_test_gpu3d_fail) > 0 && CACurrentMediaTime() < end;)
+  for (double end = CACurrentMediaTime() + 30; atomic_load(&mb_test_gpu3d_out) > 0 && CACurrentMediaTime() < end;)
     usleep(500);
-  CHECK(atomic_load(&mb_test_gpu3d_fail) <= 0);
-  usleep(20000);
+  CHECK(atomic_load(&mb_test_gpu3d_out) == 0);
+}
+
+// (what is queued for the main thread so far done: it goes in order, so once a block queued now has)
+static void main_through(void) {
+  __block int through = 0;
+  dispatch_async(dispatch_get_main_queue(), ^{ through = 1; });
+  for (double end = CACurrentMediaTime() + 30; !through && CACurrentMediaTime() < end;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+  CHECK(through);
+}
+
+// (whatever the passes begun so far have the app told is told)
+static void lost_told(void) {
+  lost_wait();
+  main_through();
 }
 
 // A pass the GPU fails after it was taken: its layer told as lost, once, on the main thread. Not for a pass that worked,
@@ -6183,7 +6198,7 @@ static void test_gpu3d_pass_lost(void) {
   CHECK(mb_host_gpu3d_set_api(&g3d_c_api) == 1);
   for (int k = 0; k < CASES; k++) {
     CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0) == 1);
-    rec_pump(0.05);
+    lost_told();
     mb_test_outside_n = 0;
     atomic_store(&mb_test_gpu3d_fail, k != WORKS);
     CHECK(g3d_c_draw(LID, N, N, 0, 0, 1, 0) == 1);
@@ -6209,7 +6224,7 @@ static void test_gpu3d_pass_lost(void) {
       g3d_c_over = 0;
     }
     mb_test_quitting = k == QUITTING;
-    rec_pump(0.1);
+    lost_told();
     mb_test_quitting = 0;
     if (mb_test_outside_n != cases[k].told) {
       fprintf(stderr, "gpu3d_pass_lost: %s: told %d times, not %d\n", cases[k].name, mb_test_outside_n, cases[k].told);
@@ -6225,14 +6240,13 @@ static void test_gpu3d_pass_lost(void) {
   // Three on the way as the first fails, each drawn over the one before, all of them failed: one loss, told once. What the
   // app draws after it was told, failing too, is another.
   CHECK(g3d_c_draw(LID, N, N, 0, 1, 0, 0) == 1);
-  rec_pump(0.05);
+  lost_told();
   g3d_c_over = 1;
   for (int round = 0; round < 2; round++) {
     mb_test_outside_n = 0;
     atomic_store(&mb_test_gpu3d_fail, 3);
     for (int i = 0; i < 3; i++) CHECK(g3d_c_draw(LID, N, N, 0, 0, 1, 0) == 1);
-    lost_wait();
-    rec_pump(0.1);
+    lost_told();
     if (mb_test_outside_n != 1) {
       fprintf(stderr, "gpu3d_pass_lost: three at once, round %d: told %d times, not 1\n", round, mb_test_outside_n);
       failed++;
@@ -6256,15 +6270,14 @@ static void test_gpu3d_background(void) {
   static uint8_t px[N * N * 4];
   CHECK(mb_host_gpu3d_set_api(&g3d_c_api) == 1);
   for (int i = 0; i < 3; i++) CHECK(g3d_c_draw(LID + i, N, N, 0, 1, 0, 0) == 1);
-  rec_pump(0.05);
+  lost_told();
   mb_test_outside_n = 0;
   atomic_store(&mb_test_gpu3d_fail, 4);
   g3d_c_over = 1;
   for (int i = 0; i < 4; i++) CHECK(g3d_c_draw(LID + i % 3, N, N, 0, 0, 1, 0) == 1);
   g3d_c_over = 0;
   mb_render_background();
-  lost_wait();
-  rec_pump(0.1);
+  lost_told();
   int away = mb_test_outside_n;
   id<MTLTexture> had = layer_tex_of(LID);
   uint64_t rev = live_rev(MB_LAYER_TEX + LID);
@@ -6279,11 +6292,11 @@ static void test_gpu3d_background(void) {
   mb_host_layer_destroy(LID + 2);
   mb_render_foreground();
   mb_render_background();
-  rec_pump(0.05);
+  main_through();
   CHECK(mb_test_outside_n == 0);
   for (int i = 0; i < 2; i++) {
     mb_render_foreground();
-    rec_pump(0.05);
+    main_through();
     if (mb_test_outside_n != 1 || mb_test_outside_last[0] != MB_OUTSIDE_LAYER_LOST || mb_test_outside_last[1] != LID) {
       fprintf(stderr, "gpu3d_background: back, time %d: told %d times, not once\n", i, mb_test_outside_n);
       failed++;
