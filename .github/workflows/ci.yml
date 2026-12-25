@@ -2143,7 +2143,8 @@ jobs:
               IOS_HOST_ARGS+=(--incremental)
             fi
             RC=0
-            INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
+            # Five tests at a time on three cores: most of them wait, for a window, a page, the GPU or a clock.
+            INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 INVAR_IOS_RUN_JOBS=5 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
             if [ "$KEEP" = 1 ]; then
               BUILD_T0=$SECONDS
               if INVAR_NATIVE_RECORD=1 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental \
