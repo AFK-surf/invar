@@ -65,9 +65,17 @@ static HRESULT (*win_test_create_env)(
     const wchar_t *dir, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *cb) = NULL;  // test-only; NULL in prod
 
 static const wchar_t *runtime_dir(void);
+static void win_web_ensure_com(void) {
+  static thread_local bool checked = false;
+  if (checked) return;
+  checked = true;
+  HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+  if (hr == S_FALSE) CoUninitialize();
+}
 static HRESULT win_create_env(const wchar_t *dir, ICoreWebView2EnvironmentOptions *env_opts,
                               ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *cb) {
   if (win_test_create_env) return win_test_create_env(dir, cb);
+  win_web_ensure_com();
   return CreateCoreWebView2EnvironmentWithOptions(runtime_dir(), dir, env_opts, cb);
 }
 static int runtime;    // what a test says of the runtime (1 installed, -1 not); 0, as the program has it: looked for

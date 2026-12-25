@@ -7878,6 +7878,122 @@ static void popup_astray(int port) {
   pt_drop("popup-astray");
 }
 
+static void test_win_web_ensure_com(void) {
+  // 1. Fresh thread with no COM initialized: confirm CoGetApartmentType reports CO_E_NOTINITIALIZED,
+  //    probe direct CreateCoreWebView2EnvironmentWithOptions, then confirm win_create_env initializes
+  //    STA COM and does not return CO_E_NOTINITIALIZED.
+  {
+    std::thread t([] {
+      APTTYPE apt = APTTYPE_CURRENT;
+      APTTYPEQUALIFIER qual = APTTYPEQUALIFIER_NONE;
+      HRESULT apt_hr = CoGetApartmentType(&apt, &qual);
+      CHECK(apt_hr == CO_E_NOTINITIALIZED);
+
+      wchar_t tmp[MAX_PATH + 1] = L"";
+      DWORD n = GetTempPathW(MAX_PATH, tmp);
+      std::wstring ctrl_dir = (n > 0 && n < MAX_PATH) ? std::wstring(tmp, n) : std::wstring(L".");
+      ctrl_dir += L"invar-wv2-com-ctrl-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                  std::to_wstring(GetCurrentThreadId());
+
+      auto pump_until = [](const std::atomic<bool> &done, DWORD timeout_ms) {
+        ULONGLONG deadline = GetTickCount64() + timeout_ms;
+        while (!done.load() && GetTickCount64() < deadline) {
+          MSG msg;
+          while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+          }
+          if (!done.load()) MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
+        }
+      };
+
+      std::atomic<bool> ctrl_done{false};
+      std::atomic<HRESULT> ctrl_cb_hr{E_FAIL};
+      auto ctrl_cb = Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+          [&](HRESULT r, ICoreWebView2Environment *) -> HRESULT {
+            ctrl_cb_hr.store(r);
+            ctrl_done.store(true);
+            return S_OK;
+          });
+      HRESULT ctrl_hr = CreateCoreWebView2EnvironmentWithOptions(runtime_dir(), ctrl_dir.c_str(), nullptr, ctrl_cb.Get());
+      if (SUCCEEDED(ctrl_hr)) pump_until(ctrl_done, 15000);
+      RemoveDirectoryW(ctrl_dir.c_str());
+
+      // Now call win_create_env with an invalid user-data path so no browser subprocess is needed.
+      std::atomic<bool> env_done{false};
+      std::atomic<HRESULT> env_cb_hr{E_FAIL};
+      auto env_cb = Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+          [&](HRESULT r, ICoreWebView2Environment *) -> HRESULT {
+            env_cb_hr.store(r);
+            env_done.store(true);
+            return S_OK;
+          });
+      HRESULT env_hr = win_create_env(L"NUL\\invar-no-such-dir", nullptr, env_cb.Get());
+      if (SUCCEEDED(env_hr)) {
+        pump_until(env_done, 15000);
+        CHECK(env_done.load());
+        CHECK(env_cb_hr.load() != CO_E_NOTINITIALIZED);
+      } else {
+        CHECK(env_hr != CO_E_NOTINITIALIZED);
+      }
+
+      apt = APTTYPE_CURRENT;
+      qual = APTTYPEQUALIFIER_NONE;
+      CHECK(CoGetApartmentType(&apt, &qual) == S_OK && apt == APTTYPE_STA);
+      CHECK(CoInitializeEx(NULL, COINIT_MULTITHREADED) == RPC_E_CHANGED_MODE);
+      printf("win_views_cookie_test: ensure_com uninit apt_hr=0x%08lx ctrl=0x%08lx ctrl_cb=0x%08lx(done=%d) "
+             "env=0x%08lx env_cb=0x%08lx(done=%d) apt=%d qual=%d\n",
+             (unsigned long)apt_hr, (unsigned long)ctrl_hr, (unsigned long)ctrl_cb_hr.load(), ctrl_done.load() ? 1 : 0,
+             (unsigned long)env_hr, (unsigned long)env_cb_hr.load(), env_done.load() ? 1 : 0, (int)apt, (int)qual);
+
+      ctrl_cb.Reset();
+      env_cb.Reset();
+      CoUninitialize();
+    });
+    t.join();
+  }
+
+  // 2. Thread already initialized as STA: win_web_ensure_com must return the extra ref immediately.
+  {
+    std::thread t([] {
+      HRESULT init_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+      CHECK(init_hr == S_OK);
+      win_web_ensure_com();
+      CoUninitialize();
+      HRESULT mta_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+      CHECK(mta_hr == S_OK);
+      if (SUCCEEDED(mta_hr)) CoUninitialize();
+      printf("win_views_cookie_test: ensure_com sta_refcount init=0x%08lx mta=0x%08lx\n",
+             (unsigned long)init_hr, (unsigned long)mta_hr);
+    });
+    t.join();
+  }
+
+  // 3. Thread already initialized as MTA: win_web_ensure_com must not call CoUninitialize.
+  {
+    std::thread t([] {
+      HRESULT init_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+      CHECK(init_hr == S_OK);
+      win_web_ensure_com();
+      APTTYPE apt = APTTYPE_CURRENT;
+      APTTYPEQUALIFIER qual = APTTYPEQUALIFIER_NONE;
+      CHECK(CoGetApartmentType(&apt, &qual) == S_OK && apt == APTTYPE_MTA);
+      if (SUCCEEDED(init_hr)) CoUninitialize();
+      // Even when the process keeps an implicit MTA alive, dropping our single explicit ref
+      // must let this thread switch to STA (S_OK).
+      apt = APTTYPE_CURRENT;
+      qual = APTTYPEQUALIFIER_NONE;
+      HRESULT after_hr = CoGetApartmentType(&apt, &qual);
+      HRESULT sta_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+      CHECK(sta_hr == S_OK);
+      if (SUCCEEDED(sta_hr)) CoUninitialize();
+      printf("win_views_cookie_test: ensure_com mta_preserved init=0x%08lx after=0x%08lx apt=%d qual=%d sta=0x%08lx\n",
+             (unsigned long)init_hr, (unsigned long)after_hr, (int)apt, (int)qual, (unsigned long)sta_hr);
+    });
+    t.join();
+  }
+}
+
 static void test_browser_popups(void) {
   CHECK(mb_host_browser_caps() & 32);
   CHECK(mb_host_view_open(5, U16Arg(std::string("https://example.invalid/\n{\"window_open\":1}")).ptr()) == 0);
@@ -7946,6 +8062,7 @@ static const struct {
     TEST(test_download_late_duplicate_terminal, "1"),
     TEST(test_site_unbridged_urls, "1"),
     TEST(test_com_double_invariants, "1"),
+    TEST(test_win_web_ensure_com, "1"),
     TEST(test_cookie_unsaid_doubles, "1"),
     TEST(test_native_view_backing, "1"),
     TEST(test_site_media, "1"),
