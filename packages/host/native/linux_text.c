@@ -276,24 +276,39 @@ static void face_changed_locked(int f) {
   gen_moved();
 }
 
-// (the frames' thread's, ten times a second until it is done) font map `map`, let go of, freed once no one else holds
-// it: Pango's own thread does for each font set it still looks up. Were that thread the last to hold it, the map's
-// fonts would close cairo's faces there (shape_font_map_new); were the map closed meanwhile
+// (the frames' thread's) frees the font maps let go of (`gone`, a GSList **) that no one else holds, and says whether one
+// is left. Pango's own thread holds a map for each font set it still looks up. Were that thread the last to hold it, the
+// map's fonts would close cairo's faces there (shape_font_map_new); were the map closed meanwhile
 // (pango_fc_font_map_shutdown), both threads would go through one table of Pango's at once.
-static gboolean fontmap_free(gpointer map) {
-  if (g_atomic_int_get(&G_OBJECT(map)->ref_count) > 1) return G_SOURCE_CONTINUE;
-  g_object_unref(map);
-  return G_SOURCE_REMOVE;
+static gboolean fontmaps_free(gpointer gone) {
+  for (GSList **at = gone; *at;) {
+    GObject *map = (*at)->data;
+    if (g_atomic_int_get(&map->ref_count) > 1) {
+      at = &(*at)->next;
+      continue;
+    }
+    *at = g_slist_delete_link(*at, *at);
+    g_object_unref(map);
+  }
+  return *(GSList **)gone != NULL;
 }
 
 // The frames' thread's Pango map and context let go of, a font added to fontconfig's configuration: a map keeps the
 // list of the fonts there were as it was first asked. The next is made as text is next asked for (init), one for
 // however many were added. (What else a face changes, a map is only asked for: its family, the one fallen back to, the
 // features.)
+//
+// A timer frees it, between two frames. Where no loop is turned, in a program that draws pictures and has no window, each
+// is freed as the next is let go of, and the last stays.
 static void fontmap_let_go(void) {
+  static GSList *gone;
   g_clear_object(&ctx);
-  if (fontmap) g_timeout_add(100, fontmap_free, fontmap);
+  if (!fontmap) return;
+  fontmaps_free(&gone);
+  gone = g_slist_prepend(gone, fontmap);
   fontmap = NULL;
+  g_source_remove_by_user_data(&gone);
+  g_timeout_add(100, fontmaps_free, &gone);
 }
 
 // The faces of family `family` in the file at `path` called `name` too, after the names the file gives them, as

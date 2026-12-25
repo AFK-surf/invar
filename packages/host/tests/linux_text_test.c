@@ -18,23 +18,29 @@
 // own face (faces_of_one_name).
 //
 // What a face costs (faces_cost): files given make one font map, as text is next asked for, and nothing else a face is
-// told makes one; a style's line, its capitals' height and its words take one font set. The line and the height are
-// what Pango says of the fonts, though no words are laid out to measure them, the line the face's own whatever it falls
-// back to.
+// told makes one; one let go of is freed, whether a loop is turned or not; a style's line, its capitals' height and its
+// words take one font set. The line and the height are what Pango says of the fonts, though no words are laid out to
+// measure them, the line the face's own whatever it falls back to.
 //
 // Built and run on Linux by scripts/check-linux-host.sh (linux_text.c included whole, its statics in reach; pangocairo,
 // pangoft2 and fontconfig its libraries).
 
-// (the font maps the frames' thread makes, counted: faces_cost. No header comes before linux_text.c: the first one read
-// takes its _GNU_SOURCE, and with it the kind of lock fc_lock is)
+// (the font maps the frames' thread makes, counted, and those not freed yet: faces_cost. No header comes before
+// linux_text.c: the first one read takes its _GNU_SOURCE, and with it the kind of lock fc_lock is)
 #define pango_cairo_font_map_new map_counted
 #include "linux_text.c"
 #undef pango_cairo_font_map_new
-static int maps_made;
+static int maps_made, maps_there;
+static void map_freed(gpointer none, GObject *map) {
+  (void)none, (void)map;
+  maps_there--;
+}
 PangoFontMap *pango_cairo_font_map_new(void);
 PangoFontMap *map_counted(void) {
-  maps_made++;
-  return pango_cairo_font_map_new();
+  PangoFontMap *map = pango_cairo_font_map_new();
+  g_object_weak_ref(G_OBJECT(map), map_freed, NULL);
+  maps_made++, maps_there++;
+  return map;
 }
 
 #include <limits.h>
@@ -630,7 +636,7 @@ static gpointer unref_off(gpointer map) {
 //
 // Files given one after another make one font map, as text is next asked for. Whatever else changes a face makes none,
 // and words asked for after it are set as it says. The map let go of is freed on this thread, though another one held
-// it last.
+// it last; where no loop is turned, as in a program that draws pictures and has no window, as the next is let go of.
 //
 // A style's line and its capitals' height take one font set, the one its words are laid out in, and lay nothing out.
 // The line and Han's are to the bit what Pango's metrics say of those fonts, the capitals as high as the ink of an H
@@ -704,6 +710,12 @@ static void faces_cost(void) {
     check(died == g_thread_self(), "a font of the map let go of %s", died ? "died on another thread" : "is never freed");
 
     init();
+    for (int i = 0; i < 4; i++) {
+      // (Pango's thread let finish with it: held by this file and by its context alone)
+      for (int k = 0; k < 20000 && g_atomic_int_get(&G_OBJECT(fontmap)->ref_count) > 2; k++) g_usleep(1000);
+      check(mb_host_face_add(17, mstr(at[0]), 0) && wide_as(words, NULL, 17) == one, "face 17 given its file again");
+    }
+    check(maps_there <= 2, "a file given 4 times, no loop turned: %d font maps not freed", maps_there - 1);
     pango_fc_font_map_set_default_substitute(PANGO_FC_FONT_MAP(fontmap), set_counted, NULL, NULL);
     static const int styles[] = {17 << 8, 19 << 8, 20 << 8, 0, 2, 4};
     for (int i = 0; i < 8; i++) {
