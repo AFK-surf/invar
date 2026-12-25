@@ -697,14 +697,10 @@ static double mb_now_ms(void) {
 // what came next, or a scripted run's, none.
 static double frame_late;
 
-// the display's frame (ms), as the compositor goes (as many of its beats as mb_render_present waits)
+// the frame (ms) of the display the window in place is on (as many of its beats as mb_render_pace waits)
 static double display_period(void) {
-  DWM_TIMING_INFO ti;
-  memset(&ti, 0, sizeof ti);
-  ti.cbSize = sizeof ti;
-  if (SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod)
-    return qpc_ms((LONGLONG)ti.qpcRefreshPeriod) * mb_frame_beats();
-  return 1000.0 / 60.0;
+  double vblank, ms = mb_render_beat_ms(&vblank);
+  return ms > 0.0 ? ms * mb_frame_beats() : 1000.0 / 60.0;
 }
 
 // the time of the pointer's event being delivered (mb_host_event_time): a finger's own, -1 none said
@@ -1542,6 +1538,11 @@ static int win_slot_must_present(int k) {
 static int win_slot_present_held_back(int k) {
   return mb_win_present_held_back(win_slot_must_present(k), win_slots[k].present_backoff_until);
 }
+// Whether window `k` sits the round out, for either: its present backed off, or its next frame not due yet on its own
+// display (mb_render_pace_holds), which one that must present does not wait for.
+static int win_slot_held_back(int k) {
+  return win_slot_present_held_back(k) || (mb_render_pace_holds(k) && !win_slot_must_present(k));
+}
 // The loop's pass over the windows' backoff deadlines (win_reveal.h mb_win_backoff_tick) at its one reading of the
 // clock: 1 where one still stands.
 static int win_backoffs_tick(double now, int first) {
@@ -1566,7 +1567,7 @@ static int any_want_frame(void) {
     if (mb_win_window_wants_round(
             win_slots[k].want_frame,
             mb_win_should_step_adaptive(mb_render_adaptive_settling(k), win_slot_away(&win_slots[k])),
-            win_slot_present_held_back(k)))
+            win_slot_held_back(k)))
       return 1;
   }
   return 0;
@@ -1575,17 +1576,18 @@ static int any_want_frame(void) {
 // The windows of the run that want a frame each drawn, put in place for it, then the compositor's beat waited for once
 // (mb_render_pace): 1 when any was drawn.
 static int frames_round(void) {
-  int any = 0;
+  int any = 0, drew = 0;
   for (int k = 0; k < MB_WINS; k++) {
     win_slots[k].presented_this = 0;
     win_slots[k].submitted_this = 0;
   }
   for (int k = 0; k < MB_WINS; k++) {
     if (!win_slot_live(&win_slots[k]) || win_slots[k].closing) continue;
-    // (held back: neither drawn nor stepped, its wanted frame kept for when the backoff ends)
-    if (win_slot_present_held_back(k)) continue;
+    // (held back: neither drawn nor stepped, its wanted frame kept for when that ends)
+    if (win_slot_held_back(k)) continue;
     if (win_slots[k].want_frame) {
       any = 1;
+      drew = k;
       int back = win_active;
       win_use(k);
       draw_frame();
@@ -1602,12 +1604,14 @@ static int frames_round(void) {
           int same_slot = (win_slots[k].live_gen == orig_gen && win_slot_live(&win_slots[k]));
           if (step_res > 0) {
             any = 1;
+            drew = k;
             if (same_slot) {
               win_slots[k].submitted_this = 1;
               if (mb_render_last_presented(k)) win_slots[k].presented_this = 1;
             }
           } else if (step_res < 0 && same_slot) {
             any = 1;
+            drew = k;
             win_slots[k].want_frame = 1;
             int back = win_active;
             win_use(k);
@@ -1622,7 +1626,13 @@ static int frames_round(void) {
   for (int k = 0; k < MB_WINS; k++) {
     if (win_slots[k].presented_this) any_presented = 1;
   }
-  if (mb_win_should_pace_skipped(any, any_presented, any_want_frame())) mb_render_pace_skipped();
+  if (mb_win_should_pace_skipped(any, any_presented, any_want_frame())) {
+    // (owed by a window that drew: one held back, or on a slower display, does not hold up the rest)
+    int back = win_active;
+    win_use(drew);
+    mb_render_pace_skipped();
+    win_put_back(back);
+  }
   if (any) {
     // In embedded host mode, never block the host's UI thread in DwmFlush/Sleep;
     // flush held-shown state immediately and let the host message loop pace frames.
@@ -3968,7 +3978,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
         TranslateMessage(&m);
         DispatchMessageW(&m);
       }
-      if (any_want_frame() && mb_now_ms() - drain_began >= 4.0) break;
+      if ((any_want_frame() || mb_render_pace_due_ms() >= 0.0) && mb_now_ms() - drain_began >= 4.0) break;
     }
     if (has_move) {
       TranslateMessage(&move_msg);
@@ -3977,6 +3987,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     double now = mb_now_ms();
     mb_wake_slots_due(&wakes, now, wake_met, NULL);
     win_backoffs_tick(now, 0);
+    mb_render_pace_tick(now);
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slot_live(&win_slots[k]) || win_slots[k].closing || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
@@ -4018,6 +4029,9 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       double bt = win_slots[k].present_backoff_until;
       if (bt > 0.0 && (next_wake < 0.0 || bt < next_wake)) next_wake = bt;
     }
+    // (and a window held back till its next frame is due on its display, likewise)
+    double due = mb_render_pace_due_ms();
+    if (due > 0.0 && (next_wake < 0.0 || due < next_wake)) next_wake = due;
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slot_live(&win_slots[k]) || win_slots[k].closing || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
@@ -7086,10 +7100,8 @@ void mb_host_frames_paced(double hz) {
     ws->want_frame = 1;
     return;
   }
-  DWM_TIMING_INFO ti;
-  memset(&ti, 0, sizeof ti);
-  ti.cbSize = sizeof ti;
-  if (FAILED(DwmGetCompositionTimingInfo(NULL, &ti)) || !ti.qpcRefreshPeriod) {
+  double vblank_ms, refresh_ms = mb_render_beat_ms(&vblank_ms);
+  if (refresh_ms <= 0.0) {
     double fb_ms = mb_win_paced_fallback_ms(hz);
     if (fb_ms > 0.0) {
       double target = building_for + fb_ms;
@@ -7102,7 +7114,6 @@ void mb_host_frames_paced(double hz) {
     }
     return;
   }
-  double refresh_ms = qpc_ms((LONGLONG)ti.qpcRefreshPeriod);
   double period_ms = refresh_ms * (double)mb_frame_beats();
   double top_hz = period_ms > 0.0 ? 1000.0 / period_ms : 0.0;
   int every = mb_frame_pace_every(top_hz, hz);
@@ -7110,7 +7121,7 @@ void mb_host_frames_paced(double hz) {
     ws->want_frame = 1;
     return;
   }
-  double target = mb_frame_pace_grid_target_ms(building_for, period_ms, every, 1, qpc_ms((LONGLONG)ti.qpcVBlank), refresh_ms);
+  double target = mb_frame_pace_grid_target_ms(building_for, period_ms, every, 1, vblank_ms, refresh_ms);
   if (target < 0.0) {
     ws->want_frame = 1;
     return;

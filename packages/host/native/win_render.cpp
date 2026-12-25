@@ -233,6 +233,12 @@ static void win_sleep_short_ms(int ms) {
 
 static double cached_refresh_ms = 0.0;
 static uint64_t cached_refresh_at_ms = 0;
+// The displays whose rate the system was asked, till they change (win_display_refresh_ms).
+static struct {
+  HMONITOR mon;
+  double ms;
+} displays_asked[8];
+static unsigned displays_asked_n;
 
 // INVAR_GLASS=liquid: glass drawn as it is on a software adapter all the same (a run on one that checks the glass's
 // real drawing: CI's WARP runners); a fall back to WARP after the GPU failed is still said.
@@ -259,6 +265,7 @@ extern "C" void mb_render_chains_retry_now(void);
 void mb_render_display_changed(void) {
   cached_refresh_ms = 0.0;
   cached_refresh_at_ms = 0;
+  displays_asked_n = 0;
   if (using_warp_fallback) warp_hw_probe_at_ms = 0;
   // (a display changed: a composition gone may be back)
   mb_render_chains_retry_now();
@@ -274,6 +281,63 @@ static int win_try_recover_hardware(void);
 #define MB_WIN_DWM_FLUSH() DwmFlush()
 #endif
 
+// The refresh period (ms) of display `mon` as the system has it set, to the fraction (59.94 is 60000/1001); 0 for the
+// primary display, whose beat the compositor says, and where it cannot be had.
+static double win_monitor_refresh_ms(HMONITOR mon) {
+  MONITORINFOEXW mi = {};
+  mi.cbSize = sizeof mi;
+  if (!mon || !GetMonitorInfoW(mon, &mi) || (mi.dwFlags & MONITORINFOF_PRIMARY)) return 0.0;
+  UINT32 np = 0, nm = 0;
+  if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &np, &nm) != ERROR_SUCCESS) return 0.0;
+  auto *paths = (DISPLAYCONFIG_PATH_INFO *)calloc(np + 1, sizeof(DISPLAYCONFIG_PATH_INFO));
+  auto *modes = (DISPLAYCONFIG_MODE_INFO *)calloc(nm + 1, sizeof(DISPLAYCONFIG_MODE_INFO));
+  double ms = 0.0;
+  if (!paths || !modes || QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &np, paths, &nm, modes, NULL) != ERROR_SUCCESS) np = 0;
+  for (UINT32 i = 0; i < np; i++) {
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {};
+    name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    name.header.size = sizeof name;
+    name.header.adapterId = paths[i].sourceInfo.adapterId;
+    name.header.id = paths[i].sourceInfo.id;
+    if (DisplayConfigGetDeviceInfo(&name.header) != ERROR_SUCCESS || wcscmp(name.viewGdiDeviceName, mi.szDevice)) continue;
+    DISPLAYCONFIG_RATIONAL hz = paths[i].targetInfo.refreshRate;
+    if (hz.Numerator) ms = 1000.0 * (double)hz.Denominator / (double)hz.Numerator;
+    break;
+  }
+  free(paths);
+  free(modes);
+  return ms > 0.5 && ms <= 50.0 ? ms : 0.0;
+}
+// A window's display and that display's period, unless a test plays them.
+#ifndef MB_WIN_MONITOR_OF
+#define MB_WIN_MONITOR_OF(h) MonitorFromWindow((h), MONITOR_DEFAULTTONEAREST)
+#endif
+#ifndef MB_WIN_MONITOR_REFRESH_MS
+#define MB_WIN_MONITOR_REFRESH_MS(mon) win_monitor_refresh_ms(mon)
+#endif
+// The same, each display asked once till the displays change: a window carried over a border and back compares a handle.
+static double win_display_refresh_ms(HMONITOR mon) {
+  const unsigned most = sizeof displays_asked / sizeof *displays_asked;
+  for (unsigned i = 0; i < displays_asked_n && i < most; i++)
+    if (displays_asked[i].mon == mon) return displays_asked[i].ms;
+  auto &d = displays_asked[displays_asked_n++ % most];
+  d.mon = mon;
+  return d.ms = MB_WIN_MONITOR_REFRESH_MS(mon);
+}
+
+// The compositor's beat, asked of it now: its period (ms, 0 where it does not say) and where one stands
+// (win_now_qpc_ms's clock). It is the primary display's.
+static double win_compositor_beat_ms(double *vblank_ms) {
+  DWM_TIMING_INFO ti = {};
+  ti.cbSize = sizeof ti;
+  LARGE_INTEGER freq = {};
+  if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0 || FAILED(MB_WIN_DWM_TIMING(&ti)) || !ti.qpcRefreshPeriod)
+    return 0.0;
+  double ms = 1000.0 / (double)freq.QuadPart;
+  *vblank_ms = (double)ti.qpcVBlank * ms;
+  return (double)ti.qpcRefreshPeriod * ms;
+}
+
 // The display's refresh period (ms), asked of the compositor at most twice a second: a display with a dynamic refresh
 // rate goes between 60 and 120 Hz without a WM_DISPLAYCHANGE, so it is also asked again at once after a refused
 // Present (win_present_refused).
@@ -282,18 +346,17 @@ static double win_refresh_period_ms(void) {
   if (cached_refresh_ms > 0.0 && now >= cached_refresh_at_ms && (now - cached_refresh_at_ms) < 500) {
     return cached_refresh_ms;
   }
-  double out = 16.67;
-  DWM_TIMING_INFO ti = {};
-  ti.cbSize = sizeof ti;
-  LARGE_INTEGER freq = {};
-  if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0 &&
-      SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.qpcRefreshPeriod > 0) {
-    double ms = (double)ti.qpcRefreshPeriod * 1000.0 / (double)freq.QuadPart;
-    if (ms > 0.5 && ms <= 50.0) out = ms;
-  }
+  double vblank, ms = win_compositor_beat_ms(&vblank);
+  double out = ms > 0.5 && ms <= 50.0 ? ms : 16.67;
   cached_refresh_ms = out;
   cached_refresh_at_ms = now;
   return out;
+}
+
+// The high-resolution timer frames wait by: NULL where the system has none (before Windows 10 1803).
+static HANDLE pace_timer(void) {
+  static HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  return timer;
 }
 
 static void win_device_teardown(void);
@@ -454,6 +517,9 @@ struct RenderWin : WinD3DSurfaceState {
   // what its frames presented since the last mb_render_pace owe the compositor's beat: 0 nothing, 1 the wait, 2 it is
   // occluded (a hidden or minimized window does not wait for vsync: paced as if it did)
   int owes_beat;
+  // when its last frame was let go on (its beat, where it was late; ms, win_now_qpc_ms), 0 where its frames stopped
+  // since; and, where the run's windows go by displays of different rates, when its next is due, 0 whenever it wants one
+  double pace_begun_ms, pace_due_ms;
 };
 static RenderWin render_wins[MB_WINS];
 static RenderWin *rw = &render_wins[0];
@@ -477,6 +543,31 @@ static struct RenderWinsMade {
   }
 } render_wins_made;
 static inline HWND render_win_hwnd(const RenderWin *w) { return w->target_hwnd; }
+// The refresh period (ms) of the display `w` is on where its frames go by it: 0 where they go by the compositor's beat,
+// which is the primary display's (on that one, on one of the same rate to half a hundredth, on one whose rate cannot be
+// had, or without a timer to wait by).
+static double win_own_refresh_ms(RenderWin *w) {
+  if (!w->target_hwnd || !pace_timer()) return 0.0;
+  double ms = win_display_refresh_ms(MB_WIN_MONITOR_OF(w->target_hwnd));
+  if (ms <= 0.0) return 0.0;
+  double top = win_refresh_period_ms();
+  return fabs(ms - top) > 0.005 * top ? ms : 0.0;
+}
+// The beat `w`'s frames go by, now: its period (ms, 0 where the compositor's is wanted and it does not say) and where
+// one stands. No one says where another display's beats stand: they are counted from the clock's zero, so its frames are
+// as many as it shows, each up to a beat before it is seen, and as the clock and the display drift apart one is doubled
+// or left out: one each 4.2 s on a display that shows 239.76 where 240.00 is said, one in a minute or more where the
+// rate is said right and the two clocks alone part. The place of one of its beats, put here for the 0, ends that.
+static double win_beat_of_ms(RenderWin *w, double *vblank_ms) {
+  double own = win_own_refresh_ms(w);
+  *vblank_ms = 0.0;
+  return own > 0.0 ? own : win_compositor_beat_ms(vblank_ms);
+}
+// The refresh period (ms) `w`'s frames go by, as kept for what is asked many times a frame (win_refresh_period_ms).
+static double win_refresh_of_ms(RenderWin *w) {
+  double own = win_own_refresh_ms(w);
+  return own > 0.0 ? own : win_refresh_period_ms();
+}
 static inline int render_win_pictures_missing(const RenderWin *w) { return w->pictures_missing; }
 static inline int render_win_has_dirty(const RenderWin *w) { return w->dirty_n > 0 || w->dirty_whole; }
 static inline int render_win_composed(const RenderWin *w) { return w->dtarget != NULL; }
@@ -3821,8 +3912,8 @@ static double win_present_backoff_for_period_ms(int streak, double refresh_ms, i
   if (ms > cap) ms = cap;
   return ms;
 }
-static double win_present_backoff_ms(int streak, int gpu_busy) {
-  return win_present_backoff_for_period_ms(streak, win_refresh_period_ms(), gpu_busy);
+static double win_present_backoff_ms(RenderWin *w, int streak, int gpu_busy) {
+  return win_present_backoff_for_period_ms(streak, win_refresh_of_ms(w), gpu_busy);
 }
 
 // A Present was refused (WAS_STILL_DRAWING), tried again in place or not: the refresh period known may be of a rate the
@@ -3846,7 +3937,7 @@ static int win_refused_gpu_busy(RenderWin *w) { return win_fence_poll(w) > 1; }
 static double win_present_record_drop(RenderWin *w, double now_ms, int gpu_busy) {
   int before_deadline = (w->present_drop_streak > 0 && w->present_backoff_until_ms > 0.0 &&
                          now_ms < w->present_backoff_until_ms);
-  double beat_ms = win_refresh_period_ms();
+  double beat_ms = win_refresh_of_ms(w);
   double min_gap_ms = (beat_ms >= 1.0 && beat_ms < 1000.0) ? (beat_ms * 0.8) : 12.8;
   if (!before_deadline || w->present_last_drop_ms <= 0.0 ||
       now_ms < w->present_last_drop_ms || (now_ms - w->present_last_drop_ms) >= min_gap_ms) {
@@ -3858,7 +3949,7 @@ static double win_present_record_drop(RenderWin *w, double now_ms, int gpu_busy)
     wake_ms = w->present_backoff_until_ms - now_ms;
   } else {
     w->present_drop_streak++;
-    wake_ms = win_present_backoff_ms(w->present_drop_streak, gpu_busy);
+    wake_ms = win_present_backoff_ms(w, w->present_drop_streak, gpu_busy);
     w->present_backoff_until_ms = now_ms + wake_ms;
   }
   if (wake_ms < 1.0) wake_ms = 1.0;
@@ -4050,8 +4141,8 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
 // How many of the compositor's beats a frame takes: one, or, where the app wants no more than so many frames a second
 // (INVAR_FRAMES_MOST, of the environment or of its INVAR_ENV resource), as many as come nearest it (mb_frame_pace_every).
 // What a frame costs is paid for each, so an app whose frames cost much and show nothing more past a rate says that
-// rate. The display's rate is the one the rest of the pacing goes by (win_refresh_period_ms).
-int mb_frame_beats(void) {
+// rate. The display's rate is the one the rest of the pacing goes by (win_refresh_of_ms).
+static int win_frame_beats(double refresh_ms) {
   if (!dcomp) return 1;
   static int most = -1;
   if (most < 0) {
@@ -4059,8 +4150,10 @@ int mb_frame_beats(void) {
     most = said && *said ? _wtoi(said) : 0;
     if (most < 0) most = 0;
   }
-  return mb_frame_pace_every(1000.0 / win_refresh_period_ms(), most);
+  return mb_frame_pace_every(1000.0 / refresh_ms, most);
 }
+int mb_frame_beats(void) { return win_frame_beats(win_refresh_of_ms(rw)); }
+double mb_render_beat_ms(double *vblank_ms) { return win_beat_of_ms(rw, vblank_ms); }
 
 static int pace_must_flush;
 
@@ -4570,7 +4663,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
         // (a held window's frame, presented at last: the compositor's beat waited for before it is uncloaked, as below)
         pace_owed = 1;
         pace_must_flush = 1;
-      } else if (present_call_ms >= win_refresh_period_ms()) {
+      } else if (present_call_ms >= win_refresh_of_ms(rw)) {
         pace_owed = 0;
       } else {
         pace_owed = hr != DXGI_STATUS_OCCLUDED ? 1 : pace_owed ? pace_owed : 2;
@@ -4896,7 +4989,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     // so DWM has composed the frame before held_shown_now() uncloaks the window.
     pace_owed = 1;
     pace_must_flush = 1;
-  } else if (present_call_ms >= win_refresh_period_ms()) {
+  } else if (present_call_ms >= win_refresh_of_ms(rw)) {
     // Already blocked >= 1 refresh period inside Present: skip piling an extra DwmFlush on top.
     if (!pace_must_flush) pace_owed = 0;
   } else {
@@ -4961,7 +5054,7 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
   if (chain && mb_win_flight_holds(ad_in_flight, mb_win_flight_cap(render_software), 0, rw_is_resizing(rw), 0)) {
     flight_held_ad_w[wid]++;
     rw->last_presented = 0;
-    mb_host_wake_after(win_refresh_period_ms());
+    mb_host_wake_after(win_refresh_of_ms(rw));
     rw = back;
     return 0;
   }
@@ -4976,7 +5069,7 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
         wake_ms = rw->present_backoff_until_ms - now_ms;
       } else {
         rw->present_drop_streak++;
-        wake_ms = win_present_backoff_ms(rw->present_drop_streak, ad_gpu_busy);
+        wake_ms = win_present_backoff_ms(rw, rw->present_drop_streak, ad_gpu_busy);
         rw->present_backoff_until_ms = now_ms + wake_ms;
       }
       if (wake_ms < 1.0) wake_ms = 1.0;
@@ -5176,15 +5269,22 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
   return SUCCEEDED(hr);
 }
 
-// When the last frame was let go on (its beat, where it was late): 0 where the frames stopped since.
-static LARGE_INTEGER pace_last_beat;
 
-void mb_render_pace_stopped(void) { pace_last_beat.QuadPart = 0; }
+// A round that goes by one beat lets every window go on it, whichever drew.
+static void pace_let_go(double begun_ms) {
+  for (int k = 0; k < MB_WINS; k++) render_wins[k].pace_begun_ms = begun_ms;
+}
+static double pace_let_go_last(void) {
+  double last = 0.0;
+  for (int k = 0; k < MB_WINS; k++)
+    if (render_wins[k].pace_begun_ms > last) last = render_wins[k].pace_begun_ms;
+  return last;
+}
+void mb_render_pace_stopped(void) { pace_let_go(0.0); }
 
 // Waits `ms` by a high-resolution timer: 0 where there is none.
 static int pace_rest(double ms) {
-  static HANDLE timer = NULL;
-  if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  HANDLE timer = pace_timer();
   LARGE_INTEGER due = {};
   due.QuadPart = -(LONGLONG)ceil(ms * 10000.0);
   if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) return 0;
@@ -5203,22 +5303,80 @@ static int pace_owed_take(void) {
   return owed;
 }
 
+// A round where a window drawn, or one whose next frame is still to come, is on a display of another rate than the
+// compositor's beat: each window drawn is given the moment its next frame is due by its own display, its frames held
+// back till then (mb_render_pace_holds), and the first of those moments is waited for, so a slow display's window holds
+// up no fast one's, nor draws at the fast one's rate. 0 where
+// all go by the compositor's beat, or none drew: nothing done.
+static int pace_each_its_own(void) {
+  int own = 0, owed = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    RenderWin *w = &render_wins[k];
+    if (w->owes_beat) owed = 1;
+    if ((w->owes_beat || w->pace_due_ms > 0.0) && win_own_refresh_ms(w) > 0.0) own = 1;
+  }
+  if (!own || !owed) return 0;
+  double now = win_now_qpc_ms(), rest = -1.0;
+  for (int k = 0; k < MB_WINS; k++) {
+    RenderWin *w = &render_wins[k];
+    if (w->owes_beat) {
+      double vblank, refresh = win_beat_of_ms(w, &vblank);
+      if (refresh <= 0.0) refresh = win_refresh_period_ms();
+      double begun = w->pace_begun_ms > 0.0 && !pace_relock ? w->pace_begun_ms : now;
+      double left = w->owes_beat == 2 ? 16.0
+                                      : mb_frame_pace_beat_wait_ms(now, begun, win_frame_beats(refresh), vblank, refresh);
+      w->owes_beat = 0;
+      w->pace_due_ms = left > 0.0 ? now + left : 0.0;
+      w->pace_begun_ms = now;
+      if (rest < 0.0 || left < rest) rest = left;
+    } else if (w->pace_due_ms > 0.0) {
+      double left = w->pace_due_ms > now ? w->pace_due_ms - now : 0.0;
+      if (rest < 0.0 || left < rest) rest = left;
+    } else {
+      w->pace_begun_ms = 0.0;
+    }
+  }
+  pace_relock = 0;
+  if (rest > 0.0) pace_rest(rest);
+  return 1;
+}
+// Whether window `wid`'s frames are held back for the moment its next is due: a state set as a round ends and let go
+// of at the loop's next pass past it (mb_render_pace_tick), never by a clock read in the middle of a round.
+int mb_render_pace_holds(int wid) { return wid >= 0 && wid < MB_WINS && render_wins[wid].pace_due_ms > 0.0; }
+void mb_render_pace_tick(double now_ms) {
+  for (int k = 0; k < MB_WINS; k++) {
+    RenderWin *w = &render_wins[k];
+    if (w->pace_due_ms > 0.0 && now_ms >= w->pace_due_ms) w->pace_due_ms = 0.0, w->pace_begun_ms = now_ms;
+  }
+}
+// The first moment a window held back is due (ms), for the loop's wake: -1 where none is.
+double mb_render_pace_due_ms(void) {
+  double least = -1.0;
+  for (int k = 0; k < MB_WINS; k++) {
+    double at = render_wins[k].pace_due_ms;
+    if (at > 0.0 && (least < 0.0 || at < least)) least = at;
+  }
+  return least;
+}
+
 // A composition's swap chain is not held to the display by its Present, so each round of frames (win_app.c: every
 // window of the run that wanted one presented its, then this, once: each waiting after its own, two windows drew at
 // half the display's rate) waits here for the compositor's beat: a frame for each of the display's, none between that
 // no one sees. Without it a window that moves something every frame drew as many as the machine could: 1759 to 1794 a
 // second whole in view on a 240 Hz display, 118% of a core, and 238 to 240 a second, 24% of one, waiting so. A waitable
 // swap chain's handle held nothing there (1648 to 1691). The beat is the primary display's: a window on another display
-// of another rate draws at the primary's. Where the compositor will not say (FAILED), a rest, so nothing spins. A frame
-// is as many beats as mb_frame_beats says, counted from the beat the frame before was let go on, not waited after its
-// work: where its work had taken one beat of them already, it waits for the next alone. Waiting them all after the
-// work, a frame whose work took 4.2 to 8.3 ms at 240 Hz came every 12.5 ms instead of 8.3, half its frames so.
+// of another rate goes by its own (pace_each_its_own). Where the compositor will not say (FAILED), a rest, so nothing
+// spins. A frame is as many beats as mb_frame_beats says, counted from the beat the frame before was let go on, not
+// waited after its work: where its work had taken one beat of them already, it waits for the next alone. Waiting them
+// all after the work, a frame whose work took 4.2 to 8.3 ms at 240 Hz came every 12.5 ms instead of 8.3, half its
+// frames so.
 //
 // A late frame (its beats over as its work is done) lets the next begin at once. The first after the frames stopped is
 // never late: it waits for the next beat, so no two are presented in one beat, the second shown a beat behind from
 // then on. A held or newly shown window's (must_flush), and the first after a refused Present (pace_relock), wait for
 // the compositor itself.
 static void render_pace_beats(int max_beats, int allow_skip_when_late) {
+  if (allow_skip_when_late && !pace_must_flush && dcomp && pace_each_its_own()) return;
   int owed = pace_owed_take();
   int must_flush = pace_must_flush;
   pace_must_flush = 0;
@@ -5229,29 +5387,23 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
     if (pace_relock) must_flush = 1;
     pace_relock = 0;
     int beats = max_beats > 0 ? max_beats : 1;
-    LARGE_INTEGER freq = {}, now = {};
-    DWM_TIMING_INFO ti = {};
-    ti.cbSize = sizeof ti;
-    if (allow_skip_when_late && !must_flush && QueryPerformanceFrequency(&freq) && freq.QuadPart > 0 &&
-        SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.qpcRefreshPeriod > 0) {
-      double ms = 1000.0 / (double)freq.QuadPart;
-      double refresh_ms = (double)ti.qpcRefreshPeriod * ms;
-      QueryPerformanceCounter(&now);
-      double now_ms = (double)now.QuadPart * ms;
-      double begins_ms = pace_last_beat.QuadPart > 0 ? (double)pace_last_beat.QuadPart * ms : now_ms;
+    double last_ms = pace_let_go_last(), vblank_ms, refresh_ms;
+    if (allow_skip_when_late && !must_flush && (refresh_ms = win_compositor_beat_ms(&vblank_ms)) > 0.0) {
+      double now_ms = win_now_qpc_ms();
+      double begins_ms = last_ms > 0.0 ? last_ms : now_ms;
       if (refresh_ms > 0.5 && refresh_ms < 6.0) {
         // Where a beat is under 6 ms (past 167 a second) DwmFlush comes back 5.7 to 6.6 ms on, a beat and a half: about
         // 130 frames a second at 240 Hz. A frame waits there by a high-resolution timer, for its beat as the compositor
         // says they stand.
-        double rest = mb_frame_pace_beat_wait_ms(now_ms, begins_ms, beats, (double)ti.qpcVBlank * ms, refresh_ms);
+        double rest = mb_frame_pace_beat_wait_ms(now_ms, begins_ms, beats, vblank_ms, refresh_ms);
         if (rest <= 0.0 || pace_rest(rest)) {
-          QueryPerformanceCounter(&pace_last_beat);
+          pace_let_go(win_now_qpc_ms());
           return;
         }
       } else {
         double beat = mb_frame_pace_late_beat_ms(now_ms, begins_ms, beats, refresh_ms);
         if (beat > 0.0) {
-          pace_last_beat.QuadPart = (LONGLONG)(beat / ms);
+          pace_let_go(beat);
           return;
         }
       }
@@ -5259,21 +5411,19 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
     if (FAILED(MB_WIN_DWM_FLUSH())) {
       Sleep(16);
     } else if (beats > 1) {
-      QueryPerformanceCounter(&now);
-      ti = {};
-      ti.cbSize = sizeof ti;
+      double now_ms = win_now_qpc_ms();
       // (the beats since the last frame's, to the nearest: a DwmFlush comes back a little after its beat)
       int passed = 1;
-      if (pace_last_beat.QuadPart && SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.qpcRefreshPeriod)
-        passed = (int)((double)(now.QuadPart - pace_last_beat.QuadPart) / (double)ti.qpcRefreshPeriod + 0.5);
+      if (last_ms > 0.0 && (refresh_ms = win_compositor_beat_ms(&vblank_ms)) > 0.0)
+        passed = (int)((now_ms - last_ms) / refresh_ms + 0.5);
       for (int i = passed < 1 ? 1 : passed; i < beats; i++)
         if (FAILED(MB_WIN_DWM_FLUSH())) break;
     }
-    QueryPerformanceCounter(&pace_last_beat);
+    pace_let_go(win_now_qpc_ms());
   }
 }
 
-void mb_render_pace(void) { render_pace_beats(mb_frame_beats(), 1); }
+void mb_render_pace(void) { render_pace_beats(win_frame_beats(win_refresh_period_ms()), 1); }
 
 // Single-beat compositor sync for interactive live resize: keeps VBlank-aligned DwmFlush by default
 // (matching #612's zero-jitter alignment); set INVAR_RESIZE_PACE=skip to opt into skipping an extra

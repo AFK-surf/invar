@@ -68,6 +68,12 @@ void mb_render_set_video_support(int on);
 void mb_render_pace(void);
 // the frames stopped (the loop waits for what comes): the next is the first again, and waits for the beat after it
 void mb_render_pace_stopped(void);
+// a window held back till its next frame is due, where the run's windows are on displays of different rates
+// (win_render.cpp pace_each_its_own): whether `wid` is; those due at `now_ms` let go of; the first still to come (ms, -1
+// none), which the loop wakes for
+int mb_render_pace_holds(int wid);
+void mb_render_pace_tick(double now_ms);
+double mb_render_pace_due_ms(void);
 // Whether window `wid` has as many frames in flight as it may (win_flight.h): its next frame not built yet, the loop
 // coming back a beat on (win_app.c draw_frame).
 int mb_render_flight_full(int wid);
@@ -149,7 +155,10 @@ int mb_render_clear_visual(int wid);
 // Whether window `wid`'s swap chain would be shown, asked of it without presenting (DXGI_PRESENT_TEST): 1 shown, 0
 // occluded, -1 no chain to ask or another answer
 int mb_render_present_test(int wid);
+// the beats a frame of the window in place takes; the period (ms) of the beat its frames go by, asked now, 0 where no one
+// says, and where one stands (on mb_now_ms's clock)
 int mb_frame_beats(void);
+double mb_render_beat_ms(double *vblank_ms);
 // renders the last presented frame again and reads the rectangle x, y, w × h of its pixels (from its top left) into
 // `out`: RGBA, premultiplied, rows from the top (host_native.pion drawn_pixels); 1 when read
 int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out);
