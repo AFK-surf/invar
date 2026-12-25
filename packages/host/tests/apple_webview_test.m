@@ -462,15 +462,41 @@ static void answer_for_self(char **argv) {
 extern pid_t responsibility_get_pid_responsible_for_pid(pid_t);
 static int engines(void) {
   static pid_t pids[8192];
-  int n = proc_listallpids(pids, sizeof pids), found = 0;
+  int n = proc_listallpids(pids, sizeof pids), found = 0, cap = (int)(sizeof pids / sizeof *pids);
+  if (n > cap) n = cap;
   for (int i = 0; i < n; i++) {
     char name[256] = "";
-    if (responsibility_get_pid_responsible_for_pid(pids[i]) != getpid()) continue;
+    if (pids[i] <= 0 || responsibility_get_pid_responsible_for_pid(pids[i]) != getpid()) continue;
     proc_name(pids[i], name, sizeof name);
     if (strstr(name, "com.apple.WebKit") && !strstr(name, ".GPU")) found++;
   }
   return found;
 }
+static void dump_engines(void) {
+  static pid_t pids[8192];
+  int n = proc_listallpids(pids, sizeof pids), cap = (int)(sizeof pids / sizeof *pids), shown = 0;
+  pid_t me = getpid();
+  if (n > cap) n = cap;
+  for (int i = 0; i < n; i++) {
+    if (pids[i] <= 0 || pids[i] == me) continue;
+    if (responsibility_get_pid_responsible_for_pid(pids[i]) != me) continue;
+    char name[256] = "", path[PROC_PIDPATHINFO_MAXSIZE] = "";
+    proc_name(pids[i], name, sizeof name);
+    proc_pidpath(pids[i], path, sizeof path);
+    int counted = strstr(name, "com.apple.WebKit") && !strstr(name, ".GPU");
+    printf("  leftover child pid=%d name=%s path=%s%s\n", (int)pids[i], name, path,
+           counted ? "" : " (not counted by engines())");
+    shown++;
+  }
+  if (!shown) printf("  leftover child processes: none\n");
+  fflush(stdout);
+}
+#define ENGINES_ZERO(s)                                                                  \
+  ({                                                                                     \
+    int ok_ = UNTIL(engines() == 0, (s));                                                \
+    if (!ok_) dump_engines();                                                            \
+    ok_;                                                                                 \
+  })
 
 // ================ the checks ================
 
@@ -822,7 +848,7 @@ static void check_cookies(void) {
 // The engine's processes: none before a store is first used, none once it is let go of, whatever used it.
 static void check_processes(void) {
   OK(iv_web_shutdown());
-  CHECK(UNTIL(engines() == 0, 20));
+  CHECK(ENGINES_ZERO(20));
   init();
   BOOL kept = (iv_web_capabilities() & IV_WEB_CAN_KEEP) != 0;
   for (int persistent = 0; persistent <= kept; persistent++) {
@@ -839,7 +865,7 @@ static void check_processes(void) {
     CHECK(UNTIL(w.done, 15) && w.result == IV_WEB_OK);
     CHECK(engines() > 0);
     OK(iv_web_store_close(s));
-    CHECK(UNTIL(engines() == 0, 20));
+    CHECK(ENGINES_ZERO(20));
     printf("  %s store, cookies alone: %d left\n", persistent ? "persistent" : "per-run", engines());
     // a view, its store closed before it
     s = store_new(name, persistent);
@@ -856,7 +882,7 @@ static void check_processes(void) {
       OK(iv_web_cookies_delete(s, &dk, 1, on_done, &w, NULL));
       CHECK(UNTIL(w.done, 15) && w.result == IV_WEB_OK);
       OK(iv_web_store_close(s));
-      CHECK(UNTIL(engines() == 0, 20));
+      CHECK(ENGINES_ZERO(20));
       s = store_new(name, 1);
       Got g = cookies_at(s, at("/"));
       CHECK(g.count == 1 && !strstr(g.all, "alone=1;") && strstr(g.all, "keep=2;"));
@@ -866,7 +892,7 @@ static void check_processes(void) {
     OK(iv_web_store_close(s));
     CHECK(LOADED(&r, "/gone") && engines() > 0);
     destroy(&r);
-    CHECK(UNTIL(engines() == 0, 20));
+    CHECK(ENGINES_ZERO(20));
     printf("  %s store, a view: %d left\n", persistent ? "persistent" : "per-run", engines());
     if (persistent) {
       s = store_new(name, 1);
@@ -1279,7 +1305,7 @@ int main(int argc, char **argv) {
       all_log[0] = 0;
       @autoreleasepool { checks[i].run(); }
       // (its stores and views let go of: nothing of the engine's kept by any of what it did)
-      CHECK(UNTIL(engines() == 0, 20));
+      CHECK(ENGINES_ZERO(20));
       printf("%s %.1f s\n", step, -t.timeIntervalSinceNow);
       if (failed > before) printf("what the module said last:\n%s\n", all_log);
     }

@@ -651,17 +651,14 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/apple_webview_test.m packages/host/native/apple_webview.m \
       -framework Cocoa -framework WebKit -framework QuartzCore -framework ImageIO -o "$OUT_DIR/apple_webview_test"
-    # (its parts wait for pages: three at a time, in no slot)
+    # (its parts wait for pages: two at a time, in no slot, to bound peak WebKit memory)
     webview_parts() { local p rc=0; for p in "$@"; do run_waiting "$OUT_DIR/apple_webview_test" --part "$p" || rc=1; done; return "$rc"; }
-    webview_parts 1 5 > "$SLOT_DIR/apple-webview-1.log" 2>&1 &
+    webview_parts 1 5 4 > "$SLOT_DIR/apple-webview-1.log" 2>&1 &
     w1=$!
-    webview_parts 2 6 > "$SLOT_DIR/apple-webview-2.log" 2>&1 &
-    w2=$!
     rc=0
-    webview_parts 3 4 || rc=1
+    webview_parts 2 6 3 || rc=1
     wait "$w1" || rc=1
-    wait "$w2" || rc=1
-    cat "$SLOT_DIR/apple-webview-1.log" "$SLOT_DIR/apple-webview-2.log"
+    cat "$SLOT_DIR/apple-webview-1.log"
     exit "$rc"
   ) > "$TEST_LOG_DIR/apple-webview.log" 2>&1 &
   PID_APPLE_WEBVIEW=$!
@@ -676,9 +673,15 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     if [ "$BUILD_ONLY" = "1" ]; then
       run_t "$OUT_DIR/mac_page_keys_test"
     else
-      pk_out="$(run_t "$OUT_DIR/mac_page_keys_test")" || { printf '%s\n' "$pk_out"; exit 1; }
-      printf '%s\n' "$pk_out"
-      if ! printf '%s\n' "$pk_out" | grep -Fxq "mac_page_keys_test: OK" 7<&- 8<&-; then
+      pk_log="$SLOT_DIR/mac-page-keys.out"
+      : > "$pk_log"
+      trap '[ -f "$SLOT_DIR/mac-page-keys.out" ] && cat "$SLOT_DIR/mac-page-keys.out"' EXIT
+      rc=0
+      run_t "$OUT_DIR/mac_page_keys_test" > "$pk_log" 2>&1 || rc=$?
+      if [ "$rc" -ne 0 ]; then
+        exit "$rc"
+      fi
+      if ! grep -Fxq "mac_page_keys_test: OK" "$pk_log" 7<&- 8<&-; then
         echo "ERROR: mac_page_keys_test exited 0 without printing 'mac_page_keys_test: OK'" >&2
         exit 1
       fi

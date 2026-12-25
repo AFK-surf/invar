@@ -116,8 +116,24 @@ static BOOL pump_until(double max_s, BOOL (^done)(void)) {
   }
   return YES;
 }
+static NSMapTable<WKWebView *, NSNumber *> *page_timeout_streak;
+static NSHashTable<WKWebView *> *dead_pages;
+static BOOL page_is_dead(WKWebView *page) {
+  return page && dead_pages && [dead_pages containsObject:page];
+}
+static void mark_page_dead(WKWebView *page, const char *why) {
+  if (!page) return;
+  if (!dead_pages) dead_pages = [NSHashTable weakObjectsHashTable];
+  if ([dead_pages containsObject:page]) return;
+  [dead_pages addObject:page];
+  g_failed = 1;
+  fprintf(stderr, "mac_page_keys_test: page %p marked dead (%s); aborting remaining checks for this page\n",
+          (__bridge void *)page, why);
+  fflush(stderr);
+}
 // Runs `js` in the page: back once it has, so once the page has had every key sent before.
 static id page_run(WKWebView *page, NSString *js) {
+  if (page_is_dead(page)) return nil;
   __block BOOL done = NO;
   __block id got = nil;
   [page evaluateJavaScript:[js stringByAppendingString:@";0"]
@@ -127,12 +143,19 @@ static id page_run(WKWebView *page, NSString *js) {
            done = YES;
          }];
   BOOL ran = pump_until(10, ^BOOL { return done; });
-  if (!ran) {
-    char what[160];
-    snprintf(what, sizeof what, "%s, 10 s (the page at x %.0f, %s)", js.UTF8String, [page convertPoint:NSZeroPoint toView:nil].x, page.loading ? "loading" : "loaded");
-    page_silent(page, what);
+  if (!page_timeout_streak) page_timeout_streak = [NSMapTable weakToStrongObjectsMapTable];
+  if (ran) {
+    [page_timeout_streak setObject:@0 forKey:page];
+    return got;
   }
+  int streak = [page_timeout_streak objectForKey:page].intValue + 1;
+  [page_timeout_streak setObject:@(streak) forKey:page];
+  char what[160];
+  snprintf(what, sizeof what, "%s, 10 s (streak %d, the page at x %.0f, %s)", js.UTF8String, streak,
+           [page convertPoint:NSZeroPoint toView:nil].x, page.loading ? "loading" : "loaded");
+  page_silent(page, what);
   CHECK(ran);
+  if (streak >= 2) mark_page_dead(page, "2 consecutive page_run timeouts");
   return got;
 }
 static void make_key(NSWindow *w) {
@@ -195,7 +218,8 @@ static void with_front(NSWindow *w, void (^keys)(void)) {
     [said removeAllObjects];
     keys();
     if (stand_in || (key_lost == lost && w.isKeyWindow && NSApp.isActive)) return;
-    puts("mac_page_keys_test: another program came to the front: pressed over");
+    fprintf(stderr, "mac_page_keys_test: another program came to the front: pressed over\n");
+    fflush(stderr);
   }
 }
 // Pressed, `times` its repeats counted.
@@ -228,6 +252,10 @@ static NSWindow *window_open(Class of, int wid, NSString *html, KeysHeard *heard
   [v addSubview:page];
   [page loadHTMLString:html baseURL:nil];
   BOOL loaded = pump_until(20, ^BOOL { return !page.loading; });
+  if (!loaded) {
+    page_silent(page, "initial load, 20 s");
+    mark_page_dead(page, "initial load timed out");
+  }
   CHECK(loaded);
   *page_out = page;
   return w;
@@ -375,13 +403,15 @@ static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
   });
   CHECK_SAID(@"all-up canvas:0/0");
   // a page with the keyboard, a field of the app's: none of their keys
-  [w makeFirstResponder:page];
-  with_front(w, ^{
-    key_send(w, DOWN, 0, @"a", @"a", 0, NO);
-    key_send(w, UP, 0, @"a", @"a", 0, NO);
-    page_run(page, @"1");
-  });
-  CHECK(![[said componentsJoinedByString:@" "] containsString:@"+0/"]);
+  if (!page_is_dead(page)) {
+    [w makeFirstResponder:page];
+    with_front(w, ^{
+      key_send(w, DOWN, 0, @"a", @"a", 0, NO);
+      key_send(w, UP, 0, @"a", @"a", 0, NO);
+      page_run(page, @"1");
+    });
+    if (!page_is_dead(page)) CHECK(![[said componentsJoinedByString:@" "] containsString:@"+0/"]);
+  }
   [w makeFirstResponder:canvas];
   mb_host_key_catch(0);
   with_front(w, ^{
@@ -398,7 +428,7 @@ static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
   // (Whether it is tried is settled before: a front not got back is a try gone, never a window stood in for this one.)
   const BOOL typing = !stand_in && CGPreflightPostEventAccess();
   BOOL heard = NO;
-  for (int tries = 0; typing && tries < 10; tries++) {
+  for (int tries = 0; typing && tries < 4; tries++) {
     [w makeFirstResponder:canvas];
     mb_host_key_catch(1 | MB_KEY_CATCH_PHYSICAL);
     if (tries) pump_until(0.2, ^BOOL { return NO; });  // (what is left of the one before)
@@ -406,7 +436,11 @@ static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
       [w makeKeyAndOrderFront:nil];
       [NSApp activateIgnoringOtherApps:YES];
     }
-    if (!pump_until(2, ^BOOL { return system_front(w); })) continue;
+    if (!pump_until(1.5, ^BOOL { return system_front(w); })) {
+      fprintf(stderr, "mac_page_keys_test: system_front timed out (try %d/4)\n", tries + 1);
+      fflush(stderr);
+      continue;
+    }
     mac_held_release_all(win_slot_of(0));
     [said removeAllObjects];
     int lost = key_lost;
@@ -422,14 +456,15 @@ static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
     }
     CFRelease(src);
     __block BOOL all = NO;
-    pump_until(5, ^BOOL {
+    pump_until(3.0, ^BOOL {
       all = [[said componentsJoinedByString:@" "] containsString:@"-55/"];
       return all || key_lost != lost;
     });
     printf("mac_page_keys_test: the system's own ⌘K: %s\n", [said componentsJoinedByString:@" "].UTF8String);
     heard = all && [[said componentsJoinedByString:@" "] containsString:@"-40/8:k=k"];
     if (heard || (key_lost == lost && system_front(w))) break;
-    puts("mac_page_keys_test: another program came to the front: typed over");
+    fprintf(stderr, "mac_page_keys_test: another program came to the front: typed over\n");
+    fflush(stderr);
   }
   if (typing) CHECK(heard);
   else puts("mac_page_keys_test: the system's own ⌘K not tried: no typing here");
@@ -485,6 +520,10 @@ static void embed_page_keys(KeysHeard *heard, NSString *html) {
   for (WKWebView *p in @[ ep1, ep2, bare ]) {
     [p loadHTMLString:html baseURL:nil];
     BOOL loaded = pump_until(20, ^BOOL { return !p.loading; });
+    if (!loaded) {
+      page_silent(p, "embed initial load, 20 s");
+      mark_page_dead(p, "embed initial load timed out");
+    }
     CHECK(loaded);
   }
 
@@ -493,104 +532,136 @@ static void embed_page_keys(KeysHeard *heard, NSString *html) {
   const Key LETTER_A = {0, @"a", 0};
 
   // (1) wid=1 WKWebView focused in plain NSWindow: Cmd+T/W/L/Esc hit window_key returning 1; page JS keydown gets 0.
-  [hostWin makeFirstResponder:ep1];
-  page_run(ep1, @"eat=1");
-  CHECK(mac_page_with_keys(hostWin) == ep1);
-  app_takes = YES;
-  press(hostWin, ep1, CMD_T);
-  CHECK_SAID(@"app1:1116/8");
-  press(hostWin, ep1, CMD_W);
-  CHECK_SAID(@"app1:1119/8");
-  press(hostWin, ep1, CMD_L);
-  CHECK_SAID(@"app1:1108/8");
-  press(hostWin, ep1, ESC);
-  CHECK_SAID(@"app1:17/0");
+  if (!page_is_dead(ep1)) {
+    [hostWin makeFirstResponder:ep1];
+    page_run(ep1, @"eat=1");
+  }
+  if (!page_is_dead(ep1)) {
+    CHECK(mac_page_with_keys(hostWin) == ep1);
+    app_takes = YES;
+    press(hostWin, ep1, CMD_T);
+    CHECK_SAID(@"app1:1116/8");
+    press(hostWin, ep1, CMD_W);
+    CHECK_SAID(@"app1:1119/8");
+    press(hostWin, ep1, CMD_L);
+    CHECK_SAID(@"app1:1108/8");
+    press(hostWin, ep1, ESC);
+    CHECK_SAID(@"app1:17/0");
 
-  // (2) window_key returning 0 and plain letter typing reach the page normally.
-  app_takes = NO;
-  press(hostWin, ep1, CMD_T);
-  CHECK_SAID(@"app1:1116/8 page:t");
-  press(hostWin, ep1, CTRL_T);
-  CHECK_SAID(@"app1:1116/2 page:t page-up:t");
-  press(hostWin, ep1, LETTER_A);
-  CHECK_SAID(@"page:a page-up:a");
+    // (2) window_key returning 0 and plain letter typing reach the page normally.
+    app_takes = NO;
+    press(hostWin, ep1, CMD_T);
+    CHECK_SAID(@"app1:1116/8 page:t");
+    press(hostWin, ep1, CTRL_T);
+    CHECK_SAID(@"app1:1116/2 page:t page-up:t");
+    press(hostWin, ep1, LETTER_A);
+    CHECK_SAID(@"page:a page-up:a");
+  }
 
   // (3) Multi-surface same NSWindow: focus in wid=2 reports exact wid=2 (never wid=1).
-  [hostWin makeFirstResponder:ep2];
-  page_run(ep2, @"eat=1");
-  app_takes = YES;
-  press(hostWin, ep2, CMD_T);
-  CHECK_SAID(@"app2:1116/8");
-  press(hostWin, ep2, ESC);
-  CHECK_SAID(@"app2:17/0");
-  app_takes = NO;
-  press(hostWin, ep2, CMD_L);
-  CHECK_SAID(@"app2:1108/8 page:l");
+  if (!page_is_dead(ep2)) {
+    [hostWin makeFirstResponder:ep2];
+    page_run(ep2, @"eat=1");
+  }
+  if (!page_is_dead(ep2)) {
+    app_takes = YES;
+    press(hostWin, ep2, CMD_T);
+    CHECK_SAID(@"app2:1116/8");
+    press(hostWin, ep2, ESC);
+    CHECK_SAID(@"app2:17/0");
+    app_takes = NO;
+    press(hostWin, ep2, CMD_L);
+    CHECK_SAID(@"app2:1108/8 page:l");
+  }
 
   // (4) Non-Invar bare WKWebView in the same NSWindow: never triggers window_key.
-  [hostWin makeFirstResponder:bare];
-  page_run(bare, @"eat=1");
-  app_takes = YES;
-  press(hostWin, bare, CMD_T);
-  CHECK_SAID(@"page:t");
-  press(hostWin, bare, ESC);
-  CHECK_SAID(@"page:Escape page-up:Escape");
-  page_run(bare, @"eat=0");
-  app_wants_left = YES;
-  press(hostWin, bare, CMD_T);
-  CHECK_SAID(@"page:t");
-  app_wants_left = NO;
+  if (!page_is_dead(bare)) {
+    [hostWin makeFirstResponder:bare];
+    page_run(bare, @"eat=1");
+  }
+  if (!page_is_dead(bare)) {
+    app_takes = YES;
+    press(hostWin, bare, CMD_T);
+    CHECK_SAID(@"page:t");
+    press(hostWin, bare, ESC);
+    CHECK_SAID(@"page:Escape page-up:Escape");
+    page_run(bare, @"eat=0");
+    app_wants_left = YES;
+    press(hostWin, bare, CMD_T);
+    CHECK_SAID(@"page:t");
+    app_wants_left = NO;
+  }
 
   // (5) set_window_key_left_handler receives unhandled keys from embedded page.
   app_takes = NO;
   app_wants_left = YES;
-  [hostWin makeFirstResponder:ep1];
-  page_run(ep1, @"eat=0");
-  press(hostWin, ep1, CMD_T);
-  CHECK_SAID(@"app1:1116/8 page:t left1:1116/8");
-  press(hostWin, ep1, ESC);
-  CHECK_SAID(@"app1:17/0 page:Escape left1:17/0 page-up:Escape");
-  // Non-left-over keys (typing, arrows, scrolling) stay intact when left handler is registered.
-  press(hostWin, ep1, LETTER_A);
-  CHECK_SAID(@"page:a page-up:a");
-  press(hostWin, ep1, LEFT);
-  CHECK_SAID(@"app1:3/0 page:ArrowLeft page-up:ArrowLeft");
-  press(hostWin, ep1, (Key){121, @"\uF72D", FN});
-  CHECK_SAID(@"app1:16/0 page:PageDown page-up:PageDown");
-  [hostWin makeFirstResponder:ep2];
-  page_run(ep2, @"eat=0");
-  press(hostWin, ep2, CMD_T);
-  CHECK_SAID(@"app2:1116/8 page:t left2:1116/8");
+  if (!page_is_dead(ep1)) {
+    [hostWin makeFirstResponder:ep1];
+    page_run(ep1, @"eat=0");
+  }
+  if (!page_is_dead(ep1)) {
+    press(hostWin, ep1, CMD_T);
+    CHECK_SAID(@"app1:1116/8 page:t left1:1116/8");
+    press(hostWin, ep1, ESC);
+    CHECK_SAID(@"app1:17/0 page:Escape left1:17/0 page-up:Escape");
+    // Non-left-over keys (typing, arrows, scrolling) stay intact when left handler is registered.
+    press(hostWin, ep1, LETTER_A);
+    CHECK_SAID(@"page:a page-up:a");
+    press(hostWin, ep1, LEFT);
+    CHECK_SAID(@"app1:3/0 page:ArrowLeft page-up:ArrowLeft");
+    press(hostWin, ep1, (Key){121, @"\uF72D", FN});
+    CHECK_SAID(@"app1:16/0 page:PageDown page-up:PageDown");
+  }
+  if (!page_is_dead(ep2)) {
+    [hostWin makeFirstResponder:ep2];
+    page_run(ep2, @"eat=0");
+  }
+  if (!page_is_dead(ep2)) {
+    press(hostWin, ep2, CMD_T);
+    CHECK_SAID(@"app2:1116/8 page:t left2:1116/8");
+  }
   app_wants_left = NO;
 
   // (5b) KeyUp of a key taken in wid=1 is not swallowed after focus moves to bare WKWebView.
-  app_takes = YES;
-  [hostWin makeFirstResponder:ep1];
-  page_run(ep1, @"eat=1");
-  page_run(bare, @"eat=1");
-  with_front(hostWin, ^{
-    key_send(hostWin, NSEventTypeKeyDown, 53, @"\x1b", @"\x1b", 0, NO);
-    page_run(ep1, @"1");
-    [hostWin makeFirstResponder:bare];
-    key_send(hostWin, NSEventTypeKeyUp, 53, @"\x1b", @"\x1b", 0, NO);
-    page_run(bare, @"1");
-  });
-  CHECK_SAID(@"app1:17/0 page-up:Escape");
+  if (!page_is_dead(ep1) && !page_is_dead(bare)) {
+    app_takes = YES;
+    [hostWin makeFirstResponder:ep1];
+    page_run(ep1, @"eat=1");
+    page_run(bare, @"eat=1");
+  }
+  if (!page_is_dead(ep1) && !page_is_dead(bare)) {
+    with_front(hostWin, ^{
+      key_send(hostWin, NSEventTypeKeyDown, 53, @"\x1b", @"\x1b", 0, NO);
+      page_run(ep1, @"1");
+      [hostWin makeFirstResponder:bare];
+      key_send(hostWin, NSEventTypeKeyUp, 53, @"\x1b", @"\x1b", 0, NO);
+      page_run(bare, @"1");
+    });
+    if (!page_is_dead(ep1) && !page_is_dead(bare)) CHECK_SAID(@"app1:17/0 page-up:Escape");
+  }
 
   // (6) Detaching wid=1 keeps wid=2 active; detaching wid=2 tears down monitor cleanly.
   mb_embed_detach(wid1);
   CHECK(mac_page_embed_key_monitor != nil);
-  [hostWin makeFirstResponder:ep2];
-  page_run(ep2, @"eat=1");
-  app_takes = YES;
-  press(hostWin, ep2, CMD_T);
-  CHECK_SAID(@"app2:1116/8");
+  if (!page_is_dead(ep2)) {
+    [hostWin makeFirstResponder:ep2];
+    page_run(ep2, @"eat=1");
+  }
+  if (!page_is_dead(ep2)) {
+    app_takes = YES;
+    press(hostWin, ep2, CMD_T);
+    CHECK_SAID(@"app2:1116/8");
+  }
   mb_embed_detach(wid2);
   CHECK(mac_page_embed_key_monitor == nil);
-  [hostWin makeFirstResponder:bare];
-  page_run(bare, @"eat=1");
-  press(hostWin, bare, CMD_T);
-  CHECK_SAID(@"page:t");
+  if (!page_is_dead(bare)) {
+    [hostWin makeFirstResponder:bare];
+    page_run(bare, @"eat=1");
+  }
+  if (!page_is_dead(bare)) {
+    press(hostWin, bare, CMD_T);
+    CHECK_SAID(@"page:t");
+  }
 
   if (stand_in == hostWin) stand_in = nil;
   [hostWin close];
@@ -632,149 +703,171 @@ int main(void) {
     [bar addItem:top];
     for (int with_menu = 0; with_menu < 2; with_menu++) {
       NSApp.mainMenu = with_menu ? bar : nil;
-      [w makeFirstResponder:page];
-      page_run(page, @"eat=1;document.activeElement.blur()");
-      CHECK(mac_page_with_keys(w) == page);
+      if (!page_is_dead(page)) {
+        [w makeFirstResponder:page];
+        page_run(page, @"eat=1;document.activeElement.blur()");
+        if (!page_is_dead(page)) CHECK(mac_page_with_keys(w) == page);
+      }
 
       // the app takes it: nothing of it in the page, its release neither
-      app_takes = YES;
-      press(w, page, CMD_T);
-      CHECK_SAID(@"app0:1116/8");
-      press(w, page, CTRL_T);
-      CHECK_SAID(@"app0:1116/2");
-      press(w, page, ESC);
-      CHECK_SAID(@"app0:17/0");
-      press(w, page, LEFT);
-      CHECK_SAID(@"app0:3/0");
-      press_times(w, page, LEFT, 2);
-      CHECK_SAID(@"app0:3/0 app0:3/0");
+      if (!page_is_dead(page)) {
+        app_takes = YES;
+        press(w, page, CMD_T);
+        CHECK_SAID(@"app0:1116/8");
+        press(w, page, CTRL_T);
+        CHECK_SAID(@"app0:1116/2");
+        press(w, page, ESC);
+        CHECK_SAID(@"app0:17/0");
+        press(w, page, LEFT);
+        CHECK_SAID(@"app0:3/0");
+        press_times(w, page, LEFT, 2);
+        CHECK_SAID(@"app0:3/0 app0:3/0");
+      }
 
       // the app leaves it: the page's, asked once and first, whether the page takes it…
-      app_takes = NO;
-      press(w, page, CMD_T);
-      CHECK_SAID(@"app0:1116/8 page:t");
-      press(w, page, CTRL_T);
-      CHECK_SAID(@"app0:1116/2 page:t page-up:t");
-      press(w, page, ESC);
-      CHECK_SAID(@"app0:17/0 page:Escape page-up:Escape");
-      press(w, page, LEFT);
-      CHECK_SAID(@"app0:3/0 page:ArrowLeft page-up:ArrowLeft");
-      // …or leaves it: WebKit sends it through the app again, on to the canvas, said there to be asked about already
-      page_run(page, @"eat=0");
-      press(w, page, CTRL_T);
-      CHECK_SAID(@"app0:1116/2 page:t canvas:1116/2+ page-up:t");
-      press(w, page, LEFT);
-      CHECK_SAID(@"app0:3/0 page:ArrowLeft canvas:3/0+ page-up:ArrowLeft");
-      page_run(page, @"eat=1");
+      if (!page_is_dead(page)) {
+        app_takes = NO;
+        press(w, page, CMD_T);
+        CHECK_SAID(@"app0:1116/8 page:t");
+        press(w, page, CTRL_T);
+        CHECK_SAID(@"app0:1116/2 page:t page-up:t");
+        press(w, page, ESC);
+        CHECK_SAID(@"app0:17/0 page:Escape page-up:Escape");
+        press(w, page, LEFT);
+        CHECK_SAID(@"app0:3/0 page:ArrowLeft page-up:ArrowLeft");
+        // …or leaves it: WebKit sends it through the app again, on to the canvas, said there to be asked about already
+        page_run(page, @"eat=0");
+        press(w, page, CTRL_T);
+        CHECK_SAID(@"app0:1116/2 page:t canvas:1116/2+ page-up:t");
+        press(w, page, LEFT);
+        CHECK_SAID(@"app0:3/0 page:ArrowLeft canvas:3/0+ page-up:ArrowLeft");
+        page_run(page, @"eat=1");
+      }
 
       // …and where the app wants what is left: the keys WebKit keeps quiet about come to it, once, no view told of them
-      app_wants_left = YES;
-      page_run(page, @"eat=0");
-      struct {
-        Key k;
-        NSString *__unsafe_unretained want;
-      } lefts[] = {
-          {CMD_T, @"app0:1116/8 page:t left0:1116/8"},
-          {CMD_W, @"app0:1119/8 page:w left0:1119/8"},
-          {{24, @"=", CMD}, @"app0:1061/8 page:= left0:1061/8"},
-          {{36, @"\r", CMD}, @"app0:7/8 page:Enter left0:7/8"},
-          {{96, @"\uF708", FN}, @"app0:46/0 page:F5 left0:46/0 page-up:F5"},
-          {ESC, @"app0:17/0 page:Escape left0:17/0 page-up:Escape"},
-          {{48, @"\t", CTRL}, @"app0:18/2 page:Tab left0:18/2 page-up:Tab"},
-          // (given back to the canvas, whose ui asks of what it leaves)
-          {CTRL_T, @"app0:1116/2 page:t canvas:1116/2+ page-up:t"},
-          {LEFT, @"app0:3/0 page:ArrowLeft canvas:3/0+ page-up:ArrowLeft"},
-          // (typed: nothing asked, before or after)
-          {{0, @"a", 0}, @"page:a canvas:1097/0+ page-up:a"},
-          // (the page's own scrolling)
-          {{121, @"\uF72D", FN}, @"app0:16/0 page:PageDown page-up:PageDown"},
-      };
-      for (size_t i = 0; i < sizeof lefts / sizeof lefts[0]; i++) {
-        press(w, page, lefts[i].k);
-        CHECK_SAID(lefts[i].want);
+      if (!page_is_dead(page)) {
+        app_wants_left = YES;
+        page_run(page, @"eat=0");
+        struct {
+          Key k;
+          NSString *__unsafe_unretained want;
+        } lefts[] = {
+            {CMD_T, @"app0:1116/8 page:t left0:1116/8"},
+            {CMD_W, @"app0:1119/8 page:w left0:1119/8"},
+            {{24, @"=", CMD}, @"app0:1061/8 page:= left0:1061/8"},
+            {{36, @"\r", CMD}, @"app0:7/8 page:Enter left0:7/8"},
+            {{96, @"\uF708", FN}, @"app0:46/0 page:F5 left0:46/0 page-up:F5"},
+            {ESC, @"app0:17/0 page:Escape left0:17/0 page-up:Escape"},
+            {{48, @"\t", CTRL}, @"app0:18/2 page:Tab left0:18/2 page-up:Tab"},
+            // (given back to the canvas, whose ui asks of what it leaves)
+            {CTRL_T, @"app0:1116/2 page:t canvas:1116/2+ page-up:t"},
+            {LEFT, @"app0:3/0 page:ArrowLeft canvas:3/0+ page-up:ArrowLeft"},
+            // (typed: nothing asked, before or after)
+            {{0, @"a", 0}, @"page:a canvas:1097/0+ page-up:a"},
+            // (the page's own scrolling)
+            {{121, @"\uF72D", FN}, @"app0:16/0 page:PageDown page-up:PageDown"},
+        };
+        for (size_t i = 0; i < sizeof lefts / sizeof lefts[0] && !page_is_dead(page); i++) {
+          press(w, page, lefts[i].k);
+          if (!page_is_dead(page)) CHECK_SAID(lefts[i].want);
+        }
+        if (!page_is_dead(page)) {
+          press_times(w, page, CMD_T, 2);
+          CHECK_SAID(@"app0:1116/8 page:t left0:1116/8 app0:1116/8 page:t left0:1116/8");
+          page_run(page, @"eat=1");
+          press(w, page, CMD_T);
+          CHECK_SAID(@"app0:1116/8 page:t");
+          press(w, page, (Key){12, @"q", CMD});
+          CHECK_SAID(@"page:q");
+          page_run(page, @"eat=0");
+          app_takes = YES;
+          press(w, page, CMD_T);
+          CHECK_SAID(@"app0:1116/8");
+          app_takes = NO;
+          app_wants_left = NO;
+          press(w, page, CMD_T);
+          CHECK_SAID(@"app0:1116/8 page:t");
+          page_run(page, @"eat=1");
+        }
       }
-      press_times(w, page, CMD_T, 2);
-      CHECK_SAID(@"app0:1116/8 page:t left0:1116/8 app0:1116/8 page:t left0:1116/8");
-      page_run(page, @"eat=1");
-      press(w, page, CMD_T);
-      CHECK_SAID(@"app0:1116/8 page:t");
-      press(w, page, (Key){12, @"q", CMD});
-      CHECK_SAID(@"page:q");
-      page_run(page, @"eat=0");
-      app_takes = YES;
-      press(w, page, CMD_T);
-      CHECK_SAID(@"app0:1116/8");
-      app_takes = NO;
-      app_wants_left = NO;
-      press(w, page, CMD_T);
-      CHECK_SAID(@"app0:1116/8 page:t");
-      page_run(page, @"eat=1");
 
       // which keys: with ⌘ or ⌃ any, else those that type nothing
-      struct {
-        Key k;
-        NSString *__unsafe_unretained want;
-      } keys[] = {
-          {CMD_W, @"app0:1119/8 page:w"},
-          {{37, @"l", CMD}, @"app0:1108/8 page:l"},
-          {{8, @"c", CMD}, @"app0:1099/8 page:c"},
-          {{36, @"\r", CMD}, @"app0:7/8 page:Enter"},
-          {{48, @"\t", CTRL}, @"app0:18/2 page:Tab page-up:Tab"},
-          {{126, @"\uF700", FN}, @"app0:5/0 page:ArrowUp page-up:ArrowUp"},
-          {{123, @"\uF702", FN | ALT}, @"app0:3/4 page:ArrowLeft page-up:ArrowLeft"},
-          {{96, @"\uF708", FN}, @"app0:46/0 page:F5 page-up:F5"},
-          {{121, @"\uF72D", FN}, @"app0:16/0 page:PageDown page-up:PageDown"},
-          {{0, @"a", 0}, @"page:a page-up:a"},
-          {{0, @"A", SHIFT}, @"page:A page-up:A"},
-          {{31, @"\u00f8", ALT}, @"page:\u00f8 page-up:\u00f8"},
-          {{49, @" ", 0}, @"page:  page-up: "},
-          {{36, @"\r", 0}, @"page:Enter page-up:Enter"},
-          {{48, @"\t", 0}, @"page:Tab page-up:Tab"},
-          {{51, @"\x7f", 0}, @"page:Backspace page-up:Backspace"},
-      };
-      for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) {
-        press(w, page, keys[i].k);
-        CHECK_SAID(keys[i].want);
+      if (!page_is_dead(page)) {
+        struct {
+          Key k;
+          NSString *__unsafe_unretained want;
+        } keys[] = {
+            {CMD_W, @"app0:1119/8 page:w"},
+            {{37, @"l", CMD}, @"app0:1108/8 page:l"},
+            {{8, @"c", CMD}, @"app0:1099/8 page:c"},
+            {{36, @"\r", CMD}, @"app0:7/8 page:Enter"},
+            {{48, @"\t", CTRL}, @"app0:18/2 page:Tab page-up:Tab"},
+            {{126, @"\uF700", FN}, @"app0:5/0 page:ArrowUp page-up:ArrowUp"},
+            {{123, @"\uF702", FN | ALT}, @"app0:3/4 page:ArrowLeft page-up:ArrowLeft"},
+            {{96, @"\uF708", FN}, @"app0:46/0 page:F5 page-up:F5"},
+            {{121, @"\uF72D", FN}, @"app0:16/0 page:PageDown page-up:PageDown"},
+            {{0, @"a", 0}, @"page:a page-up:a"},
+            {{0, @"A", SHIFT}, @"page:A page-up:A"},
+            {{31, @"\u00f8", ALT}, @"page:\u00f8 page-up:\u00f8"},
+            {{49, @" ", 0}, @"page:  page-up: "},
+            {{36, @"\r", 0}, @"page:Enter page-up:Enter"},
+            {{48, @"\t", 0}, @"page:Tab page-up:Tab"},
+            {{51, @"\x7f", 0}, @"page:Backspace page-up:Backspace"},
+        };
+        for (size_t i = 0; i < sizeof keys / sizeof keys[0] && !page_is_dead(page); i++) {
+          press(w, page, keys[i].k);
+          if (!page_is_dead(page)) CHECK_SAID(keys[i].want);
+        }
       }
       // the system's own: not asked about before the page
-      app_takes = YES;
-      Key systems[] = {{12, @"q", CMD}, {4, @"h", CMD}, {4, @"h", CMD | ALT}, {46, @"m", CMD}, {3, @"f", CMD | CTRL}};
-      for (size_t i = 0; i < sizeof systems / sizeof systems[0]; i++) {
-        press(w, page, systems[i]);
-        CHECK(said.count == 1 && [said[0] hasPrefix:@"page:"]);
+      if (!page_is_dead(page)) {
+        app_takes = YES;
+        Key systems[] = {{12, @"q", CMD}, {4, @"h", CMD}, {4, @"h", CMD | ALT}, {46, @"m", CMD}, {3, @"f", CMD | CTRL}};
+        for (size_t i = 0; i < sizeof systems / sizeof systems[0] && !page_is_dead(page); i++) {
+          press(w, page, systems[i]);
+          if (!page_is_dead(page)) CHECK(said.count == 1 && [said[0] hasPrefix:@"page:"]);
+        }
       }
 
       // an input method composing: its keys go to it; ⌘T is the app's still
-      page_run(page, @"document.body.innerHTML='<input id=i>';i.focus()");
-      NSRange none = NSMakeRange(NSNotFound, 0);
-      id<NSTextInputClient> typing = (id<NSTextInputClient>)page;
-      [typing setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:none];
-      page_run(page, @"1");
-      Key composing[] = {ESC, LEFT, CTRL_T, {36, @"\r", 0}};
-      for (size_t i = 0; i < sizeof composing / sizeof composing[0]; i++) {
-        press(w, page, composing[i]);
-        CHECK(said.count > 0 && ![[said componentsJoinedByString:@" "] containsString:@"app"]);
+      if (!page_is_dead(page)) {
+        page_run(page, @"document.body.innerHTML='<input id=i>';i.focus()");
+        NSRange none = NSMakeRange(NSNotFound, 0);
+        id<NSTextInputClient> typing = (id<NSTextInputClient>)page;
+        [typing setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:none];
+        page_run(page, @"1");
+        Key composing[] = {ESC, LEFT, CTRL_T, {36, @"\r", 0}};
+        for (size_t i = 0; i < sizeof composing / sizeof composing[0] && !page_is_dead(page); i++) {
+          press(w, page, composing[i]);
+          if (!page_is_dead(page)) CHECK(said.count > 0 && ![[said componentsJoinedByString:@" "] containsString:@"app"]);
+        }
+        if (!page_is_dead(page)) {
+          press(w, page, CMD_T);
+          CHECK_SAID(@"app0:1116/8");
+          [typing insertText:@"\u4f60" replacementRange:none];
+          page_run(page, @"1");
+          press(w, page, ESC);
+          CHECK_SAID(@"app0:17/0");
+          // (one the page ended itself: the page is asked, and the key after it is the app's)
+          [typing setMarkedText:@"hao" selectedRange:NSMakeRange(3, 0) replacementRange:none];
+          page_run(page, @"1");
+          page_run(page, @"i.blur()");
+          press(w, page, ESC);
+          press(w, page, ESC);
+          CHECK_SAID(@"app0:17/0");
+        }
       }
-      press(w, page, CMD_T);
-      CHECK_SAID(@"app0:1116/8");
-      [typing insertText:@"\u4f60" replacementRange:none];
-      page_run(page, @"1");
-      press(w, page, ESC);
-      CHECK_SAID(@"app0:17/0");
-      // (one the page ended itself: the page is asked, and the key after it is the app's)
-      [typing setMarkedText:@"hao" selectedRange:NSMakeRange(3, 0) replacementRange:none];
-      page_run(page, @"1");
-      page_run(page, @"i.blur()");
-      press(w, page, ESC);
-      press(w, page, ESC);
-      CHECK_SAID(@"app0:17/0");
 
       // asked, the app takes the keyboard to its canvas and leaves the key: there it is not asked again
-      app_takes = NO;
-      app_focuses = canvas;
-      press(w, page, CMD_W);
-      CHECK_SAID(@"app0:1119/8 canvas:1119/8+");
+      if (!page_is_dead(page)) {
+        app_takes = NO;
+        app_focuses = canvas;
+        press(w, page, CMD_W);
+        if (!page_is_dead(page)) CHECK_SAID(@"app0:1119/8 canvas:1119/8+");
+      }
       app_focuses = nil;
+      app_takes = NO;
+      app_wants_left = NO;
 
       // the canvas with the keyboard: its own keys, the app not asked here
       [w makeFirstResponder:canvas];
@@ -830,33 +923,43 @@ int main(void) {
     item.target = heard;
     [plain addItem:item];
     top.submenu = plain;
-    [w makeFirstResponder:page];
-    app_takes = YES;
-    press(w, page, CMD_T);
-    CHECK_SAID(@"app0:1116/8");
-    app_takes = NO;
-    page_run(page, @"eat=0");
-    press(w, page, CMD_T);
-    printf("mac_page_keys_test: a menu item's key the page leaves: %s\n", [said componentsJoinedByString:@" "].UTF8String);
-    CHECK([[said componentsJoinedByString:@" "] hasPrefix:@"app0:1116/8 page:t"] && said.count <= 3);
+    if (!page_is_dead(page)) {
+      [w makeFirstResponder:page];
+      app_takes = YES;
+      press(w, page, CMD_T);
+      CHECK_SAID(@"app0:1116/8");
+      app_takes = NO;
+      page_run(page, @"eat=0");
+      if (!page_is_dead(page)) {
+        press(w, page, CMD_T);
+        printf("mac_page_keys_test: a menu item's key the page leaves: %s\n", [said componentsJoinedByString:@" "].UTF8String);
+        CHECK([[said componentsJoinedByString:@" "] hasPrefix:@"app0:1116/8 page:t"] && said.count <= 3);
+      }
+    }
     top.submenu = actions;
 
     // Embedded in another app's window: that app's keys, not asked about.
-    embed_mode = YES;
-    page_run(page, @"eat=1");
-    press(w, page, CTRL_T);
-    CHECK_SAID(@"page:t page-up:t");
-    embed_mode = NO;
+    if (!page_is_dead(page)) {
+      embed_mode = YES;
+      page_run(page, @"eat=1");
+      if (!page_is_dead(page)) {
+        press(w, page, CTRL_T);
+        CHECK_SAID(@"page:t page-up:t");
+      }
+      embed_mode = NO;
+    }
 
     // The other window with the keyboard, a floating panel: asked as that window.
-    make_key(panel);
-    [panel makeFirstResponder:page2];
-    press(panel, page2, CMD_T);
-    CHECK_SAID(@"app1:1116/8 page:t");
-    app_takes = YES;
-    press(panel, page2, ESC);
-    CHECK_SAID(@"app1:17/0");
-    CHECK(win_active == 0);
+    if (!page_is_dead(page2)) {
+      make_key(panel);
+      [panel makeFirstResponder:page2];
+      press(panel, page2, CMD_T);
+      CHECK_SAID(@"app1:1116/8 page:t");
+      app_takes = YES;
+      press(panel, page2, ESC);
+      CHECK_SAID(@"app1:17/0");
+      CHECK(win_active == 0);
+    }
 
     app_takes = NO;
     make_key(w);

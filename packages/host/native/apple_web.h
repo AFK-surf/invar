@@ -1681,7 +1681,17 @@ static void close_web(MBNative *v) {
   if (v.kind == 5 || v.kind == 3 || v.kind == 2) v.web.UIDelegate = nil;
   v.web.navigationDelegate = nil;
   [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"invar"];
+#if TARGET_OS_OSX
+  // Avoid queueing a fresh blank-page navigation IPC right before tearing down the WKWebView on macOS.
+  SEL closeSel = NSSelectorFromString(@"_close");
+  if ([v.web respondsToSelector:closeSel]) {
+    ((void (*)(id, SEL))objc_msgSend)(v.web, closeSel);
+  } else {
+    [v.web loadHTMLString:@"" baseURL:nil];
+  }
+#else
   [v.web loadHTMLString:@"" baseURL:nil];
+#endif
   for (MBSiteReq *q in v.reqs.allValues) q.gone = YES;
   [v.reqs removeAllObjects];
   v.offlineWait = nil;
