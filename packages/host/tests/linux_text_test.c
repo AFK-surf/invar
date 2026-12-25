@@ -94,9 +94,10 @@ static char *cstr(moonbit_string_t s) {
   return g_utf16_to_utf8((const gunichar2 *)s, Moonbit_array_length(s), NULL, NULL, NULL);
 }
 
-// The first installed family fontconfig lists (by name, for a stable choice), or NULL.
+// The first installed family fontconfig lists (by name, for a stable choice) of files Pango takes (Type 1 it does not),
+// or NULL.
 static char *some_family(void) {
-  FcPattern *pat = FcPatternCreate();
+  FcPattern *pat = FcPatternBuild(NULL, FC_FONTFORMAT, FcTypeString, "TrueType", NULL);
   FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, NULL);
   FcFontSet *fs = FcFontList(NULL, pat, os);
   char *best = NULL;
@@ -182,7 +183,7 @@ static void face_slots(void) {
 
 // The installed family fontconfig lists last by name other than `not` (another stable choice), or NULL.
 static char *other_family(const char *not) {
-  FcPattern *pat = FcPatternCreate();
+  FcPattern *pat = FcPatternBuild(NULL, FC_FONTFORMAT, FcTypeString, "TrueType", NULL);
   FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, NULL);
   FcFontSet *fs = FcFontList(NULL, pat, os);
   char *best = NULL;
