@@ -1368,12 +1368,13 @@ static NSArray<NSString *> *browser_watched(void) {
 }
 
 int32_t mb_host_browser_caps(void) {
-  int32_t caps = 4;  // background_playback skips in-app hide suspend/mute on Apple (OS app-backgrounding still applies on iOS)
+  // background_playback skips in-app hide suspend/mute on Apple (OS app-backgrounding still applies on iOS); popups
+  // (`window_open`)
+  int32_t caps = 4 | 32;
 #if TARGET_OS_OSX
   caps |= 1;  // focus events via NSWindow firstResponder KVO + key notifications
   if (wk_supports_set_page_muted()) caps |= 8;
   if (wk_supports_is_playing_audio()) caps |= 16;
-  caps |= 32;  // popups (`window_open`)
 #endif
   if (@available(macOS 13.0, iOS 16.0, *)) {
     caps |= 2;  // fullscreenState KVO
