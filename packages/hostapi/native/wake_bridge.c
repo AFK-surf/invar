@@ -10,8 +10,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include "../../host/native/invar_env.h"
 #include <string.h>
+// (no header of another package, `invar audit` E027: pionc would then key this file's object by its absolute path, which
+// holds Invar's commit where Invar is a git dependency, so an app that moves its pin would run every test again)
 
 typedef void (*invar_hostapi_wake_fn)(void);
 typedef void (*invar_hostapi_log_fn)(const char *s, int64_t len);
@@ -917,6 +918,21 @@ void invar_hostapi_test_shape_reset(void) {
   test_shape_gen_set(0);
 }
 
+// Variable `name` of the environment, as packages/host/native/invar_env.h's invar_getenv reads it: on Linux the app's
+// identity also under the name it had before.
+// TODO(remove the old names together with invar_env.h's)
+static const char *hostapi_getenv(const char *name) {
+#if defined(_MSC_VER)
+#pragma warning(suppress : 4996)
+#endif
+  const char *v = getenv(name);
+#if defined(__linux__) && !defined(__ANDROID__)
+  if (!v && strcmp(name, "INVAR_APP_ID") == 0) return getenv("MBUI_APP_ID");
+  if (!v && strcmp(name, "INVAR_APP_NAME") == 0) return getenv("MBUI_APP_NAME");
+#endif
+  return v;
+}
+
 // hostapi::process_env: the program's own environment, read here rather than through the language runtime. The value's
 // bytes go to out[0..cap) and its length is returned (more than cap: nothing written, ask again with that much);
 // -1 when the name is unset, empty, too long or holds a NUL.
@@ -926,10 +942,7 @@ int64_t invar_hostapi_env_get(const char *name, int64_t name_len, char *out, int
   memcpy(key, name, (size_t)name_len);
   key[name_len] = 0;
   if (memchr(key, 0, (size_t)name_len)) return -1;
-#if defined(_MSC_VER)
-#pragma warning(suppress : 4996)
-#endif
-  const char *v = invar_getenv(key);  // (invar_env.h)
+  const char *v = hostapi_getenv(key);
   if (!v) return -1;
   size_t n = strlen(v);
   if ((int64_t)n <= cap && out && n > 0) memcpy(out, v, n);

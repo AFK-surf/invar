@@ -4628,6 +4628,42 @@ def _run_downstream_redline_audit(target_dir, add_diag):
                 f"Delete entry {i} from `{DOWNSTREAM_ALLOWLIST_FILE}` so it cannot let the same thing back in.",
             )
 
+# A package's own native source or header including one outside its package.
+_NATIVE_SRC = re.compile(r"(packages/[^/]+)/native/.+\.(?:c|cc|cpp|h|hpp|m|mm)")
+_NATIVE_INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*["<]([^">]+)[">]')
+# host_remote builds host's own sources (its pion.toml lists ../host/...), so its objects are keyed by path either way.
+NATIVE_INCLUDE_EXEMPT = {"packages/host_remote"}
+
+
+def native_include_audit(root, rel_files):
+    """INVAR_E027: a package's native code includes no header outside its package.
+
+    pionc keys a C object by its path in the package, except where it reads a header outside of it: then by the
+    source's absolute path. That path holds Invar's commit where Invar is a git dependency, so an app that moves its
+    pin finds neither the object nor its last test results (`env_changed`) and runs every test again. Returns
+    (file, line, message, fixit)."""
+    out = []
+    for rel in sorted(rel_files):
+        m = _NATIVE_SRC.fullmatch(rel)
+        if not m or m.group(1) in NATIVE_INCLUDE_EXEMPT:
+            continue
+        try:
+            with open(os.path.join(root, rel), "r", encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        for ln, text in enumerate(lines, 1):
+            inc = _NATIVE_INCLUDE.match(text)
+            path = inc.group(1).replace("\\", "/") if inc else ""
+            if ".." not in path.split("/"):
+                continue
+            if not posixpath.normpath(posixpath.join(posixpath.dirname(rel), path)).startswith(m.group(1) + "/"):
+                out.append((rel, ln, f"`{inc.group(1)}` is outside {m.group(1)}: its object is keyed by the checkout's path, "
+                            "so an app that moves its Invar pin runs every test again",
+                            "Keep what this file needs inside its own package."))
+    return out
+
+
 RETIRED_NAME_ALLOWLIST = "scripts/retired-name-allowlist.json"
 # The retired framework's name, split so this file is no hit of its own (E025).
 _RETIRED_NAME = "mb" + "ui"
@@ -5715,6 +5751,9 @@ def _cmd_audit_body(
     if tracked:
         for rn_file, rn_line, rn_msg, rn_fix in retired_name_audit(INVAR_ROOT, tracked):
             add_diag("INVAR_E025_RETIRED_NAME", "error", rn_file, rn_line, rn_msg, rn_fix)
+        # E027: a package's native code includes no header outside its package
+        for ni_file, ni_line, ni_msg, ni_fix in native_include_audit(INVAR_ROOT, tracked):
+            add_diag("INVAR_E027_NATIVE_INCLUDE_OUTSIDE", "error", ni_file, ni_line, ni_msg, ni_fix)
 
     # W005: Stale brand & internal host leak check across tracked repository files
     w005_skip_dirs = {".git", ".pion", "target", ".pion_cache", "out", "LICENSES", "node_modules", "__pycache__", "build"}
