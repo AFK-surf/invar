@@ -12447,7 +12447,10 @@ pub fn ListPlace::release_foot_room[K](self : ListPlace[K], at_once? : Bool) -> 
 /// grows from under what is over it as it opens, and goes the same way back as it closes (one look by how far open
 /// it is, so a reversal mid-way keeps it).
 pub fn ListPlace::set_curtain[K](self : ListPlace[K], pred : (K) -> Bool, blur? : Double, zoom? : Double) -> Unit {
-  self.at.set_curtain(fn(i) { pred(self.ids.key(self.slices.kid_of(i))) }, blur=blur.unwrap_or(0.0), zoom=zoom.unwrap_or(1.0))
+  // (never the place itself, which keeps this: it would hold itself, and what `pred` reads, for good)
+  let ids = self.ids
+  let slices = self.slices
+  self.at.set_curtain(fn(i) { pred(ids.key(slices.kid_of(i))) }, blur=blur.unwrap_or(0.0), zoom=zoom.unwrap_or(1.0))
 }
 ///|
 /// Block `key` brought to the top of where the list shows, under what covers its top (Scroll::top_covered: the bar it
