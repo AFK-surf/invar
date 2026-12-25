@@ -1,0 +1,42 @@
+// Regression tests for View::said_count (read-only view of Tree::said_count).
+
+import "paint"
+import "signals"
+
+test "View::said_count: unchanged by empty builder, increases on direct sets/binds, zero when dead" {
+  let ink = signals::signal(0x112233FFL)
+  let pane = paint::Glass::frosted(blur=4.0, tint=0xFFFFFF40L, solid=0xEEEEEEFFL)
+  let held : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      held.push(b)
+      let empty = fn(_v : View) { () }
+      let s0 = b.said_count()
+      empty(b)
+      let s1 = b.said_count()
+      debug_assert(s1 == s0, "empty builder keeps said_count unchanged (\{s0} -> \{s1})")
+
+      b.ground(Live::Is(0x445566FFL))
+      let s2 = b.said_count()
+      debug_assert(s2 > s1, "ground(Live::Is) increments said_count (\{s1} -> \{s2})")
+
+      b.ground(Live::By(fn() { ink.get() }))
+      let s3 = b.said_count()
+      debug_assert(s3 > s2, "ground(Live::By) increments said_count (\{s2} -> \{s3})")
+
+      b.rects(Live::Is([paint::rect(0.0, 0.0, 4.0, 4.0, color=0xFF0000FFL)]))
+      let s4 = b.said_count()
+      debug_assert(s4 > s3, "rects(Live::Is) increments said_count (\{s3} -> \{s4})")
+
+      b.glass(Live::Is(Some(pane)))
+      let s5 = b.said_count()
+      debug_assert(s5 > s4, "glass(Live::Is) increments said_count (\{s4} -> \{s5})")
+    })
+  })
+  let b = held[0]
+  debug_assert(b.alive() && b.said_count() > 0, "live node reports positive said_count")
+  b.let_go()
+  debug_assert(!b.alive(), "node is destroyed after let_go")
+  debug_assert(b.said_count() == 0, "dead node reports said_count == 0 (got \{b.said_count()})")
+  t.dispose()
+}

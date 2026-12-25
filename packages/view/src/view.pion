@@ -14337,6 +14337,17 @@ pub fn View::owned_count(self : View) -> Int {
 }
 
 ///|
+/// How many properties have been set or bound on the tree so far: read before and after a builder runs on a box
+/// to tell whether it said anything directly on the box (such as `ground`, `glass`, or `rects`), alongside `kids()`
+/// and `owned_count()`.
+pub fn View::said_count(self : View) -> Int {
+  match self.live() {
+    Some(_) => self.tree.said_count
+    Option::None => 0
+  }
+}
+
+///|
 /// The last step before a dead slot enters the free list. Another live box can still hold a reference to the old flex
 /// box until its children are refreshed, so detach its measure and child references before releasing it.
 fn Node::let_go_held(self : Node, t : Tree, at : Int) -> Unit {
