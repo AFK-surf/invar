@@ -5631,7 +5631,7 @@ jobs:
                 bash scripts/test-fetch-android-compile-jars.sh
                 python3 scripts/fetch-android-compile-jars.py --out "${{ runner.temp }}/android-compile-jars"
                 INVAR_ANDROID_JARS_DIR="${{ runner.temp }}/android-compile-jars" bash scripts/check-android-host.sh --ci --require-aars | tee "$AG_LOGS/android-host.log"
-                for t in android_image_test ImagesNowTest; do
+                for t in android_image_test ImagesNowTest A11yDispatchTest; do
                   grep -qx "$t: ok" "$AG_LOGS/android-host.log" || { echo "ERROR: $t did not run" >&2; exit 1; }
                 done
               ) > "$AG_LOGS/android-static.log" 2>&1 &
