@@ -4164,7 +4164,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/apt-debs-webkit
-          key: linux-apt-debs-webkit-v1-${{ steps.job-meta.outputs.os_fp }}-webkit6-xvfb
+          key: linux-apt-debs-webkit-v1-${{ steps.job-meta.outputs.os_fp }}-webkit6-xvfb-atspi
           # No restore-keys, as for the default set.
 
       - name: Wait for Linux apt install
@@ -4199,7 +4199,7 @@ jobs:
           tail -n 25 "${{ runner.temp }}/ci-logs/apt.log" || true
 
       - name: Start WebKit probe apt install (background)
-        # Main apt just released the dpkg lock; install libwebkitgtk-6.0-4 + xvfb in the background so it overlaps
+        # Main apt just released the dpkg lock; install libwebkitgtk-6.0-4, xvfb and at-spi2-core in the background so it overlaps
         # with linux-native-build. linux_grab_page_test deterministic tests use fake hooks and skip the live probe when
         # DISPLAY is unset, so installing these packages early does not alter check-linux-host.sh.
         if: steps.host.outputs.run == 'true' && steps.scope.outputs.webkit_probe == 'true'
@@ -4216,7 +4216,7 @@ jobs:
               wait "$child" 2>/dev/null || true
             }
             trap "stop_child; exit 143" TERM INT
-            INVAR_CI_APT_PKGS="libwebkitgtk-6.0-4 xvfb" bash scripts/ci-install-linux-deps.sh \
+            INVAR_CI_APT_PKGS="libwebkitgtk-6.0-4 xvfb at-spi2-core" bash scripts/ci-install-linux-deps.sh \
               --cache-hit "$1" --debs-dir /tmp/apt-debs-webkit --nice -5 &
             child=$!
             wait "$child" || rc=$?
@@ -4406,7 +4406,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/apt-debs-webkit
-          key: linux-apt-debs-webkit-v1-${{ steps.job-meta.outputs.os_fp }}-webkit6-xvfb
+          key: linux-apt-debs-webkit-v1-${{ steps.job-meta.outputs.os_fp }}-webkit6-xvfb-atspi
 
       - name: Full Linux coverage (linux-host and gles_render_test ran)
         # scripts/ci-main-reuse.py lets a push to main reuse this job from a pull request run only when this step

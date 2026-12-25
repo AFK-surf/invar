@@ -67,7 +67,7 @@ class Retention(unittest.TestCase):
                        "linux-apt-debs-webkit-v1-", "win-shaders-baked-ok-v1-", "unknown-", RETIRED):
             self.assertFalse(eligible(*(item(i, prefix + DIGEST) for i in range(4, 8))))
         linux_apt = "linux-apt-debs-v5-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache-gst"
-        webkit = "linux-apt-debs-webkit-v1-ubuntu26-webkit6-xvfb"
+        webkit = "linux-apt-debs-webkit-v1-ubuntu26-webkit6-xvfb-atspi"
         for key in (linux_apt, webkit, "invar-webview2-v1-" + DIGEST,
                     "android-compile-jars-v1-" + DIGEST, "win-shaders-baked-ok-v1-" + DIGEST):
             self.assertTrue(p.is_managed(key), key)

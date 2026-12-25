@@ -2643,6 +2643,17 @@ fn FakeHost::image_free(self : FakeHost, id : Int) -> Unit {
 
 ///|
 fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
+  // (a page with settings: its line of them read as every host reads it, else none opened; a page from there on)
+  if kind == hostapi::view_kind_page_set {
+    let (set, html) = fake_browser_arg(arg)
+    guard utf16::len(set) < utf16::len(arg) && fake_page_settings(set) is Some(_) else {
+      self.views.push("refused open 7 settings")
+      return 0
+    }
+    let id = self.view_open(2, html)
+    self.views.push("page \{id} settings \{set}")
+    return id
+  }
   // (a browser's first address, its settings past it (browser_settings) aside: refused as a host refuses it, none
   // opened)
   let (arg, settings) = if kind == 5 || kind == 3 { fake_browser_arg(arg) } else { (arg, "") }
@@ -2829,6 +2840,28 @@ fn fake_site_settings(settings : String) -> Option[(Bool, Bool)] {
     _ => return None
   }
   Some((media_ask, bridged))
+}
+
+///|
+/// A page's settings (ui's NativeView::page: `{"media_needs_tap":true}`) as a host reads them: whether it needs a tap to
+/// sound (default false); None where refused (not one JSON object, an unknown field, or a non-boolean value).
+fn fake_page_settings(settings : String) -> Option[Bool] {
+  for i in 0..<utf16::len(settings) {
+    if utf16::code_unit_at(settings, i).to_int() < 0x20 {
+      return None
+    }
+  }
+  guard (match codec::parse_json(settings) { Ok(v) => Some(v), Err(_) => None }) is Some(.Object(m)) else { return None }
+  for k in m.keys() {
+    if k != "media_needs_tap" {
+      return None
+    }
+  }
+  match m.get("media_needs_tap") {
+    Option::Some(.True) => Some(true)
+    Option::Some(.False) | Option::None => Some(false)
+    _ => None
+  }
 }
 
 ///|

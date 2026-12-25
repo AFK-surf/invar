@@ -1000,9 +1000,13 @@ static WKWebsiteDataStore *page_store(void) {
   return store;
 }
 
-static MBNative *open_web(int32_t vid, NSString *html) {
+// `needsTap`: nothing in it sounds before a person's tap (ui's NativeView::page `media_needs_tap`). WebKit's own rule for
+// what is heard, added to what the configuration holds back already; a silent video plays as before.
+static MBNative *open_web(int32_t vid, NSString *html, BOOL needsTap) {
   MBNative *v = [MBNative new];
   WKWebViewConfiguration *c = page_config(v);
+  v.needsTap = needsTap;
+  if (needsTap) c.mediaTypesRequiringUserActionForPlayback |= WKAudiovisualMediaTypeAudio;
   c.websiteDataStore = page_store();
   c.defaultWebpagePreferences.allowsContentJavaScript = YES;
 #if TARGET_OS_IOS
@@ -1033,6 +1037,25 @@ static MBNative *open_web(int32_t vid, NSString *html) {
 }
 
 #include "apple_web_site.h"
+
+// A page opened with settings (kind 7: a line of JSON, a line break, its HTML), read whole or refused as
+// browser_settings.h's mb_page_settings_opts reads them: `media_needs_tap` true or false if there, no other field.
+static MBNative *open_web_set(int32_t vid, NSString *arg) {
+  NSRange nl = [arg rangeOfString:@"\n"];
+  NSString *json = nl.location == NSNotFound ? nil : [arg substringToIndex:nl.location];
+  NSData *d = json && [json rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound
+                  ? [json dataUsingEncoding:NSUTF8StringEncoding] : nil;
+  id o = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+  BOOL ok = [o isKindOfClass:NSDictionary.class];
+  for (id k in ok ? [o allKeys] : @[])
+    if (![k isEqual:@"media_needs_tap"]) ok = NO;
+  id tap = ok ? o[@"media_needs_tap"] : nil;
+  if (!ok || !browser_flag_ok(tap)) {
+    vlog(@"view %d: page refused its settings", vid);
+    return nil;
+  }
+  return open_web(vid, [arg substringFromIndex:NSMaxRange(nl)], [tap boolValue]);
+}
 
 // ---- a browser (kind 5): the open web, untrusted ----
 
@@ -1444,7 +1467,7 @@ static void sync_page_media(MBNative *v) {
     [v.web setAllMediaPlaybackSuspended:suspend completionHandler:nil];
   }
   if (v.there) {
-    eval_page_audio(v, suspend ? @"suspend" : @"resume");
+    eval_page_audio(v, suspend ? @"suspend" : v.needsTap && !v.hasInput ? @"unheard" : @"resume");
   }
 }
 

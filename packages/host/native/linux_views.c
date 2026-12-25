@@ -58,6 +58,8 @@ enum { WK_NAV_LINK = 0, WK_NAV_FORM = 1, WK_NAV_FORM_AGAIN = 4 };
 enum { WK_NETWORK_ERROR_CANCELLED = 302, WK_POLICY_ERROR_INTERRUPTED = 102 };
 enum { WK_ALL_FRAMES = 0, WK_TOP_FRAME = 1, WK_AT_DOCUMENT_START = 0, WK_SNAPSHOT_VISIBLE = 0, WK_SNAPSHOT_NONE = 0 };
 
+enum { WK_AUTOPLAY_ALLOW = 0, WK_AUTOPLAY_ALLOW_WITHOUT_SOUND = 1 };
+
 typedef void (*wk_scheme_fn)(void *request, gpointer data);
 #define WK_FNS(X)                                                                                                    \
   X(GType, webkit_web_view_get_type, (void))                                                                         \
@@ -81,6 +83,8 @@ typedef void (*wk_scheme_fn)(void *request, gpointer data);
   X(void *, webkit_user_content_manager_new, (void))                                                                 \
   X(gboolean, webkit_user_content_manager_register_script_message_handler, (void *, const char *, const char *))    \
   X(void *, webkit_user_script_new, (const char *, int, int, const char *const *, const char *const *))             \
+  X(void *, webkit_user_script_new_for_world,                                                                        \
+    (const char *, int, int, const char *, const char *const *, const char *const *))                                \
   X(void, webkit_user_content_manager_add_script, (void *, void *))                                                  \
   X(void, webkit_user_script_unref, (void *))                                                                        \
   X(void, webkit_web_view_load_uri, (void *, const char *))                                                          \
@@ -101,6 +105,7 @@ typedef void (*wk_scheme_fn)(void *request, gpointer data);
   X(void, webkit_web_view_set_background_color, (void *, const GdkRGBA *))                                           \
   X(void, webkit_web_view_get_snapshot, (void *, int, int, GCancellable *, GAsyncReadyCallback, gpointer))           \
   X(GdkTexture *, webkit_web_view_get_snapshot_finish, (void *, GAsyncResult *, GError **))                          \
+  X(void *, webkit_website_policies_new_with_policies, (const char *, ...))                                          \
   X(void *, webkit_web_view_get_settings, (void *))                                                                  \
   X(void, webkit_settings_set_enable_developer_extras, (void *, gboolean))                                           \
   X(void *, webkit_navigation_policy_decision_get_navigation_action, (void *))                                       \
@@ -506,6 +511,7 @@ typedef struct View {
   int stood_state, stood_told;
   char *html;  // a page's
   int html_len;
+  int needs_tap;  // a page's: nothing in it sounds before a person's tap (NativeView::page's `media_needs_tap`)
   char *start;  // a site's first path; a browser's first address
   char *error;  // a browser's (kind 5): why its last page did not load (NULL none), and its kind as told
   const char *error_kind;
@@ -710,17 +716,19 @@ static int put_away(const View *v) {
 }
 
 // Muted by the app (`muted`, `set_muted`) or put away: nothing of it heard. Put away, its page's own audio stopped too;
-// the app's mute alone leaves that running.
+// the app's mute alone leaves that running. A page that needs a tap to sound is muted till a person's first press as well:
+// WebKitGTK lets a <video> begin while it does not know yet that it has sound, and pauses it as it learns so, some ms of it
+// played by then now and then.
 static void sync_audio(View *v) {
   if (!v || !v->web) return;
-  int held = put_away(v), mute = held || v->user_muted;
+  int held = put_away(v), mute = held || v->user_muted || (v->needs_tap && !v->has_input);
   if (v->muted != mute) {
     v->muted = mute;
     if (wk_set_is_muted) wk_set_is_muted(v->web, mute ? TRUE : FALSE);
   }
   if (v->held != held) {
     v->held = held;
-    if (v->there) eval_page_audio(v, held ? "suspend" : "resume");
+    if (v->there) eval_page_audio(v, held ? "suspend" : v->needs_tap && !v->has_input ? "unheard" : "resume");
   }
 }
 
@@ -1619,18 +1627,40 @@ static void on_mouse_target(GtkWidget *web, void *hit, guint mods, gpointer data
   say(v, e);
 }
 
+// A person's own press on a page: what waited for one to be heard is, before the page has the press.
+static void page_pressed(View *v) {
+  int first = !v->has_input;
+  v->last_input_ms = (double)g_get_monotonic_time() / 1000.0;
+  v->has_input = 1;
+  if (first && v->needs_tap) sync_audio(v);
+}
+
+// A press WebKit itself vouches for, in a page that needs one to sound: a screen reader's among them, which goes from the
+// accessibility bus to the page's own process and makes no event of GDK's. WebKit runs it as a mouse press whose events
+// are trusted (`isTrusted`); none a script makes is: its click(), a label's passed on, an event it dispatches, in the page
+// or run by the app. Heard in a world of the host's own, which the page's scripts neither see nor reach (its handler is
+// there alone), before the page's own listeners; listened for again as the page writes itself anew (document.open takes
+// every listener off its window).
+#define PRESS_WORLD "invar-press"
+static const char PRESS_JS[] =
+    "(function(h){function f(e){if(e.isTrusted)h.postMessage('')}"
+    "function on(){window.addEventListener('mousedown',f,true);window.addEventListener('click',f,true)}"
+    "on();new MutationObserver(on).observe(document,{childList:true})})(window.webkit.messageHandlers.press);";
+static void on_trusted_press(void *ucm, void *value, gpointer data) {
+  (void)ucm, (void)value;
+  View *v = find(GPOINTER_TO_INT(data));
+  if (v) page_pressed(v);
+}
+
 // the wheel's upright scroll over a page that gives it to the canvas (a page in a list of messages): the app's
 // (and a person's own press on its page, noted before anything else has it: a mouse button, a touch or a key, GTK's
-// from the system, none a page's script makes)
+// from the system, none a page's script makes; a screen reader's: on_trusted_press)
 static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer data) {
   (void)c;
   View *v = find(GPOINTER_TO_INT(data));
   if (!v) return FALSE;
   GdkEventType t = gdk_event_get_event_type(ev);
-  if (t == GDK_BUTTON_PRESS || t == GDK_TOUCH_BEGIN || t == GDK_KEY_PRESS) {
-    v->last_input_ms = (double)g_get_monotonic_time() / 1000.0;
-    v->has_input = 1;
-  }
+  if (t == GDK_BUTTON_PRESS || t == GDK_TOUCH_BEGIN || t == GDK_KEY_PRESS) page_pressed(v);
   if (strcmp(v->touch, "vertical") || t != GDK_SCROLL) return FALSE;
   double dx = 0, dy = 0;
   GdkScrollDirection d = gdk_scroll_event_get_direction(ev);
@@ -2996,6 +3026,13 @@ static void make_web(View *v) {
     wk.webkit_user_content_manager_register_script_message_handler(ucm, "invar", NULL);
     g_signal_connect(ucm, "script-message-received::invar", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
   }
+  if (v->needs_tap) {
+    void *press = wk.webkit_user_script_new_for_world(PRESS_JS, WK_ALL_FRAMES, WK_AT_DOCUMENT_START, PRESS_WORLD, NULL, NULL);
+    wk.webkit_user_content_manager_add_script(ucm, press);
+    wk.webkit_user_script_unref(press);
+    wk.webkit_user_content_manager_register_script_message_handler(ucm, "press", PRESS_WORLD);
+    g_signal_connect(ucm, "script-message-received::press", G_CALLBACK(on_trusted_press), GINT_TO_POINTER(v->vid));
+  }
   // (a browser's bridge, only where the app asked for one: invarHost in its main frame alone, its post sending the
   // view's token with each word (on_said); no audio hook. Its preload after it, in every frame, before any script of
   // its page's own.)
@@ -3024,8 +3061,12 @@ static void make_web(View *v) {
     v->opts.persistent = 0;
     vlog("view %d: browser kept for the run alone (its partition being deleted)", v->vid);
   }
+  // (a page that needs a tap to sound: said to WebKitGTK, whose own default it is already, so that it holds whatever that
+  // default becomes)
+  void *policies = v->needs_tap ? wk.webkit_website_policies_new_with_policies("autoplay", WK_AUTOPLAY_ALLOW_WITHOUT_SOUND, NULL) : NULL;
   v->web = g_object_new(wk.webkit_web_view_get_type(), "network-session", v->kind == 5 ? browser_session_of(v->partition, v->opts.persistent) : net,
-                        "user-content-manager", ucm, NULL);
+                        "user-content-manager", ucm, policies ? "website-policies" : NULL, policies, NULL);
+  if (policies) g_object_unref(policies);
   g_object_unref(ucm);
   void *settings = wk.webkit_web_view_get_settings(v->web);
   wk.webkit_settings_set_enable_developer_extras(settings, FALSE);
@@ -3095,7 +3136,7 @@ static void make_web(View *v) {
 
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   if (kind == 1) return player_open(arg);
-  if (kind != 2 && kind != 3 && kind != 5) return 0;
+  if (kind != 2 && kind != 3 && kind != 5 && kind != 7) return 0;
   // (before the run's first frame is done (the app's first tree or first frame): taken now, WebKitGTK loaded and its
   // web view made once that frame is done, so loading it holds up no first frame; missing then, the view fails, as
   // one that could not be made: mb_views_after_first_frame)
@@ -3128,6 +3169,21 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
     g_free(site_start);
     return 0;
   }
+  // (a page with settings: a line of them, read whole or refused (browser_settings.h's mb_page_settings_opts), then its
+  // HTML; a page from here on)
+  int needs_tap = 0;
+  char *page = kind == 2 || kind == 7 ? utf8(arg) : NULL;
+  if (kind == 7) {
+    char *nl = page ? strchr(page, '\n') : NULL;
+    if (nl) *nl = 0;
+    if (!nl || !mb_page_settings_opts(page, &needs_tap)) {
+      vlog("view: page refused its settings");
+      g_free(page);
+      return 0;
+    }
+    memmove(page, nl + 1, strlen(nl + 1) + 1);
+    kind = 2;
+  }
   View *v = g_new0(View, 1);
   char *first = kind == 5 ? browser_arg(v, utf8(arg)) : NULL;
   if (kind == 5 && !browser_addr_ok(first)) {
@@ -3147,7 +3203,8 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   strcpy(v->touch, "all");
   g_queue_init(&v->said);
   if (kind == 2) {
-    v->html = utf8(arg);
+    v->html = page;
+    v->needs_tap = needs_tap;
     v->html_len = v->html ? (int)strlen(v->html) : 0;
     if (!later) vlog("view %d: open web page (%d bytes)", v->vid, v->html_len);
   } else if (kind == 5) {
