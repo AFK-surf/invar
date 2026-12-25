@@ -1,7 +1,7 @@
-// GLSL ES 3.00 -> WGSL translation (`ShaderSource::wgsl`), the desktop Web WebGPU host's source. The two real
-// shaders below are kept verbatim from `website/app/src/shaders.pion` (`field_shader`) and
-// `packages/lg_pages/src/pages.pion` (`wallpaper_shader_src`); their own packages' tests assert the live copies
-// translate too. Scripts `check-webgpu-core.mjs` compile and draw them on a real WebGPU device.
+// GLSL ES 3.00 -> WGSL translation (`ShaderSource::wgsl`), the desktop Web WebGPU host's source. Of the two real
+// shaders below, `wg_field` was the website's first screen until 2026 and is kept here alone; the other is verbatim
+// from `packages/lg_pages/src/pages.pion` (`wallpaper_shader_src`), whose own tests assert that the live copy
+// translates too. `scripts/check-webgpu-core.mjs` compiles and draws both on a real WebGPU device.
 
 let wg_field : String = "float gauss2(vec2 d, float r) {\n" +
 "  return exp(-dot(d, d) / (r * r));\n" +

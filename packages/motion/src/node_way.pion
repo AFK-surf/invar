@@ -30,7 +30,7 @@ pub struct NodeWay {
 ///|
 /// At `v`, still.
 pub fn NodeWay::new(v : Double) -> NodeWay {
-  NodeWay::{ way: Way::new(v), ended: signals::signal(0), due: Option::None, prev_path: Option::None, targets: Option::None, path: [], places: false }
+  NodeWay::{ way: Way::new(v), ended: signals::broadcast_signal(0), due: Option::None, prev_path: Option::None, targets: Option::None, path: [], places: false }
 }
 
 ///|
@@ -243,6 +243,8 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
     let (cur, vel) = self.way.at(at)
     (to - cur) * vel < 0.0
   }
+  // (sent on mid-way at the speed it goes; not an opacity's or a colour's way, which moves nothing)
+  let mid_way = velocity is Option::None && reduced_fade_ms is Option::None && self.way.goes_at(at)
   // (the path it was on, and the one before, kept only where it turns: what it drives told nothing else)
   let before = if going { self.way.head_path() } else { Option::None }
   self.stop()
@@ -252,6 +254,14 @@ pub fn NodeWay::go(self : NodeWay, n : view::View, to : Double, spec : Spec, vel
   }
   if reversed {
     n.note_way_reversed(at)
+  }
+  // (turned back, any spring or Move: how long it goes on first, for gaps_steady, told by where and how fast it set out;
+  // with motion reduced it is there at once, no way to go on)
+  if mid_way && self.way.v0 * (to - self.way.from) < 0.0 && !n.is_motion_reduced() {
+    let brake = spec.turn_brake_ms(self.way.from, to, self.way.v0)
+    if brake > 0.0 && self.way.goes_at(at + brake) {
+      n.note_way_brake(at, at + brake)
+    }
   }
   if !turns {
     if self.prev_path is Some(_) || self.targets is Some(_) {

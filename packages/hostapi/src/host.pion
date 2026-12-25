@@ -3480,7 +3480,8 @@ pub fn update_apply(said : String) -> Unit {
 ///|
 /// How an update goes, as JSON text: `{"phase","percent","error","file"}`: phase idle, waiting (for a network that
 /// costs nothing), downloading, retrying, ready (downloaded and checked, waiting to be put in place), allow (the
-/// person's leave to install apps wanted), installing, failed; `file` the build's name (update_fetch's) while there is
+/// person's leave to install apps wanted), installing, failed; `code` (macOS) the status the app's updater helper ended with where
+/// it refused the build (3: its quarantine mark could not be taken off, nothing is wrong with it), else 0; `file` the build's name (update_fetch's) while there is
 /// one; `away` true where a build ready is put in place by itself while the app is out of sight (Android's); "" where
 /// the app does not update itself.
 pub fn update_state() -> String {

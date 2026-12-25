@@ -1303,6 +1303,11 @@ let gaps_steady : GapsSteady = GapsSteady::{
   window: (-1.0, -1.0),
   words: -1.0,
   judged: -1.0e9,
+  last: gap_lines_none(),
+  before_last: gap_lines_none(),
+  asked: (gap_lines_none(), gap_lines_none()),
+  asked_seq: 0,
+  asked_at: -1.0e9,
 }
 
 // invar-process-global: process-wide shared runtime state
@@ -2540,6 +2545,9 @@ let prewarm_face_gen : signals::Ref[Int] = signals::ref_new(0)
 // invar-process-global: process-wide shared runtime state (an atomic: a RichPrewarmer made on any thread)
 let prewarmer_ids : AtomicInt = AtomicInt::new(0)
 
+// invar-process-global: monotonic count of non-empty EventQueue drains (unasked-frame TOCTOU guard; excludes Worker::inline)
+let worker_drained_seq : AtomicInt = AtomicInt::new(0)
+
 // invar-process-global: process-wide shared runtime state
 let prewarm_shape_hits : signals::Ref[Int] = signals::ref_new(0)
 
@@ -3584,6 +3592,8 @@ let tree_select_last : signals::Ref[Option[(Double, Double, Double, Double, Int,
 let view_offset_rev : signals::Ref[Int] = signals::ref_new(0)
 
 let word_at_kept : signals::Ref[(String, Int, Int, Int)] = signals::ref_new(("", -1, -1, -1))
+
+let word_at_win_kept : signals::Ref[(String, Int, Int, String, Int)] = signals::ref_new(("", -1, -1, "", -1))
 
 let sel_move_deferred : signals::Ref[Bool] = signals::ref_new(false)
 

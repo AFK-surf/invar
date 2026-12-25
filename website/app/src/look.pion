@@ -1,0 +1,167 @@
+// The looks the wall can be put in, and how a card goes from one to another: every colour and corner on its way from
+// what it was to what it is to be, nothing laid out again.
+
+import "motion"
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// The page's own curve: slow to leave, slow to land.
+pub let ease_page : ui::Ease = ui::Ease::Bezier(0.65, 0.0, 0.35, 1.0)
+
+///|
+/// The curve of what arrives by itself.
+pub let ease_come : ui::Ease = ui::Ease::Bezier(0.22, 1.0, 0.36, 1.0)
+
+///|
+/// How long a card takes from one look to another, and how much later the one after it sets out: the first answers the
+/// press at once and the last is there a third of a second after it.
+pub let turn_ms : Double = 240.0
+
+///|
+pub let turn_step_ms : Double = 12.0
+
+///|
+/// A look: its name and what it is in both languages, the wall's ground, a card's ground, words, quiet words and rules,
+/// what is on (`fill`) and what is written on that, a control's empty track, a card's corners and a control's, its shadow.
+pub struct Look {
+  pub name : String
+  pub zh : String
+  pub words : String
+  pub words_zh : String
+  pub wall : Int64
+  pub card : Int64
+  pub ink : Int64
+  pub ink_2 : Int64
+  pub rule : Int64
+  pub fill : Int64
+  pub on_fill : Int64
+  pub track : Int64
+  pub radius : Double
+  pub round : Double
+  pub shade : Int64
+}
+
+///|
+pub fn looks() -> Array[Look] {
+  [
+    Look::{
+      name: "Default", zh: "默认", words: "White, hairlines, ink", words_zh: "白底、细线、墨色",
+      wall: 0xF3F3F3FFL, card: 0xFFFFFFFFL, ink: 0x1F1F1FFFL, ink_2: 0x6B6B6BFFL, rule: 0x0000001AL,
+      fill: 0x1F1F1FFFL, on_fill: 0xFFFFFFFFL, track: 0xE8E8E8FFL, radius: 12.0, round: 8.0, shade: 0x0000000FL,
+    },
+    Look::{
+      name: "Warm paper", zh: "暖纸", words: "Cream and moss, flat", words_zh: "米色与苔绿，没有阴影",
+      wall: 0xE7E4DCFFL, card: 0xFAF8F2FFL, ink: 0x26231CFFL, ink_2: 0x6C675BFFL, rule: 0x26231C1FL,
+      fill: 0x4C6B3CFFL, on_fill: 0xFFFFFFFFL, track: 0xE7E3D8FFL, radius: 6.0, round: 4.0, shade: 0x00000000L,
+    },
+    Look::{
+      name: "Trading desk", zh: "交易台", words: "Square, cool, one blue", words_zh: "方角、冷色、一抹蓝",
+      wall: 0xDFE4EAFFL, card: 0xF9FAFBFFL, ink: 0x0F1720FFL, ink_2: 0x566273FFL, rule: 0x0F172029L,
+      fill: 0x0B57D0FFL, on_fill: 0xFFFFFFFFL, track: 0xDDE3EAFFL, radius: 0.0, round: 0.0, shade: 0x00000000L,
+    },
+    Look::{
+      name: "Midnight", zh: "午夜", words: "Black, capsules, one green", words_zh: "黑底、胶囊、一点绿",
+      wall: 0x0A0A0BFFL, card: 0x17181AFFL, ink: 0xF1F1F2FFL, ink_2: 0x9A9BA1FFL, rule: 0xFFFFFF1FL,
+      fill: 0x4ADE80FFL, on_fill: 0x0A0A0BFFL, track: 0x2A2B2FFFL, radius: 18.0, round: 18.0, shade: 0x00000000L,
+    },
+    Look::{
+      name: "Consumer", zh: "消费级", words: "Big corners, warm red", words_zh: "大圆角、暖红色",
+      wall: 0xFBE6E0FFL, card: 0xFFFFFFFFL, ink: 0x2B1613FFL, ink_2: 0x84625CFFL, rule: 0x2B16131AL,
+      fill: 0xC93F2BFFL, on_fill: 0xFFFFFFFFL, track: 0xF6E4DFFFL, radius: 26.0, round: 16.0, shade: 0xC93F2B1AL,
+    },
+  ]
+}
+
+///|
+/// `a` toward `b` by `t` (0..1), each channel of RGBA.
+pub fn mix(a : Int64, b : Int64, t : Double) -> Int64 {
+  if a == b || t <= 0.0 {
+    return a
+  }
+  if t >= 1.0 {
+    return b
+  }
+  let mut out = 0L
+  let mut sh = 0
+  while sh < 32 {
+    let ca = ((a >> sh) & 255L).to_double()
+    let cb = ((b >> sh) & 255L).to_double()
+    out = out | ((ca + (cb - ca) * t).round().to_int64() << sh)
+    sh = sh + 8
+  }
+  out
+}
+
+///|
+fn between(a : Double, b : Double, t : Double) -> Double {
+  a + (b - a) * t
+}
+
+///|
+/// The look `t` of the way from `a` to `b`.
+fn look_between(a : Look, b : Look, t : Double) -> Look {
+  Look::{
+    ..b,
+    wall: mix(a.wall, b.wall, t),
+    card: mix(a.card, b.card, t),
+    ink: mix(a.ink, b.ink, t),
+    ink_2: mix(a.ink_2, b.ink_2, t),
+    rule: mix(a.rule, b.rule, t),
+    fill: mix(a.fill, b.fill, t),
+    on_fill: mix(a.on_fill, b.on_fill, t),
+    track: mix(a.track, b.track, t),
+    radius: between(a.radius, b.radius, t),
+    round: between(a.round, b.round, t),
+    shade: mix(a.shade, b.shade, t),
+  }
+}
+
+///|
+/// What one card wears: the look it comes from, the one it goes to and how far it is.
+pub struct Skin {
+  from : signals::Ref[Look]
+  to : signals::Ref[Look]
+  k : motion::Eased
+  // (counts the turns: what is drawn follows it where a turn has no way to go, motion being reduced)
+  turns : signals::Signal[Int]
+}
+
+///|
+pub fn Skin::new(look : Look) -> Skin {
+  Skin::{ from: signals::ref_new(look), to: signals::ref_new(look), k: motion::Eased::new(1.0), turns: signals::signal(0) }
+}
+
+///|
+/// Sets out for `look` from what `v` shows now, `delay` later; there at once where motion is reduced.
+pub fn Skin::turn(self : Skin, v : view::View, look : Look, delay : Double, still : Bool) -> Unit {
+  let t = signals::untracked(fn() { self.k.shown(v) })
+  self.from.v = if t >= 1.0 { self.to.v } else { look_between(self.from.v, self.to.v, t) }
+  self.to.v = look
+  if still {
+    self.k.put(1.0)
+  } else {
+    self.k.put(0.0)
+    self.k.go(v, 1.0, turn_ms, ease=ease_come, delay=delay)
+  }
+  self.turns.set(self.turns.untracked() + 1)
+}
+
+///|
+/// The colour `of` says of the look, as `v` is drawn.
+pub fn Skin::color(self : Skin, v : view::View, of : (Look) -> Int64) -> () -> Int64 {
+  fn() {
+    self.turns.get()
+    mix(of(self.from.v), of(self.to.v), self.k.shown(v))
+  }
+}
+
+///|
+/// The measure `of` says of the look, as `v` is drawn.
+pub fn Skin::size(self : Skin, v : view::View, of : (Look) -> Double) -> () -> Double {
+  fn() {
+    self.turns.get()
+    between(of(self.from.v), of(self.to.v), self.k.shown(v))
+  }
+}

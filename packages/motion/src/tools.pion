@@ -45,8 +45,8 @@ pub fn flash_way(v : view::View, trigger : () -> Int, in_ms? : Double, hold_ms? 
   let hold_ms = hold_ms.unwrap_or(740.0)
   let out_ms = out_ms.unwrap_or(800.0)
 
-  let started_at : signals::Signal[Option[Double]] = signals::signal(Option::None)
-  let ended : signals::Signal[Int] = signals::signal(0)
+  let started_at : signals::Signal[Option[Double]] = signals::broadcast_signal(Option::None)
+  let ended : signals::Signal[Int] = signals::broadcast_signal(0)
   let last = signals::ref_new(signals::untracked(trigger))
   let due : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
   let total = dmax(0.0, in_ms) + dmax(0.0, hold_ms) + dmax(0.0, out_ms)

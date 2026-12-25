@@ -557,6 +557,16 @@ static int failed;
     }                                                                 \
   } while (0)
 
+static void drain_main_queue(void) {
+  __block BOOL drained = NO;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    drained = YES;
+  });
+  for (double deadline = CACurrentMediaTime() + 5.0; !drained && CACurrentMediaTime() < deadline;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+  CHECK(drained);
+}
+
 static void pump_until(BOOL (^cond)(void), double timeoutSec);
 static BOOL wait_until(BOOL (^cond)(void), double most, const char *what, NSString *(^left)(void));
 // (how long a wait for what is on its way may take at most: long, as it ends the moment the condition holds)
@@ -3193,7 +3203,7 @@ static void test_mac_low_power_effective_hz(MBView *v0) {
 
   test_low_power_mode = 1;
   [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  drain_main_queue();
   NSInteger expLow = mb_apple_effective_max_hz(rawHz, 1);
   CHECK(v0.cachedScreenMaxHz == expLow);
   CHECK(v0.linkAppliedMaxHz == expLow);
@@ -3207,7 +3217,7 @@ static void test_mac_low_power_effective_hz(MBView *v0) {
 
   test_low_power_mode = 0;
   [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  drain_main_queue();
   NSInteger expNorm = mb_apple_effective_max_hz(rawHz, 0);
   CHECK(v0.cachedScreenMaxHz == expNorm);
   CHECK(v0.linkAppliedMaxHz == expNorm);
@@ -5443,6 +5453,163 @@ static void test_mac_embed_flags(void) {
   win_use(saved_active);
 }
 
+@interface MBTestFlippedHostView : NSView
+@end
+@implementation MBTestFlippedHostView
+- (BOOL)isFlipped { return YES; }
+@end
+
+static void test_mac_embed_hit_rects(void) {
+  mb_pointer_fn saved_ptr = mb_cb.pointer;
+  BOOL saved_embed = embed_mode;
+  int saved_pass = test_views_pass_through_override;
+  int saved_active = win_active;
+  mb_cb.pointer = nav_test_pointer_cb;
+  test_views_pass_through_override = 0;
+  embed_mode = YES;
+
+  // 1. Cached before attaching to an NSWindow (no crash, no window-level monitors)
+  int32_t widPre = mb_embed_attach_ex(NULL, 1, 0);
+  CHECK(widPre > 0 && widPre < MB_WINS);
+  MBWinSlot *slotPre = win_slot_of(widPre);
+  CHECK(slotPre && slotPre.embedded && slotPre.win == nil);
+  double r1[4] = {24.0, 20.0, 80.0, 40.0};
+  mb_host_window_set_hit_rects(widPre, r1, 1);
+  CHECK(slotPre->hitRects.active == 1 && slotPre->hitRects.n == 1);
+  CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
+  mb_embed_detach(widPre);
+
+  // 2. Non-flipped parent with a sibling host NSView below the embedded surface
+  NSWindow *hw = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 240, 160)
+                                             styleMask:NSWindowStyleMaskTitled
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+  hw.releasedWhenClosed = NO;
+  NSView *parent = hw.contentView;
+  NSView *sibling = [[NSView alloc] initWithFrame:parent.bounds];
+  [parent addSubview:sibling];
+  int32_t wid = mb_embed_attach_ex((__bridge void *)parent, 1, 0);
+  CHECK(wid > 0 && wid < MB_WINS);
+  MBWinSlot *slot = win_slot_of(wid);
+  CHECK(slot && slot.embedded && slot.view && slot.box);
+  MBView *v = slot.view;
+  NSView *box = slot.box;
+
+  mb_host_window_set_hit_rects(wid, r1, 1);
+  CHECK(slot->hitRects.active == 1 && slot->hitRects.n == 1);
+  CHECK(hw.ignoresMouseEvents == NO);
+  CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
+  // Non-flipped 240x160: logical y_top in [20, 60) -> y_bottom in (100, 140].
+  CHECK([box hitTest:NSMakePoint(50.0, 120.0)] == v);
+  CHECK([parent hitTest:NSMakePoint(50.0, 120.0)] == v);
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  CHECK([parent hitTest:NSMakePoint(50.0, 40.0)] == sibling);
+  // Half-open edges x == 104 and y_top == 60 (y_bottom == 100) pass through.
+  CHECK([box hitTest:NSMakePoint(104.0, 120.0)] == nil);
+  CHECK([box hitTest:NSMakePoint(50.0, 100.0)] == nil);
+  // Active press via real mouse events keeps embedded surface clickable outside the rect until release.
+  NSEvent *leftDown = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+                                         location:NSMakePoint(50.0, 120.0)
+                                    modifierFlags:0
+                                        timestamp:1.0
+                                     windowNumber:hw.windowNumber
+                                          context:nil
+                                      eventNumber:1
+                                       clickCount:1
+                                         pressure:1.0];
+  NSEvent *leftUp = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp
+                                       location:NSMakePoint(50.0, 40.0)
+                                  modifierFlags:0
+                                      timestamp:1.1
+                                   windowNumber:hw.windowNumber
+                                        context:nil
+                                    eventNumber:2
+                                     clickCount:1
+                                       pressure:0.0];
+  [v mouseDown:leftDown];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == v);
+  [v mouseUp:leftUp];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  // Right button press/release and windowDidResignKey reset also clear drag state.
+  NSEvent *rightDown = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown
+                                          location:NSMakePoint(50.0, 120.0)
+                                     modifierFlags:0
+                                         timestamp:1.2
+                                      windowNumber:hw.windowNumber
+                                           context:nil
+                                       eventNumber:3
+                                        clickCount:1
+                                          pressure:1.0];
+  NSEvent *rightUp = [NSEvent mouseEventWithType:NSEventTypeRightMouseUp
+                                        location:NSMakePoint(50.0, 40.0)
+                                   modifierFlags:0
+                                       timestamp:1.3
+                                    windowNumber:hw.windowNumber
+                                         context:nil
+                                     eventNumber:4
+                                      clickCount:1
+                                        pressure:0.0];
+  [v rightMouseDown:rightDown];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == v);
+  [v rightMouseUp:rightUp];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  [v mouseDown:leftDown];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == v);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:hw];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  // Click-through enabled while pressed clears drag state.
+  [v mouseDown:leftDown];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == v);
+  mb_embed_set_flags(wid, MB_EMBED_CLICK_THROUGH);
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  mb_embed_set_flags(wid, 0);
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  // Dynamic update shifts hit rect to a new region.
+  double r2[4] = {120.0, 80.0, 60.0, 40.0};
+  mb_host_window_set_hit_rects(wid, r2, 1);
+  CHECK([parent hitTest:NSMakePoint(50.0, 120.0)] == sibling);
+  CHECK([parent hitTest:NSMakePoint(140.0, 60.0)] == v);
+  CHECK(hw.ignoresMouseEvents == NO);
+  // Empty array restores full-surface hit-testing.
+  mb_host_window_set_hit_rects(wid, NULL, 0);
+  CHECK(slot->hitRects.active == 0);
+  CHECK([parent hitTest:NSMakePoint(50.0, 40.0)] == v);
+  mb_embed_detach(wid);
+  [hw close];
+
+  // 3. Flipped parent with a sibling host NSView below the embedded surface
+  NSWindow *hwF = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 240, 160)
+                                              styleMask:NSWindowStyleMaskTitled
+                                                backing:NSBackingStoreBuffered
+                                                  defer:NO];
+  hwF.releasedWhenClosed = NO;
+  MBTestFlippedHostView *fParent = [[MBTestFlippedHostView alloc] initWithFrame:hwF.contentView.bounds];
+  NSView *fSibling = [[NSView alloc] initWithFrame:fParent.bounds];
+  [fParent addSubview:fSibling];
+  [hwF.contentView addSubview:fParent];
+  int32_t widF = mb_embed_attach_ex((__bridge void *)fParent, 1, 0);
+  CHECK(widF > 0 && widF < MB_WINS);
+  MBWinSlot *slotF = win_slot_of(widF);
+  mb_host_window_set_hit_rects(widF, r1, 1);
+  CHECK(hwF.ignoresMouseEvents == NO);
+  CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
+  // Flipped 240x160: logical [24, 20, 80, 40] -> inside (50, 40), outside (50, 120) in fParent coords.
+  // NSView -hitTest: takes points in the receiver's superview (hwF.contentView) coordinate space.
+  NSPoint fIn = [fParent convertPoint:NSMakePoint(50.0, 40.0) toView:fParent.superview];
+  NSPoint fOut = [fParent convertPoint:NSMakePoint(50.0, 120.0) toView:fParent.superview];
+  CHECK([fParent hitTest:fIn] == slotF.view);
+  CHECK([fParent hitTest:fOut] == fSibling);
+  mb_host_window_set_hit_rects(widF, NULL, 0);
+  CHECK([fParent hitTest:fOut] == slotF.view);
+  mb_embed_detach(widF);
+  [hwF close];
+
+  test_views_pass_through_override = saved_pass;
+  embed_mode = saved_embed;
+  mb_cb.pointer = saved_ptr;
+  win_use(saved_active);
+}
+
 static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
   mb_pointer_fn saved_ptr = mb_cb.pointer;
   int saved_pass = test_views_pass_through_override;
@@ -6021,7 +6188,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
   bring_back();
   CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
   CHECK(mw.mockVisible == YES && window_hidden == 0);
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  drain_main_queue();
   CHECK(mw.mockVisible == YES);
 
   // f. Closed (an app bundle's put away): ordered out, then Accessory; a regular window beside it shown keeps the Dock.
@@ -6147,7 +6314,7 @@ static void test_hide_to_tray(MBView *v0, MBWinSlot *s0) {
   CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyAccessory && tray_demoted == YES);
   bring_back();
   CHECK(NSApp.activationPolicy == NSApplicationActivationPolicyRegular && tray_demoted == NO);
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  drain_main_queue();
 
   // m. A regular window of the run shown while the first is in the tray (window_set_visible): the Dock back first; the
   // last such hidden again: out of it again. A panel shown so leaves the app out of the Dock.
@@ -10967,6 +11134,161 @@ static void prl_frame(int32_t wid, double w, double h, double scale, double t) {
   prl_frames++;
   mb_host_frames_paced(20.0);
 }
+static void test_mac_key_down_watchdog_reentry(void) {
+  TestClock saved_clock = save_clock();
+  mb_callbacks saved_mb = mb_cb;
+  int saved_active = win_active;
+  MBView *saved_view = the_view;
+  BOOL saved_embed = embed_mode;
+  BOOL saved_key_active = cur_key_down_active;
+  int saved_present_depth = present_now_depth;
+  uint64_t saved_asleep = asleep_at;
+  int saved_screens = screens_asleep;
+  NSMutableDictionary<NSNumber *, MBWinSlot *> *saved_slots = win_slots;
+  win_slots = [NSMutableDictionary new];
+  win_slots_reset_mirror();
+  MBWinSlot *sentinel = [MBWinSlot new];
+  sentinel.wid = 0;
+  sentinel.embedded = YES;
+  sentinel.zoom = 1.0;
+  win_slot_set(0, sentinel);
+  win_active = 0;
+  the_view = nil;
+  embed_mode = YES;
+  cur_key_down_active = NO;
+  present_now_depth = 0;
+  asleep_at = 0;
+  screens_asleep = 0;
+  mb_cb = (mb_callbacks){pw_frame, win_pointer, win_wheel, win_key, win_text};
+  memset(pw_frames, 0, sizeof pw_frames);
+  memset(pw_hz, 0, sizeof pw_hz);
+  wake_met();
+
+  MockStateWindow *wa = nil;
+  MBWinSlot *sa = nil;
+  MockQuietLink *la = nil;
+  MBView *a = pw_surface(5, &wa, &sa, &la);
+  test_media_held = 60.0;
+
+  // (a) Overdue frame (0.5s > 0.25s watchdog) during keyDown must draw 0 synchronous frames.
+  a.wantFrame = YES;
+  a.imeOwed = NO;
+  a.linkAskedAt = 59.5;
+  cur_key_down_active = YES;
+  int before = pw_frames[5];
+  [a requestFrame];
+  if (pw_frames[5] != before) {
+    fprintf(stderr, "FAIL: overdue requestFrame during keyDown drew %d frame(s) synchronously\n",
+            pw_frames[5] - before);
+    failed = 1;
+  }
+  wake_view_link(a);
+  if (pw_frames[5] != before) {
+    fprintf(stderr, "FAIL: overdue wake_view_link during keyDown drew %d frame(s) synchronously\n",
+            pw_frames[5] - before);
+    failed = 1;
+  }
+
+  // (b) After keyDown unwinds, deferred embed recovery draws the overdue frame asynchronously.
+  cur_key_down_active = NO;
+  CFTimeInterval deadline = CACurrentMediaTime() + 0.5;
+  while (pw_frames[5] == before && CACurrentMediaTime() < deadline) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  }
+  CHECK(pw_frames[5] == before + 1);
+
+  // (c) Embed 100ms dispatch_after fallback firing during keyDown must defer, not draw synchronously.
+  // Replace the link rebound by step (b) with a quiet mock so only the 100ms fallback can draw.
+  [a.link invalidate];
+  MockQuietLink *lc = [MockQuietLink new];
+  lc.paused = YES;
+  a.link = lc;
+  a.wantFrame = NO;
+  a.linkAskedAt = 0;
+  before = pw_frames[5];
+  [a requestFrame];
+  cur_key_down_active = YES;
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.15]];
+  if (pw_frames[5] != before) {
+    fprintf(stderr, "FAIL: embed 100ms fallback during keyDown drew %d frame(s) synchronously\n",
+            pw_frames[5] - before);
+    failed = 1;
+  }
+  CHECK(a.wantFrame);
+  cur_key_down_active = NO;
+  deadline = CACurrentMediaTime() + 0.5;
+  while (pw_frames[5] == before && CACurrentMediaTime() < deadline) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  }
+  CHECK(pw_frames[5] == before + 1);
+
+  // (d) Standalone watchdog firing during keyDown must re-arm without drawing synchronously.
+  [a.link invalidate];
+  MockQuietLink *ld = [MockQuietLink new];
+  ld.paused = YES;
+  a.link = ld;
+  embed_mode = NO;
+  the_view = a;
+  a.wantFrame = YES;
+  a.linkAskedAt = 59.5;
+  a.standaloneWatchdogArmed = NO;
+  before = pw_frames[5];
+  cur_key_down_active = YES;
+  arm_standalone_link_watchdog(a, 5.0);
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]];
+  if (pw_frames[5] != before) {
+    fprintf(stderr, "FAIL: standalone watchdog during keyDown drew %d frame(s) synchronously\n",
+            pw_frames[5] - before);
+    failed = 1;
+  }
+  CHECK(a.standaloneWatchdogArmed);
+  cur_key_down_active = NO;
+
+  // (e) imeOwed == YES keeps frameBeforeKey drawing 1 synchronous frame before cur_key_down_active.
+  embed_mode = YES;
+  the_view = nil;
+  a.wantFrame = YES;
+  a.imeOwed = YES;
+  a.linkAskedAt = 59.9;
+  before = pw_frames[5];
+  [a frameBeforeKey];
+  CHECK(pw_frames[5] == before + 1);
+
+  // (f) wake_view_link must not synchronously call requestFrame inside present_now_depth > 0.
+  a.wantFrame = YES;
+  a.imeOwed = NO;
+  a.linkAskedAt = 59.5;
+  before = pw_frames[5];
+  present_now_depth = 1;
+  wake_view_link(a);
+  if (pw_frames[5] != before) {
+    fprintf(stderr, "FAIL: overdue wake_view_link during present_now drew %d frame(s) synchronously\n",
+            pw_frames[5] - before);
+    failed = 1;
+  }
+  present_now_depth = 0;
+
+  // Tear down synthetic view before restoring win_slots so delayed watchdogs are no-ops.
+  a.wantFrame = NO;
+  a.linkAskedAt = 0;
+  [a.link invalidate];
+  a.link = nil;
+  wa.releasedWhenClosed = NO;
+  [wa close];
+  win_slots = saved_slots;
+  win_slots_reset_mirror();
+  win_active = saved_active;
+  the_view = saved_view;
+  embed_mode = saved_embed;
+  cur_key_down_active = saved_key_active;
+  present_now_depth = saved_present_depth;
+  asleep_at = saved_asleep;
+  screens_asleep = saved_screens;
+  mb_cb = saved_mb;
+  restore_clock(saved_clock);
+  wake_met();
+}
+
 static void test_mac_embed_paced_real_link(void) {
   mb_callbacks saved_mb = mb_cb;
   int saved_active = win_active;
@@ -11269,13 +11591,7 @@ static void cl_power(int low) {
   [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
   // (the observer hands the refresh to the main queue: a block queued after it runs after it, however late a loaded
   // machine gets to either; never a fixed wait)
-  __block BOOL drained = NO;
-  dispatch_async(dispatch_get_main_queue(), ^{
-    drained = YES;
-  });
-  for (double deadline = CACurrentMediaTime() + 5.0; !drained && CACurrentMediaTime() < deadline;)
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
-  CHECK(drained);
+  drain_main_queue();
 }
 static void cl_tick(MBView *v, MockQuietLink *l, double at) {
   test_media_held = at;
@@ -14257,6 +14573,7 @@ int main(int argc, char **argv) {
       test_mac_embed_presented_receipt();
       test_mac_embed_unhandled_key_handler();
       test_mac_embed_flags();
+      test_mac_embed_hit_rects();
       test_mac_embed_prepresent();
       test_mac_native_view_canvas_leave(v0, s0);
       test_mac_host_exit_lifecycle();
@@ -14292,6 +14609,7 @@ int main(int argc, char **argv) {
       test_mac_panel_outside_click();
       test_mac_stream_kept_windows();
       test_mac_framework_overlay_window();
+      test_mac_key_down_watchdog_reentry();
       // (last: its second on the run loop would age the frames the windows of the tests before asked for past the
       // 0.25 s watchdog, which those after it do not expect)
       test_mac_embed_paced_real_link();

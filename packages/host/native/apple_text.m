@@ -2661,15 +2661,21 @@ static void ahead_let_go(MBAhead *a) {
   [ahead_order removeObject:a];
 }
 
-// The oldest asked, let go with what of it is not begun, unless a phase of it is being drawn now; false when not.
+// The oldest asked no phase of which is being drawn now, let go with what of it is not begun; false where there is none
+// (the oldest of all is most often the one ahead_rest_q is at: passed over, or a glyph a frame is about to need would
+// not be asked at all while the phases of those before it are caught up with, as on a phone's few cores).
 // What of it was drawn and never taken, or never drawn, may be asked again.
 static BOOL drop_oldest_drawn(void) {
-  MBAhead *a = ahead_order.firstObject;
-  if (!a) return NO;
+  MBAhead *a = nil;
   pthread_mutex_lock(&ahead_lock);
-  BOOL idle = a.drawing == 0;
+  for (MBAhead *o in ahead_order) {
+    if (o.drawing == 0) {
+      a = o;
+      break;
+    }
+  }
   uint8_t left = (uint8_t)(a.have | a.want);
-  if (idle) {
+  if (a) {
     a.gone = YES;
     a.drawn = nil;
     a.have = 0;
@@ -2678,7 +2684,7 @@ static BOOL drop_oldest_drawn(void) {
     a.skip = 0;
   }
   pthread_mutex_unlock(&ahead_lock);
-  if (!idle) return NO;
+  if (!a) return NO;
   if (a.key >= 0 && a.key < entries_n()) entry_at(a.key)->subs_queued &= (uint8_t)~left;
   ahead_let_go(a);
   return YES;
@@ -2832,7 +2838,22 @@ static NSMutableArray<MBAhead *> *ahead_rests(NSArray<MBAhead *> *asked) {
   return rests;
 }
 
-// What was asked handed to the queues, a phase an item: each glyph's first phases over the cores there are (a page's
+// The most threads that draw ahead at once, on either queue. Core Text draws what it has not drawn before no faster on
+// more than about six at once (each only takes longer: a glyph 50 us alone, 140 on six, 500 on eighteen), and
+// the frames' thread waits its turn among them for each glyph it draws itself.
+static int ahead_width = 6;
+
+// `draw` called once for each of 0..n-1, taken in order, on no more than ahead_width threads at once.
+static void ahead_each(size_t n, void (^draw)(size_t i)) {
+  _Atomic size_t next = 0;
+  _Atomic size_t *at = &next;  // (dispatch_apply is over before `next` is)
+  dispatch_apply(MIN(n, (size_t)ahead_width), DISPATCH_APPLY_AUTO, ^(size_t worker) {
+    (void)worker;
+    for (size_t i; (i = atomic_fetch_add_explicit(at, 1, memory_order_relaxed)) < n;) draw(i);
+  });
+}
+
+// What was asked handed to the queues, a phase an item: each glyph's first phases over a few cores (ahead_each: a page's
 // few hundred drawn in the time a frame or two takes, not one after another), each batch after the one before; the
 // rest of their phases on the queue of less weight (ahead_rests). `firsts`: more first phases of glyphs asked before.
 static void ahead_go(NSMutableArray<MBAhead *> *asked, NSMutableArray<MBAhead *> *firsts) {
@@ -2843,12 +2864,12 @@ static void ahead_go(NSMutableArray<MBAhead *> *asked, NSMutableArray<MBAhead *>
   NSMutableArray<MBAhead *> *rests = ahead_rests(asked);
   if (firsts.count) {
     dispatch_async(ahead_q, ^{
-      dispatch_apply(firsts.count, DISPATCH_APPLY_AUTO, ^(size_t i) { draw_ahead(firsts[i], YES); });
+      ahead_each(firsts.count, ^(size_t i) { draw_ahead(firsts[i], YES); });
     });
   }
   if (rests.count) {
     dispatch_async(ahead_rest_q, ^{
-      dispatch_apply(rests.count, DISPATCH_APPLY_AUTO, ^(size_t i) { draw_ahead(rests[i], NO); });
+      ahead_each(rests.count, ^(size_t i) { draw_ahead(rests[i], NO); });
     });
   }
 }
@@ -3190,75 +3211,184 @@ int32_t mb_host_ref_frame(moonbit_string_t name) {
 
 // The word around a UTF-16 offset as the system finds words (@hostapi.word_at): CFStringTokenizer's word boundaries (a
 // dictionary's words in Chinese and Japanese); start × 2^32 + end, or -1 when there is none there.
-// Reuses the tokenizer and caches the last resolved token range per locale/paragraph so finger-drag word selection
-// avoids rebuilding CFStringTokenizer and re-segmenting CJK text on every move sample.
+// Slices texts longer than WORD_WIN_MAX into a bounded UTF-16 window (<= WORD_WIN_MAX code units, never splitting
+// surrogate pairs) without converting the full string, caches the window contents for safe memcmp reuse, and advances
+// sequentially with CFStringTokenizerAdvanceToNextToken when moving directly to the next token in the same window.
+#define WORD_WIN_MAX 4096
+#define WORD_WIN_CORE 4094
+#define WORD_WIN_HALF 2048
+#define WORD_WIN_MARGIN 256
+#define WORD_WIN_KEEP_CTX 384
+
 static pthread_mutex_t word_tok_mu = PTHREAD_MUTEX_INITIALIZER;
 static CFLocaleRef word_tok_loc = NULL;
 static CFStringTokenizerRef word_tok = NULL;
 static NSString *word_tok_str = nil;
+static uint16_t *word_tok_utf16 = NULL;
+static CFIndex word_tok_win_s = -1;
+static CFIndex word_tok_win_len = 0;
 static CFIndex word_tok_s = -1, word_tok_e = -1;
-static double word_tok_res = -1.0;
+
+static inline int word_win_is_break(uint16_t c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x3000;
+}
 
 double mb_host_word_at(moonbit_string_t text, int32_t off) {
-  NSString *s = mb_ns_from_string(text);
-  NSUInteger len = s.length;
-  if (off < 0 || (NSUInteger)off >= len) return -1;
+  if (!text || off < 0) return -1.0;
+  CFIndex len = (CFIndex)Moonbit_array_length(text);
+  if ((CFIndex)off >= len) return -1.0;
+  const uint16_t *chars = (const uint16_t *)text;
   CFLocaleRef loc = CFLocaleCopyCurrent();
-  if (len > 65536) {
-    CFStringTokenizerRef tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)s, CFRangeMake(0, (CFIndex)len),
-                                                       kCFStringTokenizerUnitWordBoundary, loc);
-    CFRelease(loc);
-    if (!tok) return -1;
-    CFStringTokenizerTokenType type = CFStringTokenizerGoToTokenAtIndex(tok, off);
-    double out = -1;
-    if (type != kCFStringTokenizerTokenNone) {
-      CFRange r = CFStringTokenizerGetCurrentTokenRange(tok);
-      if (r.location != kCFNotFound && r.length > 0) out = (double)r.location * 4294967296.0 + (double)(r.location + r.length);
-    }
-    CFRelease(tok);
-    return out;
-  }
   pthread_mutex_lock(&word_tok_mu);
-  BOOL loc_same = (word_tok_loc != NULL && loc != NULL && CFEqual(word_tok_loc, loc));
+  BOOL loc_same = ((word_tok_loc == NULL && loc == NULL) ||
+                   (word_tok_loc != NULL && loc != NULL && CFEqual(word_tok_loc, loc)));
   if (!loc_same || word_tok == NULL) {
     if (word_tok) { CFRelease(word_tok); word_tok = NULL; }
     if (word_tok_loc) { CFRelease(word_tok_loc); word_tok_loc = NULL; }
     word_tok_str = nil;
+    word_tok_win_s = -1;
+    word_tok_win_len = 0;
     word_tok_s = -1;
     word_tok_e = -1;
     word_tok_loc = loc ? (CFLocaleRef)CFRetain(loc) : NULL;
   }
   if (loc) CFRelease(loc);
-  BOOL str_same = (word_tok_str != nil && [word_tok_str isEqualToString:s]);
-  if (str_same && word_tok != NULL && off >= word_tok_s && off < word_tok_e) {
-    double cached = word_tok_res;
+
+  CFIndex cwin_s = word_tok_win_s;
+  CFIndex cwin_len = word_tok_win_len;
+  CFIndex cwin_e = cwin_s + cwin_len;
+  BOOL win_covers_bounds =
+      (word_tok != NULL && word_tok_utf16 != NULL && cwin_len > 0 && cwin_s >= 0 && cwin_e <= len);
+  CFIndex cand_local = (CFIndex)off - cwin_s;
+  BOOL in_cached_span =
+      win_covers_bounds && word_tok_s >= 0 && word_tok_e > word_tok_s &&
+      cand_local >= word_tok_s && cand_local < word_tok_e &&
+      (cwin_s == 0 || word_tok_s > 0) &&
+      (cwin_e == len || word_tok_e < cwin_len);
+  BOOL in_safe_window =
+      win_covers_bounds &&
+      (cwin_s == 0 || (CFIndex)off >= cwin_s + WORD_WIN_MARGIN) &&
+      (cwin_e == len || (CFIndex)off < cwin_e - WORD_WIN_MARGIN);
+  BOOL win_same = NO;
+  if ((in_cached_span || in_safe_window) &&
+      memcmp(chars + cwin_s, word_tok_utf16, (size_t)cwin_len * sizeof(uint16_t)) == 0) {
+    win_same = YES;
+  }
+  if (win_same && in_cached_span) {
+    double cached = (double)(cwin_s + word_tok_s) * 4294967296.0 + (double)(cwin_s + word_tok_e);
     pthread_mutex_unlock(&word_tok_mu);
     return cached;
   }
-  if (!str_same || word_tok == NULL) {
-    word_tok_str = [s copy];
-    word_tok_s = -1;
-    word_tok_e = -1;
-    if (word_tok == NULL) {
-      word_tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)word_tok_str, CFRangeMake(0, (CFIndex)len),
-                                         kCFStringTokenizerUnitWordBoundary, word_tok_loc);
+
+  CFIndex win_s = cwin_s;
+  CFIndex win_len = cwin_len;
+  if (!win_same || word_tok == NULL) {
+    CFIndex win_e;
+    if (len <= WORD_WIN_MAX) {
+      win_s = 0;
+      win_e = len;
     } else {
-      CFStringTokenizerSetString(word_tok, (__bridge CFStringRef)word_tok_str, CFRangeMake(0, (CFIndex)len));
-    }
-  }
-  double out = -1;
-  if (word_tok != NULL) {
-    CFStringTokenizerTokenType type = CFStringTokenizerGoToTokenAtIndex(word_tok, off);
-    if (type != kCFStringTokenizerTokenNone) {
-      CFRange r = CFStringTokenizerGetCurrentTokenRange(word_tok);
-      if (r.location != kCFNotFound && r.length > 0) {
-        out = (double)r.location * 4294967296.0 + (double)(r.location + r.length);
-        if (off >= r.location && off < r.location + r.length) {
-          word_tok_s = r.location;
-          word_tok_e = r.location + r.length;
-          word_tok_res = out;
+      CFIndex raw_s, raw_e;
+      if (cwin_len > 0 && cwin_s >= 0 && cwin_e <= len &&
+          (CFIndex)off >= cwin_e - WORD_WIN_MARGIN && (CFIndex)off <= cwin_e + 512) {
+        // Sequential forward step: keep WORD_WIN_KEEP_CTX of left context to advance ~3454 units per window.
+        raw_s = (CFIndex)off - WORD_WIN_KEEP_CTX;
+        if (raw_s < 0) raw_s = 0;
+        raw_e = raw_s + WORD_WIN_CORE;
+        if (raw_e > len) {
+          raw_e = len;
+          raw_s = len > WORD_WIN_CORE ? len - WORD_WIN_CORE : 0;
+        }
+      } else if (cwin_len > 0 && cwin_s >= 0 && cwin_e <= len &&
+                 (CFIndex)off < cwin_s + WORD_WIN_MARGIN && (CFIndex)off + 512 >= cwin_s) {
+        // Sequential backward step: keep WORD_WIN_KEEP_CTX of right context.
+        raw_e = (CFIndex)off + WORD_WIN_KEEP_CTX;
+        if (raw_e > len) raw_e = len;
+        raw_s = raw_e > WORD_WIN_CORE ? raw_e - WORD_WIN_CORE : 0;
+      } else {
+        raw_s = (CFIndex)off - (WORD_WIN_HALF - 1);
+        if (raw_s < 0) raw_s = 0;
+        raw_e = raw_s + WORD_WIN_CORE;
+        if (raw_e > len) {
+          raw_e = len;
+          raw_s = len > WORD_WIN_CORE ? len - WORD_WIN_CORE : 0;
         }
       }
+      win_s = raw_s;
+      if (win_s > 0) {
+        CFIndex hi = (CFIndex)off - WORD_WIN_MARGIN - 1;
+        for (CFIndex k = raw_s; k <= hi; k++) {
+          if (word_win_is_break(chars[k])) { win_s = k + 1; break; }
+        }
+      }
+      win_e = raw_e;
+      if (win_e < len) {
+        CFIndex lo = (CFIndex)off + WORD_WIN_MARGIN + 1;
+        for (CFIndex k = raw_e - 1; k >= lo; k--) {
+          if (word_win_is_break(chars[k])) { win_e = k; break; }
+        }
+      }
+      if (win_s > 0 && chars[win_s] >= 0xDC00 && chars[win_s] <= 0xDFFF) win_s--;
+      if (win_e < len && chars[win_e - 1] >= 0xD800 && chars[win_e - 1] <= 0xDBFF) win_e++;
+    }
+    win_len = win_e - win_s;
+    if (!word_tok_utf16) {
+      word_tok_utf16 = (uint16_t *)malloc(WORD_WIN_MAX * sizeof(uint16_t));
+      if (!word_tok_utf16) {
+        pthread_mutex_unlock(&word_tok_mu);
+        return -1.0;
+      }
+    }
+    memcpy(word_tok_utf16, chars + win_s, (size_t)win_len * sizeof(uint16_t));
+    word_tok_win_s = win_s;
+    word_tok_win_len = win_len;
+    word_tok_s = -1;
+    word_tok_e = -1;
+    word_tok_str = [[NSString alloc] initWithCharacters:word_tok_utf16 length:(NSUInteger)win_len];
+    if (word_tok == NULL) {
+      word_tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)word_tok_str, CFRangeMake(0, win_len),
+                                         kCFStringTokenizerUnitWordBoundary, word_tok_loc);
+    } else {
+      CFStringTokenizerSetString(word_tok, (__bridge CFStringRef)word_tok_str, CFRangeMake(0, win_len));
+    }
+  }
+
+  double out = -1.0;
+  if (word_tok != NULL) {
+    CFIndex local_off = (CFIndex)off - win_s;
+    CFStringTokenizerTokenType type = kCFStringTokenizerTokenNone;
+    CFRange r = {kCFNotFound, 0};
+    BOOL used_advance = NO;
+    if (win_same && word_tok_e >= 0 && local_off == word_tok_e) {
+      type = CFStringTokenizerAdvanceToNextToken(word_tok);
+      if (type != kCFStringTokenizerTokenNone) {
+        r = CFStringTokenizerGetCurrentTokenRange(word_tok);
+        if (r.location != kCFNotFound && r.length > 0 && r.location <= local_off &&
+            local_off < r.location + r.length) {
+          used_advance = YES;
+        }
+      }
+    }
+    if (!used_advance) {
+      type = CFStringTokenizerGoToTokenAtIndex(word_tok, local_off);
+      if (type != kCFStringTokenizerTokenNone) {
+        r = CFStringTokenizerGetCurrentTokenRange(word_tok);
+      }
+    }
+    if (type != kCFStringTokenizerTokenNone && r.location != kCFNotFound && r.length > 0) {
+      CFIndex gs = win_s + r.location;
+      CFIndex ge = gs + r.length;
+      out = (double)gs * 4294967296.0 + (double)ge;
+      if (local_off >= r.location && local_off < r.location + r.length) {
+        word_tok_s = r.location;
+        word_tok_e = r.location + r.length;
+      } else {
+        word_tok_s = -1;
+        word_tok_e = -1;
+      }
+    } else {
+      word_tok_s = -1;
+      word_tok_e = -1;
     }
   }
   pthread_mutex_unlock(&word_tok_mu);

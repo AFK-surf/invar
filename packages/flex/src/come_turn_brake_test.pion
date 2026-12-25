@@ -1,0 +1,54 @@
+test "come_turn_brake_ms: a way set out away from where it goes turns then, and none other has a turn" {
+  let alongs : Array[Option[ComeWith]] = [Option::None, Some(ComeWith::{ start: 0.0, ends: 400.0 })]
+  for v in [0.01, 0.05, 0.2, 0.9, 3.0] {
+    for far in [4.0, 40.0, 345.0] {
+      for along in alongs {
+        for s in [1.0, -1.0] {
+          let ms = come_turn_brake_ms(10.0, v * s, 10.0 - far * s, along?=along)
+          debug_assert(ms > 0.0, "a way turned back slows")
+          let at = fn(t : Double) { come_way(10.0, v * s, 10.0 - far * s, t, along?=along).1 * s }
+          debug_assert(at(ms).abs() < 1.0e-9, "its speed is 0 as it turns")
+          debug_assert(at(ms * 0.98) > 0.0 && at(ms * 1.02) < 0.0, "on before it, back after it")
+        }
+        debug_assert(come_turn_brake_ms(10.0, v, 10.0 + far, along?=along) == 0.0, "going where it goes: no turn")
+        debug_assert(come_turn_brake_ms(10.0, 0.0, 10.0 + far, along?=along) == 0.0, "from rest: no turn")
+      }
+    }
+  }
+}
+
+test "come_brake_ms: an item's own way's turn, its group's in one, none on a curve said" {
+  let item = fn(v : Double) {
+    let s = Style::new()
+    let c = s.come_mut()
+    c.come_from = 60.0
+    c.come_v = v
+    c.come_to = 0.0
+    c.come_goal = 0.0
+    c.come_at = 100.0
+    c.come_now = 100.0
+    c.come_plan = 0.0
+    c.come_ends = 100.0 + come_way_ms(60.0, v, 0.0)
+    s
+  }
+  let s = item(0.5)
+  debug_assert(come_brake_ms(s) == come_turn_brake_ms(60.0, 0.5, 0.0) && come_brake_ms(s) > 0.0, "its own turn")
+  debug_assert(come_brake_ms(item(-0.5)) == 0.0 && come_brake_ms(item(0.0)) == 0.0, "no turn")
+  // (two in one way: they turn together, as their group does)
+  let (a, b) = (item(0.5), item(0.3))
+  let g = ComeGroup::new(100.0)
+  g.members.push(a)
+  g.members.push(b)
+  come_group_set(g)
+  let t = come_brake_ms(a)
+  debug_assert(t > 0.0 && come_brake_ms(b) == t, "one turn for both")
+  let speed = fn(at : Double) {
+    match come_state(a, 100.0 + at) {
+      Some((_, v)) => v
+      Option::None => panic("on no way")
+    }
+  }
+  debug_assert(speed(t * 0.98) > 0.0 && speed(t * 1.02) < 0.0, "turned as the group turns")
+  s.come_mut().come_spec = Some((200.0, fn(x : Double) { x }))
+  debug_assert(come_brake_ms(s) == 0.0, "a curve said keeps no speed")
+}

@@ -141,7 +141,7 @@ test "headers_set_each_header_once_per_path" {
 }
 
 test "media_list_is_the_apps" {
-  debug_assert(site_media_files().length() == 16)
+  debug_assert(site_media_files().length() == 10)
   for m in site_media_files() {
     debug_assert(m.ends_with(".webp") || m.ends_with(".mp4"))
   }

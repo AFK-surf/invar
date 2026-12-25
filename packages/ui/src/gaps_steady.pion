@@ -52,6 +52,65 @@ struct GapWay {
   mut went : Double
   mut from : Double
   mut back : Double
+  // (the doings counted (rows_steady_action) as it was last judged)
+  mut action_seq : Int
+  // (the way the room went on the frame before, whether both lines moved or one: 0 where it stood)
+  mut last_dir : Double
+  // (when the room last went further its way)
+  mut peak_at : Double
+  // (the way it went as the hand turned it back, and till when what was turned back may go on that way: the one turn
+  // back that is the answer's own; 0 where there is none, or none left)
+  mut brake_way : Double
+  mut brake_until : Double
+}
+
+///|
+/// Two lines one over the other only now, first judged so: the way the room between them goes; and where it went one way
+/// as the hand last did a thing of its own, it is the answer to that as any other's is (GapWay::answers).
+fn GapWay::joins(self : GapWay, tree : Option[view::Tree], now : Double, period : Double) -> Unit {
+  guard (self.top_id, self.under_id) is (Some(top), Some(under)) else { return }
+  if tree is Some(tr) && tr.has_way_brakes() {
+    let (a, b) = gaps_steady.asked
+    self.last_dir = a.way_to(b, top, under, self.scale, period)
+    // (what the hand turned back is said between that frame and the first after it: nothing turned back since is its doing)
+    let first = gaps_steady.asked_at
+    if self.last_dir != 0.0 && first - b.at <= 2.5 * period {
+      self.turned_back(tr, b.at, first, now, period)
+    }
+  }
+  self.last_dir = gaps_steady.before_last.way_to(gaps_steady.last, top, under, self.scale, period)
+}
+
+///|
+/// The hand did a thing of its own since the frame before, at `before`: the room's way from here is its answer, whatever
+/// it did before. Where the room was going, and the hand turned back something that goes on at its speed before it turns
+/// (Tree::way_brake_apex), the room goes on as it went till that turns, and then back: that one turn is no fault.
+fn GapWay::answers(self : GapWay, tree : Option[view::Tree], before : Double, now : Double, period : Double) -> Unit {
+  let seq = rows_steady.action_seq
+  if self.action_seq == seq {
+    return
+  }
+  self.action_seq = seq
+  self.way = 0.0
+  self.went = 0.0
+  self.back = 0.0
+  self.brake_way = 0.0
+  self.brake_until = -1.0e9
+  if self.last_dir != 0.0 && tree is Some(tr) && tr.has_way_brakes() {
+    self.turned_back(tr, before, now, now, period)
+  }
+}
+
+///|
+/// The room was going `last_dir` on the frame at `before`, the last before the hand did a thing, `first` the first after:
+/// where that turned back what still goes on `now`, its one turn is let pass.
+fn GapWay::turned_back(self : GapWay, tr : view::Tree, before : Double, first : Double, now : Double, period : Double) -> Unit {
+  guard (self.top_id, self.under_id) is (Some(top), Some(under)) else { return }
+  let apex = tr.way_brake_apex(self.holder, top, under, before - period, first)
+  if apex >= 0.0 && apex >= now - period {
+    self.brake_way = self.last_dir
+    self.brake_until = apex + 1.5 * period
+  }
 }
 
 ///|
@@ -64,6 +123,84 @@ struct GapsSteady {
   mut words : Double
   // (the moment of the frame last judged)
   mut judged : Double
+  // (the lines of the frame last judged and of the one before it, when each was; and the two as they were when the hand
+  // last did a thing of its own, counted `asked_seq`: which way two lines went then that are one over the other only
+  // since, words drawn out from under others as a part opens)
+  mut last : GapLines
+  mut before_last : GapLines
+  mut asked : (GapLines, GapLines)
+  mut asked_seq : Int
+  // (when the first frame after that was judged)
+  mut asked_at : Double
+}
+
+///|
+/// The lines of one judged frame (as Tester::gaps_words has them) and its moment.
+struct GapLines {
+  at : Double
+  lines : Array[(String, Double, Double, Double, Double, Double, Option[view::NodeId])]
+}
+
+///|
+fn gap_lines_none() -> GapLines {
+  GapLines::{ at: -1.0e9, lines: [] }
+}
+
+///|
+/// No frame seen before the next (the window another size, the pointer down, no lines).
+fn GapsSteady::unseen(self : GapsSteady) -> Unit {
+  self.ways.clear()
+  if !self.last.lines.is_empty() || !self.before_last.lines.is_empty() || !self.asked.1.lines.is_empty() {
+    let none = gap_lines_none()
+    self.last = none
+    self.before_last = none
+    self.asked = (none, none)
+  }
+  self.asked_at = -1.0e9
+}
+
+///|
+/// The frame at `now` shows `lines`: those before it kept as they stood where the hand did something since.
+fn GapsSteady::seen(self : GapsSteady, lines : Array[(String, Double, Double, Double, Double, Double, Option[view::NodeId])], now : Double) -> Unit {
+  if self.asked_seq != rows_steady.action_seq {
+    self.asked_seq = rows_steady.action_seq
+    self.asked = (self.before_last, self.last)
+    self.asked_at = now
+  }
+  if now > self.last.at {
+    self.before_last = self.last
+  }
+  self.last = GapLines::{ at: now, lines }
+}
+
+///|
+/// The room between the lines nodes `top` and `under` draw, where both were there.
+fn GapLines::room(self : GapLines, top : view::NodeId, under : view::NodeId) -> Option[Double] {
+  let mut foot : Option[Double] = None
+  let mut head : Option[Double] = None
+  for l in self.lines {
+    guard l.6 is Some(id) else { continue }
+    if id == top {
+      foot = Some(l.2 + l.4)
+    } else if id == under {
+      head = Some(l.2)
+    }
+  }
+  match (foot, head) {
+    (Some(f), Some(h)) => Some(h - f)
+    _ => None
+  }
+}
+
+///|
+/// The way the room between the lines of `top` and `under`, drawn at `scale`, went from this frame to `next` (1 opening,
+/// -1 closing), the two a few frames apart at most: 0 where it stood, or either line was not there in both.
+fn GapLines::way_to(self : GapLines, next : GapLines, top : view::NodeId, under : view::NodeId, scale : Double, period : Double) -> Double {
+  guard next.at - self.at <= 2.5 * period && self.room(top, under) is Some(was) && next.room(top, under) is Some(room) else {
+    return 0.0
+  }
+  let d = (room - was) / scale
+  if d.abs() < 0.05 { 0.0 } else if d > 0.0 { 1.0 } else { -1.0 }
 }
 
 ///|
@@ -88,7 +225,8 @@ pub fn gaps_steady_known(bars : Array[(String, Int)]) -> Unit {
 ///|
 fn gaps_steady_begin(loc : String, held : Bool) -> Unit {
   gaps_steady.held = held
-  gaps_steady.ways.clear()
+  gaps_steady.unseen()
+  gaps_steady.asked_seq = 0
   gaps_steady.found.clear()
   gaps_steady.window = (-1.0, -1.0)
   gaps_steady.words = -1.0
@@ -188,13 +326,13 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
   gaps_steady.words = words
   // Use physical contact state so modern View drags count as held while up, cancel, and focus loss still clear it.
   if resized || pointer_or_touch_down(g()) {
-    gaps_steady.ways.clear()
+    gaps_steady.unseen()
     return out
   }
   // (each line drawn once, seen, in the window)
   let drawn = self.gaps_words()
   if drawn.is_empty() {
-    gaps_steady.ways.clear()
+    gaps_steady.unseen()
     return out
   }
   let fading = self.gaps_fading(drawn)
@@ -211,9 +349,10 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     }
   }
   if lines.length() < 2 {
-    gaps_steady.ways.clear()
+    gaps_steady.unseen()
     return out
   }
+  gaps_steady.seen(lines, now)
   let tree = view_tree()
   // Sort line indices by (y, original_index) so binary search + first qualifying match yields the exact same
   // nearest-below (minimum y, earliest original index on tie) without O(L^2) same_scroll_foot_split scans.
@@ -277,7 +416,7 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
       !gaps_crossfading(w.top_id, a.6, w.top_fading, top_fading) &&
       !gaps_crossfading(w.under_id, b.6, w.under_fading, under_fading) => w
       _ => {
-        gaps_steady.ways.set(key, GapWay::{
+        let w = GapWay::{
           visited: true,
           top: a.2,
           under: b.2,
@@ -293,7 +432,14 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
           went: 0.0,
           from: room,
           back: 0.0,
-        })
+          action_seq: rows_steady.action_seq,
+          last_dir: 0.0,
+          peak_at: now,
+          brake_way: 0.0,
+          brake_until: -1.0e9,
+        }
+        w.joins(tree, now, period)
+        gaps_steady.ways.set(key, w)
         continue
       }
     }
@@ -306,11 +452,24 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     w.under_id = b.6
     w.top_fading = top_fading
     w.under_fading = under_fading
+    let before = w.at
     w.at = now
     let was = w.room
     w.holder = holder
     w.scale = scale
     w.room = room
+    w.answers(tree, before, now, period)
+    if d.abs() >= 0.05 {
+      w.last_dir = if d > 0.0 { 1.0 } else { -1.0 }
+    } else if now > before {
+      // (it stood a frame: no way of before is what the hand turns back; drawn again at one moment tells nothing)
+      w.last_dir = 0.0
+    }
+    if d * w.brake_way < 0.0 && d.abs() >= 0.05 && (!both || w.way == 0.0) {
+      // (back before both lines went on, or by one alone: nothing of it is left to turn)
+      w.brake_way = 0.0
+      w.brake_until = -1.0e9
+    }
     if !both {
       // (one standing: the other's own way; from here anew)
       w.way = 0.0
@@ -323,6 +482,7 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
     }
     let way = if d > 0.0 { 1.0 } else { -1.0 }
     if w.way == 0.0 {
+      w.peak_at = now
       w.way = way
       w.went = d.abs()
       w.from = was
@@ -333,19 +493,31 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
         w.back = 0.0
       }
       w.went = w.went + d.abs()
+      w.peak_at = now
     } else {
       w.back = w.back + d.abs()
       if w.went >= gaps_back_least && w.back >= gaps_back_least {
-        let said = gaps_said(a.0) + " | " + gaps_said(b.0)
         let peak = w.from + w.way * w.went
-        out.push(said + ": the room between them went \{w.from.to_string()} to \{peak.to_string()} and back to \{room.to_string()} at \{now.to_string()}, both moving (" +
-          (if w.way > 0.0 { "opened, then closed" } else { "closed, then opened" }) +
-          ")",)
+        if w.brake_way == w.way && w.peak_at <= w.brake_until {
+          // (what the hand turned back, gone on as far as its speed carried it: its one turn, none left)
+          w.brake_way = 0.0
+          w.brake_until = -1.0e9
+        } else {
+          let said = gaps_said(a.0) + " | " + gaps_said(b.0)
+          out.push(said + ": the room between them went \{w.from.to_string()} to \{peak.to_string()} and back to \{room.to_string()} at \{now.to_string()}, both moving (" +
+            (if w.way > 0.0 { "opened, then closed" } else { "closed, then opened" }) +
+            ")",)
+        }
         // (from here its own way the other way)
         w.way = way
         w.went = w.back
         w.from = peak
         w.back = 0.0
+        w.peak_at = now
+      } else if w.back >= gaps_back_least && w.brake_way == w.way {
+        // (back as far as counts before it went on as far: nothing of what slows is left to turn)
+        w.brake_way = 0.0
+        w.brake_until = -1.0e9
       }
     }
   }
@@ -431,7 +603,10 @@ fn gaps_steady_same(before : Double, now : Double) -> Bool {
     return false
   }
   gaps_steady.judged = now
+  gaps_steady.seen(gaps_steady.last.lines, now)
   gaps_steady.ways.each(fn(_, w) {
+    // (a frame later, the hand having done nothing since: sizes_try_skip_steady)
+    w.last_dir = 0.0
     w.at = now
     w.way = 0.0
     w.went = 0.0

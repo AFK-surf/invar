@@ -33,14 +33,19 @@ typedef UIImage PImage;
 
 void mb_host_request_frame(void);
 
-// "view N: …" lines, on stdout on macOS (as mb_host_log), the system log on iOS
+// "view N: …" lines, on stdout on macOS (as mb_host_log), the system log on iOS; MB_WEB_LOG's, where the shell has one
+#ifdef MB_WEB_LOG
+static void MB_WEB_LOG(NSString *line);
+#endif
 static void vlog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 static void vlog(NSString *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
   NSString *s = [[NSString alloc] initWithFormat:fmt arguments:ap];
   va_end(ap);
-#if TARGET_OS_OSX
+#ifdef MB_WEB_LOG
+  MB_WEB_LOG(s);
+#elif TARGET_OS_OSX
   fprintf(stdout, "%s\n", s.UTF8String);
   fflush(stdout);
 #else

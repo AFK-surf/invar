@@ -1,26 +1,22 @@
-// invar.style: the official Invar website, itself an Invar app (pure Pion, wasm32 + WebGL2).
-// `website/src/main.pion` bundles this app's .wasm, the JS host and the media into the static site.
+// invar.style: the official Invar website, itself an Invar app (pure Pion to wasm32, drawn on the GPU).
+// `website/src/main.pion` bundles this app's .wasm, the JS host and the pictures into the static site.
 
 import "host_web"
 import "hostapi"
-import "lg"
 import "signals"
 import "ui"
 import "view"
 
-// A hide and a return can both be delivered at the start of one frame. Keep the
-// change of interval even then, so the opening never charges that gap.
-fn opening_visibility() -> () -> Int {
-  let interval = signals::signal(0)
+///|
+/// Whether the page has been uncovered and seen yet (the loader's `site:visible`): its opening waits for that.
+fn seen_once() -> () -> Bool {
+  let seen = signals::signal(false)
   ui::on_message("site:visible", fn(json, _) {
-    let last = interval.untracked()
-    if json == "true" && last <= 0 {
-      interval.set(1 - last)
-    } else if json == "false" && last > 0 {
-      interval.set(-last)
+    if json == "true" && !seen.untracked() {
+      seen.set(true)
     }
   })
-  fn() { interval.get() }
+  fn() { seen.get() }
 }
 
 fn main() -> Unit {
@@ -30,27 +26,22 @@ fn main() -> Unit {
     pion_url: baked("site:pion", "https://pion.run"),
     studio_url: baked("site:studio", "./studio/"),
     media: fn(name : String) -> String {
-      // (each picture's and clip's content-hashed name, as the page's loader says it; its plain name under assets/
-      // where the page says none)
+      // (each picture's content-hashed name, as the page's loader says it; its plain name where the page says none)
       let hashed = hostapi::env("asset:" + name)
       if hashed == "" { "./assets/" + name } else { "./assets/" + hashed }
     },
-    // (followed as it changes: the stage's frames and the clips start and stop with it)
     reduce_motion: fn() { ui::reduced_motion() },
-    opening: opening_visibility(),
+    seen: seen_once(),
     staged: true,
     start_at: ui::env("at"),
   }
-  lg::set_dark(Some(true))
-  lg::set_accent(Some(accent))
   view::faults_stop.v = false
-  ui::run("Invar | Native GPU UI. Zero WebView.", fn(root : view::View) { build_site(root, cfg) |> ignore }, theme=lg::ui_theme)
+  ui::run("Invar: interfaces in Pion", fn(root : view::View) { build_site(root, cfg) |> ignore })
 }
 
 ///|
-/// What the site's build baked into its page under `key` (its loader answers names with a colon itself, never from
-/// the page's address), else `fallback`.
-fn baked(key : String, fallback : String) -> String {
-  let v = hostapi::env(key)
-  if v == "" { fallback } else { v }
+/// What the build baked into the page under `key` (its links), else `otherwise`.
+fn baked(key : String, otherwise : String) -> String {
+  let said = hostapi::env(key)
+  if said == "" { otherwise } else { said }
 }

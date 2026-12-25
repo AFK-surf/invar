@@ -1266,6 +1266,15 @@ pub extern "C" fn guest_embed_set_host_pump(on : Int) -> Unit {
   ui::embed_set_host_pump(on != 0)
 }
 
+/// Sets a single logical hit rect on an embedded surface (empty when w <= 0 or h <= 0).
+pub extern "C" fn guest_embed_set_hit_rect(wid : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  if w > 0.0 && h > 0.0 {
+    hostapi::window_set_hit_rects(wid, [(x, y, w, h)])
+  } else {
+    hostapi::window_set_hit_rects(wid, [])
+  }
+}
+
 pub extern "C" fn guest_embed_view(wid : Int) -> Ptr {
   ui::embed_view(wid)
 }

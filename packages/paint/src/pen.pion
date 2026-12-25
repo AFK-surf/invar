@@ -34,6 +34,7 @@ pub struct Pen {
   priv mut sub_y0 : Double
   priv mut xf : PenTransform
   priv stack : Array[PenTransform]
+  priv tol : Double
 }
 
 ///|
@@ -61,9 +62,15 @@ fn pen_identity() -> PenTransform {
   PenTransform::{ a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 }
 }
 
+fn pen_clean_tol(tol : Double) -> Double {
+  if pen_finite(tol) && tol > 1.0e-9 && tol < 1.0e6 { tol } else { curve_px }
+}
+
 ///|
-/// Create an empty `Pen` with an identity transform and empty path.
-pub fn Pen::new() -> Pen {
+/// Create an empty `Pen` with an identity transform, empty path, and curve flattening tolerance `tol`
+/// in points (default `curve_px`; pass `curve_tol(view.pixel_scale())` for device-pixel-accurate curves).
+/// Non-finite values, values `<= 1.0e-9`, or values `>= 1.0e6` fall back to `curve_px`.
+pub fn Pen::new(tol~ : Double = curve_px) -> Pen {
   Pen::{
     committed: [],
     outlines: [],
@@ -76,6 +83,7 @@ pub fn Pen::new() -> Pen {
     sub_y0: 0.0,
     xf: pen_identity(),
     stack: [],
+    tol: pen_clean_tol(tol),
   }
 }
 
@@ -273,12 +281,13 @@ fn pen_flatten_quad(
   y1 : Double,
   x2 : Double,
   y2 : Double,
+  tol_sq : Double,
   depth : Int,
 ) -> Unit {
-  // Exact quadratic midpoint deviation from chord: ||0.25 * P0 - 0.5 * P1 + 0.25 * P2|| <= 0.30pt (<= 0.35pt).
+  // Exact quadratic midpoint deviation from chord: ||0.25 * P0 - 0.5 * P1 + 0.25 * P2|| <= tol.
   let dx = x0 * 0.25 + x2 * 0.25 - x1 * 0.5
   let dy = y0 * 0.25 + y2 * 0.25 - y1 * 0.5
-  if depth >= 8 || dx * dx + dy * dy <= 0.09 {
+  if depth >= 10 || dx * dx + dy * dy <= tol_sq {
     out.push(x2)
     out.push(y2)
     return
@@ -289,13 +298,13 @@ fn pen_flatten_quad(
   let q1y = pen_mid(y1, y2)
   let mx = pen_mid(q0x, q1x)
   let my = pen_mid(q0y, q1y)
-  pen_flatten_quad(out, x0, y0, q0x, q0y, mx, my, depth + 1)
-  pen_flatten_quad(out, mx, my, q1x, q1y, x2, y2, depth + 1)
+  pen_flatten_quad(out, x0, y0, q0x, q0y, mx, my, tol_sq, depth + 1)
+  pen_flatten_quad(out, mx, my, q1x, q1y, x2, y2, tol_sq, depth + 1)
 }
 
 ///|
 /// Append a quadratic Bezier curve with control point `(cx, cy)` and end point `(x, y)`,
-/// adaptively flattened in canvas space to flatness error `<= 0.30pt` (capped at 256 segments).
+/// adaptively flattened in canvas space to flatness error `<= self.tol` (capped at 1024 segments).
 pub fn Pen::quad_to(self : Pen, cx : Double, cy : Double, x : Double, y : Double) -> Unit {
   if !pen_finite(cx) || !pen_finite(cy) || !pen_finite(x) || !pen_finite(y) {
     return
@@ -314,7 +323,7 @@ pub fn Pen::quad_to(self : Pen, cx : Double, cy : Double, x : Double, y : Double
     return
   }
   self.ensure_subpath_started()
-  pen_flatten_quad(self.cur, x0, y0, x1, y1, x2, y2, 0)
+  pen_flatten_quad(self.cur, x0, y0, x1, y1, x2, y2, self.tol * self.tol, 0)
   self.cur_x = x2
   self.cur_y = y2
 }
@@ -330,16 +339,16 @@ fn pen_flatten_cubic(
   y2 : Double,
   x3 : Double,
   y3 : Double,
+  tol_sq : Double,
   depth : Int,
 ) -> Unit {
   // Exact upper bound: ||B(t) - L(t)|| <= max(||0.75*P1 - 0.5*P0 - 0.25*P3||, ||0.75*P2 - 0.5*P3 - 0.25*P0||).
-  // For tolerance 0.30pt (<= 0.35pt): 0.30^2 = 0.09.
   let d1x = x1 * 0.75 - x0 * 0.5 - x3 * 0.25
   let d1y = y1 * 0.75 - y0 * 0.5 - y3 * 0.25
   let d2x = x2 * 0.75 - x3 * 0.5 - x0 * 0.25
   let d2y = y2 * 0.75 - y3 * 0.5 - y0 * 0.25
   let err = dmax(d1x * d1x + d1y * d1y, d2x * d2x + d2y * d2y)
-  if depth >= 8 || err <= 0.09 {
+  if depth >= 10 || err <= tol_sq {
     out.push(x3)
     out.push(y3)
     return
@@ -356,13 +365,13 @@ fn pen_flatten_cubic(
   let q1y = pen_mid(p12y, p23y)
   let mx = pen_mid(q0x, q1x)
   let my = pen_mid(q0y, q1y)
-  pen_flatten_cubic(out, x0, y0, p01x, p01y, q0x, q0y, mx, my, depth + 1)
-  pen_flatten_cubic(out, mx, my, q1x, q1y, p23x, p23y, x3, y3, depth + 1)
+  pen_flatten_cubic(out, x0, y0, p01x, p01y, q0x, q0y, mx, my, tol_sq, depth + 1)
+  pen_flatten_cubic(out, mx, my, q1x, q1y, p23x, p23y, x3, y3, tol_sq, depth + 1)
 }
 
 ///|
 /// Append a cubic Bezier curve with control points `(c1x, c1y)`, `(c2x, c2y)` and end point `(x, y)`,
-/// adaptively flattened in canvas space to flatness error `<= 0.30pt` (capped at 256 segments).
+/// adaptively flattened in canvas space to flatness error `<= self.tol` (capped at 1024 segments).
 pub fn Pen::cubic_to(
   self : Pen,
   c1x : Double,
@@ -390,7 +399,7 @@ pub fn Pen::cubic_to(
     return
   }
   self.ensure_subpath_started()
-  pen_flatten_cubic(self.cur, x0, y0, x1, y1, x2, y2, x3, y3, 0)
+  pen_flatten_cubic(self.cur, x0, y0, x1, y1, x2, y2, x3, y3, self.tol * self.tol, 0)
   self.cur_x = x3
   self.cur_y = y3
 }
@@ -459,14 +468,10 @@ pub fn Pen::arc(
     return
   }
   let eff_r = r * dmax(self.max_scale(), 1.0e-6)
-  let step = (8.0 * 0.25 / dmax(eff_r, 0.25)).sqrt()
-  let mut n = if !pen_finite(step) || step <= 0.0 { 512 } else { (abs_sweep / step).ceil().to_int() }
+  let mut n = curve_pieces(eff_r, abs_sweep, self.tol)
   let min_n = if abs_sweep > pen_pi() { 8 } else { 1 }
   if n < min_n {
     n = min_n
-  }
-  if n > 512 {
-    n = 512
   }
   for i in 1..=n {
     let a = start_rad + sweep * i.to_double() / n.to_double()
@@ -552,13 +557,9 @@ pub fn Pen::ellipse(self : Pen, cx : Double, cy : Double, rx : Double, ry : Doub
   }
   let two_pi = 2.0 * pen_pi()
   let eff_r = dmax(rx, ry) * dmax(self.max_scale(), 1.0e-6)
-  let step = (8.0 * 0.25 / dmax(eff_r, 0.25)).sqrt()
-  let mut n = if !pen_finite(step) || step <= 0.0 { 512 } else { (two_pi / step).ceil().to_int() }
+  let mut n = curve_pieces(eff_r, two_pi, self.tol)
   if n < 12 {
     n = 12
-  }
-  if n > 512 {
-    n = 512
   }
   let pts : Array[Double] = []
   for i in 0..<n {

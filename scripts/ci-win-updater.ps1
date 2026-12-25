@@ -1,20 +1,20 @@
 # Called after the probe build with the same Pion toolchain and cache.
 #   ci-win-updater.ps1             the updater by itself (chains A and B)
-#   ci-win-updater.ps1 -App <exe>  after that: a real app (examples/backdrop_probe) opened while it is being updated
-param([string]$App = '')
+#   ci-win-updater.ps1 -App <exe> -Prepare  after that: the builds of a real app (examples/backdrop_probe) the next takes
+#   ci-win-updater.ps1 -App <exe>  after that: that app opened while it is being updated
+param([string]$App = '', [switch]$Prepare)
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
 $work = "$root\build_win_embed\updater_e2e"
-if ($App) {
-  # The updater is held in the middle of its swap by a file it has to move, kept open here as a virus scanner might; the
-  # app is opened by "its person" then, and the file let go. Each case has a folder, an app id and data of its own, and
-  # they run at once: they mostly wait.
+if ($Prepare -and -not $App) { throw '-Prepare needs -App' }
+$apps = "$work\apps"
+if ($Prepare) {
+  $swPrepare = [Diagnostics.Stopwatch]::StartNew()
   Add-Type -Namespace Probe -Name Res -MemberDefinition @'
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr BeginUpdateResourceW(string f, bool wipe);
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool UpdateResourceW(IntPtr h, IntPtr type, string name, ushort lang, byte[] data, int n);
 [DllImport("kernel32.dll", SetLastError = true)] public static extern bool EndUpdateResourceW(IntPtr h, bool drop);
 '@
-  $apps = "$work\apps"
   if (Test-Path $apps) { Remove-Item -Recurse -Force $apps }
   # A build of the app as a release has it: its number and what it is in its own INVAR_ENV resource, the updater beside it.
   function New-Build([int]$build, [string]$how) {
@@ -34,7 +34,16 @@ if ($App) {
   New-Build 100 'good'
   New-Build 101 'good'
   New-Build 102 'crash'
-
+  Write-Host "win update app builds: $($swPrepare.ElapsedMilliseconds)ms"
+  exit 0
+}
+if ($App) {
+  # The updater is held in the middle of its swap by a file it has to move, kept open here as a virus scanner might; the
+  # app is opened by "its person" then, and the file let go. Each case has a folder, an app id and data of its own, and
+  # they run at once: they mostly wait.
+  foreach ($f in 'build100\app.exe', 'app-101.zip', 'app-102.zip') {
+    if (-not (Test-Path "$apps\$f")) { throw "$f is not there: run ci-win-updater.ps1 -App <exe> -Prepare first" }
+  }
   $cases = @(
     @{ Name = 'new_file';  Build = 101; Hold = 'zzz'; End = 101; Say = 'opened from the new program, half way through the swap' },
     @{ Name = 'old_file';  Build = 101; Hold = 'aaa'; End = 101; Say = 'opened from the old program, as the swap begins' },
@@ -65,6 +74,7 @@ if ($App) {
     function Get-Apps { @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$dir\") -and $_.Id -ne $upd.Id -and (Split-Path -Leaf $_.Path) -notmatch 'updater' }) }
     function Get-AppLog { (Get-ChildItem "$data\logs\log-*.log" -ErrorAction SilentlyContinue | ForEach-Object { try { $s = [IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite,Delete'); $r = [IO.StreamReader]::new($s); $r.ReadToEnd(); $r.Dispose() } catch {} }) -join "`n" }
     try {
+      if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
       New-Item -ItemType Directory -Force -Path $state | Out-Null
       Copy-Item -Recurse "$apps\build100" $install
       Copy-Item "$apps\app-$($c.Build).zip" "$dir\app-0.1.$($c.Build)-x64-win.zip"

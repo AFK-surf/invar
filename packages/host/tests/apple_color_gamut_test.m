@@ -605,8 +605,15 @@ int main(void) {
       int fr0 = 0, fg0 = 0, fb0 = 0, fr1 = 0, fg1 = 0, fb1 = 0;
       CHECK(read_mp4_frame_rgb(mp4_p3_sw, 0, &fr0, &fg0, &fb0) == 1);
       CHECK(read_mp4_frame_rgb(mp4_p3_sw, 1, &fr1, &fg1, &fb1) == 1);
+      if (!(abs(fr0 - 234) <= 10 && abs(fg0 - 51) <= 10 && abs(fb0 - 35) <= 10))
+        fprintf(stderr, "apple_color_gamut_test: test10 fr0=(%d,%d,%d) expected~(234,51,35)\n", fr0, fg0, fb0);
       CHECK(abs(fr0 - 234) <= 10 && abs(fg0 - 51) <= 10 && abs(fb0 - 35) <= 10);
+      if (!(abs(fr1 - 234) <= 10 && abs(fg1 - 51) <= 10 && abs(fb1 - 35) <= 10))
+        fprintf(stderr, "apple_color_gamut_test: test10 fr1=(%d,%d,%d) expected~(234,51,35)\n", fr1, fg1, fb1);
       CHECK(abs(fr1 - 234) <= 10 && abs(fg1 - 51) <= 10 && abs(fb1 - 35) <= 10);
+      if (!(abs(fr0 - fr1) <= 4 && abs(fg0 - fg1) <= 4 && abs(fb0 - fb1) <= 4))
+        fprintf(stderr, "apple_color_gamut_test: test10 fr0=(%d,%d,%d) fr1=(%d,%d,%d) delta=(%d,%d,%d)\n",
+                fr0, fg0, fb0, fr1, fg1, fb1, abs(fr0 - fr1), abs(fg0 - fg1), abs(fb0 - fb1));
       CHECK(abs(fr0 - fr1) <= 4 && abs(fg0 - fg1) <= 4 && abs(fb0 - fb1) <= 4);
 
       // (b) sRGB track switching mid-film to P3: both frames stay in sRGB track encoding ~(255,0,0)
@@ -623,8 +630,15 @@ int main(void) {
       int sr0 = 0, sg0 = 0, sb0 = 0, sr1 = 0, sg1 = 0, sb1 = 0;
       CHECK(read_mp4_frame_rgb(mp4_srgb_sw, 0, &sr0, &sg0, &sb0) == 1);
       CHECK(read_mp4_frame_rgb(mp4_srgb_sw, 1, &sr1, &sg1, &sb1) == 1);
+      if (!(abs(sr0 - 255) <= 10 && abs(sg0 - 0) <= 10 && abs(sb0 - 0) <= 10))
+        fprintf(stderr, "apple_color_gamut_test: test10 sr0=(%d,%d,%d) expected~(255,0,0)\n", sr0, sg0, sb0);
       CHECK(abs(sr0 - 255) <= 10 && abs(sg0 - 0) <= 10 && abs(sb0 - 0) <= 10);
+      if (!(abs(sr1 - 255) <= 10 && abs(sg1 - 0) <= 10 && abs(sb1 - 0) <= 10))
+        fprintf(stderr, "apple_color_gamut_test: test10 sr1=(%d,%d,%d) expected~(255,0,0)\n", sr1, sg1, sb1);
       CHECK(abs(sr1 - 255) <= 10 && abs(sg1 - 0) <= 10 && abs(sb1 - 0) <= 10);
+      if (!(abs(sr0 - sr1) <= 4 && abs(sg0 - sg1) <= 4 && abs(sb0 - sb1) <= 4))
+        fprintf(stderr, "apple_color_gamut_test: test10 sr0=(%d,%d,%d) sr1=(%d,%d,%d) delta=(%d,%d,%d)\n",
+                sr0, sg0, sb0, sr1, sg1, sb1, abs(sr0 - sr1), abs(sg0 - sg1), abs(sb0 - sb1));
       CHECK(abs(sr0 - sr1) <= 4 && abs(sg0 - sg1) <= 4 && abs(sb0 - sb1) <= 4);
 
       unlink(mp4_p3_sw);
@@ -661,6 +675,9 @@ int main(void) {
       check_png_colorspace(tmp_timed_p3, 1);
       int tr0 = 0, tg0 = 0, tb0 = 0;
       CHECK(read_png_center_rgb(tmp_timed_p3, &tr0, &tg0, &tb0) == 1);
+      if (!(abs(tr0 - 234) <= 2 && abs(tg0 - 51) <= 2 && abs(tb0 - 35) <= 2))
+        fprintf(stderr, "apple_color_gamut_test: test11 tr0=(%d,%d,%d) expected~(234,51,35) gpu_ms=%.3f\n",
+                tr0, tg0, tb0, times[1]);
       CHECK(abs(tr0 - 234) <= 2 && abs(tg0 - 51) <= 2 && abs(tb0 - 35) <= 2);
 
       // Set a tiny dirty rect NOT covering center (16,16), draw again under sRGB -> must force full redraw!
@@ -672,6 +689,9 @@ int main(void) {
       check_png_colorspace(tmp_timed_srgb, 0);
       int tr1 = 0, tg1 = 0, tb1 = 0;
       CHECK(read_png_center_rgb(tmp_timed_srgb, &tr1, &tg1, &tb1) == 1);
+      if (!(abs(tr1 - 255) <= 2 && abs(tg1 - 0) <= 2 && abs(tb1 - 0) <= 2))
+        fprintf(stderr, "apple_color_gamut_test: test11 tr1=(%d,%d,%d) expected~(255,0,0) gpu_ms=%.3f\n",
+                tr1, tg1, tb1, times[1]);
       CHECK(abs(tr1 - 255) <= 2 && abs(tg1 - 0) <= 2 && abs(tb1 - 0) <= 2);
 
       // Draw in P3 again, then re-init offscreen at the SAME size: off_target is retained so off_ok resets to 0
@@ -687,6 +707,9 @@ int main(void) {
       check_png_colorspace(tmp_timed_reinit, 1);
       int tr_re = 0, tg_re = 0, tb_re = 0;
       CHECK(read_png_center_rgb(tmp_timed_reinit, &tr_re, &tg_re, &tb_re) == 1);
+      if (!(abs(tr_re - 234) <= 2 && abs(tg_re - 51) <= 2 && abs(tb_re - 35) <= 2))
+        fprintf(stderr, "apple_color_gamut_test: test11 tr_re=(%d,%d,%d) expected~(234,51,35) gpu_ms=%.3f\n",
+                tr_re, tg_re, tb_re, times[1]);
       CHECK(abs(tr_re - 234) <= 2 && abs(tg_re - 51) <= 2 && abs(tb_re - 35) <= 2);
 
       // Re-init at a DIFFERENT size -> allocates new off_target and resets off_gamut_p3 to 0.

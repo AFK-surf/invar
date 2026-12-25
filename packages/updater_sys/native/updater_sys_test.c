@@ -12,8 +12,21 @@
 #include <string.h>
 
 #ifndef _WIN32
+#include <signal.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <sys/xattr.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
+
+static volatile sig_atomic_t g_test_usr2_seen = 0;
+
+static void test_usr2_handler(int sig) {
+  if (sig == SIGUSR2) g_test_usr2_seen = 1;
+}
 #else
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -66,6 +79,64 @@ static int64_t win_try_lock_elsewhere(const char *lock_path, const char *mutex_p
   WaitForSingleObject(th, 5000);
   CloseHandle(th);
   return a.result;
+}
+
+typedef struct {
+  wchar_t pipe_name[128];
+  HANDLE ready;
+  HANDLE done;
+  DWORD buf_size;
+  DWORD conn_ok;
+  DWORD conn_err;
+  DWORD read_err;
+  char received[256];
+  DWORD got_len;
+} WinPipeServerArg;
+
+static DWORD WINAPI win_pipe_server_thread(LPVOID p) {
+  WinPipeServerArg *a = (WinPipeServerArg *)p;
+  DWORD bufsz = a->buf_size > 0 ? a->buf_size : 4096;
+  HANDLE h = CreateNamedPipeW(
+      a->pipe_name,
+      PIPE_ACCESS_INBOUND,
+      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+      1,
+      bufsz,
+      bufsz,
+      0,
+      NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    a->conn_err = GetLastError();
+    SetEvent(a->ready);
+    return 1;
+  }
+  SetEvent(a->ready);
+  BOOL conn = ConnectNamedPipe(h, NULL);
+  DWORD cg = conn ? 0 : GetLastError();
+  a->conn_err = cg;
+  // Without FlushFileBuffers on the client, a fast write+CloseHandle can finish before
+  // ConnectNamedPipe runs, returning ERROR_NO_DATA while queued bytes remain readable.
+  if (conn || cg == ERROR_PIPE_CONNECTED || cg == ERROR_NO_DATA) {
+    a->conn_ok = 1;
+    if (a->done) {
+      WaitForSingleObject(a->done, 5000);
+    } else {
+      DWORD total = 0;
+      while (total < (DWORD)sizeof(a->received)) {
+        DWORD rd = 0;
+        if (!ReadFile(h, a->received + total, (DWORD)(sizeof(a->received) - total), &rd, NULL)) {
+          a->read_err = GetLastError();
+          break;
+        }
+        if (rd == 0) break;
+        total += rd;
+      }
+      a->got_len = total;
+    }
+  }
+  DisconnectNamedPipe(h);
+  CloseHandle(h);
+  return 0;
 }
 #endif
 
@@ -120,10 +191,206 @@ static void mac_open_case(const char *root, const char *name, const char *source
   check(pid < 0 && end == want_end, "open case: how the app ended is told");
   up_mac_ls_unregister(app);
 }
+
+// LaunchServices as `up_mac_open_app` meets it, played: it lists one process of the app until it was asked for that
+// process `g_ls_left` times, and answers an open with "no error, no process", the first `g_ls_answers` with that process.
+static int g_ls_pid, g_ls_left, g_ls_looks, g_ls_opens, g_ls_open_while_listed, g_ls_prompts, g_ls_new_instance;
+static int g_ls_asked_for, g_ls_answers;
+static id g_ls_app;
+
+static int ls_app_pid(id self, SEL sel) {
+  (void)self, (void)sel;
+  return g_ls_pid;
+}
+
+static id ls_apps_of(id self, SEL sel, id bundle_id) {
+  (void)self, (void)sel;
+  g_ls_asked_for++;
+  check(CFEqual((CFStringRef)bundle_id, CFSTR("dev.invar.opencase.ended")), "played open: asked by the app's own bundle id");
+  const void *all[] = {(const void *)g_ls_app};
+  CFArrayRef list = CFArrayCreate(NULL, all, g_ls_left > 0 ? 1 : 0, NULL);
+  return ((id(*)(id, SEL))objc_msgSend)((id)list, sel_registerName("autorelease"));
+}
+
+static id ls_app_of_pid(id self, SEL sel, int pid) {
+  (void)self, (void)sel;
+  g_ls_looks++;
+  if (pid != g_ls_pid || g_ls_left <= 0) return NULL;
+  g_ls_left--;
+  return g_ls_app;
+}
+
+static void ls_open(id self, SEL sel, id url, id cfg, void (^done)(id, id)) {
+  (void)self, (void)sel, (void)url;
+  g_ls_opens++;
+  g_ls_open_while_listed = g_ls_left > 0;
+  g_ls_prompts = ((BOOL(*)(id, SEL))objc_msgSend)(cfg, sel_registerName("promptsUserIfNeeded"));
+  g_ls_new_instance = ((BOOL(*)(id, SEL))objc_msgSend)(cfg, sel_registerName("createsNewApplicationInstance"));
+  done(g_ls_answers-- > 0 ? g_ls_app : NULL, NULL);
+}
+
+static void ls_ask(const char *app, int pid, int left, int answers, int64_t timeout_ms) {
+  g_ls_pid = pid;
+  g_ls_left = left;
+  g_ls_answers = answers;
+  g_ls_looks = g_ls_opens = g_ls_asked_for = 0;
+  g_ls_open_while_listed = g_ls_prompts = g_ls_new_instance = -1;
+  char err[256] = "";
+  int64_t end = -2;
+  check(up_mac_open_app(app, "", 0, "", NULL, timeout_ms, &end, err, sizeof err) < 0, "played open: told as failed");
+  check(g_ls_opens == 1 + answers, "played open: asked for once, and once more after another copy's answer");
+}
+
+static void mac_open_after_end_case(const char *root) {
+  char app[1024], plist[1100];
+  snprintf(app, sizeof app, "%s/Ended.app", root);
+  snprintf(plist, sizeof plist, "%s/Contents/Info.plist", app);
+  const char *text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>"
+                     "<key>CFBundleIdentifier</key><string>dev.invar.opencase.ended</string></dict></plist>\n";
+  check(up_write_file_atomic(plist, text, (int64_t)strlen(text), 0) == 0, "played open: plist written");
+
+  Class fake = objc_allocateClassPair(objc_getClass("NSObject"), "UpdaterSysTestApp", 0);
+  class_addMethod(fake, sel_registerName("processIdentifier"), (IMP)ls_app_pid, "i@:");
+  objc_registerClassPair(fake);
+  g_ls_app = class_createInstance(fake, 0);
+  Class running = objc_getClass("NSRunningApplication");
+  Method of_bundle = class_getClassMethod(running, sel_registerName("runningApplicationsWithBundleIdentifier:"));
+  Method of_pid = class_getClassMethod(running, sel_registerName("runningApplicationWithProcessIdentifier:"));
+  Method open = class_getInstanceMethod(
+      objc_getClass("NSWorkspace"), sel_registerName("openApplicationAtURL:configuration:completionHandler:"));
+  check(of_bundle && of_pid && open, "played open: the system's methods found");
+  IMP was_bundle = method_setImplementation(of_bundle, (IMP)ls_apps_of);
+  IMP was_pid = method_setImplementation(of_pid, (IMP)ls_app_of_pid);
+  IMP was_open = method_setImplementation(open, (IMP)ls_open);
+
+  pid_t ended = fork();
+  if (ended == 0) _exit(0);
+  check(ended > 0 && up_wait_pid_gone(ended, 20000) == 1, "played open: a process that ended");
+  ls_ask(app, (int)ended, 3, 0, 20000);
+  check(g_ls_open_while_listed == 0, "an app is not asked for while LaunchServices lists its process that ended");
+  check(g_ls_prompts == 0, "an open that fails shows the person no dialog");
+  check(g_ls_new_instance == 0, "an app is asked for as its one run");
+
+  ls_ask(app, (int)getpid(), 3, 0, 20000);
+  check(g_ls_open_while_listed == 1 && g_ls_looks == 0, "an app that runs is asked for at once");
+
+  int64_t began = up_mono_ms();
+  ls_ask(app, (int)ended, 1 << 30, 0, 400);
+  check(g_ls_looks > 1, "a record LaunchServices keeps is looked at again");
+  check(g_ls_open_while_listed == 1, "a record LaunchServices never drops does not keep the app from being asked for");
+  int64_t took = up_mono_ms() - began;
+  check(took >= 200 && took < 2000, "the wait for it is at most half of the caller's time");
+
+  ls_ask(app, (int)ended, 1 << 30, 1, 400);
+  check(g_ls_asked_for == 1 && g_ls_new_instance == 1, "a new instance is started with no second wait");
+
+  char bare[1024];
+  snprintf(bare, sizeof bare, "%s/Bare.app", root);
+  check(up_mkdir_p(bare) == 0, "played open: an app with no Info.plist");
+  ls_ask(bare, (int)ended, 3, 0, 20000);
+  check(g_ls_asked_for == 0 && g_ls_looks == 0, "an app whose bundle id cannot be read is asked for at once");
+
+  method_setImplementation(of_bundle, was_bundle);
+  method_setImplementation(of_pid, was_pid);
+  method_setImplementation(open, was_open);
+}
+#endif
+
+#ifdef __APPLE__
+static int marked(const char *path) { return getxattr(path, "com.apple.quarantine", NULL, 0, 0, XATTR_NOFOLLOW) >= 0; }
+
+// An update's archive that some other program marked, unpacked as the host does (`ditto -x -k` marks each file it
+// makes), with a file and a folder its owner may not write.
+static void mac_strip_quarantine_case(const char *root) {
+  char dir[900], cmd[6000], path[1100];
+  snprintf(dir, sizeof dir, "%s/quarantine case", root);
+  snprintf(cmd, sizeof cmd,
+           "set -e; mkdir -p '%s/in/New.app/Contents/ro' '%s/out'; cd '%s'; echo x > in/New.app/Contents/f; "
+           "echo x > in/New.app/Contents/ro/f; ln -s f in/New.app/Contents/ro/l; chmod 444 in/New.app/Contents/ro/f; "
+           "chmod 555 in/New.app/Contents/ro; ditto -c -k --keepParent in/New.app a.zip; "
+           "xattr -w com.apple.quarantine '0081;00000000;Test;' a.zip; ditto -x -k a.zip out",
+           dir, dir, dir);
+  check(system(cmd) == 0, "quarantine: a marked archive unpacked");
+  static const char *const items[] = {"", "/Contents", "/Contents/f", "/Contents/ro", "/Contents/ro/f"};
+  static const mode_t modes[] = {0, 0, 0, 0555, 0444};
+  char app[1000];
+  snprintf(app, sizeof app, "%s/out/New.app", dir);
+  for (int i = 0; i < 5; i++) {
+    snprintf(path, sizeof path, "%s%s", app, items[i]);
+    check(marked(path), "quarantine: the archive's mark is on each file unpacked from it");
+  }
+  check(up_strip_quarantine(app) == 0, "quarantine: taken off, files their owner may not write too");
+  for (int i = 0; i < 5; i++) {
+    snprintf(path, sizeof path, "%s%s", app, items[i]);
+    check(!marked(path), "quarantine: no file keeps the mark");
+    struct stat st;
+    check(modes[i] == 0 || (lstat(path, &st) == 0 && (st.st_mode & 07777) == modes[i]), "quarantine: a file's mode is put back");
+  }
+
+  // a file locked in the Finder keeps its mark: said, and the others are cleared all the same
+  snprintf(cmd, sizeof cmd, "cd '%s' && rm -rf out/New.app 2>/dev/null; chmod -R u+w out && rm -rf out && mkdir out && "
+           "ditto -x -k a.zip out && chflags uchg out/New.app/Contents/f", dir);
+  check(system(cmd) == 0, "quarantine: unpacked again, one file locked");
+  check(up_strip_quarantine(app) == -EPERM, "quarantine: a mark that stays is told");
+  snprintf(path, sizeof path, "%s/Contents/f", app);
+  check(marked(path), "quarantine: the locked file is the one that keeps it");
+  snprintf(path, sizeof path, "%s/Contents/ro/f", app);
+  check(!marked(path), "quarantine: the others are cleared all the same");
+  snprintf(cmd, sizeof cmd, "cd '%s' && chflags nouchg out/New.app/Contents/f && chmod 0 out/New.app/Contents/ro", dir);
+  check(system(cmd) == 0, "quarantine: unlocked, a folder nobody may look into");
+  check(up_strip_quarantine(app) == -EACCES, "quarantine: a file that cannot be looked at is not taken for a clean one");
+  // a file its owner may write but not read, marked or not: told right, and its mode put back
+  snprintf(cmd, sizeof cmd, "cd '%s/out/New.app/Contents' && chmod 755 ro && xattr -w com.apple.quarantine '0081;00000000;Test;' f "
+           "&& chmod 200 f ro/f && ! xattr ro/f 2>/dev/null", dir);
+  check(system(cmd) == 0, "quarantine: files that may be written and not read, one marked");
+  check(up_strip_quarantine(app) == 0, "quarantine: taken off a file that cannot be read, a clean one not refused");
+  static const char *const unread[] = {"f", "ro/f"};
+  for (int i = 0; i < 2; i++) {
+    struct stat st;
+    snprintf(path, sizeof path, "%s/Contents/%s", app, unread[i]);
+    check(lstat(path, &st) == 0 && (st.st_mode & 07777) == 0200, "quarantine: its mode is put back too");
+    check(chmod(path, 0600) == 0 && !marked(path), "quarantine: and it has no mark");
+  }
+  // one that can be neither read nor opened for it (locked): why is what the file says, never that there is no mark
+  snprintf(cmd, sizeof cmd, "chmod 200 '%s/Contents/f' && chflags uchg '%s/Contents/f'", app, app);
+  check(system(cmd) == 0, "quarantine: a file that can be neither looked at nor opened for it");
+  int32_t shut = up_strip_quarantine(app);
+  check(shut == -EPERM || shut == -EACCES, "quarantine: it is not taken for a clean one, nor said to have no mark");
+  snprintf(cmd, sizeof cmd, "chflags nouchg '%s/Contents/f'", app);
+  check(system(cmd) == 0, "quarantine: unlocked again");
+  snprintf(cmd, sizeof cmd, "chmod -R u+rwx '%s'", dir);
+  check(system(cmd) == 0, "quarantine: left so that it can be removed");
+  check(up_strip_quarantine(app) == 0 && up_strip_quarantine(app) == 0, "quarantine: none left, none to take off");
+}
 #endif
 
 int main(int argc, char **argv) {
 #ifdef _WIN32
+  if (argc == 2 && strcmp(argv[1], "--test-exit0") == 0) {
+    return 0;
+  }
+  if (argc == 2 && strcmp(argv[1], "--test-breakaway-child") == 0) {
+    // Force !inherit path in up_spawn_detached (DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    // plus CREATE_BREAKAWAY_FROM_JOB fallback on ERROR_ACCESS_DENIED).
+    SetStdHandle(STD_OUTPUT_HANDLE, INVALID_HANDLE_VALUE);
+    int64_t self_len = 0;
+    char *self_exe = up_pid_exe_path(up_pid(), &self_len);
+    if (!self_exe || self_len <= 0) return 10;
+    size_t argv_cap = (size_t)self_len + 1 + 13;
+    char *argv_buf = (char *)malloc(argv_cap);
+    if (!argv_buf) {
+      up_free(self_exe);
+      return 13;
+    }
+    memcpy(argv_buf, self_exe, (size_t)self_len + 1);
+    memcpy(argv_buf + self_len + 1, "--test-exit0", 13);
+    char err[256] = "";
+    int64_t cpid = up_spawn_detached(self_exe, argv_buf, (int64_t)argv_cap, NULL, err, sizeof err);
+    free(argv_buf);
+    up_free(self_exe);
+    if (cpid <= 0) return 11;
+    return up_wait_pid_gone(cpid, 5000) == 1 ? 0 : 12;
+  }
   if (argc == 3 && strcmp(argv[1], "--win-sleep-event") == 0) {
     HANDLE ev = CreateEventA(NULL, TRUE, FALSE, argv[2]);
     if (ev) {
@@ -137,6 +404,11 @@ int main(int argc, char **argv) {
   char root[512];
   snprintf(root, sizeof root, "%supdater-sys-test-%lld", tmp_base, (long long)up_pid());
 #else
+  if (argc == 3 && strcmp(argv[1], "--test-sleep") == 0) {
+    if (up_write_file_atomic(argv[2], "ok", 2, 0) != 0) return 10;
+    for (int i = 0; i < 600; i++) up_sleep_ms(100);
+    return 0;
+  }
   (void)argc;
   (void)argv;
   char root[512];
@@ -446,6 +718,348 @@ int main(int argc, char **argv) {
   }
 #endif
 
+  // 6c. Prefix/range reads, streaming writes, list_entries, pid_exe_path, symlink, SIGUSR2, and named pipes
+  {
+    char range_path[650];
+    snprintf(range_path, sizeof range_path, "%s/range.bin", root);
+    const char *sample = "0123456789abcdef";
+    check(up_write_file_atomic(range_path, sample, 16, 0) == 0, "write range.bin");
+
+    int64_t n = 0;
+    char *p = up_read_file_prefix(range_path, 5, &n);
+    check(p != NULL && n == 5 && memcmp(p, "01234", 5) == 0, "read_file_prefix 5");
+    up_free(p);
+    p = up_read_file_prefix(range_path, 0, &n);
+    check(p != NULL && n == 0, "read_file_prefix 0 returns empty non-NULL");
+    up_free(p);
+    p = up_read_file_prefix(range_path, 100, &n);
+    check(p != NULL && n == 16 && memcmp(p, sample, 16) == 0, "read_file_prefix past EOF clamps to size");
+    up_free(p);
+    check(up_read_file_prefix(range_path, -1, &n) == NULL, "read_file_prefix negative fails");
+
+    p = up_read_file_range(range_path, 0, 4, &n);
+    check(p != NULL && n == 4 && memcmp(p, "0123", 4) == 0, "read_file_range offset 0");
+    up_free(p);
+    p = up_read_file_range(range_path, 4, 6, &n);
+    check(p != NULL && n == 6 && memcmp(p, "456789", 6) == 0, "read_file_range middle slice");
+    up_free(p);
+    p = up_read_file_range(range_path, 12, 10, &n);
+    check(p != NULL && n == 4 && memcmp(p, "cdef", 4) == 0, "read_file_range across EOF");
+    up_free(p);
+    p = up_read_file_range(range_path, 16, 4, &n);
+    check(p != NULL && n == 0, "read_file_range at EOF returns empty non-NULL");
+    up_free(p);
+    p = up_read_file_range(range_path, 100, 4, &n);
+    check(p != NULL && n == 0, "read_file_range past EOF returns empty non-NULL");
+    up_free(p);
+    char missing_range[660];
+    snprintf(missing_range, sizeof missing_range, "%s/no-such-range.bin", root);
+    check(up_read_file_range(missing_range, 0, 4, &n) == NULL, "read_file_range missing file returns NULL");
+    check(up_read_file_range(range_path, -1, 4, &n) == NULL, "read_file_range negative offset fails");
+    check(up_read_file_range(range_path, 0, -1, &n) == NULL, "read_file_range negative len fails");
+
+    // Streaming file write handle
+    char stream_path[650];
+    snprintf(stream_path, sizeof stream_path, "%s/stream.bin", root);
+    check(up_file_write_chunk(0, "x", 1) == -1 && up_file_write_chunk(-1, "x", 1) == -1,
+          "file_write_chunk rejects invalid handles");
+    check(up_file_write_close(0) == -1 && up_file_write_close(-1) == -1,
+          "file_write_close rejects invalid handles");
+    int64_t wh = up_file_write_open(stream_path, 1);
+    check(wh > 0, "file_write_open succeeds");
+    check(up_file_write_chunk(wh, "hello-", 6) == 0, "file_write_chunk 1");
+    check(up_file_write_chunk(wh, "", 0) == 0, "file_write_chunk empty");
+    check(up_file_write_chunk(wh, "stream", 6) == 0, "file_write_chunk 2");
+    check(up_file_write_close(wh) == 0, "file_write_close succeeds");
+    p = up_read_file(stream_path, &n);
+    check(p != NULL && n == 12 && memcmp(p, "hello-stream", 12) == 0, "streamed file content matches");
+    up_free(p);
+#ifndef _WIN32
+    struct stat st_stream;
+    check(stat(stream_path, &st_stream) == 0 && (st_stream.st_mode & 0111) != 0,
+          "file_write_open exec_mode=1 sets execute bits on POSIX");
+    // Reopening an existing 0644 file with exec_mode=1 must apply fchmod(0755)
+    char ow_path[650];
+    snprintf(ow_path, sizeof ow_path, "%s/overwrite_exec.bin", root);
+    int64_t ow1 = up_file_write_open(ow_path, 0);
+    check(ow1 > 0 && up_file_write_chunk(ow1, "v1", 2) == 0 && up_file_write_close(ow1) == 0,
+          "write initial non-exec file");
+    check(chmod(ow_path, 0644) == 0, "ensure initial mode is 0644");
+    struct stat st_ow;
+    check(stat(ow_path, &st_ow) == 0 && (st_ow.st_mode & 0111) == 0, "initial file is non-exec");
+    int64_t ow2 = up_file_write_open(ow_path, 1);
+    check(ow2 > 0 && up_file_write_chunk(ow2, "v2", 2) == 0 && up_file_write_close(ow2) == 0,
+          "overwrite existing file with exec_mode=1");
+    check(stat(ow_path, &st_ow) == 0 && (st_ow.st_mode & 0777) == 0755,
+          "overwriting existing 0644 file with exec_mode=1 sets 0755");
+    check(up_file_write_chunk((int64_t)INT32_MAX + 2, "x", 1) == -1 &&
+              up_file_write_close((int64_t)INT32_MAX + 2) == -1,
+          "file_write rejects handle exceeding INT32_MAX + 1");
+#endif
+
+    // list_entries includes non-numeric files and dirs and omits "." and ".."
+    char entries_dir[650], ef1[700], ef2[700], ed1[700];
+    snprintf(entries_dir, sizeof entries_dir, "%s/entries", root);
+    snprintf(ef1, sizeof ef1, "%s/alpha.txt", entries_dir);
+    snprintf(ef2, sizeof ef2, "%s/123", entries_dir);
+    snprintf(ed1, sizeof ed1, "%s/beta", entries_dir);
+    check(up_mkdir_p(ed1) == 0, "mkdir entries/beta");
+    check(up_write_file_atomic(ef1, "a", 1, 0) == 0, "write entries/alpha.txt");
+    check(up_write_file_atomic(ef2, "b", 1, 0) == 0, "write entries/123");
+    int64_t el = 0;
+    char *ebuf = up_list_entries(entries_dir, &el);
+    check(ebuf != NULL && el > 0, "list_entries non-empty");
+    int saw_alpha = 0, saw_num = 0, saw_beta = 0, saw_dot = 0;
+    for (int64_t pos = 0; pos < el; ) {
+      const char *name = ebuf + pos;
+      if (strcmp(name, "alpha.txt") == 0) saw_alpha = 1;
+      else if (strcmp(name, "123") == 0) saw_num = 1;
+      else if (strcmp(name, "beta") == 0) saw_beta = 1;
+      else if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) saw_dot = 1;
+      pos += (int64_t)strlen(name) + 1;
+    }
+    up_free(ebuf);
+    check(saw_alpha && saw_num && saw_beta && !saw_dot, "list_entries returns all direct children without dots");
+
+    // pid_exe_path
+    int64_t xlen = 0;
+    char *xp = up_pid_exe_path(up_pid(), &xlen);
+    check(xp != NULL && xlen > 0 && xp[0] != '\0', "pid_exe_path(self) non-empty");
+    up_free(xp);
+    check(up_pid_exe_path(0, &xlen) == NULL, "pid_exe_path(0) returns NULL");
+    check(up_pid_exe_path(-1, &xlen) == NULL, "pid_exe_path(-1) returns NULL");
+
+#ifndef _WIN32
+    // up_symlink + up_path_kind == 3
+    char sym_path[650];
+    snprintf(sym_path, sizeof sym_path, "%s/range.link", root);
+    check(up_symlink(range_path, sym_path) == 0, "up_symlink succeeds on POSIX");
+    check(up_path_kind(sym_path) == 3, "up_path_kind sees symlink == 3");
+    check(up_symlink("", sym_path) == -1, "up_symlink rejects empty target");
+
+    // up_signal_usr2 guards + self-signal delivery
+    check(up_signal_usr2(0) == -1, "up_signal_usr2(0) refused");
+    check(up_signal_usr2(-1) == -1, "up_signal_usr2(-1) refused");
+    check(up_signal_usr2(((int64_t)1 << 32) + up_pid()) == -1, "up_signal_usr2 rejects int32 overflow");
+    struct sigaction sa, old_sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = test_usr2_handler;
+    sigemptyset(&sa.sa_mask);
+    g_test_usr2_seen = 0;
+    check(sigaction(SIGUSR2, &sa, &old_sa) == 0, "install SIGUSR2 handler");
+    check(up_signal_usr2(up_pid()) == 0, "up_signal_usr2(self) succeeds");
+    for (int i = 0; i < 50 && !g_test_usr2_seen; i++) up_sleep_ms(10);
+    check(g_test_usr2_seen == 1, "SIGUSR2 delivered to self");
+    check(sigaction(SIGUSR2, &old_sa, NULL) == 0, "restore SIGUSR2 handler");
+
+    // Named pipe write stub on POSIX
+    char perr[256] = "";
+    check(up_win_named_pipe_write("\\\\.\\pipe\\unused", "x", 1, 100, perr, sizeof perr) == -1,
+          "named pipe write fails on POSIX");
+    check(perr[0] != '\0', "named pipe write fills err_buf on POSIX");
+
+#ifdef __linux__
+    // Linux up_pid_exe_path must strip trailing " (deleted)" when the running binary is unlinked
+    {
+      int64_t self_len = 0;
+      char *self_exe = up_pid_exe_path(up_pid(), &self_len);
+      check(self_exe != NULL && self_len > 0, "pid_exe_path(self) for unlinked helper copy");
+      int64_t self_bytes_len = 0;
+      char *self_bytes = up_read_file(self_exe, &self_bytes_len);
+      up_free(self_exe);
+      check(self_bytes != NULL && self_bytes_len > 0, "read self binary for unlinked helper test");
+      char helper_path[650], ready_path[650];
+      snprintf(helper_path, sizeof helper_path, "%s/unlinked_helper", root);
+      snprintf(ready_path, sizeof ready_path, "%s/unlinked_helper.ready", root);
+      int64_t hh = up_file_write_open(helper_path, 1);
+      check(hh > 0 && up_file_write_chunk(hh, self_bytes, self_bytes_len) == 0 && up_file_write_close(hh) == 0,
+            "write executable unlinked_helper copy");
+      up_free(self_bytes);
+      size_t h_len = strlen(helper_path), r_len = strlen(ready_path);
+      char h_argv[1400];
+      memcpy(h_argv, helper_path, h_len + 1);
+      memcpy(h_argv + h_len + 1, "--test-sleep", 13);
+      memcpy(h_argv + h_len + 1 + 13, ready_path, r_len + 1);
+      char herr[256] = "";
+      int64_t hpid = up_spawn_detached(helper_path, h_argv, (int64_t)(h_len + 1 + 13 + r_len + 1), root, herr, sizeof herr);
+      check(hpid > 0, "spawn unlinked_helper child");
+      int ready_ok = 0;
+      for (int i = 0; i < 60; i++) {
+        if (up_exists(ready_path)) {
+          ready_ok = 1;
+          break;
+        }
+        up_sleep_ms(50);
+      }
+      int unlinked_ok = ready_ok && unlink(helper_path) == 0;
+      int64_t ulen = 0;
+      char *uexe = unlinked_ok ? up_pid_exe_path(hpid, &ulen) : NULL;
+      int path_ok = (uexe != NULL && ulen == (int64_t)h_len && strcmp(uexe, helper_path) == 0);
+      up_free(uexe);
+      int term_ok = up_terminate_pid(hpid, 1000) == 1;
+      check(ready_ok, "unlinked_helper became ready");
+      check(unlinked_ok, "unlink running unlinked_helper succeeded");
+      check(path_ok, "Linux up_pid_exe_path strips trailing \" (deleted)\"");
+      check(term_ok, "terminate unlinked_helper child cleanly");
+    }
+#endif
+#else
+    // Windows stubs for POSIX-only primitives
+    check(up_symlink(range_path, range_path) == -1, "up_symlink returns -1 on Windows");
+    check(up_signal_usr2(up_pid()) == -1, "up_signal_usr2 returns -1 on Windows");
+
+    // Real Windows named pipe write test
+    char perr[256] = "";
+    check(up_win_named_pipe_write("not-a-pipe", "x", 1, 100, perr, sizeof perr) == -1 && perr[0] != '\0',
+          "named pipe write rejects invalid pipe name");
+    perr[0] = '\0';
+    check(up_win_named_pipe_write("\\\\.\\pipe\\", "x", 1, 100, perr, sizeof perr) == -1 && perr[0] != '\0',
+          "named pipe write rejects empty pipe suffix");
+
+    char pname[128];
+    snprintf(pname, sizeof pname, "\\\\.\\pipe\\invar-up-test-%lu-%llu",
+             (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+    const char *pmsg = "hello-named-pipe";
+    WinPipeServerArg pa;
+    memset(&pa, 0, sizeof pa);
+    MultiByteToWideChar(CP_UTF8, 0, pname, -1, pa.pipe_name, 128);
+    pa.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE pth = CreateThread(NULL, 0, win_pipe_server_thread, &pa, 0, NULL);
+    WaitForSingleObject(pa.ready, 2000);
+    perr[0] = '\0';
+    check(up_win_named_pipe_write(pname, pmsg, (int64_t)strlen(pmsg), 5000, perr, sizeof perr) == 0,
+          "win_named_pipe_write delivers payload");
+    WaitForSingleObject(pth, 5000);
+    CloseHandle(pth);
+    CloseHandle(pa.ready);
+    if (pa.got_len != (DWORD)strlen(pmsg) || memcmp(pa.received, pmsg, pa.got_len) != 0) {
+      fprintf(stderr, "pipe server mismatch: conn_ok=%lu conn_err=%lu read_err=%lu got_len=%lu want=%lu\n",
+              (unsigned long)pa.conn_ok, (unsigned long)pa.conn_err, (unsigned long)pa.read_err,
+              (unsigned long)pa.got_len, (unsigned long)strlen(pmsg));
+    }
+    check(pa.got_len == (DWORD)strlen(pmsg) && memcmp(pa.received, pmsg, pa.got_len) == 0,
+          "named pipe server received complete payload");
+
+    // Busy-pipe timeout test (single instance held open by dummy client)
+    char bpname[128];
+    snprintf(bpname, sizeof bpname, "\\\\.\\pipe\\invar-up-busy-%lu-%llu",
+             (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+    WinPipeServerArg bpa;
+    memset(&bpa, 0, sizeof bpa);
+    MultiByteToWideChar(CP_UTF8, 0, bpname, -1, bpa.pipe_name, 128);
+    bpa.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    bpa.done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE bth = CreateThread(NULL, 0, win_pipe_server_thread, &bpa, 0, NULL);
+    WaitForSingleObject(bpa.ready, 2000);
+    HANDLE holder = CreateFileW(bpa.pipe_name, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    check(holder != INVALID_HANDLE_VALUE, "dummy client holds single pipe instance");
+    perr[0] = '\0';
+    check(up_win_named_pipe_write(bpname, "busy", 4, 150, perr, sizeof perr) == -1 && perr[0] != '\0',
+          "win_named_pipe_write times out on busy pipe");
+    CloseHandle(holder);
+    SetEvent(bpa.done);
+    WaitForSingleObject(bth, 5000);
+    CloseHandle(bth);
+    CloseHandle(bpa.done);
+    CloseHandle(bpa.ready);
+
+    // Connected-but-never-reading server timeout test (overlapped write must cancel and return)
+    char hpname[128];
+    snprintf(hpname, sizeof hpname, "\\\\.\\pipe\\invar-up-hung-%lu-%llu",
+             (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+    WinPipeServerArg hpa;
+    memset(&hpa, 0, sizeof hpa);
+    MultiByteToWideChar(CP_UTF8, 0, hpname, -1, hpa.pipe_name, 128);
+    hpa.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    hpa.done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    hpa.buf_size = 1024;
+    HANDLE hth = CreateThread(NULL, 0, win_pipe_server_thread, &hpa, 0, NULL);
+    WaitForSingleObject(hpa.ready, 2000);
+    int64_t big_len = 131072;
+    char *big_msg = (char *)malloc((size_t)big_len);
+    check(big_msg != NULL, "allocate oversized pipe payload");
+    memset(big_msg, 'Z', (size_t)big_len);
+    perr[0] = '\0';
+    int64_t t0 = up_mono_ms();
+    int32_t hrc = up_win_named_pipe_write(hpname, big_msg, big_len, 200, perr, sizeof perr);
+    int64_t elapsed = up_mono_ms() - t0;
+    free(big_msg);
+    SetEvent(hpa.done);
+    WaitForSingleObject(hth, 5000);
+    CloseHandle(hth);
+    CloseHandle(hpa.done);
+    CloseHandle(hpa.ready);
+    check(hrc == -1 && perr[0] != '\0', "win_named_pipe_write times out when server never reads");
+    check(elapsed < 2000, "win_named_pipe_write hung-server timeout returns promptly (<2000ms)");
+
+    // Zero-length payload test
+    char zpname[128];
+    snprintf(zpname, sizeof zpname, "\\\\.\\pipe\\invar-up-zero-%lu-%llu",
+             (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+    WinPipeServerArg zpa;
+    memset(&zpa, 0, sizeof zpa);
+    MultiByteToWideChar(CP_UTF8, 0, zpname, -1, zpa.pipe_name, 128);
+    zpa.ready = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE zth = CreateThread(NULL, 0, win_pipe_server_thread, &zpa, 0, NULL);
+    WaitForSingleObject(zpa.ready, 2000);
+    perr[0] = '\0';
+    check(up_win_named_pipe_write(zpname, "", 0, 5000, perr, sizeof perr) == 0,
+          "win_named_pipe_write supports zero-length payload");
+    WaitForSingleObject(zth, 5000);
+    CloseHandle(zth);
+    CloseHandle(zpa.ready);
+    check(zpa.got_len == 0, "named pipe zero-length payload received 0 bytes");
+
+    // Job Object without JOB_OBJECT_LIMIT_BREAKAWAY_OK verifies !inherit + breakaway fallback
+    {
+      HANDLE job = CreateJobObjectW(NULL, NULL);
+      check(job != NULL, "CreateJobObjectW succeeded");
+      JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+      memset(&jeli, 0, sizeof jeli);
+      check(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof jeli),
+            "SetInformationJobObject without breakaway limit");
+      int64_t self_len = 0;
+      char *self_u8 = up_pid_exe_path(up_pid(), &self_len);
+      check(self_u8 != NULL && self_len > 0, "self exe path for job test");
+      int wn = MultiByteToWideChar(CP_UTF8, 0, self_u8, -1, NULL, 0);
+      if (wn <= 0) up_free(self_u8);
+      check(wn > 0, "self exe path UTF-16 length");
+      wchar_t *wself = (wchar_t *)malloc((size_t)wn * sizeof(wchar_t));
+      wchar_t *wcmd = (wchar_t *)malloc(((size_t)wn + 32) * sizeof(wchar_t));
+      if (!wself || !wcmd) {
+        free(wself);
+        free(wcmd);
+        up_free(self_u8);
+      }
+      check(wself != NULL && wcmd != NULL, "allocate job test command strings");
+      MultiByteToWideChar(CP_UTF8, 0, self_u8, -1, wself, wn);
+      up_free(self_u8);
+      _snwprintf(wcmd, (size_t)wn + 32, L"\"%ls\" --test-breakaway-child", wself);
+      STARTUPINFOW si;
+      memset(&si, 0, sizeof si);
+      si.cb = sizeof si;
+      PROCESS_INFORMATION pi;
+      memset(&pi, 0, sizeof pi);
+      BOOL ok = CreateProcessW(wself, wcmd, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &si, &pi);
+      free(wself);
+      free(wcmd);
+      check(ok, "spawn suspended --test-breakaway-child");
+      check(AssignProcessToJobObject(job, pi.hProcess), "assign child to non-breakaway Job Object");
+      check(ResumeThread(pi.hThread) != (DWORD)-1, "resume --test-breakaway-child");
+      check(WaitForSingleObject(pi.hProcess, 10000) == WAIT_OBJECT_0, "--test-breakaway-child exited");
+      DWORD jcode = 99;
+      int got_jcode = GetExitCodeProcess(pi.hProcess, &jcode) ? 1 : 0;
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      CloseHandle(job);
+      if (!got_jcode || jcode != 0) {
+        fprintf(stderr, "breakaway child failed: got=%d exit_code=%lu\n", got_jcode, (unsigned long)jcode);
+      }
+      check(got_jcode && jcode == 0, "up_spawn_detached falls back when Job Object forbids breakaway");
+    }
+#endif
+  }
+
 #ifdef __APPLE__
   // 7. macOS bundle verification tests (LSMinimumSystemVersion, missing exec, valid unsigned bundle)
   char appOld[600], appNew[600], plistOld[660], plistNew[660], exeOld[660], exeNew[660];
@@ -507,6 +1121,7 @@ int main(int argc, char **argv) {
   check(up_mac_verify_bundle(appNew, appOld, 101, 100, 0, err, sizeof err) == 0,
         "valid staged bundle passes verification");
   check(up_strip_quarantine(appNew) == 0, "strip_quarantine succeeds");
+  mac_strip_quarantine_case(root);
 
   // Real Security.framework codesign tests (require_signed=1) — never silently skipped!
   char sign_cmd[1600];
@@ -526,6 +1141,8 @@ int main(int argc, char **argv) {
   err[0] = '\0';
   check_err(up_mac_verify_bundle(appNew, NULL, 101, 100, 1, err, sizeof err) < 0,
             "tampered signed bundle rejected by SecStaticCodeCheckValidity", err);
+
+  mac_open_after_end_case(root);
 
   // What became of an app asked for: LaunchServices says "no error, no process" alike of one that crashed as it started
   // and of one the kernel would not run, the wait status which.

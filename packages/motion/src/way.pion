@@ -39,7 +39,7 @@ pub fn Way::new(v : Double) -> Way {
     dur: 0.0,
     gen: Option::None,
     mover: ui::Mover::new(),
-    told: signals::signal(0),
+    told: signals::broadcast_signal(0),
   }
 }
 

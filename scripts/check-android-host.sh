@@ -911,6 +911,19 @@ EOF
     android/images/ImagesNowTest.java
   "$JAVA_RUN" -cp "$JAVAC_TMP/images-now:$ANDROID_JAR" dev.invar.ImagesNowTest
 
+  # A11y event dispatch guard: never allocate or requestSendAccessibilityEvent when AccessibilityManager is absent or
+  # disabled (including INVAR_A11Y=1), while still delivering events when enabled.
+  mkdir -p "$JAVAC_TMP/a11y-dispatch"
+  "${JAVAC[@]}" -proc:none -Xlint:none -cp "$ANDROID_JAR" -d "$JAVAC_TMP/a11y-dispatch" \
+    android/a11y/stubs/android/content/*.java \
+    android/a11y/stubs/android/os/*.java \
+    android/a11y/stubs/android/view/*.java \
+    android/a11y/stubs/android/view/accessibility/*.java \
+    android/a11y/stubs/dev/invar/*.java \
+    android/app/src/main/java/dev/invar/A11y.java \
+    android/a11y/A11yDispatchTest.java
+  "$JAVA_RUN" -cp "$JAVAC_TMP/a11y-dispatch:$ANDROID_JAR" dev.invar.A11yDispatchTest
+
   if [ -x "$JAVAP_BIN" ]; then
     # C -> Java: all method and field lookups on dev/invar classes must resolve by name, descriptor and staticness.
     JAVAP_BIN="$JAVAP_BIN" CLASSES_DIR="$JAVAC_TMP/classes" HAS_AARS="$HAS_AARS" python3 - <<'PY'

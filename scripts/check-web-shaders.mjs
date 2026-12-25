@@ -208,6 +208,8 @@ function buildHtmlPage(programs) {
   const drawsPlain = part !== 'liquid';
   const drawsMain = drawsPlain && !compactOnly;
   const isGlass = name => /ONE_KIND=(5|6|13|20|21)[,)]/.test(name) || name === 'AD_FS';
+  ${createContextLossTracker.toString()}
+  ${probeGpuReadbackAlive.toString()}
   const programs = ${payload};
   const pixels = [];
   const pending = [];
@@ -229,10 +231,20 @@ function buildHtmlPage(programs) {
   };
   const canvas = document.getElementById('shader_c');
   const gl = canvas.getContext('webgl2', { premultipliedAlpha: true, antialias: false, alpha: true });
+  const glTracker = createContextLossTracker(canvas, gl, 'main');
+  let rawReadPixels = null;
   let report;
   if (!gl) {
     report = { ok: false, error: 'WebGL2 context unavailable', passed: 0, total: programs.length, results: [] };
-  } else {
+  } else try {
+    rawReadPixels = gl.readPixels.bind(gl);
+    gl.readPixels = (...args) => {
+      glTracker.assertAlive();
+      const out = rawReadPixels(...args);
+      glTracker.assertAlive();
+      return out;
+    };
+    glTracker.setStage('compile/link');
     // Some linkers count gl_FragCoord against the 15-vector minimum. Keep extra
     // slots live on larger implementations, even when a draw never takes this branch.
     const maxVaryings = gl.getParameter(gl.MAX_VARYING_VECTORS);
@@ -314,6 +326,8 @@ function buildHtmlPage(programs) {
 
     // Vertex attribute budget: every program within what WebGL2 / GLES 3.0 promise (MAX_VERTEX_ATTRIBS 16, gl_VertexID
     // and gl_InstanceID counted against it by some drivers), held to half of it, each attribute below location 14.
+    glTracker.assertAlive();
+    glTracker.setStage('attrib-budget');
     const attribChecks = [];
     for (const item of programs) {
       const p = compiledProgs.get(item.name);
@@ -442,11 +456,19 @@ function buildHtmlPage(programs) {
         Math.abs(a[3] - b[3]) <= tol;
 
       const drainErr = () => {
+        glTracker.assertAlive();
         const errs = [];
         let e;
-        while ((e = gl.getError()) !== gl.NO_ERROR) errs.push(e);
+        while ((e = gl.getError()) !== gl.NO_ERROR) {
+          if (e === gl.CONTEXT_LOST_WEBGL) {
+            glTracker.markLost();
+            glTracker.assertAlive();
+          }
+          errs.push(e);
+        }
         return errs;
       };
+      glTracker.setStage('draw');
       drainErr();
 
       // Compare the same vertex, clip specialization and inputs with only the fragment mode changed.
@@ -1029,6 +1051,7 @@ function buildHtmlPage(programs) {
             }
             const name = 'FS(ONE_KIND=' + kind + (kind === 7 || kind === 11 ? ',ATLAS=8)' : ')');
             if (!compactOnly) {
+              glTracker.setStage('draw:adaptive vertex ' + kind + ' @' + scale + 'x');
               const fixed = render(name, sample, scale, true);
               const dynamic = render(kind === 18 ? 'FS(ONE_KIND=-1)' : name + ' dynamic VS', sample, scale, true);
               let maxDiff = 0;
@@ -1042,6 +1065,7 @@ function buildHtmlPage(programs) {
               drawChecks.push({ name: 'draw:adaptive vertex ' + kind + ' @' + scale + 'x', ok, maxDiff, rgba, glErrors });
               // A flat varying is a triangle's last vertex's in WebGL2, its first one's on ANGLE over a Vulkan without
               // VK_EXT_provoking_vertex: the same triangles, each turned to end at its first vertex, draw the same pixels.
+              glTracker.setStage('draw:first vertex flat ' + kind + ' @' + scale + 'x');
               gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
               gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array([1, 0, 1, 0, 1, 2, 0, 0, 0, 1, 0, 4, 1, 1, 5, 0, 1, 3]));
               const first = render(kind === 18 ? 'FS(ONE_KIND=-1)' : name + ' dynamic VS', sample, scale, true);
@@ -1404,6 +1428,7 @@ function buildHtmlPage(programs) {
       return cached;
     };
     if (drawsGlass && passed === programs.length) {
+      glTracker.setStage('vectors');
       const W = 320, H = 240, SCALE = 2.0;
       canvas.width = W;
       canvas.height = H;
@@ -3196,6 +3221,22 @@ function buildHtmlPage(programs) {
     compiledProgs.clear();
 
     if (compactOnly) {
+      if (!glTracker.isLost()) {
+        const compactOk = passed === programs.length &&
+          attribChecks.length === passed &&
+          attribPassed === attribChecks.length &&
+          pixels.every(p => (!p.errors || !p.errors.length) && Array.isArray(p.data) && p.data.some(v => v !== 0));
+        if (!compactOk) {
+          const probe = probeGpuReadbackAlive(gl, rawReadPixels);
+          if (!probe.alive) {
+            glTracker.markLost('silent-gpu-dead:compact:rgba=' + probe.rgba.join(',') + ':err=' + probe.glError);
+          }
+        }
+      }
+      if (glTracker.isLost()) {
+        await post(glTracker.report({ pixels, results, attribChecks, passed, attribPassed }));
+        return;
+      }
       await post({ pixels, results, attribChecks, passed, attribPassed });
       return;
     }
@@ -3204,7 +3245,27 @@ function buildHtmlPage(programs) {
     if (part === 'liquid') {
       const own = item => item.name !== 'FS(ONE_KIND=10)' && item.name !== 'attrib budget: FS(ONE_KIND=10)';
       const owned = { results: results.filter(own), attribChecks: attribChecks.filter(own) };
-      await post({ ...owned, passed: owned.results.filter(r => r.ok).length, attribPassed: owned.attribChecks.filter(c => c.ok).length,
+      const ownedPassed = owned.results.filter(r => r.ok).length;
+      const ownedAttribPassed = owned.attribChecks.filter(c => c.ok).length;
+      if (!glTracker.isLost()) {
+        const liquidOk = passed === programs.length &&
+          ownedPassed === owned.results.length &&
+          ownedAttribPassed === owned.attribChecks.length &&
+          drawPassed === drawChecks.length &&
+          vectorsPassed === vectorResults.length;
+        if (!liquidOk) {
+          const probe = probeGpuReadbackAlive(gl, rawReadPixels);
+          if (!probe.alive) {
+            glTracker.markLost('silent-gpu-dead:liquid:rgba=' + probe.rgba.join(',') + ':err=' + probe.glError);
+          }
+        }
+      }
+      if (glTracker.isLost()) {
+        await post(glTracker.report({ ...owned, passed: ownedPassed, attribPassed: ownedAttribPassed,
+          drawn: false, drawChecks, drawPassed, vectors: vectorResults, vectorsPassed }));
+        return;
+      }
+      await post({ ...owned, passed: ownedPassed, attribPassed: ownedAttribPassed,
         drawn: passed === programs.length, drawChecks, drawPassed, vectors: vectorResults, vectorsPassed });
       return;
     }
@@ -3226,41 +3287,75 @@ function buildHtmlPage(programs) {
       vectorResults.unshift(...liquid.vectors);
       vectorsPassed += liquid.vectorsPassed;
     }
-    const { hostChecks, hostPassed } = await (hostResult || checkHost());
-
     // The checks are spread over four pages (or drawn in one): each kind counted, so none is left out unseen. A check added
     // or taken out changes its number here.
     const DRAW_CHECKS = 184, VECTORS = 24, HOST_CHECKS = 27;
-    const short = [['draw', drawChecks.length, DRAW_CHECKS], ['vector', vectorResults.length, VECTORS], ['host', hostChecks.length, HOST_CHECKS]]
-      .filter(([, ran, all]) => ran !== all).map(([what, ran, all]) => ran + ' of ' + all + ' ' + what + ' checks');
-    report = {
-      ok: passed === total && (!other || other.pixels.length === pending.length) && (!liquid || liquid.drawn) && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length === DRAW_CHECKS && vectorsPassed === vectorResults.length && vectorResults.length === VECTORS && hostPassed === hostChecks.length && hostChecks.length === HOST_CHECKS,
-      error: short.length ? 'Not every check ran: ' + short.join(', ') : undefined,
-      passed,
-      total,
-      attribPassed,
-      attribTotal: attribChecks.length,
-      attribChecks,
-      drawPassed,
-      drawTotal: drawChecks.length,
-      vectorsPassed,
-      vectorsTotal: vectorResults.length,
-      hostPassed,
-      hostTotal: hostChecks.length,
-      version: gl.getParameter(gl.VERSION),
-      shadingLanguageVersion: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
-      renderer: gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL || gl.RENDERER),
-      results,
-      drawChecks,
-      vectors: vectorResults,
-      hostChecks,
-    };
+    if (!glTracker.isLost()) {
+      const mainSelfOk = passed === total &&
+        (!other || other.pixels.length === pending.length) &&
+        (!liquid || liquid.drawn) &&
+        attribChecks.length === passed &&
+        attribPassed === attribChecks.length &&
+        drawPassed === drawChecks.length &&
+        drawChecks.length === DRAW_CHECKS &&
+        vectorsPassed === vectorResults.length &&
+        vectorResults.length === VECTORS;
+      if (!mainSelfOk) {
+        const probe = probeGpuReadbackAlive(gl, rawReadPixels);
+        if (!probe.alive) {
+          glTracker.markLost('silent-gpu-dead:main:rgba=' + probe.rgba.join(',') + ':err=' + probe.glError);
+        }
+      }
+    }
+    if (glTracker.isLost()) {
+      report = glTracker.report({ passed, total, results });
+    } else {
+      const hostOutcome = await (hostResult || checkHost());
+      if (hostOutcome && hostOutcome.contextLost) {
+        report = hostOutcome;
+      } else {
+        const { hostChecks, hostPassed } = hostOutcome;
+        const short = [['draw', drawChecks.length, DRAW_CHECKS], ['vector', vectorResults.length, VECTORS], ['host', hostChecks.length, HOST_CHECKS]]
+          .filter(([, ran, all]) => ran !== all).map(([what, ran, all]) => ran + ' of ' + all + ' ' + what + ' checks');
+        report = {
+          ok: passed === total && (!other || other.pixels.length === pending.length) && (!liquid || liquid.drawn) && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length === DRAW_CHECKS && vectorsPassed === vectorResults.length && vectorResults.length === VECTORS && hostPassed === hostChecks.length && hostChecks.length === HOST_CHECKS,
+          error: short.length ? 'Not every check ran: ' + short.join(', ') : undefined,
+          passed,
+          total,
+          attribPassed,
+          attribTotal: attribChecks.length,
+          attribChecks,
+          drawPassed,
+          drawTotal: drawChecks.length,
+          vectorsPassed,
+          vectorsTotal: vectorResults.length,
+          hostPassed,
+          hostTotal: hostChecks.length,
+          version: gl.getParameter(gl.VERSION),
+          shadingLanguageVersion: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
+          renderer: gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL || gl.RENDERER),
+          results,
+          drawChecks,
+          vectors: vectorResults,
+          hostChecks,
+        };
+      }
+    }
+  } catch (err) {
+    if ((err && err.isContextLost) || glTracker.isLost()) {
+      report = glTracker.report({ passed: 0, total: programs.length, results: [] });
+    } else {
+      throw err;
+    }
   }
   async function checkHost() {
     // Real production web/host.js WebGL2 E2E pixel tests (H.layerRender, flipLayerUVs, MB_LAYER_TEX glass donor,
     // H.shaderCreate/Run/Destroy, H.present main-canvas readback, and H.layerDestroy).
     const hostChecks = [];
     let hostPassed = 0;
+    let hostTracker = null;
+    let hgl = null;
+    let rawHostReadPixels = null;
     try {
       const H = globalThis.__mbhost;
       if (!H || typeof H.run !== 'function' || typeof H.layerRender !== 'function') {
@@ -3268,7 +3363,17 @@ function buildHtmlPage(programs) {
       } else {
         H.run('host-e2e', () => {}, () => {}, () => {}, () => {}, () => {});
         const hostCanvas = document.getElementById('c');
-        const hgl = hostCanvas.getContext('webgl2');
+        hgl = hostCanvas.getContext('webgl2');
+        hostTracker = createContextLossTracker(hostCanvas, hgl, 'host');
+        if (hgl && typeof hgl.readPixels === 'function') {
+          rawHostReadPixels = hgl.readPixels.bind(hgl);
+          hgl.readPixels = (...args) => {
+            hostTracker.assertAlive();
+            const out = rawHostReadPixels(...args);
+            hostTracker.assertAlive();
+            return out;
+          };
+        }
         const INST = 64;
         const LAYER_TEX = 12582912;
         const nearRgba = (a, b, tol = 3) =>
@@ -3281,10 +3386,17 @@ function buildHtmlPage(programs) {
           return [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]];
         };
         const drainHostErr = () => {
+          if (hostTracker) hostTracker.assertAlive();
           const errs = [];
           if (!hgl) return errs;
           let e;
-          while ((e = hgl.getError()) !== hgl.NO_ERROR) errs.push(e);
+          while ((e = hgl.getError()) !== hgl.NO_ERROR) {
+            if (e === hgl.CONTEXT_LOST_WEBGL && hostTracker) {
+              hostTracker.markLost();
+              hostTracker.assertAlive();
+            }
+            errs.push(e);
+          }
           return errs;
         };
         const setRect = (arr, idx, x, y, w, h, r, g, b, a) => {
@@ -4362,7 +4474,20 @@ function buildHtmlPage(programs) {
         }
       }
     } catch (err) {
+      if ((err && err.isContextLost) || (hostTracker && hostTracker.isLost())) {
+        return hostTracker.report({ hostChecks, hostPassed });
+      }
       hostChecks.push({ name: 'host:exception', ok: false, error: String(err && err.stack || err) });
+    }
+    if (hostTracker && hostTracker.isLost()) {
+      return hostTracker.report({ hostChecks, hostPassed });
+    }
+    if (hostTracker && hgl && rawHostReadPixels && hostPassed !== hostChecks.length) {
+      const probe = probeGpuReadbackAlive(hgl, rawHostReadPixels);
+      if (!probe.alive) {
+        hostTracker.markLost('silent-gpu-dead:host:rgba=' + probe.rgba.join(',') + ':err=' + probe.glError);
+        return hostTracker.report({ hostChecks, hostPassed });
+      }
     }
 
     return { hostChecks, hostPassed };
@@ -4501,6 +4626,10 @@ async function runCheck() {
         res.end('ok');
         try {
           const report = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (report && report.contextLost === true) {
+            const tail = worker.stderrTail ? worker.stderrTail() : '';
+            throw browserFault(`WebGL2 context lost at ${report.contextLostAt || 'unknown'}.\nBrowser stderr:\n${tail}`);
+          }
           if (part !== 'main' && report.error) throw new Error(report.error);
           worker.resolve(report);
         } catch (err) {
@@ -4539,6 +4668,104 @@ async function runCheck() {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);
     if (interrupted) process.exit(interrupted === 'SIGINT' ? 130 : 143);
+  }
+}
+
+// Tracks WebGL2 context loss on a canvas/context so readbacks abort instead of cascading all-zero failures.
+export function createContextLossTracker(canvas, gl, initialStage = 'unknown') {
+  let lost = false;
+  let lostAt = '';
+  let stage = initialStage;
+  const markLost = (where) => {
+    if (!lost) {
+      lost = true;
+      lostAt = where || stage || initialStage || 'unknown';
+    }
+    return lostAt;
+  };
+  const isLost = () => {
+    if (lost) return true;
+    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) {
+      markLost(stage);
+      return true;
+    }
+    return false;
+  };
+  const onContextLost = (e) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    markLost(stage);
+  };
+  if (canvas && typeof canvas.addEventListener === 'function') {
+    canvas.addEventListener('webglcontextlost', onContextLost);
+  }
+  return {
+    setStage(next) {
+      if (next) stage = next;
+      return stage;
+    },
+    getStage() {
+      return stage;
+    },
+    markLost,
+    isLost,
+    get lostAt() {
+      return lostAt;
+    },
+    assertAlive(where) {
+      if (where) stage = where;
+      if (isLost()) {
+        const at = markLost(where || stage);
+        const err = new Error(`WebGL2 context lost at ${at}`);
+        err.isContextLost = true;
+        err.contextLostAt = at;
+        throw err;
+      }
+    },
+    report(extra = {}) {
+      const at = markLost(stage);
+      return {
+        ok: false,
+        contextLost: true,
+        contextLostAt: at,
+        error: `WebGL2 context lost at ${at}`,
+        ...extra,
+      };
+    },
+    dispose() {
+      if (canvas && typeof canvas.removeEventListener === 'function') {
+        canvas.removeEventListener('webglcontextlost', onContextLost);
+      }
+    },
+  };
+}
+
+// Probes whether a WebGL2 context that reports isContextLost() === false can still clear and read back pixels.
+export function probeGpuReadbackAlive(gl, readPixelsFn) {
+  if (!gl) return { alive: false, rgba: [0, 0, 0, 0], glError: 'no-context' };
+  if (typeof gl.isContextLost === 'function' && gl.isContextLost()) {
+    return { alive: false, rgba: [0, 0, 0, 0], glError: 'context-lost' };
+  }
+  const read = readPixelsFn || (typeof gl.readPixels === 'function' ? gl.readPixels.bind(gl) : null);
+  if (typeof read !== 'function') {
+    return { alive: false, rgba: [0, 0, 0, 0], glError: 'no-readPixels' };
+  }
+  try {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.colorMask(true, true, true, true);
+    gl.viewport(0, 0, 4, 4);
+    gl.clearColor(1, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const px = new Uint8Array(4);
+    read(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const glError = typeof gl.getError === 'function' ? gl.getError() : 0;
+    const rgba = [px[0], px[1], px[2], px[3]];
+    const lostAfter = (typeof gl.isContextLost === 'function' && gl.isContextLost()) ||
+      (gl.CONTEXT_LOST_WEBGL !== undefined && glError === gl.CONTEXT_LOST_WEBGL);
+    const alive = !lostAfter && px[0] >= 250 && px[1] <= 5 && px[2] <= 5 && px[3] >= 250;
+    return { alive, rgba, glError };
+  } catch (err) {
+    return { alive: false, rgba: [0, 0, 0, 0], glError: String((err && err.message) || err) };
   }
 }
 
@@ -4594,6 +4821,7 @@ async function runCheckOnce({ chromeBin, port, active, liveChildren, part, attem
 
   const stderrChunks = [];
   const stderrTail = () => Buffer.concat(stderrChunks).toString('utf8').slice(-1000);
+  worker.stderrTail = stderrTail;
   const child = spawn(chromeBin, args, {
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -4636,6 +4864,16 @@ async function runCheckOnce({ chromeBin, port, active, liveChildren, part, attem
   }
 }
 
+function isDirectMain(argv1, filename) {
+  if (!argv1) return false;
+  try {
+    return fs.realpathSync(argv1) === fs.realpathSync(filename);
+  } catch {
+    return path.resolve(argv1) === filename;
+  }
+}
+
+if (isDirectMain(process.argv[1], __filename)) {
 runCheck()
   .then((report) => {
     if (JSON_MODE) {
@@ -4691,3 +4929,4 @@ runCheck()
     }
     process.exit(1);
   });
+}

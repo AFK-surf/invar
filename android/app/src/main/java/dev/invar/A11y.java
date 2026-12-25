@@ -299,14 +299,27 @@ final class A11y extends AccessibilityNodeProvider {
         return true;
     }
 
-    private void dispatchContentChanged() {
+    private boolean isAccessibilityManagerEnabled() {
+        Context ctx = view.getContext();
+        if (ctx == null) return false;
+        AccessibilityManager am = (AccessibilityManager) ctx.getSystemService(Context.ACCESSIBILITY_SERVICE);
+        return am != null && am.isEnabled();
+    }
+
+    private ViewParent dispatchTarget() {
+        if (!isAccessibilityManagerEnabled()) return null;
+        return view.getParent();
+    }
+
+    void dispatchContentChanged() {
+        ViewParent parent = dispatchTarget();
+        if (parent == null) return;
         lastContentEventMs = SystemClock.uptimeMillis();
         AccessibilityEvent e = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
         e.setContentChangeTypes(AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE);
         e.setPackageName(view.getContext().getPackageName());
         e.setSource(view);
-        ViewParent parent = view.getParent();
-        if (parent != null) parent.requestSendAccessibilityEvent(view, e);
+        parent.requestSendAccessibilityEvent(view, e);
     }
 
     /** What node `id` holds as virtual nodes: those of no use of their own (flags v) left out, what they hold in place. */
@@ -585,7 +598,9 @@ final class A11y extends AccessibilityNodeProvider {
         return true;
     }
 
-    private void send(int id, int type) {
+    void send(int id, int type) {
+        ViewParent parent = dispatchTarget();
+        if (parent == null) return;
         Node n = nodes.get(id);
         AccessibilityEvent e = AccessibilityEvent.obtain(type);
         e.setPackageName(view.getContext().getPackageName());
@@ -594,8 +609,7 @@ final class A11y extends AccessibilityNodeProvider {
             e.setClassName(classOf(n.role, n.actions));
             if (!n.label.isEmpty()) e.getText().add(n.label);
         }
-        ViewParent parent = view.getParent();
-        if (parent != null) parent.requestSendAccessibilityEvent(view, e);
+        parent.requestSendAccessibilityEvent(view, e);
     }
 
     /**

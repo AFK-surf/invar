@@ -1,0 +1,84 @@
+// `Tree.words_redone` and all 32 `Tree.face_redone` slots are low-frequency whole-tree invalidation broadcasts:
+// 80+ readers stay free of `[FAN_OUT]` on invalidation, while a plain unmarked signal still triggers `[FAN_OUT]`.
+
+import "signals"
+
+test "tree words_redone and face_redone: 80 readers trigger 0 [FAN_OUT] on invalidation; plain signal still does" {
+  let plain = signals::signal(0)
+  let words_seen : Array[Int] = []
+  let face0_seen : Array[Int] = []
+  let face31_seen : Array[Int] = []
+  let tree = Tree::new(fn(root : View) {
+    for i in 0..<80 {
+      let idx = i
+      words_seen.push(-1)
+      face0_seen.push(-1)
+      face31_seen.push(-1)
+      root.box(fn(node : View) {
+        node.width(Some(10.0)).height(Some(2.0)) |> ignore
+        node.offset(By(fn() {
+          words_seen[idx] = node.words_redone()
+          (0.0, 0.0)
+        }))
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(node : View) {
+        node.width(Some(10.0)).height(Some(2.0)) |> ignore
+        node.offset(By(fn() {
+          face0_seen[idx] = node.tree.words_face_redone(0)
+          (0.0, 0.0)
+        }))
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(node : View) {
+        node.width(Some(10.0)).height(Some(2.0)) |> ignore
+        node.offset(By(fn() {
+          face31_seen[idx] = node.tree.words_face_redone(31)
+          (0.0, 0.0)
+        }))
+        |> ignore
+      })
+      |> ignore
+    }
+    root.box(fn(b : View) {
+      for _ in 0..<80 {
+        b.box(fn(c : View) { c.points(By(fn() { plain.get() >= 0 })) |> ignore }) |> ignore
+      }
+    })
+    |> ignore
+  })
+  tree.frame(300.0, 420.0, now=0.0)
+  let faults : Array[(String, Int)] = []
+  signals::set_fanout_limit(64)
+  signals::set_on_fanout(Some(fn(at, n) { faults.push((at, n)) }))
+
+  tree.words_again()
+  tree.frame(300.0, 420.0, now=16.0)
+  let words_faults = faults.length()
+
+  tree.words_again_for_face(0)
+  tree.frame(300.0, 420.0, now=32.0)
+  let face0_faults = faults.length() - words_faults
+
+  tree.words_again_for_face(31)
+  tree.frame(300.0, 420.0, now=48.0)
+  let face31_faults = faults.length() - words_faults - face0_faults
+
+  plain.set(1)
+  tree.frame(300.0, 420.0, now=64.0)
+  let plain_faults = faults.length() - words_faults - face0_faults - face31_faults
+
+  signals::set_on_fanout(None)
+  signals::set_fanout_limit(0)
+  tree.dispose()
+
+  debug_assert(words_seen[0] == 1 && words_seen[79] == 1, "words_redone readers did not update: \{words_seen[0]}, \{words_seen[79]}")
+  debug_assert(face0_seen[0] == 1 && face0_seen[79] == 1, "face_redone[0] readers did not update: \{face0_seen[0]}, \{face0_seen[79]}")
+  debug_assert(face31_seen[0] == 1 && face31_seen[79] == 1, "face_redone[31] readers did not update: \{face31_seen[0]}, \{face31_seen[79]}")
+  debug_assert(words_faults == 0, "expected 0 fan-out faults for words_redone, got \{words_faults}")
+  debug_assert(face0_faults == 0, "expected 0 fan-out faults for face_redone[0], got \{face0_faults}")
+  debug_assert(face31_faults == 0, "expected 0 fan-out faults for face_redone[31], got \{face31_faults}")
+  debug_assert(plain_faults > 0, "expected plain signal with 80 readers to trigger fan-out fault")
+}

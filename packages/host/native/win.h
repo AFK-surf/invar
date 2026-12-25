@@ -68,6 +68,10 @@ extern mb_callbacks mb_cb;
 // The app asked about a key of window `wid`'s (@hostapi.set_window_key), that window in place meanwhile: a web view tells
 // its keys between frames and input, whichever window is in place. Nonzero where the app took it.
 int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods);
+// Pairs a key taken by mb_host_window_key (for example from a web view accelerator) with its key-up so
+// MB_OUTSIDE_KEY_UP fires once whether focus stayed on the page or moved back to the canvas.
+void mb_host_window_key_record(int32_t wid, uint16_t vk, int32_t code);
+int32_t mb_host_window_key_up(int32_t wid, uint16_t vk, int32_t mods);
 // The app asked of a window a browser's page asks for (mb_browser_popup_fn).
 int32_t mb_host_browser_popup(int32_t opener, int32_t child, const char *json);
 // (with it in `mods`: a key nothing took, asked of last of all, @ui.set_window_key_left_handler)

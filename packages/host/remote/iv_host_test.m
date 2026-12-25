@@ -192,6 +192,7 @@ static void test_input(void) {
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
   hostWin.releasedWhenClosed = NO;
+  hostWin.opaque = NO;
   NSView *winContent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 80)];
   hostWin.contentView = winContent;
   hostWin.ignoresMouseEvents = NO;

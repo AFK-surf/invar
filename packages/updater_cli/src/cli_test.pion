@@ -716,6 +716,50 @@ test "apply-mac happy path with --skip-bundle-check" {
   let _ = updater_sys::rm_rf(root)
 }
 
+/// macOS stops a marked app with a question to the person and tells the updater nothing: a mark that stays is found
+/// before the app is told to end, and the build is not called bad.
+test "apply-mac does not put in place a build whose quarantine mark stays" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-marked")
+  let state_dir = join_path(root, "state")
+  let target_app = join_path(root, "Sample.app")
+  let staged_app = join_path(root, "Staged.app")
+  let accept = join_path(root, "accepted")
+  let kept = join_path(staged_app, "ver.txt")
+  let _ = updater_sys::mkdir_p(state_dir)
+  let _ = updater_sys::mkdir_p(target_app)
+  let _ = updater_sys::mkdir_p(staged_app)
+  let _ = updater_sys::write_text_atomic(join_path(target_app, "ver.txt"), "500")
+  let _ = updater_sys::write_text_atomic(kept, "501")
+  let sh = fn(cmd : String) { updater_sys::spawn_wait("/bin/sh", ["/bin/sh", "-c", cmd], root, 5000L).unwrap_or(1) }
+  debug_assert(sh("xattr -w com.apple.quarantine '0081;00000000;Test;' '" + kept + "' && chflags uchg '" + kept + "'") == 0, "a marked file, locked as the Finder locks one")
+
+  let args = [
+    "--target", target_app,
+    "--staged", staged_app,
+    "--state-dir", state_dir,
+    "--build", "501",
+    "--prev-build", "500",
+    "--reopen", "0",
+    "--skip-bundle-check",
+    "--accept-file", accept,
+  ]
+  debug_assert(EXIT_QUARANTINE_LEFT == 3 && cmd_apply_mac(args) == 3, "refused, with the status that says why")
+  debug_assert(updater_sys::read_file_text(join_path(state_dir, "updater.log")).unwrap_or("").contains("quarantine mark left"), "said in the log")
+  debug_assert(!updater_sys::exists(accept), "the app is not told to end")
+  debug_assert(updater_sys::read_file_text(join_path(target_app, "ver.txt")).unwrap_or("") == "500", "the target is as it was")
+  debug_assert(!updater_sys::read_file_text(join_path(state_dir, "state.json")).unwrap_or("").contains("501"), "nothing is held against the build")
+
+  debug_assert(sh("chflags nouchg '" + kept + "' && chmod 444 '" + kept + "'") == 0, "unlocked, and read-only")
+  debug_assert(cmd_apply_mac(args) == 0, "the same build is put in place once its mark can be taken off")
+  let put = join_path(target_app, "ver.txt")
+  debug_assert(updater_sys::read_file_text(put).unwrap_or("") == "501", "the target is the new build")
+  debug_assert(sh("! xattr -p com.apple.quarantine '" + put + "' 2>/dev/null") == 0, "put in place without its mark")
+  let _ = updater_sys::rm_rf(root)
+}
+
 /// The `*.app` directories under `dir` (relative paths, not descending into them).
 fn app_bundles_under(dir : String) -> Array[String] {
   let out : Array[String] = []

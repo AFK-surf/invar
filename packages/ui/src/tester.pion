@@ -265,6 +265,7 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   window_outside_said.clear()
   before_frame_depth.v = 0
   before_frame_wid.v = -1
+  worker_drained_seq.store(0)
   // (the run before's windows beside its first let go of, its first window's state in place: window_slots.pion)
   windows_reset()
   // (the host's settings the run before read, read by nothing: this run asks the host only what it reads: host_said.pion)
@@ -1033,6 +1034,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     scroll_shifts_log: [],
     wake_count: 0,
     seen_wake_seq: hostapi::wake_count(),
+    seen_ext_wake_seq: hostapi::external_wake_count(),
     opened_urls: [],
     open_view_ids: [],
     open_stream_ids: [],
@@ -2093,7 +2095,9 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   }
   let check = self.before_drive
   self.before_drive = None
+  hostapi::render_wake_enter()
   on_frame(self.w, self.h, self.fake.scale, if shown > at { shown } else { at }, before_drive=check)
+  hostapi::render_wake_leave()
   perf_budget_host_rf_probe.v = saved_rf_probe
   self.unasked_after(unasked, at)
   // (a bench's measured frame ends here: what follows is the Tester's own checks of it, which a device runs not)

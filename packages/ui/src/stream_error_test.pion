@@ -139,3 +139,40 @@ test "routed stream waits for decoded new-size frame before re-arming direct vid
   s.close()
   t.dispose()
 }
+
+test "external layered stream uses kind-4 native view and takes same-size frames quietly" {
+  let cell : signals::Ref[Option[Stream]] = signals::ref_new(None)
+  let t = Tester::new(
+    fn(c) {
+      match cell.v {
+        Some(s) => c.stream(s, w=Size::Px(320.0), h=Size::Px(180.0), layer=true) |> ignore
+        None => ()
+      }
+    },
+    h264=true,
+  )
+  t.set_stream_layers(true)
+  let shown_ts : Array[Double] = []
+  let s = Stream::new(
+    shown=fn(ts) { shown_ts.push(ts) },
+    broken=fn() { () },
+    layer=true,
+    quiet=Some(fn(_) { true }),
+  )
+  cell.v = Some(s)
+  let sid = s.open_external()
+  debug_assert(sid > 0, "external stream should open with positive id")
+  t.stream_shows(sid, 1.0, 640, 360)
+  t.draw()
+  debug_assert(s.shows_itself(), "external layered stream should show itself on its kind-4 view after first frame")
+  debug_assert(shown_ts == [1.0], "first frame should report shown(1.0)")
+  // Subsequent same-size frame arrives between frames via outside_streamed: taken quietly, no UI frame requested.
+  t.fake.stream_said.set(sid, ["f 2 640 360"])
+  t.fake.wants = false
+  streams_said(sid)
+  debug_assert(!t.fake.wants, "same-size external frame on layer must not request a UI repaint")
+  debug_assert(shown_ts == [1.0, 2.0], "quiet frame should report shown(2.0)")
+  debug_assert(s.shown_at() == Some(2.0), "stream shown_at should advance to 2.0")
+  s.close()
+  t.dispose()
+}

@@ -72,6 +72,22 @@ int32_t up_exe_in_use(const char *exe_path, const char *env_prefix);
 // Read entire file into heap buffer (caller frees via up_free). Returns NULL on error.
 char *up_read_file(const char *path, int64_t *out_len);
 
+// Read up to `max_bytes` from the start of `path`, or up to `len` bytes starting at `offset`.
+// Returns a heap buffer (caller frees via up_free) with actual byte count in `*out_len`.
+// An `offset` past EOF returns an empty non-NULL buffer (`*out_len == 0`).
+// Returns NULL on invalid arguments, open failure, or I/O error.
+char *up_read_file_prefix(const char *path, int64_t max_bytes, int64_t *out_len);
+char *up_read_file_range(const char *path, int64_t offset, int64_t len, int64_t *out_len);
+
+// Streaming file writer handle (returns handle > 0 on success, -1 on failure).
+int64_t up_file_write_open(const char *path, int32_t exec_mode);
+int32_t up_file_write_chunk(int64_t handle, const char *data, int64_t len);
+int32_t up_file_write_close(int64_t handle);
+
+// Create a symbolic link at `link_path` pointing to `target`.
+// Returns 0 on success, -1 on failure (always -1 on Windows).
+int32_t up_symlink(const char *target, const char *link_path);
+
 // Write data durably via sibling tmp file + fsync/FlushFileBuffers + atomic rename + dir fsync.
 // A target open elsewhere is replaced all the same, its readers going on with the old one; on Windows only where they
 // share it for deleting: `retry_ms` > 0 has the rename retried that long while one (a scanner) does not. 0: tried once.
@@ -84,6 +100,9 @@ char *up_file_sha256(const char *path, int64_t *out_len);
 // List immediate subdirectory names matching decimal build numbers (NUL-separated).
 char *up_list_dir(const char *dir_path, int64_t *out_len);
 
+// List all direct child entry names under `dir_path` except "." and ".." (NUL-separated, caller frees via up_free).
+char *up_list_entries(const char *dir_path, int64_t *out_len);
+
 // Persistent rotating updater log (max ~1 MiB, rotates to .1).
 int32_t up_log_append(const char *log_path, const char *line, int64_t len);
 
@@ -91,6 +110,25 @@ int32_t up_log_append(const char *log_path, const char *line, int64_t len);
 
 // Returns 1 if pid is alive, 0 if gone, -1 on permission/error.
 int32_t up_pid_alive(int64_t pid);
+
+// Resolve the executable image path for `pid` (> 0). Caller frees via up_free.
+// Returns NULL on failure or when `pid <= 0`.
+// On Linux, a trailing " (deleted)" suffix from /proc/<pid>/exe is stripped.
+// On macOS, proc_pidpath may return NULL once the executable image has been unlinked.
+char *up_pid_exe_path(int64_t pid, int64_t *out_len);
+
+// Send SIGUSR2 to `pid` (> 0). Returns 0 on success, -1 on failure (always -1 on Windows or when `pid <= 0`).
+int32_t up_signal_usr2(int64_t pid);
+
+// Write `len` bytes to a Windows named pipe (`\\.\pipe\...`), waiting up to `timeout_ms` if busy.
+// Returns 0 on success, -1 on failure with a diagnostic message in `err_buf` (always -1 off Windows).
+int32_t up_win_named_pipe_write(
+    const char *pipe_name,
+    const char *data,
+    int64_t len,
+    int64_t timeout_ms,
+    char *err_buf,
+    int64_t err_cap);
 
 // Waits up to timeout_ms for pid to exit. Returns 1 if exited, 0 if timed out.
 int32_t up_wait_pid_gone(int64_t pid, int64_t timeout_ms);
@@ -143,7 +181,9 @@ int32_t up_same_volume(const char *path_a, const char *path_b);
 // Returns 0 on success, negative errno on failure (e.g. -EXDEV if cross-volume).
 int32_t up_atomic_swap(const char *path_a, const char *path_b, char *err_buf, int64_t err_cap);
 
-// Recursively remove com.apple.quarantine xattr on macOS (no-op returning 0 elsewhere).
+// Recursively remove com.apple.quarantine xattr on macOS (no-op returning 0 elsewhere). 0 only where every file was seen
+// without the mark afterwards; else the first failure (-errno). macOS asks the person before it opens a marked app and
+// tells the caller nothing, so an app this fails for must not be put in place.
 int32_t up_strip_quarantine(const char *path);
 
 // Resolve macOS AppTranslocation original path (returns copy of input path if not translocated / non-macOS).
@@ -168,6 +208,8 @@ int32_t up_mac_verify_bundle(
 // (<env_prefix>_NONCE, <env_prefix>_BUILD, <env_prefix>_STATE_DIR), as the app's one run
 // (createsNewApplicationInstance = NO: an instance already running in `app_path` is activated and
 // its PID returned, without the environment; another copy of the same app elsewhere is not one).
+// A process of the app that ended is first waited for to leave LaunchServices' list (up to 2 s), and a failure is told
+// to the caller alone, never to the person in a dialog.
 // Returns:
 //   > 0 : launched process PID (checked in cleanly)
 //     0 : launch issued, completion callback still pending past timeout_ms (caller should keep

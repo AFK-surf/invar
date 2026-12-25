@@ -357,6 +357,28 @@ check("a parent changing meaning and place at once moves its children with it", 
   assert.equal(viewportTop(elOf(3)), "227");
 });
 
+check("a value is read out: of a role with a range as aria-valuetext, of any other in aria-description", () => {
+  const button = { label: "Mailbox", actions: "a" };
+  const said = () => [elOf(1).getAttribute("aria-label"), elOf(1).getAttribute("aria-description"), elOf(1).getAttribute("aria-valuetext")];
+  const draw = (extra) => send(tree(true, [
+    node(0, "Region", { kids: [1, 2] }),
+    node(1, "Button", { ...button, ...extra }),
+    node(2, "Slider", { label: "Volume", value: "40%", description: "Left and right to change", actions: "id" }),
+  ]));
+  draw({ value: "2 unread", description: "Opens the list" });
+  assert.deepEqual(said(), ["Mailbox", "2 unread, Opens the list", null]);
+  draw({ value: "3 unread", description: "Opens the list" });
+  assert.deepEqual(said(), ["Mailbox", "3 unread, Opens the list", null], "a new value is told");
+  draw({ value: "3 unread" });
+  assert.deepEqual(said(), ["Mailbox", "3 unread", null]);
+  draw({ label: "", value: "3 unread" });
+  assert.deepEqual(said(), ["3 unread", null, null], "a value that is the name already is not said twice");
+  draw({});
+  assert.deepEqual(said(), ["Mailbox", null, null]);
+  assert.equal(elOf(2).getAttribute("aria-valuetext"), "40%");
+  assert.equal(elOf(2).getAttribute("aria-description"), "Left and right to change");
+});
+
 check("Link activates on Enter only (not Space), and non-empty labels expose aria-description", () => {
   send(tree(true, [
     node(0, "Region", { kids: [1, 2, 3] }),

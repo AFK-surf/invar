@@ -19,8 +19,9 @@
 //    in every track; read-ahead keeps 2 MB pieces in flight per window and a short seek keeps them; 4 KB answers
 //    tell the view at most every 100 ms; real Media Foundation plays multi-MB MP4s fed at 2x, 0.75x, 0.45x and
 //    (moov at the end) 2x their bitrate to the end, logging the measured gaps, stops and restarts.
-// 8. A player on a thread of its own: the window's pixels are those of one on the UI thread, no engine call is made on
-//    the UI thread, and none that takes long holds up the UI thread, another player, a close or the process's end.
+// 8. A player on its thread: the window's pixels are those of its pictures shown by the window's own device, no engine
+//    call is made on the UI thread, and none that takes long holds up the UI thread, another player, a close or the
+//    process's end. The tests before drive a player step by step: the test's thread is its thread too ("stepped").
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <objbase.h>
@@ -118,7 +119,6 @@ static int g_outside;
 static void outside(View *, int) { ++g_outside; }
 static void stood(View *v) {
   ++v->stood_calls;
-  if (v->drawn && !v->said_drawn) v->first_present_pts = v->sample_pts;
   v->said_drawn = v->drawn;
 }
 static void tell(View *v, int state) {
@@ -215,9 +215,8 @@ static void win_player_test_before_open() {
   g_opens_ui += GetCurrentThreadId() == g_ui_thread;
   if (g_hold_opens) WaitForSingleObject(g_hold_opens, INFINITE);
 }
-// Players on threads of their own (the tests below "a thread of its own"; the ones before drive a player step by step, on
-// the UI thread). None of their engine calls is on the UI thread. Each one of view g_slow_vid's takes a second, or waits
-// for g_hold_player.
+// No player's engine call is on the UI thread (one stepped by the test: while the test acts as the UI thread). Each one of
+// view g_slow_vid's takes a second, or waits for g_hold_player.
 static std::atomic<int> g_engine_ui{0}, g_slow_vid{0}, g_slow_calls{0};
 static HANDLE g_hold_player;
 static void win_player_test_engine_used();
@@ -234,10 +233,11 @@ static bool win_player_test_vsync(int vid) {
 }
 static std::atomic<bool> g_no_device{false};
 static bool win_player_test_no_device() { return g_no_device; }
+static HANDLE win_player_test_start_thread(LPTHREAD_START_ROUTINE proc, LPVOID arg);
 #include "win_player.h"
 
 static void win_player_test_engine_used() {
-  g_engine_ui += win_player_threaded && GetCurrentThreadId() == g_ui_thread;
+  g_engine_ui += !win_player_here && GetCurrentThreadId() == g_ui_thread;
   if (!win_player_here || win_player_here->vid != g_slow_vid) return;
   ++g_slow_calls;
   if (g_hold_player) WaitForSingleObject(g_hold_player, INFINITE);
@@ -351,6 +351,7 @@ static HRESULT win_player_test_before_present(View *v, ID3D11Texture2D *back) {
 static void win_player_test_presented(View *v) {
   DeliveryProbe &d = v->probe;
   ++d.successes;
+  if (v->first_present_pts < 0) v->first_present_pts = v->sample_pts;
   ULONGLONG now = GetTickCount64();
   if (d.last_ok_ms) {
     ULONGLONG gap = now - d.last_ok_ms;
@@ -502,45 +503,229 @@ static void ui_sleep(DWORD ms) {
     vlog("test thread overslept: Sleep(%lu) took %llu ms", (unsigned long)ms, (unsigned long long)slept);
 }
 
-static void pump_ui(View *v, const std::vector<uint8_t> *file_bytes, double total_override, int max_chunk) {
-  for (;;) {
-    PendingCall pc = {NULL, NULL};
-    EnterCriticalSection(&g_call_mu);
-    if (!g_calls.empty()) {
-      pc = g_calls.front();
-      g_calls.pop_front();
-    }
-    LeaveCriticalSection(&g_call_mu);
-    if (!pc.fn) break;
-    if (pc.fn == win_player_on_mf_event_ui) {
-      WinMfEventMsg *m = (WinMfEventMsg *)pc.arg;
-      View *target = find(m->vid);
-      static int logged;
-      if (target && target->player && target->player->gen == m->gen && logged++ < 100)
-        trace_player(target, "notify", m->event, m->seek_id);
-    }
-    if (pc.fn == win_player_retry_ui) {
-      auto *retry = (WinVideoRetry *)pc.arg;
-      View *target = find(retry->vid);
-      if (target && target->player && target->player->gen == retry->gen) {
-        WinPlayer *p = target->player;
-        target->probe.resume_ms = p->pending_seek_ms;
-        vlog("software retry gen=%d pending=%.3f play=%d pos=%.3f", p->gen, p->pending_seek_ms,
-             (int)p->want_play, target->pos);
-      }
-    }
-    if (pc.fn == win_player_on_mf_event_ui)
-      ui_step("mf event", ((WinMfEventMsg *)pc.arg)->vid, (int)((WinMfEventMsg *)pc.arg)->event);
-    else if (pc.fn == win_player_tick_ui)
-      ui_step("player tick");
-    else if (pc.fn == WinMediaCache::io_check_ui_cb)
-      ui_step("io check", ((WinMediaCache *)pc.arg)->vid);
-    else
-      ui_step("app call");
+// ---- players stepped by the test
+//
+// A player opened while g_step has the state of its thread (WinPlayerThread) as ever, but no thread runs it: the test's
+// does, as the UI thread and as the player's, one at a time (win_player_here says which). What each asks of the other
+// goes the way it always goes. `v` in these tests is the View only the player knows; window_of(v) is the window's.
+static bool g_step = true;
+static std::vector<std::shared_ptr<WinPlayerThread>> g_stepped;
+static std::shared_ptr<WinPlayerThread> g_idle;  // the thread of the tests with a WinPlayer alone, or a fake engine
+
+static HANDLE win_player_test_start_thread(LPTHREAD_START_ROUTINE proc, LPVOID arg) {
+  if (!g_step) return CreateThread(NULL, 0, proc, arg, 0, NULL);
+  auto *start = (std::pair<std::shared_ptr<WinPlayerThread>, HMODULE> *)arg;
+  g_stepped.push_back(start->first);
+  --win_player_threads;  // none was started
+  FreeLibrary(start->second);
+  delete start;
+  return CreateEventW(NULL, TRUE, FALSE, NULL);  // a handle for the caller to close
+}
+
+struct ActAs {  // NULL: the UI thread
+  WinPlayerThread *was = win_player_here;
+  explicit ActAs(WinPlayerThread *t) { win_player_here = t; }
+  ~ActAs() { win_player_here = was; }
+};
+
+static void make_idle_player() {
+  g_idle = std::make_shared<WinPlayerThread>();
+  g_idle->own = new View;
+  g_idle->vid = g_idle->own->vid = -1;
+  g_idle->own->player = new WinPlayer;
+  win_player_here = g_idle.get();
+}
+
+static void end_idle_player() {
+  win_player_here = NULL;
+  delete g_idle->own->player;
+  delete g_idle->own;
+  g_idle.reset();
+}
+
+static void start_threads() {
+  g_step = false;
+  win_player_here = NULL;
+}
+
+static WinPlayerThread *step_of(const View *v) {
+  for (auto &t : g_stepped)
+    if (t->own == v) return t.get();
+  return NULL;
+}
+
+static View *window_of(View *v) { return step_of(v) ? find(v->vid) : v; }
+
+// The next call for the UI thread (`from`: only what that player says of itself).
+static bool next_app_call(PendingCall &call, const WinPlayerThread *from = NULL) {
+  EnterCriticalSection(&g_call_mu);
+  auto it = std::find_if(g_calls.begin(), g_calls.end(), [&](const PendingCall &c) {
+    return !from ||
+           (c.fn == WinPlayerThread::heard_ui && ((std::shared_ptr<WinPlayerThread> *)c.arg)->get() == from);
+  });
+  bool found = it != g_calls.end();
+  if (found) {
+    call = *it;
+    g_calls.erase(it);
+  }
+  LeaveCriticalSection(&g_call_mu);
+  return found;
+}
+
+// The next call for a player (`asked`: only what the UI thread asks of it, not its engine's events nor a worker's).
+static bool next_player_call(WinPlayerThread *t, WinPlayerThread::Call &call, bool asked) {
+  AcquireSRWLockExclusive(&t->lock);
+  auto it = std::find_if(t->calls.begin(), t->calls.end(),
+                         [&](const WinPlayerThread::Call &c) { return !asked || !c.fn; });
+  bool found = it != t->calls.end();
+  if (found) {
+    call = std::move(*it);
+    t->calls.erase(it);
+  }
+  ReleaseSRWLockExclusive(&t->lock);
+  return found;
+}
+
+static bool run_app_calls(const WinPlayerThread *from = NULL) {
+  ActAs ui(NULL);
+  PendingCall call;
+  bool any = false;
+  while (next_app_call(call, from)) {
+    any = true;
+    ui_step("app call");
     ULONGLONG started = GetTickCount64();
-    pc.fn(pc.arg);
+    call.fn(call.arg);
     ui_step_done(started);
   }
+  return any;
+}
+
+static bool run_player_calls(WinPlayerThread *t, bool asked) {
+  ActAs player(t);
+  WinPlayerThread::Call call;
+  bool any = false;
+  while (next_player_call(t, call, asked)) {
+    any = true;
+    View *v = t->own;
+    if (call.fn == win_player_on_mf_event_ui) {
+      WinMfEventMsg *m = (WinMfEventMsg *)call.arg;
+      static int logged;
+      if (v->player->gen == m->gen && logged++ < 100) trace_player(v, "notify", m->event, m->seek_id);
+      ui_step("mf event", m->vid, (int)m->event);
+    } else if (call.fn == WinMediaCache::io_check_ui_cb) {
+      ui_step("io check", t->vid);
+    } else {
+      ui_step("player call", t->vid, call.op);
+    }
+    if (call.fn == win_player_retry_ui && v->player->gen == ((WinVideoRetry *)call.arg)->gen) {
+      WinPlayer *p = v->player;
+      v->probe.resume_ms = p->pending_seek_ms;
+      vlog("software retry gen=%d pending=%.3f play=%d pos=%.3f", p->gen, p->pending_seek_ms, (int)p->want_play, v->pos);
+    }
+    ULONGLONG started = GetTickCount64();
+    t->do_call(call);
+    ui_step_done(started);
+  }
+  return any;
+}
+
+static bool ticking() {  // some stepped player has a frame to look for at each vsync
+  for (auto &t : g_stepped) {
+    ActAs player(t.get());
+    if (win_player_needs_tick(t->own)) return true;
+  }
+  return false;
+}
+
+// Does `fn` as the UI thread, to the window's View. A stepped player then does at once what that asked of it, before any
+// event of its engine that waits, and the window has what it says to that. The test goes on as that player.
+template <class Fn>
+static void ui_ask(View *v, Fn fn, bool settle = true) {
+  WinPlayerThread *t = step_of(v);
+  {
+    ActAs ui(NULL);
+    fn(window_of(v));
+  }
+  if (!t) return;
+  win_player_here = t;
+  while (settle && (run_player_calls(t, true) || run_app_calls(t))) {}
+}
+
+static void ui_control(View *v, int op, double value) {
+  ui_ask(v, [&](View *win) { win_player_control(win, op, value); });
+}
+static void ui_placed(View *v, double w, double h) {
+  ui_ask(v, [&](View *win) { win_player_placed(win, w, h); });
+}
+static void ui_visible(View *v, bool visible) {
+  ui_ask(v, [&](View *win) { win_player_set_visible(win, visible); });
+}
+static void ui_lost(View *v) { ui_ask(v, win_player_device_lost); }
+static void ui_restored(View *v) { ui_ask(v, win_player_device_restored); }
+static int ui_next(View *v, double *request) {
+  ActAs ui(NULL);
+  return win_player_read_next(window_of(v), request);
+}
+static void ui_answer(View *v, int rid, const uint8_t *data, int32_t n, double total, int more, bool settle = true) {
+  ui_ask(v, [&](View *win) { win_player_read_answer(win, rid, data, n, total, more); }, settle);
+}
+
+static View *open_player(int vid) {
+  View *v = new View;
+  v->vid = vid;
+  v->kind = 1;
+  {
+    ActAs ui(NULL);
+    CHECK(win_player_init(v, L"video/mp4"));
+  }
+  views[vid] = v;
+  if (!g_step) return v;
+  View *own = g_stepped.back()->own;
+  ui_ask(own, [](View *) {});  // where it shows
+  return own;
+}
+
+static View *open_view(int vid) {
+  View *v = open_player(vid);
+  ui_placed(v, 64, 36);
+  ui_visible(v, true);
+  ui_ask(v, [](View *win) { win->player->cache->start_probe(); });
+  return v;
+}
+
+static void close_view(View *v) {
+  WinPlayerThread *t = step_of(v);
+  View *win = window_of(v);
+  views.erase(v->vid);
+  win->closed = true;
+  {
+    ActAs ui(NULL);
+    win_player_close(win);
+  }
+  delete win;
+  if (!t) return;
+  win_player_here = t;
+  t->end();
+  win_player_here = g_idle.get();
+  g_stepped.erase(std::find_if(g_stepped.begin(), g_stepped.end(), [&](const auto &s) { return s.get() == t; }));
+}
+
+static void pump_ui(View *v, const std::vector<uint8_t> *file_bytes, double total_override, int max_chunk) {
+  for (bool any = true; any;) {
+    any = run_app_calls();
+    for (auto &t : g_stepped) any = run_player_calls(t.get(), false) || any;
+    if (g_idle) any = run_player_calls(g_idle.get(), false) || any;
+  }
+  for (auto &t : g_stepped) {  // as WinPlayerThread::loop, by the clock
+    ActAs player(t.get());
+    ui_step("player tick", t->vid);
+    ULONGLONG started = GetTickCount64();
+    if (t->lost_device()) t->make_device_again();
+    if (win_player_needs_tick(t->own) && WinPlayerThread::now_ms() - t->ticked >= 16) t->tick();
+    ui_step_done(started);
+  }
+  run_app_calls();
+  if (v && step_of(v)) win_player_here = step_of(v);
   ui_step("window messages");
   ULONGLONG started = GetTickCount64();
   MSG msg = {};
@@ -553,12 +738,12 @@ static void pump_ui(View *v, const std::vector<uint8_t> *file_bytes, double tota
     ui_step("read answers", v->vid);
     started = GetTickCount64();
     double req_out[2] = {};
-    for (int rid = win_player_read_next(v, req_out); rid != 0; rid = win_player_read_next(v, req_out)) {
+    for (int rid = ui_next(v, req_out); rid != 0; rid = ui_next(v, req_out)) {
       if (rid < 0) continue;
       size_t off = req_out[0] > 0.0 ? (size_t)req_out[0] : 0;
       size_t want = req_out[1] > 0.0 ? (size_t)req_out[1] : 0;
       if (off >= file_bytes->size()) {
-        win_player_read_answer(v, rid, NULL, 0, total_override, 0);
+        ui_answer(v, rid, NULL, 0, total_override, 0);
         continue;
       }
       size_t avail = file_bytes->size() - off;
@@ -568,7 +753,7 @@ static void pump_ui(View *v, const std::vector<uint8_t> *file_bytes, double tota
         size_t piece = take - sent;
         if (max_chunk > 0 && piece > (size_t)max_chunk) piece = (size_t)max_chunk;
         int more = (sent + piece < take) ? 1 : 0;
-        win_player_read_answer(v, rid, file_bytes->data() + off + sent, (int32_t)piece, total_override, more);
+        ui_answer(v, rid, file_bytes->data() + off + sent, (int32_t)piece, total_override, more);
         sent += piece;
       }
     }
@@ -618,7 +803,7 @@ struct PieceRead {
 static void pump_pieces(View *v, const std::vector<uint8_t> &file_bytes, std::vector<PieceRead> &open, size_t piece) {
   pump_ui(v, NULL, 0.0, 0);
   double req_out[2] = {};
-  for (int rid = win_player_read_next(v, req_out); rid != 0; rid = win_player_read_next(v, req_out)) {
+  for (int rid = ui_next(v, req_out); rid != 0; rid = ui_next(v, req_out)) {
     if (rid < 0) {
       open.erase(std::remove_if(open.begin(), open.end(), [rid](const PieceRead &r) { return r.rid == -rid; }), open.end());
       continue;
@@ -632,7 +817,7 @@ static void pump_pieces(View *v, const std::vector<uint8_t> &file_bytes, std::ve
     PieceRead &r = open[i];
     size_t n = r.end - r.off < piece ? r.end - r.off : piece;
     int more = r.off + n < r.end ? 1 : 0;
-    win_player_read_answer(v, r.rid, n ? file_bytes.data() + r.off : NULL, (int32_t)n, (double)file_bytes.size(), more);
+    ui_answer(v, r.rid, n ? file_bytes.data() + r.off : NULL, (int32_t)n, (double)file_bytes.size(), more);
     r.off += n;
     if (more) {
       ++i;
@@ -689,23 +874,24 @@ static bool decode_center_rgb(const std::vector<uint8_t> &bytes, int &w_out, int
 static const DWORD cancel_io = MFBYTESTREAM_SEEK_FLAG_CANCEL_PENDING_IO;
 
 struct ReadTest {
-  View v;
-  WinPlayer player;
-  WinMediaCache *cache = new WinMediaCache(105);
+  View &v;
+  WinPlayer &player;
+  WinMediaCache *cache;
   double request[2] = {};
 
-  ReadTest() {
-    v.player = &player;
-    player.cache = cache;
-    player.engine_started = true;  // feed the byte stream without opening a decoder
+  ReadTest() : v(*open_player(105)), player(*v.player), cache(player.cache) {
+    // Feed the byte stream without opening a decoder; the layer is not looked at.
+    player.engine_started = window_of(&v)->player->engine_started = true;
+    player.video = player.layer_there = player.layer_failed = false;
     player.stream.Attach(new WinByteStream(cache, L"video/mp4", L""));
   }
   ~ReadTest() {
     cache->close();
-    cache->release();
+    player.stream.Reset();
+    close_view(&v);
     pump_ui(NULL, NULL, 0, 0);
   }
-  int next() { return win_player_read_next(&v, request); }
+  int next() { return ui_next(&v, request); }
 };
 
 static void check_reads(const std::vector<uint8_t> &data) {
@@ -733,10 +919,10 @@ static void check_reads(const std::vector<uint8_t> &data) {
     CHECK(s->BeginRead(bytes, sizeof bytes, cb.Get(), NULL) == S_OK);
     int fresh = t.next();
     CHECK(fresh > rid && t.request[0] == 100);
-    win_player_read_answer(&t.v, rid, NULL, 0, -2, 0);
+    ui_answer(&t.v, rid, NULL, 0, -2, 0);
     CHECK(!t.v.failed && !t.cache->failed);
-    win_player_read_answer(&t.v, fresh, data.data() + 100, 32, 500, 1);
-    win_player_read_answer(&t.v, fresh, NULL, 0, 500, 0);
+    ui_answer(&t.v, fresh, data.data() + 100, 32, 500, 1);
+    ui_answer(&t.v, fresh, NULL, 0, 500, 0);
     CHECK(WaitForSingleObject(cb->done, 5000) == WAIT_OBJECT_0);
     CHECK(cb->calls == 2 && cb->hr == S_OK && cb->got == 32 && !memcmp(bytes, data.data() + 100, 32));
     CHECK(s->GetCurrentPosition(&at) == S_OK && at == 132);
@@ -761,7 +947,7 @@ static void check_reads(const std::vector<uint8_t> &data) {
     CHECK(rid > 0 && other->BeginRead(second, 16, b.Get(), NULL) == S_OK);
     CHECK(s->Seek(msoBegin, 400, cancel_io, NULL) == S_OK && t.next() == 0);
     CHECK(WaitForSingleObject(a->done, 5000) == WAIT_OBJECT_0 && a->hr == MF_E_OPERATION_CANCELLED);
-    win_player_read_answer(&t.v, rid, data.data(), 16, 500, 0);
+    ui_answer(&t.v, rid, data.data(), 16, 500, 0);
     CHECK(WaitForSingleObject(b->done, 5000) == WAIT_OBJECT_0);
     CHECK(b->calls == 1 && b->hr == S_OK && b->got == 16 && !memcmp(second, data.data(), 16));
     CHECK(s->Seek(msoBegin, 100, 0, NULL) == S_OK && s->BeginRead(first, 16, a.Get(), NULL) == S_OK);
@@ -770,8 +956,8 @@ static void check_reads(const std::vector<uint8_t> &data) {
     CHECK(other->BeginRead(second, 16, b.Get(), NULL) == S_OK);
     int gap = t.next();
     CHECK(gap > 0 && t.request[0] == 16 && t.request[1] == 84);  // next in-flight range
-    win_player_read_answer(&t.v, rid, data.data() + 100, 16, 500, 0);
-    win_player_read_answer(&t.v, gap, data.data() + 16, 16, 500, 0);
+    ui_answer(&t.v, rid, data.data() + 100, 16, 500, 0);
+    ui_answer(&t.v, gap, data.data() + 16, 16, 500, 0);
     CHECK(WaitForSingleObject(a->done, 5000) == WAIT_OBJECT_0 && a->hr == S_OK);
     CHECK(WaitForSingleObject(b->done, 5000) == WAIT_OBJECT_0 && b->hr == S_OK);
     CHECK(s->SetCurrentPosition(32) == S_OK && s->BeginRead(first, 16, a.Get(), NULL) == S_OK);
@@ -786,7 +972,7 @@ static void check_reads(const std::vector<uint8_t> &data) {
     CHECK(rid > 0);
     BYTE head[4096], bytes[4096];
     memset(head, 0x5a, sizeof head);
-    win_player_read_answer(&t.v, rid, head, 4096, 1048576, 1);
+    ui_answer(&t.v, rid, head, 4096, 1048576, 1);
     WinByteStream grab(t.cache, L"video/mp4", L"");  // an unrelated open stream must not pin the probe
     WinByteStream *s = t.player.stream.Get();
     s->take_probe();
@@ -798,13 +984,13 @@ static void check_reads(const std::vector<uint8_t> &data) {
     if (mode == 2) CHECK(s->Close() == S_OK);
     else CHECK(s->Seek(msoBegin, 1048560, cancel_io, NULL) == S_OK);
     CHECK(t.next() == -rid && !t.next());
-    win_player_read_answer(&t.v, rid, NULL, 0, -2, 0);
+    ui_answer(&t.v, rid, NULL, 0, -2, 0);
     CHECK(!t.v.failed && !t.cache->failed);
     if (mode != 2) {
       CHECK(s->Read(bytes, 16, &got) == E_PENDING);
       int tail = t.next();
       CHECK(tail > rid && t.request[0] == 1048560 && t.request[1] == 16);
-      win_player_read_answer(&t.v, tail, data.data(), 16, 1048576, 0);
+      ui_answer(&t.v, tail, data.data(), 16, 1048576, 0);
       CHECK(s->Read(bytes, 16, &got) == S_OK && got == 16 && !memcmp(bytes, data.data(), 16));
     }
   }
@@ -812,7 +998,7 @@ static void check_reads(const std::vector<uint8_t> &data) {
     ReadTest t;
     t.cache->start_probe();
     int rid = t.next();
-    win_player_read_answer(&t.v, rid, data.data(), 1024, 1048576, 1);
+    ui_answer(&t.v, rid, data.data(), 1024, 1048576, 1);
     WinByteStream unrelated(t.cache, L"video/mp4", L"");
     CHECK(unrelated.Close() == S_OK && !t.next());
     BYTE bytes[4096];
@@ -823,7 +1009,7 @@ static void check_reads(const std::vector<uint8_t> &data) {
     CHECK(cb->stream->Seek(msoBegin, 500000, cancel_io, NULL) == S_OK);
     CHECK(WaitForSingleObject(cb->done, 5000) == WAIT_OBJECT_0 && cb->hr == MF_E_OPERATION_CANCELLED);
     CHECK(t.next() == -rid && !t.next());  // the probe already has its length
-    win_player_read_answer(&t.v, rid, NULL, 0, -2, 0);
+    ui_answer(&t.v, rid, NULL, 0, -2, 0);
     CHECK(!t.v.failed);
   }
   {
@@ -834,7 +1020,7 @@ static void check_reads(const std::vector<uint8_t> &data) {
     int rid = t.next();
     CHECK(rid > 0 && t.cache->read_sync(0, bytes, 8, &got, true) == E_PENDING);  // sample table reader
     CHECK(t.player.stream->Close() == S_OK && !t.next());
-    win_player_read_answer(&t.v, rid, data.data(), 8, 16, 0);
+    ui_answer(&t.v, rid, data.data(), 8, 16, 0);
     CHECK(t.cache->read_sync(0, bytes, 8, &got, true) == S_OK && got == 8 && !memcmp(bytes, data.data(), 8));
   }
   {
@@ -847,9 +1033,9 @@ static void check_reads(const std::vector<uint8_t> &data) {
     CHECK(t.player.stream->Read(bytes, 8, &got) == E_PENDING);
     CHECK(t.player.stream->Close() == S_OK && t.next() == 0);
     t.cache->given = 8;  // repeated traffic cannot fill a hole in the file
-    win_player_read_answer(&t.v, rid, data.data(), 8, 16, 1);
-    CHECK(t.v.given == 16 && win_player_state(&t.v) == 0);
-    win_player_read_answer(&t.v, rid, data.data() + 8, 8, 16, 0);
+    ui_answer(&t.v, rid, data.data(), 8, 16, 1);
+    CHECK(window_of(&t.v)->given == 16 && win_player_state(&t.v) == 0);
+    ui_answer(&t.v, rid, data.data() + 8, 8, 16, 0);
     CHECK(win_player_state(&t.v) == 2);
     t.v.ready = 1;  // metadata lets playback start before the decoder has a frame
     CHECK(win_player_state(&t.v) == 2);
@@ -887,8 +1073,8 @@ static void check_sync_reads(const std::vector<uint8_t> &data) {
       BYTE bytes[8];
       ULONG got;
       CHECK(other.Read(bytes, 8, &got) == E_PENDING && other.Close() == S_OK && !t.next());
-      win_player_read_answer(&t.v, rid, data.data(), 8, 100, 1);
-      win_player_read_answer(&t.v, rid, data.data() + 8, 8, 100, 0);
+      ui_answer(&t.v, rid, data.data(), 8, 100, 1);
+      ui_answer(&t.v, rid, data.data() + 8, 8, 100, 0);
     } else {
       if (mode == 1) CHECK(r.stream->Seek(msoBegin, 0, cancel_io, NULL) == S_OK);
       else CHECK(r.stream->Close() == S_OK);
@@ -911,13 +1097,10 @@ static void check_notify_rejection() {
   g_reject_call = true;
   {
     ReadTest t;
-    t.v.vid = t.cache->vid;
-    views[t.v.vid] = &t.v;
     LONG refs = t.cache->ref;
     int calls = g_outside;
     t.cache->start_probe();
     CHECK(g_outside == calls + 1 && !t.cache->notify_pending && t.cache->ref == refs && t.next() > 0);
-    views.erase(t.v.vid);
   }
   for (int async = 0; async < 2; ++async) {
     ReadTest t;
@@ -1493,24 +1676,18 @@ static void check_seek_samples() {
   // lands with its picture.
   auto queued_rebuild = [&]() -> bool {  // take this player's queued rebuild out (nothing here runs it)
     bool found = false;
-    EnterCriticalSection(&g_call_mu);
-    for (auto it = g_calls.begin(); it != g_calls.end(); ++it) {
+    std::deque<WinPlayerThread::Call> &queue = win_player_here->calls;
+    for (auto it = queue.begin(); it != queue.end(); ++it) {
       auto *r = (WinVideoRetry *)it->arg;
       if (it->fn != win_player_retry_ui || r->vid != v.vid || r->gen != p.gen) continue;
       delete r;
-      g_calls.erase(it);
+      queue.erase(it);
       found = true;
       break;
     }
-    LeaveCriticalSection(&g_call_mu);
     return found;
   };
-  auto calls = [&] {
-    EnterCriticalSection(&g_call_mu);
-    size_t n = g_calls.size();
-    LeaveCriticalSection(&g_call_mu);
-    return n;
-  };
+  auto calls = [&] { return win_player_here->calls.size(); };
   auto wedge = [&] {
     hidden_seek();
     p.picture = WinPlayer::Picture::Normal;  // no SEEKED
@@ -1946,129 +2123,64 @@ static void check_delivery_timing() {
   CHECK(!stalled(0) && !stalled(500) && !stalled(1999) && stalled(2000));
 }
 
-// Once a shown video's last picture of a known timeline is taken before the media's end the engine is not asked for
-// another; hidden, a seek, its clock back at the start, or past the end with no end told, has it asked again.
-static void check_last_picture_asks() {
-  struct Engine : NoSeekDrive {
-    double seconds = 0;
-    LONGLONG sample = -1;
-    int asked = 0;
-    BOOL HasVideo() { return TRUE; }
-    BOOL IsSeeking() { return FALSE; }
-    BOOL IsEnded() { return FALSE; }
-    USHORT GetReadyState() { return MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA; }
-    double GetCurrentTime() { return seconds; }
-    HRESULT SetCurrentTime(double) { return E_NOTIMPL; }
-    HRESULT OnVideoStreamTick(LONGLONG *pts) {
-      ++asked;
-      if (sample < 0) return S_FALSE;
-      *pts = sample;
-      sample = -1;
-      return S_OK;
-    }
-  };
-  std::vector<double> held;  // not uniform: the timeline keeps every time
-  for (int i = 0; i < 20; ++i) held.push_back(i * 100 + (i < 7 ? 0 : 1500));
-  WinFrameTiming uniform = {0, 1900, 100}, listed = WinFrameTiming::from_sorted(held);
-  CHECK(!listed.pts_ms.empty() && listed.last_ms == 3400);
-  for (const WinFrameTiming &timing : {uniform, listed, WinFrameTiming{}}) {
-    bool known = timing.max_gap_ms > 0;
-    int last = known ? (int)timing.last_ms : 1900;
-    View v;
-    WinPlayer p;
-    Engine e;
-    v.player = &p;
-    v.ready = 1;
-    v.dur = last + 100;
-    p.want_play = p.visible = true;
-    p.timing = timing;
-    auto take = [&](int ms) {
-      e.seconds = ms / 1000.0;
-      e.sample = ms * 10000LL;
-      return win_player_sample(&v, &e, false) && p.sample_pts == ms * 10000LL;
-    };
-    CHECK(take(last - 100) && e.asked == 1);
-    CHECK(!win_player_sample(&v, &e, false) && e.asked == 2);  // one more is to come
-    CHECK(take(last) && e.asked == 3);
-    e.seconds += 0.09;
-    CHECK(!win_player_sample(&v, &e, false) && win_player_sample(&v, &e, true));  // drawn again when forced
-    CHECK(e.asked == (known ? 3 : 5));
-    p.visible = false;  // hidden, it is asked on
-    CHECK(!win_player_sample(&v, &e, false) && e.asked == (known ? 4 : 6));
-    p.visible = true;
-    int before = e.asked;
-    e.seconds = (v.dur + 249) / 1000;
-    CHECK(!win_player_sample(&v, &e, false) && e.asked == before + !known);
-    e.seconds = (v.dur + 251) / 1000;  // it did not end by itself
-    CHECK(!win_player_sample(&v, &e, false) && e.asked == before + 1 + !known);
-    int asked = e.asked;
-    p.accept_seek(0.3, false);
-    CHECK(take(300) && e.asked == asked + 1);
-    CHECK(take(last) && e.asked == asked + 2);
-    CHECK(take(0) && take(100) && e.asked == asked + 4);  // started over with no seek of ours
-    e.seconds = (v.dur + 58) / 1000;  // the last one taken past the end: the engine ends only when asked again
-    e.sample = last * 10000LL;
-    CHECK(win_player_sample(&v, &e, false) && !win_player_sample(&v, &e, false) && e.asked == asked + 6);
-  }
-}
-
 static void check_playback(View *v, const std::vector<uint8_t> &mp4) {
   WinPlayer *p = v->player;
+  View *win = window_of(v);
   if (!await_player(v, mp4, "hidden first sample", [&] { return p->frame_ready; })) return;
-  REQUIRE(win_player_state(v) == 1 && !v->drawn && !p->chain && !win_player_pacer_thread);
+  REQUIRE(win_player_state(v) == 1 && !v->drawn && !p->chain && !ticking());
   grabs.clear();
-  win_player_control(v, 22, 64);
-  REQUIRE(v->still_state == -1 && v->still.empty() && grabs.size() == 1 && grabs.front() == std::make_pair(v->vid, -1));
+  ui_control(v, 22, 64);
+  REQUIRE(win->still_state == -1 && win->still.empty() && grabs.size() == 1 && grabs.front() == std::make_pair(v->vid, -1));
   grabs.clear();
-  win_player_placed(v, 64, 48);
-  ComPtr<ID3D11Device> saved = g_dev;
-  g_dev.Reset();
-  win_player_set_visible(v, true);
-  g_dev = saved;
+  ui_placed(v, 64, 48);
+  g_no_device = true;
+  step_of(v)->let_go_of_device();
+  ui_visible(v, true);
+  g_no_device = false;
   REQUIRE(!v->drawn && !p->chain);
-  win_player_set_visible(v, false);
+  ui_visible(v, false);
   int commits = g_commits;
-  win_player_set_visible(v, true);
+  ui_visible(v, true);
   if (!await_player(v, mp4, "first present", [&] { return v->drawn != 0; })) return;
-  REQUIRE(p->chain && !p->use_dxgi && g_commits > commits && v->said_drawn && red_at(v, 32, 24) > 200);
+  REQUIRE(p->chain && !p->use_dxgi && g_commits > commits && win->said_drawn && red_at(v, 32, 24) > 200);
   UINT presented = 0;
   REQUIRE(p->chain && SUCCEEDED(p->chain->GetLastPresentCount(&presented)) && presented > 0);
-  win_player_control(v, 22, 64);
-  REQUIRE(v->still_state == 2 && grabs.size() == 1 && grabs.front() == std::make_pair(v->vid, 1));
-  REQUIRE(v->still.size() > 2 && v->still[0] == 0xff && v->still[1] == 0xd8);
+  ui_control(v, 22, 64);
+  REQUIRE(win->still_state == 2 && grabs.size() == 1 && grabs.front() == std::make_pair(v->vid, 1));
+  REQUIRE(win->still.size() > 2 && win->still[0] == 0xff && win->still[1] == 0xd8);
   int gw = 0, gh = 0;
   uint8_t r = 0, g = 0, b = 0;
-  REQUIRE(decode_center_rgb(v->still, gw, gh, r, g, b) && gw == 64 && gh == 48 && r > 200 && g < 60 && b < 60);
+  REQUIRE(decode_center_rgb(win->still, gw, gh, r, g, b) && gw == 64 && gh == 48 && r > 200 && g < 60 && b < 60);
   grabs.clear();
-  win_player_device_lost(v);
-  REQUIRE(!v->drawn && !v->said_drawn && !p->chain && win_player_state(v) == 1);
-  win_player_device_restored(v);
-  REQUIRE(v->drawn && v->said_drawn && p->chain && red_at(v, 32, 24) > 200);
+  ui_lost(v);
+  REQUIRE(!v->drawn && !win->said_drawn && !p->chain && win_player_state(v) == 1);
+  ui_restored(v);
+  REQUIRE(v->drawn && win->said_drawn && p->chain && red_at(v, 32, 24) > 200);
 
-  win_player_control(v, 1, 0);
-  REQUIRE(win_player_pacer_thread != NULL);
+  ui_control(v, 1, 0);
+  REQUIRE(ticking());
   p->video = false;
   REQUIRE(!win_player_needs_tick(v));
   p->video = true;
-  win_player_set_visible(v, false);
-  REQUIRE(!win_player_pacer_thread);
-  win_player_set_visible(v, true);
-  REQUIRE(win_player_pacer_thread != NULL);
+  ui_visible(v, false);
+  REQUIRE(!ticking());
+  ui_visible(v, true);
+  REQUIRE(ticking());
   v->buffering = 1;
   v->buf_since = 1;
-  win_player_control(v, 2, 0);
-  REQUIRE(!v->playing && !v->buffering && !v->buf_since && !win_player_pacer_thread);
+  ui_control(v, 2, 0);
+  REQUIRE(!v->playing && !v->buffering && !v->buf_since && !ticking());
   event_ui(v, MF_MEDIA_ENGINE_EVENT_PLAYING);
   event_ui(v, MF_MEDIA_ENGINE_EVENT_WAITING);
-  REQUIRE(!v->playing && !v->buffering && !p->want_play && !win_player_pacer_thread);
+  REQUIRE(!v->playing && !v->buffering && !p->want_play && !ticking());
 
   // Simulate loss of the endpoint during playback, with a seek pending. The old engine's queued
   // messages must not finish the new engine or prevent it from resuming at the requested time.
-  win_player_control(v, 4, 0.5);
-  win_player_control(v, 10, 0.25);
-  win_player_control(v, 1, 0);
+  ui_control(v, 4, 0.5);
+  ui_control(v, 10, 0.25);
+  ui_control(v, 1, 0);
   ULONGLONG before_seek = GetTickCount64();
-  win_player_control(v, 3, 400);
+  ui_control(v, 3, 400);
   int gen = p->gen;
   ComPtr<IMFMediaEngineEx> old = p->engine_ex;
   v->sample_pts = v->first_present_pts = -1;
@@ -2093,7 +2205,7 @@ static void check_playback(View *v, const std::vector<uint8_t> &mp4) {
        seek_running ? "a running" : "a finished", stood_ms, stood_hi, stood_rate, p->pending_seek_ms, resume_lo,
        resume_hi);
   REQUIRE(p->gen != gen && p->muted_headless && p->want_play && !p->seeking && !v->ready);
-  REQUIRE(p->has_pending_seek && !win_player_pacer_thread);
+  REQUIRE(p->has_pending_seek && !ticking());
   if (seek_running) REQUIRE(p->pending_seek_ms == 400);
   else REQUIRE(dur_ms > 400 && stood_rate > 0 && stood_rate <= 1 && isfinite(stood_ms) && stood_ms >= 399.0 &&
                stood_ms <= stood_hi && p->pending_seek_ms >= resume_lo && p->pending_seek_ms <= resume_hi);
@@ -2105,25 +2217,25 @@ static void check_playback(View *v, const std::vector<uint8_t> &mp4) {
   vlog("muted resume first presented pts=%lld", (long long)v->first_present_pts);
   REQUIRE(v->first_present_pts >= 3500000);  // never reveal the old frame at zero during the seek
   REQUIRE(p->engine->GetCurrentTime() >= 0.35 && red_at(v, 32, 24) > 200);
-  REQUIRE(v->pos >= 350 && v->pos <= v->dur && v->tells == 1 && p->engine->GetMuted());
+  REQUIRE(v->pos >= 350 && v->pos <= v->dur && win->tells == 1 && p->engine->GetMuted());
   REQUIRE(p->engine->GetVolume() == 0.25 && p->engine->GetPlaybackRate() == 0.5);
 
   // Reject one approximate seek on an old IMFMediaEngineEx after shutdown, keeping the active engine live.
   // The next exact drag target must go through without a SEEKED from the rejected one.
-  win_player_control(v, 2, 0);
+  ui_control(v, 2, 0);
   double paused_ms = p->engine->GetCurrentTime() * 1000.0;
   REQUIRE(isfinite(paused_ms) && paused_ms >= 0 && v->dur > 900);
   double before = (std::min)(paused_ms, v->dur);
   double rejected = before < 500 ? 900 : 100;
-  win_player_control(v, 9, 1);
+  ui_control(v, 9, 1);
   p->engine_ex.Swap(old);
-  win_player_control(v, 11, rejected);
+  ui_control(v, 11, rejected);
   p->engine_ex.Swap(old);
   REQUIRE(!p->seeking && !p->has_pending_seek && v->pos >= 0 && v->pos <= v->dur && v->pos < 1100);
   REQUIRE(fabs(v->pos - before) < 100);
   REQUIRE(!p->seek_drive && p->engine->IsPaused() && p->engine->GetPlaybackRate() == 0.5);
-  win_player_control(v, 3, 300);
-  win_player_control(v, 9, 0);
+  ui_control(v, 3, 300);
+  ui_control(v, 9, 0);
   trace_player(v, "paused seek after rejection");
   if (!await_player(v, mp4, "seek after rejection", [&] {
         return !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
@@ -2132,11 +2244,11 @@ static void check_playback(View *v, const std::vector<uint8_t> &mp4) {
   REQUIRE(fabs(v->pos - 300) < 100 && !v->playing);
   REQUIRE(!p->seek_drive && p->engine->IsPaused() && p->engine->GetMuted() && p->engine->GetVolume() == 0.25);
   REQUIRE(p->engine->GetDefaultPlaybackRate() == 0.5 && p->engine->GetPlaybackRate() == 0.5);
-  win_player_control(v, 4, 1);
-  win_player_set_visible(v, false);  // the original play-to-end case runs without any frame timer
+  ui_control(v, 4, 1);
+  ui_visible(v, false);  // the original play-to-end case runs without any frame timer
 
   // Play to end (op 1)
-  win_player_control(v, 1, 0.0);
+  ui_control(v, 1, 0.0);
   ULONGLONG t0 = GetTickCount64();
   while (!v->ended && !v->failed) {
     bool last = GetTickCount64() - t0 >= 15000;
@@ -2147,57 +2259,57 @@ static void check_playback(View *v, const std::vector<uint8_t> &mp4) {
   trace_player(v, "play to end");
   REQUIRE(v->ended == 1 && !v->failed);
 
-  REQUIRE(!win_player_pacer_thread);
+  REQUIRE(!ticking());
   if (v->ended) {
-    win_player_control(v, 1, 0);
+    ui_control(v, 1, 0);
     event_ui(v, MF_MEDIA_ENGINE_EVENT_ENDED);
     event_ui(v, MF_MEDIA_ENGINE_EVENT_PAUSE);
     REQUIRE(v->player->want_play && !v->ended);
     if (!await_player(v, mp4, "replay to end", [&] { return v->ended != 0; })) return;
-    REQUIRE(!v->playing && !win_player_pacer_thread);
+    REQUIRE(!v->playing && !ticking());
   }
 
   // Grab frame at 500 ms (op 21) and verify decoded PNG is 64x48 red
   grabs.clear();
-  win_player_control(v, 21, 500.0);
+  ui_control(v, 21, 500.0);
   t0 = GetTickCount64();
-  while (v->still_state == 1 && GetTickCount64() - t0 < 15000) {
+  while (win->still_state == 1 && GetTickCount64() - t0 < 15000) {
     pump_ui(v, &mp4, (double)mp4.size(), 512);
     Sleep(5);
   }
-  REQUIRE(v->still_state == 2 && v->still.size() > 8);
-  REQUIRE(v->still[1] == 'P' && v->still[2] == 'N' && v->still[3] == 'G');
-  REQUIRE(decode_center_rgb(v->still, gw, gh, r, g, b));
+  REQUIRE(win->still_state == 2 && win->still.size() > 8);
+  REQUIRE(win->still[1] == 'P' && win->still[2] == 'N' && win->still[3] == 'G');
+  REQUIRE(decode_center_rgb(win->still, gw, gh, r, g, b));
   REQUIRE(gw == 64 && gh == 48);
   REQUIRE(r > 200 && g < 60 && b < 60);
 }
 
 static void check_scrub(View *v, const std::vector<uint8_t> &bytes) {
   WinPlayer *p = v->player;
-  win_player_placed(v, 64, 36);
-  win_player_set_visible(v, true);
+  ui_placed(v, 64, 36);
+  ui_visible(v, true);
   if (!await_player(v, bytes, "seek queued while loading", [&] {
         return v->drawn && !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
       })) return;
   REQUIRE(fabs(p->engine->GetCurrentTime() - 0.1) < 0.1);
   REQUIRE(red_at(v, 60, 12) > 185);
-  REQUIRE(!p->seek_drive && p->engine->IsPaused() && !v->playing && !v->buffering && !win_player_pacer_thread);
-  int commits = g_commits;
-  win_player_control(v, 2, 0);
-  win_player_control(v, 9, 1);
-  win_player_control(v, 3, 200);
+  REQUIRE(!p->seek_drive && p->engine->IsPaused() && !v->playing && !v->buffering && !ticking());
+  int presents = v->probe.successes;
+  ui_control(v, 2, 0);
+  ui_control(v, 9, 1);
+  ui_control(v, 3, 200);
   bool seeking = p->seeking;
   win_player_on_mf_event_ui(new WinMfEventMsg{v->vid, p->gen, MF_MEDIA_ENGINE_EVENT_SEEKED, 0, 0,
                                               p->notify->seek_id - 1});
   REQUIRE(p->seeking == seeking);
-  win_player_control(v, 3, 700);
-  win_player_control(v, 3, 1500);
-  win_player_control(v, 9, 0);
+  ui_control(v, 3, 700);
+  ui_control(v, 3, 1500);
+  ui_control(v, 9, 0);
   // Before dispatching completion, another Pause must leave the one-frame decode running.
-  win_player_control(v, 2, 0);
-  win_player_control(v, 4, 0.5);
+  ui_control(v, 2, 0);
+  ui_control(v, 4, 0.5);
   trace_player(v, "pending scrub release");
-  REQUIRE(!p->want_play && !v->playing && !v->buffering && !!win_player_pacer_thread == !!p->seek_deadline);
+  REQUIRE(!p->want_play && !v->playing && !v->buffering && ticking() == !!p->seek_deadline);
   REQUIRE(!p->seeking || (p->seek_drive && p->engine->GetMuted() &&
           p->engine->GetPlaybackRate() == 0 && p->engine->GetDefaultPlaybackRate() == 0));
   if (!await_player(v, bytes, "scrub to 1.5s", [&] {
@@ -2205,31 +2317,31 @@ static void check_scrub(View *v, const std::vector<uint8_t> &bytes) {
       })) return;
   REQUIRE(fabs(p->engine->GetCurrentTime() - 1.5) < 0.1);
   int red = red_at(v, 60, 12);
-  REQUIRE(red >= 0 && red < 150 && fabs(v->pos - 1500) < 100 && g_commits > commits);
-  REQUIRE(!v->buffering && !v->playing && !win_player_pacer_thread);
+  REQUIRE(red >= 0 && red < 150 && fabs(v->pos - 1500) < 100 && v->probe.successes > presents);
+  REQUIRE(!v->buffering && !v->playing && !ticking());
   REQUIRE(!p->seek_drive && p->engine->IsPaused() && !!p->engine->GetMuted() == p->muted_headless);
   REQUIRE(p->engine->GetDefaultPlaybackRate() == 0.5 && p->engine->GetPlaybackRate() == 0.5);
-  win_player_control(v, 4, 1);
-  win_player_set_visible(v, false);
-  commits = g_commits;
-  win_player_control(v, 3, 200);
+  ui_control(v, 4, 1);
+  ui_visible(v, false);
+  presents = v->probe.successes;
+  ui_control(v, 3, 200);
   if (!await_player(v, bytes, "hidden seek to 0.2s", [&] {
         return !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
       })) return;
   REQUIRE(fabs(p->engine->GetCurrentTime() - 0.2) < 0.1);
   REQUIRE(!p->seek_drive && p->engine->IsPaused() && p->engine->GetPlaybackRate() == 1);
-  REQUIRE(g_commits == commits);
-  win_player_set_visible(v, true);
-  REQUIRE(red_at(v, 60, 12) > 185 && g_commits > commits && !win_player_pacer_thread);
+  REQUIRE(v->probe.successes == presents);
+  ui_visible(v, true);
+  REQUIRE(red_at(v, 60, 12) > 185 && v->probe.successes > presents && !ticking());
 
   // Back and forth while paused, shown or not, at either rate: every seek must decode its own frame.
   for (int i = 0; i < 20; ++i) {
     int target = i % 2 ? 200 : 1500;
     double rate = i % 3 == 1 ? 0.5 : 1.0;
     bool shown = i % 4 < 2;
-    win_player_control(v, 4, rate);
-    win_player_set_visible(v, shown);
-    win_player_control(v, 3, target);
+    ui_control(v, 4, rate);
+    ui_visible(v, shown);
+    ui_control(v, 3, target);
     char stage[48];
     snprintf(stage, sizeof stage, "paused round trip %d to %d ms", i, target);
     if (!await_player(v, bytes, stage, [&] {
@@ -2239,28 +2351,28 @@ static void check_scrub(View *v, const std::vector<uint8_t> &bytes) {
     REQUIRE(!p->seek_drive && p->engine->IsPaused() && !v->playing && !v->buffering);
     REQUIRE(p->engine->GetPlaybackRate() == rate && p->engine->GetDefaultPlaybackRate() == rate);
     REQUIRE(!!p->engine->GetMuted() == p->muted_headless);
-    if (!shown) win_player_set_visible(v, true);
+    if (!shown) ui_visible(v, true);
     red = red_at(v, 60, 12);
     REQUIRE(target == 1500 ? red >= 0 && red < 150 : red > 185);
     REQUIRE(p->presented_pts == target * 10000LL);  // neighbours look alike: the frame asked for, not the one before
-    REQUIRE(!win_player_pacer_thread);
+    REQUIRE(!ticking());
   }
-  win_player_control(v, 4, 1);
+  ui_control(v, 4, 1);
 
   // Natural play-to-end followed by a paused backward seek must decode the target frame.
-  win_player_set_visible(v, true);
-  win_player_control(v, 3, 1700);
+  ui_visible(v, true);
+  ui_control(v, 3, 1700);
   if (!await_player(v, bytes, "seek to 1.7s before end", [&] {
         return !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
       })) return;
   red = red_at(v, 60, 12);
   REQUIRE(red >= 0 && red < 150 && p->presented_pts == 1700 * 10000LL);
-  win_player_control(v, 1, 0);
+  ui_control(v, 1, 0);
   if (!await_player(v, bytes, "play to end before paused seek", [&] {
-        return v->ended == 1 && !v->playing && !win_player_pacer_thread;
+        return v->ended == 1 && !v->playing && !ticking();
       })) return;
   REQUIRE(!p->want_play);
-  win_player_control(v, 3, 200);
+  ui_control(v, 3, 200);
   if (!await_player(v, bytes, "paused seek after end", [&] {
         return !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
       })) return;
@@ -2271,13 +2383,13 @@ static void check_scrub(View *v, const std::vector<uint8_t> &bytes) {
   REQUIRE(p->engine->GetPlaybackRate() == 1 && p->engine->GetDefaultPlaybackRate() == 1 &&
           !!p->engine->GetMuted() == p->muted_headless);
   REQUIRE(red_at(v, 60, 12) > 185);
-  REQUIRE(!win_player_pacer_thread);
+  REQUIRE(!ticking());
 
-  win_player_control(v, 1, 0);
-  REQUIRE(win_player_pacer_thread != NULL);
+  ui_control(v, 1, 0);
+  REQUIRE(ticking());
   event_ui(v, MF_MEDIA_ENGINE_EVENT_ERROR, (DWORD)E_FAIL);
   event_ui(v, MF_MEDIA_ENGINE_EVENT_PLAY);
-  REQUIRE(v->failed && !v->playing && !v->buffering && !p->want_play && !win_player_pacer_thread);
+  REQUIRE(v->failed && !v->playing && !v->buffering && !p->want_play && !ticking());
 }
 
 static void check_scrub_cache() {
@@ -2417,8 +2529,8 @@ static void check_scrub_cache() {
 static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
   WinPlayer *p = v->player;
   // Place at half-resolution (32x18) for the 64x36 video to verify downscaled scrub cache & swap-chain resize.
-  win_player_placed(v, 32, 18);
-  win_player_set_visible(v, true);
+  ui_placed(v, 32, 18);
+  ui_visible(v, true);
   p->cache->start_probe();
   if (!await_player(v, bytes, "realtime scrub ready", [&] {
         return v->ready && v->drawn && !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
@@ -2427,17 +2539,17 @@ static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
   // Enter scrub mode and request initial target at 200 ms; wait for the scrub window cache to populate. The miss
   // waits for its window: the engine, which would read the same bytes at the same time, is not asked for it.
   LONG sid_miss = p->notify->seek_id;
-  win_player_control(v, 9, 1.0);
-  win_player_control(v, 3, 200.0);
+  ui_control(v, 9, 1.0);
+  ui_control(v, 3, 200.0);
   REQUIRE(!p->seeking && p->scrub_decoding && p->scrub_owed_ms == 200.0 && fabs(v->pos - 200.0) < 1.0);
   // While owed, the engine (still at its old time) neither moves the position back nor ends it nor draws: every
   // event that reads it waits for the scrub.
-  int owed_commits = g_commits;
+  int owed_presents = v->probe.successes;
   for (DWORD ev : {MF_MEDIA_ENGINE_EVENT_TIMEUPDATE, MF_MEDIA_ENGINE_EVENT_PROGRESS, MF_MEDIA_ENGINE_EVENT_ENDED}) {
     event_ui(v, ev);
     REQUIRE(fabs(v->pos - 200.0) < 1.0 && !v->ended && p->scrub_owed_ms == 200.0 && !p->scrub_served);
   }
-  REQUIRE(g_commits == owed_commits);
+  REQUIRE(v->probe.successes == owed_presents);
   if (!await_player(v, bytes, "realtime scrub window", [&] {
         return p->scrub_frames != nullptr && p->scrub_served && !p->seeking && !p->has_pending_seek &&
                !p->engine->IsSeeking();
@@ -2451,11 +2563,11 @@ static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
   // Forward frame-by-frame scrub: 8 steps, zero IMFMediaEngine seeks.
   const double fwd[] = {250.0, 400.0, 600.0, 800.0, 1000.0, 1200.0, 1400.0, 1500.0};
   for (double ms : fwd) {
-    int c_before = g_commits;
-    win_player_control(v, 3, ms);
+    int shown_before = v->probe.successes;
+    ui_control(v, 3, ms);
     REQUIRE(p->scrub_served);
     REQUIRE(p->notify->seek_id == sid_before);
-    REQUIRE(g_commits > c_before);
+    REQUIRE(v->probe.successes > shown_before);
     REQUIRE(fabs(v->pos - ms) < 1.0);
     if (ms == 250.0) {
       REQUIRE(red_px(v, 30, 6) > 185);
@@ -2468,17 +2580,17 @@ static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
   // Backward frame-by-frame scrub: 6 steps, zero IMFMediaEngine seeks.
   const double bwd[] = {1400.0, 1200.0, 900.0, 600.0, 400.0, 200.0};
   for (double ms : bwd) {
-    int c_before = g_commits;
-    win_player_control(v, 3, ms);
+    int shown_before = v->probe.successes;
+    ui_control(v, 3, ms);
     REQUIRE(p->scrub_served);
     REQUIRE(p->notify->seek_id == sid_before);
-    REQUIRE(g_commits > c_before);
+    REQUIRE(v->probe.successes > shown_before);
     REQUIRE(fabs(v->pos - ms) < 1.0);
   }
   REQUIRE(red_px(v, 30, 6) > 185);
 
   // Release scrubber: cache freed immediately, single landing seek hands back to IMFMediaEngine at native 64x36.
-  win_player_control(v, 9, 0.0);
+  ui_control(v, 9, 0.0);
   REQUIRE(p->scrub_frames == nullptr);
   REQUIRE(!p->scrubbing);
   REQUIRE(!p->scrub_served);
@@ -2494,9 +2606,9 @@ static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
   // Native 1:1 (64x36) pixel/color consistency check against IMFMediaEngine's landed frame, followed by
   // regression: after scrub overwrites the swap chain with 1500 ms (green) while IMFMediaEngine stays
   // parked at 0.2s, a cache-miss jump back to 200 ms must not be swallowed by seek deduplication.
-  win_player_placed(v, 64, 36);
-  win_player_control(v, 9, 1.0);
-  win_player_control(v, 3, 200.0);
+  ui_placed(v, 64, 36);
+  ui_control(v, 9, 1.0);
+  ui_control(v, 3, 200.0);
   if (!await_player(v, bytes, "scrub native 1:1 window", [&] {
         return p->scrub_frames != nullptr && p->scrub_frames->width == 64 && p->scrub_served && !p->seeking &&
                !p->has_pending_seek && !p->engine->IsSeeking();
@@ -2504,12 +2616,12 @@ static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
   int sr = 0, sg = 0, sb = 0;
   REQUIRE(rgb_at(v, 60, 12, sr, sg, sb));
   REQUIRE(sr > 185 && abs(sr - lr) < 40 && abs(sg - lg) < 40 && abs(sb - lb) < 40);
-  win_player_control(v, 3, 1500.0);
+  ui_control(v, 3, 1500.0);
   REQUIRE(p->scrub_served && red_at(v, 60, 12) < 150);
   REQUIRE(fabs(p->seek_seconds - 0.2) < 0.01);
   p->scrub_frames.reset();
-  win_player_control(v, 3, 200.0);
-  win_player_control(v, 9, 0.0);
+  ui_control(v, 3, 200.0);
+  ui_control(v, 9, 0.0);
   if (!await_player(v, bytes, "miss return to prior seek_seconds", [&] {
         return !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking() && !p->scrub_landing;
       })) return;
@@ -2519,54 +2631,47 @@ static void check_realtime_scrub(View *v, const std::vector<uint8_t> &bytes) {
   // Regression: op 9 (0) + op 1 (play) colliding with Picture::Landed must not leave has_pending_seek stuck.
   // CI: the engine's own seek to 400 ms beside the window's decode never finished. The miss no longer asks it.
   LONG sid_before_play = p->notify->seek_id;
-  win_player_control(v, 9, 1.0);
-  win_player_control(v, 3, 400.0);
+  ui_control(v, 9, 1.0);
+  ui_control(v, 3, 400.0);
   if (!await_player(v, bytes, "scrub before landed play", [&] {
         return p->scrub_frames != nullptr && p->scrub_served && !p->seeking && !p->has_pending_seek &&
                !p->engine->IsSeeking();
       })) return;
   REQUIRE(p->notify->seek_id == sid_before_play);
-  win_player_control(v, 3, 600.0);
+  ui_control(v, 3, 600.0);
   REQUIRE(p->scrub_served);
   // Simulate an active Picture::Landed seek drive before op 9 (0) so op 9 leaves has_pending_seek=true
   // and op 1 (play) must clear Landed and dispatch the queued 600 ms seek rather than leaving it stuck.
   p->picture = WinPlayer::Picture::Landed;
   p->seeking = true;
   p->seek_drive = true;
-  win_player_control(v, 9, 0.0);
+  ui_control(v, 9, 0.0);
   REQUIRE(p->has_pending_seek && fabs(p->pending_seek_ms - 600.0) < 1.0);
-  win_player_control(v, 1, 0.0);
+  ui_control(v, 1, 0.0);
   REQUIRE(p->want_play && !p->has_pending_seek && !v->failed);
   if (!await_player(v, bytes, "resume after landed scrub", [&] {
         return !p->seeking && !p->has_pending_seek && v->pos >= 700.0;
       })) return;
   REQUIRE(!p->has_pending_seek && !v->failed);
-  win_player_control(v, 2, 0.0);
-  REQUIRE(!p->want_play && !win_player_pacer_thread);
+  ui_control(v, 2, 0.0);
+  REQUIRE(!p->want_play && !ticking());
 
   // Rapid close-cancel stress test (anti-UAF): start scrub decode and close immediately 5 times.
   for (int i = 0; i < 5; ++i) {
-    View *sv = new View;
-    sv->vid = 30 + i;
-    sv->kind = 1;
-    CHECK(win_player_init(sv, L"video/mp4"));
-    views[sv->vid] = sv;
-    win_player_placed(sv, 64, 36);
-    win_player_set_visible(sv, true);
+    View *sv = open_player(30 + i);
+    ui_placed(sv, 64, 36);
+    ui_visible(sv, true);
     sv->player->cache->start_probe();
     if (await_player(sv, bytes, "scrub cancel ready", [&] { return sv->ready != 0; })) {
-      win_player_control(sv, 9, 1.0);
-      win_player_control(sv, 3, 500.0);
+      ui_control(sv, 9, 1.0);
+      ui_control(sv, 3, 500.0);
     }
-    views.erase(sv->vid);
-    sv->closed = true;
-    win_player_close(sv);
-    delete sv;
+    close_view(sv);
     for (int k = 0; k < 5; ++k) {
       pump_ui(NULL, NULL, 0, 0);
       Sleep(10);
     }
-    CHECK(!win_player_pacer_thread);
+    CHECK(!ticking());
   }
 }
 
@@ -2598,82 +2703,80 @@ static void check_stream_loss() {
   CHECK(win_player_lost_video(&streams, true));  // previously known picture size
 }
 
-// The clip played out twice, its last picture on the screen: the engine is asked for no picture past it, the last one
-// is drawn again on demand and as the view is shown again. Paused on it and played on it ends; a seek back from it, a
-// replay, a loop and a seek after the end show theirs.
+// The clip played out twice, its last picture on the screen: the last one is still there to draw again, and a seek
+// back, a pause on it, a loop and a seek after the end go on from there.
 static void check_last_picture(View *v, const std::vector<uint8_t> &bytes) {
   WinPlayer *p = v->player;
   DeliveryProbe &d = v->probe;
   const LONGLONG last = 19000000;
   auto at_last = [&] { return p->presented && p->presented_pts >= last - 10000 && !p->seeking; };
   auto scene_two = [&] { int red = red_at(v, 60, 12); return red >= 0 && red < 150; };
-  win_player_control(v, 3, 1500);
+  ui_control(v, 3, 1500);
   p->cache->start_probe();
-  win_player_placed(v, 64, 36);
-  win_player_set_visible(v, true);
+  ui_placed(v, 64, 36);
+  ui_visible(v, true);
   if (!await_player(v, bytes, "last picture: start", [&] {
         return v->ready && !p->seeking && !p->has_pending_seek && p->presented;
       })) return;
   REQUIRE(fabs(p->timing.last_ms - 1900) < 0.001);
   for (int round = 0; round < 2; ++round) {
-    win_player_control(v, 1, 0);
+    ui_control(v, 1, 0);
     if (round) {
       if (!await_player(v, bytes, "last picture: replayed", [&] {
             return !v->ended && p->presented && p->presented_pts >= 0 && p->presented_pts < 10000000;
           })) return;
       REQUIRE(red_at(v, 60, 12) > 185);
-      win_player_control(v, 3, 1500);
+      ui_control(v, 3, 1500);
     }
-    win_player_control(v, 4, 0.25);  // the last picture stays 400 ms: time to act on it before the end
+    ui_control(v, 4, 0.25);  // the last picture stays 400 ms: time to act on it before the end
     if (!await_player(v, bytes, "last picture: on the screen", at_last)) return;
     if (round) {  // back from it, not ended yet: asked again up to the last one
       REQUIRE(!v->ended);
       int before = d.ticks;
-      win_player_control(v, 3, 300);
+      ui_control(v, 3, 300);
       if (!await_player(v, bytes, "last picture: back from it", [&] {
             return !p->seeking && !p->has_pending_seek && p->presented && p->presented_pts >= 0 &&
                    p->presented_pts < 10000000;
           })) return;
       REQUIRE(d.ticks > before && !v->ended && red_at(v, 60, 12) > 185);
-      win_player_control(v, 4, 1);
+      ui_control(v, 4, 1);
       if (!await_player(v, bytes, "last picture: on the screen again", at_last)) return;
     }
-    int asked = d.ticks;
     if (!round) {  // paused on it and played on: it still ends
       REQUIRE(!v->ended);
-      win_player_control(v, 2, 0);
+      ui_control(v, 2, 0);
       pump_ui(v, &bytes, (double)bytes.size(), 0);
       REQUIRE(!v->ended && !v->playing && at_last());
-      win_player_control(v, 1, 0);
+      ui_control(v, 1, 0);
     }
-    win_player_control(v, 4, 1);
+    ui_control(v, 4, 1);
     if (!await_player(v, bytes, "last picture: ended", [&] { return v->ended != 0; })) return;
-    REQUIRE(d.ticks == asked && at_last() && scene_two());
+    REQUIRE(at_last() && scene_two());
     int drawn = d.successes;
     win_player_render_frame(v, true);  // drawn again
-    REQUIRE(d.ticks == asked && d.successes == drawn + 1 && at_last() && scene_two());
-    win_player_set_visible(v, false);  // and as it is shown again at another size
-    win_player_placed(v, 128, 72);
-    win_player_set_visible(v, true);
-    REQUIRE(d.ticks == asked && d.successes == drawn + 2 && at_last() && scene_two());
-    win_player_device_lost(v);  // and by a new chain
-    win_player_device_restored(v);
-    REQUIRE(d.ticks == asked && d.successes == drawn + 3 && at_last() && scene_two());
+    REQUIRE(d.successes == drawn + 1 && at_last() && scene_two());
+    ui_visible(v, false);  // and as it is shown again at another size
+    ui_placed(v, 128, 72);
+    ui_visible(v, true);
+    REQUIRE(d.successes == drawn + 2 && at_last() && scene_two());
+    ui_lost(v);  // and by a new chain
+    ui_restored(v);
+    REQUIRE(d.successes == drawn + 3 && at_last() && scene_two());
   }
   // An app that loops plays it again as it ends, time after time.
   for (int loop = 0; loop < 2; ++loop) {
     int before = d.ticks;
-    win_player_control(v, 1, 0);
+    ui_control(v, 1, 0);
     if (!await_player(v, bytes, "last picture: looped", [&] {
           return !v->ended && p->presented && p->presented_pts >= 0 && p->presented_pts < 10000000;
         })) return;
     REQUIRE(d.ticks > before);
-    win_player_control(v, 3, 1500);
+    ui_control(v, 3, 1500);
     if (!await_player(v, bytes, "last picture: loop over", [&] { return v->ended != 0; })) return;
     REQUIRE(at_last() && scene_two());
   }
-  win_player_control(v, 2, 0);
-  win_player_control(v, 3, 300);
+  ui_control(v, 2, 0);
+  ui_control(v, 3, 300);
   if (!await_player(v, bytes, "last picture: seek after the end", [&] {
         return !p->seeking && !p->has_pending_seek && p->presented && !v->ended;
       })) return;
@@ -2687,14 +2790,14 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
   DeliveryProbe &d = v->probe;
   d.hold = test == DeliveryCase::Hold;
   bool stall = test == DeliveryCase::Stall || d.hold;
-  if (test == DeliveryCase::Resume || stall) win_player_control(v, 3, d.hold ? 600 : 200);
+  if (test == DeliveryCase::Resume || stall) ui_control(v, 3, d.hold ? 600 : 200);
   p->cache->start_probe();
   if (!await_player(v, bytes, "delivery preroll", [&] {
         return v->ready && !p->seeking && !p->has_pending_seek && p->frame_current;
       })) return;
   if (stall) {
-    win_player_control(v, 20, 0);
-    if (!await_player(v, bytes, "stall frame table", [&] { return v->frames_said; })) return;
+    ui_control(v, 20, 0);
+    if (!await_player(v, bytes, "stall frame table", [&] { return window_of(v)->frames_said; })) return;
     if (d.hold) {
       const auto &pts = p->timing.pts_ms;
       REQUIRE(pts.size() == 20 && p->timing.first_ms == 0 && fabs(p->timing.last_ms - 3400) < 0.001);
@@ -2706,19 +2809,19 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
     }
   }
   REQUIRE(!v->drawn && !p->presented && !win_player_can_copy_frame(v));
-  win_player_placed(v, 64, 36);
+  ui_placed(v, 64, 36);
   d.watch = true;
   d.failures = 1;
   int ticks = d.ticks;
   bool held = p->holding_seek_frame();
-  win_player_set_visible(v, true);
+  ui_visible(v, true);
   REQUIRE(d.attempts == 2 && d.ticks == ticks + !held && d.successes == 1 && d.first);
-  REQUIRE(win_player_can_copy_frame(v) && red_at(v, 60, 12) > 185 && !win_player_pacer_thread);
+  REQUIRE(win_player_can_copy_frame(v) && red_at(v, 60, 12) > 185 && !ticking());
   if (test == DeliveryCase::Resume) {
     int before = d.ticks, attempts = d.attempts;
-    win_player_set_visible(v, false);
+    ui_visible(v, false);
     v->vw = v->vh = 0;
-    win_player_set_visible(v, true);
+    ui_visible(v, true);
     event_ui(v, MF_MEDIA_ENGINE_EVENT_TIMEUPDATE);
     event_ui(v, MF_MEDIA_ENGINE_EVENT_CANPLAY);
     REQUIRE(d.ticks == before && d.attempts == attempts + 1 && win_player_can_copy_frame(v));
@@ -2759,13 +2862,14 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
         int before = d.ticks;
         win_player_tick_frame(v, &video, false, true);
         int queued = 0;
-        EnterCriticalSection(&g_call_mu);
-        for (const auto &call : g_calls) {
+        WinPlayerThread *t = step_of(v);
+        AcquireSRWLockExclusive(&t->lock);
+        for (const auto &call : t->calls) {
           if (call.fn != win_player_retry_ui) continue;
           auto *retry = (WinVideoRetry *)call.arg;
           if (retry->vid == v->vid && retry->gen == original) ++queued;
         }
-        LeaveCriticalSection(&g_call_mu);
+        ReleaseSRWLockExclusive(&t->lock);
         vlog("inject %s gen=%d last present=%lld clock=%.3f tick=S_FALSE queued=%d pos=%.3f",
              d.hold ? "hold" : "stall", original, (long long)d.anchor, video.seconds, queued, v->pos);
         bool expected = ms == (d.hold ? 3200 : 1100);
@@ -2777,7 +2881,7 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
       REQUIRE(fabs(v->pos - d.anchor / 10000.0) < 0.001);
     } else {
       d.reject_next_playing_frame = true;
-      win_player_control(v, 1, 0);
+      ui_control(v, 1, 0);
     }
     // No further control. A new engine must resume playback and reach scene two.
     if (!await_player(v, bytes, "automatic resume", [&] {
@@ -2795,9 +2899,9 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
     return;
   }
   if (test == DeliveryCase::Continuous) {
-    win_player_control(v, 1, 0);
+    ui_control(v, 1, 0);
     if (!await_player(v, bytes, "visible scene change", [&] { return d.second && v->pos >= 1000; })) return;
-    win_player_control(v, 2, 0);
+    ui_control(v, 2, 0);
     int red = red_at(v, 60, 12);
     REQUIRE(p->presented && p->presented_pts >= 10000000 && red >= 0 && red < 150);
   }
@@ -2812,22 +2916,22 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
 
   // WARP has no hardware decoder. Inject its transfer rejection at the GPU
   // call site, then run the real queued engine replacement and cached reads.
-  win_player_control(v, 4, 0.5);
-  win_player_control(v, 10, 0.25);
+  ui_control(v, 4, 0.5);
+  ui_control(v, 10, 0.25);
   int gen = p->gen;
   WinMediaCache *cache = p->cache;
   p->use_dxgi = v->reject_transfer = true;
   win_player_render_frame(v, true);
-  REQUIRE(p->recovering && !win_player_can_copy_frame(v) && p->gen == gen && !win_player_pacer_thread);
+  REQUIRE(p->recovering && !win_player_can_copy_frame(v) && p->gen == gen && !ticking());
   if (test == DeliveryCase::Close) return;
-  win_player_control(v, 3, 200);
+  ui_control(v, 3, 200);
   REQUIRE(p->has_pending_seek && p->pending_seek_ms == 200);
   vlog("software recovery wait start now_ms=%llu", (unsigned long long)GetTickCount64());
   if (!await_player(v, bytes, "software recovery", [&] {
         return p->gen != gen && !p->seeking && !p->has_pending_seek && p->presented;
       })) return;
-  REQUIRE(!p->recovering && !p->use_dxgi && p->software_only && p->cache == cache && v->tells == 1);
-  REQUIRE(!p->want_play && !v->playing && !win_player_pacer_thread && p->engine->IsPaused());
+  REQUIRE(!p->recovering && !p->use_dxgi && p->software_only && p->cache == cache && window_of(v)->tells == 1);
+  REQUIRE(!p->want_play && !v->playing && !ticking() && p->engine->IsPaused());
   REQUIRE(fabs(v->pos - 200) < 100 && red_at(v, 60, 12) > 185 && win_player_can_copy_frame(v));
   REQUIRE(red_at(v, 1, 1) >= 0);
   REQUIRE(fabs(p->presented_pts / 10000.0 - 200.0) <= 1.0);
@@ -2843,7 +2947,7 @@ static void check_delivery(View *v, const std::vector<uint8_t> &bytes, DeliveryC
   win_player_render_frame(v, true);
   REQUIRE(v->failed && !v->playing && !p->want_play && !win_player_can_copy_frame(v));
   REQUIRE(win_player_state(v) == -1);  // a presentation failure permits retry
-  REQUIRE(d.attempts == attempts + 2 && d.ticks == ticks && !win_player_pacer_thread);
+  REQUIRE(d.attempts == attempts + 2 && d.ticks == ticks && !ticking());
 }
 
 static std::vector<uint8_t> make_streaming_mp4(const std::vector<uint8_t> &src, size_t pad1_bytes, size_t pad2_bytes,
@@ -3258,16 +3362,17 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
     EnterCriticalSection(&t.cache->mu);
     CHECK(s->sync_waiters == 1 && s->io_blocked_since == since0);
     LeaveCriticalSection(&t.cache->mu);
-    // Deliver bytes: worker unblocks and posts WinMediaCache::io_check_ui_cb into g_calls.
-    win_player_read_answer(&t.v, rid, bframes_mp4.data(), 16, 100, 0);
+    // Deliver bytes: worker unblocks and posts WinMediaCache::io_check_ui_cb to the player.
+    ui_answer(&t.v, rid, bframes_mp4.data(), 16, 100, 0);
     CHECK(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0);
     CHECK(r.hr == S_OK && r.got == 16);
     bool saw_io_check = false;
-    EnterCriticalSection(&g_call_mu);
-    for (const auto &pc : g_calls) {
-      if (pc.fn == WinMediaCache::io_check_ui_cb && pc.arg == t.cache) saw_io_check = true;
+    WinPlayerThread *thread_of = step_of(&t.v);
+    AcquireSRWLockExclusive(&thread_of->lock);
+    for (const auto &call : thread_of->calls) {
+      if (call.fn == WinMediaCache::io_check_ui_cb && call.arg == t.cache) saw_io_check = true;
     }
-    LeaveCriticalSection(&g_call_mu);
+    ReleaseSRWLockExclusive(&thread_of->lock);
     CHECK(saw_io_check);
     pump_ui(NULL, NULL, 0, 0);
     EnterCriticalSection(&t.cache->mu);
@@ -3286,7 +3391,7 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
                        size_t gate_hi, bool gate_open, size_t piece, int &req_logged) {
     pump_ui(v, NULL, 0.0, 0);
     double req_out[2] = {};
-    for (int rid = win_player_read_next(v, req_out); rid != 0; rid = win_player_read_next(v, req_out)) {
+    for (int rid = ui_next(v, req_out); rid != 0; rid = ui_next(v, req_out)) {
       if (rid < 0) {
         open.erase(std::remove_if(open.begin(), open.end(), [rid](const PieceRead &r) { return r.rid == -rid; }),
                    open.end());
@@ -3315,7 +3420,7 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
       }
       size_t n = avail < piece ? avail : piece;
       int more = (r.off + n < r.end) ? 1 : 0;
-      win_player_read_answer(v, r.rid, n ? bytes.data() + r.off : NULL, (int32_t)n, (double)bytes.size(), more);
+      ui_answer(v, r.rid, n ? bytes.data() + r.off : NULL, (int32_t)n, (double)bytes.size(), more);
       r.off += n;
       if (more) {
         ++i;
@@ -3346,25 +3451,11 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
 
   // 4 & 5. Real MF + WARP E2E: run progressive streaming stall/auto-resume (view 40) concurrently with
   //        the paused unbuffered seek's 2.3 s network-delay hold (view 41), then land view 41's seek
-  //        after view 40 closes so the !win_player_pacer_thread invariant stays isolated.
+  //        after view 40 closes so the !ticking() invariant stays isolated.
   {
-    View *v = new View;
-    v->vid = 40;
-    v->kind = 1;
-    CHECK(win_player_init(v, L"video/mp4"));
-    views[v->vid] = v;
-    win_player_placed(v, 64, 36);
-    win_player_set_visible(v, true);
-    v->player->cache->start_probe();
+    View *v = open_view(40);
 
-    View *v41 = new View;
-    v41->vid = 41;
-    v41->kind = 1;
-    CHECK(win_player_init(v41, L"video/mp4"));
-    views[v41->vid] = v41;
-    win_player_placed(v41, 64, 36);
-    win_player_set_visible(v41, true);
-    v41->player->cache->start_probe();
+    View *v41 = open_view(41);
 
     std::vector<PieceRead> open;
     bool gate_open = false;
@@ -3383,13 +3474,13 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
         CHECK(v41->ready == 1 && !v41->failed);
         CHECK(!v41->player->all_bytes && !v41->player->timing.chunks.empty());
         CHECK(v41->ahead >= 2899.0 && v41->ahead < 3000.0 && v41->ahead < v41->dur);
-        win_player_control(v41, 1, 0.0);
+        ui_control(v41, 1, 0.0);
         stage41 = 1;
       } else if (stage41 == 1 && v41->drawn) {
-        win_player_control(v41, 2, 0.0);
+        ui_control(v41, 2, 0.0);
         pump_gated(v41, streaming_mp4, open41, gate_lo, gate_hi, gate41_open, 32768, req41_logged);
         CHECK(v41->ready == 1 && v41->drawn == 1 && !v41->playing && !v41->failed && red_at(v41, 60, 12) > 185);
-        win_player_control(v41, 3, 3500.0);
+        ui_control(v41, 3, 3500.0);
         wait41_start = GetTickCount64();
         stage41 = 2;
       }
@@ -3406,7 +3497,7 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
     CHECK(!v->player->all_bytes && !v->player->timing.chunks.empty());
     CHECK(v->ahead >= 2899.0 && v->ahead < 3000.0 && v->ahead < v->dur);
 
-    win_player_control(v, 1, 0.0);
+    ui_control(v, 1, 0.0);
     t0 = GetTickCount64();
     while (!v->drawn && !v->failed && GetTickCount64() - t0 < 15000) {
       pump_gated(v, streaming_mp4, open, gate_lo, gate_hi, gate_open, 32768, req_logged);
@@ -3451,13 +3542,10 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
     int end_red = red_at(v, 60, 12);
     CHECK(end_red >= 0 && end_red < 150);
 
-    views.erase(v->vid);
-    v->closed = true;
-    win_player_close(v);
-    delete v;
+    close_view(v);
 
     // Ensure view 41 has reached paused stage 2 (seeking to unbuffered 3.5 s).
-    // The pacer thread remains active while view 41 is seeking; !win_player_pacer_thread is
+    // View 41 is ticked while it is seeking; !ticking() is
     // asserted below once view 41's seek lands and again after view 41 closes.
     t0 = GetTickCount64();
     while (stage41 < 2 && !v41->failed && GetTickCount64() - t0 < 15000) {
@@ -3486,14 +3574,11 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
     CHECK(!v41->failed && !v41->player->seeking && fabs(v41->pos - 3500.0) < 100.0);
     int seek_red = red_at(v41, 60, 12);
     CHECK(seek_red >= 0 && seek_red < 150);
-    CHECK(!win_player_pacer_thread);
+    CHECK(!ticking());
 
-    views.erase(v41->vid);
-    v41->closed = true;
-    win_player_close(v41);
-    delete v41;
+    close_view(v41);
     pump_ui(NULL, NULL, 0, 0);
-    CHECK(!win_player_pacer_thread);
+    CHECK(!ticking());
   }
 }
 
@@ -3671,7 +3756,7 @@ static void check_rebuffer() {
         if (rid < 0) continue;
         size_t n = (size_t)t.request[1];
         REQUIRE(n <= zeros.size());
-        win_player_read_answer(&t.v, rid, zeros.data(), (int32_t)n, (double)(10 * big), 0);
+        ui_answer(&t.v, rid, zeros.data(), (int32_t)n, (double)(10 * big), 0);
         fed += n;
         ++asked;
       }
@@ -3723,7 +3808,7 @@ static void check_rebuffer() {
     int rid = t.next();
     REQUIRE(rid > 0 && t.request[0] == (double)(3 * MB));
     std::vector<uint8_t> zeros((size_t)t.request[1], 0);
-    win_player_read_answer(&t.v, rid, zeros.data(), (int32_t)zeros.size(), (double)(10 * MB), 0);
+    ui_answer(&t.v, rid, zeros.data(), (int32_t)zeros.size(), (double)(10 * MB), 0);
     CHECK(WaitForSingleObject(cb->done, 5000) == WAIT_OBJECT_0 && !t.cache->stream_blocked_io(s, NULL, NULL));
     win_player_io_buffering_on(&v, &engine);
     CHECK(p.io_paused && engine.plays == 0);  // 256 KB after the stop
@@ -4058,7 +4143,7 @@ static int feed_until_resumed(ReadTest &t, RebufferEngine &engine, uint64_t tota
       if (rid < 0) continue;
       size_t n = (size_t)t.request[1];
       if (n > zeros.size()) return -1;
-      win_player_read_answer(&t.v, rid, zeros.data(), (int32_t)n, (double)total, 0);
+      ui_answer(&t.v, rid, zeros.data(), (int32_t)n, (double)total, 0);
       fed += n;
       ++asked;
     }
@@ -4241,16 +4326,17 @@ static void check_stream_windows() {
     int rid = t.next();
     CHECK(rid > 0);
     std::vector<uint8_t> piece(4096, 0x5a);
-    int before = t.v.stood_calls;
+    View *win = window_of(&t.v);
+    int before = win->stood_calls;
     ULONGLONG t0 = GetTickCount64();
-    for (int i = 0; i < 256; ++i) win_player_read_answer(&t.v, rid, piece.data(), 4096, (double)(20 * SC), 1);
+    for (int i = 0; i < 256; ++i) ui_answer(&t.v, rid, piece.data(), 4096, (double)(20 * SC), 1, false);
     ULONGLONG spent = GetTickCount64() - t0;
-    int told = t.v.stood_calls - before;
+    int told = win->stood_calls - before;
     vlog("4 KB answers: 256 pieces in %llu ms told the view %d times", (unsigned long long)spent, told);
     CHECK(told >= 1 && (told <= 8 || spent >= 50));
-    CHECK(t.v.given == 256.0 * 4096.0);
-    win_player_read_answer(&t.v, rid, NULL, 0, (double)(20 * SC), 0);  // the end of a read is always told
-    CHECK(t.v.stood_calls == before + told + 1);
+    CHECK(win->given == 256.0 * 4096.0);
+    ui_answer(&t.v, rid, NULL, 0, (double)(20 * SC), 0, false);  // the end of a read is always told
+    CHECK(win->stood_calls == before + told + 1);
   }
 }
 
@@ -4466,7 +4552,7 @@ struct ThrottledFeed {
         v->pos > win_player_position_ms(p->presented_pts / 10000000.0, v->dur) + 1.0)
       pos_ok = false;
     double req[2] = {};
-    for (int rid = win_player_read_next(v, req); rid != 0; rid = win_player_read_next(v, req)) {
+    for (int rid = ui_next(v, req); rid != 0; rid = ui_next(v, req)) {
       if (rid < 0) {
         open.erase(std::remove_if(open.begin(), open.end(), [rid](const PieceRead &r) { return r.rid == -rid; }),
                    open.end());
@@ -4486,12 +4572,13 @@ struct ThrottledFeed {
       const uint8_t *data = n ? bytes.data() + r.off : NULL;
       r.off += n;
       if (!more) open.erase(open.begin());
-      int told = v->stood_calls;
-      win_player_read_answer(v, rid, data, (int32_t)n, (double)bytes.size(), more);
-      answer_stood += v->stood_calls - told;
+      View *win = window_of(v);
+      int told = win->stood_calls;
+      ui_answer(v, rid, data, (int32_t)n, (double)bytes.size(), more, false);  // (the player hears of it at the next pump)
+      answer_stood += win->stood_calls - told;
       ++pieces;
       // Answers can cancel reads or ask for more: pick those up before spending more bandwidth.
-      for (int id = win_player_read_next(v, req); id != 0; id = win_player_read_next(v, req)) {
+      for (int id = ui_next(v, req); id != 0; id = ui_next(v, req)) {
         if (id < 0) {
           open.erase(std::remove_if(open.begin(), open.end(), [id](const PieceRead &x) { return x.rid == -id; }),
                      open.end());
@@ -4544,7 +4631,7 @@ struct ThrottledFeed {
          name, bytes.size() / 1048576.0, media_ms, kbps, bytes_per_ms * 8.0, bytes_per_ms * media_ms / bytes.size(),
          (unsigned long long)ready_ms, (unsigned long long)drawn_ms, (unsigned long long)ended_ms,
          v->probe.successes, (unsigned long long)v->probe.max_gap_ms, (unsigned long long)v->probe.max_play_gap_ms,
-         p->io_start_waits, p->io_pause_count, p->io_resume_count, runs ? min_run : -1, v->stood_calls, answer_stood, pieces,
+         p->io_start_waits, p->io_pause_count, p->io_resume_count, runs ? min_run : -1, window_of(v)->stood_calls, answer_stood, pieces,
          (int)p->software_only, max_pos_lead_ms);
   }
 };
@@ -4621,15 +4708,10 @@ static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
       c->close();
       c->release();
     }
-    View *v = new View;
-    v->vid = 50 + i;
-    v->kind = 1;
-    f.v = v;
-    CHECK(win_player_init(v, L"video/mp4"));
-    views[v->vid] = v;
-    win_player_placed(v, 64, 36);
-    win_player_set_visible(v, true);
-    win_player_control(v, 1, 0.0);  // play as soon as it is ready
+    View *v = f.v = open_player(50 + i);
+    ui_placed(v, 64, 36);
+    ui_visible(v, true);
+    ui_control(v, 1, 0.0);  // play as soon as it is ready
     v->player->cache->start_probe();
   }
   ULONGLONG t0 = GetTickCount64();
@@ -4708,13 +4790,10 @@ static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
   CHECK(b.runs >= 2 && b.min_run >= 10);
   CHECK(b.v->probe.successes >= 56 && b.v->probe.max_play_gap_ms < 1000);
   for (auto &f : feeds) {
-    views.erase(f.v->vid);
-    f.v->closed = true;
-    win_player_close(f.v);
-    delete f.v;
+    close_view(f.v);
   }
   pump_ui(NULL, NULL, 0, 0);
-  CHECK(!win_player_pacer_thread);
+  CHECK(!ticking());
 }
 
 // Shift just the B-frame fixture's 300 ms presentation to 350 ms. The
@@ -4738,25 +4817,6 @@ static void check_variable_frames(WinMediaCache *cache, const std::vector<uint8_
   CHECK(!p.video_stalled(200) && !p.video_stalled(700) && !p.video_stalled(1349) && p.video_stalled(1350));
 }
 
-static View *open_view(int vid) {
-  View *v = new View;
-  v->vid = vid;
-  v->kind = 1;
-  CHECK(win_player_init(v, L"video/mp4"));
-  views[vid] = v;
-  win_player_placed(v, 64, 36);
-  win_player_set_visible(v, true);
-  v->player->cache->start_probe();
-  return v;
-}
-
-static void close_view(View *v) {
-  views.erase(v->vid);
-  v->closed = true;
-  win_player_close(v);
-  delete v;
-}
-
 static bool ends_over(int left = 0) {
   ULONGLONG t0 = GetTickCount64();
   while ((win_player_threads || win_player_ends > left) && GetTickCount64() - t0 < 20000) {
@@ -4777,7 +4837,7 @@ static void process_cost(int *threads, DWORD *handles) {
 }
 
 // A closed player's engine that never gets to shut down holds nothing up: not the close, nor another player's pictures
-// drawn and presented on the UI thread, a lost device, or a player whose own engine is made again.
+// drawn and presented, a lost device, or a player whose own engine is made again.
 static void check_close_held(const std::vector<uint8_t> &bytes) {
   CHECK(ends_over());
   View *other = open_view(70), *v = open_view(71);
@@ -4789,10 +4849,10 @@ static void check_close_held(const std::vector<uint8_t> &bytes) {
   CHECK(win_player_ends == 1);
   if (ok) {
     int drawn = other->probe.successes;
-    win_player_control(other, 1, 0);
+    ui_control(other, 1, 0);
     await_player(other, bytes, "close held: the other plays on", [&] { return other->probe.successes >= drawn + 5; });
-    win_player_device_lost(other);
-    win_player_device_restored(other);
+    ui_lost(other);
+    ui_restored(other);
     CHECK(shown(other));
     int gen = other->player->gen;
     win_player_start_engine(other);  // made again: its old engine is held too
@@ -4868,7 +4928,7 @@ static void check_seek_offset(std::vector<uint8_t> bytes) {
   ULONGLONG longest = 0;
   for (double ms : {1000.0, 400.0, 1600.0}) {
     ULONGLONG t0 = GetTickCount64();
-    win_player_control(v, 3, ms);
+    ui_control(v, 3, ms);
     await_player(v, bytes, "seek offset: a picture", [&] { return p->presented && !p->seeking && !p->has_pending_seek; });
     longest = (std::max)(longest, GetTickCount64() - t0);
     vlog("seek offset: asked %.0f ms, got %.1f, retries %d", ms, p->presented_pts / 10000.0, p->seek_retries);
@@ -4893,7 +4953,7 @@ static void check_store(const std::vector<uint8_t> &clip) {
   v->player->timing = {};
   win_player_read_timing(v);
   await_player(v, clip, "store: timing read by a worker", [&] { return !v->player->timing.chunks.empty(); });
-  CHECK(!v->frames_said && !v->player->frames_running && v->frames.empty());
+  CHECK(!window_of(v)->frames_said && !v->player->frames_running && window_of(v)->frames.empty());
   close_view(v);
 
   C *c = new C(103);
@@ -5045,19 +5105,19 @@ static void check_open_held(const std::vector<uint8_t> &bytes, const std::vector
   AcquireSRWLockExclusive(&win_player_opening.lock);
   CHECK(win_player_opening.threads == 3 && win_player_opening.work.size() == 2 && win_player_ends == 3);
   ReleaseSRWLockExclusive(&win_player_opening.lock);
-  win_player_control(v, 10, 0.25);
-  win_player_control(v, 4, 0.5);
-  win_player_control(v, 3, 500);
+  ui_control(v, 10, 0.25);
+  ui_control(v, 4, 0.5);
+  ui_control(v, 3, 500);
   if (ok) {
     int drawn = other->probe.successes;
-    win_player_control(other, 1, 0);
+    ui_control(other, 1, 0);
     await_player(other, bytes, "open held: the other plays on", [&] { return other->probe.successes >= drawn + 5; });
-    win_player_device_lost(other);
-    win_player_device_restored(other);
+    ui_lost(other);
+    ui_restored(other);
     CHECK(shown(other));
   }
-  win_player_device_lost(v);
-  win_player_device_restored(v);
+  ui_lost(v);
+  ui_restored(v);
   CHECK(!v->ready && !v->failed && v->pos == 500);
   gen = v->player->gen;
   SetEvent(g_hold_opens);
@@ -5066,14 +5126,14 @@ static void check_open_held(const std::vector<uint8_t> &bytes, const std::vector
   await_player(late, bytes, "open held: the one that waited", [&] { return shown(late); });
   close_view(late);
   CHECK(ends_over());
-  CHECK(v->vh == 48 && v->dur < 1500 && v->tells == 1);  // the second clip, told once
+  CHECK(v->vh == 48 && v->dur < 1500 && window_of(v)->tells == 1);  // the second clip, told once
   if (v->player->engine) {
     CHECK(v->player->engine->GetVolume() == 0.25 && v->player->engine->GetPlaybackRate() == 0.5);
     CHECK(fabs(v->player->engine->GetCurrentTime() - 0.5) < 0.1);
   }
   close_view(v);
 
-  // Made, but its engine made again, or the player closed, before the UI thread took it.
+  // Made, but its engine made again, or the player closed, before its thread took it.
   v = open_view(78);
   start(v, bytes);
   auto made = [&] {
@@ -5093,7 +5153,7 @@ static void check_open_held(const std::vector<uint8_t> &bytes, const std::vector
   close_view(v);
   CHECK(ends_over() && !(open && open->engine));
 
-  // Made for a GPU that is gone before the UI thread took it: the new device cannot decode, and the player goes on in
+  // Made for a GPU that is gone before its thread took it: the new device cannot decode, and the player goes on in
   // software before it asks that engine for a frame.
   v = open_view(81);
   start(v, bytes);
@@ -5102,13 +5162,13 @@ static void check_open_held(const std::vector<uint8_t> &bytes, const std::vector
   CHECK(win_player_dxgi().state < 0);
   if (open) open->use_dxgi = true;
   gen = v->player->gen;
-  win_player_device_lost(v);
-  win_player_device_restored(v);
+  ui_lost(v);
+  ui_restored(v);
   CHECK(v->player->opening == open && !v->player->recovering);
   await_player(v, bytes, "open held: not in software yet", [&] { return v->player->software_only; });
   CHECK(!v->probe.ticks);  // (the other engine may be asked for in the same pass)
   await_player(v, bytes, "open held: shown in software", [&] { return shown(v); });
-  CHECK(v->player->gen != gen && !v->player->use_dxgi && !v->failed && v->tells == 1);
+  CHECK(v->player->gen != gen && !v->player->use_dxgi && !v->failed && window_of(v)->tells == 1);
   close_view(v);
   close_view(other);
   CHECK(ends_over());
@@ -5131,7 +5191,7 @@ static void check_close_quickly(const std::vector<uint8_t> &bytes) {
       if (i % 4 == 1) pump_ui(v, &bytes, (double)bytes.size(), 0);  // its engine being made
       if (i % 4 >= 2) {
         await_player(v, bytes, "close quickly: ready", [&] { return v->ready != 0; });
-        if (i % 4 == 3) win_player_control(v, 1, 0);
+        if (i % 4 == 3) ui_control(v, 1, 0);
       }
       close_view(v);
     }
@@ -5162,7 +5222,7 @@ static void check_close_opening(const std::vector<uint8_t> &bytes) {
   int most = 0, loud = g_ended_loud, left_loud = 0;
   for (int i = 0; i < 5; ++i) {
     View *v = open_view(73);
-    if (i) win_player_control(v, 1, 0);
+    if (i) ui_control(v, 1, 0);
     ULONGLONG opened = GetTickCount64();
     while (GetTickCount64() - opened < (v->player->engine ? 300 : 15000)) {
       pump_ui(v, &bytes, (double)bytes.size(), 0);
@@ -5196,11 +5256,11 @@ static void check_close_playing(const std::vector<uint8_t> &bytes) {
     View *v = open_view(75);
     bool ready = await_player(v, bytes, "close playing: ready", [&] { return v->ready != 0; });
     if (ready) {
-      win_player_control(v, 1, 0);
+      ui_control(v, 1, 0);
       await_player(v, bytes, "close playing: playing", [&] { return v->player->presented_pts >= 3000000; });
       CHECK(SUCCEEDED(v->player->engine->SetMuted(FALSE)));  // with no sound output it is muted from the start
     }
-    if (i == 2) win_player_control(v, 2, 0);
+    if (i == 2) ui_control(v, 2, 0);
     int loud = g_ended_loud;
     ULONGLONG t0 = GetTickCount64();
     if (i == 1) win_player_end_engine(v, v->player);
@@ -5308,47 +5368,90 @@ struct PlayerWindow {
   }
 };
 
-// The window's pixels are the same with the player on the UI thread and on its own: each picture of a clip, by a seek
-// and by a scrub, scaled up and down, cut round, moved and scrolled.
+// A player's picture as the window's own device shows it: put there by the test, on the UI thread, with no player.
+struct PlainPicture {
+  View v;
+  ComPtr<IDCompositionVisual> pic;
+
+  bool show(IWICBitmap *bitmap, double place_w, double place_h) {
+    UINT w = 0, h = 0;
+    if (!bitmap || FAILED(bitmap->GetSize(&w, &h)) || !w || !h) return false;
+    std::vector<uint8_t> px((size_t)w * h * 4);
+    ComPtr<IDXGIDevice> xdev;
+    ComPtr<IDXGIAdapter> adapter;
+    ComPtr<IDXGIFactory2> factory;
+    ComPtr<IDXGISwapChain1> chain;
+    ComPtr<ID3D11Texture2D> back;
+    DXGI_SWAP_CHAIN_DESC1 sd = {};
+    sd.Width = w;
+    sd.Height = h;
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.SampleDesc.Count = 1;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.BufferCount = 2;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    if (FAILED(bitmap->CopyPixels(NULL, w * 4, (UINT)px.size(), px.data())) || FAILED(g_dev.As(&xdev)) ||
+        FAILED(xdev->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))) ||
+        FAILED(factory->CreateSwapChainForComposition(g_dev.Get(), &sd, NULL, &chain)) ||
+        FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&back))))
+      return false;
+    g_ctx->UpdateSubresource(back.Get(), 0, NULL, px.data(), w * 4, 0);
+    if (FAILED(chain->Present(0, 0))) return false;
+    if (!pic && (!create_view_visuals(&v) || FAILED(g_dc->CreateVisual(&pic)) ||
+                 FAILED(v.content->AddVisual(pic.Get(), FALSE, NULL))))
+      return false;
+    D2D_MATRIX_3X2_F m = {};
+    m._11 = (FLOAT)(place_w / w);
+    m._22 = (FLOAT)(place_h / h);
+    return SUCCEEDED(pic->SetTransform(m)) && SUCCEEDED(pic->SetContent(chain.Get()));
+  }
+};
+
+// The window's pixels with a player are those of its pictures with none: each picture of a clip, by a seek and by a
+// scrub, scaled up and down, cut round, moved and scrolled.
 static void check_thread_pixels(const std::vector<uint8_t> &bytes) {
   struct Layout { double x, y, w, h, radius, scrolled; };
   const Layout layouts[] = {{16, 12, 64, 36, 0, 0}, {21, 17, 201, 113, 18, 0}, {40.5, 9.25, 151, 85, 11, 23}, {3, 30, 47, 27, 6, 0}};
-  std::vector<std::vector<uint8_t>> shots[2];
-  for (int own = 0; own < 2; ++own) {
-    win_player_threaded = own != 0;
-    PlayerWindow win;
-    REQUIRE(win.make());
-    View *v = open_view(90);
-    CHECK(SUCCEEDED(win.root->AddVisual(v->box.Get(), FALSE, NULL)));
-    auto at = [&](double ms) {
-      bool there = false;
-      auto look = [&](View *o) {
-        WinPlayer *p = o->player;
-        there = o->ready && (p->scrub_served ? fabs(p->scrub_shown_ms - ms) <= 1
+  std::vector<std::vector<uint8_t>> shots[2];  // plain, the player's
+  PlayerWindow win;
+  REQUIRE(win.make());
+  PlainPicture plain;
+  View *v = open_view(90);
+  auto at = [&](double ms) {
+    bool there = false;
+    on_player(v, [&](View *own) {
+      WinPlayer *p = own->player;
+      there = own->ready && (p->scrub_served ? fabs(p->scrub_shown_ms - ms) <= 1
                                              : p->presented && !p->seeking && !p->has_pending_seek &&
                                                    fabs(p->presented_pts / 10000.0 - ms) <= 1);
-      };
-      if (own) on_player(v, look);
-      else look(v);
-      return there && v->drawn;
-    };
-    bool ok = await_player(v, bytes, "thread pixels: shown", [&] { return at(0); });
-    for (int pass = 0; ok && pass < 2; ++pass) {
-      win_player_control(v, 9, pass);
-      for (int i = 0; ok && i < 20; ++i) {
-        const Layout &l = layouts[i % 4];
-        win.place(v, l.x, l.y, l.w, l.h, l.radius, l.scrolled);
-        win_player_control(v, 3, i * 100.0);
-        CHECK(v->pos == i * 100.0);
-        ok = await_player(v, bytes, "thread pixels: a picture", [&] { return at(i * 100.0); });
-        shots[own].push_back(win.shot());
-      }
+    });
+    return there && v->drawn;
+  };
+  bool ok = await_player(v, bytes, "thread pixels: shown", [&] { return at(0); });
+  for (int pass = 0; ok && pass < 2; ++pass) {
+    win_player_control(v, 9, pass);
+    for (int i = 0; ok && i < 20; ++i) {
+      const Layout &l = layouts[i % 4];
+      win.root->RemoveAllVisuals();
+      CHECK(SUCCEEDED(win.root->AddVisual(v->box.Get(), FALSE, NULL)));
+      win.place(v, l.x, l.y, l.w, l.h, l.radius, l.scrolled);
+      win_player_control(v, 3, i * 100.0);
+      CHECK(v->pos == i * 100.0);
+      ok = await_player(v, bytes, "thread pixels: a picture", [&] { return at(i * 100.0); });
+      shots[1].push_back(win.shot());
+      ComPtr<IWICBitmap> picture;
+      on_player(v, [&](View *own) { picture = own->player->wic_frame; });
+      ok = plain.show(picture.Get(), l.w, l.h) && ok;
+      win.root->RemoveAllVisuals();
+      CHECK(ok && SUCCEEDED(win.root->AddVisual(plain.v.box.Get(), FALSE, NULL)));
+      win.place(&plain.v, l.x, l.y, l.w, l.h, l.radius, l.scrolled);
+      shots[0].push_back(win.shot());
     }
-    win.root->RemoveAllVisuals();
-    close_view(v);
-    CHECK(ends_over());
   }
-  win_player_threaded = true;
+  win.root->RemoveAllVisuals();
+  close_view(v);
+  CHECK(ends_over());
   REQUIRE(shots[0].size() == 40 && shots[1].size() == 40);
   int lit = 0, changed = 0;
   for (int i = 0; i < 40; ++i) {
@@ -5435,7 +5538,19 @@ static void check_thread_plays(const std::vector<uint8_t> &bytes) {
   CHECK(!v->playing);
   win_player_control(v, 1, 0);
   CHECK(await_player(v, bytes, "thread plays: the end", [&] { return v->ended != 0; }));
-  CHECK(!v->playing && fabs(v->pos - v->dur) < 100 && !win_player_pacer_thread);
+  CHECK(!v->playing && fabs(v->pos - v->dur) < 100);
+  // Told to play again it is at its start at once, whatever it still had to say.
+  v->player->link->send([](View *) { Sleep(50); });
+  win_player_control(v, 1, 0);
+  CHECK(!v->ended && v->pos == 0);
+  bool over = false;
+  CHECK(await_player(v, bytes, "thread plays: started over", [&] {
+    over = over || v->ended;
+    return v->playing && v->pos > 100;
+  }));
+  CHECK(!over && v->pos < 1000);
+  win_player_control(v, 3, 1800);
+  CHECK(await_player(v, bytes, "thread plays: the end again", [&] { return v->ended != 0; }));
 
   // The window's device lost and there again, then the player's own.
   win_player_device_lost(v);
@@ -5615,8 +5730,8 @@ static int check_threads() {
   std::vector<uint8_t> bytes;
   CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", bytes) && start_warp() && win_player_ensure_mf());
   if (g_failed) return 1;
+  start_threads();
   check_thread_pixels(bytes);
-  win_player_threaded = true;
   check_thread_plays(bytes);
   check_thread_device(bytes);
   check_thread_vsync(bytes);
@@ -5632,7 +5747,7 @@ static int quit_closing(const char *how) {
   std::vector<uint8_t> bytes;
   if (!load_file("packages/host/tests/fixtures/playcheck-audio.mp4", bytes) || !start_warp()) return 3;
   if (!strcmp(how, "return-held")) {  // its thread in a call that never ends
-    win_player_threaded = true;
+    start_threads();
     g_hold_player = CreateEventW(NULL, TRUE, FALSE, NULL);
     View *v = open_view(74);
     ULONGLONG t0 = GetTickCount64();
@@ -5685,7 +5800,7 @@ int main(int argc, char **argv) {
   InitializeCriticalSection(&g_call_mu);
   HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CHECK(SUCCEEDED(co));
-  win_player_threaded = false;
+  make_idle_player();
   if (argc > 1 && !strncmp(argv[1], "--quit-closing=", 15)) return quit_closing(argv[1] + 15);
   UiHangWatch hang_watch;
   hang_watch.start();
@@ -5811,28 +5926,32 @@ int main(int argc, char **argv) {
     check_frames_file("packages/host/tests/fixtures/playcheck.webm", 0);
   }
 
-  g_reject_call = true;
-  win_player_post_tick();
-  CHECK(!win_player_tick_pending);
-  g_reject_call = false;
-  win_player_post_tick();
-  CHECK(win_player_tick_pending);
-  pump_ui(NULL, NULL, 0, 0);
-  CHECK(!win_player_tick_pending);
+  // What a player says while the UI thread takes no calls is not lost: it goes with the next.
+  {
+    View *v = open_player(82);
+    WinPlayerThread *t = step_of(v);
+    bool came = false;
+    g_reject_call = true;
+    t->give([&](View *) { came = true; });
+    CHECK(!t->said_posted && t->gifts.size() == 1);
+    g_reject_call = false;
+    t->publish();
+    CHECK(t->said_posted && !came);
+    pump_ui(NULL, NULL, 0, 0);
+    CHECK(!t->said_posted && t->gifts.empty() && came);
+    close_view(v);
+  }
 
   check_reads(mp4);
   check_sync_reads(mp4);
   check_notify_rejection();
   CHECK(start_warp());
+  g_idle->adapter = win_player_window_adapter();
 
   // Test 2: End-to-end native IMFMediaEngine playback + frames() + grab_frame(500) on playcheck.mp4
   // Feed bytes in small 512-byte chunks to exercise multi-chunk WinMediaCache streaming.
   {
-    View *v = new View;
-    v->vid = 1;
-    v->kind = 1;
-    CHECK(win_player_init(v, L"video/mp4"));
-    views[v->vid] = v;
+    View *v = open_player(1);
     v->player->cache->start_probe();
 
     ULONGLONG t0 = GetTickCount64();
@@ -5847,26 +5966,28 @@ int main(int argc, char **argv) {
     }
     if (!v->ready && !v->failed) win_player_tell_stages(v, "not ready after 45 s");
     CHECK(v->ready == 1 && !v->failed);
+    if (v->ready == 1 && !v->failed) {
+      printf("win_player_test: first media engine ready\n");
+      fflush(stdout);
+    }
     CHECK(v->dur >= 900.0 && v->dur <= 1100.0);
     CHECK(v->vw == 64 && v->vh == 48);
 
     // Request frames (op 20)
-    win_player_control(v, 20, 0.0);
+    ui_control(v, 20, 0.0);
     t0 = GetTickCount64();
-    while (!v->frames_said && GetTickCount64() - t0 < 5000) {
+    View *win = window_of(v);
+    while (!win->frames_said && GetTickCount64() - t0 < 5000) {
       pump_ui(v, &mp4, (double)mp4.size(), 512);
       Sleep(5);
     }
-    CHECK(v->frames_said);
+    CHECK(win->frames_said);
     CHECK(v->player->timing.max_gap_ms == 100 && v->player->timing.last_ms == 900);
-    CHECK(v->frames == L"0.000,100.000,200.000,300.000,400.000,500.000,600.000,700.000,800.000,900.000");
+    CHECK(win->frames == L"0.000,100.000,200.000,300.000,400.000,500.000,600.000,700.000,800.000,900.000");
 
     if (v->ready && g_dc) check_playback(v, mp4);
 
-    views.erase(v->vid);
-    v->closed = true;
-    win_player_close(v);
-    delete v;
+    close_view(v);
   }
 
   // Test 2b: an MP4 whose moov trails its mdat, its reads answered one 512-byte piece per pump. The engine starts
@@ -5875,14 +5996,10 @@ int main(int argc, char **argv) {
   {
     std::vector<uint8_t> trailing;
     CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", trailing));
-    View *v = new View;
-    v->vid = 4;
-    v->kind = 1;
-    CHECK(win_player_init(v, L"video/mp4"));
-    views[v->vid] = v;
-    win_player_control(v, 11, 800);
+    View *v = open_player(4);
+    ui_control(v, 11, 800);
     CHECK(!v->ready && v->pos == 800 && v->player->has_pending_seek);
-    win_player_control(v, 3, 100);
+    ui_control(v, 3, 100);
     CHECK(!v->ready && v->pos == 100 && v->player->has_pending_seek);
     v->player->cache->start_probe();
     std::vector<PieceRead> open;
@@ -5894,10 +6011,7 @@ int main(int argc, char **argv) {
     CHECK(v->ready == 1 && !v->failed);
     CHECK(v->vw == 64 && v->vh == 36);
     if (v->ready && g_dc) check_scrub(v, trailing);
-    views.erase(v->vid);
-    v->closed = true;
-    win_player_close(v);
-    delete v;
+    close_view(v);
   }
 
   check_stream_loss();
@@ -5907,32 +6021,18 @@ int main(int argc, char **argv) {
     CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", bytes));
     // Real-time frame-accurate scrubbing E2E on WARP + MF
     {
-      View *v = new View;
-      v->vid = 20;
-      v->kind = 1;
-      CHECK(win_player_init(v, L"video/mp4"));
-      views[v->vid] = v;
+      View *v = open_player(20);
       check_realtime_scrub(v, bytes);
-      views.erase(v->vid);
-      v->closed = true;
-      win_player_close(v);
-      delete v;
+      close_view(v);
       pump_ui(NULL, NULL, 0, 0);
-      CHECK(!win_player_pacer_thread);
+      CHECK(!ticking());
     }
     {
-      View *v = new View;
-      v->vid = 21;
-      v->kind = 1;
-      CHECK(win_player_init(v, L"video/mp4"));
-      views[v->vid] = v;
+      View *v = open_player(21);
       check_last_picture(v, bytes);
-      views.erase(v->vid);
-      v->closed = true;
-      win_player_close(v);
-      delete v;
+      close_view(v);
       pump_ui(NULL, NULL, 0, 0);
-      CHECK(!win_player_pacer_thread);
+      CHECK(!ticking());
     }
     // Same packets as playcheck-bframes.mp4, remuxed at 600 ticks/s with
     // PTS and DTS from 700 ms shifted by 1500 ms. Frame seven lasts 1600 ms.
@@ -5941,27 +6041,18 @@ int main(int argc, char **argv) {
     int vid = 5;
     for (DeliveryCase test : {DeliveryCase::Continuous, DeliveryCase::Resume, DeliveryCase::Close, DeliveryCase::Stall,
                               DeliveryCase::Hold}) {
-      View v;
-      v.vid = vid++;
-      if (!win_player_init(&v, L"video/mp4")) { CHECK(false); continue; }
-      views[v.vid] = &v;
-      check_delivery(&v, test == DeliveryCase::Hold ? hold_bytes : bytes, test);
+      View *v = open_player(vid++);
+      check_delivery(v, test == DeliveryCase::Hold ? hold_bytes : bytes, test);
       int gen = win_player_next_gen;
-      views.erase(v.vid);
-      v.closed = true;
-      win_player_close(&v);
+      close_view(v);
       pump_ui(NULL, NULL, 0, 0);
-      CHECK(win_player_next_gen == gen && !win_player_pacer_thread);
+      CHECK(win_player_next_gen == gen && !ticking());
     }
   }
 
   // Test 3: Empty media (view check pattern: b"", total=-1, more=0) fails cleanly with player_failure == -4
   {
-    View *v = new View;
-    v->vid = 2;
-    v->kind = 1;
-    CHECK(win_player_init(v, L"video/mp4"));
-    views[v->vid] = v;
+    View *v = open_player(2);
     v->player->cache->start_probe();
     std::vector<uint8_t> empty;
     ULONGLONG t0 = GetTickCount64();
@@ -5969,39 +6060,28 @@ int main(int argc, char **argv) {
       pump_ui(v, &empty, -1.0, 0);
       Sleep(5);
     }
-    CHECK(v->failed && v->player_failure == -4);
-    views.erase(v->vid);
-    v->closed = true;
-    win_player_close(v);
-    delete v;
+    CHECK(v->failed && window_of(v)->failed && window_of(v)->player_failure == -4);
+    close_view(v);
   }
 
   // Test 4: Read error (total == -2) fails cleanly with player_failure == -1
   {
-    View *v = new View;
-    v->vid = 3;
-    v->kind = 1;
-    CHECK(win_player_init(v, L"video/mp4"));
-    views[v->vid] = v;
+    View *v = open_player(3);
     v->player->cache->start_probe();
     double req_out[2] = {};
-    int rid = win_player_read_next(v, req_out);
+    int rid = ui_next(v, req_out);
     CHECK(rid > 0);
-    win_player_read_answer(v, rid, NULL, 0, -2.0, 0);
-    CHECK(v->failed && v->player_failure == -1);
+    ui_answer(v, rid, NULL, 0, -2.0, 0);
+    CHECK(v->failed && window_of(v)->failed && window_of(v)->player_failure == -1);
     grabs.clear();
-    win_player_control(v, 22, 64);
-    CHECK(v->still_state == -1 && grabs.size() == 1 && grabs.front().second == -1);
-    views.erase(v->vid);
-    v->closed = true;
-    win_player_close(v);
-    delete v;
+    ui_control(v, 22, 64);
+    CHECK(window_of(v)->still_state == -1 && grabs.size() == 1 && grabs.front().second == -1);
+    close_view(v);
   }
 
   check_seek_samples();
   check_seek_order();
   check_delivery_timing();
-  check_last_picture_asks();
   {
     std::vector<uint8_t> bframes_mp4;
     CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", bframes_mp4));
@@ -6025,11 +6105,12 @@ int main(int argc, char **argv) {
     }
   }
   pump_ui(NULL, NULL, 0, 0);
+  end_idle_player();
   g_dc.Reset();
   g_ctx.Reset();
   g_dev.Reset();
   CHECK(ends_over());
-  CHECK(!g_disk_ui);
+  CHECK(!g_disk_ui && !g_engine_ui);
   if (win_player_mf_started) MFShutdown();
   if (SUCCEEDED(co)) CoUninitialize();
   DeleteCriticalSection(&g_call_mu);

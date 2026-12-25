@@ -67,6 +67,8 @@ TABLE = {
     "mb_host_view_site_load": ("held", "its address kept as the first of a view made after the first frame"),
     "mb_host_view_place": ("held", "kept for a view made after the first frame"),
     "mb_host_window_key": ("as-is", "a web page's key, none made yet: asked as the window its page is in"),
+    "mb_host_window_key_record": ("as-is", "a web page's accepted key, none made yet: recorded in the window its page is in"),
+    "mb_host_window_key_up": ("as-is", "a web page's key release, none made yet: released from the window its page is in"),
     "mb_host_exit": ("as-is", "ends the process; a secret put on the clipboard taken off first"),
     # what the window is to be: kept, done as it is made or shown
     "mb_host_window_center": ("held", "centred as it is placed"),

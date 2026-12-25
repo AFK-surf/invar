@@ -25,6 +25,12 @@ void mb_host_gpu_failed(void) {}
 
 static int failed;
 
+static void dump_test_why(const char *label) {
+  os_unfair_lock_lock(&mb_test_why_mu);
+  fprintf(stderr, "%s: mb_test_why:\n%s", label, mb_test_why_n > 0 ? mb_test_why : "  (empty)\n");
+  os_unfair_lock_unlock(&mb_test_why_mu);
+}
+
 #define CHECK(c)                                                      \
   do {                                                                \
     if (!(c)) {                                                       \
@@ -1088,10 +1094,18 @@ int main(void) {
       a[n * MB_INST + 6] = 1.0; a[n * MB_INST + 7] = 0.0; a[n * MB_INST + 11] = 0.5; n++;
 
       glass_forget(); shown_ok = 0; canvas_ok = 0;
+      os_unfair_lock_lock(&mb_test_why_mu);
+      mb_test_why_n = 0;
+      mb_test_why[0] = 0;
+      os_unfair_lock_unlock(&mb_test_why_mu);
       mb_host_render_dirty(0, 0, 160, 80);
       mb_render_present(a, n, 1, 1, 1); present_drain();
       int pw = 0, ph = 0;
       uint8_t *px = read_texture(canvas, &pw, &ph);
+      if (!(px != NULL && pw == 320 && ph == 160)) {
+        fprintf(stderr, "group_alpha_passthrough: px=%p pw=%d ph=%d\n", (void *)px, pw, ph);
+        dump_test_why("group_alpha_passthrough");
+      }
       CHECK(px != NULL && pw == 320 && ph == 160);
       if (px) {
         // Metal BGRA8Unorm: byte 0=B, 1=G, 2=R
@@ -1385,6 +1399,7 @@ int main(void) {
       }
     }
   }
-  if (!failed) printf("apple_render_veil_test: OK\n");
+  if (failed) dump_test_why("apple_render_veil_test");
+  else printf("apple_render_veil_test: OK\n");
   return failed ? 1 : 0;
 }

@@ -11,6 +11,7 @@ static void *kBrowser = &kBrowser, *kBrowserFocus = &kBrowserFocus, *kBrowserAud
 @interface MBNative (Web)
 - (void)say:(NSDictionary *)event;
 - (void)runScripts;
+- (void (^)(WKNavigationActionPolicy))heedsLoad:(WKNavigationAction *)a answer:(void (^)(WKNavigationActionPolicy))decide;
 - (void)grabPage;
 - (void)refreshSnap;
 - (BOOL)webObserved:(NSString *)path context:(void *)ctx;
@@ -190,20 +191,22 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
 
 // ---- a page's ----
 
+// A browser's main frame (or a window) about to go by `a`: where it is taken first, and what answers `a` instead of
+// `decide`.
+- (void (^)(WKNavigationActionPolicy))heedsLoad:(WKNavigationAction *)a answer:(void (^)(WKNavigationActionPolicy))decide {
+  [self settleAddress];
+  // (the load the app asked for, if this is it: not let go anywhere, WebKit tells its delegate nothing more of it)
+  if (!self.loadAsked || ![a.request.URL isEqual:self.web.URL]) return decide;
+  return ^(WKNavigationActionPolicy p) {
+    if (p != WKNavigationActionPolicyAllow) self.loadAsked = NO;
+    decide(p);
+  };
+}
+
 - (void)webView:(WKWebView *)wv
     decidePolicyForNavigationAction:(WKNavigationAction *)a
                     decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
-  if (self.kind == 5 && (a.targetFrame == nil || a.targetFrame.isMainFrame)) {
-    [self settleAddress];
-    // (the load the app asked for, if this is it: not let go anywhere, WebKit tells its delegate nothing more of it)
-    if (self.loadAsked && [a.request.URL isEqual:self.web.URL]) {
-      void (^answer)(WKNavigationActionPolicy) = decide;
-      decide = ^(WKNavigationActionPolicy p) {
-        if (p != WKNavigationActionPolicyAllow) self.loadAsked = NO;
-        answer(p);
-      };
-    }
-  }
+  if (self.kind == 5 && (a.targetFrame == nil || a.targetFrame.isMainFrame)) decide = [self heedsLoad:a answer:decide];
 #if TARGET_OS_OSX
   if (@available(macOS 11.3, *)) {
     if (self.downloads && a.shouldPerformDownload && mb_dl_scheme(a.request.URL.absoluteString.UTF8String)) {
@@ -1167,7 +1170,11 @@ static MBNative *open_web(int32_t vid, NSString *html, BOOL needsTap) {
   return v;
 }
 
+#ifndef MB_WEB_NO_SITE  // (a shell with no sites)
 #include "apple_web_site.h"
+#else
+static BOOL browser_flag_ok(id x);
+#endif
 
 // A page opened with settings (kind 7: a line of JSON, a line break, its HTML), read whole or refused as
 // browser_settings.h's mb_page_settings_opts reads them: `media_needs_tap` true or false if there, no other field.
@@ -1368,12 +1375,13 @@ static NSArray<NSString *> *browser_watched(void) {
 }
 
 int32_t mb_host_browser_caps(void) {
-  int32_t caps = 4;  // background_playback skips in-app hide suspend/mute on Apple (OS app-backgrounding still applies on iOS)
+  // background_playback skips in-app hide suspend/mute on Apple (OS app-backgrounding still applies on iOS); popups
+  // (`window_open`)
+  int32_t caps = 4 | 32;
 #if TARGET_OS_OSX
   caps |= 1;  // focus events via NSWindow firstResponder KVO + key notifications
   if (wk_supports_set_page_muted()) caps |= 8;
   if (wk_supports_is_playing_audio()) caps |= 16;
-  caps |= 32;  // popups (`window_open`)
 #endif
   if (@available(macOS 13.0, iOS 16.0, *)) {
     caps |= 2;  // fullscreenState KVO
@@ -1645,6 +1653,49 @@ static void sync_page_media(MBNative *v) {
   if (v.there) {
     eval_page_audio(v, suspend ? @"suspend" : v.needsTap && !v.hasInput ? @"unheard" : @"resume");
   }
+}
+
+// The web view of a view closed (`closed` set already) silenced, stopped and let go of: nothing asked of it after.
+static void close_web(MBNative *v) {
+  if (@available(macOS 12.0, iOS 15.0, *)) {
+    [v.web setAllMediaPlaybackSuspended:YES completionHandler:nil];
+  }
+  v.mediaSuspended = YES;
+  v.effectiveMuted = YES;
+  set_page_muted(v.web, YES);
+  [v dismissDialogs:NO];
+  eval_page_audio(v, @"close");
+  [v.web stopLoading];
+#if TARGET_OS_OSX
+  if (v.audioPlayingWatched) {
+    [v.web removeObserver:v forKeyPath:@"_isPlayingAudio" context:kBrowserAudio];
+    v.audioPlayingWatched = NO;
+  }
+  v.audioPlaying = NO;
+#endif
+  if (v.browserWatched) {
+    for (NSString *k in browser_watched()) [v.web removeObserver:v forKeyPath:k context:kBrowser];
+    v.browserWatched = NO;
+  }
+  // (a browser's, a site's and a page's: its delegate let go of, nothing asked of it once closed)
+  if (v.kind == 5 || v.kind == 3 || v.kind == 2) v.web.UIDelegate = nil;
+  v.web.navigationDelegate = nil;
+  [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"invar"];
+#if TARGET_OS_OSX
+  // Avoid queueing a fresh blank-page navigation IPC right before tearing down the WKWebView on macOS.
+  SEL closeSel = NSSelectorFromString(@"_close");
+  if ([v.web respondsToSelector:closeSel]) {
+    ((void (*)(id, SEL))objc_msgSend)(v.web, closeSel);
+  } else {
+    [v.web loadHTMLString:@"" baseURL:nil];
+  }
+#else
+  [v.web loadHTMLString:@"" baseURL:nil];
+#endif
+  for (MBSiteReq *q in v.reqs.allValues) q.gone = YES;
+  [v.reqs removeAllObjects];
+  v.offlineWait = nil;
+  [v denyPendingMediaNotify:NO];
 }
 
 #if TARGET_OS_OSX

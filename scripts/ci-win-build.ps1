@@ -150,6 +150,7 @@ if ($Suite -eq 'shaders-bake') {
     @{ Name = 'win_a11y_test'; Out = "$BuildDir\bin\win_a11y_test.exe"; Args = @('/nologo','/Od','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp',"/Fo:$BuildDir\obj\win_a11y_test\","/Fe:$BuildDir\bin\win_a11y_test.exe",'/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
     @{ Name = 'win_app_compile'; Exe = 'clang'; Out = $null; Args = @('--target=x86_64-pc-windows-msvc','-fsyntax-only','-O2','-Ipackages/host/compat','-Ipackages/host/native','packages/host/native/win_app.c') },
     @{ Name = 'win_views_cookie_test'; Out = "$BuildDir\bin\win_views_cookie_test.exe"; Args = @('/nologo','/Od','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\tests\win_views_cookie_test.cpp',"/Fo:$BuildDir\obj\win_views_cookie_test\","/Fe:$BuildDir\bin\win_views_cookie_test.exe",'/link','/LIBPATH:packages\host\native\webview2\1.0.4258.31\build\native\x64','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dxgi.lib','dcomp.lib','advapi32.lib','ole32.lib','oleaut32.lib','shell32.lib','shlwapi.lib','user32.lib','version.lib','windowscodecs.lib') },
+    @{ Name = 'win_webview_test'; Out = "$BuildDir\bin\win_webview_test.exe"; Args = @('/nologo','/Od','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\native\win_webview.cpp','packages\host\tests\win_webview_test.cpp',"/Fo:$BuildDir\obj\win_webview_test\","/Fe:$BuildDir\bin\win_webview_test.exe",'/link','/LIBPATH:packages\host\native\webview2\1.0.4258.31\build\native\x64','advapi32.lib','gdi32.lib','ole32.lib','oleaut32.lib','shlwapi.lib','user32.lib','version.lib','ws2_32.lib') },
     @{ Name = 'win_views_exit_dll'; Out = "$BuildDir\bin\win_views_exit_dll.dll"; Args = @('/nologo','/Od','/EHsc','/W3','/utf-8','/LD','/D_CRT_SECURE_NO_WARNINGS','/DMB_WIN_VIEWS_EXIT_DLL','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\tests\win_views_cookie_test.cpp',"/Fo:$BuildDir\obj\win_views_exit_dll\","/Fe:$BuildDir\bin\win_views_exit_dll.dll",'/link','/LIBPATH:packages\host\native\webview2\1.0.4258.31\build\native\x64','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dxgi.lib','dcomp.lib','advapi32.lib','ole32.lib','oleaut32.lib','shell32.lib','shlwapi.lib','user32.lib','version.lib','windowscodecs.lib') },
     @{ Name = 'win_image_test'; Out = "$BuildDir\bin\win_image_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_image_test.cpp',"/Fo:$BuildDir\obj\win_image_test\","/Fe:$BuildDir\bin\win_image_test.exe",'/link','d3d11.lib','d2d1.lib','dwrite.lib','windowscodecs.lib','ole32.lib','urlmon.lib','shlwapi.lib','shcore.lib','runtimeobject.lib') },
     @{ Name = 'win_a11y_compile'; Out = $null; Args = @('/nologo','/Zs','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','packages\host\native\win_a11y.cpp') },
@@ -320,6 +321,7 @@ $estBuildSec = @{
   # host
   'remote_win_test' = 27.2
   'win_views_cookie_test' = 23.9
+  'win_webview_test' = 14.0
   'iv_win_text_remote_test' = 21.0
   'win_image_test' = 17.7
   'win_app_compile' = 15.5
@@ -482,6 +484,7 @@ $buildsOver = $false
 $buildFailed = $false
 if ($OverlapTests) {
   $testsRan = $true
+  $maxWebView = 2
   while ($pendingBuilds.Count -gt 0 -or $pendingTests.Count -gt 0 -or $running.Count -gt 0) {
     # Fail closed: drop any pending test whose dependency build has already failed.
     for ($ti = $pendingTests.Count - 1; $ti -ge 0; $ti--) {
@@ -494,6 +497,7 @@ if ($OverlapTests) {
       }
     }
     $desktopBusy = @($running | Where-Object { $_.Kind -eq 'test' -and $_.Desktop }).Count -gt 0
+    $webViewRunning = @($running | Where-Object { $_.Kind -eq 'test' -and $_.WebView }).Count
     # The Desktop tests run one at a time, so each of them weighs what is left of them all.
     $desktopEst = 0.0
     foreach ($spec in $pendingTests) {
@@ -517,6 +521,8 @@ if ($OverlapTests) {
         if ($full -and (Test-TakesPlace $spec)) { continue }
         $desk = $spec.ContainsKey('Desktop') -and $spec.Desktop
         if ($desk -and $desktopBusy) { continue }
+        $wv = $spec.ContainsKey('WebView') -and $spec.WebView
+        if ($wv -and $webViewRunning -ge $maxWebView) { continue }
         if (-not (Test-AfterOpen $spec $pendingTests $running $jobName)) { continue }
         $depsReady = $true
         foreach ($dep in $spec.Deps) {
@@ -541,6 +547,7 @@ if ($OverlapTests) {
         $r = Start-TestProc $spec $jobName $root $BuildDir $stepSw
         $running.Add($r)
         if ($r.Desktop) { $desktopBusy = $true }
+        if ($r.WebView) { $webViewRunning++ }
       }
     }
     if ($running.Count -eq 0 -and ($pendingBuilds.Count -gt 0 -or $pendingTests.Count -gt 0)) {

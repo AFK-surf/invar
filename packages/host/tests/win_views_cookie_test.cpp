@@ -49,12 +49,50 @@ void mb_host_request_frame(void) {}
 void mb_app_sync_canvas_hover(int) {}
 // (what the app was asked of a page's keys, `wid:code/mods` each, and whether it takes them)
 static std::string g_keys_asked;
+static std::string g_keys_up;
+static std::vector<std::pair<std::pair<int32_t, uint16_t>, int32_t>> g_keys_held;
 static int g_keys_take;  // (1: the app takes a key asked about, 2: only as one left over, "+" in what was asked)
+static void (*g_key_up_hook)(int32_t wid, uint16_t vk, void *ctx);
+static void *g_key_up_hook_ctx;
 int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods) {
   bool left = (mods & MB_KEY_LEFT_OVER) != 0;
   g_keys_asked += std::to_string(wid) + ":" + std::to_string(code) + "/" + std::to_string(mods & ~MB_KEY_LEFT_OVER) +
                   (left ? "+ " : " ");
   return g_keys_take == (left ? 2 : 1);
+}
+void mb_host_window_key_record(int32_t wid, uint16_t vk, int32_t code) {
+  if (!vk || !code) return;
+  for (auto &e : g_keys_held) {
+    if (e.first.first == wid && e.first.second == vk) {
+      e.second = code;
+      return;
+    }
+  }
+  g_keys_held.push_back({{wid, vk}, code});
+}
+int32_t mb_host_window_key_up(int32_t wid, uint16_t vk, int32_t mods) {
+  if (!vk) {
+    for (size_t i = 0; i < g_keys_held.size();) {
+      if (g_keys_held[i].first.first == wid) {
+        int32_t code = g_keys_held[i].second;
+        g_keys_held.erase(g_keys_held.begin() + (ptrdiff_t)i);
+        g_keys_up += std::to_string(wid) + ":" + std::to_string(code) + "/" + std::to_string(mods) + " ";
+      } else {
+        i++;
+      }
+    }
+    if (g_key_up_hook) g_key_up_hook(wid, vk, g_key_up_hook_ctx);
+    return 0;
+  }
+  for (size_t i = 0; i < g_keys_held.size(); i++) {
+    if (g_keys_held[i].first.first == wid && g_keys_held[i].first.second == vk) {
+      int32_t code = g_keys_held[i].second;
+      g_keys_held.erase(g_keys_held.begin() + (ptrdiff_t)i);
+      g_keys_up += std::to_string(wid) + ":" + std::to_string(code) + "/" + std::to_string(mods) + " ";
+      return 1;
+    }
+  }
+  return 0;
 }
 int32_t mb_host_mods_held(void) { return 0; }
 // (the app's answer to a window a browser's page asks for: none, but as a test has it)
@@ -2317,6 +2355,27 @@ static void check_backing(FakeVisual *root, View *v, uint32_t want, const char *
   CHECK(bg_pixel(s, s->off.x + 1, s->off.y) == 0);
 }
 
+// A player on its own thread, given no media.
+static View *open_player(void) {
+  View *v = new View;
+  v->vid = ++next_vid;
+  v->kind = v->wid = 1;
+  CHECK(win_player_init(v, L"video/mp4"));
+  views[v->vid] = v;
+  stack(v);
+  return v;
+}
+
+// What its player says to all it was told by now has come.
+static void hear_player(View *v) {
+  HANDLE done = CreateEventW(NULL, TRUE, FALSE, NULL);
+  v->player->link->send([](View *) {});
+  v->player->link->send([done](View *) { SetEvent(done); });
+  CHECK(WaitForSingleObject(done, 10000) == WAIT_OBJECT_0);
+  CloseHandle(done);
+  drain_calls_and_messages();
+}
+
 // No decoder or swap chain: only the backing can fill the hole before the first picture.
 static void test_media_backing(int kind) {
   FakeVisual side;
@@ -2325,14 +2384,7 @@ static void test_media_backing(int kind) {
   g_stub_device = g_bg_dev;
   View *v;
   if (kind == 1) {
-    v = new View;
-    v->vid = ++next_vid;
-    v->kind = v->wid = 1;
-    v->player = new WinPlayer;
-    v->player->video = true;
-    views[v->vid] = v;
-    win_player_create_layer(v);
-    stack(v);
+    v = open_player();
   } else {
     U16Arg sid("7");
     v = find(mb_host_view_open(4, sid.ptr()));
@@ -2392,14 +2444,11 @@ static void test_player_layers(FakeDComp &dcomp) {
   for (int path = 0; path < 4; ++path) {
     g_stub_wid = 1;
     g_side_under = &side;
-    View *v = new View;
-    v->vid = ++next_vid;
-    v->kind = v->wid = v->ready = 1;
-    WinPlayer *p = v->player = new WinPlayer;
-    p->video = true;
-    views[v->vid] = v;
-    win_player_create_layer(v);
-    stack(v);
+    View *v = open_player();
+    WinPlayer *p = v->player;
+    p->link->send([](View *own) { own->ready = 1; });
+    hear_player(v);
+    CHECK(v->ready);
     mb_host_view_place(v->vid, 0, 0, 326, 188, 2, 4, 322, 184, 0, 0, 0, 0, 1);
     CHECK(p->visible && v->raster == 1.5 && kid_of(&side, v->box));
     g_stub_wid = 0;
@@ -2412,6 +2461,7 @@ static void test_player_layers(FakeDComp &dcomp) {
     mb_views_device_lost();
     CHECK(!v->box && !p->pic && side.kids.empty());
     mb_views_device_restored();
+    hear_player(v);
     CHECK(placed() && p->pic && !v->failed && g_frame_commits == commits);
 
     mb_views_device_lost();
@@ -2420,16 +2470,20 @@ static void test_player_layers(FakeDComp &dcomp) {
     mb_views_device_restored();
     size_t visuals = g_fake_visuals.size();
     mb_views_waiting();
+    hear_player(v);
     CHECK(p->layer_waiting && !v->failed && !v->box && g_fake_visuals.size() == visuals);
     g_side_retrying = 0;
     g_stub_device = NULL;
     mb_views_waiting();
+    hear_player(v);
     CHECK(p->layer_waiting && !v->failed);
     g_stub_device = g_bg_dev;
     if (path != 1) g_side_under = &side;
     dcomp.reject_create = path == 2;
     side.reject_add = path == 3;
     mb_views_waiting();
+    mb_host_view_tell(v->vid, 5, NULL);  // raised before its player has said a thing
+    hear_player(v);
     CHECK(!p->layer_waiting && g_frame_commits == commits);
     if (path == 0) {
       CHECK(placed() && p->pic && !v->failed && !p->want_play);
@@ -4805,6 +4859,42 @@ static void test_shutdown_temp_ctrl(void) {
     for (const PendingAppCall &c : g_calls) n += c.fn == kept_rm_done || c.fn == kept_left_done;
     return n;
   };
+  // Arm a delete-retry timer on a job not registered in win_cookie_queues to verify shutdown clears it too.
+  ComPtr<FakeCookieManager> del_cm;
+  del_cm.Attach(new FakeCookieManager());
+  del_cm->keep_on_delete = true;
+  ComPtr<FakeCookie> del_ck;
+  del_ck.Attach(new FakeCookie());
+  del_ck->name = L"u";
+  del_ck->value = L"v";
+  del_ck->domain = L"example.com";
+  del_ck->path = L"/";
+  del_cm->jar.push_back(del_ck);
+  auto del_reads = std::make_shared<int>(0);
+  auto del_job = std::make_shared<WinCookieJob>();
+  del_job->req_id = win_cookie_alloc_req();
+  del_job->is_delete = true;
+  del_job->partition = "shutdown-delete-retry";
+  del_job->req_gen = browser_gen_of(del_job->partition);
+  {
+    WinCookieSetItem it;
+    it.name_utf8 = "u";
+    it.domain_utf8 = "example.com";
+    it.path_utf8 = "/";
+    it.cookie = MbWinCookie{L"u", L"", L"example.com", L"/", false, false, 0.0, 2};
+    it.slot_key = mb_win_cookie_key(it.cookie);
+    del_job->items.push_back(it);
+  }
+  del_job->devtools = [del_reads](const wchar_t *, const std::string &, WinDevToolsDone done) {
+    ++*del_reads;
+    done(S_OK, "{\"cookies\":[{\"name\":\"u\",\"domain\":\"example.com\",\"path\":\"/\",\"value\":\"v\","
+               "\"secure\":false,\"httpOnly\":false,\"session\":true,\"sameSite\":\"Lax\"}]}");
+  };
+  win_cookie_run_on_cm(del_job, del_cm);
+  UINT_PTR del_timer = del_job->delete_retry_timer;
+  int del_reads_before_shutdown = *del_reads;
+  CHECK(del_timer != 0 && win_cookie_delete_retries.size() == 1);
+
   g_posted_system.clear();
   size_t calls_before = calls_here(), kept_during = 0;
   CHECK(calls_before == 1);
@@ -4829,6 +4919,7 @@ static void test_shutdown_temp_ctrl(void) {
   CHECK(!IsWindow(def_hw));
   CHECK(calls_after == calls_before);
   CHECK(win_cookie_pending_closes.empty());
+  CHECK(win_cookie_delete_retries.empty());
   CHECK(win_cookie_queues.empty());
   CHECK(kept_cookie_waiters.empty());
   CHECK(ephemeral_cookie_waiters.empty());
@@ -4846,9 +4937,27 @@ static void test_shutdown_temp_ctrl(void) {
     }
   }
   CHECK(saw_shutdown);
+  CHECK(del_job->finished && del_job->delete_retry_timer == 0);
+  std::string want_del_id = "\"id\":" + std::to_string(del_job->req_id);
+  size_t del_msgs = 0;
+  bool saw_del_shutdown = false;
+  for (const auto &msg : g_posted_system) {
+    if (msg.find(want_del_id) != std::string::npos) {
+      del_msgs++;
+      if (msg.find("\"shutdown\"") != std::string::npos) saw_del_shutdown = true;
+    }
+  }
+  CHECK(saw_del_shutdown && del_msgs == 1);
 
-  // Draining queued app calls after shutdown must not double-close.
+  // Draining queued app calls and pumping messages after shutdown must not double-close or re-fire delete retries.
   drain_calls_and_messages();
+  for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 120; Sleep(5)) drain_calls_and_messages();
+  win_cookie_delete_retry_proc(NULL, WM_TIMER, del_timer, 0);
+  size_t del_msgs_after = 0;
+  for (const auto &msg : g_posted_system)
+    if (msg.find(want_del_id) != std::string::npos) del_msgs_after++;
+  CHECK(del_msgs_after == 1 && *del_reads == del_reads_before_shutdown);
+  CHECK(win_cookie_delete_retries.empty());
   CHECK(job_ctrl->close_calls == 1);
   CHECK(def_ctrl->close_calls == 1);
   CHECK(win_cookie_queues.empty());
@@ -5238,6 +5347,8 @@ static std::mutex g_asked_mutex;
 static std::string g_asked;  // the last page asked for, its headers with it
 
 static void answer_each(SOCKET ls, const char *said) {
+  static const char kFavicon404[] =
+      "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
   std::vector<std::thread> threads;
   std::vector<SOCKET> open;
   for (;;) {
@@ -5247,11 +5358,16 @@ static void answer_each(SOCKET ls, const char *said) {
     threads.emplace_back([c, said] {
       char b[4096];
       int got = recv(c, b, (int)sizeof b, 0);
-      if (got > 12 && memcmp(b, "GET /favicon", 12)) {
+      bool is_favicon = got >= 12 && memcmp(b, "GET /favicon", 12) == 0;
+      if (got > 12 && !is_favicon) {
         std::lock_guard<std::mutex> lock(g_asked_mutex);
         g_asked.assign(b, got);
       }
-      if (got > 0) send(c, said, (int)strlen(said), 0);
+      if (is_favicon) {
+        send(c, kFavicon404, (int)sizeof(kFavicon404) - 1, 0);
+      } else if (got > 0) {
+        send(c, said, (int)strlen(said), 0);
+      }
       shutdown(c, SD_SEND);
     });
   }
@@ -6271,9 +6387,17 @@ static void test_browser_mute_order_and_parent_handoff(void) {
     HRESULT STDMETHODCALLTYPE remove_MoveFocusRequested(EventRegistrationToken) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE add_GotFocus(ICoreWebView2FocusChangedEventHandler *, EventRegistrationToken *) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE remove_GotFocus(EventRegistrationToken) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE add_LostFocus(ICoreWebView2FocusChangedEventHandler *, EventRegistrationToken *) override { return S_OK; }
+    ComPtr<ICoreWebView2FocusChangedEventHandler> lost_focus_cb;
+    HRESULT STDMETHODCALLTYPE add_LostFocus(ICoreWebView2FocusChangedEventHandler *cb, EventRegistrationToken *) override {
+      lost_focus_cb = cb;
+      return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE remove_LostFocus(EventRegistrationToken) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE add_AcceleratorKeyPressed(ICoreWebView2AcceleratorKeyPressedEventHandler *, EventRegistrationToken *) override { return S_OK; }
+    ComPtr<ICoreWebView2AcceleratorKeyPressedEventHandler> accel_cb;
+    HRESULT STDMETHODCALLTYPE add_AcceleratorKeyPressed(ICoreWebView2AcceleratorKeyPressedEventHandler *cb, EventRegistrationToken *) override {
+      accel_cb = cb;
+      return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE remove_AcceleratorKeyPressed(EventRegistrationToken) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE get_ParentWindow(HWND *p) override {
       if (!p) return E_POINTER;
@@ -6373,6 +6497,262 @@ static void test_browser_mute_order_and_parent_handoff(void) {
       v->shown = true;
       made(v, &comp);
       CHECK(log.has_before("mute:1", "nav"));
+      // Accelerator key-down/key-up pairing (taken, left-over system key, untaken, cross-focus single release).
+      {
+        struct FakeAccelArgs : public ICoreWebView2AcceleratorKeyPressedEventArgs {
+          LONG refs = 1;
+          COREWEBVIEW2_KEY_EVENT_KIND kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+          UINT vk = 0;
+          BOOL was_down = FALSE;
+          BOOL handled = FALSE;
+          HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **out) override {
+            if (!out) return E_POINTER;
+            if (riid == IID_IUnknown || riid == IID_ICoreWebView2AcceleratorKeyPressedEventArgs) {
+              *out = static_cast<ICoreWebView2AcceleratorKeyPressedEventArgs *>(this);
+              AddRef();
+              return S_OK;
+            }
+            *out = nullptr;
+            return E_NOINTERFACE;
+          }
+          ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
+          ULONG STDMETHODCALLTYPE Release() override { return (ULONG)InterlockedDecrement(&refs); }
+          HRESULT STDMETHODCALLTYPE get_KeyEventKind(COREWEBVIEW2_KEY_EVENT_KIND *p) override { *p = kind; return S_OK; }
+          HRESULT STDMETHODCALLTYPE get_VirtualKey(UINT *p) override { *p = vk; return S_OK; }
+          HRESULT STDMETHODCALLTYPE get_KeyEventLParam(INT *p) override { *p = 0; return S_OK; }
+          HRESULT STDMETHODCALLTYPE get_PhysicalKeyStatus(COREWEBVIEW2_PHYSICAL_KEY_STATUS *p) override { ZeroMemory(p, sizeof(*p)); p->WasKeyDown = was_down; return S_OK; }
+          HRESULT STDMETHODCALLTYPE get_Handled(BOOL *p) override { *p = handled; return S_OK; }
+          HRESULT STDMETHODCALLTYPE put_Handled(BOOL h) override { handled = h; return S_OK; }
+        };
+        CHECK(ctl.accel_cb != nullptr);
+        if (ctl.accel_cb) {
+          int saved_take = g_keys_take;
+          std::string saved_asked = g_keys_asked;
+          std::string saved_up = g_keys_up;
+          auto saved_held = g_keys_held;
+          g_keys_asked.clear();
+          g_keys_up.clear();
+          g_keys_held.clear();
+
+          auto fire = [&](COREWEBVIEW2_KEY_EVENT_KIND kind, UINT vk, BOOL was_down = FALSE) -> BOOL {
+            FakeAccelArgs args;
+            args.kind = kind;
+            args.vk = vk;
+            args.was_down = was_down;
+            ctl.accel_cb->Invoke(&ctl, &args);
+            return args.handled;
+          };
+
+          // Taken KEY_DOWN -> paired KEY_UP sets Handled=TRUE, emits once, does not mark has_input.
+          g_keys_take = 1;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+          v->has_input = false;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == TRUE);
+          CHECK(!v->has_input);
+          CHECK(g_keys_up == "1:17/0 ");
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+
+          // Left-over SYSTEM_KEY_DOWN -> paired SYSTEM_KEY_UP emits once.
+          g_keys_up.clear();
+          g_keys_take = 2;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, VK_F6) == TRUE);
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP, VK_F6) == TRUE);
+          CHECK(g_keys_up == "1:47/0 ");
+
+          // Untaken KEY_DOWN -> KEY_UP stays Handled=FALSE and emits nothing.
+          g_keys_up.clear();
+          g_keys_take = 0;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == FALSE);
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+          CHECK(g_keys_up.empty());
+
+          // Cross-focus drain: canvas win_dispatch_vk_up takes entry first -> accelerator KEY_UP returns FALSE.
+          g_keys_up.clear();
+          g_keys_take = 1;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+          CHECK(mb_host_window_key_up(1, VK_ESCAPE, 0) == 1);
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+
+          // Modifier released before the key: Ctrl/Alt KEY_UP drains held keys with Handled=FALSE.
+          g_keys_up.clear();
+          g_keys_take = 1;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_CONTROL) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+
+          g_keys_up.clear();
+          g_keys_take = 2;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, VK_F6) == TRUE);
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP, VK_MENU) == FALSE);
+          CHECK(g_keys_up == "1:47/0 ");
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP, VK_F6) == FALSE);
+          CHECK(g_keys_up == "1:47/0 ");
+
+          // LostFocus to another window/app drains held keys immediately; returning to own canvas does not.
+          CHECK(ctl.lost_focus_cb != nullptr);
+          if (ctl.lost_focus_cb) {
+            g_keys_up.clear();
+            g_keys_take = 1;
+            CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+            SetFocus(NULL);
+            ctl.lost_focus_cb->Invoke(&ctl, nullptr);
+            CHECK(g_keys_up == "1:17/0 ");
+            CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+
+            g_keys_up.clear();
+            CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+            SetFocus(hw1);
+            if (GetFocus() == hw1) {
+              ctl.lost_focus_cb->Invoke(&ctl, nullptr);
+              CHECK(g_keys_up.empty());
+              CHECK(mb_host_window_key_up(1, VK_ESCAPE, 0) == 1);
+              CHECK(g_keys_up == "1:17/0 ");
+            } else {
+              // Non-interactive window station may refuse SetFocus; clean up without false failure.
+              ctl.lost_focus_cb->Invoke(&ctl, nullptr);
+              CHECK(g_keys_up == "1:17/0 ");
+            }
+          }
+
+          // Stale held record is cleared when a fresh physical key-down (WasKeyDown=FALSE) is not taken.
+          g_keys_up.clear();
+          g_keys_take = 1;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+          g_keys_take = 0;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE, FALSE) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+
+          // Auto-repeat key-down (WasKeyDown=TRUE) that is not taken must not release the active hold early.
+          g_keys_up.clear();
+          g_keys_take = 1;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+          g_keys_take = 0;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE, TRUE) == FALSE);
+          CHECK(g_keys_up.empty());
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == TRUE);
+          CHECK(g_keys_up == "1:17/0 ");
+
+          // Kind 2 (non-browser) page view also registers LostFocus and drains held keys when leaving its window.
+          {
+            MuteEventLog log2;
+            FakeWeb8 web2; web2.log = &log2;
+            FakeCtrl ctl2; ctl2.log = &log2; ctl2.web = &web2; ctl2.hw0 = hw0; ctl2.hw1 = hw1;
+            FakeCompCtrl comp2; comp2.ctl = &ctl2; ctl2.comp = &comp2;
+            env_state = 1;
+            int32_t vid2 = mb_host_view_open(2, U16Arg(std::string("https://example.invalid/page")).ptr());
+            env_state = saved_env_state;
+            CHECK(vid2 > 0);
+            View *v2 = find(vid2);
+            CHECK(v2 != NULL);
+            if (v2) {
+              v2->wid = 1;
+              v2->placed = true;
+              v2->shown = true;
+              made(v2, &comp2);
+              CHECK(ctl2.lost_focus_cb != nullptr && v2->lost_focus_watched);
+              if (ctl2.lost_focus_cb) {
+                g_keys_up.clear();
+                g_keys_take = 1;
+                FakeAccelArgs a2;
+                a2.kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+                a2.vk = VK_ESCAPE;
+                ctl2.accel_cb->Invoke(&ctl2, &a2);
+                CHECK(a2.handled == TRUE);
+                SetFocus(NULL);
+                ctl2.lost_focus_cb->Invoke(&ctl2, nullptr);
+                CHECK(g_keys_up == "1:17/0 ");
+
+                g_keys_up.clear();
+                FakeAccelArgs a2b;
+                a2b.kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+                a2b.vk = VK_ESCAPE;
+                ctl2.accel_cb->Invoke(&ctl2, &a2b);
+                CHECK(a2b.handled == TRUE);
+                SetFocus(hw1);
+                if (GetFocus() == hw1) {
+                  ctl2.lost_focus_cb->Invoke(&ctl2, nullptr);
+                  CHECK(g_keys_up.empty());
+                  CHECK(mb_host_window_key_up(1, VK_ESCAPE, 0) == 1);
+                  CHECK(g_keys_up == "1:17/0 ");
+                } else {
+                  ctl2.lost_focus_cb->Invoke(&ctl2, nullptr);
+                  CHECK(g_keys_up == "1:17/0 ");
+                }
+              }
+              mb_host_view_close(vid2);
+            }
+          }
+
+          // Re-entrant view close inside LostFocus -> mb_host_window_key_up must report focus:false first and avoid UAF.
+          {
+            MuteEventLog log3;
+            FakeWeb8 web3; web3.log = &log3;
+            FakeCtrl ctl3; ctl3.log = &log3; ctl3.web = &web3; ctl3.hw0 = hw0; ctl3.hw1 = hw1;
+            FakeCompCtrl comp3; comp3.ctl = &ctl3; ctl3.comp = &comp3;
+            env_state = 1;
+            int32_t vid3 = mb_host_view_open(5, U16Arg(std::string("https://example.invalid/reentrant")).ptr());
+            env_state = saved_env_state;
+            CHECK(vid3 > 0);
+            View *v3 = find(vid3);
+            CHECK(v3 != NULL);
+            if (v3) {
+              v3->wid = 1;
+              v3->placed = true;
+              v3->shown = true;
+              made(v3, &comp3);
+              v3->browser_focused = true;
+              v3->said.clear();
+              g_keys_up.clear();
+              g_keys_take = 1;
+              FakeAccelArgs a3;
+              a3.kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+              a3.vk = VK_ESCAPE;
+              ctl3.accel_cb->Invoke(&ctl3, &a3);
+              CHECK(a3.handled == TRUE);
+
+              struct CloseCtx {
+                int32_t vid;
+                bool fired;
+                bool saw_focus_false;
+              } ctx = {vid3, false, false};
+              auto prev_hook = g_key_up_hook;
+              auto prev_ctx = g_key_up_hook_ctx;
+              g_key_up_hook_ctx = &ctx;
+              g_key_up_hook = [](int32_t, uint16_t, void *raw) {
+                CloseCtx *c = static_cast<CloseCtx *>(raw);
+                c->fired = true;
+                View *cur = find(c->vid);
+                if (cur) {
+                  for (const auto &line : cur->said) {
+                    if (line == L"{\"focus\":false}") c->saw_focus_false = true;
+                  }
+                }
+                mb_host_view_close(c->vid);
+              };
+              SetFocus(NULL);
+              ctl3.lost_focus_cb->Invoke(&ctl3, nullptr);
+              g_key_up_hook = prev_hook;
+              g_key_up_hook_ctx = prev_ctx;
+
+              CHECK(ctx.fired);
+              CHECK(ctx.saw_focus_false);
+              CHECK(g_keys_up == "1:17/0 ");
+              CHECK(find(vid3) == NULL);
+            }
+          }
+
+          g_keys_take = saved_take;
+          g_keys_asked = saved_asked;
+          g_keys_up = saved_up;
+          g_keys_held = saved_held;
+        }
+      }
       // The app's mute leaves the page's own audio running; hiding stops it.
       auto logged = [&log](const char *e) { return std::find(log.events.begin(), log.events.end(), e) != log.events.end(); };
       v->there = true;
@@ -6539,10 +6919,75 @@ static void test_browser_mute_order_and_parent_handoff(void) {
     }
     CHECK(v->hidden_parent_hwnd == NULL && !IsWindow(hp) && ctl.last_parent == hw0);
     CHECK(v->is_visible && ctl.visible && !v->pending_focus);
+    CHECK(!handoff_timer && !v->handoff_due);
     CHECK(log.has_before("parent:hw0", "vis:1") && log.has_before("vis:1", "focus"));
     mb_host_view_close(vid);
-    pump(HANDOFF_RETRY_MS * 2);
     CHECK(!handoff_timer);
+  }
+
+  // E2. Closing or hiding views with handoff_due stops handoff_timer synchronously (no pump needed).
+  {
+    MuteEventLog log;
+    FakeWeb8 web; web.log = &log;
+    FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = hw0; ctl.hw1 = hw1; ctl.fail_parent = true;
+    FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+    ShowWindow(hw0, SW_HIDE);
+    mb_views_window_visible(0, 0);
+    env_state = 1;
+    int32_t vid = mb_host_view_open(
+        5, U16Arg(std::string("https://example.invalid/handoff-close\n{\"background_playback\":true}")).ptr());
+    env_state = saved_env_state;
+    View *v = find(vid);
+    CHECK(v != NULL);
+    if (v) {
+      v->placed = v->shown = true;
+      HWND hp = browser_create_parent_hwnd(v);
+      CHECK(hp != NULL && v->hidden_parent_hwnd == hp);
+      made(v, &comp);
+      ShowWindow(hw0, SW_SHOWNA);
+      mb_views_window_visible(0, 1);
+      CHECK(handoff_timer != 0 && v->handoff_due);
+      mb_host_view_close(vid);
+      CHECK(!handoff_timer);
+    }
+  }
+  {
+    MuteEventLog log1, log2;
+    FakeWeb8 web1, web2; web1.log = &log1; web2.log = &log2;
+    FakeCtrl ctl1, ctl2;
+    ctl1.log = &log1; ctl1.web = &web1; ctl1.hw0 = hw0; ctl1.hw1 = hw1; ctl1.fail_parent = true;
+    ctl2.log = &log2; ctl2.web = &web2; ctl2.hw0 = hw0; ctl2.hw1 = hw1; ctl2.fail_parent = true;
+    FakeCompCtrl comp1, comp2;
+    comp1.ctl = &ctl1; ctl1.comp = &comp1;
+    comp2.ctl = &ctl2; ctl2.comp = &comp2;
+    ShowWindow(hw0, SW_HIDE);
+    mb_views_window_visible(0, 0);
+    env_state = 1;
+    int32_t vid1 = mb_host_view_open(
+        5, U16Arg(std::string("https://example.invalid/handoff-two-1\n{\"background_playback\":true}")).ptr());
+    int32_t vid2 = mb_host_view_open(
+        5, U16Arg(std::string("https://example.invalid/handoff-two-2\n{\"background_playback\":true}")).ptr());
+    env_state = saved_env_state;
+    View *v1 = find(vid1);
+    View *v2 = find(vid2);
+    CHECK(v1 != NULL && v2 != NULL);
+    if (v1 && v2) {
+      v1->placed = v1->shown = true;
+      v2->placed = v2->shown = true;
+      HWND hp1 = browser_create_parent_hwnd(v1);
+      HWND hp2 = browser_create_parent_hwnd(v2);
+      CHECK(hp1 != NULL && hp2 != NULL && v1->hidden_parent_hwnd == hp1 && v2->hidden_parent_hwnd == hp2);
+      made(v1, &comp1);
+      made(v2, &comp2);
+      ShowWindow(hw0, SW_SHOWNA);
+      mb_views_window_visible(0, 1);
+      CHECK(handoff_timer != 0 && v1->handoff_due && v2->handoff_due);
+      mb_host_view_close(vid1);
+      CHECK(handoff_timer != 0 && v2->handoff_due);
+      mb_host_view_place(vid2, 10, 10, 200, 150, 10, 10, 210, 160, 0, 0, 0, 0, 0);
+      CHECK(!handoff_timer && !v2->handoff_due);
+      mb_host_view_close(vid2);
+    }
   }
 
   // G. The focus asked for before its web view is made, the move then refused: kept, not spent on a web view out of
@@ -6742,13 +7187,21 @@ static void test_cookie_unsaid_doubles(void) {
       };
       g_posted_system.clear();
       win_cookie_run_on_cm(job, cm);
+      if (cm->keep_on_delete) CHECK(download_wait([&] { return g_posted_system.size() == 1; }, 2000));
       CHECK(g_posted_system.size() == 1);
       return g_posted_system.empty() ? std::string() : g_posted_system[0];
     };
     std::string m = del(false);
     CHECK(m.find("\"ok\":false") != std::string::npos && m.find("\"items\":[]") != std::string::npos && cm->jar.size() == 1);
-    cm->keep_on_delete = true;
-    m = del(true);
+    {
+      struct WaitGuard {
+        UINT wait = win_cookie_delete_wait_ms;
+        ~WaitGuard() { win_cookie_delete_wait_ms = wait; }
+      } wg;
+      win_cookie_delete_wait_ms = 80;
+      cm->keep_on_delete = true;
+      m = del(true);
+    }
     CHECK(m.find("\"ok\":true") != std::string::npos && m.find("\"status\":\"still_there\"") != std::string::npos &&
           m.find("\"status\":\"not_found\"") != std::string::npos);
     cm->keep_on_delete = false;
@@ -6778,6 +7231,128 @@ static void test_cookie_unsaid_doubles(void) {
   CHECK(q->finished && g_posted_system.size() == 1 &&
         g_posted_system[0].find("browser process ended") != std::string::npos);
   drain_calls_and_messages();
+}
+
+// Deterministic COM/DevTools double tests for bounded timer backoff on post-delete readback.
+static void test_cookie_delete_retry_doubles(void) {
+  struct RetryTimes {
+    UINT wait = win_cookie_delete_wait_ms, step = win_cookie_delete_step_ms;
+    ~RetryTimes() { win_cookie_delete_wait_ms = wait, win_cookie_delete_step_ms = step; }
+  } times;
+  CHECK(win_cookie_delete_wait_ms == 1500 && win_cookie_delete_step_ms == 15);
+  CHECK(win_cookie_delete_retries.empty());
+
+  auto make_cm = [] {
+    ComPtr<FakeCookieManager> cm;
+    cm.Attach(new FakeCookieManager());
+    ComPtr<FakeCookie> ck;
+    ck.Attach(new FakeCookie());
+    ck->name = L"u";
+    ck->value = L"v";
+    ck->domain = L"example.com";
+    ck->path = L"/";
+    cm->jar.push_back(ck);
+    return cm;
+  };
+  auto make_del_job = [](const char *part) {
+    auto job = std::make_shared<WinCookieJob>();
+    job->req_id = win_cookie_alloc_req();
+    job->is_delete = true;
+    job->partition = part;
+    job->req_gen = browser_gen_of(job->partition);
+    WinCookieSetItem it;
+    it.name_utf8 = "u";
+    it.domain_utf8 = "example.com";
+    it.path_utf8 = "/";
+    it.cookie = MbWinCookie{L"u", L"", L"example.com", L"/", false, false, 0.0, 2};
+    it.slot_key = mb_win_cookie_key(it.cookie);
+    job->items.push_back(it);
+    return job;
+  };
+  static const char kStillCookie[] =
+      "{\"cookies\":[{\"name\":\"u\",\"domain\":\"example.com\",\"path\":\"/\",\"value\":\"v\","
+      "\"secure\":false,\"httpOnly\":false,\"session\":true,\"sameSite\":\"Lax\"}]}";
+
+  // 1. Delayed disappearance: first 6 post-delete Network.getAllCookies calls still report the cookie,
+  //    7th reports it gone -> returns "status":"deleted" (old reads=4 tight loop failed at read 4).
+  {
+    auto cm = make_cm();
+    auto job = make_del_job("del-retry-delayed");
+    auto reads = std::make_shared<int>(0);
+    job->devtools = [reads](const wchar_t *m, const std::string &, WinDevToolsDone done) {
+      CHECK(!wcscmp(m, L"Network.getAllCookies"));
+      int n = ++*reads;
+      // n == 1: pre-delete read; n == 2..7: first 6 post-delete reads; n == 8: 7th post-delete read (gone).
+      done(S_OK, n < 8 ? kStillCookie : "{\"cookies\":[]}");
+    };
+    g_posted_system.clear();
+    ULONGLONG t0 = GetTickCount64();
+    win_cookie_run_on_cm(job, cm);
+    CHECK(g_posted_system.empty() && job->delete_retry_timer != 0 && win_cookie_delete_retries.size() == 1);
+    CHECK(download_wait([&] { return g_posted_system.size() == 1; }, 3000));
+    ULONGLONG elapsed = GetTickCount64() - t0;
+    CHECK(*reads == 8 && elapsed >= 40);
+    CHECK(job->finished && job->delete_retry_timer == 0 && win_cookie_delete_retries.empty());
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":true") != std::string::npos &&
+          g_posted_system[0].find("\"status\":\"deleted\"") != std::string::npos);
+    printf("  delete_retry delayed: reads=%d elapsed=%llu ms\n", *reads, (unsigned long long)elapsed);
+  }
+
+  // 2. Cookie that never disappears stops at the bounded deadline and reports "still_there".
+  {
+    RetryTimes scoped;
+    win_cookie_delete_wait_ms = 80;
+    win_cookie_delete_step_ms = 15;
+    auto cm = make_cm();
+    cm->keep_on_delete = true;
+    auto job = make_del_job("del-retry-bound");
+    auto reads = std::make_shared<int>(0);
+    job->devtools = [reads](const wchar_t *m, const std::string &, WinDevToolsDone done) {
+      CHECK(!wcscmp(m, L"Network.getAllCookies"));
+      ++*reads;
+      done(S_OK, kStillCookie);
+    };
+    g_posted_system.clear();
+    ULONGLONG t0 = GetTickCount64();
+    win_cookie_run_on_cm(job, cm);
+    CHECK(g_posted_system.empty() && job->delete_retry_timer != 0 && win_cookie_delete_retries.size() == 1);
+    CHECK(download_wait([&] { return g_posted_system.size() == 1; }, 3000));
+    ULONGLONG elapsed = GetTickCount64() - t0;
+    CHECK(*reads >= 3 && job->finished && job->delete_retry_timer == 0 && win_cookie_delete_retries.empty());
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":true") != std::string::npos &&
+          g_posted_system[0].find("\"status\":\"still_there\"") != std::string::npos);
+    printf("  delete_retry bounded: reads=%d elapsed=%llu ms\n", *reads, (unsigned long long)elapsed);
+  }
+
+  // 3. Browser process ended while retry timer is armed: timer cleared immediately, no second callback/UAF.
+  {
+    RetryTimes scoped;
+    win_cookie_delete_wait_ms = 1000;
+    win_cookie_delete_step_ms = 40;
+    auto cm = make_cm();
+    cm->keep_on_delete = true;
+    auto job = make_del_job("del-retry-ended");
+    auto reads = std::make_shared<int>(0);
+    job->devtools = [reads](const wchar_t *m, const std::string &, WinDevToolsDone done) {
+      CHECK(!wcscmp(m, L"Network.getAllCookies"));
+      ++*reads;
+      done(S_OK, kStillCookie);
+    };
+    g_posted_system.clear();
+    win_cookie_run_on_cm(job, cm);
+    UINT_PTR armed = job->delete_retry_timer;
+    int reads_at_end = *reads;
+    CHECK(armed != 0 && win_cookie_delete_retries.size() == 1 && g_posted_system.empty());
+    win_cookie_browser_ended(job);
+    CHECK(job->finished && job->delete_retry_timer == 0 && win_cookie_delete_retries.empty());
+    CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"ok\":false") != std::string::npos &&
+          g_posted_system[0].find("browser process ended") != std::string::npos);
+    pump_for(120);
+    win_cookie_delete_retry_proc(NULL, WM_TIMER, armed, 0);
+    CHECK(g_posted_system.size() == 1 && *reads == reads_at_end && win_cookie_delete_retries.empty());
+  }
+  drain_calls_and_messages();
+  CHECK(win_cookie_delete_retries.empty());
 }
 
 static std::string cookie_answer(int32_t id, DWORD ms = 30000) {
@@ -6875,7 +7450,11 @@ static void live_cookie_delete(View *v, U16Arg &pu, int kept) {
   // A site's own, by what is told of it.
   CHECK(has("sitelax") == 1);
   m = del(item("sitelax", "127.0.0.1", "/", ""));
-  CHECK(count_of(m, "\"status\":\"deleted\"") == 1 && has("sitelax") == 0 && has("site") == 1);
+  size_t deleted_n = count_of(m, "\"status\":\"deleted\""), sitelax_n = has("sitelax"), site_n = has("site");
+  if (deleted_n != 1 || sitelax_n != 0 || site_n != 1)
+    printf("  sitelax delete mismatch: deleted=%zu sitelax=%zu site=%zu msg=%s\n",
+           deleted_n, sitelax_n, site_n, m.c_str());
+  CHECK(deleted_n == 1 && sitelax_n == 0 && site_n == 1);
 }
 
 // A process that has a kept partition's cookies open, as what a browser process leaves behind may for a while: counted from
@@ -6957,6 +7536,11 @@ static int run_kept_child(char **a) {
 // partition by `open` and waited for; `tag` is this process's, for its partitions' names.
 typedef std::function<View *(const std::string &part, bool kept)> LiveOpen;
 typedef std::function<void(const std::string &tag, const std::string &url, const LiveOpen &open)> LiveBody;
+static const char kLiveSiteSaid[] =
+    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: site=1; Path=/; Max-Age=86400\r\n"
+    "Set-Cookie: sitelax=1; Path=/; Max-Age=86400; SameSite=Lax\r\nContent-Length: 20\r\nConnection: close\r\n\r\n"
+    "<title>ready</title>";
+
 static void live_with_site(const char *what, const LiveBody &body) {
   if (!env) return;
   printf("win_views_cookie_test: running live %s...\n", what);
@@ -6974,11 +7558,7 @@ static void live_with_site(const char *what, const LiveBody &body) {
   int la_len = (int)sizeof la;
   CHECK(bind(ls, (sockaddr *)&la, sizeof la) == 0 && listen(ls, 16) == 0 &&
         getsockname(ls, (sockaddr *)&la, &la_len) == 0);
-  static const char kSaid[] =
-      "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: site=1; Path=/; Max-Age=86400\r\n"
-      "Set-Cookie: sitelax=1; Path=/; Max-Age=86400; SameSite=Lax\r\nContent-Length: 20\r\nConnection: close\r\n\r\n"
-      "<title>ready</title>";
-  std::thread server([ls] { answer_each(ls, kSaid); });
+  std::thread server([ls] { answer_each(ls, kLiveSiteSaid); });
   // A connection opened ahead of the page's and never asked on, as Chromium's own now and then are.
   SOCKET ahead = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   CHECK(connect(ahead, (sockaddr *)&la, sizeof la) == 0);
@@ -7529,7 +8109,81 @@ static void live_unsaid_and_ended(const std::string &tag, const std::string &url
     mb_host_browser_drop_partition(pu.ptr());
   }
 }
+static void check_answer_each_favicon(void) {
+  WSADATA wsa;
+  bool wsa_ok = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+  CHECK(wsa_ok);
+  if (!wsa_ok) return;
+  SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  sockaddr_in la = {};
+  la.sin_family = AF_INET;
+  la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int la_len = (int)sizeof la;
+  bool listening = ls != INVALID_SOCKET && bind(ls, (sockaddr *)&la, sizeof la) == 0 && listen(ls, 8) == 0 &&
+                   getsockname(ls, (sockaddr *)&la, &la_len) == 0;
+  CHECK(listening);
+  if (listening) {
+    std::thread server([ls] { answer_each(ls, kLiveSiteSaid); });
+    auto ask = [&](const char *req) -> std::string {
+      SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+      CHECK(s != INVALID_SOCKET);
+      if (s == INVALID_SOCKET) return "";
+      DWORD ms = 5000;
+      setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof ms);
+      bool connected = connect(s, (sockaddr *)&la, sizeof la) == 0;
+      CHECK(connected);
+      if (!connected) {
+        closesocket(s);
+        return "";
+      }
+      int rlen = (int)strlen(req);
+      CHECK(send(s, req, rlen, 0) == rlen);
+      std::string resp;
+      char buf[1024];
+      for (;;) {
+        int n = recv(s, buf, (int)sizeof buf, 0);
+        if (n <= 0) break;
+        resp.append(buf, n);
+      }
+      closesocket(s);
+      return resp;
+    };
+    {
+      std::lock_guard<std::mutex> lock(g_asked_mutex);
+      g_asked = "KEEP";
+    }
+    std::string fav = ask("GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    if (fav.find("HTTP/1.1 404 Not Found") == std::string::npos || fav.find("Set-Cookie") != std::string::npos) {
+      printf("  answer_each favicon unexpected: [%s]\n", fav.c_str());
+    }
+    CHECK(fav.find("HTTP/1.1 404 Not Found") != std::string::npos);
+    CHECK(fav.find("Set-Cookie") == std::string::npos);
+    {
+      std::lock_guard<std::mutex> lock(g_asked_mutex);
+      CHECK(g_asked == "KEEP");
+    }
+    std::string root = ask("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    if (root.find("HTTP/1.1 200 OK") == std::string::npos ||
+        root.find("Set-Cookie: sitelax=1") == std::string::npos) {
+      printf("  answer_each root unexpected: [%s]\n", root.c_str());
+    }
+    CHECK(root.find("HTTP/1.1 200 OK") != std::string::npos);
+    CHECK(root.find("Set-Cookie: sitelax=1") != std::string::npos);
+    {
+      std::lock_guard<std::mutex> lock(g_asked_mutex);
+      CHECK(!g_asked.compare(0, 6, "GET / "));
+      g_asked.clear();
+    }
+    closesocket(ls);
+    server.join();
+  } else if (ls != INVALID_SOCKET) {
+    closesocket(ls);
+  }
+  WSACleanup();
+}
+
 static void test_live_cookie_unsaid_and_ended(void) {
+  check_answer_each_favicon();
   live_with_site("SameSite left unsaid, browser process ended", live_unsaid_and_ended);
 }
 static void test_live_kept_left(void) {
@@ -7862,6 +8516,122 @@ static void popup_astray(int port) {
   pt_drop("popup-astray");
 }
 
+static void test_win_web_ensure_com(void) {
+  // 1. Fresh thread with no COM initialized: confirm CoGetApartmentType reports CO_E_NOTINITIALIZED,
+  //    probe direct CreateCoreWebView2EnvironmentWithOptions, then confirm win_create_env initializes
+  //    STA COM and does not return CO_E_NOTINITIALIZED.
+  {
+    std::thread t([] {
+      APTTYPE apt = APTTYPE_CURRENT;
+      APTTYPEQUALIFIER qual = APTTYPEQUALIFIER_NONE;
+      HRESULT apt_hr = CoGetApartmentType(&apt, &qual);
+      CHECK(apt_hr == CO_E_NOTINITIALIZED);
+
+      wchar_t tmp[MAX_PATH + 1] = L"";
+      DWORD n = GetTempPathW(MAX_PATH, tmp);
+      std::wstring ctrl_dir = (n > 0 && n < MAX_PATH) ? std::wstring(tmp, n) : std::wstring(L".");
+      ctrl_dir += L"invar-wv2-com-ctrl-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                  std::to_wstring(GetCurrentThreadId());
+
+      auto pump_until = [](const std::atomic<bool> &done, DWORD timeout_ms) {
+        ULONGLONG deadline = GetTickCount64() + timeout_ms;
+        while (!done.load() && GetTickCount64() < deadline) {
+          MSG msg;
+          while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+          }
+          if (!done.load()) MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
+        }
+      };
+
+      std::atomic<bool> ctrl_done{false};
+      std::atomic<HRESULT> ctrl_cb_hr{E_FAIL};
+      auto ctrl_cb = Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+          [&](HRESULT r, ICoreWebView2Environment *) -> HRESULT {
+            ctrl_cb_hr.store(r);
+            ctrl_done.store(true);
+            return S_OK;
+          });
+      HRESULT ctrl_hr = CreateCoreWebView2EnvironmentWithOptions(runtime_dir(), ctrl_dir.c_str(), nullptr, ctrl_cb.Get());
+      if (SUCCEEDED(ctrl_hr)) pump_until(ctrl_done, 15000);
+      RemoveDirectoryW(ctrl_dir.c_str());
+
+      // Now call win_create_env with an invalid user-data path so no browser subprocess is needed.
+      std::atomic<bool> env_done{false};
+      std::atomic<HRESULT> env_cb_hr{E_FAIL};
+      auto env_cb = Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+          [&](HRESULT r, ICoreWebView2Environment *) -> HRESULT {
+            env_cb_hr.store(r);
+            env_done.store(true);
+            return S_OK;
+          });
+      HRESULT env_hr = win_create_env(L"NUL\\invar-no-such-dir", nullptr, env_cb.Get());
+      if (SUCCEEDED(env_hr)) {
+        pump_until(env_done, 15000);
+        CHECK(env_done.load());
+        CHECK(env_cb_hr.load() != CO_E_NOTINITIALIZED);
+      } else {
+        CHECK(env_hr != CO_E_NOTINITIALIZED);
+      }
+
+      apt = APTTYPE_CURRENT;
+      qual = APTTYPEQUALIFIER_NONE;
+      CHECK(CoGetApartmentType(&apt, &qual) == S_OK && apt == APTTYPE_STA);
+      CHECK(CoInitializeEx(NULL, COINIT_MULTITHREADED) == RPC_E_CHANGED_MODE);
+      printf("win_views_cookie_test: ensure_com uninit apt_hr=0x%08lx ctrl=0x%08lx ctrl_cb=0x%08lx(done=%d) "
+             "env=0x%08lx env_cb=0x%08lx(done=%d) apt=%d qual=%d\n",
+             (unsigned long)apt_hr, (unsigned long)ctrl_hr, (unsigned long)ctrl_cb_hr.load(), ctrl_done.load() ? 1 : 0,
+             (unsigned long)env_hr, (unsigned long)env_cb_hr.load(), env_done.load() ? 1 : 0, (int)apt, (int)qual);
+
+      ctrl_cb.Reset();
+      env_cb.Reset();
+      CoUninitialize();
+    });
+    t.join();
+  }
+
+  // 2. Thread already initialized as STA: win_web_ensure_com must return the extra ref immediately.
+  {
+    std::thread t([] {
+      HRESULT init_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+      CHECK(init_hr == S_OK);
+      win_web_ensure_com();
+      CoUninitialize();
+      HRESULT mta_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+      CHECK(mta_hr == S_OK);
+      if (SUCCEEDED(mta_hr)) CoUninitialize();
+      printf("win_views_cookie_test: ensure_com sta_refcount init=0x%08lx mta=0x%08lx\n",
+             (unsigned long)init_hr, (unsigned long)mta_hr);
+    });
+    t.join();
+  }
+
+  // 3. Thread already initialized as MTA: win_web_ensure_com must not call CoUninitialize.
+  {
+    std::thread t([] {
+      HRESULT init_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+      CHECK(init_hr == S_OK);
+      win_web_ensure_com();
+      APTTYPE apt = APTTYPE_CURRENT;
+      APTTYPEQUALIFIER qual = APTTYPEQUALIFIER_NONE;
+      CHECK(CoGetApartmentType(&apt, &qual) == S_OK && apt == APTTYPE_MTA);
+      if (SUCCEEDED(init_hr)) CoUninitialize();
+      // Even when the process keeps an implicit MTA alive, dropping our single explicit ref
+      // must let this thread switch to STA (S_OK).
+      apt = APTTYPE_CURRENT;
+      qual = APTTYPEQUALIFIER_NONE;
+      HRESULT after_hr = CoGetApartmentType(&apt, &qual);
+      HRESULT sta_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+      CHECK(sta_hr == S_OK);
+      if (SUCCEEDED(sta_hr)) CoUninitialize();
+      printf("win_views_cookie_test: ensure_com mta_preserved init=0x%08lx after=0x%08lx apt=%d qual=%d sta=0x%08lx\n",
+             (unsigned long)init_hr, (unsigned long)after_hr, (int)apt, (int)qual, (unsigned long)sta_hr);
+    });
+    t.join();
+  }
+}
+
 static void test_browser_popups(void) {
   CHECK(mb_host_browser_caps() & 32);
   CHECK(mb_host_view_open(5, U16Arg(std::string("https://example.invalid/\n{\"window_open\":1}")).ptr()) == 0);
@@ -7930,7 +8700,9 @@ static const struct {
     TEST(test_download_late_duplicate_terminal, "1"),
     TEST(test_site_unbridged_urls, "1"),
     TEST(test_com_double_invariants, "1"),
+    TEST(test_win_web_ensure_com, "1"),
     TEST(test_cookie_unsaid_doubles, "1"),
+    TEST(test_cookie_delete_retry_doubles, "1"),
     TEST(test_native_view_backing, "1"),
     TEST(test_site_media, "1"),
     TEST(test_page_needs_tap_started, "1"),

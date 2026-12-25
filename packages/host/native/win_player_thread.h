@@ -24,7 +24,6 @@
 // process's end does not wait for it either. Included by win_player.h.
 #pragma once
 
-static bool win_player_threaded = true;  // off: players run on the UI thread
 static std::atomic<int> win_player_threads{0};
 
 // How a player stands, for the window's View. Zeroed before it is filled: compared as bytes.
@@ -43,7 +42,8 @@ struct WinLayerSaid {
 struct WinPlayerThread : std::enable_shared_from_this<WinPlayerThread> {
   struct Call {
     std::function<void(View *)> run;
-    bool must = false;  // run even with the player gone (NULL): it holds something
+    void (*fn)(void *) = NULL;  // instead of `run`: done even with the player gone, as `arg` is let go of there
+    void *arg = NULL;
     int op = 0;         // win_player_control's
     double value = 0;
     uint64_t seq = 0;
@@ -67,6 +67,7 @@ struct WinPlayerThread : std::enable_shared_from_this<WinPlayerThread> {
   WinLayerSaid layer = {};
   int layer_gen = 0;  // one more each time the visual is lost: an older picture is not shown in the new one
   bool adapter_told = false;
+  ULONGLONG bytes_told_ms = 0;  // the view was last told of bytes
 
   // The player's thread's.
   View *own = NULL;
@@ -110,8 +111,8 @@ struct WinPlayerThread : std::enable_shared_from_this<WinPlayerThread> {
 
   bool post(void (*fn)(void *), void *arg) {
     Call call;
-    call.run = [fn, arg](View *) { fn(arg); };
-    call.must = true;
+    call.fn = fn;
+    call.arg = arg;
     return put(std::move(call));
   }
 
@@ -164,10 +165,21 @@ struct WinPlayerThread : std::enable_shared_from_this<WinPlayerThread> {
       if (!win_player_needs_tick(own) || !pace()) continue;
       if (!run_calls(0)) return;  // what came while it waited goes first
       if (!win_player_needs_tick(own)) continue;
-      ticked = now_ms();
-      win_player_tick(own);
-      publish();
+      tick();
     }
+  }
+
+  void tick() {
+    ticked = now_ms();
+    win_player_tick(own);
+    publish();
+  }
+
+  void do_call(const Call &call) {
+    if (call.seq) done = call.seq;
+    if (call.fn) call.fn(call.arg);
+    else call.run(own);
+    publish();
   }
 
   // Does what was asked by now, or by `wait` ms. False: closed.
@@ -178,9 +190,7 @@ struct WinPlayerThread : std::enable_shared_from_this<WinPlayerThread> {
       Call call = std::move(calls.front());
       calls.pop_front();
       ReleaseSRWLockExclusive(&lock);
-      if (call.seq) done = call.seq;
-      call.run(own);
-      publish();
+      do_call(call);
       AcquireSRWLockExclusive(&lock);
     }
     bool open = !closing;
@@ -218,7 +228,7 @@ struct WinPlayerThread : std::enable_shared_from_this<WinPlayerThread> {
     ULONGLONG took = GetTickCount64() - closing_since;
     ReleaseSRWLockExclusive(&lock);
     for (Call &call : rest)
-      if (call.must) call.run(NULL);
+      if (call.fn) call.fn(call.arg);
     not_given.clear();
     ctx.Reset();
     dev.Reset();
@@ -377,56 +387,41 @@ struct WinPlayerThread : std::enable_shared_from_this<WinPlayerThread> {
 };
 
 static ID3D11Device *win_player_device(void) {
-  return win_player_here ? win_player_here->device() : (ID3D11Device *)mb_render_device();
+  return win_player_here->device();
 }
 static ID3D11DeviceContext *win_player_context(void) {
-  if (!win_player_here) return (ID3D11DeviceContext *)mb_render_context();
   return win_player_here->device() ? win_player_here->ctx.Get() : NULL;
 }
-static WinPlayerDxgi &win_player_dxgi(void) { return win_player_here ? win_player_here->dxgi : win_player_dxgi_ui; }
+static WinPlayerDxgi &win_player_dxgi(void) { return win_player_here->dxgi; }
 
-static std::shared_ptr<WinPlayerThread> win_player_home(void) {
-  return win_player_here ? win_player_here->shared_from_this() : nullptr;
-}
+static std::shared_ptr<WinPlayerThread> win_player_home(void) { return win_player_here->shared_from_this(); }
 static bool win_player_post(const std::shared_ptr<WinPlayerThread> &home, void (*fn)(void *), void *arg) {
-  return home ? home->post(fn, arg) : mb_app_call(fn, arg) != 0;
+  return home && home->post(fn, arg);
 }
 
 static View *win_player_view(int vid) {
-  if (!win_player_here) return find(vid);
   View *own = win_player_here->own;
   return own && !own->closed && own->vid == vid ? own : NULL;
 }
 
-static void win_player_stood(View *v) {
-  if (win_player_here) win_player_here->publish();
-  else stood(v);
-}
+static void win_player_stood(View *) { win_player_here->publish(); }
 
 static void win_player_ask_frame(void) {
-  if (win_player_here) win_player_here->give([](View *) { mb_host_request_frame(); });
-  else mb_host_request_frame();
+  win_player_here->give([](View *) { mb_host_request_frame(); });
 }
 
 static void win_player_say_ready(View *v) {
-  if (!win_player_here) return tell(v, 1);
   v->told = true;
   win_player_here->give([](View *shown) { tell(shown, 1); });
 }
 
 static void win_player_say_failed(View *v, const char *why, HRESULT hr) {
-  if (!win_player_here) return fail(v, why, hr);
   if (v->closed || v->failed) return;
   v->failed = true;
   win_player_here->give([why, hr](View *shown) { fail(shown, why, hr); });
 }
 
 static void win_player_say_grab(View *v) {
-  if (!win_player_here) {
-    grabs.push_back({v->vid, v->still_state == 2 ? 1 : -1});
-    mb_host_request_frame();
-    return;
-  }
   auto still = std::make_shared<std::vector<uint8_t>>(std::move(v->still));
   v->still.clear();
   int gen = v->player->grab_gen, state = v->still_state;
@@ -440,7 +435,6 @@ static void win_player_say_grab(View *v) {
 }
 
 static void win_player_say_frames(View *v) {
-  if (!win_player_here) return mb_host_request_frame();
   std::wstring frames = v->frames;
   win_player_here->give([frames](View *shown) {
     shown->frames = frames;
@@ -460,7 +454,6 @@ static void win_player_hang(View *v) {
 }
 
 static void win_player_shown(View *v) {
-  if (!win_player_here) return mb_render_commit_soon();
   WinPlayer *p = v->player;
   if (p->chain_hung) return;
   p->chain_hung = true;
@@ -547,6 +540,10 @@ static void win_player_ask(View *v, int op, double value) {
   WinPlayer *p = v->player;
   bool sets = op == 1 || op == 2 || op == 3 || op == 4 || op == 9 || op == 11;
   switch (op) {
+    case 1:
+      if (v->ended) v->pos = 0;  // it starts over
+      v->ended = 0;
+      break;
     case 2:
       v->playing = v->buffering = 0;
       v->buf_since = 0;
@@ -591,12 +588,14 @@ static void win_player_tell_bytes(View *v, const WinBytesNews &news) {
   if (!news.changed && now - p->last_read_ui_ms < 50) return;
   p->last_read_ui_ms = now;
   p->link->tell_news(news);
+  if (!news.changed && now - p->link->bytes_told_ms < 100) return;
+  p->link->bytes_told_ms = now;
   stood(v);
 }
 
 // The picture for a snapshot (mb_views_snap_all), which waits while `snapping`.
-static void win_player_ask_snap(View *v) {
-  if (!v->shown || !v->placed || v->failed || !v->drawn || v->snapping) return;
+static void win_player_snap(View *v) {
+  if (!v->player || !v->shown || !v->placed || v->failed || !v->drawn || v->snapping) return;
   v->snapping = true;
   v->player->link->send([](View *own) {
     auto px = std::make_shared<std::vector<uint8_t>>();
@@ -639,7 +638,7 @@ static bool win_player_link(View *v) {
   if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&WinPlayerThread::proc, &dll)) {
     auto *start = new std::pair<std::shared_ptr<WinPlayerThread>, HMODULE>(t, dll);
     ++win_player_threads;
-    thread = CreateThread(NULL, 0, WinPlayerThread::proc, start, 0, NULL);
+    thread = WIN_PLAYER_START_THREAD(WinPlayerThread::proc, start);
     if (!thread) {
       --win_player_threads;
       delete start;

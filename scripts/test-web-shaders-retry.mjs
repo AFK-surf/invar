@@ -17,6 +17,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { createContextLossTracker, probeGpuReadbackAlive } from './check-web-shaders.mjs';
 
 const CHECK = path.resolve(import.meta.dirname, 'check-web-shaders.mjs');
 
@@ -67,6 +68,20 @@ if (step === 'tree') {
     }
     if (step === 'pass') return post({ ok: true, passed: 1, total: 1, results: [] });
     if (step === 'fail') return post({ ok: false, passed: 0, total: 1, results: [{ name: 'FS(fake)', ok: false, error: 'boom' }] });
+    if (step === 'fail-explicit') return post({ ok: false, contextLost: false, passed: 0, total: 1, results: [{ name: 'FS(fake)', ok: false, error: 'bad pixel' }] });
+    if (step === 'context-lost') {
+      process.stderr.write('[0101/000000.000:ERROR:gpu_process_host.cc] GPU process exited unexpectedly: exit_code=15\\n');
+      return post({ ok: false, contextLost: true, contextLostAt: 'draw:first vertex flat 7 @2x', error: 'WebGL2 context lost at draw:first vertex flat 7 @2x', passed: 0, total: 1, results: [] });
+    }
+    if (step === 'silent-gpu-dead') {
+      return post({ ok: false, contextLost: true, contextLostAt: 'silent-gpu-dead:main:rgba=0,0,0,0:err=0', error: 'WebGL2 context lost at silent-gpu-dead:main:rgba=0,0,0,0:err=0', passed: 0, total: 1, results: [] });
+    }
+    if (step === 'host-context-lost') {
+      const result = new URL('/result', url);
+      result.search = new URL(url).search;
+      process.stderr.write('[0101/000000.000:ERROR:gpu_process_host.cc] GPU process exited unexpectedly\\n');
+      return fetch(result, { method: 'POST', body: JSON.stringify({ ok: false, contextLost: true, contextLostAt: 'host:layerRender_and_readRgba', error: 'WebGL2 context lost at host:layerRender_and_readRgba' }) });
+    }
   }).then(idle);
 }
 `;
@@ -145,6 +160,179 @@ test('a failing report is never retried', async () => {
   assert.equal(r.report.ok, false);
   assert.equal(r.report.browserAttempts, 1);
   assert.equal(r.launches, 1);
+});
+
+test('a failing report with contextLost: false is never retried', async () => {
+  const r = await runGate('fail-explicit,pass', { WEB_SHADER_TIMEOUT_MS: '60000' });
+  assert.equal(r.code, 1);
+  assert.equal(r.report.ok, false);
+  assert.equal(r.report.browserAttempts, 1);
+  assert.equal(r.launches, 1);
+});
+
+test('WebGL2 context loss on main triggers one retry and recovers', async () => {
+  const r = await runGate('context-lost,pass', { WEB_SHADER_TIMEOUT_MS: '60000' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.report.ok, true);
+  assert.equal(r.report.browserAttempts, 2);
+  assert.equal(r.launches, 2);
+  assert.match(r.stderr, /WebGL2 context lost at draw:first vertex flat 7 @2x/);
+  assert.match(r.stderr, /browser attempt 1 failed before answering, retrying/);
+});
+
+test('WebGL2 context loss on two consecutive attempts fails after two with stderr tail', async () => {
+  const r = await runGate('context-lost,context-lost,pass', { WEB_SHADER_TIMEOUT_MS: '60000' });
+  assert.equal(r.code, 1);
+  assert.equal(r.report.ok, false);
+  assert.equal(r.launches, 2);
+  assert.match(r.report.error, /WebGL2 context lost at draw:first vertex flat 7 @2x/);
+  assert.match(r.report.error, /GPU process exited unexpectedly/);
+});
+
+test('WebGL2 context loss on delegated host retries just the host', async () => {
+  const r = await runGate('delegate,host-context-lost,host', { WEB_SHADER_TIMEOUT_MS: '60000' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.report.ok, true);
+  assert.equal(r.report.part, 'host');
+  assert.equal(r.report.browserAttempts, 2);
+  assert.equal(r.launches, 3);
+  assert.match(r.stderr, /host.*browser attempt 1 failed before answering, retrying/);
+  assert.match(r.stderr, /WebGL2 context lost at host:layerRender_and_readRgba/);
+});
+
+test('silent-gpu-dead report triggers one retry and recovers', async () => {
+  const r = await runGate('silent-gpu-dead,pass', { WEB_SHADER_TIMEOUT_MS: '60000' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.report.ok, true);
+  assert.equal(r.report.browserAttempts, 2);
+  assert.equal(r.launches, 2);
+  assert.match(r.stderr, /silent-gpu-dead:main:rgba=0,0,0,0:err=0/);
+  assert.match(r.stderr, /browser attempt 1 failed before answering, retrying/);
+});
+
+test('probeGpuReadbackAlive distinguishes alive clear readback from silent all-zero dead GPU', () => {
+  const makeGl = ({ lost = false, lostAfter = false, glError = 0, readThrows = null } = {}) => {
+    const calls = [];
+    let checks = 0;
+    const gl = {
+      FRAMEBUFFER: 0x8d40,
+      SCISSOR_TEST: 0x0c11,
+      RGBA: 0x1908,
+      UNSIGNED_BYTE: 0x1401,
+      COLOR_BUFFER_BIT: 0x4000,
+      CONTEXT_LOST_WEBGL: 0x9242,
+      isContextLost: () => (checks++ === 0 ? lost : (lost || lostAfter)),
+      bindFramebuffer: (...a) => calls.push(['bindFramebuffer', ...a]),
+      disable: (...a) => calls.push(['disable', ...a]),
+      colorMask: (...a) => calls.push(['colorMask', ...a]),
+      viewport: (...a) => calls.push(['viewport', ...a]),
+      clearColor: (...a) => calls.push(['clearColor', ...a]),
+      clear: (...a) => calls.push(['clear', ...a]),
+      getError: () => glError,
+      readPixels: () => { throw new Error('wrapped readPixels must not be called'); },
+    };
+    const readWith = (rgba) => (x, y, w, h, fmt, type, buf) => {
+      calls.push(['readPixelsFn', x, y, w, h, fmt, type]);
+      if (readThrows) throw readThrows;
+      buf.set(rgba);
+    };
+    return { gl, calls, readWith };
+  };
+
+  const aliveCase = makeGl();
+  const aliveRes = probeGpuReadbackAlive(aliveCase.gl, aliveCase.readWith([255, 0, 0, 255]));
+  assert.deepEqual(aliveRes, { alive: true, rgba: [255, 0, 0, 255], glError: 0 });
+  assert.deepEqual(aliveCase.calls, [
+    ['bindFramebuffer', 0x8d40, null],
+    ['disable', 0x0c11],
+    ['colorMask', true, true, true, true],
+    ['viewport', 0, 0, 4, 4],
+    ['clearColor', 1, 0, 0, 1],
+    ['clear', 0x4000],
+    ['readPixelsFn', 0, 0, 1, 1, 0x1908, 0x1401],
+  ]);
+
+  const deadCase = makeGl();
+  const deadRes = probeGpuReadbackAlive(deadCase.gl, deadCase.readWith([0, 0, 0, 0]));
+  assert.deepEqual(deadRes, { alive: false, rgba: [0, 0, 0, 0], glError: 0 });
+
+  const lostAfterCase = makeGl({ lostAfter: true });
+  assert.deepEqual(probeGpuReadbackAlive(lostAfterCase.gl, lostAfterCase.readWith([255, 0, 0, 255])),
+    { alive: false, rgba: [255, 0, 0, 255], glError: 0 });
+
+  const lostErrCase = makeGl({ glError: 0x9242 });
+  assert.deepEqual(probeGpuReadbackAlive(lostErrCase.gl, lostErrCase.readWith([255, 0, 0, 255])),
+    { alive: false, rgba: [255, 0, 0, 255], glError: 0x9242 });
+
+  const throwCase = makeGl({ readThrows: new Error('readback failed') });
+  assert.deepEqual(probeGpuReadbackAlive(throwCase.gl, throwCase.readWith([255, 0, 0, 255])),
+    { alive: false, rgba: [0, 0, 0, 0], glError: 'readback failed' });
+});
+
+test('createContextLossTracker records first context loss stage and short-circuits readbacks', () => {
+  const listeners = new Map();
+  const canvas = {
+    addEventListener(name, fn) { listeners.set(name, fn); },
+    removeEventListener(name) { listeners.delete(name); },
+  };
+  let lost = false;
+  const gl = { isContextLost: () => lost };
+  const tracker = createContextLossTracker(canvas, gl, 'compile/link');
+
+  assert.equal(tracker.isLost(), false);
+  tracker.setStage('draw:first vertex flat 7 @2x');
+  let prevented = false;
+  listeners.get('webglcontextlost')({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(tracker.isLost(), true);
+  assert.equal(tracker.lostAt, 'draw:first vertex flat 7 @2x');
+
+  // Later stage changes must not overwrite the original loss location.
+  tracker.setStage('vectors');
+  assert.throws(
+    () => tracker.assertAlive('vectors'),
+    (err) => err.isContextLost === true && err.contextLostAt === 'draw:first vertex flat 7 @2x',
+  );
+  const rep = tracker.report({ passed: 0 });
+  assert.equal(rep.ok, false);
+  assert.equal(rep.contextLost, true);
+  assert.equal(rep.contextLostAt, 'draw:first vertex flat 7 @2x');
+  assert.match(rep.error, /draw:first vertex flat 7 @2x/);
+  tracker.dispose();
+  assert.equal(listeners.size, 0);
+
+  // Also detects gl.isContextLost() === true when no event was dispatched.
+  const tracker2 = createContextLossTracker(canvas, gl, 'host');
+  assert.equal(tracker2.isLost(), false);
+  lost = true;
+  assert.throws(
+    () => tracker2.assertAlive(),
+    (err) => err.isContextLost === true && err.contextLostAt === 'host',
+  );
+  tracker2.dispose();
+});
+
+test('running check-web-shaders through a symlink still executes the CLI gate', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invar-shader-symlink-'));
+  const link = path.join(dir, 'check-web-shaders-link.mjs');
+  fs.symlinkSync(CHECK, link);
+  try {
+    const r = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [link, '--json'], {
+        env: { ...process.env, CHROME_BIN: path.join(dir, 'missing-chrome') },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let out = '';
+      let err = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.stderr.on('data', (d) => { err += d; });
+      child.on('close', (code) => resolve({ code, out, err }));
+    });
+    assert.notEqual(r.code, 0, 'symlink invocation exited 0 without running the gate');
+    assert.match(r.out + r.err, /CHROME_BIN is not executable/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a page loaded but never answered is not retried', async () => {

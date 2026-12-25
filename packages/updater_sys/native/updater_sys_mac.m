@@ -75,6 +75,20 @@ char *up_os_version(int64_t *out_len) {
   }
 }
 
+char *up_pid_exe_path(int64_t pid, int64_t *out_len) {
+  if (out_len) *out_len = 0;
+  if (pid <= 0 || pid > (int64_t)INT32_MAX) return NULL;
+  char buf[PROC_PIDPATHINFO_MAXSIZE];
+  int n = proc_pidpath((int)pid, buf, sizeof buf);
+  if (n <= 0) return NULL;
+  char *out = (char *)malloc((size_t)n + 1);
+  if (!out) return NULL;
+  memcpy(out, buf, (size_t)n);
+  out[n] = '\0';
+  if (out_len) *out_len = (int64_t)n;
+  return out;
+}
+
 static int mac_statfs_existing(const char *path, struct statfs *out) {
   if (!path || !*path) return -1;
   if (statfs(path, out) == 0) return 0;
@@ -123,31 +137,73 @@ int32_t up_atomic_swap(const char *path_a, const char *path_b, char *err_buf, in
   return -e;
 }
 
-static void strip_quarantine_tree(const char *path) {
-  (void)removexattr(path, "com.apple.quarantine", XATTR_NOFOLLOW);
+#define MAC_QUARANTINE "com.apple.quarantine"
+
+// 0: `path` itself has no quarantine mark; else why it has one, or why that cannot be told (-errno). A volume that
+// keeps no attributes keeps no mark.
+static int32_t mac_quarantine_mark(const char *path) {
+  if (getxattr(path, MAC_QUARANTINE, NULL, 0, 0, XATTR_NOFOLLOW) >= 0) return -EEXIST;
+  return errno == ENOATTR || errno == ENOTSUP ? 0 : -errno;
+}
+
+// Why a mark is still there: what taking it off was refused with, else what looking at it says.
+static int32_t mac_quarantine_left(int32_t left, int32_t rc) {
+  return left == 0 ? 0 : rc != 0 && rc != -ENOATTR ? rc : left;
+}
+
+// Takes the mark off `path` itself and looks that it is gone. The attributes of a file its owner may not write cannot
+// be changed, nor those of one its owner may not read be looked at: its mode is opened for that long and put back. Cut
+// off between the two, the file keeps its owner's read and write added: neither its signature nor its running asks for
+// less.
+static int32_t mac_quarantine_clear(const char *path, const struct stat *st) {
+  int32_t seen = mac_quarantine_mark(path);
+  if (seen == 0) return 0;
+  int32_t rc = removexattr(path, MAC_QUARANTINE, XATTR_NOFOLLOW) == 0 ? 0 : -errno;
+  if ((rc == -EACCES || seen == -EACCES) && !S_ISLNK(st->st_mode) && chmod(path, (st->st_mode & 07777) | S_IRUSR | S_IWUSR) == 0) {
+    rc = removexattr(path, MAC_QUARANTINE, XATTR_NOFOLLOW) == 0 ? 0 : -errno;
+    int32_t left = mac_quarantine_mark(path);
+    if (chmod(path, st->st_mode & 07777) != 0) return -errno;
+    return mac_quarantine_left(left, rc);
+  }
+  return mac_quarantine_left(mac_quarantine_mark(path), rc);
+}
+
+// The first failure under `path`, the rest cleared all the same.
+static int32_t strip_quarantine_tree(const char *path) {
   struct stat st;
-  if (lstat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return;
+  if (lstat(path, &st) != 0) return -errno;
+  int32_t rc = mac_quarantine_clear(path, &st);
+  if (!S_ISDIR(st.st_mode)) return rc;
   DIR *d = opendir(path);
-  if (!d) return;
-  struct dirent *ent;
-  while ((ent = readdir(d)) != NULL) {
+  if (!d) return rc != 0 ? rc : -errno;
+  for (;;) {
+    errno = 0;
+    struct dirent *ent = readdir(d);
+    if (!ent) {
+      if (errno != 0 && rc == 0) rc = -errno;
+      break;
+    }
     if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
     size_t plen = strlen(path), nlen = strlen(ent->d_name);
     char *child = (char *)malloc(plen + nlen + 2);
-    if (!child) continue;
+    if (!child) {
+      if (rc == 0) rc = -ENOMEM;
+      continue;
+    }
     memcpy(child, path, plen);
     child[plen] = '/';
     memcpy(child + plen + 1, ent->d_name, nlen + 1);
-    strip_quarantine_tree(child);
+    int32_t of_child = strip_quarantine_tree(child);
+    if (rc == 0) rc = of_child;
     free(child);
   }
   closedir(d);
+  return rc;
 }
 
 int32_t up_strip_quarantine(const char *path) {
   if (!path || !*path) return -EINVAL;
-  strip_quarantine_tree(path);
-  return 0;
+  return strip_quarantine_tree(path);
 }
 
 char *up_resolve_translocated(const char *bundle_path, int64_t *out_len) {
@@ -464,6 +520,30 @@ static NSString *mac_error_chain(NSError *error) {
   return said.count ? [said componentsJoinedByString:@"; "] : @"no error, no process";
 }
 
+// How long LaunchServices is given to drop its record of a process that ended (6 to 16 ms on a quiet Mac, about 1 s seen
+// on a busy one).
+#define MAC_ENDED_RECORD_MS 2000
+
+// Waits while LaunchServices still lists a process of the app that has ended. Asked for the app meanwhile, it sends the
+// request to that process: the open fails (procNotFound, -600), though nothing is wrong with the app. A process that
+// runs is not waited for.
+static void mac_wait_ended_dropped(NSURL *url, int64_t most_ms) {
+  NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:[url URLByAppendingPathComponent:@"Contents/Info.plist"]];
+  NSString *bid = info[@"CFBundleIdentifier"];
+  if (![bid isKindOfClass:NSString.class] || bid.length == 0) return;
+  int64_t until = up_mono_ms() + most_ms;
+  for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bid]) {
+    pid_t p = app.processIdentifier;
+    BOOL listed = p > 0;
+    while (listed && !up_pid_alive(p) && up_mono_ms() < until) {
+      @autoreleasepool {
+        listed = [NSRunningApplication runningApplicationWithProcessIdentifier:p] != nil;
+      }
+      if (listed) usleep(5 * 1000);
+    }
+  }
+}
+
 // One ask of LaunchServices: as `up_mac_open_app` answers.
 static int64_t mac_open_once(
     NSURL *url, NSWorkspaceOpenConfiguration *cfg, const char *app_path, int64_t wait_ms,
@@ -535,6 +615,9 @@ int64_t up_mac_open_app(
     // trial's environment: its health is told through the bundle-bound receipt (`commit-health`), not the nonce.
     cfg.createsNewApplicationInstance = NO;
     cfg.activates = YES;
+    // The caller asks again or puts the build before back: a failed ask is its to handle, not a dialog to the person
+    // ("The application is not open anymore") over an app that opens a moment later.
+    cfg.promptsUserIfNeeded = NO;
     NSMutableDictionary<NSString *, NSString *> *env =
         [NSProcessInfo.processInfo.environment mutableCopy];
     if (!env) env = [NSMutableDictionary dictionary];
@@ -553,6 +636,8 @@ int64_t up_mac_open_app(
     cfg.environment = env;
 
     int64_t wait_ms = timeout_ms > 0 ? timeout_ms : 8000;
+    // (before this ask alone: one that starts a new instance is sent to no process)
+    mac_wait_ended_dropped(appURL, MIN(MAC_ENDED_RECORD_MS, wait_ms / 2));
     int64_t pid = mac_open_once(appURL, cfg, app_path, wait_ms, out_end, err_buf, err_cap);
     // The instance activated is another copy of the app (same bundle identifier, another path) or a quitting process of
     // the build replaced (its executable image moved to backup during swap): this one is not running from `app_path`,

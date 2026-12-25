@@ -1,14 +1,15 @@
 // packages/host/native/apple_text.m's glyph prewarm tests, on Core Text itself: glyphs first drawn on the frames'
 // thread queue their other quarter-pixel phases once, as one batch at the frame's end (mb_text_flush_ahead), drawn
 // byte-identical to the frames' thread; a phase a queue is still drawing is drawn here at once rather than waited for
-// (the skip mask), its queue's picture dropped and its entry reclaimed; a scale change mid-frame forgets what was
+// (the skip mask), its queue's picture dropped and its entry reclaimed; with as many asked as may be, a glyph more
+// asked all the same; no more threads drawing ahead at once than ahead_width; a scale change mid-frame forgets what was
 // pending; and frames racing the queues neither stall nor crash. And shape_line's fast paths (single-unit clusters,
 // carets taken from the shaped glyphs, the nominal ASCII advances) held to the line Core Text shapes: every cluster,
-// advance (< 1e-6) and key the same as its unoptimized reference's (shape_parity), the nominal advances forgotten
-// as a face changes (ascii_nominal); diagonal fractions shaped whole in a font of their own (fractions); right-to-left
-// words whose marks the shaper sets apart, each character the room the pen walks for it (rtl_marks); numbers in
-// tabular digits from the platform's font and, once probed, in O(len), as the reference shapes them (tabular_fastpath).
-// And words shaped off the frames' thread (mb_host_shape_detached): the same clusters, advances and keys to the bit as
+// advance (< 1e-6) and key the same as its unoptimized reference's (shape_parity), the nominal advances forgotten as a
+// face changes (ascii_nominal); diagonal fractions shaped whole in a font of their own (fractions); right-to-left words
+// whose marks the shaper sets apart, each character the room the pen walks for it (rtl_marks); numbers in tabular
+// digits from the platform's font and, once probed, in O(len), as the reference shapes them (tabular_fastpath). And
+// words shaped off the frames' thread (mb_host_shape_detached): the same clusters, advances and keys to the bit as
 // shape_line's (detached_parity); nothing made and -1 where asked wrongly or in a generation, faces or keys gone
 // (detached_edges); six short-lived threads at once against this one shaping, drawing, changing faces and sweeping the
 // keys, no key torn and every thread's tables let go of (detached_stress).
@@ -18,6 +19,7 @@
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
+#include <time.h>
 #include <unistd.h>
 #import <AppKit/AppKit.h>
 #import "../native/apple_text.m"
@@ -237,6 +239,64 @@ static void skip_mask(void) {
   CHECK(ahead_of[@(k)] == nil, "reclaimed entry still asked");
   entry_at(k)->subs_queued = 0;
   printf("skip_mask: ok\n");
+}
+
+// As many asked as may be, a phase of the oldest being drawn: a glyph more is asked all the same, the oldest none of
+// which is being drawn let go for it, and may be asked again.
+static void full_asked(void) {
+  ahead_ensure();
+  drain_ahead_queues();
+  ahead_forget();
+  dispatch_suspend(ahead_q);
+  dispatch_suspend(ahead_rest_q);
+  int first = -1, second = -1, last = -1;
+  for (int i = 0; i <= AHEAD_MOST; i++) {
+    unichar c = (unichar)(0x5000 + i);
+    int32_t k = key_of([NSString stringWithCharacters:&c length:1], 18, 0);
+    if (i == 0) first = k;
+    if (i == 1) second = k;
+    if (i == AHEAD_MOST) {
+      CHECK(ahead_order.count == AHEAD_MOST, "%lu asked", (unsigned long)ahead_order.count);
+      ahead_of[@(first)].drawing = 1;
+      last = k;
+    }
+    mb_host_glyphs_ahead(&k, 1);
+  }
+  CHECK(ahead_of[@(last)] != nil, "not asked: the oldest is being drawn");
+  CHECK(ahead_of[@(first)] != nil, "let go while it is being drawn");
+  CHECK(ahead_of[@(second)] == nil && entry_at(second)->subs_queued == 0, "the oldest not being drawn kept");
+  CHECK(ahead_order.count == AHEAD_MOST, "%lu asked, more than may be", (unsigned long)ahead_order.count);
+  ahead_of[@(first)].drawing = 0;
+  dispatch_resume(ahead_q);
+  dispatch_resume(ahead_rest_q);
+  drain_ahead_queues();
+  ahead_forget();
+  printf("full_asked: ok\n");
+}
+
+// What is drawn ahead at once: each asked for once, taken in order, on no more threads than ahead_width.
+static void bounded_width(void) {
+  enum { MANY = 200 };
+  static _Atomic int now, most, times[MANY];
+  int was = ahead_width;
+  for (int width = 1; width <= 2; width++) {
+    ahead_width = width;
+    atomic_store(&now, 0), atomic_store(&most, 0);
+    for (int i = 0; i < MANY; i++) atomic_store(&times[i], 0);
+    ahead_each(MANY, ^(size_t i) {
+      int n = atomic_fetch_add(&now, 1) + 1, m = atomic_load(&most);
+      while (n > m && !atomic_compare_exchange_weak(&most, &m, n)) {
+      }
+      atomic_fetch_add(&times[i], 1);
+      usleep(200);
+      atomic_fetch_sub(&now, 1);
+    });
+    CHECK(atomic_load(&most) <= width, "%d drawn at once, not %d at most", atomic_load(&most), width);
+    for (int i = 0; i < MANY; i++) CHECK(atomic_load(&times[i]) == 1, "%d drawn %d times", i, atomic_load(&times[i]));
+  }
+  ahead_width = was;
+  ahead_each(0, ^(size_t i) { CHECK(0, "%zu drawn of none", i); });
+  printf("bounded_width: ok\n");
 }
 
 // The scale changed with glyphs pending and phases being drawn: all forgotten, nothing drawn at the old scale taken.
@@ -1929,6 +1989,101 @@ static void word_at_parity(void) {
   printf("word_at_parity: ok\n");
 }
 
+static double word_at_now_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+  return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+static NSString *repeat_to_len(NSString *unit, NSUInteger target) {
+  NSMutableString *ms = [NSMutableString stringWithCapacity:target + unit.length];
+  while (ms.length < target) [ms appendString:unit];
+  NSString *out = [ms substringToIndex:target];
+  if (target > 0) {
+    unichar last = [out characterAtIndex:target - 1];
+    if (last >= 0xD800 && last <= 0xDBFF) out = [ms substringToIndex:target + 1];
+  }
+  return out;
+}
+
+static double scan_mb_word_at(const char *label, NSString *s, int32_t *out_words) {
+  NSUInteger n = s.length;
+  size_t words = 2 + (n + 2) / 2;
+  uint32_t *mem = (uint32_t *)calloc(words, sizeof(uint32_t));
+  mem[0] = (uint32_t)n;
+  [s getCharacters:(unichar *)(mem + 2) range:NSMakeRange(0, n)];
+  moonbit_string_t ms = (moonbit_string_t)(mem + 2);
+  const uint16_t *chars = (const uint16_t *)ms;
+
+  double t0 = word_at_now_ms();
+  int32_t off = 0, count = 0;
+  while (off < (int32_t)n) {
+    double r = mb_host_word_at(ms, off);
+    CHECK(r >= 0.0, "%s: unexpected -1 at off=%d", label, off);
+    int32_t ws = (int32_t)((uint64_t)r >> 32);
+    int32_t we = (int32_t)((uint64_t)r & 0xFFFFFFFFULL);
+    CHECK(ws == off && we > ws && we <= (int32_t)n,
+          "%s: gap/overlap at off=%d got=[%d,%d) len=%lu", label, off, ws, we, (unsigned long)n);
+    CHECK(!(chars[ws] >= 0xDC00 && chars[ws] <= 0xDFFF),
+          "%s: word start splits surrogate pair at %d", label, ws);
+    CHECK(!(we < (int32_t)n && chars[we] >= 0xDC00 && chars[we] <= 0xDFFF),
+          "%s: word end splits surrogate pair at %d", label, we);
+    if (we <= off) break;
+    off = we;
+    count++;
+  }
+  double dt = word_at_now_ms() - t0;
+  CHECK(off == (int32_t)n, "%s: did not cover whole string (%d/%lu)", label, off, (unsigned long)n);
+  free(mem);
+  *out_words = count;
+  printf("word_at_long_cjk_linear %s len=%lu words=%d elapsed=%.1f ms\n",
+         label, (unsigned long)n, count, dt);
+  return dt;
+}
+
+static void word_at_long_cjk_linear(void) {
+  NSString *cjk = @"中华人民共和国今天在北京举行重要会议人工智能技术发展迅速城市建设不断进步科技创新推动经济高质量发展";
+  NSString *thai = @"ภาษาไทยทดสอบการตัดคำในข้อความยาวต่อเนื่องโดยไม่มีช่องว่างหรือเครื่องหมายวรรคตอนเลย";
+  int32_t w20 = 0, w40 = 0, w80 = 0, wt40 = 0, we = 0;
+  double t20 = scan_mb_word_at("CJK-20k", repeat_to_len(cjk, 20000), &w20);
+  double t40 = scan_mb_word_at("CJK-40k", repeat_to_len(cjk, 40000), &w40);
+  double t80 = scan_mb_word_at("CJK-80k", repeat_to_len(cjk, 80000), &w80);
+  (void)t20; (void)t40;
+  scan_mb_word_at("Thai-40k", repeat_to_len(thai, 40000), &wt40);
+  CHECK(t80 < 500.0, "CJK-80k scan too slow: %.1f ms (expected < 500 ms)", t80);
+
+  // Continuous CJK with surrogate-pair emoji placed right across window edges (4094/4096/etc.).
+  NSMutableString *emo = [NSMutableString stringWithCapacity:12000];
+  for (int i = 0; i < 6000; i++) {
+    [emo appendString:(i % 7 == 0) ? @"😀" : @"中"];
+  }
+  scan_mb_word_at("CJK-Emoji-cross-window", emo, &we);
+
+  // Explicit surrogate pair landing right at raw window boundary (index 4093..4095).
+  NSMutableString *edge = [NSMutableString stringWithCapacity:9000];
+  for (int i = 0; i < 4093; i++) [edge appendString:@"中"];
+  [edge appendString:@"😀"];
+  while (edge.length < 9000) [edge appendString:@"国"];
+  int32_t wedge = 0;
+  scan_mb_word_at("CJK-Emoji-exact-edge", edge, &wedge);
+
+  // Verify cache does not false-hit a different string with identical content at a shifted prefix.
+  NSString *a = [repeat_to_len(@"人工智能", 4096) stringByAppendingString:@"发展迅速"];
+  NSString *b = [repeat_to_len(@"科技创新", 4096) stringByAppendingString:@"发展迅速"];
+  double ra = call_mb_word_at(a, 10);
+  double rb = call_mb_word_at(b, 10);
+  CHECK(ra == ref_word_at(a, 10) && rb == ref_word_at(b, 10), "distinct >4096 strings must not collide");
+
+  // Verify window transition parity against ref_word_at on an 8192-unit continuous CJK string.
+  NSString *cjk8k = repeat_to_len(cjk, 8192);
+  for (int32_t off = 3820; off <= 3860; off++) {
+    double got = call_mb_word_at(cjk8k, off);
+    double exp = ref_word_at(cjk8k, off);
+    CHECK(got == exp, "window-edge parity mismatch at off=%d got=%.0f exp=%.0f", off, got, exp);
+  }
+  printf("word_at_long_cjk_linear: ok\n");
+}
+
 // Bytes laid out as the host's are (their length in the header just before them: Moonbit_array_length), `n` of them.
 static uint8_t *host_bytes(int n, int fill) {
   uint32_t *mem = calloc(1, 8 + (size_t)n + 1);
@@ -3433,6 +3588,8 @@ int main(void) {
     text_scale = 2.0;
     flush_batched();
     skip_mask();
+    full_asked();
+    bounded_width();
     scale_change();
     racing();
     shape_parity();
@@ -3447,6 +3604,7 @@ int main(void) {
     ascii_nominal();
     atlas_reset_on_generation_change();
     word_at_parity();
+    word_at_long_cjk_linear();
     rtl_marks();
     atlas_put_and_picture();
     font_table();

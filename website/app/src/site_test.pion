@@ -1,44 +1,27 @@
-// The site in ui::Tester: every part audited on a desktop and a phone in both languages (Apple two-layer UI, zero
-// scroll faults, light paper and dark ground), the field's shader linted for every backend, the drop condensing (and
-// at once where motion is reduced), the field drawn only as what it shows changes, every control driven, the bar
-// turning light over the paper, media asked for only once near the screen, and the page's glides and puts.
+// The site in ui::Tester: its craft audited at every width in both languages, the wall turned, the pictures asked for
+// only as they near, the page made in stages, and every way on it pressed.
 
-import "lg"
 import "signals"
 import "ui"
 import "view"
 
-fn cfg(zh~ : Bool = false, motion~ : Bool = false, staged~ : Bool = false, at~ : String = "") -> SiteConfig {
-  SiteConfig::{
-    zh,
-    opening: fn() { 1 },
-    pion_url: "https://pion.run",
-    studio_url: "./studio/",
-    media: fn(name : String) -> String { "./assets/" + name },
-    reduce_motion: fn() { !motion },
-    staged,
-    start_at: at,
-  }
+fn cfg(zh~ : Bool = false, motion~ : Bool = false, staged~ : Bool = false, at~ : String = "", seen~ : signals::Signal[Bool] = signals::signal(true)) -> SiteConfig {
+  SiteConfig::{ zh, pion_url: "https://pion.run", studio_url: "./studio/", media: fn(name : String) -> String { "./assets/" + name }, reduce_motion: fn() { !motion }, seen: fn() { seen.get() }, staged, start_at: at }
 }
 
 fn open_site(w : Double, h : Double, c : SiteConfig) -> (ui::Tester, Site) {
   let got : Array[Site] = []
-  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, c)) }, w=w, h=h, pointing=if w >= 900.0 { ui::Pointing::Mouse } else { ui::Pointing::Finger })
+  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, c)) }, w=w, h=h, pointing=if w >= 900.0 { ui::Pointing::Mouse } else { ui::Pointing::Finger }, images=[("./assets/pinshot-markup-en.webp", 1600, 1000)])
   for _i in 0..<6 {
     t.frame(ms=16.0)
   }
   (t, got[0])
 }
 
-fn settle(t : ui::Tester) -> Unit {
-  for _i in 0..<30 {
+fn frames(t : ui::Tester, n : Int) -> Unit {
+  for _i in 0..<n {
     t.frame(ms=16.0)
   }
-}
-
-fn center(v : view::View) -> (Double, Double) {
-  let (x, y, w, h) = v.laid_window_now()
-  (x + w / 2.0, y + h / 2.0)
 }
 
 fn node(site : Site, key : String) -> view::View {
@@ -48,955 +31,294 @@ fn node(site : Site, key : String) -> view::View {
   }
 }
 
-fn asked_any(site : Site, part : String) -> Bool {
-  for a in site.asked {
-    if a.contains(part) {
-      return true
-    }
-  }
-  false
-}
-
 fn tap_node(t : ui::Tester, site : Site, key : String) -> Unit {
-  let (x, y) = center(node(site, key))
-  t.tap(x, y)
+  let (x, y, w, h) = node(site, key).laid_window_now()
+  t.tap(x + w / 2.0, y + h / 2.0)
   t.frame(ms=16.0)
 }
 
-fn top_of(site : Site, key : String) -> Double {
-  match site.node(key) {
-    Some(v) => {
-      let (_, y, _, _) = v.laid_window_now()
-      y
-    }
-    None => -1.0e9
-  }
-}
+let parts : Array[String] = ["hero", "what", "apps", "platforms", "libraries", "start", "asked", "foot"]
 
-fn side_of(site : Site, key : String) -> Double {
-  let (_, _, w, _) = node(site, key).laid_window_now()
-  w
-}
-
-let parts : Array[String] = ["hero", "controls", "signals", "apps", "start"]
-
-test "the field's shader lints clean on every backend" {
-  debug_assert(ui::ShaderSource::lint_portable(field_shader).length() == 0, "field: " + ui::ShaderSource::lint_portable(field_shader).join("; "))
-  // desktop WebGPU draws it from WGSL instead of falling back to WebGL2
-  debug_assert(ui::ShaderSource::portable(field_shader).wgsl().contains("fn invar_frag(a_uv: vec2<f32>) -> vec4<f32>"), "field: no WGSL")
-}
-
-test "a desktop audits in every part in both languages, and its first screen fetches nothing" {
+fn audit_page(w : Double) -> Unit {
   for zh in [false, true] {
-    let (t, site) = open_site(1440.0, 900.0, cfg(zh=zh))
-    lg::assert_apple_ui(t, label="desktop hero zh=\{zh}")
-    debug_assert(t.find(if zh { "每一个像素都自己画的 UI 框架。" } else { "The UI framework that draws every pixel itself." }) is Some(_))
+    let (t, site) = open_site(w, 844.0, cfg(zh=zh))
+    t.assert_ui_craft(label="\{w} top zh=\{zh}")
     debug_assert(site.asked.length() == 0, "the first screen asked for " + site.asked.join(", "))
     for key in parts {
       site.jump(key)
-      settle(t)
-      lg::assert_apple_ui(t, label="desktop \{key} zh=\{zh}")
+      frames(t, 4)
+      t.assert_ui_craft(label="\{w} \{key} zh=\{zh}")
+      debug_assert(t.scroll_faults().length() == 0, "\{w} \{key}: " + t.scroll_faults().join("; "))
+      let (x, _, nw, _) = node(site, key).laid_window_now()
+      debug_assert(x >= -0.5 && x + nw <= w + 0.5, "\{w} zh=\{zh}: \{key} runs from \{x} for \{nw}")
     }
-    // (the wall's pictures come as it nears; with motion reduced, the clips' posters only)
-    debug_assert(asked_any(site, "screenreplay-clips") && asked_any(site, "kitebar-poster"))
-    debug_assert(!asked_any(site, ".mp4"))
+    debug_assert(site.asked.length() == 1, "asked for " + site.asked.join(", "))
     t.dispose()
   }
 }
 
-test "a phone audits in every part in both languages, nothing wider than its column" {
-  for w in [390.0, 320.0] {
-    for zh in [false, true] {
-      let (t, site) = open_site(w, 844.0, cfg(zh=zh))
-      for key in parts {
-        site.jump(key)
-        settle(t)
-        lg::assert_apple_ui(t, label="phone \{w} \{key} zh=\{zh}")
-      }
-      site.jump("hero")
-      settle(t)
-      for key in ["cta:start", "title", "drop"] {
-        let (x, _, nw, _) = node(site, key).laid_window_now()
-        debug_assert(x >= 19.5 && x + nw <= w - 19.5, "\{w} zh=\{zh}: \{key} overflows: \{x} + \{nw}")
-      }
-      t.dispose()
-    }
+test "a window 1920 wide audits in both languages, nothing past its side" {
+  audit_page(1920.0)
+}
+
+test "a window 1440 wide audits in both languages, nothing past its side" {
+  audit_page(1440.0)
+}
+
+test "a window 1024 wide audits in both languages, nothing past its side" {
+  audit_page(1024.0)
+}
+
+test "a window 768 wide audits in both languages, nothing past its side" {
+  audit_page(768.0)
+}
+
+test "a window 390 wide audits in both languages, nothing past its side" {
+  audit_page(390.0)
+}
+
+test "a window 320 wide audits in both languages, nothing past its side" {
+  audit_page(320.0)
+}
+
+test "every look turns the wall, laid out no differently, and the page rests after it" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
+  frames(t, 120)
+  let before = node(site, "switch:Mentions").laid_window_now()
+  for i in [1, 2, 3, 4, 0] {
+    tap_node(t, site, "look:\{i}")
+    debug_assert(site.look.untracked() == i, "look \{i} was not chosen")
+    frames(t, 20)
+    // (chosen again on the way: the turn goes on from what shows)
+    frames(t, 100)
+    t.assert_ui_craft(label="look \{i}")
+    let at = node(site, "switch:Mentions").laid_window_now()
+    debug_assert(at.0 == before.0 && at.1 == before.1 && at.2 == before.2 && at.3 == before.3, "look \{i} moved the wall")
+    debug_assert(t.at_rest(), "look \{i}: " + t.idle_said().unwrap_or("still asking for frames"))
   }
 }
 
-test "the hero and demos share one scrolling ground on a phone" {
-  let (w, h) = (380.0, 723.0)
-  let (t, site) = open_site(w, h, cfg())
-  site.scroll.put(514.0)
-  t.frame()
-  let (_, y, _, height) = node(site, "hero").laid_window_now()
-  let seam = y + height
-  let controls = top_of(site, "controls")
-  debug_assert(y < 0.0 && seam > 0.0 && seam <= controls && controls < h, "hero ends at \{seam}, controls start at \{controls}")
-  let mut grounds = 0
-  let mut covered = false
-  for r in t.drawn_rects() {
-    let (left, top, width, depth, color) = r
-    // The shell stays at the window origin while the page moves under the bar.
-    if color == ground && left <= 0.0 && left + width >= w && top < h && top + depth > 0.0 && !(top == 0.0 && depth == h) {
-      grounds += 1
-      if top <= 0.0 && top + depth >= h {
-        covered = true
-      }
-    }
-  }
-  debug_assert(grounds == 1 && covered, "expected one scrolling ground covering the window, found \{grounds}, covered=\{covered}")
+test "a turn begun again half way goes on from what shows" {
+  let all = looks()
+  let skin = Skin::new(all[0])
+  let seen : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    seen.v = Some(root)
+    root.ground(skin.color(root, fn(l : Look) { l.wall }))
+  }, w=100.0, h=100.0)
+  t.frame(ms=16.0)
+  let v = match seen.v { Some(v) => v
+    None => panic("no root") }
+  let now = skin.color(v, fn(l : Look) { l.wall })
+  skin.turn(v, all[3], 0.0, false)
+  frames(t, 5)
+  let half = signals::untracked(now)
+  debug_assert(half != all[0].wall && half != all[3].wall, "the turn is not under way")
+  skin.turn(v, all[1], 0.0, false)
+  debug_assert(signals::untracked(now) == half, "the second turn jumped")
+  frames(t, 90)
+  debug_assert(signals::untracked(now) == all[1].wall, "the second turn did not arrive")
+}
+
+test "the opening waits till the page is seen, and is over at once where motion is reduced" {
+  let seen = signals::signal(false)
+  let (t, _site) = open_site(1440.0, 900.0, cfg(motion=true, seen=seen))
+  frames(t, 60)
+  debug_assert(t.at_rest(), "moves before it is seen")
+  seen.set(true)
+  frames(t, 4)
+  debug_assert(!t.at_rest(), "did not set out as it was seen")
+  frames(t, 140)
+  debug_assert(t.at_rest(), t.idle_said().unwrap_or("never rests"))
   t.dispose()
+  let (still, _) = open_site(1440.0, 900.0, cfg())
+  debug_assert(still.at_rest(), "moves though motion is reduced")
 }
 
-test "a laptop's first screen holds the whole way in" {
-  for size in [(1280.0, 720.0), (1440.0, 800.0), (390.0, 664.0)] {
-    let (w, h) = size
-    let (t, site) = open_site(w, h, cfg())
-    let (_, y, _, bh) = node(site, "cta:start").laid_window_now()
-    debug_assert(y + bh <= h - 40.0, "at \{w}x\{h} Get started ends at \{y + bh}")
+test "the language turns in place, both ways" {
+  for motion in [true, false] {
+    let (t, site) = open_site(1440.0, 900.0, cfg(motion=motion))
+    frames(t, 100)
+    debug_assert(t.find("Get started") is Some(_), "no English")
+    tap_node(t, site, "lang")
+    frames(t, 40)
+    debug_assert(site.zh.untracked() && t.find("开始使用") is Some(_), "no Chinese")
+    tap_node(t, site, "lang")
+    frames(t, 40)
+    debug_assert(!site.zh.untracked() && t.find("Get started") is Some(_), "not back in English")
     t.dispose()
   }
 }
 
-test "the drop condenses round, then spreads into its tile, in about 1.2 s" {
+test "the language pressed twice at once comes back as it was" {
   let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
-  let full = drop_side(site.root)
-  debug_assert(side_of(site, "drop") < full * 0.2, "the drop was there at once")
-  // (round while it gathers)
-  t.run_shown(380.0)
-  let s1 = side_of(site, "drop")
-  debug_assert(s1 > 0.0 && s1 < full, "at 0.48 s the drop is \{s1}")
-  let (_, r1) = drop_shape(1.0, 0.1, full)
-  let (w1, _) = drop_shape(1.0, 0.1, full)
-  debug_assert((r1 - w1 / 2.0).abs() < 0.5, "the drop is not round as it starts to spread")
-  t.run_shown(1000.0)
-  debug_assert((side_of(site, "drop") - full).abs() < 0.5, "the drop is \{side_of(site, "drop")} at 1.4 s, not its \{full}")
-  lg::assert_apple_ui(t, label="drop at rest")
-  t.dispose()
-}
-
-test "a press late in the condensing puts the drop at its whole side" {
-  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
-  t.run_shown(450.0)
-  tap_node(t, site, "drop")
-  t.frame(ms=16.0)
-  t.frame(ms=16.0)
-  debug_assert((side_of(site, "drop") - drop_side(site.root)).abs() < 0.5, "pressed at 0.55 s the drop is \{side_of(site, "drop")}")
-  t.run_shown(1000.0)
-  debug_assert((side_of(site, "drop") - drop_side(site.root)).abs() < 0.5, "the drop moved on after it was settled")
-  t.dispose()
-}
-
-test "the drop is whole at once where motion is reduced, and a press or a scroll settles it" {
-  let (t, site) = open_site(1440.0, 900.0, cfg())
-  debug_assert((side_of(site, "drop") - drop_side(site.root)).abs() < 0.5, "motion reduced: the drop condensed anyway")
-  t.dispose()
-  let (t2, site2) = open_site(1440.0, 900.0, cfg(motion=true))
-  t2.run_shown(200.0)
-  tap_node(t2, site2, "drop")
-  t2.frame(ms=16.0)
-  t2.frame(ms=16.0)
-  debug_assert((side_of(site2, "drop") - drop_side(site2.root)).abs() < 0.5, "a press did not settle the drop")
-  t2.dispose()
-  let (t3, site3) = open_site(1440.0, 900.0, cfg(motion=true))
-  t3.run_shown(200.0)
-  t3.wheel(720.0, 500.0, 120.0)
-  settle(t3)
-  debug_assert((side_of(site3, "drop") - drop_side(site3.root)).abs() < 0.5, "a scroll did not settle the drop")
-  t3.dispose()
-}
-
-test "the field is drawn only as what it shows changes: never on a clock of its own" {
-  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
-  t.run_shown(1600.0)
-  let at_rest = site.field_draws.v
-  debug_assert(at_rest > 0, "the field was never drawn")
-  for _i in 0..<120 {
+  frames(t, 100)
+  tap_node(t, site, "lang")
+  frames(t, 3)
+  tap_node(t, site, "lang")
+  for _i in 0..<60 {
     t.frame(ms=16.0)
+    debug_assert(!site.zh.untracked(), "turned to Chinese on the way back")
   }
-  debug_assert(site.field_draws.v == at_rest, "the field was drawn \{site.field_draws.v - at_rest} times at rest")
-  // (scrolled away, the pointer moving over what is there now: not drawn either)
+  debug_assert(t.at_rest() && signals::untracked(fn() { site.turning.target() }) == 1.0, "the page did not come back")
+  tap_node(t, site, "lang")
+  frames(t, 40)
+  debug_assert(site.zh.untracked(), "the next press does not turn it")
+}
+
+test "a window past a breakpoint does not open again" {
+  let (t, _site) = open_site(1440.0, 900.0, cfg(motion=true))
+  frames(t, 140)
+  debug_assert(t.at_rest(), "still opening")
+  // (another title size, and another number of columns)
+  t.resize(1100.0, 900.0)
+  frames(t, 3)
+  debug_assert(t.at_rest(), t.idle_said().unwrap_or("opens again"))
+}
+
+test "a range chosen on the way sets out from what shows" {
+  let (a, b) = (ranges[0], ranges[2])
+  let half = range_between(a, b, 0.5)
+  debug_assert(half.0 == (a.0 + b.0) / 2.0 && half.1.length() == b.1.length(), "not half way")
+  let on = range_between(half, ranges[1], 0.0)
+  debug_assert(on.0 == half.0 && on.1[3] == half.1[3], "jumped")
+}
+
+test "a staged page makes a part at a time and goes where it was asked" {
+  for w in [1440.0, 390.0] {
+    let (t, site) = open_site(w, 844.0, cfg(staged=true, at="apps"))
+    frames(t, 40)
+    debug_assert(site.made.untracked() == made_all, "made \{site.made.untracked()}")
+    let (_, y, _, _) = node(site, "apps").laid_window_now()
+    debug_assert((y - anchor_top).abs() < 1.0, "\{w}: the apps are at \{y}")
+    t.dispose()
+  }
+}
+
+test "the way in glides to its section, and a hand on the page keeps it" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
+  frames(t, 100)
+  tap_node(t, site, "go:start")
+  frames(t, 120)
+  let (_, y, _, _) = node(site, "start").laid_window_now()
+  debug_assert((y - anchor_top).abs() < 1.0, "came to rest at \{y}")
+  debug_assert(t.at_rest(), t.idle_said().unwrap_or("never rests"))
+}
+
+test "an app chosen is shown, its picture asked for once, and its own page opened" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
+  frames(t, 100)
   site.jump("apps")
-  settle(t)
-  let away = site.field_draws.v
-  t.drag(700.0, 400.0, 760.0, 420.0, steps=6)
-  settle(t)
-  debug_assert(site.field_draws.v - away <= 1, "the field was drawn \{site.field_draws.v - away} times off the screen")
-  t.dispose()
-}
-
-test "the drop sits above the title but draws after the copy it can cross" {
-  for size in [(1200.0, 800.0), (390.0, 844.0)] {
-    let (w, h) = size
-    let (t, site) = open_site(w, h, cfg())
-    let tile = node(site, "drop")
-    let (x, y, side, _) = tile.laid_window_now()
-    let gap = top_of(site, "title") - y - side
-    let expected = if wide(site.root) { 40.0 } else { 32.0 }
-    debug_assert((x + side / 2.0 - w / 2.0).abs() < 1.0 && (gap - expected).abs() < 1.0, "tile at \{x}, gap \{gap}")
-    for key in ["title", "lede", "cta:start", "cta:github"] {
-      debug_assert(tile.tree.drawn_later(tile.id(), node(site, key).id()), "\{key} would paint over the glass")
-    }
-    t.set_a11y(true)
-    t.frame(ms=16.0)
-    let said = t.a11y_said()
-    debug_assert(said.contains("The Invar mark under a tile of Liquid Glass") && said.contains("Get started"), "missing hero labels")
-    t.dispose()
+  frames(t, 80)
+  let all = shipped()
+  for i in [3, 1] {
+    tap_node(t, site, "app:\{i}")
+    frames(t, 80)
+    debug_assert(site.app.untracked() == i, "app \{i} was not chosen")
+    debug_assert(t.find(all[i].en) is Some(_), "app \{i} does not say what it is")
+    t.assert_ui_craft(label="app \{i}")
+    tap_node(t, site, "app:open")
+    debug_assert(t.opened().contains(all[i].href), "opened " + t.opened().join(", "))
   }
 }
 
-test "the drop is one glass, nothing glass in it, over the mark" {
+test "every link opens its page" {
   let (t, site) = open_site(1440.0, 900.0, cfg())
-  let (dx, dy, dw, dh) = node(site, "drop").laid_window_now()
-  let mut over = 0
-  for g in t.drawn_glass() {
-    let (x, y, w, h, _, _) = g
-    if x < dx + dw && x + w > dx && y < dy + dh && y + h > dy {
-      over = over + 1
-    }
-  }
-  debug_assert(over == 1, "\{over} glasses over the drop")
-  let glass = lg::liquid_drop_glass(drop_side(site.root), true)
-  debug_assert(glass.blur >= 0.1 && ((glass.tint & 255L).to_double() / 255.0) >= 0.019, "the drop's glass would be softened or bend nothing")
-  t.dispose()
-}
-
-test "the bar is two corners of small glass islands in the page's column, turning light over the paper" {
-  for w in [1440.0, 1024.0, 390.0, 320.0] {
-    let (t, site) = open_site(w, 844.0, cfg())
-    let (hx, _, hw, hh) = node(site, "nav:home").laid_window_now()
-    let (lx, ly, lw, _) = node(site, "lang").laid_window_now()
-    let (gx, gy, gw, _) = node(site, "nav:github").laid_window_now()
-    let g = gutter(site.root)
-    let col = if w - 2.0 * g > 1200.0 { 1200.0 } else { w - 2.0 * g }
-    let left = (w - col) / 2.0
-    debug_assert(hx >= left - 0.5 && gx + gw <= left + col + 0.5, "at \{w} the bar leaves the page's column: \{hx}..\{gx + gw}")
-    let (_, _, _, lh) = node(site, "lang").laid_window_now()
-    let (_, _, _, gh) = node(site, "nav:github").laid_window_now()
-    debug_assert(hx + hw < lx && lx + lw < gx, "at \{w} the islands run into one another: \{hx + hw} \{lx} \{lx + lw} \{gx}")
-    debug_assert((ly + lh / 2.0 - (gy + gh / 2.0)).abs() < 1.0, "at \{w} the islands are not on one line")
-    debug_assert(hh <= 36.0, "at \{w} the home island is \{hh} tall")
-    debug_assert(lg::is_dark_in(node(site, "lang")), "at \{w} the bar is light over the dark ground")
-    if w == 1440.0 {
-      // (where the browser check clicks 中文: website/e2e/check_site.mjs)
-      let (zx, zy) = center(node(site, "lang:zh"))
-      debug_assert((zx - 1190.0).abs() < 12.0 && (zy - 30.0).abs() < 6.0, "中文 is at \{zx},\{zy}, not where the browser check clicks")
-    }
-    site.jump("apps")
-    settle(t)
-    debug_assert(!lg::is_dark_in(node(site, "lang")), "at \{w} the bar stayed dark over the paper")
-    lg::assert_apple_ui(t, label="bar over the paper \{w}")
-    t.dispose()
+  for l in [("nav:components", url_ui), ("nav:pion", "https://pion.run"), ("nav:github", url_repo), ("lib:ui", url_ui), ("lib:arc", "https://github.com/AFK-surf/invar-arc"), ("lib:shadcn", "https://shadcn.invar.style"), ("foot:github", url_repo), ("foot:studio", "./studio/"), ("foot:pion", "https://pion.run")] {
+    site.jump(if l.0.starts_with("nav") { "hero" } else if l.0.starts_with("lib") { "libraries" } else { "foot" })
+    frames(t, 4)
+    let n = t.opened().length()
+    tap_node(t, site, l.0)
+    let urls = t.opened()
+    debug_assert(urls.length() == n + 1 && urls[n] == l.1, "\{l.0} opened " + urls.join(", "))
   }
 }
 
-test "the language selection fits the first frame and each resized bar" {
+test "a question opens, the one before it closes" {
+  let (t, site) = open_site(1440.0, 900.0, cfg())
+  site.jump("asked")
+  frames(t, 4)
+  let all = questions()
+  for i in 0..<all.length() {
+    tap_node(t, site, "asked:\{i}")
+    frames(t, 4)
+    debug_assert(t.find(all[i].2) is Some(_), "answer \{i} is not shown")
+    t.assert_ui_craft(label="question \{i}")
+  }
+}
+
+test "figures are written as people write them" {
+  debug_assert(grouped(0) == "0" && grouped(999) == "999" && grouped(48920) == "48,920" && grouped(1571300) == "1,571,300", "thousands")
+  debug_assert(clock_text(0.0) == "0:00" && clock_text(84.4) == "1:24" && clock_text(222.0) == "3:42", "clock")
+  debug_assert(nth_text(1) == "1st" && nth_text(2) == "2nd" && nth_text(3) == "3rd" && nth_text(11) == "11th" && nth_text(12) == "12th" && nth_text(23) == "23rd" && nth_text(31) == "31st", "days")
+}
+
+test "the copy buttons copy what they stand under, for real" {
   for zh in [false, true] {
-    let made : Array[Site] = []
-    let t = ui::Tester::tree(fn(root : view::View) { made.push(build_site(root, cfg(zh=zh, staged=true))) }, w=1440.0, h=800.0)
-    for width in [1440.0, 320.0, 359.0, 360.0, 900.0, 1440.0] {
-      if t.w != width { t.resize(width, 800.0) }
-      let (x, y, w, h) = node(made[0], if zh { "lang:zh" } else { "lang:en" }).laid_window_now()
-      let mut found = false
-      for r in t.drawn_rects() {
-        if r.4 == ((ink & 0xFFFFFF00L) | 0x1FL) && (r.0 - x).abs() < 0.6 && (r.1 - y).abs() < 0.6 && (r.2 - w).abs() < 0.6 && (r.3 - h).abs() < 0.6 {
-          found = true
-        }
-      }
-      debug_assert(found, "selection missed its label at \{width}, zh=\{zh}")
-    }
+    let (t, site) = open_site(1440.0, 900.0, cfg(zh=zh))
+    site.jump("start")
+    frames(t, 4)
+    tap_node(t, site, "copy:prompt")
+    debug_assert(t.clipboard() == (if zh { prompt_zh } else { prompt_en }), "copied " + t.clipboard())
+    tap_node(t, site, "copy:cli")
+    debug_assert(t.clipboard() == cli.join("\n"), "copied " + t.clipboard())
+    t.assert_ui_craft(label="copied")
     t.dispose()
   }
 }
 
-test "one round language selection slides with both measured edges, even on reversal" {
-  for width in [1440.0, 320.0] {
-    let reduce = signals::signal(false)
-    let c = cfg()
-    let (t, site) = open_site(width, 800.0, SiteConfig::{ ..c, reduce_motion: fn() { reduce.get() } })
-    if width == 320.0 {
-      site.jump("apps")
-      settle(t)
-    }
-    let (ex, y, ew, h) = node(site, "lang:en").laid_window_now()
-    let (zx, _, zw, _) = node(site, "lang:zh").laid_window_now()
-    let wash = if width == 320.0 { paper_ink } else { ink }
-    let progress = fn() -> Double {
-      let mut count = 0
-      let mut k = 0.0
-      for rect in t.drawn_rect_corners() {
-        let (x, top, w, height, color, corners) = rect
-        if (top - y).abs() < 0.5 && (height - h).abs() < 0.5 && x >= ex - 0.5 && x < zx + zw - 0.5 && (color & 255L) != 0L {
-          count += 1
-          debug_assert(color == ((wash & 0xFFFFFF00L) | 0x1FL), "unexpected language fill \{color}")
-          let r = h / 2.0
-          debug_assert(corners == (r, r, r, r), "selection corners \{corners.0}")
-          k = (x - ex) / (zx - ex)
-          debug_assert(k >= -0.01 && k <= 1.01 && (w - ew - (zw - ew) * k).abs() < 0.6, "selection at \{k} width \{w}")
-        }
-      }
-      debug_assert(count == 1, "\{count} language fills at \{width}")
-      k
-    }
-    t.move_to(zx + zw / 2.0, y + h / 2.0)
-    debug_assert(progress().abs() < 0.01, "hover moved the selection")
-    let mut last = 0.0
-    for i in 0..<72 {
-      if i == 0 || i == 4 || i == 8 || i == 40 { site.zh.toggle() }
-      t.frame(ms=1000.0 / 60.0)
-      let k = progress()
-      debug_assert((k - last).abs() < 0.3, "jump at frame \{i}: \{last} to \{k}")
-      if i == 3 { debug_assert(k > 0.2 && k < 0.95, "no slide") }
-      if i == 7 { debug_assert(k < 0.5, "no reversal") }
-      if i == 39 { debug_assert(k > 0.99, "missed Chinese") }
-      last = k
-    }
-    debug_assert(last < 0.01, "missed English")
-    site.zh.set(true)
-    t.frame(ms=16.0)
-    reduce.set(true)
-    t.frame(ms=16.0)
-    debug_assert(progress() > 0.99, "did not settle with reduced motion")
-    tap_node(t, site, "lang:en")
-    debug_assert(progress() < 0.01, "slid with reduced motion")
-    t.dispose()
-  }
-}
-
-test "holding and dragging the language never puts glass in the island's glass" {
-  let (t, site) = open_site(1440.0, 900.0, cfg())
-  let (zx, zy) = center(node(site, "lang:zh"))
-  let (ex, _) = center(node(site, "lang:en"))
-  t.hold_drag(zx, zy, zx, zy, steps=1)
-  lg::assert_apple_ui(t, label="language pressed")
-  for i in 1..=8 {
-    t.hold_move(zx + (ex - zx) * i.to_double() / 8.0, zy)
-    lg::assert_apple_ui(t, label="language dragged \{i}")
-  }
-  t.release(ex, zy)
-  settle(t)
-  lg::assert_apple_ui(t, label="language let go")
-  t.dispose()
-}
-
-test "the language is one radio group: one Tab stop, the arrows move and choose" {
-  let (t, site) = open_site(1440.0, 900.0, cfg())
-  tap_node(t, site, "lang:zh")
-  settle(t)
-  debug_assert(site.zh.get() && t.find("开始使用") is Some(_), "中文 did not switch the page")
-  tap_node(t, site, "lang:en")
-  settle(t)
-  debug_assert(!site.zh.get())
-  let focused = fn() -> String {
-    match t.focused() {
-      Some(n) => n.label
-      None => ""
-    }
-  }
-  let mut n = 0
-  while focused() != "EN" && n < 60 {
-    t.tab()
-    t.frame(ms=16.0)
-    debug_assert(focused() != "中文", "中文 took a Tab stop of its own")
-    n = n + 1
-  }
-  debug_assert(focused() == "EN", "Tab never reached the language")
-  t.key(4)
-  settle(t)
-  debug_assert(site.zh.get() && focused() == "中文", "the right arrow did not choose 中文")
-  t.key(3)
-  settle(t)
-  debug_assert(!site.zh.get() && focused() == "EN", "the left arrow did not choose EN")
-  t.dispose()
-}
-
-test "the settings card's controls work, and its appearance turns the card" {
-  let (t, site) = open_site(1440.0, 900.0, cfg())
-  site.jump("controls")
-  settle(t)
-  // the brightness slider, dragged right from its knob's side
-  let (sx, sy, sw, sh) = node(site, "ctl:brightness").laid_window_now()
-  let before = site.brightness.get()
-  t.drag(sx + sw * before, sy + sh / 2.0, sx + sw * 0.95, sy + sh / 2.0, steps=8)
-  settle(t)
-  debug_assert(site.brightness.get() > before + 0.1, "the brightness did not follow the hand (\{before} -> \{site.brightness.get()})")
-  tap_node(t, site, "ctl:truetone")
-  settle(t)
-  debug_assert(!site.true_tone.get(), "True Tone did not turn off")
-  // Light: the card turns light
-  match t.find("Light") {
-    Some((x, y)) => t.tap(x, y)
-    None => panic("no Light")
-  }
-  settle(t)
-  debug_assert(site.appearance.get() == 0, "Light was not chosen")
-  debug_assert(!lg::is_dark_in(node(site, "ctl:truetone")), "the card did not turn light")
-  lg::assert_apple_ui(t, label="settings light")
-  t.dispose()
-}
-
-fn track_shown(t : ui::Tester) -> String {
-  for m in 0..<4 {
-    for sec in 0..<60 {
-      let s = m.to_string() + ":" + (if sec < 10 { "0" } else { "" }) + sec.to_string()
-      if t.find(s) is Some(_) {
-        return s
-      }
-    }
-  }
-  ""
-}
-
-test "the album plays a second at a time while it shows, and pauses" {
+test "a hand on the page during a glide keeps it where the hand left it" {
   let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
-  site.jump("controls")
-  settle(t)
-  debug_assert(site.playing.get(), "with motion the album does not play by itself")
-  let a = track_shown(t)
-  t.run_shown(2100.0)
-  let b = track_shown(t)
-  debug_assert(a != "" && b != "" && a != b, "the track did not go on (\{a} -> \{b})")
-  tap_node(t, site, "ctl:play")
-  settle(t)
-  debug_assert(!site.playing.get(), "the button did not pause")
-  let c = track_shown(t)
-  t.run_shown(2100.0)
-  debug_assert(track_shown(t) == c, "the track went on while paused")
-  lg::assert_apple_ui(t, label="album paused")
-  t.dispose()
-}
-
-test "with motion reduced the album waits for a press, and reducing it stops the album" {
-  let (t, site) = open_site(1440.0, 900.0, cfg())
-  site.jump("controls")
-  settle(t)
-  debug_assert(!site.playing.get(), "the album plays by itself with motion reduced")
-  let a = track_shown(t)
-  t.run_shown(2100.0)
-  debug_assert(track_shown(t) == a, "the track went on by itself with motion reduced")
-  tap_node(t, site, "ctl:play")
-  settle(t)
-  t.run_shown(2100.0)
-  debug_assert(site.playing.get() && track_shown(t) != a, "a press did not play it")
-  t.dispose()
-  // (motion on, then reduced as it plays: it stops)
-  let moving = signals::signal(true)
-  let got : Array[Site] = []
-  let t2 = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, turned_cfg(moving))) }, w=1440.0, h=900.0, pointing=ui::Pointing::Mouse)
-  settle(t2)
-  got[0].jump("controls")
-  settle(t2)
-  debug_assert(got[0].playing.get())
-  moving.set(false)
-  settle(t2)
-  debug_assert(!got[0].playing.get(), "reducing motion did not stop the album")
-  t2.dispose()
-}
-
-test "the menu sorts the files at every width, its button whole on the screen" {
-  for zh in [false, true] {
-    for w in [960.0, 1024.0, 1280.0, 1366.0, 1440.0] {
-      let (t, site) = open_site(w, 900.0, cfg(zh=zh))
-      site.jump("controls")
-      settle(t)
-      // (scrolled so the button is in the window's height too)
-      let (_, by0, _, _) = node(site, "ctl:menu").laid_window_now()
-      if by0 > 700.0 || by0 < 80.0 {
-        site.scroll.put(site.scroll.at(site.root.tree) + by0 - 300.0)
-        settle(t)
-      }
-      let (bx, by, bw, bh) = node(site, "ctl:menu").laid_window_now()
-      debug_assert(bx >= 0.0 && bx + bw <= w && by >= 0.0 && by + bh <= 900.0, "\{w} zh=\{zh}: the menu button is at \{bx},\{by} \{bw}x\{bh}")
-      tap_node(t, site, "ctl:menu")
-      settle(t)
-      debug_assert(site.menu_open.get(), "\{w} zh=\{zh}: the menu did not open")
-      lg::assert_apple_ui(t, label="menu open \{w}", allow_large_overlay=true)
-      match t.find(if zh { "大小" } else { "Size" }) {
-        Some((x, y)) => t.tap(x, y)
-        None => panic("\{w} zh=\{zh}: no Size in the menu")
-      }
-      settle(t)
-      debug_assert(site.menu_pick.get() == 2, "\{w} zh=\{zh}: Size was not chosen")
-      let y_of = fn(name : String) -> Double {
-        match t.find(name) {
-          Some((_, y)) => y
-          None => panic("no \{name}")
-        }
-      }
-      debug_assert(y_of("Brand.fig") < y_of("Notes.txt"), "\{w} zh=\{zh}: the list is not by size")
-      t.dispose()
-    }
-  }
-  debug_assert(sorted_files([("a", 2, 1), ("b", 1, 9)], 0)[0].0 == "a" && sorted_files([("a", 2, 1), ("b", 1, 9)], 2)[0].0 == "b")
-  debug_assert(group_fits(1440.0) && group_fits(1280.0) && !group_fits(1024.0) && !group_fits(960.0))
-}
-
-test "one write lights one node in Invar's grid and the whole of the other, every node in the panel" {
-  for w in [1440.0, 390.0, 320.0] {
-    let (t, site) = open_site(w, 844.0, cfg(motion=true))
-    site.jump("signals")
-    settle(t)
-    let (sx, sy, sw, sh) = node(site, "ctl:level").laid_window_now()
-    // (dragged to its end: the last node lit)
-    t.drag(sx + sw * 0.5, sy + sh / 2.0, sx + sw + 40.0, sy + sh / 2.0, steps=6)
-    t.frame(ms=16.0)
-    debug_assert(site.level.get() > 0.98, "\{w}: the slider did not go to its end (\{site.level.get()})")
-    debug_assert(lit_node(0.0) == 0 && lit_node(1.0) == 71 && lit_node(0.5) == 36)
-    // (the grid as wide as its row: the right-most node, the lit one, inside the panel)
-    let (px, _, pw, _) = node(site, "panel:signals").laid_window_now()
-    let gw = pw - 40.0
-    let rects = grid_rects(lit_node(site.level.get()), accent, 0.0, gw)
-    let mut lit = 0
-    let mut right = 0.0
-    for r in rects {
-      if r.color == accent {
-        lit = lit + 1
-      }
-      debug_assert(r.w == 12.0 && r.h == 12.0 && r.corners == (6.0, 6.0, 6.0, 6.0), "\{w}: dot must be 12x12 radius-6 circle")
-      if r.x + r.w > right {
-        right = r.x + r.w
-      }
-    }
-    debug_assert(rects.length() == 72 && lit == 1, "\{w}: \{lit} of \{rects.length()} nodes lit")
-    debug_assert(px + 20.0 + right <= px + pw - 20.0 + 0.5, "\{w}: the grid runs \{right} wide in a \{gw} row")
-    lg::assert_apple_ui(t, label="signals dragged \{w}")
-    t.dispose()
-  }
-}
-
-test "the copy button copies the lines for real" {
-  let (t, site) = open_site(1440.0, 900.0, cfg())
-  site.jump("start")
-  settle(t)
-  tap_node(t, site, "copy:cli")
-  settle(t)
-  debug_assert(t.clipboard() == [clone_cli, install_cli, new_cli, dev_cli].join("\n"))
-  lg::assert_apple_ui(t, label="copied")
-  t.dispose()
-}
-
-test "links open their pages" {
-  let (t, site) = open_site(1440.0, 900.0, cfg())
-  tap_node(t, site, "cta:github")
-  debug_assert(t.opened().contains("https://github.com/AFK-surf/invar"))
-  site.jump("start")
-  settle(t)
-  tap_node(t, site, "link:pion")
-  debug_assert(t.opened().contains("https://pion.run"))
-  tap_node(t, site, "foot:license")
-  debug_assert(t.opened().contains("https://github.com/AFK-surf/invar/blob/main/LICENSE"))
-  t.dispose()
-}
-
-test "the wall's columns end near one another, every picture cut to one of three shapes" {
-  let items = show_items()
-  debug_assert(items.length() == 10)
-  for it in items {
-    debug_assert(it.aspect == wide_card || it.aspect == mid_card || it.aspect == tall_card, "\{it.name} is cut \{it.aspect}")
-  }
-  for n in [1, 2, 3] {
-    let cols = wall_columns(items, n)
-    let mut seen = 0
-    for c in cols {
-      seen = seen + c.length()
-    }
-    debug_assert(cols.length() == n && seen == 10, "\{n} columns hold \{seen}")
-  }
-}
-
-test "a staged page goes where it was asked before it was made" {
-  let got : Array[Site] = []
-  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, cfg(staged=true))) }, w=1440.0, h=900.0, pointing=ui::Pointing::Mouse)
-  let site = got[0]
-  debug_assert(site.made.get() < made_all && site.node("start") is None, "the page was made whole with the first frame")
-  tap_node(t, site, "cta:start")
-  settle(t)
-  settle(t)
-  debug_assert(site.made.get() == made_all, "the page was not made whole")
-  // (the way in is near the page's foot: there, or as far as the page goes)
-  let y = top_of(site, "start")
-  let at_foot = (site.scroll.at(site.root.tree) - site.scroll.most()).abs() < 2.0
-  debug_assert((y - anchor_top).abs() < 2.0 || (at_foot && y < 900.0 && y > anchor_top), "the way in is at \{y}, not under the bar")
-  t.dispose()
-  let (t2, site2) = open_site(1440.0, 900.0, cfg(staged=true, at="apps"))
-  settle(t2)
-  settle(t2)
-  let y2 = top_of(site2, "apps")
-  debug_assert((y2 - anchor_top).abs() < 2.0, "?at=apps left it at \{y2}")
-  t2.dispose()
-}
-
-test "a slow frame keeps the staged apps anchor and requests the first poster" {
-  let got : Array[Site] = []
-  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, cfg(staged=true, at="apps"))) }, w=1440.0, h=900.0, pointing=ui::Pointing::Mouse)
-  let site = got[0]
-  t.host_clock(true)
-  t.frame(ms=16.0)
-  // One host frame spans all three original deadlines. The hero then changes height.
-  t.frame(ms=700.0)
-  let puts = site.glides.v
-  t.resize(1440.0, 720.0)
-  settle(t)
-  settle(t)
-  let y = top_of(site, "apps")
-  debug_assert((y - anchor_top).abs() < 2.0, "apps at \{y} after \{puts} jumps in the slow frame")
-  debug_assert(puts == 1 && site.glides.v == 3)
-  debug_assert((top_of(site, "body") + site.scroll.at(site.root.tree)).abs() < 2.0)
-  debug_assert(asked_any(site, "screenreplay-clips-en.webp"))
-  t.dispose()
-}
-
-test "a hand scrolling during a glide keeps the page where the hand left it" {
-  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
-  tap_node(t, site, "cta:start")
-  for _i in 0..<7 {
-    t.frame(ms=16.0)
-  }
-  let mid = site.scroll.at(site.root.tree)
-  debug_assert(mid > 1.0, "the glide had not started (\{mid})")
+  frames(t, 100)
+  tap_node(t, site, "go:start")
+  frames(t, 12)
+  debug_assert(site.scroll.at(site.root.tree) > 1.0, "the glide had not set out")
   t.wheel(720.0, 500.0, -200.0)
   t.frame(ms=16.0)
   let left = site.scroll.at(site.root.tree)
-  for _i in 0..<40 {
-    t.frame(ms=16.0)
-  }
+  frames(t, 40)
   debug_assert((site.scroll.at(site.root.tree) - left).abs() < 2.0, "the glide took the page back from the hand")
-  t.dispose()
 }
 
-test "a later press ends the glide before it" {
-  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
-  tap_node(t, site, "cta:start")
-  for _i in 0..<4 {
-    t.frame(ms=16.0)
-  }
-  tap_node(t, site, "nav:home")
-  for _i in 0..<60 {
-    t.frame(ms=16.0)
-  }
-  debug_assert(site.scroll.at(site.root.tree) < 1.0, "the page ended at \{site.scroll.at(site.root.tree)}, not the top")
-  t.dispose()
-}
-
-test "anchors stay bounded as the parts come and go" {
+test "the language and the fourth look are where website/e2e/check_site.mjs presses them" {
   let (t, site) = open_site(1440.0, 900.0, cfg())
-  let n0 = site.anchors.length()
-  for w in [390.0, 1440.0, 800.0, 1440.0] {
-    t.resize(w, 900.0)
-    settle(t)
-  }
-  debug_assert(site.anchors.length() <= n0 + 2, "anchors grew from \{n0} to \{site.anchors.length()}")
-  t.dispose()
+  t.tap(435.0, 44.0)
+  frames(t, 4)
+  debug_assert(site.zh.untracked(), "the language is not at (435, 44)")
+  t.tap(120.0, 824.0)
+  frames(t, 4)
+  debug_assert(site.look.untracked() == 3, "Midnight is not at (120, 824) in Chinese")
 }
 
-// (a site whose motion setting the test turns: `moving` says whether motion is on)
-fn turned_cfg(moving : signals::Signal[Bool]) -> SiteConfig {
-  SiteConfig::{
-    zh: false,
-    opening: fn() { 1 },
-    pion_url: "https://pion.run",
-    studio_url: "./studio/",
-    media: fn(name : String) -> String { "./assets/" + name },
-    reduce_motion: fn() { !moving.get() },
-    staged: false,
-    start_at: "",
-  }
-}
-
-test "picture requests follow proximity without changing the tree" {
-  let live = signals::signal(true)
-  let near = signals::signal(true)
-  let name = signals::signal("first.webp")
-  let got : Array[Site] = []
-  let t = ui::Tester::tree(fn(root : view::View) {
-    let site = build_site(root, cfg())
-    got.push(site)
-    root.show(fn() { live.get() }, fn(v : view::View) {
-      v.over(true).points(false)
-      picture(site, v, fn() { name.get() }, 1.6, fn() { near.get() }) |> ignore
-    }, at_once=true)
-  }, w=380.0, h=723.0)
-  let site = got[0]
-  settle(t)
-  debug_assert(site.asked.join(",") == "./assets/first.webp")
-  let structure = site.root.tree.work().structure
-  name.set("second.webp")
-  t.frame(ms=16.0)
-  debug_assert(site.asked.join(",") == "./assets/first.webp")
-  near.set(false)
-  t.frame(ms=16.0)
-  near.set(true)
-  t.frame(ms=16.0)
-  debug_assert(site.root.tree.work().structure == structure)
-  near.set(false)
-  t.frame(ms=16.0)
-  live.set(false)
-  t.frame(ms=16.0)
-  name.set("gone.webp")
-  t.frame(ms=16.0)
-  near.set(true)
-  t.frame(ms=16.0)
-  debug_assert(site.asked.join(",") == "./assets/first.webp,./assets/second.webp")
-  t.dispose()
-}
-
-test "a clip's corners blend with its card's own white alone, its poster gone once its player shows" {
-  let moving = signals::signal(false)
-  let got : Array[Site] = []
-  let posters = [("./assets/screenreplay-clips-en.webp", 1600, 1000), ("./assets/kitebar-poster.webp", 1600, 1000)]
-  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, turned_cfg(moving))) }, w=1440.0, h=900.0, pointing=ui::Pointing::Mouse, images=posters)
-  let site = got[0]
-  settle(t)
-  site.jump("apps")
-  settle(t)
-  let light = fn() -> Int {
-    let mut n = 0
-    for r in t.drawn_rects() {
-      if r.4 == 0xE8EBF0FFL {
-        n = n + 1
+test "the title is set in the title's face and read out once, in both layouts and across the change of one for the other" {
+  for zh in [false, true] {
+    let (t, site) = open_site(1440.0, 900.0, cfg(zh=zh))
+    for w in [1440.0, 900.0, 390.0, 1280.0] {
+      t.resize(w, 900.0)
+      frames(t, 6)
+      let title = node(site, "title")
+      let said = title.tree.said_label(title.id())
+      let words = if zh { "用 Pion 写界面" } else { "Interfaces in Pion" }
+      debug_assert(said == words, "\{w}: the title is read as " + said)
+      let mut times = 0
+      for n in title.tree.said_order(set=fn(s, _look) { s }) {
+        if n.said is Some(s) && s.label.contains(words) {
+          times += 1
+        }
       }
+      debug_assert(times == 1, "\{w}: the title is read \{times} times")
+      let face = node(site, "title:words").words_face_said()
+      debug_assert(face == face_display, "\{w}: the title is in face \{face}")
+      t.assert_ui_craft(label="title \{w} zh=\{zh}")
     }
-    n
-  }
-  // (the clips' holders and their posters' grounds: the card's white, not the old light grey)
-  debug_assert(light() == 0, "a light ground drawn under a clip (\{light()})")
-  // motion reduced: both posters show, no player
-  let still = t.drawn_images().length()
-  debug_assert(t.native_nodes().length() == 0, "a player with motion reduced")
-  // motion on: both players show their first frames, and the posters under them are gone
-  moving.set(true)
-  settle(t)
-  debug_assert(t.native_nodes().length() == 2, "players shown: \{t.native_nodes().length()}")
-  debug_assert(t.drawn_images().length() == still - 2, "posters left under the players: \{t.drawn_images().length()} images, \{still} before")
-  debug_assert(light() == 0, "a light ground drawn under a playing clip")
-  // motion reduced again: the players go and the posters come back
-  moving.set(false)
-  settle(t)
-  debug_assert(t.native_nodes().length() == 0, "a player left with motion reduced")
-  debug_assert(t.drawn_images().length() == still, "the posters did not come back: \{t.drawn_images().length()} of \{still}")
-  // a player that fails while off the screen (its polling stopped): back on the screen, its hole is gone and its poster
-  // shows again
-  moving.set(true)
-  settle(t)
-  debug_assert(t.native_nodes().length() == 2 && t.drawn_images().length() == still - 2, "the players did not show again")
-  let videos : Array[String] = []
-  for line in t.views() {
-    let parts = line.split(" ")
-    if parts.length() >= 3 && parts[0] == "open" && parts[2] == "1" {
-      videos.push(parts[1])
-    }
-  }
-  debug_assert(videos.length() >= 2, "no players opened: \{t.views().length()} lines")
-  site.jump("start")
-  settle(t)
-  for v in [videos[videos.length() - 2], videos[videos.length() - 1]] {
-    debug_assert(t.view_said("{\"info\":{\"view\":\{v},\"state\":-4,\"at\":[0,0,0,0,0,0,0,0,0,0]}}"), "the failure was not said")
-  }
-  settle(t)
-  site.jump("apps")
-  settle(t)
-  debug_assert(t.native_nodes().length() == 0, "a failed player's hole left on the wall: \{t.native_nodes().length()}")
-  debug_assert(t.drawn_images().length() == still, "a failed player's poster did not come back: \{t.drawn_images().length()} of \{still}")
-  lg::assert_apple_ui(t, label="wall with clips playing and reduced")
-  t.dispose()
-}
-
-test "fetched clip reads span empty chunks and leave the source intact" {
-  let chunks = ["abc".to_bytes(), Bytes::new(0), "defg".to_bytes()]
-  let f = Fetched::{ chunks, have: 7, total: -1.0, done: false, failed: false, waiting: [], next_read: 1 }
-  debug_assert(f.from(1, 1) == "b".to_bytes())
-  debug_assert(f.from(3, 2) == "de".to_bytes())
-  debug_assert(f.from(5, 9) == "fg".to_bytes())
-  debug_assert(f.from(7, 1).length() == 0 && f.from(8, 1).length() == 0)
-  debug_assert(f.from(0, 0).length() == 0 && f.from(0, -1).length() == 0)
-  // A negative offset extends the result at the tail with zeroes.
-  debug_assert(f.from(-1, 8) == "abcdefg\x00".to_bytes())
-  let part = f.from(2, 4)
-  debug_assert(part == "cdef".to_bytes())
-  part[0] = 0.to_byte()
-  debug_assert(f.from(2, 4) == "cdef".to_bytes())
-  debug_assert(chunks[0] == "abc".to_bytes() && chunks[1].length() == 0 && chunks[2] == "defg".to_bytes())
-}
-
-test "a clip rewinds once across stale end reports and retries a failed play" {
-  let retry = signals::ref_new(0.0)
-  debug_assert(clip_controls(true, 5000.0, false, 100.0, retry) == (true, true), "rewind and play")
-  for now in [101.0, 349.0] {
-    debug_assert(clip_controls(true, 0.0, false, now, retry) == (false, false), "still awaiting the host")
-  }
-  debug_assert(clip_controls(true, 0.0, false, 350.0, retry) == (false, true), "retry at zero despite ended")
-  debug_assert(clip_controls(false, 0.0, false, 366.0, retry) == (false, true), "resume immediately after a quick return while paused")
-  debug_assert(clip_controls(false, 30.0, true, 850.0, retry) == (false, false), "playing again")
-  debug_assert(clip_controls(true, 5000.0, false, 1100.0, retry) == (true, true), "next end")
-  debug_assert(clip_controls(true, 5000.0, false, 1350.0, retry) == (true, true), "a loop between polls")
-}
-
-// (where the drop's glass is drawn, its middle: the drawn glass its side across)
-fn drop_offset(t : ui::Tester, site : Site) -> (Double, Double) {
-  let side = drop_side(site.root)
-  for g in t.drawn_glass() {
-    let (x, y, w, h, _, _) = g
-    if (w - side).abs() < 1.0 && (h - side).abs() < 1.0 {
-      return (x + w / 2.0, y + h / 2.0)
-    }
-  }
-  panic("no drop glass drawn")
-}
-
-test "the glass leans after the pointer a little, follows a hand, and goes back still" {
-  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
-  t.run_shown(1600.0)
-  let (cx, cy) = drop_offset(t, site)
-  // (the pointer far to the right: the glass leans at most 24 points that way)
-  let d0 = site.field_draws.v
-  t.move_to(1400.0, cy)
-  t.run_shown(1000.0)
-  debug_assert(site.field_draws.v > d0, "the pointer's move reached nothing (\{site.field_draws.v - d0} draws)")
-  let (lx, ly) = drop_offset(t, site)
-  debug_assert(lx > cx + 4.0 && lx <= cx + 24.5 && (ly - cy).abs() < 1.0, "the glass leaned to \{lx - cx}, \{ly - cy}")
-  // (dragged 100 points down: under the hand; let go: back, and still)
-  let (sx, sy) = drop_offset(t, site)
-  t.hold_drag(sx, sy, sx, sy + 100.0, steps=8)
-  let (_, dy) = drop_offset(t, site)
-  debug_assert(dy > sy + 80.0, "the glass did not follow the hand (\{dy - sy})")
-  t.release(sx, sy + 100.0)
-  t.run_shown(1500.0)
-  let (_, by) = drop_offset(t, site)
-  debug_assert((by - cy).abs() < 2.0, "the glass did not go back (\{by - cy})")
-  let draws = site.field_draws.v
-  for _i in 0..<60 {
-    t.frame(ms=16.0)
-  }
-  let (bx2, by2) = drop_offset(t, site)
-  t.frame(ms=16.0)
-  let (bx3, by3) = drop_offset(t, site)
-  debug_assert(bx2 == bx3 && by2 == by3 && site.field_draws.v == draws, "the glass or the field moved at rest")
-  lg::assert_apple_ui(t, label="glass let go")
-  t.dispose()
-}
-
-test "the glass leans at most 24 points after the pointer" {
-  debug_assert(follow(1000.0) == 24.0 && follow(-1000.0) == -24.0 && follow(160.0) == 10.0)
-  debug_assert(drag_room(500.0) == 160.0 && drag_room(-20.0) == -20.0)
-}
-
-test "a delayed frame cannot consume the rest of the drop opening" {
-  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
-  t.run_shown(180.0)
-  let a = side_of(site, "drop")
-  t.frame(ms=1300.0)
-  let b = side_of(site, "drop")
-  debug_assert(a > 0.0 && b > a && b < drop_side(site.root) * 0.56, "the drop jumped from \{a} to \{b}")
-  t.dispose()
-  let (control, other) = open_site(1440.0, 900.0, cfg(motion=true))
-  control.run_shown(180.0)
-  control.frame(ms=50.0)
-  debug_assert((side_of(other, "drop") - b).abs() < 0.001, "a long frame should advance exactly one capped step")
-  control.dispose()
-}
-
-test "the drop waits for the uncovered page and skips hidden time" {
-  let c = cfg(motion=true)
-  let (t, site) = open_site(1440.0, 900.0, SiteConfig::{ ..c, opening: opening_visibility() })
-  t.frame(ms=1800.0)
-  debug_assert(side_of(site, "drop") == 0.0, "the cover hid the opening")
-  t.post("site:other", "null")
-  t.post("site:visible", "true")
-  t.frame(ms=1500.0)
-  debug_assert(side_of(site, "drop") == 0.0, "the first visible frame was late")
-  for _i in 0..<12 {
-    t.post("site:visible", "true")
-    t.frame()
-  }
-  let bead = side_of(site, "drop")
-  debug_assert(bead > 0.0 && bead < 94.0, "duplicate starts stalled or skipped the bead")
-  t.post("site:visible", "false")
-  t.frame()
-  let held = side_of(site, "drop")
-  t.frame(ms=2300.0)
-  t.post("site:visible", "true")
-  t.frame()
-  debug_assert(side_of(site, "drop") == held, "hidden time advanced the drop")
-  t.post("site:other", "null")
-  t.post("site:visible", "false")
-  t.post("site:visible", "true")
-  t.frame(ms=1800.0)
-  debug_assert(side_of(site, "drop") == held, "batched visibility changes advanced the drop")
-  t.post("site:visible", "false")
-  t.advance(1800.0)
-  t.post("site:visible", "true")
-  t.frame()
-  debug_assert(side_of(site, "drop") == held, "the page was hidden between draws")
-  t.run_shown(1600.0)
-  t.post("site:visible", "true")
-  settle(t)
-  debug_assert(side_of(site, "drop") == 168.0 && !site.root.tree.clock_read(), "the settled drop kept the clock")
-  lg::assert_apple_ui(t, label="uncovered drop")
-  t.dispose()
-}
-
-// A frame just past the drop's delay lays it out too small to draw. First seen in the next, on its way, it stands between
-// two pixels: held there, it comes to rest once, as big as it is, in the middle of the pixels nearest its sides (a circle's
-// edges are set on none).
-test "a drop held as it is first seen stays as big, its middle set once" {
-  let c = cfg(motion=true)
-  let got : Array[Site] = []
-  let t = ui::Tester::tree(fn(root : view::View) {
-    got.push(build_site(root, SiteConfig::{ ..c, opening: opening_visibility() }))
-  }, w=1440.0, h=900.0, scale=1.0, pointing=ui::Pointing::Mouse)
-  let site = got[0]
-  let drawn = fn() -> (Double, Double) {
-    let mut out = (0.0, 0.0)
-    for g in t.drawn_glass() {
-      if g.4 == 6 && (g.0 + g.2 / 2.0 - 720.0).abs() < 2.0 { out = (g.0, g.0 + g.2) }
-    }
-    out
-  }
-  t.frame()
-  t.post("site:visible", "true")
-  t.frame()
-  for ms in [50.0, 50.0, 20.5] {
-    t.frame(ms=ms)
-    debug_assert(drawn() == (0.0, 0.0), "the drop is drawn before it has a size to see")
-  }
-  t.frame(ms=33.0)
-  let laid = side_of(site, "drop")
-  let (x0, x1) = drawn()
-  debug_assert(x1 - x0 > 20.0 && x0 != x0.round() && x1 != x1.round(), "first seen on its way, between pixels: \{x0} to \{x1}")
-  t.post("site:visible", "false")
-  t.frame()
-  let rest = drawn()
-  let (lx, _, lw, _) = node(site, "drop").laid_window_now()
-  let middle = ((lx + 0.5).floor() + (lx + lw + 0.5).floor()) / 2.0
-  debug_assert((rest.0 - (middle - lw / 2.0)).abs() < 1.0e-3 && (rest.1 - (middle + lw / 2.0)).abs() < 1.0e-3, "laid out from \{lx}, \{lw} wide, it rests at \{rest.0} to \{rest.1}")
-  for _i in 0..<12 {
-    t.frame()
-    debug_assert(drawn() == rest && side_of(site, "drop") == laid, "the held drop went on")
-  }
-  t.post("site:visible", "true")
-  t.frame()
-  t.frame()
-  debug_assert(side_of(site, "drop") > laid, "the drop did not go on")
-  t.dispose()
-}
-
-test "a late uncover cannot restart a settled drop" {
-  for scroll in [false, true] {
-    let c = cfg(motion=true)
-    let reduce = signals::signal(false)
-    let (t, site) = open_site(1440.0, 900.0, SiteConfig::{ ..c, opening: opening_visibility(), reduce_motion: fn() { reduce.get() } })
-    if scroll {
-      t.wheel(720.0, 500.0, 120.0)
-    } else {
-      reduce.set(true)
-    }
-    settle(t)
-    debug_assert(side_of(site, "drop") == 168.0, "the opening was still waiting")
-    reduce.set(false)
-    t.post("site:visible", "true")
-    t.run_shown(250.0)
-    debug_assert(side_of(site, "drop") == 168.0, "the opening replayed")
     t.dispose()
   }
+}
+
+test "a product with a Chinese picture shows it in Chinese" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(zh=true))
+  site.app.set(1)
+  site.jump("apps")
+  frames(t, 4)
+  debug_assert(site.asked.contains("./assets/screenreplay-clips-zh.webp"), "asked for " + site.asked.join(", "))
 }

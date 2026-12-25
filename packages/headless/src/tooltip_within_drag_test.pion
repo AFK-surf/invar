@@ -1,0 +1,79 @@
+// Direct-hit `View::on_drag` nodes keep receiving Down/Moved/Up (and occluding underlying drags) when used with
+// `TooltipGroup::trigger(..., within=true)` or `HoverIntent::trigger(..., within=true)`.
+
+import "signals"
+import "view"
+
+fn htwd_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("headless within drag: " + msg)
+  }
+}
+
+fn htwd_drag(tree : view::Tree, x0 : Double, y0 : Double, x1 : Double, y1 : Double, now : Double) -> Unit {
+  tree.at(now)
+  match tree.target_at(x0, y0) {
+    view::Target::Dragged(id) => {
+      let _ = tree.drag_at(id, view::DragIs::Down, x0, y0, now)
+      let _ = tree.drag_at(id, view::DragIs::Moved, x1, y1, now + 16.0)
+      let _ = tree.drag_at(id, view::DragIs::Up, x1, y1, now + 32.0)
+    }
+    _ => ()
+  }
+}
+
+fn htwd_assert_lifecycle(events : Array[view::DragIs], label : String) -> Unit {
+  htwd_assert(events.length() == 3, "\{label}: expected 3 drag events, got \{events.length()}")
+  htwd_assert(
+    events[0] == view::DragIs::Down && events[1] == view::DragIs::Moved && events[2] == view::DragIs::Up,
+    "\{label}: expected Down/Moved/Up",
+  )
+}
+
+test "headless tooltip within=true on a direct on_drag node preserves hover and drag" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let events : Array[view::DragIs] = []
+  let under_events : Array[view::DragIs] = []
+  let g = TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+  let tree = make_tree(fn(root : view::View) {
+    root.width(300.0).height(120.0)
+    root.box(fn(under) {
+      under.width(120.0).height(40.0).on_drag(fn(d) { under_events.push(d.kind) })
+    })
+    let box = root.box(fn(b) {
+      b.over(true).width(120.0).height(40.0).on_drag(fn(d) { events.push(d.kind) })
+    })
+    g.trigger(box, 1, within=true)
+  })
+  let _ = tree.frame(300.0, 120.0, now=0.0)
+  tree.at(10.0)
+  tree.point_at(40.0, 20.0)
+  let _ = tree.frame(300.0, 120.0, now=150.0)
+  htwd_assert(shown.get() == Some(1), "tooltip opens after rest")
+  htwd_drag(tree, 20.0, 20.0, 100.0, 20.0, 160.0)
+  htwd_assert_lifecycle(events, "tooltip within=true")
+  htwd_assert(under_events.is_empty(), "underlying drag stays occluded")
+  tree.dispose()
+}
+
+test "headless hover intent within=true on a direct on_drag node preserves hover and drag" {
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let events : Array[view::DragIs] = []
+  let h = HoverIntent::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+  let tree = make_tree(fn(root : view::View) {
+    root.width(300.0).height(120.0)
+    let box = root.box(fn(b) {
+      b.width(120.0).height(40.0).on_drag(fn(d) { events.push(d.kind) })
+    })
+    h.trigger(box, 1, within=true)
+    h.watch(root)
+  })
+  let _ = tree.frame(300.0, 120.0, now=0.0)
+  tree.at(10.0)
+  tree.point_at(40.0, 20.0)
+  let _ = tree.frame(300.0, 120.0, now=150.0)
+  htwd_assert(shown.get() == Some(1), "hover intent opens after rest")
+  htwd_drag(tree, 20.0, 20.0, 100.0, 20.0, 160.0)
+  htwd_assert_lifecycle(events, "hover intent within=true")
+  tree.dispose()
+}

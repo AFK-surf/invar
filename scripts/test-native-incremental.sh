@@ -24,13 +24,27 @@ NATIVE_FINGERPRINT="$ROOT/scripts/native-fingerprint.py"
 # shellcheck source=native-build-one.sh
 source "$ROOT/scripts/native-build-one.sh"
 
-# Both pools must return tokens even when every command fails. Run the
+# Three-arg native_slots remains backward-compatible (gpu defaults to run_jobs).
+(
+  sub="$WORK/three-arg"
+  mkdir -p "$sub"
+  native_slots "$sub" 2 3
+  [ ! -e "$sub/cc" ] && [ ! -e "$sub/run" ] && [ ! -e "$sub/gpu" ] || exit 1
+  for ((i=0; i<3; i++)); do
+    IFS= read -r -n 1 -t 5 -u 9 token || { echo "FAIL: 3-arg native_slots missing gpu slot" >&2; exit 1; }
+  done
+  if IFS= read -r -n 1 -t 1 -u 9 token 2>/dev/null; then
+    echo "FAIL: 3-arg native_slots created extra gpu slot" >&2; exit 1
+  fi
+  for ((i=0; i<3; i++)); do printf '\n' >&9; done
+)
+# All three pools must return tokens even when every command fails. Run the
 # contenders as separate shells, just like the background test groups.
-native_slots "$WORK" 2 3
-[ ! -e "$WORK/cc" ] && [ ! -e "$WORK/run" ] || exit 1
+native_slots "$WORK" 2 3 1
+[ ! -e "$WORK/cc" ] && [ ! -e "$WORK/run" ] && [ ! -e "$WORK/gpu" ] || exit 1
 cat > "$WORK/slot-probe" <<'PROBE'
 set -eu
-if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ]; then exit 90; fi
+if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
 echo start >> "$1"
 sleep 0.05
 echo end >> "$1"
@@ -61,7 +75,259 @@ for fd in 7 8; do
   done
   for ((i=0; i<limit; i++)); do printf '\n' >&"$fd"; done
 done
-echo "OK: compile and test slots bound concurrency and survive failed commands"
+# Verify native_with_two_slots 9 8 bounds GPU concurrency to 1 and survives failed commands.
+pids=()
+for ((i=0; i<12; i++)); do
+  (
+    read() { builtin read -t 10 "$@"; }
+    rc=0
+    native_with_two_slots 9 8 "$BASH" "$WORK/slot-probe" "$WORK/events-gpu" || rc=$?
+    [ "$rc" = 23 ] || { echo "FAIL: gpu two-slot returned $rc" >&2; exit 1; }
+  ) &
+  pids+=($!)
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
+awk '
+  /^start$/ { active++; count++; if (active > 1) bad=1 }
+  /^end$/   { active--; if (active < 0) bad=1 }
+  END { exit (bad || active || count != 12) }
+' "$WORK/events-gpu" || { echo "FAIL: gpu two-slot concurrency" >&2; exit 1; }
+# Verify a plain slot-8 worker runs concurrently while a two-slot (9+8) holder waits on it.
+mkfifo "$WORK/sync-a" "$WORK/sync-b"
+FIFO_SYNC_TIMEOUT=15
+FIFO_SYNC_TIMED_OUT="$WORK/fifo-sync.timeout"
+rm -f "$FIFO_SYNC_TIMED_OUT" "$WORK/gpu-hold.pid" "$WORK/run-join.pid"
+cat > "$WORK/gpu-hold" <<'HOLD'
+set -eu
+if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+echo "$$" > "$3"
+trap 'rm -f "$3"' EXIT
+printf 'ready\n' > "$1"
+IFS= read -r -t 10 line < "$2"
+[ "$line" = go ]
+HOLD
+cat > "$WORK/run-join" <<'JOIN'
+set -eu
+if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+echo "$$" > "$3"
+trap 'rm -f "$3"' EXIT
+IFS= read -r -t 10 line < "$1"
+[ "$line" = ready ]
+printf 'go\n' > "$2"
+JOIN
+(
+  read() { builtin read -t 10 "$@"; }
+  native_with_two_slots 9 8 "$BASH" "$WORK/gpu-hold" "$WORK/sync-a" "$WORK/sync-b" "$WORK/gpu-hold.pid"
+) &
+PID_GPU_HOLD=$!
+(
+  read() { builtin read -t 10 "$@"; }
+  native_with_slot 8 "$BASH" "$WORK/run-join" "$WORK/sync-a" "$WORK/sync-b" "$WORK/run-join.pid"
+) &
+PID_RUN_JOIN=$!
+(
+  sleep_pid=""
+  trap '[ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null || true; [ -n "$sleep_pid" ] && wait "$sleep_pid" 2>/dev/null || true; exit 0' TERM
+  sleep "$FIFO_SYNC_TIMEOUT" &
+  sleep_pid=$!
+  wait "$sleep_pid" 2>/dev/null || exit 0
+  : > "$FIFO_SYNC_TIMED_OUT"
+  for pf in "$WORK/gpu-hold.pid" "$WORK/run-join.pid"; do
+    if [ -f "$pf" ]; then
+      p="$(cat "$pf" 2>/dev/null || true)"
+      case "$p" in ''|*[!0-9]*|0) ;; *) kill "$p" 2>/dev/null || true ;; esac
+    fi
+  done
+  kill "$PID_GPU_HOLD" "$PID_RUN_JOIN" 2>/dev/null || true
+) 7<&- 8<&- 9<&- &
+PID_FIFO_WATCHDOG=$!
+RC_GPU_HOLD=0
+RC_RUN_JOIN=0
+wait "$PID_GPU_HOLD" || RC_GPU_HOLD=$?
+wait "$PID_RUN_JOIN" || RC_RUN_JOIN=$?
+kill "$PID_FIFO_WATCHDOG" 2>/dev/null || true
+wait "$PID_FIFO_WATCHDOG" 2>/dev/null || true
+rm -f "$WORK/sync-a" "$WORK/sync-b" "$WORK/gpu-hold.pid" "$WORK/run-join.pid"
+if [ -e "$FIFO_SYNC_TIMED_OUT" ]; then
+  echo "FAIL: gpu/run FIFO sync timed out after ${FIFO_SYNC_TIMEOUT}s" >&2
+  exit 1
+fi
+if [ "$RC_GPU_HOLD" -ne 0 ] || [ "$RC_RUN_JOIN" -ne 0 ]; then
+  echo "FAIL: gpu/run FIFO sync failed (gpu-hold rc=$RC_GPU_HOLD, run-join rc=$RC_RUN_JOIN)" >&2
+  exit 1
+fi
+IFS= read -r -n 1 -t 5 -u 9 token || { echo "FAIL: lost slot 9" >&2; exit 1; }
+printf '\n' >&9
+echo "OK: compile, test, and gpu slots bound concurrency and survive failed commands"
+
+# Verify INVAR_GPU_WAIT_FILE holds run_gpu_t before taking RUN_JOBS/GPU_JOBS slots so CPU run_t tasks
+# proceed concurrently, releases run_gpu_t as soon as the file appears, and does not delay run_gpu_t
+# when unset. Exercises the real run_timed definition from scripts/check-ios-host.sh.
+(
+  set -euo pipefail
+  sub="$WORK/gpu-wait"
+  mkdir -p "$sub"
+  native_slots "$sub" 1 1 1
+  BUILD_ONLY=0
+  eval "$(awk '/^run_t\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+
+  gate="$sub/web-shaders-gpu.done"
+  events="$sub/events"
+  rm -f "$gate" "$events" "$sub/timed-out"
+  cat > "$sub/gpu-job" <<'GPUJOB'
+set -eu
+echo "gpu-start" >> "$1"
+GPUJOB
+  cat > "$sub/cpu-job" <<'CPUJOB'
+set -eu
+sleep 0.3
+if [ -e "$1" ] && grep -qx "gpu-start" "$1"; then
+  echo "FAIL: run_gpu_t ran before INVAR_GPU_WAIT_FILE existed" >&2
+  exit 1
+fi
+echo "cpu-done" >> "$1"
+: > "$2"
+CPUJOB
+  (
+    INVAR_GPU_WAIT_FILE="$gate" run_gpu_t "$BASH" "$sub/gpu-job" "$events"
+  ) &
+  pid_gpu=$!
+  (
+    run_t "$BASH" "$sub/cpu-job" "$events" "$gate"
+  ) &
+  pid_cpu=$!
+  (
+    sleep_pid=""
+    trap '[ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null || true; [ -n "$sleep_pid" ] && wait "$sleep_pid" 2>/dev/null || true; exit 0' TERM
+    sleep 15 &
+    sleep_pid=$!
+    wait "$sleep_pid" 2>/dev/null || exit 0
+    : > "$sub/timed-out"
+    kill "$pid_gpu" "$pid_cpu" 2>/dev/null || true
+  ) 7<&- 8<&- 9<&- &
+  pid_wd=$!
+  rc_gpu=0 rc_cpu=0
+  wait "$pid_gpu" || rc_gpu=$?
+  wait "$pid_cpu" || rc_cpu=$?
+  kill "$pid_wd" 2>/dev/null || true
+  wait "$pid_wd" 2>/dev/null || true
+  if [ -e "$sub/timed-out" ]; then
+    echo "FAIL: INVAR_GPU_WAIT_FILE test timed out" >&2
+    exit 1
+  fi
+  [ "$rc_gpu" -eq 0 ] && [ "$rc_cpu" -eq 0 ] || { echo "FAIL: INVAR_GPU_WAIT_FILE rc gpu=$rc_gpu cpu=$rc_cpu" >&2; exit 1; }
+  [ "$(tr '\n' ' ' < "$events")" = "cpu-done gpu-start " ] || { echo "FAIL: unexpected order: $(cat "$events")" >&2; exit 1; }
+
+  # When unset, run_gpu_t runs immediately without waiting.
+  rm -f "$events"
+  (
+    unset INVAR_GPU_WAIT_FILE
+    run_gpu_t "$BASH" "$sub/gpu-job" "$events"
+  )
+  [ "$(tr '\n' ' ' < "$events")" = "gpu-start " ] || { echo "FAIL: unset INVAR_GPU_WAIT_FILE did not run immediately" >&2; exit 1; }
+  echo "OK: INVAR_GPU_WAIT_FILE defers run_gpu_t without blocking run_t"
+)
+
+# Verify native_with_all_and_slot 9 2 8 excludes concurrent native_with_two_slots 9 8 workers,
+# survives failed commands, allows another slot-8 worker to run concurrently, and honors INVAR_GPU_WAIT_FILE.
+(
+  set -euo pipefail
+  sub="$WORK/gpu-excl"
+  mkdir -p "$sub"
+  native_slots "$sub" 1 2 2
+  BUILD_ONLY=0
+  GPU_JOBS=2
+  eval "$(awk '/^run_t\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+
+  events="$sub/events"
+  rm -f "$events"
+  cat > "$sub/excl-probe" <<'EPROBE'
+set -eu
+if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+echo "excl-start" >> "$1"
+sleep 0.08
+echo "excl-end" >> "$1"
+exit 19
+EPROBE
+  cat > "$sub/shared-probe" <<'SPROBE'
+set -eu
+if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+echo "shared-start" >> "$1"
+sleep 0.04
+echo "shared-end" >> "$1"
+exit 17
+SPROBE
+  # One exclusive caller at a time on fd 9 (its contract), contending with 6 shared callers.
+  for ((wave=0; wave<2; wave++)); do
+    pids=()
+    (
+      read() { builtin read -t 10 "$@"; }
+      rc=0
+      native_with_all_and_slot 9 2 8 "$BASH" "$sub/excl-probe" "$events" || rc=$?
+      [ "$rc" = 19 ] || { echo "FAIL: gpu exclusive returned $rc" >&2; exit 1; }
+    ) &
+    pids+=($!)
+    for ((i=0; i<6; i++)); do
+      (
+        read() { builtin read -t 10 "$@"; }
+        rc=0
+        native_with_two_slots 9 8 "$BASH" "$sub/shared-probe" "$events" || rc=$?
+        [ "$rc" = 17 ] || { echo "FAIL: gpu shared returned $rc" >&2; exit 1; }
+      ) &
+      pids+=($!)
+    done
+    for pid in "${pids[@]}"; do wait "$pid"; done
+  done
+  awk '
+    /^excl-start$/   { if (excl || shared) bad=1; excl++; ecount++ }
+    /^excl-end$/     { excl--; if (excl < 0) bad=1 }
+    /^shared-start$/ { if (excl || shared >= 2) bad=1; shared++; scount++ }
+    /^shared-end$/   { shared--; if (shared < 0) bad=1 }
+    END { exit (bad || excl || shared || ecount != 2 || scount != 12) }
+  ' "$events" || { echo "FAIL: gpu exclusive concurrency violated:" >&2; cat "$events" >&2; exit 1; }
+
+  # Verify a plain slot-8 worker runs concurrently while an exclusive (all 9 + one 8) holder waits on it.
+  mkfifo "$sub/sync-a" "$sub/sync-b"
+  (
+    read() { builtin read -t 10 "$@"; }
+    native_with_all_and_slot 9 2 8 "$BASH" "$WORK/gpu-hold" "$sub/sync-a" "$sub/sync-b" "$sub/gpu-hold.pid"
+  ) &
+  p_hold=$!
+  (
+    read() { builtin read -t 10 "$@"; }
+    native_with_slot 8 "$BASH" "$WORK/run-join" "$sub/sync-a" "$sub/sync-b" "$sub/run-join.pid"
+  ) &
+  p_join=$!
+  wait "$p_hold" && wait "$p_join"
+
+  # Verify run_gpu_exclusive_t also honors INVAR_GPU_WAIT_FILE before acquiring slots.
+  gate="$sub/wait-excl.done"
+  rm -f "$gate" "$events"
+  (
+    INVAR_GPU_WAIT_FILE="$gate" run_gpu_exclusive_t "$BASH" "$sub/excl-probe" "$events" || [ $? -eq 19 ]
+  ) &
+  p_e=$!
+  (
+    sleep 0.2
+    if [ -e "$events" ] && grep -qx "excl-start" "$events"; then
+      echo "FAIL: run_gpu_exclusive_t ran before INVAR_GPU_WAIT_FILE existed" >&2
+      exit 1
+    fi
+    echo "cpu-first" >> "$events"
+    : > "$gate"
+  ) &
+  p_c=$!
+  wait "$p_e" && wait "$p_c"
+  [ "$(head -n 1 "$events")" = "cpu-first" ] || { echo "FAIL: unexpected exclusive wait order: $(cat "$events")" >&2; exit 1; }
+
+  # Verify all tokens survived (2 on fd 9, 2 on fd 8).
+  for ((i=0; i<2; i++)); do
+    IFS= read -r -n 1 -t 5 -u 9 token || { echo "FAIL: lost slot 9 after exclusive tests" >&2; exit 1; }
+    IFS= read -r -n 1 -t 5 -u 8 token || { echo "FAIL: lost slot 8 after exclusive tests" >&2; exit 1; }
+  done
+  for ((i=0; i<2; i++)); do printf '\n' >&9; printf '\n' >&8; done
+  echo "OK: native_with_all_and_slot excludes shared GPU jobs, survives failures, and honors INVAR_GPU_WAIT_FILE"
+)
 
 w() { mkdir -p "$(dirname "$1")"; printf '%b' "$2" > "$1"; }
 
@@ -266,8 +532,14 @@ PID_G1=$!
   expect FRESH "  then unchanged"
   # Not an enumeration: in a random directory the stamp covers, a file with a random name nothing looks up leaves it
   # fresh, and one named as a random name it looks up (in random case) rebuilds, and so does its removal.
-  mapfile -t DIRS < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["dirs"]))' "$STAMP_DIR/own")
-  mapfile -t NAMES < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["names"]))' \
+  DIRS=()
+  while IFS= read -r line; do
+    [ -n "$line" ] && DIRS+=("$line")
+  done < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["dirs"]))' "$STAMP_DIR/own")
+  NAMES=()
+  while IFS= read -r line; do
+    [ -n "$line" ] && NAMES+=("$line")
+  done < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["names"]))' \
     "$STAMP_DIR/own")
   SUFFIXES=("" ".h" ".c" ".H" ".inc" ".bin" ".dat")
   for i in $(seq 1 12); do

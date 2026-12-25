@@ -736,6 +736,8 @@ pub struct Tree {
   laid_said : collections::OrderedMap[Int, Double]
   shakes_said : collections::OrderedMap[Int, (Double) -> Bool]
   way_reversed_said : collections::OrderedMap[Int, Double]
+  // (ways slowing to turn back, by node: when said, when they turn (View::note_way_brake))
+  way_brakes : collections::OrderedMap[Int, (Double, Double)]
   way_turns_own : collections::OrderedMap[Int, WayTurn]
   way_turns_translate : collections::OrderedMap[Int, WayTurn]
   way_turns_owned : collections::OrderedMap[Int, Int]
@@ -1532,6 +1534,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     laid_said: collections::ordered_map_new(),
     shakes_said: collections::ordered_map_new(),
     way_reversed_said: collections::ordered_map_new(),
+    way_brakes: collections::ordered_map_new(),
     way_turns_own: collections::ordered_map_new(),
     way_turns_translate: collections::ordered_map_new(),
     way_turns_owned: collections::ordered_map_new(),
@@ -1785,6 +1788,10 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
   t.beat.set_broadcast(true)
   t.resident.set_broadcast(true)
   t.room.set_broadcast(true)
+  t.words_redone.set_broadcast(true)
+  for i in 0..<t.face_redone.length() {
+    t.face_redone[i].set_broadcast(true)
+  }
   // Lazy owner materializer capturing only `nodes`/`owning_at`/`owning_gen` (never `t`, so zero RC cycle).
   let maker_nodes = t.nodes
   let maker_at = t.owning_at
@@ -7388,7 +7395,7 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
           let n = self.nodes[id.at]
           let top = if n.hosted() {
             Hosted(id)
-          } else if n.interact.input.extra.on_drag is Some(_) && !n.interact.input.bit(input_points) {
+          } else if n.interact.input.extra.on_drag is Some(_) {
             Dragged(id)
           } else {
             Pressed(id)
@@ -12544,7 +12551,9 @@ pub struct Drag {
 /// nothing drawn over it smaller than its room from round where that is drawn (reach.pion). `captures`: while held, it
 /// alone is pointed at, and only while the pointer is over it (a slider's or a scrollbar's thumb: the controls the
 /// pointer passes over meanwhile take no hover, show no tip), as the web's setPointerCapture; not for what is dragged
-/// onto something that should answer it being over it (a file onto a folder).
+/// onto something that should answer it being over it (a file onto a folder). Compatible with `View::points(true)`
+/// (a direct-hit `on_drag` without `View::claims` still receives drags and occludes what is under it). Calling
+/// `on_drag` again replaces the previous callback and ends any finger held from the earlier saying.
 pub fn View::on_drag(self : View, f : (Drag) -> Unit, fingers? : Int, whole? : Bool, captures? : Bool) -> View {
   let fingers = fingers.unwrap_or(1)
   let whole = whole.unwrap_or(false)
@@ -14335,6 +14344,17 @@ pub fn View::owned_count(self : View) -> Int {
 }
 
 ///|
+/// How many properties have been set or bound on the tree so far: read before and after a builder runs on a box
+/// to tell whether it said anything directly on the box (such as `ground`, `glass`, or `rects`), alongside `kids()`
+/// and `owned_count()`.
+pub fn View::said_count(self : View) -> Int {
+  match self.live() {
+    Some(_) => self.tree.said_count
+    Option::None => 0
+  }
+}
+
+///|
 /// The last step before a dead slot enters the free list. Another live box can still hold a reference to the old flex
 /// box until its children are refreshed, so detach its measure and child references before releasing it.
 fn Node::let_go_held(self : Node, t : Tree, at : Int) -> Unit {
@@ -15737,7 +15757,6 @@ fn View::take_in(self : View, v : View) -> Unit {
   if m.interact.input.extra.size_cell is Some(_) {
     self.tree.sizes_due = true
   }
-  self.tree.layout_marked_at(v.at)
   self.tree.place_marked_at(v.at)
   self.tree.touched(v.at, kids=true, state=true)
   if self.tree.takes_changes {
@@ -15900,16 +15919,19 @@ pub fn View::pick[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit
   let keeps_max = keeps_max.unwrap_or(0)
 
   guard self.alive() else { return }
-  let (which, leave_of, keep_if, pin, on_take) = Picked::of(which, make, leave_of, None, None, None)
-  self.pick_by(which, at_once, along_row, leave, leave_of, keeps, keeps_max, keep_if, pin, on_take, contents.unwrap_or(false), loc)
+  let (which, leave_of, keep_if, pin, on_take, warm) = Picked::of(which, make, leave_of, None, None, None, None)
+  self.pick_by(which, at_once, along_row, leave, leave_of, keeps, keeps_max, keep_if, pin, on_take, warm, contents.unwrap_or(false), loc)
 }
 
 ///|
-/// Extended `View::pick` with parking policies (`keep_if`, `pin`, `on_take`, `keeps_max` counting total non-`pin`
+/// Extended `View::pick` with parking policies (`keep_if`, `pin`, `on_take`, `warm`, `keeps_max` counting total non-`pin`
 /// kept branches including the incoming active one, and deferred `retire_parked` eviction during events/ways).
+/// `warm`: keys to build and park ahead while unvisited. Warmed branches that have never been shown are disposed if
+/// they leave `warm`; once shown, they follow normal `keeps_max` LRU retention. Background warming runs `make`, so
+/// never grab focus synchronously in `make`; move focus in `on_take` instead.
 /// `contents`: make each branch in a node of no box (View::contents), switching at once (any way in or out is a fault).
 
-pub fn View::pick_kept[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, at_once? : Bool, along_row? : Bool, leave? : Double, leave_of? : (K, K) -> Double, keeps? : Bool, keeps_max? : Int, keep_if? : (K) -> Bool, pin? : (K) -> Bool, on_take? : (View, K) -> Unit, contents? : Bool, loc~ : String = "") -> Unit {
+pub fn View::pick_kept[K : Eq](self : View, which : () -> K, make : (View, K) -> Unit, at_once? : Bool, along_row? : Bool, leave? : Double, leave_of? : (K, K) -> Double, keeps? : Bool, keeps_max? : Int, keep_if? : (K) -> Bool, pin? : (K) -> Bool, on_take? : (View, K) -> Unit, warm? : () -> Array[K], contents? : Bool, loc~ : String = "") -> Unit {
   let at_once = at_once.unwrap_or(false)
   let along_row = along_row.unwrap_or(false)
   let leave = leave.unwrap_or(0.0)
@@ -15917,8 +15939,8 @@ pub fn View::pick_kept[K : Eq](self : View, which : () -> K, make : (View, K) ->
   let keeps_max = keeps_max.unwrap_or(0)
 
   guard self.alive() else { return }
-  let (which, leave_of, keep_if, pin, on_take) = Picked::of(which, make, leave_of, keep_if, pin, on_take)
-  self.pick_by(which, at_once, along_row, leave, leave_of, keeps, keeps_max, keep_if, pin, on_take, contents.unwrap_or(false), loc)
+  let (which, leave_of, keep_if, pin, on_take, warm) = Picked::of(which, make, leave_of, keep_if, pin, on_take, warm)
+  self.pick_by(which, at_once, along_row, leave, leave_of, keeps, keeps_max, keep_if, pin, on_take, warm, contents.unwrap_or(false), loc)
 }
 
 ///|
@@ -15939,9 +15961,9 @@ impl Eq for Picked {
 }
 
 ///|
-/// `which`, `leave_of`, `keep_if`, `pin`, and `on_take` of a pick, of keys of its own type, as of Picked: each read a
-/// key of its own, put into `at` as it is compared and let go of there at once.
-fn Picked::of[K : Eq](which : () -> K, make : (View, K) -> Unit, leave_of : Option[(K, K) -> Double], keep_if : Option[(K) -> Bool], pin : Option[(K) -> Bool], on_take : Option[(View, K) -> Unit]) -> (() -> Picked, Option[(Picked, Picked) -> Double], Option[(Picked) -> Bool], Option[(Picked) -> Bool], Option[(View, Picked) -> Unit], ) {
+/// `which`, `leave_of`, `keep_if`, `pin`, `on_take`, and `warm` of a pick, of keys of its own type, as of Picked: each
+/// read a key of its own, put into `at` as it is compared and let go of there at once.
+fn Picked::of[K : Eq](which : () -> K, make : (View, K) -> Unit, leave_of : Option[(K, K) -> Double], keep_if : Option[(K) -> Bool], pin : Option[(K) -> Bool], on_take : Option[(View, K) -> Unit], warm : Option[() -> Array[K]]) -> (() -> Picked, Option[(Picked, Picked) -> Double], Option[(Picked) -> Bool], Option[(Picked) -> Bool], Option[(View, Picked) -> Unit], Option[() -> Array[Picked]], ) {
   let at : signals::Ref[Option[K]] = signals::ref_new(Option::None)
   let take = fn(p : Picked) -> Option[K] {
     (p.put)()
@@ -15996,12 +16018,23 @@ fn Picked::of[K : Eq](which : () -> K, make : (View, K) -> Unit, leave_of : Opti
     })
     Option::None => None
   }
-  (fn() { of(which()) }, leave_of, keep_if, pin, on_take)
+  let warm = match warm {
+    Some(f) =>
+    Some(fn() {
+      let out : Array[Picked] = []
+      for k in f() {
+        out.push(of(k))
+      }
+      out
+    })
+    Option::None => Option::None
+  }
+  (fn() { of(which()) }, leave_of, keep_if, pin, on_take, warm)
 }
 
 ///|
 /// View::pick's work, of its keys as Picked
-fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : Bool, leave : Double, leave_of : Option[(Picked, Picked) -> Double], keeps : Bool, keeps_max : Int, keep_if : Option[(Picked) -> Bool], pin : Option[(Picked) -> Bool], on_take : Option[(View, Picked) -> Unit], contents : Bool, loc : String) -> Unit {
+fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : Bool, leave : Double, leave_of : Option[(Picked, Picked) -> Double], keeps : Bool, keeps_max : Int, keep_if : Option[(Picked) -> Bool], pin : Option[(Picked) -> Bool], on_take : Option[(View, Picked) -> Unit], warm : Option[() -> Array[Picked]], contents : Bool, loc : String) -> Unit {
   // (a branch of no box: at once, any way said a fault, branch_contents.pion)
   if contents {
     self.contents_way_said("pick", contents_way_of(leave, along_row, false, leave_of is Some(_)), loc) |> ignore
@@ -16026,6 +16059,17 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
   // (parked branches kept alive at rest when `keeps` is true, oldest-used first for LRU eviction when `keeps_max > 0`;
   // parked entries already enter `deep` sleep via `slot.park(v)` so no `register_nested_pool` is needed here)
   let parked : Array[(Picked, View, () -> Unit)] = []
+  // (keys built by `warm` that have never yet been shown as active; disposed immediately if they leave `warm`)
+  let warmed_unshown : Array[Picked] = []
+  let unmark_warmed = fn(k : Picked) -> Unit {
+    let mut wi = warmed_unshown.length() - 1
+    while wi >= 0 {
+      if warmed_unshown[wi] == k {
+        let _ = collections::arr_remove(warmed_unshown, wi)
+      }
+      wi = wi - 1
+    }
+  }
   let is_kept = fn(p : Picked) -> Bool {
     match keep_if {
       Some(f) => f(p)
@@ -16138,7 +16182,8 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
             }
             match (if found_idx >= 0 { Some(found_idx) } else { None }) {
               Some(idx) => {
-                let (_, evicted, _) = collections::arr_remove(parked, idx)
+                let (ek, evicted, _) = collections::arr_remove(parked, idx)
+                unmark_warmed(ek)
                 non_pin_count = non_pin_count - 1
                 if evicted.alive() {
                   if slot.tree.in_events > 0 || slot.tree.ways_going_at(slot.tree.logic) {
@@ -16154,6 +16199,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
         }
         match reused {
           Some((pv, wake)) if pv.alive() => {
+            unmark_warmed(k)
             slot.take_in(pv)
             // (taken in again in this change, no way made: marked as View::comes marks one, asked as it is taken in,
             // before what tells it again as an answer (`answering` within it, held till the change is told whole) or
@@ -16166,6 +16212,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
             had.v = Some((k, pv))
           }
           _ => {
+            unmark_warmed(k)
             let said = slot.tree.said_count
             let v = slot.branch_made(fn(v) { (k.make)(v) }, contents, loc=loc)
             let none = slot.tree.structural(v, said)
@@ -16186,8 +16233,100 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
       }
     }
   })
+  if keeps {
+    match warm {
+      Some(warm_fn) =>
+      slot.reacts(warm_fn, fn(wks : Array[Picked]) {
+        guard slot.alive() else { return }
+        // Dispose parked branches that were only warmed (never shown) once they leave `warm`.
+        let mut di = parked.length() - 1
+        while di >= 0 {
+          let pk = parked[di].0
+          let mut is_warmed = false
+          for wk0 in warmed_unshown {
+            if wk0 == pk {
+              is_warmed = true
+              break
+            }
+          }
+          if is_warmed {
+            let mut still_wanted = false
+            for wk1 in wks {
+              if wk1 == pk {
+                still_wanted = true
+                break
+              }
+            }
+            if !still_wanted {
+              let (_, evicted, _) = collections::arr_remove(parked, di)
+              unmark_warmed(pk)
+              if evicted.alive() {
+                if slot.tree.in_events > 0 || slot.tree.ways_going_at(slot.tree.logic) {
+                  evicted.retire_parked()
+                } else {
+                  evicted.let_go()
+                }
+              }
+            }
+          }
+          di = di - 1
+        }
+        for wk in wks {
+          guard slot.alive() else { return }
+          if had.v is Some((was, _)) && was == wk {
+            continue
+          }
+          if going.v is Some((gw, _, _)) && gw == wk {
+            continue
+          }
+          let mut already = false
+          for entry in parked {
+            if entry.0 == wk {
+              already = true
+              break
+            }
+          }
+          if already || !is_kept(wk) {
+            continue
+          }
+          if keeps_max > 0 && !is_pinned(wk) {
+            let active_non_pin = match had.v {
+              Some((was, _)) => if is_pinned(was) || !is_kept(was) { 0 } else { 1 }
+              Option::None => 0
+            }
+            let mut parked_non_pin = 0
+            for entry in parked {
+              if !is_pinned(entry.0) {
+                parked_non_pin = parked_non_pin + 1
+              }
+            }
+            if active_non_pin + parked_non_pin >= keeps_max {
+              continue
+            }
+          }
+          let v = slot.branch_made(fn(v) { (wk.make)(v) }, contents, loc=loc)
+          if v.alive() {
+            let wake = slot.park(v)
+            if v.alive() && slot.tree.nodes[v.at].parent() < 0 {
+              // Insert at head (oldest LRU position) so user-visited parked branches are never evicted before warmed ones.
+              parked.push((wk, v, wake))
+              let mut pi = parked.length() - 1
+              while pi > 0 {
+                parked[pi] = parked[pi - 1]
+                pi = pi - 1
+              }
+              parked[0] = (wk, v, wake)
+              warmed_unshown.push(wk)
+            }
+          }
+        }
+      })
+      Option::None => ()
+    }
+  }
   slot.owns(fn() {
     stop()
+    warmed_unshown.clear()
     let all = parked.copy()
     parked.clear()
     let _ = parked
@@ -17340,6 +17479,13 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   } else if stays {
     // (closing to nothing and staying, a pick's case that made nothing: at rest there as its way ends)
     come_schedule_end(tree, v, n, st.come_ends())
+  }
+  if come.come_v != 0.0 && come.come_at == at && (come.come_v > 0.0) == (to <= 0.0) {
+    // (turned back on its way: when it turns, told once how far it goes and with what are known: View::note_way_brake)
+    signals::after_flush(fn() {
+      guard v.live() is Some(m) && m.coming() && st.come_at() == at else { return }
+      v.note_way_brake(at, at + flex::come_brake_ms(st))
+    })
   }
   true
 }
@@ -25385,13 +25531,19 @@ fn Tree::inputs_own_said(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-/// Whether it is said to point (View::points) and takes no press of its own: no press nor direct-hit drag goes to it,
-/// what is under it takes them as were it not there. One said to point that has its own on_press acts as the same node
-/// without View::points for presses, cursor, near-touch reach, and hover that follows the press target (and hides what
-/// is under it from them); a plain direct-hit View::on_drag it takes not either way (an explicit View::claims takeover
-/// is unchanged).
+/// Whether it takes a direct-hit drag of its own (`View::on_drag` without an explicit `View::claims` takeover).
+fn Node::has_direct_drag(self : Node) -> Bool {
+  self.interact.input.extra.on_drag is Some(_) && self.interact.input.extra.claims is Option::None
+}
+
+///|
+/// Whether it is said to point (View::points) and takes neither a press nor a direct-hit drag of its own: no press nor
+/// direct-hit drag goes to it, what is under it takes them as were it not there. One said to point that has its own
+/// on_press or direct-hit on_drag acts as the same node without View::points for presses, drags, cursor, near-touch
+/// reach, and hover that follows the press target (and hides what is under it from them); an explicit View::claims
+/// takeover is unchanged.
 fn Node::points_only(self : Node) -> Bool {
-  self.interact.input.bit(input_points) && self.interact.input.lacks_on_press()
+  self.interact.input.bit(input_points) && self.interact.input.lacks_on_press() && !self.has_direct_drag()
 }
 
 ///|
@@ -25587,8 +25739,8 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
     }
     if on {
       // (one that takes over holds (View::claims) takes none at its own down: it is found as it moves; one said to
-      // point takes only its press: Node::points_only)
-      let t = if n.interact.input.extra.on_drag is Some(_) && n.interact.input.extra.claims is Option::None && !n.interact.input.bit(input_points) {
+      // point takes only its press or direct-hit drag: Node::points_only)
+      let t = if n.has_direct_drag() {
         Dragged(cid)
       } else if n.interact.input.has_on_press() {
         Pressed(cid)

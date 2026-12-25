@@ -9,7 +9,10 @@
 #include <wrl.h>
 #include <wrl/wrappers/corewrappers.h>
 #include <windows.graphics.capture.h>
+#include <windows.graphics.capture.interop.h>
 #include "win_display_capture_stream.h"
+
+#pragma comment(lib, "user32.lib")
 
 namespace win_capture_support_detail {
 namespace wf = ABI::Windows::Foundation;
@@ -20,6 +23,25 @@ using Microsoft::WRL::Wrappers::HStringReference;
 static int64_t wgc_qpc_us(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER freq) {
   if (freq.QuadPart <= 0) return 0;
   return (int64_t)((t1.QuadPart - t0.QuadPart) * 1000000LL / freq.QuadPart);
+}
+
+// Windows stops its capture service the moment the last item made from it is let go, and after a support check with no
+// item about. An item asked for just then has the service started again as it stops, which can hang: the caller waits
+// 120 s for an error, and every item asked for meanwhile with it. So the newest item is kept until the process ends
+// (nothing is captured without a session), and with it an apartment, which must not end with the thread that made the
+// item. The newest, not the first: a service that died has taken the items before it along.
+static void hold_service(const ComPtr<cap::IGraphicsCaptureItem> &item) {
+  static SRWLOCK lock = SRWLOCK_INIT;
+  static CO_MTA_USAGE_COOKIE apartment;
+  static cap::IGraphicsCaptureItem *held;  // no destructor: the process ending lets go of it
+  ComPtr<cap::IGraphicsCaptureItem> last;  // let go of after the lock
+  AcquireSRWLockExclusive(&lock);
+  if (apartment || SUCCEEDED(CoIncrementMTAUsage(&apartment))) {
+    last.Attach(held);
+    held = item.Get();
+    held->AddRef();
+  }
+  ReleaseSRWLockExclusive(&lock);
 }
 
 static INIT_ONCE wgc_once = INIT_ONCE_STATIC_INIT;
@@ -47,6 +69,16 @@ static BOOL CALLBACK wgc_once_fn(PINIT_ONCE, PVOID param, PVOID *) {
   local.ro_init_hr = (uint32_t)hr_ro;
   bool did_ro = SUCCEEDED(hr_ro);
   int32_t ok = 0;
+  {
+    // Before the check, which would start and stop the service just ahead of the first stream.
+    ComPtr<IGraphicsCaptureItemInterop> items;
+    ComPtr<cap::IGraphicsCaptureItem> item;
+    if (SUCCEEDED(wf::GetActivationFactory(
+            HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(), &items)) &&
+        SUCCEEDED(items->CreateForMonitor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY),
+                                          IID_PPV_ARGS(&item)))) hold_service(item);
+    QueryPerformanceCounter(&t1);
+  }
   ComPtr<cap::IGraphicsCaptureSessionStatics> statics;
   HRESULT hr_fac = wf::GetActivationFactory(
       HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureSession).Get(), &statics);

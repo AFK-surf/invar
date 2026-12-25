@@ -1,0 +1,92 @@
+// Direct-hit `View::on_drag` nodes stay draggable when wrapped in `tip_node`, `TooltipGroup::trigger`, or
+// `HoverIntent::trigger` with `within=true` (all of which set `View::points(true)` on the anchor).
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn twd_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("tip within drag: " + msg)
+  }
+}
+
+fn twd_assert_drag_lifecycle(events : Array[view::DragIs], label : String) -> Unit {
+  let mut saw_down = false
+  let mut saw_moved = false
+  let mut saw_up = false
+  for ev in events {
+    match ev {
+      view::DragIs::Down => saw_down = true
+      view::DragIs::Moved => saw_moved = true
+      view::DragIs::Up => saw_up = true
+      view::DragIs::Off => ()
+    }
+  }
+  twd_assert(saw_down && saw_moved && saw_up, "\{label}: expected Down/Moved/Up, got \{events.length()} event(s)")
+}
+
+test "tip_node within on a direct on_drag node: resting shows its tip and dragging still fires Down/Moved/Up" {
+  let events : Array[view::DragIs] = []
+  let under_events : Array[view::DragIs] = []
+  let tips = TipLayer::new()
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    root.box(fn(under) {
+      under.width(120.0).height(40.0).on_drag(fn(d) { under_events.push(d.kind) })
+    })
+    let box = root.box(fn(b) {
+      b.over(true).width(120.0).height(40.0).on_drag(fn(d) { events.push(d.kind) })
+    })
+    tip_node(tips, box, fn() { "Drag tip" }, within=true)
+    tips.mount(root)
+  })
+  t.move_to(40.0, 20.0)
+  t.frame(ms=450.0)
+  t.frame(ms=200.0)
+  twd_assert(t.drawn_by_name("Drag tip", role=view::Role::Tooltip) is Some(_), "tip_node shows after rest")
+  t.drag(20.0, 20.0, 100.0, 20.0, steps=4)
+  twd_assert_drag_lifecycle(events, "tip_node within=true")
+  twd_assert(under_events.is_empty(), "tip_node within=true anchor occludes underlying drag")
+  t.dispose()
+}
+
+test "tooltip trigger within on a direct on_drag node: resting opens its tip and dragging still fires Down/Moved/Up" {
+  let events : Array[view::DragIs] = []
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let g = headless::TooltipGroup::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+    let box = root.box(fn(b) {
+      b.width(120.0).height(40.0).on_drag(fn(d) { events.push(d.kind) })
+    })
+    g.trigger(box, 1, within=true)
+  })
+  t.move_to(40.0, 20.0)
+  t.run_for(150.0)
+  twd_assert(shown.get() == Some(1), "tooltip opens after rest")
+  t.drag(20.0, 20.0, 100.0, 20.0, steps=4)
+  twd_assert_drag_lifecycle(events, "tooltip within=true")
+  t.dispose()
+}
+
+test "hover intent trigger within on a direct on_drag node: resting opens its item and dragging still fires Down/Moved/Up" {
+  let events : Array[view::DragIs] = []
+  let shown : signals::Signal[Option[Int]] = signals::signal(None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    let h = headless::HoverIntent::new(fn() { shown.get() }, fn(k) { shown.set(k) }, open_delay_ms=100.0)
+    let box = root.box(fn(b) {
+      b.width(120.0).height(40.0).on_drag(fn(d) { events.push(d.kind) })
+    })
+    h.trigger(box, 1, within=true)
+    h.watch(root)
+  })
+  t.move_to(40.0, 20.0)
+  t.run_for(150.0)
+  twd_assert(shown.get() == Some(1), "hover intent opens after rest")
+  t.drag(20.0, 20.0, 100.0, 20.0, steps=4)
+  twd_assert_drag_lifecycle(events, "hover intent within=true")
+  t.dispose()
+}

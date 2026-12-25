@@ -257,6 +257,7 @@ static NSView *the_box;
 @property(nonatomic) BOOL noActivate;
 @property(nonatomic) BOOL ignoresMouseEvents;
 @property(nonatomic) BOOL hitDragActive;
+@property(nonatomic) NSUInteger hitButtonMask;
 @property(nonatomic) BOOL hitPassiveHovered;
 @property(nonatomic) BOOL wantsKeyNoActivate;
 @property(nonatomic) BOOL excludeFromCapture;
@@ -1471,6 +1472,33 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
   return !s || mb_embed_should_focus(s.embedded ? 1 : 0, s.embedFlags);
 }
 
+static NSUInteger mac_hit_button_mask(NSEvent *e) {
+  NSUInteger b = (NSUInteger)e.buttonNumber;
+  return b < sizeof(NSUInteger) * 8 ? ((NSUInteger)1 << b) : 0;
+}
+
+static void mac_embed_hit_clear_drag(MBWinSlot *slot) {
+  if (!slot) return;
+  slot.hitButtonMask = 0;
+  slot.hitDragActive = NO;
+}
+
+static void mac_embed_hit_button_down(int32_t wid, NSEvent *e) {
+  if (!embed_mode || !win_slots || wid <= 0 || wid >= MB_WINS || !e) return;
+  MBWinSlot *slot = win_slot_of(wid);
+  if (!slot || !slot.embedded || !slot->hitRects.active) return;
+  slot.hitButtonMask |= mac_hit_button_mask(e);
+  slot.hitDragActive = (slot.hitButtonMask != 0);
+}
+
+static void mac_embed_hit_button_up(int32_t wid, NSEvent *e) {
+  if (!embed_mode || !win_slots || wid <= 0 || wid >= MB_WINS || !e) return;
+  MBWinSlot *slot = win_slot_of(wid);
+  if (!slot || !slot.embedded) return;
+  slot.hitButtonMask &= ~mac_hit_button_mask(e);
+  slot.hitDragActive = (slot.hitButtonMask != 0);
+}
+
 // The box an embedded surface's views are in (mb_embed_attach_ex): hit by no press while the surface is
 // click-through, the press then the views' under it (its own native views and canvas passed over with it).
 @interface MBEmbedBox : NSView
@@ -1480,6 +1508,16 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
 @implementation MBEmbedBox
 - (NSView *)hitTest:(NSPoint)p {
   if (self.clickThrough) return nil;
+  MBView *v = self.canvasView;
+  if (v && embed_mode && win_slots && v.wid > 0 && v.wid < MB_WINS) {
+    MBWinSlot *slot = win_slot_of(v.wid);
+    if (slot && slot.embedded && slot.view == v && slot->hitRects.active && !slot.hitDragActive) {
+      NSPoint q = [self convertPoint:p fromView:self.superview];
+      double lx = q.x - self.bounds.origin.x;
+      double ly = self.isFlipped ? (q.y - self.bounds.origin.y) : (NSMaxY(self.bounds) - q.y);
+      if (!mb_hit_rects_contains(&slot->hitRects, lx, ly)) return nil;
+    }
+  }
   return [super hitTest:p];
 }
 - (void)doCommandBySelector:(SEL)sel {
@@ -1493,6 +1531,32 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
   [super doCommandBySelector:sel];
 }
 @end
+
+static void defer_embed_link_recovery(MBView *v, CFTimeInterval asked, BOOL rebind_link, BOOL retry_delayed) {
+  if (!v || !embed_mode || v.wid <= 0) return;
+  __weak MBView *wv = v;
+  void (^run)(void) = ^{
+    MBView *sv = wv;
+    if (!sv || !sv.wantFrame || sv.linkAskedAt != asked || !sv.window || win_slot_of(sv.wid).view != sv) return;
+    if (rebind_link && (!view_window_shown(sv) || sleep_holds_links())) return;
+    if (in_app_frame || present_now_depth > 0 || cur_key_down_active) {
+      defer_embed_link_recovery(sv, asked, rebind_link, YES);
+      return;
+    }
+    if (rebind_link) {
+      rebind_all_links_for(sv);
+      frame_late = 0;
+      sv.lastTick = -1.0;
+    }
+    [sv drawFrame];
+  };
+  if (retry_delayed) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(16 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), run);
+  } else {
+    dispatch_async(dispatch_get_main_queue(), run);
+  }
+}
 
 static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
   if (embed_mode || settle || !v || v.standaloneWatchdogArmed) return;
@@ -1513,7 +1577,7 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
                        !view_window_shown(sv)) {
                      return;
                    }
-                   if (in_app_frame || present_now_depth > 0) {
+                   if (in_app_frame || present_now_depth > 0 || cur_key_down_active) {
                      arm_standalone_link_watchdog(sv, (double)MB_MAC_STANDALONE_LINK_WATCHDOG_MS);
                      return;
                    }
@@ -1703,6 +1767,13 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
   // (a click-through embedded surface: the press the host's views' under it)
   if (mb_embed_is_click_through(1, mac_view_embed_flags(self))) return nil;
   NSPoint q = [self convertPoint:p fromView:self.superview];
+  if (embed_mode && win_slots && self.wid > 0 && self.wid < MB_WINS) {
+    MBWinSlot *slot = win_slot_of(self.wid);
+    if (slot && slot.embedded && slot.view == self && slot->hitRects.active && !slot.hitDragActive &&
+        !mb_hit_rects_contains(&slot->hitRects, q.x, q.y)) {
+      return nil;
+    }
+  }
   // (its own window's views, whichever window is in place now)
   mb_views_use(self.wid);
   int through = mb_views_pass_through(q.x, q.y);
@@ -1724,7 +1795,14 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 #define MB_EMBED_OCC_WORD 1.0
 
 - (void)viewWillMoveToWindow:(NSWindow *)w {
-  if (!w) mac_pinch_cancel_view(self, view_wid(self));
+  if (!w) {
+    int32_t wid = view_wid(self);
+    mac_pinch_cancel_view(self, wid);
+    if (embed_mode && win_slots && wid > 0 && wid < MB_WINS) {
+      MBWinSlot *slot = win_slot_of(wid);
+      if (slot && slot.embedded) mac_embed_hit_clear_drag(slot);
+    }
+  }
   [super viewWillMoveToWindow:w];
   NSNotificationCenter *told = [NSNotificationCenter defaultCenter];
   NSArray<NSNotificationName> *names = @[ NSWindowDidChangeOcclusionStateNotification,
@@ -1918,13 +1996,20 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   // all links in the process (so their shared CA::Display::DisplayLink drops to zero) and draw the waiting frame now.
   // Only arm/check the 0.25s watchdog while THIS window is shown: macOS legitimately stops ticking occluded windows, so
   // leaving linkAskedAt armed across occlusion would either thrash rebind_all_links() every 250ms or fire on uncover.
-  // (never inside a present (mb_embed_present_now_ex): its own frame, drawn right after, is the one drawn)
+  // (never inside a present (mb_embed_present_now_ex): its own frame, drawn right after, is the one drawn; never
+  // synchronously inside keyDown: defer recovery until the key event unwinds so AppKit IME/key callbacks cannot
+  // trigger an unrequested frame.)
   if (shown && self.linkAskedAt > 0 && now - self.linkAskedAt > 0.25 && !in_app_frame && present_now_depth <= 0) {
-    rebind_all_links_for(self);
-    frame_late = 0;
-    self.lastTick = -1.0;
-    [self drawFrame];
-    return;
+    if (!cur_key_down_active) {
+      rebind_all_links_for(self);
+      frame_late = 0;
+      self.lastTick = -1.0;
+      [self drawFrame];
+      return;
+    }
+    if (embed_mode && self.wid > 0) {
+      defer_embed_link_recovery(self, self.linkAskedAt, YES, NO);
+    }
   }
   BOOL newlyAsked = (self.linkAskedAt <= 0);
   if (shown) {
@@ -1940,10 +2025,15 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC)),
                    dispatch_get_main_queue(), ^{
                      MBView *sv = wv;
-                     if (sv && sv.wantFrame && sv.linkAskedAt == asked && !in_app_frame &&
-                         sv.window && win_slot_of(sv.wid).view == sv) {
-                       [sv drawFrame];
+                     if (!sv || !sv.wantFrame || sv.linkAskedAt != asked || !sv.window ||
+                         win_slot_of(sv.wid).view != sv) {
+                       return;
                      }
+                     if (in_app_frame || present_now_depth > 0 || cur_key_down_active) {
+                       defer_embed_link_recovery(sv, asked, NO, NO);
+                       return;
+                     }
+                     [sv drawFrame];
                    });
   } else if (shown && !embed_mode) {
     arm_standalone_link_watchdog(self, 0);
@@ -2580,6 +2670,7 @@ void mb_app_sync_canvas_hover(int wid) {
   if (wid < 0) return;
   mac_pinch_pointer_event(self, e, wid);
   clear_stale_sleep_if_active(self.window);
+  mac_embed_hit_button_down(wid, e);
   mac_canvas_enter(self);
   NSPoint p = [self pt:e];
   // (a non-activating embedded surface: the press the app's, the keys left where they are and the window not ordered)
@@ -2609,6 +2700,10 @@ void mb_app_sync_canvas_hover(int wid) {
   (void)session; (void)point; (void)operation;
   // AppKit consumes the mouse-up, including when the user cancels.
   int wid = view_wid(self);
+  if (wid > 0 && embed_mode && win_slots) {
+    MBWinSlot *slot = win_slot_of(wid);
+    if (slot && slot.embedded) mac_embed_hit_clear_drag(slot);
+  }
   if (wid >= 0 && mb_cb.pointer) mb_cb.pointer(wid, 3, -1, -1, 0);
 }
 - (void)mouseDragged:(NSEvent *)e {
@@ -2652,6 +2747,7 @@ void mb_app_sync_canvas_hover(int wid) {
   if (wid < 0) return;
   mac_pinch_pointer_event(self, e, wid);
   if (e.buttonNumber == 2) {
+    mac_embed_hit_button_down(wid, e);
     mac_canvas_enter(self);
     mouse_button(wid, 0, [self pt:e], e, 3);
   }
@@ -2659,6 +2755,7 @@ void mb_app_sync_canvas_hover(int wid) {
 - (void)mouseUp:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  mac_embed_hit_button_up(wid, e);
   if (down_secondary) {
     down_secondary = 0;
     mouse_button(wid, 2, [self pt:e], e, 2);
@@ -2672,12 +2769,14 @@ void mb_app_sync_canvas_hover(int wid) {
   if (wid < 0) return;
   mac_pinch_pointer_event(self, e, wid);
   clear_stale_sleep_if_active(self.window);
+  mac_embed_hit_button_down(wid, e);
   mac_canvas_enter(self);
   mouse_button(wid, 0, [self pt:e], e, 2);
 }
 - (void)rightMouseUp:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
+  mac_embed_hit_button_up(wid, e);
   mouse_button(wid, 2, [self pt:e], e, 2);
   mac_canvas_sync_after_up(self, e);
 }
@@ -2755,6 +2854,7 @@ static NSCursor *cursor_of(int kind) {
   int wid = view_wid(self);
   if (wid < 0) return;
   if (e.buttonNumber == 2) {
+    mac_embed_hit_button_up(wid, e);
     mouse_button(wid, 2, [self pt:e], e, 3);
     mac_canvas_sync_after_up(self, e);
   } else if (e.buttonNumber == 3) {
@@ -3037,12 +3137,20 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
 
 static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
 
+// Ask the app's window-key handler and pair any accepted key-down with mac_held_record so MB_OUTSIDE_KEY_UP fires once.
+static int32_t mac_ask_window_key(int wid, unsigned short kc, int32_t code, int32_t mods) {
+  if (!window_key) return 0;
+  int32_t taken = window_key(wid, code, mods);
+  if (taken && code != 0) mac_held_record(win_slot_of(wid), kc, code);
+  return taken;
+}
+
 // A key the canvas does not hand the app (a function key, one the text system does nothing with), nothing having taken
 // it: said as the last of them alone, so what the app's own views are told of stays as it was.
 static void mac_canvas_key_left(MBView *v, NSEvent *e, int32_t mods) {
   int code = mac_named_key_code(e.keyCode);
   if (!code || !window_key || v.markedLen > 0) return;
-  IN_EXPLICIT_WINDOW(view_wid(v), window_key(wid_, code, mods | MB_KEY_LEFT_OVER));
+  IN_EXPLICIT_WINDOW(view_wid(v), (void)mac_ask_window_key(wid_, e.keyCode, code, mods | MB_KEY_LEFT_OVER));
 }
 
 - (void)keyUp:(NSEvent *)e {
@@ -4698,7 +4806,16 @@ int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
   if (wid < 0 || !win_slots) return;
   MBWinSlot *slot = win_slot_of(wid);
-  if (!slot || !slot.win || slot.embedded || slot.overlay) return;
+  if (!slot || slot.overlay) return;
+  if (slot.embedded) {
+    (void)mb_hit_rects_set(&slot->hitRects, rects, count);
+    if (!slot->hitRects.active) {
+      mac_embed_hit_clear_drag(slot);
+      slot.hitPassiveHovered = NO;
+    }
+    return;
+  }
+  if (!slot.win) return;
   (void)mb_hit_rects_set(&slot->hitRects, rects, count);
   if (!slot->hitRects.active) {
     slot.hitDragActive = NO;
@@ -6712,7 +6829,7 @@ static void win_closed(int wid) {
   mac_backdrop_rect_reset_slot(slot);
   mb_render_set_clear(wid, 0);
   mb_hit_rects_free(&slot->hitRects);
-  slot.hitDragActive = NO;
+  mac_embed_hit_clear_drag(slot);
   BOOL was_app_closing = slot.closing;
   mac_stream_window_closed(wid);
   win_slot_remove(wid);
@@ -9984,7 +10101,10 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
     id obs = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
                                                           usingBlock:^(NSNotification *n) {
       MBView *sv = wv;
-      if (sv && (n.object == sv.window || n.object == NSApp)) mac_pinch_cancel_view(sv, wid);
+      if (sv && (n.object == sv.window || n.object == NSApp)) {
+        mac_pinch_cancel_view(sv, wid);
+        mac_embed_hit_clear_drag(wslot);
+      }
     }];
     [slot.observers addObject:obs];
   }
@@ -9994,6 +10114,7 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
     id obs = [ws addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
       (void)n;
       mac_pinch_cancel_view(wv, wid);
+      mac_embed_hit_clear_drag(wslot);
     }];
     [slot.observers addObject:obs];
   }
@@ -10023,6 +10144,7 @@ void mb_embed_set_flags(int32_t wid, int32_t flags) {
   // Click-through turned on under the pointer: the app told it left, as when it moves onto what is not the canvas.
   if (mb_embed_is_click_through(1, flags) && !mb_embed_is_click_through(1, before)) {
     mac_pinch_cancel_view(v, wid);
+    mac_embed_hit_clear_drag(slot);
     mac_canvas_leave(v, wid, NO);
   }
 }
@@ -10053,7 +10175,7 @@ void mb_embed_detach(int32_t wid) {
   mac_backdrop_rect_reset_slot(slot);
   [slot.box removeFromSuperview];
   mb_hit_rects_free(&slot->hitRects);
-  slot.hitDragActive = NO;
+  mac_embed_hit_clear_drag(slot);
   mac_stream_window_closed(wid);
   win_slot_remove(wid);
   mac_page_keys_sync_embed_monitor();
@@ -10632,7 +10754,8 @@ static void wake_view_link(MBView *v) {
   if (!v.link && v.window && !settle) rebind_all_links();
   BOOL shown = view_window_shown(v);
   CFTimeInterval now = MB_HOST_MEDIA_TIME();
-  if (shown && v.linkAskedAt > 0 && now - v.linkAskedAt > 0.25 && !in_app_frame) {
+  if (shown && v.linkAskedAt > 0 && now - v.linkAskedAt > 0.25 && !in_app_frame && present_now_depth <= 0 &&
+      !cur_key_down_active) {
     // (every window's wake let go of with it: each window draws its frame for it, and says its own again)
     wake_met();
     if (win_slots.count < 2) [v requestFrame];
@@ -12908,6 +13031,7 @@ void mb_host_install_package_end(int32_t handle) { (void)handle; }
 static NSString *update_phase = @"idle";  // idle | downloading | retrying | ready | installing | failed
 static int update_percent = -1;
 static NSString *update_error = @"";
+static int update_code;  // the status the updater helper ended with where it refused the build (`failed`), else 0
 static BOOL update_working;
 static BOOL update_applying_now;
 static BOOL update_app_ready;
@@ -12916,6 +13040,19 @@ static BOOL update_health_sent;
 static NSString *update_file = @"";
 static NSURL *update_staged;
 static long long update_staged_build;
+// The helper's status for a build whose quarantine mark could not be taken off (updater_cli's `EXIT_QUARANTINE_LEFT`):
+// nothing is wrong with the build. Its package is kept, named by `pending-apply.json` (`markLeftAt`), neither
+// downloaded nor tried again by itself for a day, however often the app is opened; a person's press tries it at once.
+#define MB_MAC_UPDATER_QUARANTINE_LEFT 3
+#define MB_MAC_UPDATER_LEFT_WAIT_S (24.0 * 60 * 60)
+static int update_helper_status;   // of the last helper asked: what it ended with instead of accepting, else 0
+static double update_left_at;      // when the build in `update_staged` was left out so (seconds since 1970), else 0
+
+// (a clock set back since is no reason to wait longer)
+static BOOL update_left_waits(double at) {
+  double now = NSDate.date.timeIntervalSince1970;
+  return at > 0 && now >= at && now - at < MB_MAC_UPDATER_LEFT_WAIT_S;
+}
 
 void mb_host_update_mark_ready(void) {
   update_app_ready = YES;
@@ -13148,6 +13285,7 @@ __attribute__((unused)) static BOOL mac_default_spawn_accept(NSString *exe, NSAr
                                                              NSString **why) {
   NSFileManager *fm = NSFileManager.defaultManager;
   [fm removeItemAtPath:acceptPath error:NULL];
+  update_helper_status = 0;
   pid_t child = 0;
   if (!mac_default_spawn_helper_pid(exe, args, YES, &child, why)) return NO;
   // Wait up to MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS (default 8s) for the helper to pass all preflight checks and write `acceptPath`,
@@ -13167,6 +13305,7 @@ __attribute__((unused)) static BOOL mac_default_spawn_accept(NSString *exe, NSAr
         return YES;
       }
       int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+      update_helper_status = code;
       if (why) *why = [NSString stringWithFormat:@"updater helper rejected handoff (status %d)", code];
       return NO;
     }
@@ -13254,7 +13393,7 @@ static NSString *update_prepare_helper(NSString **why) {
 #ifndef UPDATE_SAID
 #define UPDATE_SAID(phase)
 #endif
-static void update_say(NSString *phase, int percent, NSString *error) {
+static void update_say_code(NSString *phase, int percent, NSString *error, int code) {
   UPDATE_SAID(phase);
   dispatch_async(dispatch_get_main_queue(), ^{
     int next_percent = percent == -2 ? update_percent : percent;
@@ -13262,6 +13401,7 @@ static void update_say(NSString *phase, int percent, NSString *error) {
     update_phase = phase;
     update_percent = next_percent;
     update_error = error ?: @"";
+    update_code = code;
     if ([phase isEqualToString:@"failed"] || [phase isEqualToString:@"ready"]) update_working = NO;
     if (changed) {
       mb_host_outside(MB_OUTSIDE_UPDATE, 1, [phase isEqualToString:@"failed"] ? -1 : [phase isEqualToString:@"ready"] ? 1 : 0);
@@ -13269,6 +13409,8 @@ static void update_say(NSString *phase, int percent, NSString *error) {
     }
   });
 }
+
+static void update_say(NSString *phase, int percent, NSString *error) { update_say_code(phase, percent, error, 0); }
 
 // Durable host update log in Application Support beside `updater.log` (never in Caches).
 static NSString *update_log_path(void) {
@@ -13309,6 +13451,24 @@ static NSDictionary *update_read_pending_apply(void) {
   if (!data.length) return nil;
   id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
   return [obj isKindOfClass:NSDictionary.class] ? (NSDictionary *)obj : nil;
+}
+
+// Names the build unpacked at `staged` for the next start to put in place of `target`: as soon as it opens, or where its
+// quarantine mark was left at `leftAt` (0: it was not), a day after that.
+static BOOL update_write_pending_apply(NSString *staged, NSString *target, long long build, NSString *file, double leftAt) {
+  NSMutableDictionary *pa = [@{
+    @"stagedPath" : staged ?: @"",
+    @"targetPath" : target ?: @"",
+    @"build" : @(build),
+    @"prevBuild" : @(mb_host_app_version()),
+    @"file" : file ?: @"",
+  } mutableCopy];
+  if (leftAt > 0) pa[@"markLeftAt"] = @(leftAt);
+  NSData *json = [NSJSONSerialization dataWithJSONObject:pa options:0 error:NULL];
+  NSString *path = update_pending_apply_path();
+  [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                          withIntermediateDirectories:YES attributes:nil error:NULL];
+  return json && [json writeToFile:path atomically:YES];
 }
 
 static BOOL update_is_bad_build(long long build) {
@@ -13682,6 +13842,18 @@ static void update_quit_after_handoff(void) {
   }
 }
 
+// A build left out for its quarantine mark, as this run begins: its package here, its failure said.
+static void update_keep_left(NSString *staged, long long build, NSString *file, double leftAt) {
+  update_staged = [NSURL fileURLWithPath:staged];
+  update_staged_build = build;
+  update_file = [file copy] ?: @"";
+  update_left_at = leftAt;
+  update_phase = @"failed";
+  update_percent = -1;
+  update_error = @"updater helper left this build out: its quarantine mark stays";
+  update_code = MB_MAC_UPDATER_QUARANTINE_LEFT;
+}
+
 // Startup recovery & deferred next-launch update handoff (called before creating any window).
 // Returns YES when the external updater helper accepted handoff and this process is terminating.
 // Zero helper spawns on normal `idle`/`committed`/absent journal with no pending quit-time update.
@@ -13747,11 +13919,16 @@ static BOOL update_startup_check(void) {
       NSString *stagedPath = [pa[@"stagedPath"] isKindOfClass:NSString.class] ? pa[@"stagedPath"] : nil;
       NSString *targetPath = [pa[@"targetPath"] isKindOfClass:NSString.class] ? pa[@"targetPath"] : nil;
       long long newBuild = [pa[@"build"] isKindOfClass:NSNumber.class] ? [pa[@"build"] longLongValue] : 0;
+      NSString *file = [pa[@"file"] isKindOfClass:NSString.class] ? pa[@"file"] : @"";
+      double leftAt = [pa[@"markLeftAt"] isKindOfClass:NSNumber.class] ? [pa[@"markLeftAt"] doubleValue] : 0;
       NSURL *here = update_home();
       if (!targetPath.length || update_paths_equal(targetPath, here.path)) {
         if (!stagedPath.length || newBuild <= (long long)cur || update_is_bad_build(newBuild) ||
             ![fm fileExistsAtPath:stagedPath]) {
           [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+        } else if (update_left_waits(leftAt)) {
+          update_keep_left(stagedPath, newBuild, file, leftAt);
+          update_log([NSString stringWithFormat:@"build %lld was left out for its quarantine mark: kept, not tried again yet", newBuild]);
         } else if ([fm isWritableFileAtPath:here.URLByDeletingLastPathComponent.path]) {
           NSString *why = nil;
           NSString *helper = update_prepare_helper(&why);
@@ -13779,8 +13956,14 @@ static BOOL update_startup_check(void) {
               return YES;
             }
             [fm removeItemAtPath:acceptPath error:NULL];
-            // Preserve pending-apply.json on slow-disk preflight timeout; remove on explicit helper rejection.
-            if (!why || ![why containsString:@"in time"]) {
+            // Preserve pending-apply.json on slow-disk preflight timeout; remove on explicit helper rejection, but one for
+            // a quarantine mark left: without its package kept, the app would download it again at each start.
+            if (update_helper_status == MB_MAC_UPDATER_QUARANTINE_LEFT) {
+              leftAt = NSDate.date.timeIntervalSince1970;
+              update_write_pending_apply(stagedPath, here.path, newBuild, file, leftAt);
+              update_keep_left(stagedPath, newBuild, file, leftAt);
+              update_error = why ?: @"";
+            } else if (!why || ![why containsString:@"in time"]) {
               [fm removeItemAtPath:update_pending_apply_path() error:NULL];
             }
             update_log([NSString stringWithFormat:@"deferred next-launch handoff rejected (%@); continuing in build %d",
@@ -14356,17 +14539,7 @@ static void update_apply_at_quit(void) {
     update_log(@"quit-time update skipped: updater helper missing from app bundle");
     return;
   }
-  NSDictionary *pa = @{
-    @"stagedPath" : app.path,
-    @"targetPath" : here.path,
-    @"build" : @(newBuild),
-    @"prevBuild" : @(mb_host_app_version()),
-  };
-  NSData *json = [NSJSONSerialization dataWithJSONObject:pa options:0 error:NULL];
-  NSString *path = update_pending_apply_path();
-  [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent
-      withIntermediateDirectories:YES attributes:nil error:NULL];
-  if (json && [json writeToFile:path atomically:YES])
+  if (update_write_pending_apply(app.path, here.path, newBuild, update_file, 0))
     update_log([NSString stringWithFormat:@"recorded deferred next-launch update for build %lld", newBuild]);
   else
     update_log([NSString stringWithFormat:@"failed to write deferred next-launch update for build %lld", newBuild]);
@@ -14394,6 +14567,30 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
   if ([update_phase isEqualToString:@"installing"] ||
       ([name isEqualToString:update_file] && [update_phase isEqualToString:@"ready"]))
     return;
+  // (one whose record names no file is known by its build)
+  if (update_left_at > 0 && update_staged && !update_file.length && update_staged_build > 0 &&
+      update_build_from_filename(name) == update_staged_build) {
+    update_file = name;
+    mb_host_outside(MB_OUTSIDE_UPDATE, 1, -1);
+    [the_view requestFrame];
+  }
+  // Left out for its quarantine mark: the package is here, not to be downloaded again.
+  if (update_left_at > 0 && update_staged && [name isEqualToString:update_file] &&
+      [NSFileManager.defaultManager fileExistsAtPath:update_staged.path]) {
+    if (!now && update_left_waits(update_left_at)) return;
+    update_left_at = 0;
+    // (its record goes too: a try that ends another way, or a run killed first, is not to be told at the next start as
+    // the mark that stayed then)
+    if (update_paths_equal(update_read_pending_apply()[@"stagedPath"], update_staged.path))
+      [NSFileManager.defaultManager removeItemAtPath:update_pending_apply_path() error:NULL];
+    update_phase = @"ready";
+    update_percent = -1;
+    update_error = @"";
+    update_code = 0;
+    mb_host_outside(MB_OUTSIDE_UPDATE, 1, 1);
+    [the_view requestFrame];
+    return;
+  }
   long long hintedBuild = update_build_from_filename(name);
   if (hintedBuild > 0 && update_is_bad_build(hintedBuild)) {
     update_log([NSString stringWithFormat:@"skipping fetch of %@: build %lld was quarantined after a previous failed update",
@@ -14405,6 +14602,7 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
       update_phase = @"failed";
       update_percent = -1;
       update_error = @"quarantined";
+      update_code = 0;
       mb_host_outside(MB_OUTSIDE_UPDATE, 1, -1);
       [the_view requestFrame];
     }
@@ -14413,6 +14611,7 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
   NSURL *old_staged = update_staged;
   update_staged = nil;
   update_staged_build = 0;
+  update_left_at = 0;
   NSString *dl_dir = [update_state_dir() stringByAppendingPathComponent:@"downloads"];
   update_working = YES;
   update_file = name;
@@ -14564,14 +14763,19 @@ void mb_host_update_apply(moonbit_string_t said) {
     if (!MB_MAC_UPDATER_SPAWN_ACCEPT(helper, args, acceptPath, &why)) {
       [NSFileManager.defaultManager removeItemAtPath:acceptPath error:NULL];
       update_log([NSString stringWithFormat:@"updater helper rejected apply: %@", why ?: @"unknown"]);
+      int code = update_helper_status;
+      double leftAt = code == MB_MAC_UPDATER_QUARANTINE_LEFT ? NSDate.date.timeIntervalSince1970 : 0;
+      // (named for the next start, which would otherwise clear the package away and download it again)
+      if (leftAt > 0) update_write_pending_apply(app.path, here.path, newBuild, applied_file, leftAt);
       dispatch_async(dispatch_get_main_queue(), ^{
         update_applying_now = NO;
         if (!update_is_bad_build(newBuild)) {
           update_staged = app;
           update_staged_build = newBuild;
+          update_left_at = leftAt;
         }
       });
-      update_say(@"failed", -1, why ?: @"updater rejected update");
+      update_say_code(@"failed", -1, why ?: @"updater rejected update", code);
       return;
     }
     update_log([NSString stringWithFormat:@"updater helper accepted build %lld; terminating app", newBuild]);
@@ -14583,8 +14787,13 @@ void mb_host_update_apply(moonbit_string_t said) {
 
 moonbit_string_t mb_host_update_state(void) {
   if (mb_host_app_version() <= 0) return moonbit_make_string_raw(0);
-  NSDictionary *st =
-      @{@"phase" : update_phase, @"percent" : @(update_percent), @"error" : update_error, @"file" : update_file};
+  NSDictionary *st = @{
+    @"phase" : update_phase,
+    @"percent" : @(update_percent),
+    @"error" : update_error,
+    @"file" : update_file,
+    @"code" : @([update_phase isEqualToString:@"failed"] ? update_code : 0),
+  };
   NSData *json = [NSJSONSerialization dataWithJSONObject:st options:0 error:NULL];
   return mb_string_from_ns([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] ?: @"");
 }

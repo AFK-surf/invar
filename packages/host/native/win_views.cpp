@@ -247,7 +247,7 @@ static void stack(View *v) {
     if (v->player) v->player->layer_failed = FAILED(hr);
   }
   if (reattaching && !v->player->layer_waiting) win_player_device_restored(v);
-  if (v->player && v->player->link) win_player_tell_layer(v);
+  if (v->player) win_player_tell_layer(v);
 }
 
 // Media is black before the first picture. Match WebView2's default background for pages (0xRRGGBBFF),
@@ -403,24 +403,25 @@ static bool should_be_visible(const View *v) {
 #define HANDOFF_RETRY_MS 50
 #define HANDOFF_TRIES 20
 static UINT_PTR handoff_timer;
+static void handoff_stop_if_idle() {
+  if (!handoff_timer) return;
+  for (auto &kv : views)
+    if (kv.second->handoff_due) return;
+  KillTimer(NULL, handoff_timer);
+  handoff_timer = 0;
+}
 static VOID CALLBACK handoff_timer_proc(HWND, UINT, UINT_PTR, DWORD) {
   std::vector<int> due;
   for (auto &kv : views)
     if (kv.second->handoff_due) due.push_back(kv.first);
-  bool left = false;
   for (int vid : due) {
     View *v = find(vid);
     if (!v) continue;
     v->handoff_due = false;
     if (++v->handoff_tries >= HANDOFF_TRIES) continue;
     apply_visibility(v);
-    v = find(vid);
-    if (v && v->handoff_due) left = true;
   }
-  if (!left && handoff_timer) {
-    KillTimer(NULL, handoff_timer);
-    handoff_timer = 0;
-  }
+  handoff_stop_if_idle();
 }
 static void handoff_later(View *v) {
   if (v->handoff_tries >= HANDOFF_TRIES) return;
@@ -453,6 +454,12 @@ static void apply_visibility(View *v) {
         return;
       }
       destroy_hidden_parent(v);
+      handoff_stop_if_idle();
+    }
+    if (v->handoff_due || v->handoff_tries) {
+      v->handoff_due = false;
+      v->handoff_tries = 0;
+      handoff_stop_if_idle();
     }
     resume_view(v);
     if (!on_screen) clear_hover_view(v);
@@ -472,6 +479,7 @@ static void apply_visibility(View *v) {
   if (!v->shown) v->focus_back = false;
   v->handoff_due = false;
   v->handoff_tries = 0;
+  handoff_stop_if_idle();
   clear_hover_view(v);
   if (captured == v->vid) {
     captured = 0;
@@ -814,6 +822,10 @@ extern "C" void mb_host_view_close(int32_t vid) {
   popup_settle(v, false);
   popups_drop(vid);
   views.erase(vid);
+  if (v->handoff_due) {
+    v->handoff_due = false;
+    handoff_stop_if_idle();
+  }
   v->closed = true;
   while (!v->downloads.empty()) download_end(v, v->downloads.begin()->first, false, true);
   v->grab_gen++;
@@ -1052,7 +1064,6 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     // raised over all the others (the app paints it after them)
     v->z = ++next_z;
     stack(v);
-    if (v->player) win_player_layer_ok(v);
     sync_hover_for_window(v->wid);
     mb_render_commit();
     say_stack();
@@ -1615,7 +1626,6 @@ extern "C" int mb_views_stream_of(int vid) {
 
 // Detaches and releases all DComp visuals owned by live native views before D3D11/DComp device teardown (TDR).
 extern "C" void mb_views_device_lost(void) {
-  win_player_device_lost_global();
   for (auto &kv : views) {
     View *v = kv.second;
     if (!v) continue;
@@ -1628,7 +1638,6 @@ extern "C" void mb_views_device_lost(void) {
 
 // Recreates and reattaches DComp visuals for all live native views after D3D11/DComp device rebuild (TDR).
 extern "C" void mb_views_device_restored(void) {
-  win_player_device_restored_global();
   IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
   if (!dc && !mb_render_device()) return;
   for (auto &kv : views) {
@@ -1711,6 +1720,15 @@ extern "C" void mb_views_shutdown(void) {
     }
     if (h) DestroyWindow(h);
     if (!j->finished) win_cookie_finish_err(j, "shutdown");
+  }
+  while (!win_cookie_delete_retries.empty()) {
+    auto it = win_cookie_delete_retries.begin();
+    UINT_PTR id = it->first;
+    auto job = it->second.job.lock();
+    KillTimer(NULL, id);
+    if (job && job->delete_retry_timer == id) job->delete_retry_timer = 0;
+    win_cookie_delete_retries.erase(it);
+    if (job && !job->finished) win_cookie_finish_err(job, "shutdown");
   }
   while (!win_kept_anchors.empty()) win_kept_anchor_close(std::string(win_kept_anchors.begin()->first), "");
   while (!win_cookie_pending_closes.empty()) {

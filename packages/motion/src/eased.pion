@@ -19,7 +19,7 @@ pub struct Eased {
 ///|
 /// At `v`, still.
 pub fn Eased::new(v : Double) -> Eased {
-  Eased::{ way: Way::new(v), ended: signals::signal(0), due: fn() { } }
+  Eased::{ way: Way::new(v), ended: signals::broadcast_signal(0), due: fn() { } }
 }
 
 ///|
