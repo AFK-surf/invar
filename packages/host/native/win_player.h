@@ -2917,7 +2917,7 @@ static bool win_player_resume_ready_locked(View *v, double clock_ms, bool io_blo
     if (to_end)
       ready = !io_blocked || (total > 0 && c->cached_end_locked(blocked_off) >= win_min_u64((uint64_t)total, blocked_end));
     else if (pos >= v->dur - 50.0) ready = !io_blocked;  // the very end: no margin left to ask for
-    else ready = tracks_ready && (reader_free || (running && !io_blocked));
+    else ready = tracks_ready && reader_free;
     if (!ready && s->allow_prefetch) {
       if (c->prefetch_play_locked(s)) notify = true;
       if (io_blocked && blocked_off < (uint64_t)total && blocked_off != s->pos && c->prefetch_ahead_locked(s, blocked_off))
