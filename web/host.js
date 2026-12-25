@@ -640,6 +640,7 @@
     // contextLost which notifies waiters with -1 via clearLayerReadReqs(true).
     if (typeof clearLayerReadReqs === 'function') clearLayerReadReqs(false);
     for (const v of views.values()) if (isVideo(v)) freeVideoPicture(v);
+    for (const s of streams.values()) revokePointerUrl(s);
     // (a camera let go as the app ends: none held after it, an ask still out answered into nothing)
     for (const v of views.values()) if (v.kind === 6) { v.camGen++; camStop(v); }
     if (typeof destroyWgpuDevice === 'function') destroyWgpuDevice();
@@ -1188,7 +1189,7 @@
   // moment (shot_at) keeps its clock still while any is.
   // its kinds, named as ui's outside_* (packages/ui/src/00_init_order.pion) (this host has no picker, gallery, marks or update; a frame
   // of a video at a given moment is the one it shows, there at once; the one it shows, as a JPEG, once that is encoded)
-  const OUTSIDE_IMAGE = 1, OUTSIDE_VIEW = 2, OUTSIDE_GRAB = 6, OUTSIDE_CLIP = 9, OUTSIDE_POSTED = 11, OUTSIDE_STOOD = 13;
+  const OUTSIDE_IMAGE = 1, OUTSIDE_VIEW = 2, OUTSIDE_GRAB = 6, OUTSIDE_CLIP = 9, OUTSIDE_POSTED = 11, OUTSIDE_STREAMED = 12, OUTSIDE_STOOD = 13;
   const OUTSIDE_SPACE = 18; // Hardware Space, state 1 down or 0 released.
   const OUTSIDE_KEY_UP = 19; // Hardware/logical key release, id = key code, state = modifiers.
   const OUTSIDE_MIC = 20; // Live microphone state or amplitude update, id = state, state = seq.
@@ -9576,14 +9577,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   function texSourceOf(tid) {
     if (tid >= LAYER_DEPTH_TEX) return null;
-    return tid > LAYER_TEX
-      ? layers.get(tid - LAYER_TEX)
-      : tid > VIEW_TEX ? views.get(tid - VIEW_TEX)
-      : tid > STREAM_TEX
-        ? streams.get(tid - STREAM_TEX)
-        : tid
-          ? images.get(tid)
-          : null;
+    if (tid > LAYER_TEX) return layers.get(tid - LAYER_TEX);
+    if (tid > VIEW_TEX) return views.get(tid - VIEW_TEX);
+    if (tid > STREAM_TEX) {
+      const s = streams.get(tid - STREAM_TEX);
+      if (s && s.shown && s.uploadedGen !== s.shownGen) uploadStream(s);
+      return s;
+    }
+    return tid ? images.get(tid) : null;
   }
 
   function flipLayerUVs(arr, count) {
@@ -16218,7 +16219,7 @@ void main() {
     // (a browser's view of the open web, kind 5: none here. An <iframe> of another site is refused by most of them
     // (X-Frame-Options, CSP frame-ancestors) and tells the app nothing of where it is, its title or its history (another
     // origin's): no view, so the app knows it cannot show one (NativeView::here false) rather than showing a blank frame)
-    if (kind !== 1 && kind !== 2 && kind !== 6 && kind !== 7 && !(kind === 3 && H.siteFrame)) return 0;
+    if (kind !== 1 && kind !== 2 && kind !== 4 && kind !== 6 && kind !== 7 && !(kind === 3 && H.siteFrame)) return 0;
     // (a page with settings, ui's NativeView::page: a line of them, read whole or refused as every host reads them, then
     // its HTML; a page from here on. `media_needs_tap`: the browser's own rule for a page that sounds by itself, which
     // its frame can only be given less of, nothing to say here)
@@ -16234,6 +16235,14 @@ void main() {
     }
     // (a camera's: the front one or the back one, anything else refused)
     if (kind === 6 && arg !== 'front' && arg !== 'back') return 0;
+    // (a stream's own underlay video layer: kind 4, arg = open stream id)
+    let streamForLayer = null;
+    if (kind === 4) {
+      const sid = Number(arg);
+      if (!Number.isInteger(sid) || sid <= 0) return 0;
+      streamForLayer = streams.get(sid);
+      if (!streamForLayer || streamForLayer.closed || streamForLayer.layerView) return 0;
+    }
     // (a site's settings past its start and a line break, ui's NativeView::site: `media_ask` and `bridged` true or
     // false, read whole or refused as every host reads them; none asked of the app here: its frame, another origin's,
     // is given no camera or microphone, every request denied by the browser itself)
@@ -16255,7 +16264,7 @@ void main() {
     // (in the window in place: its own document's, under its canvas)
     const mk = (tag) => (doc || document).createElement(tag);
     const clip = mk('div');
-    clip.style.cssText = 'position:absolute;overflow:hidden;display:none;background:' + (kind === 1 || kind === 6 ? '#000' : '#fff');
+    clip.style.cssText = 'position:absolute;overflow:hidden;display:none;background:' + (kind === 1 || kind === 4 || kind === 6 ? '#000' : '#fff');
     const v = { kind, clip, wid: winActive, state: 0, reads: [], waiting: new Map(), nextRead: 0, parts: [], have: 0, total: -1 };
     info(v);
     if (kind === 1) {
@@ -16310,6 +16319,25 @@ void main() {
         H.requestFrame();
       };
       v.ask(0);
+    } else if (kind === 4) {
+      const el = mk('canvas');
+      el.style.cssText = 'position:absolute;pointer-events:none';
+      v.el = el;
+      v.streamId = streamForLayer.id;
+      v.state = 1;
+      v.info[6] = 1;
+      v.ctx2d = null;
+      v.pointerEl = null;
+      v.pointerUrl = null;
+      v.closed = false;
+      el.addEventListener('contextrestored', () => {
+        if (v.closed) return;
+        v.ctx2d = null;
+        const s = streams.get(v.streamId);
+        if (s && !s.closed && s.layerView === v && s.shown) drawStreamLayer(s, v);
+      });
+      streamForLayer.layerView = v;
+      if (streamForLayer.shown) drawStreamLayer(streamForLayer, v);
     } else if (kind === 6) {
       const el = mk('video');
       el.muted = true;
@@ -16391,6 +16419,7 @@ void main() {
     v.doc = doc;
     v.layer.appendChild(clip);
     views.set(id, v);
+    if (kind === 4) updateStreamPointer(streamForLayer);
     if (kind === 6) camStart(id, v);
     return id;
   };
@@ -16450,8 +16479,9 @@ void main() {
     const k = v.scale || 1;
     Object.assign(v.el.style, { left: x - cx0 + 'px', top: y - cy0 + 'px', width: w / k + 'px', height: h / k + 'px',
       borderRadius: round ? rs.map((r) => r / k + 'px').join(' ') : '', overflow: round ? 'hidden' : '' });
-    // (where it was placed kept, to place it again as its scale or its facing changes: view_control 8, 30)
-    if (v.kind === 3 || v.kind === 6) v.placed = [x, y, w, h, cx0, cy0, cx1, cy1, shown, r0, r1, r2, r3];
+    // (where it was placed kept, to place it again as its scale, facing or remote pointer changes)
+    if (v.kind === 3 || v.kind === 4 || v.kind === 6) v.placed = [x, y, w, h, cx0, cy0, cx1, cy1, shown, r0, r1, r2, r3];
+    if (v.kind === 4) updateStreamPointer(streams.get(v.streamId));
     if (v.kind === 3) {
       v.el.style.transform = k === 1 ? '' : `scale(${k})`;
       v.seen = shown && cx1 > cx0 && cy1 > cy0 ? [cx0, cy0, cx1, cy1] : null;
@@ -16481,6 +16511,17 @@ void main() {
       freeVideoPicture(v);
       v.el.pause();
       if (v.url) URL.revokeObjectURL(v.url);
+    }
+    if (v.kind === 4) {
+      v.closed = true;
+      const s = streams.get(v.streamId);
+      if (s && s.layerView === v) s.layerView = null;
+      if (v.pointerEl) {
+        v.pointerEl.remove();
+        v.pointerEl = null;
+      }
+      v.pointerUrl = null;
+      v.ctx2d = null;
     }
     // (a camera let go at once; an ask still out answered into nothing: camStart)
     if (v.kind === 6) {
@@ -17691,6 +17732,8 @@ void main() {
     });
   })();
   H.h264Here = () => (hasVideoDecoder ? 1 : 0);
+  // 2: sRGB underlay <canvas> layer (st_layers() != 0 enables layered streams; == 2 keeps stream_layers_tagged() false).
+  H.streamLayers = () => 2;
   const num = (v) => String(v);
   const MAX_DECODER_FAIL_STREAK = 3;
   function say(s, e) {
@@ -17700,7 +17743,17 @@ void main() {
       s.brokenPending = true;
     }
     s.events.push(e);
-    H.requestFrame();
+    if (s.layerView && !s.layerView.closed && outside) {
+      if (!s.streamedPending) {
+        s.streamedPending = true;
+        queueMicrotask(() => {
+          s.streamedPending = false;
+          if (!stopped && !s.closed && outside) outside(OUTSIDE_STREAMED, s.id, 0);
+        });
+      }
+    } else {
+      H.requestFrame();
+    }
   }
   function observeArrival(s, ts, arrivedMs) {
     const offset = arrivedMs - ts / 1000;
@@ -17907,10 +17960,11 @@ void main() {
   }
   H.streamOpen = () => {
     const id = ++nextStream;
-    streams.set(id, { id, events: [], eventsHead: 0, brokenPending: false, decoded: [], inside: [], paced: [],
+    streams.set(id, { id, events: [], eventsHead: 0, brokenPending: false, streamedPending: false, decoded: [], inside: [], paced: [],
       arrivals: new Map(), samples: [], lows: [], holdMs: 0, lastArrivalMs: -Infinity, backlogSince: null, lastCatchUp: -Infinity, paceRaf: 0,
       drawnThisFrame: false, gen: 0, needKey: true, decodedSinceStart: 0, failStreak: 0, configBad: false,
-      configKey: null, decoder: null, config: null, tex: null, shown: null, closed: false,
+      configKey: null, decoder: null, config: null, tex: null, shown: null, shownGen: 0, uploadedGen: 0, layerView: null, closed: false,
+      pointerUrl: null, pointerW: 0, pointerH: 0, pointerHx: 0, pointerHy: 0, pointerX: 0, pointerY: 0, pointerShown: false,
       jpegs: Promise.resolve() });
     return id;
   };
@@ -18000,16 +18054,54 @@ void main() {
     if (e === 'b') s.brokenPending = false;
     return e;
   };
+  // Draw the stream's current frame directly onto its kind-4 underlay <canvas> so playback needs no UI repaint.
+  function drawStreamLayer(s, v) {
+    if (!s || !s.shown || !v || v.closed || !v.el) return false;
+    const src = s.shown;
+    const w = (src.displayWidth || src.codedWidth || src.videoWidth || src.width || 0) | 0;
+    const h = (src.displayHeight || src.codedHeight || src.videoHeight || src.height || 0) | 0;
+    if (!(w > 0 && h > 0)) return false;
+    let resized = false;
+    if (v.el.width !== w) { v.el.width = w; resized = true; }
+    if (v.el.height !== h) { v.el.height = h; resized = true; }
+    if (!v.ctx2d) {
+      try {
+        v.ctx2d = v.el.getContext('2d');
+        if (v.ctx2d) v.ctx2d.globalCompositeOperation = 'copy';
+      } catch {
+        v.ctx2d = null;
+      }
+    } else if (resized) {
+      v.ctx2d.globalCompositeOperation = 'copy';
+    }
+    if (!v.ctx2d) return false;
+    if (typeof v.ctx2d.isContextLost === 'function' && v.ctx2d.isContextLost()) {
+      v.ctx2d = null;
+      return false;
+    }
+    try {
+      v.ctx2d.drawImage(src, 0, 0, w, h);
+      v.info[3] = w;
+      v.info[4] = h;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function streamHasVisibleLayer(s) {
+    return !!(s.layerView && !s.layerView.closed && s.layerView.clip && s.layerView.clip.style.display !== 'none');
+  }
   // The last shown frame stays until replaced or closed, so a lost GL texture can be made again even if the sender
   // has stopped sending frames. This is one ImageBitmap or VideoFrame per open stream.
   function uploadStream(s) {
     if (!s.shown) return;
     if (activeBackendKind === 'webgpu') {
-      if (isWgpuActive()) wgpuUploadStream(s);
+      if (isWgpuActive() && wgpuUploadStream(s)) s.uploadedGen = s.shownGen;
       return;
     }
     const gl = mainGl();
     if (!gl || gl.isContextLost()) return;
+    gl.activeTexture(gl.TEXTURE1);
     if (!s.tex) {
       s.tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, s.tex);
@@ -18021,7 +18113,105 @@ void main() {
     gl.bindTexture(gl.TEXTURE_2D, s.tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.shown);
     s.gamutP3 = (gl.unpackColorSpace === 'display-p3') ? 1 : 0;
+    s.uploadedGen = s.shownGen;
   }
+  function revokePointerUrl(s) {
+    if (!s || !s.pointerUrl) return;
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try { URL.revokeObjectURL(s.pointerUrl); } catch {}
+    }
+    s.pointerUrl = null;
+  }
+  function updateStreamPointer(s) {
+    if (!s || s.closed) return;
+    const v = s.layerView && !s.layerView.closed ? s.layerView : null;
+    if (!v || !v.clip) return;
+    if (!s.pointerUrl || !(s.pointerW > 0 && s.pointerH > 0)) {
+      if (v.pointerEl) {
+        v.pointerEl.style.display = 'none';
+        if (v.pointerUrl) {
+          v.pointerEl.src = '';
+          v.pointerUrl = null;
+        }
+      }
+      return;
+    }
+    if (!v.pointerEl) {
+      const img = (v.doc || doc || document).createElement('img');
+      img.alt = '';
+      img.draggable = false;
+      img.style.cssText = 'position:absolute;pointer-events:none;user-select:none;max-width:none;max-height:none;z-index:1;display:none';
+      v.clip.appendChild(img);
+      v.pointerEl = img;
+    }
+    if (v.pointerUrl !== s.pointerUrl) {
+      v.pointerEl.src = s.pointerUrl;
+      v.pointerUrl = s.pointerUrl;
+    }
+    if (!s.pointerShown || !v.placed || !v.placed[8]) {
+      v.pointerEl.style.display = 'none';
+      return;
+    }
+    const [px, py, pw, ph, cx0, cy0] = v.placed;
+    Object.assign(v.pointerEl.style, {
+      left: (px - cx0 + s.pointerX * pw - s.pointerHx) + 'px',
+      top: (py - cy0 + s.pointerY * ph - s.pointerHy) + 'px',
+      width: s.pointerW + 'px',
+      height: s.pointerH + 'px',
+      display: 'block',
+    });
+  }
+  H.streamPointer = (id, png, w, h, hx, hy) => {
+    const s = streams.get(id);
+    if (!s || s.closed) return;
+    revokePointerUrl(s);
+    const bytes = png && png.length ? new Uint8Array(png) : null;
+    if (bytes && Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 &&
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      s.pointerUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+      s.pointerW = w;
+      s.pointerH = h;
+      s.pointerHx = Number.isFinite(hx) ? hx : 0;
+      s.pointerHy = Number.isFinite(hy) ? hy : 0;
+    } else {
+      s.pointerW = 0;
+      s.pointerH = 0;
+      s.pointerHx = 0;
+      s.pointerHy = 0;
+    }
+    updateStreamPointer(s);
+  };
+  H.streamPointerAt = (id, x, y, shown) => {
+    const s = streams.get(id);
+    if (!s || s.closed) return;
+    const ok = Number.isFinite(x) && Number.isFinite(y);
+    if (ok) {
+      s.pointerX = x;
+      s.pointerY = y;
+    }
+    s.pointerShown = !!shown && ok;
+    updateStreamPointer(s);
+  };
+  // A picture the page already has (a VideoFrame or ImageBitmap), shown by a stream as one it decoded.
+  // Ownership passes to the host; returns false (closing the picture) when the stream is gone or dimensions are invalid.
+  // Callers are responsible for bounding in-flight frames (pacing pushes and latching promptly with streamShow).
+  H.streamPicture = (id, ts, picture) => {
+    const s = streams.get(id);
+    const closePic = () => { if (picture && typeof picture.close === 'function') try { picture.close(); } catch {} };
+    if (!s || s.closed || !picture) {
+      closePic();
+      return false;
+    }
+    const w = (picture.displayWidth ?? picture.codedWidth ?? picture.width ?? 0) | 0;
+    const h = (picture.displayHeight ?? picture.codedHeight ?? picture.height ?? 0) | 0;
+    if (!(w > 0 && h > 0)) {
+      closePic();
+      return false;
+    }
+    s.decoded.push({ ts, frame: picture, w, h });
+    say(s, `f ${num(ts)} ${w} ${h}`);
+    return true;
+  };
   H.streamShow = (id, ts) => {
     const s = streams.get(id);
     if (!s) return;
@@ -18031,13 +18221,20 @@ void main() {
     // it, and those decoded before it passed over
     s.decoded = s.decoded.filter((g) => {
       if (g.ts > ts) return true;
-      if (g !== f) g.frame.close();
+      if (g !== f && g.frame && typeof g.frame.close === 'function') g.frame.close();
       return false;
     });
-    if (s.shown) s.shown.close();
+    if (s.shown && typeof s.shown.close === 'function') s.shown.close();
     s.shown = f.frame;
     // (what a window beside the page holds of it uploaded again as it next draws it: slotTex)
     s.shownGen = (s.shownGen || 0) + 1;
+    const lv = s.layerView && !s.layerView.closed ? s.layerView : null;
+    if (lv) {
+      drawStreamLayer(s, lv);
+      // While the underlay canvas is visible, skip eager GPU upload; if any non-layered draw needs
+      // the GPU texture, texSourceOf uploads lazily (glass over a kind-4 hole frosts the canvas alone).
+      if (lv.clip && lv.clip.style.display !== 'none') return;
+    }
     streamShows++;
     uploadStream(s);
   };
@@ -18049,9 +18246,23 @@ void main() {
     s.events.length = 0;
     s.eventsHead = 0;
     s.brokenPending = false;
-    for (const f of s.decoded) f.frame.close();
+    s.streamedPending = false;
+    if (s.layerView) {
+      if (s.layerView.pointerEl) {
+        s.layerView.pointerEl.remove();
+        s.layerView.pointerEl = null;
+      }
+      s.layerView.pointerUrl = null;
+      s.layerView.streamId = 0;
+      s.layerView = null;
+    }
+    revokePointerUrl(s);
+    s.pointerShown = false;
+    for (const f of s.decoded) if (f.frame && typeof f.frame.close === 'function') f.frame.close();
     s.decoded = [];
-    if (s.shown) s.shown.close();
+    if (s.shown && typeof s.shown.close === 'function') s.shown.close();
+    s.shown = null;
+    s.uploadedGen = 0;
     if (s.wgpuTex) { destroyWgpuTex(s.wgpuTex); s.wgpuTex = null; s.wgpuView = null; }
     if (s.tex) {
       const g = mainGl();
@@ -21830,7 +22041,7 @@ void main() {
     if (typeof MutationObserver === 'function' && root) {
       try {
         const mo = new MutationObserver(invalidateFontScale);
-        mo.observe(root, { attributes: true, attributeFilter: ['style', 'class'] });
+        mo.observe(root, { attributes: true });
         fontScaleUnsubs.push(() => { try { mo.disconnect(); } catch {} });
       } catch {}
     }
@@ -21981,7 +22192,11 @@ void main() {
     // (no segsTex)
     uploadedFor = -1;
     textChanged();
-    for (const s of streams.values()) { s.tex = null; uploadStream(s); }
+    for (const s of streams.values()) {
+      s.tex = null;
+      s.uploadedGen = 0;
+      if (!streamHasVisibleLayer(s)) uploadStream(s);
+    }
     for (const [id, im] of images) {
       if (im.state !== 1 && !im.lostRecoverable && !(im.state === 0 && (im.bytes || im.blob || im.pdf))) continue;
       im.gen = (im.gen || 0) + 1;
@@ -23569,7 +23784,8 @@ void main() {
         s.tex = null;
         s.wgpuTex = null;
         s.wgpuView = null;
-        uploadStream(s);
+        s.uploadedGen = 0;
+        if (!streamHasVisibleLayer(s)) uploadStream(s);
       }
       const devMax = glMaxTex(gl);
       for (const [id, im] of images) {
@@ -23638,7 +23854,7 @@ void main() {
     } else {
       // Flush any streams that decoded while pending.
       for (const s of streams.values()) {
-        if (s.shown && !s.tex) uploadStream(s);
+        if (s.shown && !s.tex && !streamHasVisibleLayer(s)) uploadStream(s);
       }
     }
 
@@ -23864,7 +24080,7 @@ void main() {
       applyCurrentWinColorGamut();
       dispatchHostEvent('invar:backend', { backend: 'webgpu', fallbackReason: null, gen: deviceGen });
       for (const s of streams.values()) {
-        if (s.shown && !s.wgpuTex) uploadStream(s);
+        if (s.shown && !s.wgpuTex && !streamHasVisibleLayer(s)) uploadStream(s);
       }
       if (warmPipelines === true) {
         await backend.warmCorePipelines({ requireKind0: true });
@@ -23931,7 +24147,7 @@ void main() {
         dispatchHostEvent('invar:backend', { backend: 'webgl2', fallbackReason: backendFallbackReason, gen: deviceGen });
       }
       for (const s of streams.values()) {
-        if (s.shown && !s.tex) uploadStream(s);
+        if (s.shown && !s.tex && !streamHasVisibleLayer(s)) uploadStream(s);
       }
     }
     setupInput();

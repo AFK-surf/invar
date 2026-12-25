@@ -59,6 +59,7 @@ pub struct Stream {
   priv shown : (Double) -> Unit
   priv broken : () -> Unit
   priv mut h264 : Bool
+  priv mut external : Bool
   priv mut hevc : Bool
   priv mut av1 : Bool
   priv mut cw : Int
@@ -140,6 +141,7 @@ pub fn Stream::new(shown~ : (Double) -> Unit, broken~ : () -> Unit, layer? : Boo
     shown: shown,
     broken: broken,
     h264: false,
+    external: false,
     hevc: false,
     av1: false,
     cw: 0,
@@ -184,6 +186,7 @@ pub fn Stream::h264(self : Stream, avcc : Bytes, w : Int, h : Int) -> Unit {
   }
   self.open()
   self.h264 = true
+  self.external = false
   self.hevc = false
   self.av1 = false
   self.cw = w
@@ -336,6 +339,7 @@ pub fn Stream::hevc(self : Stream, hvcc : Bytes, w : Int, h : Int) -> Unit {
   }
   self.open()
   self.h264 = true
+  self.external = false
   self.hevc = true
   self.av1 = false
   self.cw = w
@@ -364,6 +368,7 @@ pub fn Stream::av1(self : Stream, av1c : Bytes, w : Int, h : Int) -> Unit {
   }
   self.open()
   self.h264 = true
+  self.external = false
   self.hevc = false
   self.av1 = true
   self.cw = w
@@ -382,6 +387,7 @@ pub fn Stream::jpeg(self : Stream, data : Bytes, ts : Double) -> Unit {
   }
   self.open()
   self.h264 = false
+  self.external = false
   self.hand_over(ts)
   if self.id == 0 {
     self.let_go(ts)
@@ -446,6 +452,7 @@ pub fn Stream::set_external_size(self : Stream, w : Int, h : Int) -> Unit {
 
 pub fn Stream::open_external(self : Stream) -> Int {
   if !self.closed {
+    self.external = true
     self.open()
   }
   self.id
@@ -931,7 +938,7 @@ pub fn Ctx::stream(self : Ctx, s : Stream, w? : Size, h? : Size, fit? : Fit, rad
   let layer = layer.unwrap_or(true)
 
   match s.view {
-    Some(v) if layer && s.h264 && fit is Fit::FitFill && radius == 0.0 && !s.closed && s.at is Some(_) =>
+    Some(v) if layer && (s.h264 || s.external) && fit is Fit::FitFill && radius == 0.0 && !s.closed && s.at is Some(_) =>
     return self.native(v, w=w, h=h, content=at)
     _ => ()
   }
