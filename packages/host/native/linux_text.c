@@ -163,17 +163,22 @@ static PangoContext *context_new(PangoFontMap *fm) {
 }
 
 // (the frames' thread's) the words' and the code's Latin faces asked of fontconfig (outside key_lock) and kept (in
-// it: a thread shaping off this one reads them there), and the Pango context made
+// it: a thread shaping off this one reads them there)
+static void latin_faces(void) {
+  if (face_ui[0] && face_mono[0]) return;
+  char ui[128] = "", mono[128] = "";
+  if (!face_ui[0]) latin_family(family_ui, ui, sizeof ui);
+  if (!face_mono[0]) latin_family(MONO, mono, sizeof mono);
+  pthread_mutex_lock(&key_lock);
+  if (ui[0]) strcpy(face_ui, ui);
+  if (mono[0]) strcpy(face_mono, mono);
+  pthread_mutex_unlock(&key_lock);
+}
+
+// (the frames' thread's) those faces, and the Pango map and context made where there are none: before the first text,
+// and after a font was added (face_take)
 static void init(void) {
-  if (!face_ui[0] || !face_mono[0]) {
-    char ui[128] = "", mono[128] = "";
-    if (!face_ui[0]) latin_family(family_ui, ui, sizeof ui);
-    if (!face_mono[0]) latin_family(MONO, mono, sizeof mono);
-    pthread_mutex_lock(&key_lock);
-    if (ui[0]) strcpy(face_ui, ui);
-    if (mono[0]) strcpy(face_mono, mono);
-    pthread_mutex_unlock(&key_lock);
-  }
+  latin_faces();
   if (ctx) return;
   fontmap = pango_cairo_font_map_new();
   ctx = context_new(fontmap);
@@ -249,8 +254,7 @@ static int face_gen[MB_FACES];
 static int keys_stale;  // the keys made before forgotten as the next frame starts (keys_sweep)
 // A face changed: said under key_lock with the change, so a thread shaping off the frames' one sees it as it next
 // makes a key (face_epoch) and makes none in the faces it began with (a face tried, f >= MB_FACE_TRY: its keys made
-// anew with its face_gen; any other: the generation moved on, every key let go as the next frame starts). Then
-// (face_changed_after, the lock let go) the frames' thread's Pango font map made anew.
+// anew with its face_gen; any other: the generation moved on, every key let go as the next frame starts).
 // What falls back to `f` (mb_host_face_set_fallback) changes with it: a face tried out, its keys made anew; any
 // other, as a change of every face.
 static void face_changed_locked(int f) {
@@ -272,18 +276,24 @@ static void face_changed_locked(int f) {
   gen_moved();
 }
 
-static void face_changed_after(void) {
-  // (Pango's font map made anew where there is one: before the first text (init) there is none yet, and the faces'
-  // state alone changes, the map made with it as text first asks for it)
-  if (fontmap && ctx) {
-    pango_fc_font_map_config_changed(PANGO_FC_FONT_MAP(fontmap));
-    g_object_unref(ctx);
-    ctx = NULL;
-    PangoFontMap *fm = fontmap;
-    fontmap = NULL;
-    init();
-    g_object_unref(fm);
-  }
+// (the frames' thread's, ten times a second until it is done) font map `map`, let go of, freed once no one else holds
+// it: Pango's own thread does for each font set it still looks up. Were that thread the last to hold it, the map's
+// fonts would close cairo's faces there (shape_font_map_new); were the map closed meanwhile
+// (pango_fc_font_map_shutdown), both threads would go through one table of Pango's at once.
+static gboolean fontmap_free(gpointer map) {
+  if (g_atomic_int_get(&G_OBJECT(map)->ref_count) > 1) return G_SOURCE_CONTINUE;
+  g_object_unref(map);
+  return G_SOURCE_REMOVE;
+}
+
+// The frames' thread's Pango map and context let go of, a font added to fontconfig's configuration: a map keeps the
+// list of the fonts there were as it was first asked. The next is made as text is next asked for (init), one for
+// however many were added. (What else a face changes, a map is only asked for: its family, the one fallen back to, the
+// features.)
+static void fontmap_let_go(void) {
+  g_clear_object(&ctx);
+  if (fontmap) g_timeout_add(100, fontmap_free, fontmap);
+  fontmap = NULL;
 }
 
 // The faces of family `family` in the file at `path` called `name` too, after the names the file gives them, as
@@ -322,8 +332,9 @@ static void file_called(const char *path, const char *family, const char *name) 
 // face under key_lock after.)
 static int face_take(int f, const char *path) {
   static int made;
-  init();
   if (f <= 0 || f >= MB_FACES) return 0;
+  // (the words' and the code's own faces asked for while this file cannot yet be found for them)
+  latin_faces();
   int count = 0;
   FcPattern *p = FcFreeTypeQuery((const FcChar8 *)path, 0, NULL, &count);
   FcChar8 *family = NULL;
@@ -346,9 +357,9 @@ static int face_take(int f, const char *path) {
     faces[f].has = 1;
     face_changed_locked(f);
     pthread_mutex_unlock(&key_lock);
+    fontmap_let_go();
   }
   if (p) FcPatternDestroy(p);
-  if (ok) face_changed_after();
   return ok;
 }
 
@@ -419,7 +430,6 @@ void mb_host_face_clear(int32_t f) {
   if (had) face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
   g_free(old_spec);
-  if (had) face_changed_after();
 }
 
 void mb_host_face_set_ligatures(int32_t f, int32_t on) {
@@ -430,7 +440,6 @@ void mb_host_face_set_ligatures(int32_t f, int32_t on) {
   faces[f].no_lig = no_lig;
   face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
-  face_changed_after();
 }
 
 void mb_host_face_set_features(int32_t f, int32_t declared, moonbit_string_t spec) {
@@ -462,7 +471,6 @@ void mb_host_face_set_features(int32_t f, int32_t declared, moonbit_string_t spe
   face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
   g_free(old_spec);
-  face_changed_after();
 }
 
 // Face `fb` what face `f` falls back to for a character it has none of, ahead of fontconfig's own (0, `f` itself or one
@@ -475,7 +483,6 @@ void mb_host_face_set_fallback(int32_t f, int32_t fb) {
   faces[f].fallback = next;
   face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
-  face_changed_after();
 }
 
 void mb_host_set_host_autospace(int32_t on) { (void)on; }
@@ -500,7 +507,6 @@ int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
     faces[f].has = 1;
     face_changed_locked(f);
     pthread_mutex_unlock(&key_lock);
-    face_changed_after();
   }
   free(name);
   return ok;
@@ -1581,6 +1587,7 @@ void mb_host_ref_text(moonbit_string_t text, double size, int32_t weight, int32_
                       int32_t color, double *out) {
   for (int i = 0; i < 5; i++) out[i] = 0;
   if (!ref_cr) return;
+  init();
   utf8_text t = to_utf8((const uint16_t *)text, Moonbit_array_length(text));
   if (!t.s) return;
   PangoLayout *l = make_layout(t.s, t.n, size, weight, style);

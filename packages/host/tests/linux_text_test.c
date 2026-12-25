@@ -17,12 +17,24 @@
 // Files of two faces that call their families the same, or as a family installed here is called, are drawn each in its
 // own face (faces_of_one_name).
 //
-// What a face costs (faces_cost): a style's line, its capitals' height and its words take one font set. The line and the
-// height are what Pango says of the fonts, though no words are laid out to measure them.
+// What a face costs (faces_cost): files given make one font map, as text is next asked for, and nothing else a face is
+// told makes one; a style's line, its capitals' height and its words take one font set. The line and the height are
+// what Pango says of the fonts, though no words are laid out to measure them.
 //
 // Built and run on Linux by scripts/check-linux-host.sh (linux_text.c included whole, its statics in reach; pangocairo,
 // pangoft2 and fontconfig its libraries).
+
+// (the font maps the frames' thread makes, counted: faces_cost. No header comes before linux_text.c: the first one read
+// takes its _GNU_SOURCE, and with it the kind of lock fc_lock is)
+#define pango_cairo_font_map_new map_counted
 #include "linux_text.c"
+#undef pango_cairo_font_map_new
+static int maps_made;
+PangoFontMap *pango_cairo_font_map_new(void);
+PangoFontMap *map_counted(void) {
+  maps_made++;
+  return pango_cairo_font_map_new();
+}
 
 #include <limits.h>
 #include <pango/pangofc-font.h>
@@ -368,6 +380,7 @@ static int digits_alone(const char *path) {
 
 // Whether face `f` is drawn in the file at `path`.
 static int drawn_from(int f, const char *path) {
+  init();
   PangoFont *font = font_drawing(0, letters_language(), 0, 40.0, 400, f << 8);
   FcChar8 *file = NULL;
   int is = font && FcPatternGetString(pango_fc_font_get_pattern(PANGO_FC_FONT(font)), FC_FILE, 0, &file) == FcResultMatch &&
@@ -378,6 +391,7 @@ static int drawn_from(int f, const char *path) {
 
 // How wide `words` are, asked for by family `family`, or in face `f` where it is none.
 static double wide_as(const char *words, const char *family, int f) {
+  init();
   PangoLayout *l = make_layout(words, -1, 40.0, 400, f << 8);
   if (family) {
     PangoFontDescription *d = desc_with(family, 40.0, 400, 0);
@@ -552,6 +566,7 @@ static void faces_of_one_name(void) {
 
     PangoFontFamily **fams = NULL;
     int n = 0;
+    init();
     pango_font_map_list_families(fontmap, &fams, &n);
     for (int i = 0; i < n; i++) {
       const char *f = pango_font_family_get_name(fams[i]);
@@ -566,7 +581,7 @@ static void faces_of_one_name(void) {
   g_unlink(one), g_unlink(two), g_unlink(like);
   // (and what fontconfig read of them: no words after this are set in a file that is gone)
   FcConfigAppFontClear(FcConfigGetCurrent());
-  face_changed_after();
+  fontmap_let_go();
   if (dir) g_rmdir(dir);
   g_free(one), g_free(two), g_free(like), g_free(dir);
 }
@@ -599,9 +614,22 @@ static double pango_capital(double size, int weight, int style) {
   return high;
 }
 
+static void died_on(gpointer thread, GObject *gone) {
+  (void)gone;
+  *(GThread **)thread = g_thread_self();
+}
+static gpointer unref_off(gpointer map) {
+  g_object_unref(map);
+  return NULL;
+}
+
 // What a face costs, and that it says the same for it. In four faces of files: 17 and 18, whose words are not as wide;
 // 19, the digits of 18's file alone, as a cut for figures is, falling back to 17; 20, 17's file, which a rule of
 // fontconfig's has drawn a quarter taller.
+//
+// Files given one after another make one font map, as text is next asked for. Whatever else changes a face makes none,
+// and words asked for after it are set as it says. The map let go of is freed on this thread, though another one held
+// it last.
 //
 // A style's line and its capitals' height take one font set, the one its words are laid out in, and lay nothing out.
 // The line and Han's are to the bit what Pango's metrics say of those fonts, the capitals as high as the ink of an H
@@ -626,15 +654,54 @@ static void faces_cost(void) {
         "</edit></match></fontconfig>";
     check(FcConfigParseAndLoadFromMemory(FcConfigGetCurrent(), (const FcChar8 *)taller, FcTrue), "fontconfig's rule read");
 
+    init();
+    int maps = maps_made;
     for (int i = 0; i < 4; i++) check(mb_host_face_add(17 + i, mstr(at[i]), 0), "face %d taken", 17 + i);
     mb_host_face_set_fallback(19, 17);
-    pango_fc_font_map_set_default_substitute(PANGO_FC_FONT_MAP(fontmap), set_counted, NULL, NULL);
-    for (int i = 0; i < 4; i++) check(drawn_from(17 + i, at[i]), "face %d is not drawn in its file", 17 + i);
+    check(maps_made == maps, "four files given, nothing asked for: %d font maps made", maps_made - maps);
     static const char words[] = "Wimmill";
-    check(wide_as("0123", NULL, 19) == wide_as("0123", NULL, 18) && wide_as(words, NULL, 19) == wide_as(words, NULL, 17),
-          "face 19 is not 18's in its digits and 17's in its letters");
+    double one = wide_as(words, NULL, 17), two = wide_as(words, NULL, 18);
+    check(maps_made == maps + 1, "four files given, then text asked for: %d font maps made", maps_made - maps);
+    for (int i = 0; i < 4; i++) check(drawn_from(17 + i, at[i]), "face %d is not drawn in its file", 17 + i);
 
+    check(wide_as("0123", NULL, 19) == wide_as("0123", NULL, 18) && wide_as(words, NULL, 19) == one,
+          "face 19 is not 18's in its digits and 17's in its letters");
+    mb_host_face_set_fallback(19, 18);
+    check(wide_as(words, NULL, 19) == two, "face 19 told to fall back to 18: its letters are not 18's");
+    mb_host_face_set_fallback(19, 17);
     double *out = test_alloc(4 * 64, sizeof(double));
+    mb_host_face_set_ligatures(17, 0);
+    check(mb_host_shape(mstr("fi"), 40.0, 400, 17 << 8, out) == 2, "face 17, its ligatures off, sets 'fi' as one");
+    mb_host_face_set_ligatures(17, 1);
+    double apart = 2 * wide_as("A", NULL, 17) + wide_as("V", NULL, 17);
+    mb_host_face_set_features(17, 1, mstr("kern=0"));
+    check(fabs(wide_as("AVA", NULL, 17) - apart) < 0.01, "face 17, told not to kern, sets 'AVA' %g wide, its letters %g",
+          wide_as("AVA", NULL, 17), apart);
+    mb_host_face_set_features(17, 0, mstr(""));
+    mb_host_face_clear(18);
+    check(wide_as(words, NULL, 18) == wide_as(words, NULL, 0), "face 18 given up is not set as the words are");
+    char *fam = some_family();
+    check(mb_host_face_add_family(18, mstr(fam)) && wide_as(words, NULL, 18) == wide_as(words, fam, 0),
+          "face 18 given family '%s' is not set in it", fam);
+    g_free(fam);
+    check(maps_made == maps + 1, "faces changed, no file given: %d font maps made", maps_made - maps - 1);
+
+    // (held besides, as Pango's thread holds it for each font set it looks up, and let go of there last)
+    PangoFont *font = font_drawing(0, letters_language(), 0, 41.0, 400, 17 << 8);
+    GThread *died = NULL;
+    g_object_weak_ref(G_OBJECT(font), died_on, &died);
+    g_object_unref(font);
+    PangoFontMap *map = g_object_ref(fontmap);
+    fontmap_let_go();
+    g_thread_join(g_thread_new(NULL, unref_off, map));
+    for (int i = 0; i < 20000 && !died; i++) {
+      g_main_context_iteration(NULL, FALSE);
+      g_usleep(1000);
+    }
+    check(died == g_thread_self(), "a font of the map let go of %s", died ? "died on another thread" : "is never freed");
+
+    init();
+    pango_fc_font_map_set_default_substitute(PANGO_FC_FONT_MAP(fontmap), set_counted, NULL, NULL);
     static const int styles[] = {17 << 8, 19 << 8, 20 << 8, 0, 2, 4};
     for (int i = 0; i < 8; i++) {
       int w = i & 2 ? 700 : 400;
@@ -678,7 +745,7 @@ static void faces_cost(void) {
   g_ptr_array_free(files, TRUE);
   for (int i = 0; i < 4; i++) g_unlink(at[i]), g_free(at[i]);
   FcConfigAppFontClear(FcConfigGetCurrent());  // (as after faces_of_one_name)
-  face_changed_after();
+  fontmap_let_go();
   if (dir) g_rmdir(dir);
   g_free(dir);
 }
