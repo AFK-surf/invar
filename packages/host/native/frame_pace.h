@@ -16,6 +16,16 @@ static inline int mb_frame_pace_every(double top_hz, double req_hz) {
   return every > 1 ? every : 1;
 }
 
+// How many of the display's beats a frame takes where no more than `most_hz` frames a second are wanted (0: no such
+// wish): as many as keep to them on a display that shows twice that or more (120 wanted: two at 240 Hz, three at 360),
+// one on any other (144, 165: each of its frames, not half of them). A display's 239.76 is 240.
+static inline int mb_frame_pace_beats(double display_hz, double most_hz) {
+  if (!isfinite(display_hz) || !isfinite(most_hz) || display_hz <= 0.0 || most_hz <= 0.0) return 1;
+  double beats = floor((display_hz + 1.0) / most_hz);
+  if (beats > 1000.0) return 1000;
+  return beats > 1.0 ? (int)beats : 1;
+}
+
 // Wake delay (ms) for tick-quantized hosts (e.g. Linux GTK frame clock):
 // wakes half a period before the target refresh so the tick callback catches the exact slot.
 static inline double mb_frame_pace_tick_wake_ms(double period_ms, int every) {

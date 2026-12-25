@@ -50,6 +50,30 @@ static void test_every_edges(void) {
   CHECK(mb_frame_pace_every(240.0, 20.0) == 12);
 }
 
+static void test_beats(void) {
+  // nothing asked: the display's every frame, at any rate
+  CHECK(mb_frame_pace_beats(60.0, 0.0) == 1);
+  CHECK(mb_frame_pace_beats(120.0, 0.0) == 1);
+  CHECK(mb_frame_pace_beats(240.0, 0.0) == 1);
+  CHECK(mb_frame_pace_beats(480.0, 0.0) == 1);
+  // no more than 120 asked
+  CHECK(mb_frame_pace_beats(60.0, 120.0) == 1);
+  CHECK(mb_frame_pace_beats(120.0, 120.0) == 1);
+  CHECK(mb_frame_pace_beats(144.0, 120.0) == 1);
+  CHECK(mb_frame_pace_beats(165.0, 120.0) == 1);
+  CHECK(mb_frame_pace_beats(239.76, 120.0) == 2);
+  CHECK(mb_frame_pace_beats(240.0, 120.0) == 2);
+  CHECK(mb_frame_pace_beats(360.0, 120.0) == 3);
+  CHECK(mb_frame_pace_beats(240.0, 60.0) == 4);
+  // what is no rate
+  CHECK(mb_frame_pace_beats(NAN, 120.0) == 1);
+  CHECK(mb_frame_pace_beats(INFINITY, 120.0) == 1);
+  CHECK(mb_frame_pace_beats(-240.0, 120.0) == 1);
+  CHECK(mb_frame_pace_beats(240.0, NAN) == 1);
+  CHECK(mb_frame_pace_beats(240.0, -1.0) == 1);
+  CHECK(mb_frame_pace_beats(240.0, DBL_MIN) == 1000);
+}
+
 static void test_tick_wake_ms(void) {
   CHECK(mb_frame_pace_tick_wake_ms(NAN, 3) == 0.0);
   CHECK(mb_frame_pace_tick_wake_ms(INFINITY, 3) == 0.0);
@@ -172,6 +196,7 @@ static void test_clamp_wait_ms(void) {
 
 int main(void) {
   test_every_edges();
+  test_beats();
   test_tick_wake_ms();
   test_grid_target_edges_and_normalization();
   simulate_windows_20_frames(60.0, 1, 20.0);

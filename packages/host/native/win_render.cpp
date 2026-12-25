@@ -27,6 +27,7 @@
 #include "win_chain_wait.h"
 #include "win_panel_clip.h"
 #include "win_render.h"
+#include "frame_pace.h"
 #include "frame_snap_ids.h"
 #include "win_flight.h"
 #ifdef MB_NO_MOONBIT_H
@@ -3994,12 +3995,12 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   return 1;
 }
 
-// How many of the compositor's beats a frame takes: one, or as many as keep the window to MB_FRAMES_MOST frames a
-// second where the display shows twice that or more (240 Hz: two, 120 frames a second; 360: three; 144 and 165: one,
-// each of theirs, not half of them). No more than 120 by default, as the other hosts' displays show at most (the
-// user, 2026-11-13: 「给still fail/screenreplay默认最高120就行」): what a frame costs is paid for each, and past 120 it
-// is not seen (ScreenReplay's viewer playing: 24% of a core at 240). INVAR_FRAMES_MOST says another most (0: the
-// display's every frame). Asked of the compositor again each second, a display's rate being the user's to change.
+// How many of the compositor's beats a frame takes: one, the display's every frame, as on the other hosts. Where the app
+// wants no more than so many a second (INVAR_FRAMES_MOST, of the environment or of its INVAR_ENV resource), as many as
+// keep the window to them (mb_frame_pace_beats): what a frame costs is paid for each, so an app that shows nothing more
+// past a rate says that rate (ScreenReplay's viewer playing took 24% of a core at 240 a second; 120 is enough for it and
+// for StillFail: the user, 2026-11-13). Asked of the compositor again each second, a display's rate being the user's to
+// change.
 int mb_frame_beats(void) {
   if (!dcomp) return 1;
   static int beats = 1;
@@ -4010,17 +4011,14 @@ int mb_frame_beats(void) {
   static int most = -1;
   if (most < 0) {
     const wchar_t *said = mb_win_env(L"INVAR_FRAMES_MOST");
-    most = said && *said ? _wtoi(said) : 120;
-    if (most < 0) most = 120;
+    most = said && *said ? _wtoi(said) : 0;
+    if (most < 0) most = 0;
   }
   beats = 1;
   DWM_TIMING_INFO ti = {};
   ti.cbSize = sizeof ti;
   if (most > 0 && SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.rateRefresh.uiDenominator) {
-    // (a display's 239.76 is 240)
-    double hz = (double)ti.rateRefresh.uiNumerator / (double)ti.rateRefresh.uiDenominator;
-    int k = (int)((hz + 1.0) / (double)most);
-    if (k > 1) beats = k;
+    beats = mb_frame_pace_beats((double)ti.rateRefresh.uiNumerator / (double)ti.rateRefresh.uiDenominator, most);
   }
   return beats;
 }
