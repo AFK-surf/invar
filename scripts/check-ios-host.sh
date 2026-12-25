@@ -660,15 +660,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/apple_webview_test.m packages/host/native/apple_webview.m \
       -framework Cocoa -framework WebKit -framework QuartzCore -framework ImageIO -o "$OUT_DIR/apple_webview_test"
-    # (its parts wait for pages: two at a time, in no slot, to bound peak WebKit memory)
+    # (its parts wait for pages: run sequentially, in no slot, to bound peak WebKit memory)
     webview_parts() { local p rc=0; for p in "$@"; do run_waiting "$OUT_DIR/apple_webview_test" --part "$p" || rc=1; done; return "$rc"; }
-    webview_parts 1 5 4 > "$SLOT_DIR/apple-webview-1.log" 2>&1 &
-    w1=$!
-    rc=0
-    webview_parts 2 6 3 || rc=1
-    wait "$w1" || rc=1
-    cat "$SLOT_DIR/apple-webview-1.log"
-    exit "$rc"
+    webview_parts 2 1 6 5 4 3
   ) > "$TEST_LOG_DIR/apple-webview.log" 2>&1 &
   PID_APPLE_WEBVIEW=$!
 

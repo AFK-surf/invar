@@ -35,7 +35,7 @@ static iv_web_result last_result;
 // ---- the server ----
 
 static int server_port;
-static _Atomic int hits_file, hits_hold;
+static _Atomic int hits_file, hits_hold, release_hold;
 static void answer(int fd, const char *head, const char *body) {
   char h[1024];
   int n = snprintf(h, sizeof h, "HTTP/1.1 %s\r\nContent-Length: %lu\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
@@ -59,7 +59,7 @@ static void *serve_one(void *arg) {
   if (a) sscanf(a + 14, "%511[^\r]", agent);
   if (!strncmp(path, "/hold", 5)) {
     hits_hold++;
-    sleep(30);
+    for (int i = 0; i < 1500 && !release_hold; i++) usleep(20000);
   } else if (!strncmp(path, "/to", 3)) {
     snprintf(body, sizeof body, "302 Found\r\nLocation: /page%s", path + 3);
     answer(fd, body, "");
@@ -616,39 +616,57 @@ static void check_load(void) {
 
 static void check_first(void) {
   iv_web_store s = store_new("first", 0);
-  // hidden: made, loaded, told of all the same
-  Rec a = {0}, b = {0}, c = {0}, d = {0}, e = {0}, f = {0}, g = {0}, h = {0};
+  // Batch 1: hidden, cancelled first page, refused connection (<= 3 concurrent WebContent processes).
+  Rec a = {0}, b = {0}, c = {0};
   OK(make(&a, root(), s, at("/hidden"), ^(iv_web_options *o) { o->visible = 0; }));
-  // a first page cancelled, one refused, one stopped, one a download, none at all; an own agent; no window at all
   b.cancel = 1;
   OK(make(&b, root(), s, at("/b"), nil));
   OK(make(&c, root(), s, "http://127.0.0.1:47/", nil));
-  OK(make(&d, root(), s, at("/hold"), nil));
+  CHECK(UNTIL(a.opened && b.opened && c.opened, 20));
+  CHECK(!a.opened_error && LOADED(&a, "/hidden") && !strcmp([eval(&a, @"document.visibilityState") UTF8String], "hidden"));
+  CHECK(b.opened_error == IV_WEB_ERROR_LOAD && !b.s.error);
+  CHECK(c.opened_error == IV_WEB_ERROR_LOAD && UNTIL(c.s.error == IV_WEB_ERROR_LOAD, 5));
+  rest(0.3);
+  Rec *batch1[] = {&a, &b, &c};
+  for (int i = 0; i < 3; i++) {
+    CHECK(batch1[i]->opened == 1);
+    destroy(batch1[i]);
+  }
+  // Batch 2: download, empty initial URL with own user-agent, no window at all.
+  Rec e = {0}, f = {0}, g = {0};
   OK(make(&e, root(), s, at("/file"), nil));
   OK(make(&f, root(), s, "", ^(iv_web_options *o) { o->user_agent = T("Own/1"); }));
   NSView *alone = [[TParent alloc] initWithFrame:NSMakeRect(0, 0, 500, 500)];
   OK(make(&g, alone, s, at("/alone"), nil));
-  // a first page gone over by another before it came: opened with that one
-  OK(make(&h, root(), s, at("/hold"), nil));
-  CHECK(UNTIL(hits_hold >= 2, 10));
-  OK(iv_web_stop(d.view));
-  OK(iv_web_load(h.view, T(at("/over"))));
-  CHECK(UNTIL(a.opened && b.opened && c.opened && d.opened && e.opened && f.opened && g.opened && h.opened, 20));
-  CHECK(!a.opened_error && LOADED(&a, "/hidden") && !strcmp([eval(&a, @"document.visibilityState") UTF8String], "hidden"));
-  CHECK(b.opened_error == IV_WEB_ERROR_LOAD && !b.s.error);
-  CHECK(c.opened_error == IV_WEB_ERROR_LOAD && UNTIL(c.s.error == IV_WEB_ERROR_LOAD, 5));
-  CHECK(d.opened_error == IV_WEB_ERROR_LOAD);
+  CHECK(UNTIL(e.opened && f.opened && g.opened, 20));
   CHECK(e.opened_error == IV_WEB_ERROR_LOAD);
   CHECK(!f.opened_error && UNTIL(!strcmp(f.url, "about:blank"), 5));
   OK(iv_web_load(f.view, T(at("/agent"))));
   CHECK(LOADED(&f, "/agent") && [eval(&f, @"document.body.dataset.agent") isEqual:@"Own/1"]);
   CHECK(!g.opened_error && LOADED(&g, "/alone"));
+  rest(0.3);
+  Rec *batch2[] = {&e, &f, &g};
+  for (int i = 0; i < 3; i++) {
+    CHECK(batch2[i]->opened == 1);
+    destroy(batch2[i]);
+  }
+  // Batch 3: one stopped, one gone over by another before it came.
+  release_hold = 0;
+  Rec d = {0}, h = {0};
+  OK(make(&d, root(), s, at("/hold"), nil));
+  OK(make(&h, root(), s, at("/hold"), nil));
+  CHECK(UNTIL(hits_hold >= 2, 10));
+  OK(iv_web_stop(d.view));
+  OK(iv_web_load(h.view, T(at("/over"))));
+  CHECK(UNTIL(d.opened && h.opened, 20));
+  release_hold = 1;
+  CHECK(d.opened_error == IV_WEB_ERROR_LOAD);
   CHECK(!h.opened_error && LOADED(&h, "/over"));
   rest(0.3);
-  Rec *all[] = {&a, &b, &c, &d, &e, &f, &g, &h};
-  for (int i = 0; i < 8; i++) {
-    CHECK(all[i]->opened == 1);
-    destroy(all[i]);
+  Rec *batch3[] = {&d, &h};
+  for (int i = 0; i < 2; i++) {
+    CHECK(batch3[i]->opened == 1);
+    destroy(batch3[i]);
   }
   // a file's page, with the one beside it; a data: page
   NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
