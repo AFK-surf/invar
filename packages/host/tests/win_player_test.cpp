@@ -170,7 +170,23 @@ static void release_view_visuals(View *v) {
 static void win_player_test_tick(View *, HRESULT, LONGLONG, bool, bool);
 static HRESULT win_player_test_before_present(View *, ID3D11Texture2D *);
 static void win_player_test_presented(View *);
+// One engine or swap chain call of a view's tick: 100 ms or more is logged with its name and where the view's play stood.
+struct WinPlayerTestCall {
+  View *v;
+  const char *name;
+  ULONGLONG t0;
+  WinPlayerTestCall(View *view, const char *what) : v(view), name(what), t0(GetTickCount64()) {}
+  ~WinPlayerTestCall();
+};
 #include "win_player.h"
+
+WinPlayerTestCall::~WinPlayerTestCall() {
+  ULONGLONG took = GetTickCount64() - t0;
+  if (took < 100) return;
+  WinPlayer *p = v->player;
+  vlog("player call %s took %llu ms (view %d, shown %.3f of %.3f sec, ended=%d)", name, (unsigned long long)took, v->vid,
+       p ? p->presented_pts / 10000000.0 : -1.0, v->dur / 1000.0, (int)v->ended);
+}
 
 static void win_player_test_tick(View *v, HRESULT hr, LONGLONG pts, bool force, bool drain) {
   ++v->probe.ticks;
