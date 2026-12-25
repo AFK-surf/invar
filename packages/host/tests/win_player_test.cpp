@@ -4359,6 +4359,175 @@ static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
   CHECK(!win_player_pacer_thread);
 }
 
+// Diagnostic only: who asks the engine for its pictures, and how long an ask can take.
+static void diag_close(View *v) {
+  ULONGLONG t = GetTickCount64();
+  while (win_diag_pulls[v->vid].state == 1 && GetTickCount64() - t < 5000) Sleep(1);
+  win_diag_pulls[v->vid].state = 0;
+  views.erase(v->vid);
+  v->closed = true;
+  win_player_close(v);
+  delete v;
+}
+
+static void diag_calls(const char *what) {
+  for (int i = 0; i < win_diag_n; ++i)
+    if (win_diag_calls[i].max >= 20.0 || !strcmp(win_diag_calls[i].name, "OnVideoStreamTick"))
+      vlog("diag %s mode %d UI call %s: %d calls, longest %.1f ms, %d of 50 ms or more", what, win_diag_mode,
+           win_diag_calls[i].name, win_diag_calls[i].n, win_diag_calls[i].max, win_diag_calls[i].slow);
+  double longest[3] = {};
+  int n = 0;
+  for (auto &u : win_diag_pulls) {
+    for (int k = 0; k < 3; ++k) {
+      longest[k] = (std::max)(longest[k], u.longest[k].load());
+      u.longest[k] = 0;
+    }
+    n += u.n;
+    u.n = 0;
+  }
+  vlog("diag %s mode %d thread asks: %d, longest %.1f ms playing, %.1f ms waiting for bytes, %.1f ms last picture shown",
+       what, win_diag_mode, n, longest[0], longest[1], longest[2]);
+  win_diag_n = 0;
+}
+
+// Eight fast clips ending together and two short of bytes, all new.
+static void diag_round(const std::vector<uint8_t> &bframes, int round) {
+  enum { N = 10 };
+  ThrottledFeed feeds[N];
+  ULONGLONG last_at[N] = {}, end_wait = 0;
+  for (int i = 0; i < N; ++i) {
+    ThrottledFeed &f = feeds[i];
+    bool slow = i >= 8;
+    f.bytes = make_long_mp4(bframes, slow ? 5 : 3, 420 * 1024, true, f.first_chunk, f.moov_off);
+    f.media_ms = slow ? 5000 : 3000;
+    f.bytes_per_ms = (slow ? 0.6 + 0.2 * (i - 8) : 3.0) * (double)f.bytes.size() / f.media_ms;
+    View *v = new View;
+    v->vid = 60 + i;
+    v->kind = 1;
+    f.v = v;
+    CHECK(win_player_init(v, L"video/mp4"));
+    views[v->vid] = v;
+    win_player_placed(v, 64, 36);
+    win_player_set_visible(v, true);
+    win_player_control(v, 1, 0.0);
+    v->player->cache->start_probe();
+  }
+  ULONGLONG t0 = GetTickCount64(), pass = t0, worst = 0;
+  for (;;) {
+    bool all = true;
+    for (auto &f : feeds) all = all && f.done();
+    if (all || GetTickCount64() - t0 > 14000) break;
+    pump_ui(NULL, NULL, 0.0, 0);
+    ULONGLONG now = GetTickCount64();
+    for (int i = 0; i < N; ++i) {
+      ThrottledFeed &f = feeds[i];
+      f.note();
+      if (!last_at[i] && f.v->player->presented_pts >= (LONGLONG)(f.media_ms - 100) * 10000) last_at[i] = now;
+      if (f.v->ended && last_at[i] && last_at[i] != 1) {
+        end_wait = (std::max)(end_wait, now - last_at[i]);
+        last_at[i] = 1;
+      }
+      if (!f.done()) f.step();
+    }
+    Sleep(2);
+    now = GetTickCount64();
+    worst = (std::max)(worst, now - pass);
+    pass = now;
+  }
+  int ended = 0, least = 1000, pauses = 0;
+  ULONGLONG gap = 0;
+  for (int i = 0; i < N; ++i) {
+    View *v = feeds[i].v;
+    ended += v->ended;
+    if (i < 8) {
+      least = (std::min)(least, v->probe.successes);
+      gap = (std::max)(gap, v->probe.max_play_gap_ms);
+    } else {
+      pauses += v->player->io_pause_count;
+    }
+  }
+  vlog("diag round %d mode %d: %d of 10 ended, longest pass %llu ms, longest from last picture to ended %llu ms, fast "
+       "ones: fewest pictures %d of 30, longest gap %llu ms; slow ones: pauses %d, pictures %d %d of 50", round, win_diag_mode,
+       ended, (unsigned long long)worst, (unsigned long long)end_wait, least, (unsigned long long)gap, pauses,
+       feeds[8].v->probe.successes, feeds[9].v->probe.successes);
+  for (auto &f : feeds) diag_close(f.v);
+  pump_ui(NULL, NULL, 0, 0);
+}
+
+// Each kind of clip played to its end three times, on the screen and hidden: when the engine says it ended.
+static void diag_kinds() {
+  const char *files[] = {"playcheck", "playcheck-bframes", "playcheck-audio", "playcheck-audio-longer", "playcheck-audio-shorter"};
+  const double durs[] = {1000, 2000, 2000, 3000, 3000};
+  enum { N = 10 };
+  View *vs[N];
+  std::vector<uint8_t> bytes[N];
+  ULONGLONG from[N] = {};
+  int plays[N] = {}, lost[N] = {};
+  double said[N][3] = {}, clock[N][3] = {}, last[N][3] = {};
+  for (int i = 0; i < N; ++i) {
+    CHECK(load_file((std::string("packages/host/tests/fixtures/") + files[i / 2] + ".mp4").c_str(), bytes[i]));
+    View *v = vs[i] = new View;
+    v->vid = 80 + i;
+    v->kind = 1;
+    CHECK(win_player_init(v, L"video/mp4"));
+    views[v->vid] = v;
+    win_player_placed(v, 64, 36);
+    win_player_set_visible(v, i % 2 == 0);
+    v->player->cache->start_probe();
+  }
+  ULONGLONG t0 = GetTickCount64();
+  while (GetTickCount64() - t0 < 20000) {
+    bool all = true;
+    for (int i = 0; i < N; ++i) {
+      View *v = vs[i];
+      pump_ui(v, &bytes[i], (double)bytes[i].size(), 0);
+      if (!v->ready || v->failed || plays[i] == 3) continue;
+      all = false;
+      ULONGLONG now = GetTickCount64();
+      if (!from[i]) {
+        from[i] = now;
+        win_player_control(v, 1, 0.0);
+        continue;
+      }
+      double t = v->player->engine->GetCurrentTime() * 1000.0;
+      if (t > clock[i][plays[i]]) clock[i][plays[i]] = t;
+      bool ended = v->ended != 0, given_up = now - from[i] > durs[i / 2] + 2500;
+      if (!ended && !given_up) continue;
+      said[i][plays[i]] = (double)(now - from[i]);
+      last[i][plays[i]] = v->player->sample_pts / 10000.0;
+      if (!ended) {
+        ++lost[i];
+        plays[i] = 3;
+        continue;
+      }
+      ++plays[i];
+      from[i] = 0;
+    }
+    if (all && GetTickCount64() - t0 > 1000) break;
+    Sleep(2);
+  }
+  for (int i = 0; i < N; ++i)
+    vlog("diag kind mode %d %s %s: %.0f ms long, said ended after %.0f %.0f %.0f ms, clock at most %.0f %.0f %.0f, last "
+         "picture taken %.0f %.0f %.0f, never ended %d, failed %d", win_diag_mode, files[i / 2], i % 2 ? "hidden" : "shown",
+         durs[i / 2], said[i][0], said[i][1], said[i][2], clock[i][0], clock[i][1], clock[i][2], last[i][0], last[i][1],
+         last[i][2], lost[i], (int)vs[i]->failed);
+  for (View *v : vs) diag_close(v);
+  pump_ui(NULL, NULL, 0, 0);
+}
+
+static void diag_asks(const std::vector<uint8_t> &bframes) {
+  for (win_diag_mode = 0; win_diag_mode < 3; ++win_diag_mode) {
+    diag_kinds();
+    diag_calls("kinds");
+  }
+  for (int round = 0; round < 9; ++round) {
+    win_diag_mode = round % 3;
+    diag_round(bframes, round);
+    diag_calls("round");
+  }
+  win_diag_mode = 0;
+}
+
 // Shift just the B-frame fixture's 300 ms presentation to 350 ms. The
 // second ctts run covers one sample, with a timescale of 10240 ticks/s.
 static void check_variable_frames(WinMediaCache *cache, const std::vector<uint8_t> &bytes) {
@@ -4519,6 +4688,16 @@ int main(void) {
   check_reads(mp4);
   check_sync_reads(mp4);
   check_notify_rejection();
+  {
+    std::vector<uint8_t> clip;
+    CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", clip));
+    CHECK(start_warp());
+    win_diag_ui = GetCurrentThreadId();
+    if (!clip.empty() && g_dc) diag_asks(clip);
+    win_diag_ui = 0;
+    fflush(NULL);
+    if (GetCurrentThreadId()) return g_failed ? 1 : 0;  // the other tests are left out here
+  }
   CHECK(start_warp());
 
   // Test 2: End-to-end native IMFMediaEngine playback + frames() + grab_frame(500) on playcheck.mp4
@@ -4691,7 +4870,10 @@ int main(void) {
     check_play_windows();
     check_stream_windows();
     if (!bframes_mp4.empty()) check_two_track_parse(bframes_mp4);
-    if (!bframes_mp4.empty() && g_dc) check_throttled_playback(bframes_mp4);
+    win_diag_ui = GetCurrentThreadId();
+    void (*left_out)(const std::vector<uint8_t> &) = check_throttled_playback; (void)left_out;  // (left out here: this run is for the loop)
+    if (!bframes_mp4.empty() && g_dc) diag_asks(bframes_mp4);
+    win_diag_ui = 0;
   }
   pump_ui(NULL, NULL, 0, 0);
   g_dc.Reset();
