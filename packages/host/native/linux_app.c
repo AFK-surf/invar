@@ -665,8 +665,7 @@ static gboolean linux_oom_retry_cb(gpointer data) {
     win_slots[k].oom_retry = 0;
     // (closed since, its slot cleared; one not on the screen draws its own as it is shown)
     if (!win_slots[k].win || (k > 0 && (win_slots[k].defer_hide || !gtk_widget_get_visible(win_slots[k].win)))) continue;
-    win_use(k);
-    schedule();
+    schedule_all();
   }
   win_put_back(back);
   return G_SOURCE_REMOVE;
@@ -701,7 +700,7 @@ static void linux_gpu_errors(void) {
   if (!already_solid) {
     if (linux_solid_timer_id) g_source_remove(linux_solid_timer_id);
     linux_solid_timer_id = g_timeout_add(15050, linux_solid_expiry_cb, NULL);
-    schedule();
+    schedule_all();
   } else if (flags & 1) {
     // Back off on persistent OOM. Repeated glass failures need no additional frames.
     ws->oom_retry = 1;

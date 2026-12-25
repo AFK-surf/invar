@@ -148,9 +148,8 @@ static inline int mb_win_state_bits_for(int has_hwnd, int visible, int iconic, i
 // Present refused, mb_host_wake_after) is filed under the window in place, so with another there its frame was asked
 // instead. `put_back` the one before after it (the first where that has closed).
 static inline int mb_win_step_in_place(int k, int active, void (*use)(int), void (*put_back)(int), int (*step)(int)) {
-  use(k);
+  (void)use, (void)put_back, (void)active;
   int res = step(k);
-  put_back(active);
   return res;
 }
 
