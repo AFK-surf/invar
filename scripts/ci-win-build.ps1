@@ -299,6 +299,8 @@ function Start-BuildItem($entry) {
   $started = $stepSw.Elapsed.TotalSeconds
   $p = Start-Process -FilePath $exe -ArgumentList $t.Args -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
   $null = $p.Handle # keep the handle so ExitCode and TotalProcessorTime stay readable after exit
+  # Tests with time limits run beside the compilers: they get the processor first.
+  if ($OverlapTests -and $Suite -eq 'host') { try { $p.PriorityClass = 'BelowNormal' } catch {} }
   return [PSCustomObject]@{ Kind = 'build'; Entry = $entry; Name = $t.Name; Proc = $p; Out = $outLog; Err = $errLog; Sw = $sw; Started = $started; Ended = 0.0 }
 }
 $running = [System.Collections.Generic.List[object]]::new()
@@ -352,21 +354,16 @@ if ($OverlapTests) {
   $dirtyNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
   foreach ($d in $dirty) { [void]$dirtyNames.Add($d.Target.Name) }
   $maxChildEst = @{}
-  # An AfterBuilds test waits for every build, so each build stands before the longest of them: with a slot free,
-  # a build goes before a test that could run beside it later.
-  $gateEst = 0.0
   foreach ($spec in $suiteRun.Specs) {
     if (-not $spec.ContainsKey('Deps') -or $spec.Deps.Count -eq 0) {
       throw "${jobName}: test spec '$($spec.Name)' has no Deps metadata"
     }
-    $afterBuilds = $spec.ContainsKey('AfterBuilds') -and $spec.AfterBuilds
     $est = if ($spec.ContainsKey('EstSec')) { [double]$spec.EstSec } else { 0.5 }
-    if ($afterBuilds) { $gateEst = [Math]::Max($gateEst, $est) }
     foreach ($dep in $spec.Deps) {
       if (-not $targetNames.Contains($dep)) {
         throw "${jobName}: test spec '$($spec.Name)' depends on unknown build target '$dep'"
       }
-      if (-not $afterBuilds -and (-not $maxChildEst.ContainsKey($dep) -or $est -gt $maxChildEst[$dep])) {
+      if (-not $maxChildEst.ContainsKey($dep) -or $est -gt $maxChildEst[$dep]) {
         $maxChildEst[$dep] = $est
       }
     }
@@ -378,12 +375,11 @@ if ($OverlapTests) {
     $name = $d.Target.Name
     $base = if ($estBuildSec.ContainsKey($name)) { [double]$estBuildSec[$name] } else { 2.0 }
     $child = if ($maxChildEst.ContainsKey($name)) { [double]$maxChildEst[$name] } else { 0.0 }
-    $buildWeights[$name] = $base + [Math]::Max($child, $gateEst)
+    $buildWeights[$name] = $base + $child
     $pendingBuilds.Add($d)
   }
   foreach ($spec in $suiteRun.Specs) { $pendingTests.Add($spec) }
-  $afterBuildsCount = @($pendingTests | Where-Object { $_.ContainsKey('AfterBuilds') -and $_.AfterBuilds }).Count
-  Write-Host "${jobName}: overlapping $($pendingBuilds.Count) build(s) and $($pendingTests.Count) test(s) ($($readyTargets.Count) target(s) cached, $afterBuildsCount after builds, maxProcs=$maxProcs)"
+  Write-Host "${jobName}: overlapping $($pendingBuilds.Count) build(s) and $($pendingTests.Count) test(s) ($($readyTargets.Count) target(s) cached, maxProcs=$maxProcs)"
 }
 # --- Runner load while the builds run, and the tests started here ---------------------------------------------
 # Every 3 s: the processor queue length, and the processes whose CPU time grew most since the previous sample.
@@ -498,9 +494,13 @@ if ($OverlapTests) {
       }
     }
     $desktopBusy = @($running | Where-Object { $_.Kind -eq 'test' -and $_.Desktop }).Count -gt 0
-    $buildsBusy = ($pendingBuilds.Count -gt 0) -or (@($running | Where-Object { $_.Kind -eq 'build' }).Count -gt 0)
+    # The Desktop tests run one at a time, so each of them weighs what is left of them all.
+    $desktopEst = 0.0
+    foreach ($spec in $pendingTests) {
+      if ($spec.ContainsKey('Desktop') -and $spec.Desktop) { $desktopEst += [double]$spec.EstSec }
+    }
     while ($true) {
-      $full = (Get-PlacesTaken $running $buildsBusy) -ge $maxProcs
+      $full = (Get-PlacesTaken $running) -ge $maxProcs
       $bestKind = $null
       $bestIdx = -1
       $bestWeight = -1.0
@@ -514,18 +514,16 @@ if ($OverlapTests) {
       }
       for ($ti = 0; $ti -lt $pendingTests.Count; $ti++) {
         $spec = $pendingTests[$ti]
-        if ($full -and (Test-TakesPlace $spec $buildsBusy)) { continue }
+        if ($full -and (Test-TakesPlace $spec)) { continue }
         $desk = $spec.ContainsKey('Desktop') -and $spec.Desktop
         if ($desk -and $desktopBusy) { continue }
         if (-not (Test-AfterOpen $spec $pendingTests $running $jobName)) { continue }
-        $afterBuilds = $spec.ContainsKey('AfterBuilds') -and $spec.AfterBuilds
-        if ($afterBuilds -and $buildsBusy) { continue }
         $depsReady = $true
         foreach ($dep in $spec.Deps) {
           if (-not $readyTargets.Contains($dep)) { $depsReady = $false; break }
         }
         if (-not $depsReady) { continue }
-        $w = if ($spec.ContainsKey('EstSec')) { [double]$spec.EstSec } else { 0.5 }
+        $w = if ($desk) { $desktopEst } elseif ($spec.ContainsKey('EstSec')) { [double]$spec.EstSec } else { 0.5 }
         if ($w -gt $bestWeight) {
           $bestKind = 'test'
           $bestIdx = $ti
