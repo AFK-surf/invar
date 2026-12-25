@@ -4777,7 +4777,7 @@ int main(void) {
     check_stream_windows();
     if (!bframes_mp4.empty()) check_two_track_parse(bframes_mp4);
     win_diag_ui = GetCurrentThreadId();
-    (void)check_throttled_playback;  // (left out here: this run is for the loop)
+    void (*left_out)(const std::vector<uint8_t> &) = check_throttled_playback; (void)left_out;  // (left out here: this run is for the loop)
     if (!bframes_mp4.empty() && g_dc) diag_looped_endings(bframes_mp4);
     win_diag_ui = 0;
   }
