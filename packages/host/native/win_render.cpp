@@ -3998,9 +3998,8 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
 // How many of the compositor's beats a frame takes: one, the display's every frame, as on the other hosts. Where the app
 // wants no more than so many a second (INVAR_FRAMES_MOST, of the environment or of its INVAR_ENV resource), as many as
 // keep the window to them (mb_frame_pace_beats): what a frame costs is paid for each, so an app that shows nothing more
-// past a rate says that rate (ScreenReplay's viewer playing took 24% of a core at 240 a second; 120 is enough for it and
-// for StillFail: the user, 2026-11-13). Asked of the compositor again each second, a display's rate being the user's to
-// change.
+// past a rate says that rate (a video viewer playing took 24% of a core at 240 a second, where 120 was enough). Asked of
+// the compositor again each second, a display's rate being the user's to change.
 int mb_frame_beats(void) {
   if (!dcomp) return 1;
   static int beats = 1;
