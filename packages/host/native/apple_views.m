@@ -2063,35 +2063,7 @@ void mb_host_view_close(int32_t vid) {
     resign_page_focus(v);
     set_page_ignores_mouse_move(v, YES);
 #endif
-    if (@available(macOS 12.0, iOS 15.0, *)) {
-      [v.web setAllMediaPlaybackSuspended:YES completionHandler:nil];
-    }
-    v.mediaSuspended = YES;
-    v.effectiveMuted = YES;
-    set_page_muted(v.web, YES);
-    [v dismissDialogs:NO];
-    eval_page_audio(v, @"close");
-    [v.web stopLoading];
-#if TARGET_OS_OSX
-    if (v.audioPlayingWatched) {
-      [v.web removeObserver:v forKeyPath:@"_isPlayingAudio" context:kBrowserAudio];
-      v.audioPlayingWatched = NO;
-    }
-    v.audioPlaying = NO;
-#endif
-    if (v.browserWatched) {
-      for (NSString *k in browser_watched()) [v.web removeObserver:v forKeyPath:k context:kBrowser];
-      v.browserWatched = NO;
-    }
-    // (a browser's, a site's and a page's: its delegate let go of, nothing asked of it once closed)
-    if (v.kind == 5 || v.kind == 3 || v.kind == 2) v.web.UIDelegate = nil;
-    v.web.navigationDelegate = nil;
-    [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"invar"];
-    [v.web loadHTMLString:@"" baseURL:nil];
-    for (MBSiteReq *q in v.reqs.allValues) q.gone = YES;
-    [v.reqs removeAllObjects];
-    v.offlineWait = nil;
-    [v denyPendingMediaNotify:NO];
+    close_web(v);
     vlog(@"view %d: closed", vid);
     // (the last browser of a partition dropped while it was open: its store on the device deleted once its web view
     // has let go of it, the turn after)

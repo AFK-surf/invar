@@ -426,6 +426,27 @@ static void apple_cookie_post_for_url_ok(int32_t req_id, NSArray *cookies) {
   });
 }
 
+// Every cookie `store` has. A persistent store nothing has used in this process yet answers "none" to getAllCookies: on
+// macOS 15 and 26, whatever its file has and however often it is asked (27 does not). It answers right once it was asked
+// something else, so it is asked that first: its cookie policy, or before macOS 14 its records of cookies.
+static void apple_cookies_all(WKWebsiteDataStore *store, void (^then)(NSArray<NSHTTPCookie *> *cookies)) {
+  dispatch_block_t all = ^{ [store.httpCookieStore getAllCookies:then]; };
+  if (!store.isPersistent) {
+    all();
+  } else if (@available(macOS 14.0, iOS 17.0, *)) {
+    [store.httpCookieStore getCookiePolicy:^(WKCookiePolicy policy) {
+      (void)policy;
+      all();
+    }];
+  } else {
+    [store fetchDataRecordsOfTypes:[NSSet setWithObject:WKWebsiteDataTypeCookies]
+                 completionHandler:^(NSArray<WKWebsiteDataRecord *> *records) {
+                   (void)records;
+                   all();
+                 }];
+  }
+}
+
 static void apple_cookie_read_store_async(NSString *partition, BOOL want_persistent, NSUInteger drop_gen,
                                           dispatch_block_t done, void (^on_store)(WKWebsiteDataStore *),
                                           dispatch_block_t on_empty, void (^on_err)(NSString *)) {
@@ -494,7 +515,7 @@ int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent)
     apple_cookie_read_store_async(
         partition, want_persistent, drop_gen, done,
         ^(WKWebsiteDataStore *store) {
-          [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+          apple_cookies_all(store, ^(NSArray<NSHTTPCookie *> *cookies) {
             dispatch_async(dispatch_get_main_queue(), ^{
               if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
                 apple_cookie_post_get_err(req_id, @"partition dropped");
@@ -528,7 +549,7 @@ int32_t mb_host_browser_get_cookies(moonbit_string_t part_s, int32_t persistent)
               });
               done();
             });
-          }];
+          });
         },
         ^{
           apple_cookie_post_json(@{
@@ -560,7 +581,7 @@ int32_t mb_host_browser_get_cookies_for_url(moonbit_string_t part_s, int32_t per
     apple_cookie_read_store_async(
         partition, want_persistent, drop_gen, done,
         ^(WKWebsiteDataStore *store) {
-          [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+          apple_cookies_all(store, ^(NSArray<NSHTTPCookie *> *cookies) {
             dispatch_async(dispatch_get_main_queue(), ^{
               if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
                 apple_cookie_post_for_url_err(req_id, @"partition dropped");
@@ -595,7 +616,7 @@ int32_t mb_host_browser_get_cookies_for_url(moonbit_string_t part_s, int32_t per
               apple_cookie_post_for_url_ok(req_id, out);
               done();
             });
-          }];
+          });
         },
         ^{ apple_cookie_post_for_url_ok(req_id, @[]); },
         ^(NSString *err) { apple_cookie_post_for_url_err(req_id, err); });
@@ -611,6 +632,51 @@ static void apple_cookie_post_delete_result(int32_t req_id, NSString *err, NSArr
       @"error" : err ?: @"",
       @"items" : err ? @[] : items,
     }
+  });
+}
+
+// Delete cookies matching `keys` (apple_cookie_slot_key) from `store`, reading back after to report what was asked and
+// what is still there. `stop` returning YES cancels without calling `then`.
+static void apple_cookies_delete(WKWebsiteDataStore *store, NSArray<NSString *> *keys, BOOL (^stop)(void),
+                                 void (^then)(NSSet<NSString *> *asked, NSSet<NSString *> *still_there)) {
+  WKHTTPCookieStore *cs = store.httpCookieStore;
+  NSSet<NSString *> *wanted = [NSSet setWithArray:keys];
+  apple_cookies_all(store, ^(NSArray<NSHTTPCookie *> *cookies) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (stop && stop()) return;
+      // (each as the store has it: a cookie made anew of its name, domain and path may lack what tells it)
+      NSMutableArray<NSHTTPCookie *> *ask = [NSMutableArray array];
+      NSMutableSet<NSString *> *asked = [NSMutableSet set];
+      for (NSHTTPCookie *c in cookies) {
+        NSString *key = apple_cookie_key_of(c);
+        if ([wanted containsObject:key]) {
+          [ask addObject:c];
+          [asked addObject:key];
+        }
+      }
+      dispatch_block_t read_back = ^{
+        apple_cookies_all(store, ^(NSArray<NSHTTPCookie *> *left) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if (stop && stop()) return;
+            NSMutableSet<NSString *> *still_there = [NSMutableSet set];
+            for (NSHTTPCookie *c in left) {
+              NSString *key = apple_cookie_key_of(c);
+              if ([wanted containsObject:key]) [still_there addObject:key];
+            }
+            then(asked, still_there);
+          });
+        });
+      };
+      __block NSUInteger left = ask.count;
+      if (left == 0) read_back();
+      for (NSHTTPCookie *c in ask) {
+        [cs deleteCookie:c completionHandler:^{
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if (--left == 0) read_back();
+          });
+        }];
+      }
+    });
   });
 }
 
@@ -643,53 +709,59 @@ int32_t mb_host_browser_delete_cookies(moonbit_string_t part_s, int32_t persiste
     apple_cookie_read_store_async(
         partition, want_persistent, drop_gen, done,
         ^(WKWebsiteDataStore *store) {
-          WKHTTPCookieStore *cs = store.httpCookieStore;
-          // The store read again, once all it had of them were asked to go: what it has now is what is told.
-          dispatch_block_t read_back = ^{
-            [cs getAllCookies:^(NSArray<NSHTTPCookie *> *left) {
-              dispatch_async(dispatch_get_main_queue(), ^{
-                if (dropped()) return;
-                NSMutableSet<NSString *> *there = [NSMutableSet set];
-                for (NSHTTPCookie *c in left) [there addObject:apple_cookie_key_of(c)];
-                for (NSUInteger i = 0; i < items.count; i++) {
-                  if ([there containsObject:keys[i]]) items[i][@"status"] = @"still_there";
-                }
-                apple_cookie_post_delete_result(req_id, nil, items);
-                done();
-              });
-            }];
-          };
-          [cs getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-              if (dropped()) return;
-              // (each as the store has it: a cookie made anew of its name, domain and path may lack what tells it)
-              NSMutableArray<NSHTTPCookie *> *ask = [NSMutableArray array];
-              for (NSHTTPCookie *c in cookies) {
-                NSString *key = apple_cookie_key_of(c);
-                BOOL asked = NO;
-                for (NSUInteger i = 0; i < items.count; i++) {
-                  if (![keys[i] isEqualToString:key]) continue;
-                  items[i][@"status"] = @"deleted";
-                  asked = YES;
-                }
-                if (asked) [ask addObject:c];
-              }
-              __block NSUInteger left = ask.count;
-              if (left == 0) read_back();
-              for (NSHTTPCookie *c in ask) {
-                [cs deleteCookie:c completionHandler:^{
-                  dispatch_async(dispatch_get_main_queue(), ^{
-                    if (--left == 0) read_back();
-                  });
-                }];
-              }
-            });
-          }];
+          apple_cookies_delete(store, keys, dropped, ^(NSSet<NSString *> *asked, NSSet<NSString *> *still_there) {
+            for (NSUInteger i = 0; i < items.count; i++) {
+              if ([still_there containsObject:keys[i]]) items[i][@"status"] = @"still_there";
+              else if ([asked containsObject:keys[i]]) items[i][@"status"] = @"deleted";
+            }
+            apple_cookie_post_delete_result(req_id, nil, items);
+            done();
+          });
         },
         ^{ apple_cookie_post_delete_result(req_id, nil, items); },
         ^(NSString *err) { apple_cookie_post_delete_result(req_id, err ?: @"cookie store unavailable", nil); });
   });
   return req_id;
+}
+
+// `cookies` written in `store` (kept till then), then read back: WebKit calls back alike for one it kept and one it refused (over an HttpOnly
+// cookie by one that is not, a partition key it has no word for), so what the store has now is what is told. `then` is
+// given those not there as written, by their keys (apple_cookie_key_of), with why; nil where `stop` said so, once all
+// were written. Of one cookie written twice the later counts.
+static void apple_cookies_write(WKWebsiteDataStore *store, NSArray<NSHTTPCookie *> *cookies, BOOL (^stop)(void),
+                                void (^then)(NSDictionary<NSString *, NSString *> *unkept)) {
+  __block NSUInteger remaining = cookies.count;
+  for (NSHTTPCookie *ck in cookies) {
+    [store.httpCookieStore setCookie:ck completionHandler:^{
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (--remaining > 0) return;
+        if (stop && stop()) {
+          then(nil);
+          return;
+        }
+        apple_cookies_all(store, ^(NSArray<NSHTTPCookie *> *now) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if (stop && stop()) {
+              then(nil);
+              return;
+            }
+            NSMutableDictionary<NSString *, NSHTTPCookie *> *there = [NSMutableDictionary dictionary];
+            for (NSHTTPCookie *c in now) there[apple_cookie_key_of(c)] = c;
+            NSMutableDictionary<NSString *, NSHTTPCookie *> *last = [NSMutableDictionary dictionary];
+            for (NSHTTPCookie *c in cookies) last[apple_cookie_key_of(c)] = c;
+            NSMutableDictionary<NSString *, NSString *> *unkept = [NSMutableDictionary dictionary];
+            for (NSString *key in last) {
+              NSHTTPCookie *want = last[key], *has = there[key];
+              BOOL ended = want.expiresDate && want.expiresDate.timeIntervalSinceNow <= 0;
+              if (ended ? !has : has && [has.value isEqualToString:want.value]) continue;
+              unkept[key] = ended ? @"still there after it was written as expired" : @"not in the store as written";
+            }
+            then(unkept);
+          });
+        });
+      });
+    }];
+  }
 }
 
 int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persistent, int32_t skip_existing,
@@ -785,7 +857,6 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
       done();
       return;
     }
-    WKHTTPCookieStore *cs = store.httpCookieStore;
     void (^do_write)(NSSet<NSString *> *existing) = ^(NSSet<NSString *> *existing) {
       if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
         apple_cookie_post_set_result(req_id, NO, @"partition dropped", 0, 0, 0, @[]);
@@ -808,56 +879,31 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
         done();
         return;
       }
-      __block NSUInteger remaining = pending_ck.count;
-      __block int32_t written_cnt = 0, unkept = 0;
-      __block BOOL done_sent = NO;
-      for (NSUInteger j = 0; j < pending_ck.count; j++) {
-        NSHTTPCookie *ck = pending_ck[j];
-        [cs setCookie:ck completionHandler:^{
-          dispatch_async(dispatch_get_main_queue(), ^{
-            if (done_sent) return;
-            written_cnt++;
-            remaining--;
-            if (remaining == 0) {
-              done_sent = YES;
-              if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
-                apple_cookie_post_set_result(req_id, NO, @"partition dropped", 0, 0, 0, @[]);
-                done();
-                return;
-              }
-              // Read back: WebKit calls back alike for one it kept and one it refused (over an HttpOnly cookie by one that
-              // is not, a partition key it has no word for), so what the store has now is what is told. Of one cookie
-              // written twice the later counts.
-              [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *now) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                  NSMutableDictionary<NSString *, NSHTTPCookie *> *there = [NSMutableDictionary dictionary];
-                  for (NSHTTPCookie *c in now) there[apple_cookie_key_of(c)] = c;
-                  NSMutableDictionary<NSString *, NSHTTPCookie *> *last = [NSMutableDictionary dictionary];
-                  for (NSHTTPCookie *c in pending_ck) last[apple_cookie_key_of(c)] = c;
-                  for (NSUInteger k = 0; k < to_write_cookies.count; k++) {
-                    NSMutableDictionary *item = results[[to_write_idx[k] unsignedIntegerValue]];
-                    if (![item[@"status"] isEqual:@"written"]) continue;
-                    NSString *key = apple_cookie_key_of(to_write_cookies[k]);
-                    NSHTTPCookie *want = last[key], *has = there[key];
-                    BOOL ended = want.expiresDate && want.expiresDate.timeIntervalSinceNow <= 0;
-                    if (ended ? !has : has && [has.value isEqualToString:want.value]) continue;
-                    item[@"status"] = @"failed";
-                    item[@"error"] = ended ? @"still there after it was written as expired" : @"not in the store as written";
-                    written_cnt--;
-                    unkept++;
-                  }
-                  apple_cookie_post_set_result(req_id, YES, @"", written_cnt, skipped_cnt, initial_failed_cnt + unkept, results);
-                  done();
-                });
-              }];
-            }
-          });
-        }];
-      }
+      apple_cookies_write(store, pending_ck, ^BOOL {
+        return browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition));
+      }, ^(NSDictionary<NSString *, NSString *> *unkept) {
+        if (!unkept) {
+          apple_cookie_post_set_result(req_id, NO, @"partition dropped", 0, 0, 0, @[]);
+          done();
+          return;
+        }
+        int32_t written_cnt = (int32_t)pending_ck.count, unkept_cnt = 0;
+        for (NSUInteger k = 0; k < to_write_cookies.count; k++) {
+          NSMutableDictionary *item = results[[to_write_idx[k] unsignedIntegerValue]];
+          NSString *why = unkept[apple_cookie_key_of(to_write_cookies[k])];
+          if (!why || ![item[@"status"] isEqual:@"written"]) continue;
+          item[@"status"] = @"failed";
+          item[@"error"] = why;
+          written_cnt--;
+          unkept_cnt++;
+        }
+        apple_cookie_post_set_result(req_id, YES, @"", written_cnt, skipped_cnt, initial_failed_cnt + unkept_cnt, results);
+        done();
+      });
     };
 
     if (skip_existing != 0 && to_write_cookies.count > 0) {
-      [cs getAllCookies:^(NSArray<NSHTTPCookie *> *existing_cookies) {
+      apple_cookies_all(store, ^(NSArray<NSHTTPCookie *> *existing_cookies) {
         dispatch_async(dispatch_get_main_queue(), ^{
           if (browser_drop_gen_of(partition) != drop_gen || (want_persistent && browser_being_deleted(partition))) {
             apple_cookie_post_set_result(req_id, NO, @"partition dropped", 0, 0, 0, @[]);
@@ -870,7 +916,7 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
           }
           do_write(keys);
         });
-      }];
+      });
     } else {
       do_write(nil);
     }

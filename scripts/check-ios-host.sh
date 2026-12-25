@@ -627,6 +627,45 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   ) > "$TEST_LOG_DIR/mac-link-watchdog.log" 2>&1 &
   PID_MAC_LINK_WATCHDOG=$!
 
+  # The browser view behind a C header (iv_webview.h), built as a program that embeds it builds it, and tested with no
+  # canvas beside it. One program may hold the canvas's views too: the two objects share no name.
+  (
+    set -euo pipefail
+    build_one apple_webview.o "$OUT_DIR/apple_webview.o" \
+      cc -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Werror -O2 -mmacosx-version-min=13.0 -fobjc-arc \
+      -Ipackages/host/compat -Ipackages/host/native -c packages/host/native/apple_webview.m -o "$OUT_DIR/apple_webview.o"
+    build_one apple_views_mac.o "$OUT_DIR/apple_views_mac.o" \
+      cc -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+      -c packages/host/native/apple_views.m -o "$OUT_DIR/apple_views_mac.o"
+    # (those a linker would refuse twice: not the compiler's own, weak or private)
+    names() { nm -gUm "$1" 7<&- 8<&- | awk '/ external / && !/weak|private/ { print $NF }' 7<&- 8<&- | sort -u 7<&- 8<&-; }
+    names "$OUT_DIR/apple_webview.o" > "$SLOT_DIR/webview.names"
+    names "$OUT_DIR/apple_views_mac.o" > "$SLOT_DIR/views.names"
+    both="$(comm -12 "$SLOT_DIR/webview.names" "$SLOT_DIR/views.names" 7<&- 8<&-)"
+    if [ -n "$both" ] || ! grep -Fxq _iv_web_create "$SLOT_DIR/webview.names" 7<&- 8<&-; then
+      echo "ERROR: names in both apple_webview.m and apple_views.m (rename them at the top of apple_webview.m):" >&2
+      printf '%s\n' "$both" >&2
+      exit 1
+    fi
+    build_one apple_webview_test "$OUT_DIR/apple_webview_test" \
+      cc -Wall -Werror -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/apple_webview_test.m packages/host/native/apple_webview.m \
+      -framework Cocoa -framework WebKit -framework QuartzCore -framework ImageIO -o "$OUT_DIR/apple_webview_test"
+    # (its parts wait for pages: three at a time, in no slot)
+    webview_parts() { local p rc=0; for p in "$@"; do run_waiting "$OUT_DIR/apple_webview_test" --part "$p" || rc=1; done; return "$rc"; }
+    webview_parts 1 5 > "$SLOT_DIR/apple-webview-1.log" 2>&1 &
+    w1=$!
+    webview_parts 2 6 > "$SLOT_DIR/apple-webview-2.log" 2>&1 &
+    w2=$!
+    rc=0
+    webview_parts 3 4 || rc=1
+    wait "$w1" || rc=1
+    wait "$w2" || rc=1
+    cat "$SLOT_DIR/apple-webview-1.log" "$SLOT_DIR/apple-webview-2.log"
+    exit "$rc"
+  ) > "$TEST_LOG_DIR/apple-webview.log" 2>&1 &
+  PID_APPLE_WEBVIEW=$!
+
   (
     set -euo pipefail
     build_one mac_page_keys_test "$OUT_DIR/mac_page_keys_test" \
@@ -1014,6 +1053,7 @@ PY
   wait "$PID_MAC_GLASS_VIEW" || AN_FAIL=1
   wait "$PID_MAC_BEFORE_QUIT" || AN_FAIL=1
   wait "$PID_MAC_LINK_WATCHDOG" || AN_FAIL=1
+  wait "$PID_APPLE_WEBVIEW" || AN_FAIL=1
   wait "$PID_MAC_PAGE_KEYS" || AN_FAIL=1
   wait "$PID_MAC_BACKDROP_WARP" || AN_FAIL=1
   wait "$PID_APPLE_SHARE_PICK" || AN_FAIL=1
@@ -1028,7 +1068,7 @@ PY
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-color-gamut.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-retry.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
-    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-page-keys.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-glass-view.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
+    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/apple-webview.log" "$TEST_LOG_DIR/mac-page-keys.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-glass-view.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
   BUILD_LOGS=("$TEST_LOG_DIR"/*.log)
   if [ -d "$OUT_DIR/cc-logs" ]; then BUILD_LOGS+=("$OUT_DIR"/cc-logs/*.log); fi
   echo "==> Native targets: $(cat "${BUILD_LOGS[@]}" | grep -c '^  REBUILD ' || true) rebuilt," \
