@@ -34,6 +34,12 @@ test "bench: tree_mount_sidebar" {
   debug_assert(m.checksum != 0L, "tree_mount_sidebar checksum non-zero")
 }
 
+test "bench: doc_typing" {
+  for kind in [DocTyping::DocTypingSets, DocTyping::DocTypingRuns] {
+    debug_assert(bench_doc_typing("doc_typing", kind, warmup=0, iters=1).checksum != 0L, "doc_typing checksum non-zero")
+  }
+}
+
 test "bench: tester_frames_checked" {
   let m = bench_tester_frames_checked(warmup=0, iters=1)
   debug_assert(m.checksum != 0L, "tester_frames_checked checksum non-zero")

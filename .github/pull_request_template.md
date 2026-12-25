@@ -1,1 +1,1 @@
-<!-- Before merging: a `Ready for main:` comment, then the maintainer's `Maintainer: ok to merge <head>` (AGENTS.md 1.7). -->
+<!-- Before merging: a comment whose first line is `Ready for main: <full head SHA>`, then the maintainer's `Maintainer: ok to merge <head>` (AGENTS.md 1.7). -->

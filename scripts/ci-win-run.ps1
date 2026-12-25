@@ -243,12 +243,20 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
     # the others started meanwhile wait as long, each against a time limit of its own. So one part starts it, its first
     # cookie written under a limit made for that; the others start once it is, their browsers up in a few seconds. That
     # came 9-20 s after the part started; 25 s leaves the parts still to start their time within the job's 3 minutes.
+    # What a browser keeps it writes through to the disk, each cookie and each profile made, and a part makes some twenty:
+    # on the runner's system disk the parts stood in line for that (its queue 20 long, the processors idle). They keep it
+    # on the disk of the runner's own temporary folder, which nothing else writes to by then.
+    $webEnv = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }
+    if ($env:RUNNER_TEMP) {
+      foreach ($name in 'TMP', 'TEMP', 'INVAR_TEST_LOCAL_DIR') { $webEnv[$name] = $env:RUNNER_TEMP }
+    }
     $firstCookie = @{ Name = 'win_views_cookie_test'; Line = 'win_views_cookie_test: first cookie written'; MaxSec = 25.0 }
     $cookieLive = '^win_views_cookie_test: (test_|first cookie written)|^view \d+: (open browser|web view made|first page asked for|page loaded|browser page failed)'
     $specs = @(
-      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll', 'invar_live_launch'); EstSec = 45.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=1'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Live = $cookieLive }
-      @{ Name = 'win_views_cookie_test_2'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 46.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=2'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Live = $cookieLive; After = $firstCookie.Clone() }
-      @{ Name = 'win_views_cookie_test_keys'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 21.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=3'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Desktop = $true; Live = $cookieLive; After = $firstCookie.Clone() }
+      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll', 'invar_live_launch'); EstSec = 45.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=1'); Env = $webEnv; Live = $cookieLive }
+      @{ Name = 'win_views_cookie_test_2'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 46.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=2'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
+      @{ Name = 'win_views_cookie_test_kept'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 45.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=4'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
+      @{ Name = 'win_views_cookie_test_keys'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 21.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=3'); Env = $webEnv; Desktop = $true; Live = $cookieLive; After = $firstCookie.Clone() }
       @{ Name = 'win_player_test'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 65.0; AfterBuilds = $true; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' }
       @{ Name = 'win_text_test'; Deps = @('win_text_test'); EstSec = 14.3; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'iv_win_text_remote_test'; Deps = @('iv_win_text_remote_test'); EstSec = 0.5; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
@@ -275,6 +283,7 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
       @{ Name = 'win_altgr_test'; Deps = @('small_tests_b'); EstSec = 2.0; Exe = "$binDir\small_tests_b.exe"; Args = @('win_altgr_test'); Env = @{}; Desktop = $true }
       @{ Name = 'win_cf_html_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('win_cf_html_test'); Env = @{} }
       @{ Name = 'wake_slots_test'; Deps = @('small_tests_b'); EstSec = 0.2; Exe = "$binDir\small_tests_b.exe"; Args = @('wake_slots_test'); Env = @{} }
+      @{ Name = 'embed_prepare_test'; Deps = @('small_tests_b'); EstSec = 0.1; Exe = "$binDir\small_tests_b.exe"; Args = @('embed_prepare_test'); Env = @{} }
       @{ Name = 'win_midi_test'; Deps = @('win_midi_test'); EstSec = 0.8; Exe = "$binDir\win_midi_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_ime_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_ime_test'); Env = @{} }
       @{ Name = 'win_pointer_route_test'; Deps = @('small_tests_a'); EstSec = 0.1; Exe = "$binDir\small_tests_a.exe"; Args = @('win_pointer_route_test'); Env = @{} }

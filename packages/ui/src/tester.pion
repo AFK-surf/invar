@@ -840,6 +840,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     view_reads: 0,
     auto_finish: finish,
     cameras_here: false,
+    glass_here: false,
     finished: [],
     site: [],
     cursor: 0,

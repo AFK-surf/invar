@@ -1,0 +1,126 @@
+import "hostapi"
+import "signals"
+import "text"
+import "ui"
+import "view"
+
+// ── 3f. doc_typing_* ───────────────────────────────────────────────────
+// A document of 60 paragraphs (ui::doc_surface, ui::doc_block) in a scroller, the caret in one near the top: 60
+// letters typed, a frame each, timed as one. `sets`: each paragraph's bold and code said over its words; `runs`: said
+// as text::Runs; `runs_long`: as runs, the paragraph typed into 5,000 letters long.
+
+pub enum DocTyping {
+  DocTypingSets
+  DocTypingRuns
+  DocTypingRunsLong
+}
+
+/// A paragraph's pieces: words, bold and code in turn, `rounds` times.
+fn doc_typing_runs(k : Int, rounds : Int) -> Array[text::Run] {
+  let out : Array[text::Run] = []
+  for i in 0..<rounds {
+    out.push(text::plain("Paragraph " + k.to_string() + " says some plain words, "))
+    out.push(text::bold("then bold ones"))
+    out.push(text::plain(" and calls "))
+    out.push(text::Run::{ ..text::plain("run_" + i.to_string()), mono: true, bg: 0xEEEEEEFFL })
+    out.push(text::plain(" at the end. "))
+  }
+  out
+}
+
+fn doc_typing_sets(runs : Array[text::Run]) -> Array[ui::WordsSet] {
+  let out : Array[ui::WordsSet] = []
+  let mut at = 0
+  for r in runs {
+    let to = at + r.text.length()
+    if r.weight > 0 || r.mono {
+      out.push(ui::WordsSet::{ from: at, to, weight: r.weight, style: if r.mono { hostapi::style_mono } else { 0 }, color: 0L, ground: r.bg, strike: false, leads: false })
+    }
+    at = to
+  }
+  out
+}
+
+pub fn bench_doc_typing(name : String, kind : DocTyping, warmup~ : Int = 1, iters~ : Int = 6) -> BenchResult {
+  let keys : Array[String] = []
+  for i in 0..<60 { keys.push("b" + i.to_string()) }
+  let samples : Array[Double] = []
+  let mut checksum : Int64 = 1469598103934665603L
+  let hw = hw_sampler()
+  for i in 0..<(warmup + iters) {
+    let docs : Array[Array[text::Run]] = []
+    for k in 0..<60 {
+      let long = match kind {
+        DocTyping::DocTypingRunsLong => k == 2
+        _ => false
+      }
+      docs.push(doc_typing_runs(k, if long { 70 } else { 6 }))
+    }
+    let typed = signals::signal("")
+    let sel = signals::signal(Some(ui::DocSelection::caret("b2", 0)))
+    let runs_of = fn(k : Int) -> Array[text::Run] {
+      if k != 2 { return docs[k] }
+      let out = docs[k].copy()
+      out[0] = text::plain(typed.get() + out[0].text)
+      out
+    }
+    let text_of = fn(k : Int) -> String {
+      let sb = StringBuilder()
+      for r in runs_of(k) { sb.write_string(r.text) }
+      sb.to_string()
+    }
+    let ds = ui::DocSurface::new(ui::DocModel::new(
+      block_keys=fn() { keys },
+      block_text=fn(key) { if key == "b2" { text_of(2) } else { "" } },
+      selection=fn() { sel.get() },
+      on_select=fn(s) { sel.set(Some(s)) },
+      on_insert=fn(_s) { () },
+      on_delete=fn(_d) { () },
+      on_split=fn() { () },
+      on_paste=fn(_p, _h, _f) { () },
+    ))
+    let t = ui::Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.scroll_box(fn(page : view::View) -> Unit {
+          page.box(fn(doc : view::View) -> Unit {
+            ui::doc_surface(doc, ds) |> ignore
+            for k in 0..<60 {
+              doc.box(fn(b : view::View) -> Unit {
+                let words = fn() { text_of(k) }
+                let size = fn() { 14.0 }
+                let line = fn() { 22.0 }
+                match kind {
+                  DocTyping::DocTypingSets => ui::doc_block(b, ds, keys[k], words, sets=fn() { doc_typing_sets(runs_of(k)) }, font_size=size, line~)
+                  _ => ui::doc_block(b, ds, keys[k], words, runs=fn() { runs_of(k) }, font_size=size, line~)
+                }
+                |> ignore
+              })
+            }
+          })
+        })
+        |> ignore
+      },
+      w=640.0,
+      h=800.0,
+    )
+    t.check_looks(false)
+    ds.focus()
+    t.run_for(400.0)
+    let timed = i >= warmup
+    if timed { hw.begin() }
+    let t0 = now_ms()
+    for n in 1..<61 {
+      typed.set(typed.untracked() + "x")
+      sel.set(Some(ui::DocSelection::caret("b2", n)))
+      t.frame(ms=1000.0 / 120.0)
+    }
+    let t1 = now_ms()
+    if timed {
+      hw.end()
+      samples.push(t1 - t0)
+      checksum = mix_hash(checksum, t.drawn().length().to_int64())
+    }
+    t.dispose()
+  }
+  summarize_samples(name, samples, checksum, hw.with_counters([counter_int("frames", 60)]))
+}

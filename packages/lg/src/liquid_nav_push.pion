@@ -108,7 +108,7 @@ pub fn liquid_nav_push_node(
     })
 
     // Layer 2: Pushed detail page sliding in from right (+W -> 0) and out on pop (0 -> +W)
-    let shown = ovl_transitioned_bool(host, pushed, within=host)
+    let shown = motion::shown_in_transition(host, pushed, within=host)
     host.show(
       shown,
       fn(det_wrap : view::View) -> Unit {

@@ -89,6 +89,12 @@ static void run_scripts(View *v);
 static void resume_view(View *v);
 static void maybe_suspend(View *v);
 
+// Another document in it: what was drawn of the one before is no frame of its (mb_views_prepared).
+static void page_undrawn(View *v) {
+  v->drawn_state = 0;
+  v->drawn_gen++;
+}
+
 static std::wstring new_audio_token(void) {
   GUID g = {};
   CoCreateGuid(&g);
@@ -885,6 +891,7 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   if (!ok && SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2)))) a2->get_HttpStatusCode(&code);
   v->loading = false;
   v->progress = 1;
+  page_undrawn(v);
   mb_host_request_frame();
   if (v->closed) return;
   if (ok || code > 0) {
@@ -935,7 +942,6 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
 }
 
 static void set_web_background(View *v, unsigned long rgba);
-static void win_cookie_finish_drain_partition(const std::string &partition);
 
 // A camera or microphone request of a site's (kind 3) or a browser's (kind 5) web view, from its main frame (`frame`
 // 1, told `main_frame:true`), one of its iframes (0, told `main_frame:false`) or either, which cannot be told (-1, told
@@ -1325,6 +1331,12 @@ static void configure_webview_core(View *v) {
   }
 }
 
+static std::string kept_hex(const std::string &partition);
+static bool kept_made(const std::string &hex, ICoreWebView2 *web, DWORD *pid);
+static bool kept_late(View *v);
+static void kept_say_late(View *v);
+static void kept_proc_ended(const std::string &hex, DWORD pid);
+
 static void made(View *v, ICoreWebView2CompositionController *cc) {
   v->comp = cc;
   // (its visuals made as it opened, its backing placed since: made here only where they could not be then)
@@ -1339,6 +1351,20 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     mb_render_commit();
     fail(v, "its web view could not be made", E_FAIL);
     return;
+  }
+  if (v->kind == 5 && v->opts.persistent) {
+    DWORD pid;
+    bool astray = kept_made(kept_hex(v->partition), v->web.Get(), &pid);
+    v->browser_pid = astray ? 0 : pid;
+    if (astray) {
+      v->ctl->Close();
+      destroy_hidden_parent(v);
+      v->ctl.Reset();
+      v->comp.Reset();
+      v->web.Reset();
+      if (kept_late(v)) kept_say_late(v);
+      return;
+    }
   }
   cc->put_RootVisualTarget(v->content.Get());
   // (made with the first window as its own: its window the one it is in, if another; keep hidden_parent_hwnd until
@@ -1531,12 +1557,14 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  if (v->kind == 3) {
-    // (a site's new document cancels its pending media prompts, as a browser's)
+  if (v->kind == 2 || v->kind == 3) {
+    // (a new document: what was drawn is the one's before. A site's cancels its pending media prompts, as a browser's)
     v->web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
                                    [vid](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *) -> HRESULT {
                                      View *v = find(vid);
-                                     if (v && !v->closed) deny_pending_media(v, true);
+                                     if (!v || v->closed) return S_OK;
+                                     page_undrawn(v);
+                                     if (v->kind == 3) deny_pending_media(v, true);
                                      return S_OK;
                                    }).Get(),
                                &tok);
@@ -1653,6 +1681,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                                        BOOL error_page = FALSE;
                                        if (a) a->get_IsErrorPage(&error_page), a->get_NavigationId(&v->content_nav);
                                        v->content_error = error_page != FALSE;
+                                       page_undrawn(v);
                                        browser_settle_url(v);
                                        browser_clear_unresponsive(v);
                                        dismiss_dialogs(v, true);
@@ -1754,6 +1783,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 mb_host_request_frame();
               } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
                 bv->browser_ended = true;
+                if (bv->opts.persistent) kept_proc_ended(kept_hex(bv->partition), bv->browser_pid);
                 bv->icon.clear();
                 browser_page_gone(bv, true);
                 set_browser_error(bv, L"the browser's process ended: close the view and open it again", 4);
@@ -1804,9 +1834,6 @@ static void first_navigate(View *v) {
   vlog("view %d: first page asked for", v->vid);
   HRESULT hr = v->web->Navigate(url.c_str());
   if (FAILED(hr)) fail(v, "its page could not be asked for", hr);
-  if (v->kind == 5 && v->opts.persistent && !v->failed) {
-    win_cookie_finish_drain_partition(v->partition);
-  }
 }
 
 // What is done as view `vid`'s web view is made (or is not): made, or let go of where the view closed or its partition

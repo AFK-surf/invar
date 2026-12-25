@@ -1621,6 +1621,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     view_reads: 0,
     auto_finish: false,
     cameras_here: false,
+    glass_here: false,
     finished: [],
     site: [],
     cursor: 0,

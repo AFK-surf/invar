@@ -560,7 +560,7 @@ static void tell_state(void) {
   for (int k = 0; k < MB_WINS; k++) {
     if (win_slots[k].h) {
       mb_views_window_visible(
-          k, !susp && IsWindowVisible(win_slots[k].h) && !win_hwnd_minimized(win_slots[k].h) &&
+          k, !susp && (IsWindowVisible(win_slots[k].h) || win_slots[k].showing) && !win_hwnd_minimized(win_slots[k].h) &&
                  (looked_at_run() || win_slots[k].is_embedded_child || !win_slots[k].occluded));
     } else if (win_slots[k].is_embedded_texture) {
       mb_views_window_visible(k, !susp && win_slots[k].ext_visible != 0);

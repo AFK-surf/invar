@@ -946,6 +946,9 @@ pub fn cmd_apply_mac(args : Array[String]) -> Int {
   }
 
   let use_non_app_names = updater_sys::os_name() != "darwin" || updater_sys::mac_bundle_supports_non_app_names(staged)
+  if !use_non_app_names {
+    updater_sys::write_stderr("apply-mac: the staged build's helper does not list caps:non-app-bundles; using .app names\n")
+  }
   let backup_dir = join_path(state_dir, "backup-" + effective_prev.to_string() + "-" + updater_sys::pid().to_string())
   // Never a `*.app` when the staged build's helper can read `Contents/Info.plist` regardless of suffix: the build
   // replaced, kept here until the new one is healthy, is then no second copy of the app to LaunchServices or Spotlight.

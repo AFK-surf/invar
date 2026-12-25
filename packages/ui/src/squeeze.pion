@@ -453,15 +453,17 @@ fn FieldBox::hint_kept(self : FieldBox) -> Option[(Int, Double)] {
 
 ///|
 /// The least words wrapped onto lines are laid across without being squeezed: their longest word (between spaces),
-/// `squeeze_wrap_ems` of their size where they break anywhere (a wide character: Chinese, Japanese, Korean), all of
-/// them where that is less.
+/// and `squeeze_wrap_ems` of their size where any of them break anywhere (a wide character: Chinese, Japanese, Korean),
+/// all of them where that is less. Words that break only between them, whole words a line, are never squeezed.
 fn Node::squeeze_wrap_w(self : Node) -> Double {
   let mut widest = 0.0
   let mut word = StringBuilder()
   let mut in_word = false
+  let mut wide = false
   // (a word ends where a line may: a space, a zero-width space, a CJK character)
   { let text_1 = self.text + " "; let text_len_1 = text_1.length(); let mut pos_1 = 0; while pos_1 < text_len_1 { let (cp_1, next_pos) = utf16::cursor_step(text_1, pos_1); pos_1 = next_pos; let ch = cp_1;
     if ch == ' ' || ch == '\n' || ch == '\t' || ch == '\u{200B}' || ch.to_int() >= 0x2E80 {
+      if ch.to_int() >= 0x2E80 { wide = true }
       if in_word {
         widest = dmax(widest, text_advance(word.to_string(), size=self.font_size, weight=self.weight))
         word = StringBuilder()
@@ -472,7 +474,7 @@ fn Node::squeeze_wrap_w(self : Node) -> Double {
       in_word = true
     }
   } }
-  dmin(self.text_layout(1.0e9).w, dmax(widest, squeeze_wrap_ems * self.font_size))
+  dmin(self.text_layout(1.0e9).w, if wide { dmax(widest, squeeze_wrap_ems * self.font_size) } else { widest })
 }
 
 ///|

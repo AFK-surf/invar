@@ -682,8 +682,9 @@ pub fn mac_ls_unregister(path : String) -> Bool {
 }
 
 /// Whether the staged macOS bundle at `app_path` bundles a configured updater helper (`InvarUpdaterHelper`, defaulting
-/// to the host's default helper path) whose `--version` advertises `caps:non-app-bundles`, meaning it can recover
-/// non-`.app` staged and backup bundle paths (`next.bundle` / `prev.bundle`). False off macOS.
+/// to the host's default helper path) that lists `caps:non-app-bundles`, meaning it can recover non-`.app` staged and
+/// backup bundle paths (`next.bundle` / `prev.bundle`). The words are looked for in the helper's file, which is not run:
+/// a helper must hold them in one piece, as a string it prints does. False off macOS.
 pub fn mac_bundle_supports_non_app_names(app_path : String) -> Bool {
   let r = unsafe { up_mac_bundle_supports_non_app_names(app_path.as_cstr()) }
   let _ = app_path.length()
