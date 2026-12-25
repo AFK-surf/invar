@@ -1,5 +1,7 @@
 // The app website/e2e/menu_host.mjs right clicks in a browser: "Row", whose menu opens beside it, at (0, 0) 200x100;
-// "Plain", a button with none, under it; nothing else. It says on the console what it took.
+// "Plain", a button with none, under it. Under those, what website/e2e/ime_host.mjs composes in, each 200x40: the
+// fields "Name", "Note" and "Count" (a number's), the key catcher "Keys", and "Clear", a press of which empties "Name"
+// with the focus left in it. It says on the console what it took and what each field holds.
 
 import "headless"
 import "host_web"
@@ -23,6 +25,27 @@ fn main() -> Unit {
       open.set(true)
     })
     part(root, "Plain", 0xff4d4d4dL) |> ignore
+    let name = ui::Field::new(text="")
+    let note = ui::Field::new(text="")
+    let count = ui::Field::new(text="")
+    ui::field(root, name, label="Name", max_lines=1).width(200.0).height(40.0)
+    ui::field(root, note, label="Note", max_lines=1).width(200.0).height(40.0)
+    ui::field(root, count, label="Count", max_lines=1, ime_action=hostapi::ime_action_number).width(200.0).height(40.0)
+    ui::key_catcher_node(root, "Keys", fn(i) {
+      match i {
+        ui::KeyIn::Text(s) => hostapi::log("keys \{s}")
+        _ => ()
+      }
+    }, fn(v) { v.width(200.0).height(40.0) |> ignore })
+    root.box(fn(b) {
+      b.width(200.0).height(40.0).on_press(fn() {
+        name.set("")
+        name.focus()
+      }) |> ignore
+    })
+    signals::effect(fn() {
+      hostapi::log("fields \{name.composed_said()}|\{note.composed_said()}|\{count.composed_said()}")
+    })
     root.show(fn() { open.get() }, fn(slot) {
       slot.over_at((Some(300.0), Some(0.0), None, None))
       headless::overlay(slot, fn(_) { open.set(false) }, fn(v, _) {

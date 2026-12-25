@@ -3092,6 +3092,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.imeAction) H.imeAction(k | 0);
     },
+    mb_web_ime_let_go() {
+      const H = host();
+      if (H && H.imeLetGo) H.imeLetGo();
+    },
     mb_web_haptic(k) {
       const H = host();
       if (H && H.haptic) H.haptic(k | 0);

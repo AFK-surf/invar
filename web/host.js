@@ -19967,6 +19967,12 @@ void main() {
 
   // ---- input ----
   let imeActive = false, composing = false, compHasData = false;
+  // The window's input method field given up while it composed (imeAnew), while the browser has not ended the
+  // composition: nothing is focused till it has. null: none.
+  let imeEnding = null;
+  // sets a new input method field to work (setupInput's), and what takes each one's listeners off again
+  let imeWire = null;
+  const imeWired = new WeakMap();
   // Last applied caret anchor [x, y, h] and [x, y, h] deferred while composing so the browser's
   // OS IME candidate window stays anchored where composition started instead of chasing the
   // moving end of the preedit on every frame.
@@ -20076,8 +20082,10 @@ void main() {
       }
       if (isImeEl(doc.activeElement)) doc.activeElement.blur();
     }
-    if (active && doc.activeElement !== el) el.focus({ preventScroll: true });
+    if (active && doc.activeElement !== el) imeFocus();
   };
+  // (one just made waits for the browser to be done with the last: imeAnew)
+  const imeFocus = () => { if (!imeEnding) imeEl().focus({ preventScroll: true }); };
 
   // The input method's keyboard for the field about to type (@hostapi.ime_action, said before setIme: 0 none, 1 a
   // search's, 2 an address's, 3 a number's, 4 a secret's, 5 an email address's, 6 words taken as typed, 7 a number with a
@@ -20105,6 +20113,10 @@ void main() {
     if (kind === imeKind) return;
     // (the same keyboard: nothing of the field let go or focused again)
     if (imeKinds[kind] === imeKinds[imeKind]) { imeKind = kind; return; }
+    // (what was composed is called off, never put in by the browser's end of it: the field of the new kind has the app's
+    // focus already, and a word half typed in the last one would be put in there)
+    const was = composing;
+    if (was) imeAnew(false);
     const prevEl = imeEl();
     imeKind = kind;
     const nextEl = imeEl();
@@ -20131,7 +20143,64 @@ void main() {
       prevEl.blur();
       imeRefocus = false;
     }
+    if (was) cb.text(1, '', 0, 0);
   };
+
+  // What the input method was composing let go by the app (@hostapi.ime_let_go: the field's words sent or set;
+  // @hostapi.ime_field_session: another field takes the keys), said just before setIme. The browser ends a composition
+  // only as its field loses the focus: kept, the words would go on into the field told next, and the candidate picked be
+  // put in there.
+  H.imeLetGo = () => { if (composing) imeAnew(true); };
+
+  // A new input method field in the place of the one composing, as it is but for its words: what the browser still does
+  // with the old one and says of it, at once or later, is nobody's. `focus`: the new one is focused here, else by setIme.
+  //
+  // Chromium ends the composition as the old one is blurred, and the new one is focused in the same call. iOS Safari
+  // ends it 10 to 40 ms after, focusing the old one once more by itself for it; a field focused before that is given no
+  // key at all. So where the end was not said in the blur the new one is focused as it is (imeEnding till then), however
+  // long that takes, and the old one is kept in the page for it. A browser that never says it is waited for till the
+  // end of the next press (pointerup), so that typing is a press away at most.
+  function imeAnew(focus) {
+    const old = imeEl();
+    const el = old.cloneNode(false);
+    el.value = '';
+    if (old === ta) el.style.width = '';
+    imeWired.get(old)?.abort();
+    // (before it: what looks for the field by its id finds the new one)
+    old.parentNode.insertBefore(el, old);
+    if (old === ta) ta = el;
+    else pw = el;
+    if (imeWire) imeWire(el);
+    composing = false;
+    compHasData = false;
+    imePendingPos = null;
+    taHad = '';
+    const wid = winActive;
+    let ended = false, waits = false;
+    old.addEventListener('compositionend', () => {
+      ended = true;
+      if (waits) inWin(wid, () => imeDone(old));
+    }, { once: true });
+    old.blur();
+    if (!ended) {
+      waits = true;
+      imeEnding = old;
+      return;
+    }
+    imeDone(old);
+    if (focus) imeFocus();
+  }
+
+  // The browser done with the field `old`: gone from the page, and the one in its place focused where that waited for it.
+  function imeDone(old) {
+    if (imeEnding === old) {
+      imeEnding = null;
+      // (as the app has it by now: another field, the password input, or none)
+      if (imeActive) imeFocus();
+    }
+    old.value = '';
+    old.remove();
+  }
 
   // What an edit changed of the textarea's words `was`, to `now` with the caret at `caret`: [from, to, put], the words
   // of `was` from `from` to `to` replaced by `put`. What is after the caret is what it left alone, where `was` ends so
@@ -20211,7 +20280,6 @@ void main() {
       if (!inputReady()) return;
       f(e);
     }), opts);
-    const onIme = onInput;
     const withSignal = (opts, signal) => {
       if (!signal) return opts;
       if (typeof opts === 'boolean') return { capture: opts, signal };
@@ -20254,7 +20322,8 @@ void main() {
         const cap = el === canvas ? canvas : under || el;
         const pid = e.pointerId | 0;
         const btn = btnOf(e);
-        activePointers.set(pid, { isTouch: touch(e), el: cap, btn, clientX: e.clientX, clientY: e.clientY });
+        // (`ending`: the field waited for as it began, before the app hears of it and lets go of another: pointerup's)
+        activePointers.set(pid, { isTouch: touch(e), el: cap, btn, clientX: e.clientX, clientY: e.clientY, ending: imeEnding });
         fingersTold();
         if (wid === 0) fingers.delete(e.pointerId);
         menuAsk = { kept: true, pid };
@@ -20265,7 +20334,7 @@ void main() {
         else if (btn === 2) askMenu(() => ptr(0, e, 2), pid);
         else if (e.button === 0 || e.button === 1) ptr(0, e, btn);
         // keep the keyboard on the input method's field while an editor has focus
-        if (imeActive) imeEl().focus({ preventScroll: true });
+        if (imeActive) imeFocus();
       }, withSignal(undefined, signal));
       onInput(el, 'pointermove', (e) => {
         if (touch(e)) {
@@ -20305,6 +20374,10 @@ void main() {
         // (the button it went down as, Control let go before it or not)
         else if (e.button === 0) ptr(2, e, was && was.btn === 2 ? 2 : 0);
         else if (e.button === 1 || e.button === 2) ptr(2, e, btnOf(e));
+        // a whole press gone by and the browser still not done with the field let go of before it: waited for no more
+        // (at its end, not as it begins: one that begins in iOS's 10 to 40 ms ends after them, the field focused by then
+        // as it should be; focused too early it would be given no key)
+        if (was && was.ending && was.ending === imeEnding) imeDone(imeEnding);
       }, withSignal(undefined, signal));
       // On iOS WebKit, preventing pointerdown suppresses mouse compatibility events from down,
       // but an un-prevented touchend on the canvas still triggers synthetic tap activation/click
@@ -20570,9 +20643,10 @@ void main() {
         ArrowLeft: 22, ArrowRight: 23, ArrowUp: 15, ArrowDown: 16 })[c] || 0;
     };
     // (the window's input method fields: its textarea, and its password input for a secret's field)
-    const imeEls = [ta, pw].filter(Boolean);
-    for (const field of imeEls) {
-      onIme(field, 'keydown', (e) => {
+    // (each given to the field in use and to every one made after it: imeAnew)
+    const imeEvents = [];
+    const onIme = (name, f, listen = onInput) => imeEvents.push([name, f, listen]);
+    onIme('keydown', (e) => {
       if (e.isComposing || e.keyCode === 229) return;
       const mods = modsOf(e);
       // a key catcher's focus (device, below): Insert and F1-F12 its own, and Alt too makes a shortcut; select all,
@@ -20613,7 +20687,6 @@ void main() {
       if (code === 54) { emitMenuKey(e, code, mods); return; }
       if (code) { emitKey(e, code, mods); e.preventDefault(); }
     });
-    }
     // with no field focused, the keys are the app's (its shortcuts, Escape, the arrows; a character as 1000 + it)
     onInput(win, 'keydown', (e) => {
       const keptEsc = e === escKept;
@@ -20646,7 +20719,7 @@ void main() {
     // the next over it; another's keyboard may delete it key by key and type the next), corrections and suggestions
     // replace a word, each an event whose data is only the new words. (The textarea is given the field's words again
     // as the app says them, setIme.)
-    for (const field of imeEls) onIme(field, 'input', (e) => {
+    onIme('input', (e, field) => {
       if (e.isComposing || composing) return;
       const was = taHad, now = field.value;
       taHad = now;
@@ -20659,12 +20732,12 @@ void main() {
     // The keyboard put away by the person (Safari's Done over it), not by the app: the field lets go of the focus, as
     // the phones' apps' do (or setIme would take the focus back and the keyboard come up again). (The page sent behind
     // blurs the textarea too, and leaves it the focused element.)
-    for (const field of imeEls) on(field, 'blur', () => {
+    onIme('blur', () => {
       if (!imeRefocus && imeActive && keyboardOver() > 0 && !isImeEl(doc.activeElement)) {
         cb.text(7, '', 0, 0);
         H.requestFrame();
       }
-    });
+    }, on);
     // ⌘V (the browser's paste): files on the clipboard (copied in Finder, a screenshot's picture) are the app's ⌘V
     // (1000 + v), which reads the clipboard for them (H.clipRead: this paste's, as the page may not read files off the
     // clipboard itself), as the Mac's host's paste_from; so is HTML in a document that takes it (H.imeAction's 8; a
@@ -20686,32 +20759,30 @@ void main() {
       }
       e.preventDefault();
     };
-    for (const field of imeEls) onIme(field, 'paste', pasted);
+    onIme('paste', pasted);
     // (with no field focused, what is pasted goes to the page: a chat's ⌘V of a picture with the composer not focused)
     onInput(win, 'paste', (e) => { if (!isImeEl(e.target)) pasted(e); });
-    for (const field of imeEls) {
-      onIme(field, 'compositionstart', () => {
-        composing = true;
-        compHasData = false;
-        imePendingPos = null;
-        if (field === ta) {
-          // Expand width during composition and shift left by the prefix width on the caret's line
-          // so scrollLeft stays 0 as the preedit grows; otherwise a 2px textarea scrolls horizontally
-          // on every keystroke and pulls the browser's marked-text anchor rect left.
-          const px = measureImePrefix(field);
-          const w = Math.max(field.scrollWidth || 0, px) + 1024;
-          field.style.left = `${imeX - px}px`;
-          field.style.width = `${w}px`;
-          field.scrollLeft = 0;
-        }
-      });
-      onIme(field, 'compositionupdate', (e) => {
-        const data = e.data || '';
-        if (data) compHasData = true;
-        cb.text(1, data, data.length, 0);
-      });
-    }
-    for (const field of imeEls) onIme(field, 'compositionend', (e) => {
+    onIme('compositionstart', (_, field) => {
+      composing = true;
+      compHasData = false;
+      imePendingPos = null;
+      if (field === ta) {
+        // Expand width during composition and shift left by the prefix width on the caret's line
+        // so scrollLeft stays 0 as the preedit grows; otherwise a 2px textarea scrolls horizontally
+        // on every keystroke and pulls the browser's marked-text anchor rect left.
+        const px = measureImePrefix(field);
+        const w = Math.max(field.scrollWidth || 0, px) + 1024;
+        field.style.left = `${imeX - px}px`;
+        field.style.width = `${w}px`;
+        field.scrollLeft = 0;
+      }
+    });
+    onIme('compositionupdate', (e) => {
+      const data = e.data || '';
+      if (data) compHasData = true;
+      cb.text(1, data, data.length, 0);
+    });
+    onIme('compositionend', (e, field) => {
       const hadData = compHasData;
       composing = false;
       compHasData = false;
@@ -20736,6 +20807,12 @@ void main() {
       cb.text(1, '', 0, 0);
       if (e.data) cb.text(0, e.data, 0, 0);
     });
+    imeWire = (field) => {
+      const off = typeof AbortController === 'function' ? new AbortController() : null;
+      if (off) imeWired.set(field, off);
+      for (const [name, f, listen] of imeEvents) listen(field, name, (e) => f(e, field), off ? { signal: off.signal } : undefined);
+    };
+    for (const field of [ta, pw]) if (field) imeWire(field);
     const sizeChanged = () => inWin(wid, () => { sizeDirty = true; rectValid = false; H.requestFrame(); });
     on(win, 'resize', sizeChanged);
     on(win, 'scroll', () => { rectValid = false; });
@@ -23411,7 +23488,7 @@ void main() {
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
-      uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
+      uploadedFor, imeActive, composing, compHasData, imeEnding, imeWire, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers, surfaceGamutP3, glGamutApplied, wgpuGamutApplied,
     });
   }
@@ -23422,7 +23499,7 @@ void main() {
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
-      uploadedFor, imeActive, composing, compHasData, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
+      uploadedFor, imeActive, composing, compHasData, imeEnding, imeWire, imeX, imeY, imeH, imePendingPos, taHad, imeKind, viewLayer,
       under, coverBoxes, takePresses, doc, hostWin, glassIdle, wgpuWin, canvasAbort, rebindCanvasEl, activePointers, surfaceGamutP3, glGamutApplied, wgpuGamutApplied,
     } = s);
   }
@@ -23865,7 +23942,7 @@ void main() {
       adLastTime: 0, adFrameSerial: 0, adSettling: false, adRaf: 0, adStreamsSeen: 0, adSameAgain: false, lastN: 0, lastR: 0, lastG: 0, lastB: 0, lastKept: false,
       f32: new Float32Array(INST * 256), cv: null, cv2: null, cvOk: false, ufVpW: -1, ufVpH: -1, target: null, dirty: [],
       dirtyWhole: false, dirtyTold: false, shiftHas: false, shiftCx: 0, shiftCy: 0, shiftCw: 0, shiftCh: 0, shiftDxPx: 0, shiftDyPx: 0, missing: false, drewMissing: false, cutOn: false, glassLightAngle: 0,
-      uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
+      uploadedFor: -1, imeActive: false, composing: false, compHasData: false, imeEnding: null, imeWire: null, imeX: 0, imeY: 0, imeH: 20, imePendingPos: null, taHad: '',
       imeKind: 0, viewLayer: null, under: null, coverBoxes: [], takePresses: null, doc: cdoc, hostWin: child,
       glassIdle: 0, wgpuWin: null, canvasAbort: null, rebindCanvasEl: null, activePointers: new Map(),
       surfaceGamutP3: 0, glGamutApplied: false, wgpuGamutApplied: false,

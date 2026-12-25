@@ -600,6 +600,38 @@ check("focused host #ime and #ime-pw receive Combobox ARIA, hide duplicate mirro
   doc.body.removeChild(imePw);
 });
 
+check("a field the host makes in the old one's place goes on with its semantics (H.imeLetGo, H.imeAction)", () => {
+  const made = () => Object.assign(new FakeElement("textarea"), { id: "ime" });
+  let ime = made();
+  doc.body.appendChild(ime);
+  ime.focus();
+  send([`T${US}1${US}41`, node(0, "Region", { kids: [41] }), node(41, "TextField", { label: "Query", value: "al", actions: "taf" })].join("\n") + "\n");
+  assert.equal(ime.getAttribute("aria-label"), "Query");
+  // (in the page as the old one is blurred, imeAnew in web/host.js: that is when it is found); focused at once, or later
+  for (const [call, later] of [["imeLetGo", false], ["imeLetGo", true], ["imeAction", true]]) {
+    const old = ime, focus = () => { doc.activeElement = ime; ime.dispatch("focus"); };
+    globalThis.__mbhost[call] = () => {
+      ime = made();
+      doc.body.removeChild(old);
+      doc.body.appendChild(ime);
+      doc.activeElement = doc.body;
+      old.dispatch("blur");
+      if (!later) focus();
+    };
+    if (call === "imeLetGo") bridge.mb_web_ime_let_go();
+    else bridge.mb_web_ime_action(3);
+    if (later) focus();
+    assert.equal(ime.getAttribute("aria-label"), "Query", `${call}, focused ${later ? "later" : "at once"}`);
+    assert.equal(elOf(41).getAttribute("aria-hidden"), "true", "its duplicate still hidden");
+    delete globalThis.__mbhost[call];
+  }
+  doc.activeElement = doc.body;
+  ime.dispatch("blur");
+  assert.equal(ime.getAttribute("aria-label"), null, "and lets go of them as the one before did");
+  assert.equal(elOf(41).getAttribute("aria-hidden"), null);
+  doc.body.removeChild(ime);
+});
+
 const withFakeClock = (fn) => {
   const origDateNow = Date.now;
   const origPerf = globalThis.performance;

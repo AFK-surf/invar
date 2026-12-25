@@ -520,6 +520,7 @@ extern "C" fn mb_web_keep_awake(on : Int) -> Unit = "mb_web_keep_awake"
 extern "C" fn mb_web_key_catch(on : Int) -> Unit = "mb_web_key_catch"
 extern "C" fn mb_web_ime_inset() -> Double = "mb_web_ime_inset"
 extern "C" fn mb_web_ime_action(k : Int) -> Unit = "mb_web_ime_action"
+extern "C" fn mb_web_ime_let_go() -> Unit = "mb_web_ime_let_go"
 extern "C" fn mb_web_haptic(k : Int) -> Unit = "mb_web_haptic"
 extern "C" fn mb_web_nt_show(
   ch : Ptr, ch_len : Int64,
@@ -1043,6 +1044,7 @@ pub fn web_host() -> hostapi::Host {
   h.dv_key_catch = fn(on : Int) -> Unit { unsafe { mb_web_key_catch(on) } }
   h.dv_ime_inset = fn() -> Double { unsafe { mb_web_ime_inset() } }
   h.dv_ime_action = fn(k : Int) -> Unit { unsafe { mb_web_ime_action(k) } }
+  h.dv_ime_let_go = fn() -> Unit { unsafe { mb_web_ime_let_go() } }
   h.dv_haptic = fn(k : Int) -> Unit { unsafe { mb_web_haptic(k) } }
   h.nt_show = fn(ch : String, tag : String, title : String, body : String, opens : String, silent : Bool) -> Unit {
     unsafe { mb_web_nt_show(
@@ -1328,6 +1330,8 @@ pub fn web_host_ext() -> hostapi::HostExt {
     ) }
   }
   ext.back_enabled_for = fn(wid : Int, on : Bool) -> Unit { unsafe { mb_web_back_enabled_for(wid, if on { 1 } else { 0 }) } }
+  // (said only as the session changes: what was composed is the field's before)
+  ext.ime_field_session = fn(_ : Int) -> Unit { unsafe { mb_web_ime_let_go() } }
   ext.layer_supported = fn() -> Bool { unsafe { web_layer_supported() } != 0 }
   ext.layer_render = fn(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : FixedArray[Float], count : Int) -> Bool {
     if count < 0 || count > inst.length() / 64 {

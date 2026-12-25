@@ -185,13 +185,15 @@ fn EditorState::ime_let_go_owed(self : EditorState) -> Unit {
 
 ///|
 /// Commit marked text only once a press actually places or extends the selection. On iOS the keyboard
-/// ignores a new selection while the old mark is active, so sync_ime must send ime_let_go before set_ime.
+/// ignores a new selection while the old mark is active, so sync_ime must send ime_let_go before set_ime; in a browser
+/// (4) the composition goes on in the host's own field, and its words would be put in a second time.
 fn EditorState::commit_composing_by_hand(self : EditorState, now : Double) -> Unit {
   if tree_field_read_only_st(self) {
     return
   }
   if self.marked != "" {
-    if h_platform() == 1 {
+    let host = h_platform()
+    if host == 1 || host == 4 {
       self.let_go = true
     }
     self.text_input(2, "", 0, 0, now)
