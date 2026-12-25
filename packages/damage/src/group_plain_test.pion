@@ -38,6 +38,8 @@ fn check_plain_group(inst : FixedArray[Float], n : Int, moves : FixedArray[Int])
   }
   let x = a.fixed
   let y = b.fixed
+  x.settle()
+  y.settle()
   shift_check(x.live == y.live && x.has_rot == y.has_rot && x.unsafe_reach == y.unsafe_reach, "shift flags")
   let xs = [x.round, x.fx0, x.fy0, x.fx1, x.fy1, x.cx0, x.cy0, x.cx1, x.cy1]
   let ys = [y.round, y.fx0, y.fy0, y.fx1, y.fy1, y.cx0, y.cy0, y.cx1, y.cy1]

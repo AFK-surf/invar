@@ -83,6 +83,8 @@ struct ShiftNote {
   /// fit where those 64ths moved by the pixels (shift_q64_origin_fits), as a loose one's (span_px_shift_exact).
   mut qx : Array[Float]
   mut qy : Array[Float]
+  /// Whether each of those numbers is held once (ShiftNote::settle).
+  mut settled : Bool
 }
 
 // Never write to this shared array. The first coordinate owns its storage.
@@ -207,6 +209,17 @@ fn ShiftNote::new() -> ShiftNote {
     hy: empty_shift_floats,
     qx: empty_shift_floats,
     qy: empty_shift_floats,
+    settled: false,
+  }
+}
+
+/// Its numbers each held once, before the first shift asks them one by one: most groups set are drawn without one ever
+/// asking.
+fn ShiftNote::settle(self : ShiftNote) -> Unit {
+  if self.settled { return }
+  self.settled = true
+  for a in [self.px, self.py, self.bx, self.by, self.mx, self.my, self.rx, self.ry, self.hx, self.hy, self.qx, self.qy] {
+    shift_dedup_sorted(a)
   }
 }
 
@@ -1142,6 +1155,7 @@ fn shift_fits_scalars(
     fit = false
   }
   // Leaf positions and moving clip edges (groups.h): reject Float32 rounding drift, and keep hard moving clip edges away from pixel centers (n + 0.5).
+  if fit { f.settle() }
   if dx != 0.0 && fit {
     fit = shift_positions_fit(f.px, old_x, new_x, dx, dx_px, scale, exact_scale, true) &&
     (f.bx.is_empty() || shift_positions_fit(f.bx, old_x, new_x, dx, dx_px, scale, exact_scale, false))

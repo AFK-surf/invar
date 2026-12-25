@@ -12,6 +12,7 @@ test "shift: one baseline, unique moving edges and sorted long runs" {
     a[i * inst_size + 5] = 1.0f
   }
   let f = group_info(a, 100, moves=ss_moves_all(100)).fixed
+  f.settle()
   shift_check(f.py.length() == 1 && f.py[0] == 12.0f && f.px.length() == 25, "glyphs")
   shift_check(f.hx.length() == 2 && f.hy.length() == 2 && f.mx.is_empty() && f.my.is_empty(), "edges")
   for i in 0..<25 { shift_check(f.px[i] == Float::from_int(i), "sorted") }
@@ -30,6 +31,30 @@ test "shift: one baseline, unique moving edges and sorted long runs" {
   shift_check(values.length() == 34 && values[0] == -inf && values[32] == inf && values[33] != values[33], "long non-finite set")
   for i in 0..<31 { shift_check(values[i + 1] == Float::from_int(i), "long set") }
   shift_check(empty.px.is_empty() && empty_shift_floats.is_empty(), "empty untouched")
+}
+
+test "shift: of a hundred groups set only the one a shift asks has its places put in order" {
+  let d = Damage::new()
+  let a = FixedArray::make(40 * inst_size, f0)
+  for i in 0..<40 {
+    ss_rect(a, i, ((i * 7) % 40).to_double(), 12.0, 6.0, 10.0)
+    a[i * inst_size + 5] = 1.0f
+  }
+  for id in 1..=100 { d.group_set(id, a, 40, moves=ss_moves_all(40)) }
+  let settled = fn() {
+    let mut n = 0
+    for id in 1..=100 {
+      if d.groups.get(id) is Some(g) && g.fixed.settled { n += 1 }
+    }
+    n
+  }
+  for by in [0.0, 0.25, -19.75] {
+    let f = FixedArray::make(2 * inst_size, f0)
+    ss_head(f, 0, 1, 40, 0.0, by, 0.0, 0.0, 400.0, 600.0)
+    ss_head(f, 1, 2, 40, 0.0, 700.0, 0.0, 0.0, 400.0, 600.0)
+    let _ = d.next(f, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+    shift_check(settled() == if by == -19.75 { 1 } else { 0 }, "moved to \{by}: \{settled()} of a hundred put in order")
+  }
 }
 
 fn shift_compare(c : Float, old : Float, next : Float, delta : Double, pixels : Double, scale : Double) -> Unit {

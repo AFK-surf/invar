@@ -67,13 +67,9 @@ fn gifc_check_matches_note(label : String, inst : FixedArray[Float], moves : Fix
     let o = k * inst_size
     ref_note.note(inst, o, inst[o + 5].to_int(), moves[k])
   }
-  shift_dedup_sorted(ref_note.px)
-  shift_dedup_sorted(ref_note.py)
-  shift_dedup_sorted(ref_note.rx)
-  shift_dedup_sorted(ref_note.ry)
-  shift_dedup_sorted(ref_note.hx)
-  shift_dedup_sorted(ref_note.hy)
+  ref_note.settle()
   let got = gi.fixed
+  got.settle()
   let ok =
   got.live == ref_note.live &&
   got.has_rot == ref_note.has_rot &&

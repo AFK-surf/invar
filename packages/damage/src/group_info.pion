@@ -274,7 +274,6 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   let mut last_y1 = 0
   let mut last_r_off = -1
   let mut px_max = f0
-  let mut px_strict_asc = true
   let mut o = 0
   for k in 0..<n {
     let kind = inst[o + 5].to_int()
@@ -298,12 +297,10 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
         if fixed.px.is_empty() {
           fixed.px = [x]
           px_max = x
-          px_strict_asc = x == x
         } else if x > px_max {
           fixed.px.push(x)
           px_max = x
         } else {
-          px_strict_asc = false
           shift_append_coord(fixed.px, x)
         }
         if fixed.py.is_empty() {
@@ -379,7 +376,6 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       // Outer clips can replace extrema and moving fades can append more x coordinates.
       last_valid = false
       last_r_off = -1
-      px_strict_asc = false
       // Keep an upper bound even after duplicate or unordered positions.
       // A horizontal fade can introduce an arbitrary second coordinate.
       if (m & 6144) != 0 {
@@ -614,18 +610,6 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   own.y0 = ry0
   own.x1 = rx1
   own.y1 = ry1
-  if !px_strict_asc { shift_dedup_sorted(fixed.px) }
-  shift_dedup_sorted(fixed.py)
-  shift_dedup_sorted(fixed.bx)
-  shift_dedup_sorted(fixed.by)
-  shift_dedup_sorted(fixed.mx)
-  shift_dedup_sorted(fixed.my)
-  shift_dedup_sorted(fixed.rx)
-  shift_dedup_sorted(fixed.ry)
-  shift_dedup_sorted(fixed.qx)
-  shift_dedup_sorted(fixed.qy)
-  shift_dedup_sorted(fixed.hx)
-  shift_dedup_sorted(fixed.hy)
   let mut band_nums = 0L
   for b in bands {
     band_nums += 4L * (if b.n > 0 { b.n } else { 0 }).to_int64()
