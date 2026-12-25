@@ -243,6 +243,11 @@ static void key_send(NSWindow *w, NSEventType t, unsigned short kc, NSString *ch
                                   characters:flags ? @"" : chars charactersIgnoringModifiers:flags ? @"" : bare
                                    isARepeat:again keyCode:kc]];
 }
+// Whether what is typed comes to window `w`: the system gives it to the program it has in front.
+static BOOL system_front(NSWindow *w) {
+  return w.isKeyWindow && NSApp.isActive &&
+         NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid();
+}
 static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
   mac_install_key_up_monitor();
   mb_host_set_key_physical(physical_said);
@@ -358,10 +363,23 @@ static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
   CHECK_SAID(@"canvas:0/1 canvas:0/0");
   mac_phys_key_is_down = asks_system;
 
-  // ⌘K as the system itself sends it, where it lets a program type: its release is heard
-  if (!stand_in && CGPreflightPostEventAccess()) {
+  // ⌘K as the system itself sends it, where it lets a program type: its release is heard. The system gives it to the
+  // program in front: where another came there meanwhile, it is typed over, as press_times presses over.
+  // (Whether it is tried is settled before: a front not got back is a try gone, never a window stood in for this one.)
+  const BOOL typing = !stand_in && CGPreflightPostEventAccess();
+  BOOL heard = NO;
+  for (int tries = 0; typing && tries < 10; tries++) {
+    [w makeFirstResponder:canvas];
     mb_host_key_catch(1 | MB_KEY_CATCH_PHYSICAL);
+    if (tries) pump_until(0.2, ^BOOL { return NO; });  // (what is left of the one before)
+    if (!system_front(w)) {
+      [w makeKeyAndOrderFront:nil];
+      [NSApp activateIgnoringOtherApps:YES];
+    }
+    if (!pump_until(2, ^BOOL { return system_front(w); })) continue;
+    mac_held_release_all(win_slot_of(0));
     [said removeAllObjects];
+    int lost = key_lost;
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
     struct { CGKeyCode kc; bool down; CGEventFlags f; } typed[] = {
         {55, true, kCGEventFlagMaskCommand}, {40, true, kCGEventFlagMaskCommand},
@@ -373,13 +391,19 @@ static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
       CFRelease(e);
     }
     CFRelease(src);
-    BOOL all = pump_until(5, ^BOOL { return [[said componentsJoinedByString:@" "] containsString:@"-55/"]; });
+    __block BOOL all = NO;
+    pump_until(5, ^BOOL {
+      all = [[said componentsJoinedByString:@" "] containsString:@"-55/"];
+      return all || key_lost != lost;
+    });
     printf("mac_page_keys_test: the system's own ⌘K: %s\n", [said componentsJoinedByString:@" "].UTF8String);
-    CHECK(all && [[said componentsJoinedByString:@" "] containsString:@"-40/8:k=k"]);
-    mb_host_key_catch(0);
-  } else {
-    puts("mac_page_keys_test: the system's own ⌘K not tried: no typing here");
+    heard = all && [[said componentsJoinedByString:@" "] containsString:@"-40/8:k=k"];
+    if (heard || (key_lost == lost && system_front(w))) break;
+    puts("mac_page_keys_test: another program came to the front: typed over");
   }
+  if (typing) CHECK(heard);
+  else puts("mac_page_keys_test: the system's own ⌘K not tried: no typing here");
+  mb_host_key_catch(0);
   canvas.imeActive = NO;
   mb_host_set_outside(NULL);
   mb_host_set_key_physical(NULL);
