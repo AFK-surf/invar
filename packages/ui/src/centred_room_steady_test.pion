@@ -746,13 +746,17 @@ test "centred room: another thing shown in its place keeps none of its room" {
   see(1, 0, 0.0, 510.0, 510.0, 16.0)
   guard centre_track(book.down, 3, 1) is Some(t) else { panic("kept") }
   debug_assert(t.len == 2 && t.free[1] == -10.0, "the same thing: as far as it would be, \{t.free[1]}")
-  // (taken for another key, no room round that one yet)
-  see(1, 1, 0.0, 510.0, 510.0, 32.0)
+  // (taken for another key, that one past its holder's end, no room round it yet)
+  see(1, 1, 0.0, 510.0, 530.0, 32.0)
   debug_assert(centre_track(book.down, 3, 1) is Option::None, "taken for another key")
   see(1, 1, 5.0, 520.0, 510.0, 48.0)
   guard centre_track(book.down, 3, 1) is Some(t) else { panic("kept anew") }
   debug_assert(t.len == 1 && t.lead[0] == 5.0, "from here on")
   // (let go, another node in its place)
-  see(2, 1, 0.0, 510.0, 510.0, 64.0)
+  see(2, 1, 0.0, 510.0, 530.0, 64.0)
   debug_assert(centre_track(book.down, 3, 2) is Option::None, "another node")
+  // (as long as its room, none round it: kept from here on, centred_side_steady_test.pion)
+  see(2, 1, 0.0, 510.0, 510.0, 80.0)
+  guard centre_track(book.down, 3, 2) is Some(t) else { panic("as long as its room") }
+  debug_assert(t.len == 1 && t.free[0] == 0.0, "nothing of the one before")
 }
