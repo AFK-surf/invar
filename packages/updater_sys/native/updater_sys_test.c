@@ -13,6 +13,11 @@
 
 #ifndef _WIN32
 #include <signal.h>
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -184,6 +189,92 @@ static void mac_open_case(const char *root, const char *name, const char *source
   }
   check(pid < 0 && end == want_end, "open case: how the app ended is told");
   up_mac_ls_unregister(app);
+}
+
+// LaunchServices as `up_mac_open_app` meets it, played: it lists one process of the app until it was asked for that
+// process `g_ls_left` times, and answers an open with "no error, no process".
+static int g_ls_pid, g_ls_left, g_ls_looks, g_ls_opens, g_ls_open_while_listed, g_ls_prompts, g_ls_new_instance;
+static id g_ls_app;
+
+static int ls_app_pid(id self, SEL sel) {
+  (void)self, (void)sel;
+  return g_ls_pid;
+}
+
+static id ls_apps_of(id self, SEL sel, id bundle_id) {
+  (void)self, (void)sel, (void)bundle_id;
+  const void *all[] = {(const void *)g_ls_app};
+  CFArrayRef list = CFArrayCreate(NULL, all, g_ls_left > 0 ? 1 : 0, NULL);
+  return ((id(*)(id, SEL))objc_msgSend)((id)list, sel_registerName("autorelease"));
+}
+
+static id ls_app_of_pid(id self, SEL sel, int pid) {
+  (void)self, (void)sel;
+  g_ls_looks++;
+  if (pid != g_ls_pid || g_ls_left <= 0) return NULL;
+  g_ls_left--;
+  return g_ls_app;
+}
+
+static void ls_open(id self, SEL sel, id url, id cfg, void (^done)(id, id)) {
+  (void)self, (void)sel, (void)url;
+  g_ls_opens++;
+  g_ls_open_while_listed = g_ls_left > 0;
+  g_ls_prompts = ((BOOL(*)(id, SEL))objc_msgSend)(cfg, sel_registerName("promptsUserIfNeeded"));
+  g_ls_new_instance = ((BOOL(*)(id, SEL))objc_msgSend)(cfg, sel_registerName("createsNewApplicationInstance"));
+  done(NULL, NULL);
+}
+
+static void ls_ask(const char *app, int pid, int left) {
+  g_ls_pid = pid;
+  g_ls_left = left;
+  g_ls_looks = g_ls_opens = 0;
+  g_ls_open_while_listed = g_ls_prompts = g_ls_new_instance = -1;
+  char err[256] = "";
+  int64_t end = -2;
+  check(up_mac_open_app(app, "", 0, "", NULL, 20000, &end, err, sizeof err) < 0, "played open: told as failed");
+  check(g_ls_opens == 1, "played open: asked for once");
+}
+
+static void mac_open_after_end_case(const char *root) {
+  char app[1024], plist[1100];
+  snprintf(app, sizeof app, "%s/Ended.app", root);
+  snprintf(plist, sizeof plist, "%s/Contents/Info.plist", app);
+  const char *text = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>"
+                     "<key>CFBundleIdentifier</key><string>dev.invar.opencase.ended</string></dict></plist>\n";
+  check(up_write_file_atomic(plist, text, (int64_t)strlen(text), 0) == 0, "played open: plist written");
+
+  Class fake = objc_allocateClassPair(objc_getClass("NSObject"), "UpdaterSysTestApp", 0);
+  class_addMethod(fake, sel_registerName("processIdentifier"), (IMP)ls_app_pid, "i@:");
+  objc_registerClassPair(fake);
+  g_ls_app = class_createInstance(fake, 0);
+  Class running = objc_getClass("NSRunningApplication");
+  Method of_bundle = class_getClassMethod(running, sel_registerName("runningApplicationsWithBundleIdentifier:"));
+  Method of_pid = class_getClassMethod(running, sel_registerName("runningApplicationWithProcessIdentifier:"));
+  Method open = class_getInstanceMethod(
+      objc_getClass("NSWorkspace"), sel_registerName("openApplicationAtURL:configuration:completionHandler:"));
+  check(of_bundle && of_pid && open, "played open: the system's methods found");
+  IMP was_bundle = method_setImplementation(of_bundle, (IMP)ls_apps_of);
+  IMP was_pid = method_setImplementation(of_pid, (IMP)ls_app_of_pid);
+  IMP was_open = method_setImplementation(open, (IMP)ls_open);
+
+  pid_t ended = fork();
+  if (ended == 0) _exit(0);
+  check(ended > 0 && up_wait_pid_gone(ended, 20000) == 1, "played open: a process that ended");
+  ls_ask(app, (int)ended, 3);
+  check(g_ls_open_while_listed == 0, "an app is not asked for while LaunchServices lists its process that ended");
+  check(g_ls_prompts == 0, "an open that fails shows the person no dialog");
+  check(g_ls_new_instance == 0, "an app is asked for as its one run");
+
+  ls_ask(app, (int)getpid(), 3);
+  check(g_ls_open_while_listed == 1 && g_ls_looks == 0, "an app that runs is asked for at once");
+
+  ls_ask(app, (int)ended, 1 << 30);
+  check(g_ls_open_while_listed == 1, "a record LaunchServices never drops does not keep the app from being asked for");
+
+  method_setImplementation(of_bundle, was_bundle);
+  method_setImplementation(of_pid, was_pid);
+  method_setImplementation(open, was_open);
 }
 #endif
 
@@ -963,6 +1054,8 @@ int main(int argc, char **argv) {
   err[0] = '\0';
   check_err(up_mac_verify_bundle(appNew, NULL, 101, 100, 1, err, sizeof err) < 0,
             "tampered signed bundle rejected by SecStaticCodeCheckValidity", err);
+
+  mac_open_after_end_case(root);
 
   // What became of an app asked for: LaunchServices says "no error, no process" alike of one that crashed as it started
   // and of one the kernel would not run, the wait status which.

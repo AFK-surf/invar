@@ -478,11 +478,33 @@ static NSString *mac_error_chain(NSError *error) {
   return said.count ? [said componentsJoinedByString:@"; "] : @"no error, no process";
 }
 
+// How long LaunchServices is given to drop its record of a process that ended (6 to 16 ms on a quiet Mac, about 1 s seen
+// on a busy one).
+#define MAC_ENDED_RECORD_MS 2000
+
+// Waits while LaunchServices still lists a process of the app that has ended. Asked for the app meanwhile, it sends the
+// request to that process: the open fails (procNotFound, -600), though nothing is wrong with the app. A process that
+// runs is not waited for.
+static void mac_wait_ended_dropped(NSURL *url) {
+  NSDictionary *info = [NSDictionary dictionaryWithContentsOfURL:[url URLByAppendingPathComponent:@"Contents/Info.plist"]];
+  NSString *bid = info[@"CFBundleIdentifier"];
+  if (![bid isKindOfClass:NSString.class] || bid.length == 0) return;
+  int64_t until = up_mono_ms() + MAC_ENDED_RECORD_MS;
+  for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bid]) {
+    pid_t p = app.processIdentifier;
+    while (p > 0 && !up_pid_alive(p) && up_mono_ms() < until &&
+           [NSRunningApplication runningApplicationWithProcessIdentifier:p]) {
+      usleep(5 * 1000);
+    }
+  }
+}
+
 // One ask of LaunchServices: as `up_mac_open_app` answers.
 static int64_t mac_open_once(
     NSURL *url, NSWorkspaceOpenConfiguration *cfg, const char *app_path, int64_t wait_ms,
     int64_t *out_end, char *err_buf, int64_t err_cap) {
   *out_end = -1;
+  mac_wait_ended_dropped(url);
   MacOpenWatch watch;
   mac_open_watch_start(&watch, app_path, wait_ms + 1000);
   dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -549,6 +571,9 @@ int64_t up_mac_open_app(
     // trial's environment: its health is told through the bundle-bound receipt (`commit-health`), not the nonce.
     cfg.createsNewApplicationInstance = NO;
     cfg.activates = YES;
+    // The caller asks again or puts the build before back: a failed ask is its to handle, not a dialog to the person
+    // ("The application is not open anymore") over an app that opens a moment later.
+    cfg.promptsUserIfNeeded = NO;
     NSMutableDictionary<NSString *, NSString *> *env =
         [NSProcessInfo.processInfo.environment mutableCopy];
     if (!env) env = [NSMutableDictionary dictionary];
