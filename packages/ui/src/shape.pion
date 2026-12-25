@@ -3082,7 +3082,9 @@ fn Ctx::view_blit_shapes(
     !fresh && made.rephase_pending() && made.want_ux() == x && made.want_uy() == y
   } else {
     !fresh && view_slide_moving.v && (stepped ||
-      (made.rephase_pending() && view_slide_on(made.want_at(), self.clock)))
+      (made.rephase_pending() && view_slide_on(made.want_at(), self.clock))) &&
+    // (nor moved down by its list alone as that scrolls: set where it is, as words are (Ctx::view_glyph_phase_ok))
+    !(ride_whole(x - made.want_ux(), eff_sc) && self.list_sets(id))
   }
   let mut deferred = false
   let base_inst = base_at / inst_size

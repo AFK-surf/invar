@@ -2717,6 +2717,10 @@ let view_slide_dy : signals::Ref[Double] = signals::ref_new(0.0)
 // so a block whose words moved since the frame before may yet move on; else this frame is where it rests
 let view_slide_moving : signals::Ref[Bool] = signals::ref_new(false)
 
+// invar-process-global: per-paint scratch (Ctx::view_paint): the tree painted, what of it scrolled since the last paint,
+// and what moved what it holds by its offset alone (Ctx::list_sets)
+let edges_lists : signals::Ref[Option[(view::Tree, Array[view::NodeId], Array[view::NodeId])]] = signals::ref_new(Option::None)
+
 // invar-process-global: per-paint scratch (Ctx::view_paint): whether the window's tree's clock was followed as the
 // frame was painted (view_slide_moving's part the frames come of themselves for)
 let view_slide_clock : signals::Ref[Bool] = signals::ref_new(false)
@@ -3679,6 +3683,10 @@ let view_slide_lost : ByNode[ViewBlock] = ByNode::new()
 let edge_sets : ByNode[EdgeSet] = ByNode::new()
 // and of each line drawn between two, by the second (Ctx::lines_set)
 let line_sets : ByNode[EdgeSet] = ByNode::new()
+// the nodes held again since the last paint (Tree::take_held_again) that were drawn before: set as first drawn now
+let edges_anew : ByNode[Bool] = ByNode::new()
+// the moment of the last paint that kept what it set
+let edges_drawn_at : signals::Ref[Double] = signals::ref_new(0.0)
 // the pixels a point edge_sets and the edge widths in view_blocks were worked out at
 let edge_sets_scale : signals::Ref[Double] = signals::ref_new(0.0)
 let weight_regular : Int = 400

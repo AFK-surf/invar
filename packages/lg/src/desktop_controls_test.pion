@@ -172,7 +172,8 @@ test "desktop_controls_segmented_linked_corners" {
             outer_ok = rect.5 == (r, r, r, r)
           }
           if rect.4 == white && rect.3 == 27.0 {
-            debug_assert((rect.0 - x).abs() < 0.01 && (rect.1 - track.y - 2.5).abs() < 0.01, "thumb at selected slot")
+            // (a third of the row falls between the pixels: at rest its edges are on the nearest whole ones, 2 a point)
+            debug_assert((rect.0 * 2.0 - (x * 2.0).round()).abs() < 0.01 && (rect.1 - track.y - 2.5).abs() < 0.01, "thumb at selected slot")
             inner_ok = rect.5 == (inner, inner, inner, inner)
           }
         }

@@ -2657,6 +2657,15 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
       view_blocks.remove_at(id.at, id.gen)
     }
   }
+  // (what is held again is drawn where it is now as what is made there is: its edges not kept as far from where they are
+  // laid out as they were where it was last drawn)
+  for id in tree.take_held_again() {
+    edge_sets.remove_at(id.at, id.gen)
+    line_sets.remove_at(id.at, id.gen)
+    if view_blocks.contains_at(id.at, id.gen) {
+      edges_anew.put(id, true)
+    }
+  }
   // (what was let go lets go of what it drew)
   let removed = tree.take_removed()
   tree_trim_removed.v += removed.length()
@@ -4244,6 +4253,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   }
   // (each that scrolled drawn anew where it shows, all of it: told to what works out what a host draws again, h_present)
   let scrolled = tree.take_scrolled_nodes_for_paint()
+  // (and each that moved what it holds by its offset alone, nothing of it drawn anew for that: Ctx::edges_scrolled)
+  let by_offset = if self.edges_unkept() { [] } else { tree.take_offset_moved() }
+  if !self.edges_unkept() {
+    edges_lists.v = Some((tree, scrolled, by_offset))
+  }
   dr.targets_said = true
   // (what is composed of content made before kept in the atlas, before anything this frame places a glyph)
   let glyphs_stale_before = glyphs_lost.v || (self.scale / words_zoom.v) != glyphs_held_sc.v
@@ -5911,16 +5925,25 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // most are on whole pixels as they are laid out, nothing kept of them (Ctx::edges_set): asked first)
     if !is_hits {
       let sc = self.scale
-      let px_x = ux * sc
-      let px_y = uy * sc
-      let px_w = cw * sc
-      let px_h = ch * sc
-      if (px_x.floor() != px_x || px_y.floor() != px_y || px_w.floor() != px_w || px_h.floor() != px_h || (edge_sets.count != 0 && edge_sets.contains_at(cid.at, cid.gen)) || (st.rare_open & rm_perspectiving) != 0) && edges_show(p) {
+      // (a ground drawn in a box of its own, View::ground_drawn, is set where that box is: a switch's knob rests as far
+      // from its track on every side, a bar laid out with no width and drawn as long as it is filled lies on whole pixels.
+      // Not where it holds a picture, which is drawn as laid out)
+      let own = (pflags & view::PAINT_GROUND_DRAWN) != 0 && !has_image
+      let gx = if own { ux + ground_drawn.dx } else { ux }
+      let gy = if own { uy + ground_drawn.dy } else { uy }
+      let gw = if own { dmax(0.0, cw + ground_drawn.dw) } else { cw }
+      let gh = if own { dmax(0.0, ch + ground_drawn.dh) } else { ch }
+      let px_x = gx * sc
+      let px_y = gy * sc
+      let px_w = gw * sc
+      let px_h = gh * sc
+      if (px_x.floor() != px_x || px_y.floor() != px_y || px_w.floor() != px_w || px_h.floor() != px_h || (edge_sets.count != 0 && edge_sets.contains_at(cid.at, cid.gen)) || (!draws_any && p.clips) || (st.rare_open & rm_perspectiving) != 0) && edges_show(p) {
         // (in a perspective's layer, on the layer's own pixels: the same wherever the layer is put)
-        let (ex, ey) = if (st.rare_open & rm_perspectiving) != 0 { persp_layer_at(perspectiving, ux, uy) } else { (ux, uy) }
-        self.edges_now(self.edges_set(tree, cid, ex, ey, cw, ch, draws_any))
+        let (ex, ey) = if (st.rare_open & rm_perspectiving) != 0 { persp_layer_at(perspectiving, gx, gy) } else { (gx, gy) }
+        let how = edges_how(tree, cid, p, ground_drawn, gw, gh, x + (gx - ux) * s, y + (gy - uy) * s, x + (gx - ux + gw) * s, y + (gy - uy + gh) * s, fading)
+        self.edges_now(self.edges_set(tree, cid, ex, ey, gw, gh, how, if own && ground_drawn.reshaped() && s == 1.0 { self.edges_in(tree, cid, ex - gx + ux, ey - gy + uy, x, y) } else { None }, draws_any, scrolled, by_offset), s)
       } else if self.set_on {
-        self.edges_now(edge_set_none)
+        self.edges_now(edge_set_none, s)
       }
       if p.has_extra_draw {
         let (ex, ey) = if (st.rare_open & rm_perspectiving) != 0 { persp_layer_at(perspectiving, ux, uy) } else { (ux, uy) }
@@ -6358,13 +6381,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         }
         let (gx, gy, gw, gh) = if ground_drawn.reshaped() {
           (
-            x + ground_drawn.dx * s,
-            y + ground_drawn.dy * s,
-            dmax(0.0, cw * s + ground_drawn.dw * s),
-            dmax(0.0, ch * s + ground_drawn.dh * s),
+            x + (ground_drawn.dx + self.set_dx) * s,
+            y + (ground_drawn.dy + self.set_dy) * s,
+            dmax(0.0, cw + ground_drawn.dw + self.set_dw) * s,
+            dmax(0.0, ch + ground_drawn.dh + self.set_dh) * s,
           )
         } else {
-          (x, y, cw * s, ch * s)
+          (x + self.set_dx * s, y + self.set_dy * s, (cw + self.set_dw) * s, (ch + self.set_dh) * s)
         }
         let (r0, r1, r2, r3) = match ground_drawn.corners {
           Some((tl, tr, br, bl)) => (tl * s, tr * s, br * s, bl * s)
@@ -6890,6 +6913,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   if !view_slide_lost.is_empty() {
     view_slide_lost.clear()
   }
+  if !self.edges_unkept() {
+    edges_drawn_at.v = self.clock
+    edges_lists.v = Option::None
+  }
+  if !edges_anew.is_empty() && !self.edges_unkept() {
+    edges_anew.clear()
+  }
   // (what lies wholly off the window, every glass capture and merge found, every instance where it is drawn: left out
   // of the frame as drawn, view_drop_off_window_insts)
   if win_w > 0.0 && (saw_past[0] || view_list_left_past.v || glass_paint.run != glass_run_at) {
@@ -7340,7 +7370,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       return no_view_rings
     }
     let block = match kept_block {
-      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
+      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok, id=cid))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
         block_hit = true
         b
       }
@@ -7363,7 +7393,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
           Option::None
         }
         let slid_from = match slid_from {
-          Some(old) if !old.glyphs.is_empty() && old.scale == self.scale && !self.set_rests && (old.zoom - words_zoom.v).abs() < 1.0e-6 && (origin_x != old.want_ux() || origin_y != old.want_uy() || (old.rephase_pending() && view_slide_on(old.want_at(), self.clock))) && (!view_axis_whole(origin_x - old.ux, prev_scale, plain_glyphs, glyph_scale, old.scale) || !view_axis_whole(origin_y - old.uy, prev_scale, plain_glyphs, glyph_scale, old.scale)) => Some(old)
+          Some(old) if !old.glyphs.is_empty() && old.scale == self.scale && !self.set_rests && (old.zoom - words_zoom.v).abs() < 1.0e-6 && (origin_x != old.want_ux() || origin_y != old.want_uy() || (old.rephase_pending() && view_slide_on(old.want_at(), self.clock))) && (!view_axis_whole(origin_x - old.ux, prev_scale, plain_glyphs, glyph_scale, old.scale) || !view_axis_whole(origin_y - old.uy, prev_scale, plain_glyphs, glyph_scale, old.scale)) && !(view_axis_whole(origin_x - old.ux, prev_scale, plain_glyphs, glyph_scale, old.scale) && self.list_sets(cid)) => Some(old)
           _ => Option::None
         }
         let prev_origin_x = glyph_origin_x.v
@@ -7443,7 +7473,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     }
     let lined = p.has_extra_draw && block.extra.lines_at >= 0
     if lined {
-      self.set_lines = self.lines_set(tree, cid, ux + self.set_ox, uy + self.set_oy)
+      self.set_lines = self.lines_set(tree, cid, ux + self.set_ox, uy + self.set_oy, s)
       self.set_on = true
     }
     self.view_blit(cid, block, x, y, a, glyph_lx, glyph_ly, fresh=!block_hit, ground=ground_drawn, adaptive_ink=adaptive_ink, post_s=s, post_x=x, post_y=y, post_r=turn, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
@@ -7559,7 +7589,13 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     // (on its box's edges as they are drawn, but for a vector with no frame of its own, set on the pixels itself as big
     // as it was drawn: draw_image's snap_origin)
     if self.set_off && !image_sets_itself(c) {
-      let c = view::Content::{ ..c, w: c.w + self.set_dw, h: c.h + self.set_dh }
+      // (decoded for as big as it is laid out, as it is asked for before it shows (Ctx::view_unseen) and drawn on its way:
+      // else a picture coming to rest is decoded again for part of a pixel)
+      let for_laid = match c.image {
+        Some((src, _, _)) if c.image_in is Option::None && c.image_for.0 <= 0.0 && c.image_for.1 <= 0.0 && !is_vector_image(src) => (c.w * s, c.h * s)
+        _ => c.image_for
+      }
+      let c = view::Content::{ ..c, w: c.w + self.set_dw, h: c.h + self.set_dh, image_for: for_laid }
       self.ride_spot(c, x + self.set_dx * s, y + self.set_dy * s, s, a, true, ux=ux + self.set_dx, uy=uy + self.set_dy, allow_snap=allow_snap)
     } else {
       self.ride_spot(c, x, y, s, a, true, ux=ux, uy=uy, allow_snap=allow_snap)
@@ -8181,7 +8217,7 @@ fn ring_seam_of(tree : view::Tree, c : view::Content, sc : Double) -> (Double, D
   guard c.shadow.0 <= 0.0 && !view::shadow_sharp(c.shadow) && !tree.ring_inset_of(c.id) && !tree.has_notch_at(c.id.at) else { return (0.0, 0.0) }
   // (nor where it casts shadows of its own, View::shadows: drawn first, under its ground)
   guard tree.shadows_of(c.id).is_empty() else { return (0.0, 0.0) }
-  (view::line_len(rw, sc), (rc & 0xFFL).to_double() / 255.0)
+  (ring_len(c, rw, sc), (rc & 0xFFL).to_double() / 255.0)
 }
 
 ///|
@@ -8231,7 +8267,7 @@ fn Ctx::emit_flush_outer_ring_seal(self : Ctx, tree : view::Tree, c : view::Cont
   guard c.bones == 0L && a >= 0.999 && !ground_drawn.reshaped() && turn == 0.0 else { return }
   guard !tree.ring_inset_of(c.id) else { return }
   let (rw, rgap, rc) = resolve_ring(c.ring)
-  let rw = view::line_len(rw, self.scale)
+  let rw = ring_len(c, rw, self.scale)
   guard rw > 0.0 && rgap == 0.0 && (rc & 0xFFL) == 0xFFL else { return }
   guard (c.shadow.0 <= 0.0 && !view::shadow_sharp(c.shadow)) || (c.shadow.2 & 0xFFL) == 0L else { return }
   guard tree.shadows_of(c.id).is_empty() else { return }
@@ -8240,7 +8276,7 @@ fn Ctx::emit_flush_outer_ring_seal(self : Ctx, tree : view::Tree, c : view::Cont
   let rw_px = rw * s
   guard rw_px >= 1.5 * px else { return }
   let half = dmin(c.w, c.h) / 2.0
-  let edge_px = view::line_len(c.edge.0, self.scale) * s
+  let edge_px = round_len(c.w, c.h, c.radius, c.corners, c.edge.0, self.scale) * s
   let opaque_solid_edge = c.edge.0 > 0.0 && (c.edge.1 & 0xFFL) == 0xFFL && !tree.edge_dashed_of(c.id)
   let seam_in = if (c.ground & 0xFFL) == 0xFFL {
     dmin(1.25 * px, half * s)
@@ -8278,8 +8314,8 @@ fn Ctx::emit_outer_ring(self : Ctx, tree : view::Tree, c : view::Content, x : Do
   let (rw, rgap, rc) = resolve_ring(c.ring)
   // (on whole pixels as its box's edges are: its gap, or where its outer edge lies inside the box's, and its width)
   let ring_out = rgap + rw
-  let rw = view::line_len(rw, self.scale)
-  let rgap = if rgap >= 0.0 { snap_px(rgap, self.scale) } else { snap_px(ring_out, self.scale) - rw }
+  let rw = ring_len(c, rw, self.scale)
+  let rgap = if is_circle(c.w, c.h, c.radius, c.corners) { if rgap >= 0.0 { rgap } else { ring_out - rw } } else if rgap >= 0.0 { snap_px(rgap, self.scale) } else { snap_px(ring_out, self.scale) - rw }
   let ring_bw = (c.w + dw) * s
   let ring_bh = (c.h + dh) * s
   guard rw > 0.0 && (rc & 0xFFL) != 0L else { return (-1, 0) }
@@ -9359,7 +9395,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   }
   // (a ground of no opacity draws nothing, as an old view's box's: scene.pion's paint of its bg)
   // (and its edge round it, inside it, one rect filled and edged as an old view's box's border is: View::edge)
-  let ew = if bone_whole || p.edge_w <= 0.0 { 0.0 } else { view::line_len(p.edge_w, if base_scale > 0.0 { base_scale } else { self.scale }) }
+  let ew = if bone_whole || p.edge_w <= 0.0 { 0.0 } else { round_len(cw, ch, p.radius, p.corners, p.edge_w, if base_scale > 0.0 { base_scale } else { self.scale }) }
   let ec = if bone_whole { 0L } else { edge_c }
   let edged = ew > 0.0 && (ec & 0xFFL) != 0L
   let ground_c = if bone_whole { 0L } else { ground_c }
@@ -11375,7 +11411,7 @@ fn view_slide_hand_settle() -> Unit {
 /// far from each other and from what holds them every frame (view_slide_defer). Once it comes to rest it is set on the
 /// pixels where it rests, across and down together, as many glyphs not yet in the atlas a frame as view_slide_budget
 /// lets (the rest asked ahead and taken in the frames after; moved down alone, at once, nothing drawn).
-fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, origin_y : Double, base_sc : Double, plain : Bool, rigid : Bool, sc : Double, zoom : Double, slide : Bool) -> Bool {
+fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, origin_y : Double, base_sc : Double, plain : Bool, rigid : Bool, sc : Double, zoom : Double, slide : Bool, id~ : view::NodeId) -> Bool {
   let x_whole = view_axis_whole(origin_x - b.ux, base_sc, plain, sc, b.scale)
   if x_whole && view_axis_whole(origin_y - b.uy, base_sc, plain, sc, b.scale) {
     b.set_want_ux(origin_x)
@@ -11418,8 +11454,12 @@ fn Ctx::view_glyph_phase_ok(self : Ctx, b : ViewBlock, origin_x : Double, origin
   // before, a frame drawn again where it was owed): drawn as that paint drew it, not taken as come to rest, or what is
   // drawn at one moment would hang on how many times it was painted)
   // (its box set where it rests in this paint: at rest with it, though that moved words in its middle once more)
-  if view_slide_moving.v && !self.set_rests && (origin_x != b.want_ux() || origin_y != b.want_uy() || (b.rephase_pending() && view_slide_on(b.want_at(), self.clock))) {
-    if origin_x != b.want_ux() || origin_y != b.want_uy() {
+  // (moved by whole pixels since, as a list scrolls: between them as it was, its box too (Ctx::edges_from))
+  let moved = origin_x != b.want_ux() || origin_y != b.want_uy()
+  let stays = moved && b.rephase_pending() && ride_whole(origin_x - b.want_ux(), base_sc) && ride_whole(origin_y - b.want_uy(), base_sc)
+  // (nor moved down by its list alone as that scrolls, a row above it measured: set where it is, as its box is)
+  if view_slide_moving.v && !self.set_rests && !stays && (moved || (b.rephase_pending() && view_slide_on(b.want_at(), self.clock))) && !(x_whole && self.list_sets(id)) {
+    if moved {
       b.set_want_ux(origin_x)
       b.set_want_uy(origin_y)
       b.set_want_at(self.clock)
@@ -11554,7 +11594,7 @@ fn Ctx::view_try_glyph_slice(self : Ctx, tree : view::Tree, p : view::PaintNode,
   if lo == 0 && hi == b.glyphs.len { return false }
   // Both axes moved by whole pixels, so the phase check cannot re-rasterize
   // the block or defer its positioning.
-  if !self.view_glyph_phase_ok(b, origin_x, origin_y, sc, true, true, sc, words_zoom.v, true) { return false }
+  if !self.view_glyph_phase_ok(b, origin_x, origin_y, sc, true, true, sc, words_zoom.v, true, id=p.id) { return false }
   if lo < hi && !glyphs_still_range(b.kept, sc, lo, hi) { return false }
   view_slice_counts[0] += 1
   view_slice_counts[1] += hi - lo
@@ -11980,8 +12020,9 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
           let b = at + lb
           s[b] = (block[lb].to_double() + x0).to_float()
           s[b + 1] = (block[lb + 1].to_double() + y0).to_float()
-          s[b + 2] = dmax(0.0, block[lb + 2].to_double() + self.set_dw).to_float()
-          s[b + 3] = dmax(0.0, block[lb + 3].to_double() + self.set_dh).to_float()
+          // (no smaller than nothing as it is drawn: laid out with no width, its ground drawn as wide as it says below)
+          s[b + 2] = (dmax(0.0, block[lb + 2].to_double() + self.set_dw + ground.dw) - ground.dw).to_float()
+          s[b + 3] = (dmax(0.0, block[lb + 3].to_double() + self.set_dh + ground.dh) - ground.dh).to_float()
         }
       }
       // (and each line between what it holds, on its own)

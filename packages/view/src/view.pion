@@ -742,6 +742,8 @@ pub struct Tree {
   mut composed : Array[NodeId]
   mut scrolled_now : Bool
   scrolled_ats : Array[NodeId]
+  /// Those that moved what they hold by their offset alone (Tree::take_offset_moved).
+  offset_ats : Array[NodeId]
   mut drawn_revs : Int
   priv mut places_rev : Int
   priv mut sel_rev : Int
@@ -802,6 +804,8 @@ pub struct Tree {
   // Tree::said_rev_at and the others)
   priv said_revs_buf : Array[Int64]
   mut removed : Array[NodeId]
+  /// The nodes held again since the host last asked (View::take_in; Tree::take_held_again).
+  mut held_again : Array[NodeId]
   mut pending : Array[NodeId]
   // (whether something takes what it changed and let go of (take_changed, take_removed): only then are `pending` and
   // `removed` kept, for nothing else empties them. A tree no host takes from (a picture's, a bench's, a headless
@@ -1530,6 +1534,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     composed: [],
     scrolled_now: false,
     scrolled_ats: [],
+    offset_ats: [],
     drawn_revs: 1,
     places_rev: 0,
     sel_rev: 0,
@@ -1564,6 +1569,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     said_tracking: false,
     said_revs_buf: [],
     removed: [],
+    held_again: [],
     pending: [],
     takes_changes: takes_changes,
     drawn_due: false,
@@ -15722,6 +15728,9 @@ fn View::take_in(self : View, v : View) -> Unit {
   self.tree.layout_marked_at(v.at)
   self.tree.place_marked_at(v.at)
   self.tree.touched(v.at, kids=true, state=true)
+  if self.tree.takes_changes {
+    self.tree.held_again.push(v.id())
+  }
   self.tree.said_marked(self.at, holds=true)
   self.tree.modals_told(within=v.at)
   // (what in it was owed its picking asked again, held again where it is asked for: Tree::runs_pickers_again)
@@ -22273,6 +22282,30 @@ pub fn Tree::take_removed(self : Tree) -> Array[NodeId] {
 }
 
 ///|
+/// The nodes held again since this was last asked, having been held by nothing (View::park: a page put by and taken back,
+/// a list's block made another row's), each with all it holds: what the host keeps of where each was last drawn is of
+/// before. Taken: asked again, only those since.
+pub fn Tree::take_held_again(self : Tree) -> Array[NodeId] {
+  if self.held_again.is_empty() {
+    return []
+  }
+  let out = self.held_again
+  self.held_again = []
+  let mut i = 0
+  while i < out.length() {
+    let at = out[i].at
+    if at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == out[i].gen {
+      for k in 0..<self.kid_count(at) {
+        let kid = self.kid_at(at, k)
+        out.push(NodeId::{ at: kid, gen: self.nodes[kid].gen() })
+      }
+    }
+    i = i + 1
+  }
+  out
+}
+
+///|
 /// What the last frame composed again: the nodes placed or faded otherwise (what they hold left as it was).
 pub fn Tree::composed(self : Tree) -> Array[NodeId] {
   self.composed
@@ -22302,6 +22335,27 @@ pub fn Tree::take_scrolled_nodes(self : Tree) -> Array[NodeId] {
 pub fn Tree::take_scrolled_nodes_for_paint(self : Tree) -> Array[NodeId] {
   if self.scrolled_ats.is_empty() { return empty_node_ids }
   self.take_scrolled_nodes()
+}
+
+///|
+/// The nodes that scroll that were moved by their offset alone since this was last asked (Tree::offset_told), which
+/// Tree::take_scrolled_nodes says nothing of. Not those going on by the clock: Tree::offset_goes.
+pub fn Tree::take_offset_moved(self : Tree) -> Array[NodeId] {
+  if self.offset_ats.is_empty() { return empty_node_ids }
+  let out = self.offset_ats.copy()
+  self.offset_ats.clear()
+  out
+}
+
+///|
+/// Whether node `id`, which scrolls what it holds by its offset alone, draws that elsewhere at `to` than at `from` as
+/// the clock has it.
+pub fn Tree::offset_goes(self : Tree, id : NodeId, from : Double, to : Double) -> Bool {
+  guard self.alive_id(id) && self.nodes[id.at].scroll_held() >= 0 else { return false }
+  match self.nodes[self.nodes[id.at].scroll_held()].interact.motion.scroll_off {
+    Some(o) => o.at(from) != o.at(to)
+    Option::None => false
+  }
 }
 
 ///|
@@ -25669,6 +25723,9 @@ fn Tree::offset_told(self : Tree, at : Int) -> Unit {
   let id = NodeId::{ at: at, gen: self.nodes[at].gen() }
   // (what a point hits moved under it, nothing laid out or placed to say so: what a still pointer is over worked out
   // again, at the change's moment in one (Tree::hits_bump), else at the logic's (Scroll::put between events))
+  if !self.offset_ats.contains(id) {
+    self.offset_ats.push(id)
+  }
   self.hits_bump(covers=false)
   self.scroll_covers_hits = self.scroll_covers_hits + 1
   if !self.handing && !self.laying && !self.ticking && !self.bound_by_clock && !self.hand_owed {
