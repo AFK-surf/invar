@@ -436,6 +436,7 @@ static void win_slot_fresh(WinSlot *w) {
 }
 static void reset_all_last_begin(void) {
   for (int k = 0; k < MB_WINS; k++) win_slots[k].last_begin = -1.0;
+  mb_render_pace_stopped();
 }
 static int win_of(HWND h) {
   if (!h) return -1;

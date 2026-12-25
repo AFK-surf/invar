@@ -24,9 +24,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <new>
+#include <utility>
 #include "win_chain_wait.h"
 #include "win_panel_clip.h"
 #include "win_render.h"
+#include "frame_pace.h"
 #include "frame_snap_ids.h"
 #include "win_flight.h"
 #ifdef MB_NO_MOONBIT_H
@@ -287,7 +289,7 @@ static double win_refresh_period_ms(void) {
   if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0 &&
       SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.qpcRefreshPeriod > 0) {
     double ms = (double)ti.qpcRefreshPeriod * 1000.0 / (double)freq.QuadPart;
-    if (ms >= 2.0 && ms <= 50.0) out = ms;
+    if (ms > 0.5 && ms <= 50.0) out = ms;
   }
   cached_refresh_ms = out;
   cached_refresh_at_ms = now;
@@ -356,6 +358,7 @@ struct RenderWin : WinD3DSurfaceState {
   int32_t last_count;
   float *last_inst;
   size_t last_cap;
+  uint32_t last_scan;  // what last_inst has any of (groups.h MB_SCAN_*): what it has none of is not looked for in it
   float last_bg[3];
   int has_glass;
   ID3D11Texture2D *canvas;
@@ -448,6 +451,9 @@ struct RenderWin : WinD3DSurfaceState {
   uint64_t last_image_free_seq;
   int last_has_images;
   int resizing;
+  // what its frames presented since the last mb_render_pace owe the compositor's beat: 0 nothing, 1 the wait, 2 it is
+  // occluded (a hidden or minimized window does not wait for vsync: paced as if it did)
+  int owes_beat;
 };
 static RenderWin render_wins[MB_WINS];
 static RenderWin *rw = &render_wins[0];
@@ -559,6 +565,7 @@ static void win_pass_env_of(WinD3DPassEnv *e, RenderWin *w) {
 #define last_count (rw->last_count)
 #define last_inst (rw->last_inst)
 #define last_cap (rw->last_cap)
+#define last_scan (rw->last_scan)
 #define last_bg (rw->last_bg)
 #define canvas (rw->canvas)
 #define canvas_rtv (rw->canvas_rtv)
@@ -570,6 +577,7 @@ static void win_pass_env_of(WinD3DPassEnv *e, RenderWin *w) {
 #define dirty_whole (rw->dirty_whole)
 #define dirty_told (rw->dirty_told)
 #define pictures_missing (rw->pictures_missing)
+#define pace_owed (rw->owes_beat)
 
 // The window of the run drawn now (win_app.c's win_use): its swap chain, its size, its last frame and its canvas.
 void mb_render_use(int wid) {
@@ -3894,9 +3902,13 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
   return mb_damage_pin(&d3d_passes.damage_pins, start, slot_same(win_passes(), &m, key), MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
 }
 
+// How many instances of the window's frame (last_inst) to go over for `what` (MB_SCAN_*): none where it has none of it.
+static int32_t frame_having(uint32_t what) { return (last_scan & what) ? last_count : 0; }
+
+// `made` (else -1): as many instances of the frame as the window's next_inst has, drawn out already, with what it has
+// any of (`made_scan`); taken as the frame kept, the one before left in its place.
 static int submit(const float *inst, int32_t count, double r, double g, double b, int *parts_out = NULL,
-                  D3D11_RECT *cuts = NULL, int adaptive_damage = 0, const float *preconverted = NULL,
-                  int32_t preconverted_count = 0) {
+                  D3D11_RECT *cuts = NULL, int adaptive_damage = 0, int32_t made = -1, uint32_t made_scan = 0) {
   if ((!rtv && !rw->external_tex) || !dev || !ctx || count < 0) return 0;
   submit_total_calls++;
   size_t slots = (size_t)(count > 0 ? count : 1);
@@ -3929,16 +3941,19 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   }
   float *f = (float *)m.pData;
   // (off-clip geometry compacted out, groups.h: from here on the frame is the instances drawn, as many as that says)
-  if (preconverted) {
-    count = preconverted_count < count ? preconverted_count : count;
-    n = (size_t)count * MB_INST;
-    if (n > 0) memcpy(last_inst, preconverted, n * sizeof(float));
+  if (made >= 0) {
+    count = made;
+    std::swap(last_inst, rw->next_inst);
+    std::swap(last_cap, rw->next_cap);
+    last_scan = made_scan;
   } else {
-    count = mb_groups_floats_as(last_inst, inst, count, mb_groups_cull_at(vscale), NULL);
-    n = (size_t)count * MB_INST;
+    last_scan = 0;
+    count = mb_groups_floats_as(last_inst, inst, count, mb_groups_cull_at(vscale), &last_scan);
   }
+  n = (size_t)count * MB_INST;
+  last_count = count;
   // (the bare words' slots in their place, before the frame goes to the GPU: the frame kept says them too)
-  veil_assign(win_passes(), rw, last_inst, count, rw->ad_frame_serial);
+  veil_assign(win_passes(), rw, last_inst, frame_having(MB_SCAN_VEIL), rw->ad_frame_serial);
   win_pack_insts(f, last_inst, (size_t)count);
   float *gr = f + n;
   memset(gr, 0, MB_INST * sizeof(float));
@@ -3949,7 +3964,6 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   gr[11] = rw->clear ? 0.0f : 1.0f;
   gr[16] = -1e9f; gr[17] = -1e9f; gr[18] = 1e9f; gr[19] = 1e9f;
   ctx->Unmap(vbuf, 0);
-  last_count = count;
   last_bg[0] = (float)r;
   last_bg[1] = (float)g;
   last_bg[2] = (float)b;
@@ -3991,14 +4005,15 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
     kept = &canvas_ok;
   }
   // (the frame's donors once: the damage closed over them below and every part's pass use the same)
-  compute_donor_plan(win_passes(), last_inst, count, (float)(vw > 0 ? vw : (double)fb_w / (vscale > 0.0 ? vscale : 1.0)),
+  compute_donor_plan(win_passes(), last_inst, frame_having(MB_SCAN_GLASS),
+                     (float)(vw > 0 ? vw : (double)fb_w / (vscale > 0.0 ? vscale : 1.0)),
                      (float)(vh > 0 ? vh : (double)fb_h / (vscale > 0.0 ? vscale : 1.0)), (float)vscale);
   d3d_passes.donor_plan_ready = 1;
   d3d_passes.damage_pins.mask = 0;
   if (dirty_told && !dirty_whole && dirty_n) atlas_flush();
   double key[7] = {(double)fb_w, (double)fb_h, vscale, last_bg[0], last_bg[1], last_bg[2], (double)rw->clear};
   if (dirty_told && !dirty_whole && *kept && dirty_n &&
-      !mb_glass_damage_plan(last_inst, count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale, vscale,
+      !mb_glass_damage_plan(last_inst, frame_having(MB_SCAN_GLASS), dirty, &dirty_n, fb_w / vscale, fb_h / vscale, vscale,
                               active_donor_of(&d3d_passes), adaptive_damage ? NULL : damage_capture, key, is_host_backdrop))
     dirty_whole = 1;
   D3D11_RECT parts[MB_PARTS];
@@ -4032,40 +4047,21 @@ static int submit(const float *inst, int32_t count, double r, double g, double b
   return 1;
 }
 
-// How many of the compositor's beats a frame takes: one, or as many as keep the window to MB_FRAMES_MOST frames a
-// second where the display shows twice that or more (240 Hz: two, 120 frames a second; 360: three; 144 and 165: one,
-// each of theirs, not half of them). No more than 120 by default, as the other hosts' displays show at most (the
-// user, 2026-11-13: 「给still fail/screenreplay默认最高120就行」): what a frame costs is paid for each, and past 120 it
-// is not seen (ScreenReplay's viewer playing: 24% of a core at 240). INVAR_FRAMES_MOST says another most (0: the
-// display's every frame). Asked of the compositor again each second, a display's rate being the user's to change.
+// How many of the compositor's beats a frame takes: one, or, where the app wants no more than so many frames a second
+// (INVAR_FRAMES_MOST, of the environment or of its INVAR_ENV resource), as many as come nearest it (mb_frame_pace_every).
+// What a frame costs is paid for each, so an app whose frames cost much and show nothing more past a rate says that
+// rate. The display's rate is the one the rest of the pacing goes by (win_refresh_period_ms).
 int mb_frame_beats(void) {
   if (!dcomp) return 1;
-  static int beats = 1;
-  static ULONGLONG asked;
-  ULONGLONG now = GetTickCount64();
-  if (asked && now - asked < 1000) return beats;
-  asked = now ? now : 1;
   static int most = -1;
   if (most < 0) {
     const wchar_t *said = mb_win_env(L"INVAR_FRAMES_MOST");
-    most = said && *said ? _wtoi(said) : 120;
-    if (most < 0) most = 120;
+    most = said && *said ? _wtoi(said) : 0;
+    if (most < 0) most = 0;
   }
-  beats = 1;
-  DWM_TIMING_INFO ti = {};
-  ti.cbSize = sizeof ti;
-  if (most > 0 && SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.rateRefresh.uiDenominator) {
-    // (a display's 239.76 is 240)
-    double hz = (double)ti.rateRefresh.uiNumerator / (double)ti.rateRefresh.uiDenominator;
-    int k = (int)((hz + 1.0) / (double)most);
-    if (k > 1) beats = k;
-  }
-  return beats;
+  return mb_frame_pace_every(1000.0 / win_refresh_period_ms(), most);
 }
 
-// what the frames presented since the last mb_render_pace owe the compositor's beat: 0 nothing, 1 the wait, 2 a window
-// occluded (a hidden or minimized window does not wait for vsync: paced as if it did)
-static int pace_owed;
 static int pace_must_flush;
 
 void mb_render_set_sizing(int on) { sizing_now = on != 0; }
@@ -4436,8 +4432,8 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   }
   int stream_glass_damage = (dirty_bits != 0);
 
-  const float *preconverted = NULL;
-  int32_t preconverted_count = 0;
+  int32_t made = -1;
+  uint32_t made_scan = 0;
   // Fast-path no-op present skip (flip+DComp only) OR zero-submit retry of an already-copied backbuffer
   // after DXGI_ERROR_WAS_STILL_DRAWING: check cheap scalars before converting instances.
   // shown_image_gen == img_gen is included in the predicate so any newly decoded or freed image falls through.
@@ -4487,9 +4483,8 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       }
       if (rw->next_inst && rw->next_cap >= need) {
         // (compared as drawn: off-clip geometry compacted out, groups.h)
-        int32_t out_count = mb_groups_floats_as(rw->next_inst, inst, count, mb_groups_cull_at(vscale), NULL);
-        preconverted = rw->next_inst;
-        preconverted_count = out_count;
+        int32_t out_count = mb_groups_floats_as(rw->next_inst, inst, count, mb_groups_cull_at(vscale), &made_scan);
+        made = out_count;
         if (out_count == last_count &&
             (out_count == 0 || win_inst_same_with_veil(rw, rw->next_inst, last_inst, out_count)))
           same = 1;
@@ -4658,7 +4653,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   QueryPerformanceCounter(&pres_t0);
   int measure_pres = rw_is_resizing(rw);
   if (measure_pres) last_present_ms_val = 0.0;
-  int drawn = submit(inst, count, r, g, b, &n, parts, extra_damage, preconverted, preconverted_count);
+  int drawn = submit(inst, count, r, g, b, &n, parts, extra_damage, made, made_scan);
   {
     LARGE_INTEGER sub_t1;
     QueryPerformanceCounter(&sub_t1);
@@ -4681,8 +4676,9 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   uint64_t frame_seqs[8] = {0};
   int frame_sn = 0;
   if (drawn) {
-    win_track_stream_glass(rw, last_inst, last_count);
-    for (int32_t i = 0; i < last_count; i++) {
+    win_track_stream_glass(rw, last_inst, frame_having(MB_SCAN_HOLE));
+    int32_t with_tex = frame_having(MB_SCAN_POS_TEX);
+    for (int32_t i = 0; i < with_tex; i++) {
       float tid = last_inst[(size_t)i * MB_INST + 20];
       if (tid > (float)MB_STREAM_TEX && tid < (float)MB_VIEW_TEX) {
         int32_t sid = (int32_t)(tid - (float)MB_STREAM_TEX);
@@ -5024,10 +5020,11 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
   }
   win_d3d_veil_settle_dirty(win_passes(), rw);
   sbits = win_stream_glass_take_dirty(rw);
-  compute_donor_plan(win_passes(), last_inst, last_count, (float)(vw > 0 ? vw : (double)fb_w / (vscale > 0.0 ? vscale : 1.0)),
+  compute_donor_plan(win_passes(), last_inst, frame_having(MB_SCAN_GLASS),
+                     (float)(vw > 0 ? vw : (double)fb_w / (vscale > 0.0 ? vscale : 1.0)),
                      (float)(vh > 0 ? vh : (double)fb_h / (vscale > 0.0 ? vscale : 1.0)), (float)vscale);
   d3d_passes.donor_plan_ready = 1;
-  if (!dirty_whole && !mb_glass_damage_expand(last_inst, last_count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale,
+  if (!dirty_whole && !mb_glass_damage_expand(last_inst, frame_having(MB_SCAN_GLASS), dirty, &dirty_n, fb_w / vscale, fb_h / vscale,
                                                vscale, active_donor_of(&d3d_passes)))
     dirty_whole = 1;
   d3d_passes.ad_mode = 1;
@@ -5035,7 +5032,7 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
   d3d_passes.ad_cur_dt = win_d3d_ad_next_dt(rw);
   rw->ad_frame_serial++;
   // (its slots seen in this frame too, as last_inst holds them: none let go)
-  veil_assign(win_passes(), rw, last_inst, last_count, rw->ad_frame_serial);
+  veil_assign(win_passes(), rw, last_inst, frame_having(MB_SCAN_VEIL), rw->ad_frame_serial);
   LARGE_INTEGER step_sub_t0, step_sub_t1, step_sub_f;
   QueryPerformanceFrequency(&step_sub_f);
   QueryPerformanceCounter(&step_sub_t0);
@@ -5179,36 +5176,51 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
   return SUCCEEDED(hr);
 }
 
-// A composition's swap chain is not held to the display by its Present, so each round of frames (win_app.c: every
-// window of the run that wanted one presented its, then this, once: each waiting after its own, two windows drew at
-// half the display's rate) waits here for the compositor to compose (DwmFlush): a frame for each of the display's, none between that no one sees. Without it a window that
-  // moves something every frame (a playhead going, a motion) drew as many as the machine could: 1759 to 1794 a second
-  // whole in view on a 240 Hz display, 118% of a core, and 238 to 240 a second, 24% of one, waiting so (measured on
-  // ScreenReplay's viewer, an RTX 5080's machine, 2026-11-13; partly covered 461 to 484 and 212 to 217). A waitable
-  // swap chain's handle held nothing there (1648 to 1691). The compositor's beat is the primary display's: a window
-  // on another display of another rate draws at the primary's. Where the compositor will not say (FAILED), a
-  // millisecond's rest, so nothing spins. A frame is as many beats as mb_frame_beats says, counted from the beat the
-  // frame before was let go on, not waited after its work: where its work had taken one beat of them already, it waits
-  // for the next alone. Waiting them all after the work, a frame whose work took 4.2 to 8.3 ms at 240 Hz (a fast drag
-  // of ScreenReplay's playhead over a 4K picture) came every 12.5 ms instead of 8.3, half its frames so, 92 to 97 a
-  // second in an uneven step; counted from the last, 118 to 120 a second, 8.3 ms apart (2026-11-15).
-// Skip DwmFlush only for a genuinely late frame during continuous animation (1..2 beats since last_beat).
-// Waking from idle (>= 3 beats) or presenting a held/newly-revealed window (must_flush) always runs DwmFlush
-// to re-lock phase to VBlank (avoiding a permanent +1 queued frame of latency) and ensure DWM composition; so does the
-// first beat after a refused Present (pace_relock), a late frame let go on unflushed there being refused again.
-static int win_pace_should_skip_late(ULONGLONG elapsed, ULONGLONG target_ticks,
-                                     int allow_skip_when_late, int must_flush) {
-  if (!allow_skip_when_late || must_flush || target_ticks == 0) return 0;
-  if (elapsed < target_ticks) return 0;
-  return (elapsed / target_ticks) < 3ULL ? 1 : 0;
-}
-
+// When the last frame was let go on (its beat, where it was late): 0 where the frames stopped since.
 static LARGE_INTEGER pace_last_beat;
 
+void mb_render_pace_stopped(void) { pace_last_beat.QuadPart = 0; }
+
+// Waits `ms` by a high-resolution timer: 0 where there is none.
+static int pace_rest(double ms) {
+  static HANDLE timer = NULL;
+  if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  LARGE_INTEGER due = {};
+  due.QuadPart = -(LONGLONG)ceil(ms * 10000.0);
+  if (!timer || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) return 0;
+  WaitForSingleObject(timer, (DWORD)ms + 10);
+  return 1;
+}
+
+// What the round's windows owe, taken: the wait where any owes it, whatever another's refused frame owes.
+static int pace_owed_take(void) {
+  int owed = 0;
+  for (int k = 0; k < MB_WINS; k++) {
+    int o = render_wins[k].owes_beat;
+    render_wins[k].owes_beat = 0;
+    if (o && owed != 1) owed = o;
+  }
+  return owed;
+}
+
+// A composition's swap chain is not held to the display by its Present, so each round of frames (win_app.c: every
+// window of the run that wanted one presented its, then this, once: each waiting after its own, two windows drew at
+// half the display's rate) waits here for the compositor's beat: a frame for each of the display's, none between that
+// no one sees. Without it a window that moves something every frame drew as many as the machine could: 1759 to 1794 a
+// second whole in view on a 240 Hz display, 118% of a core, and 238 to 240 a second, 24% of one, waiting so. A waitable
+// swap chain's handle held nothing there (1648 to 1691). The beat is the primary display's: a window on another display
+// of another rate draws at the primary's. Where the compositor will not say (FAILED), a rest, so nothing spins. A frame
+// is as many beats as mb_frame_beats says, counted from the beat the frame before was let go on, not waited after its
+// work: where its work had taken one beat of them already, it waits for the next alone. Waiting them all after the
+// work, a frame whose work took 4.2 to 8.3 ms at 240 Hz came every 12.5 ms instead of 8.3, half its frames so.
+//
+// A late frame (its beats over as its work is done) lets the next begin at once. The first after the frames stopped is
+// never late: it waits for the next beat, so no two are presented in one beat, the second shown a beat behind from
+// then on. A held or newly shown window's (must_flush), and the first after a refused Present (pace_relock), wait for
+// the compositor itself.
 static void render_pace_beats(int max_beats, int allow_skip_when_late) {
-  int owed = pace_owed;
+  int owed = pace_owed_take();
   int must_flush = pace_must_flush;
-  pace_owed = 0;
   pace_must_flush = 0;
   if (!owed && !must_flush) return;
   if (owed == 2 && !must_flush) Sleep(16);
@@ -5217,69 +5229,38 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
     if (pace_relock) must_flush = 1;
     pace_relock = 0;
     int beats = max_beats > 0 ? max_beats : 1;
-    // On high-refresh displays (>= 167 Hz, period < 6 ms) when uncapped to 1 beat (e.g. INVAR_FRAMES_MOST=0),
-    // DwmFlush() routinely blocks 5.7-6.6 ms (~1.5 vblanks), capping 240 Hz overlays to ~130 FPS.
-    // Pace against the exact QPC refresh period using a high-resolution waitable timer instead.
-    if (allow_skip_when_late && !must_flush && beats == 1) {
-      static LARGE_INTEGER qpc_freq = {};
-      static HANDLE pace_timer = NULL;
-      if (qpc_freq.QuadPart <= 0) QueryPerformanceFrequency(&qpc_freq);
-      DWM_TIMING_INFO ti = {};
-      ti.cbSize = sizeof ti;
-      if (qpc_freq.QuadPart > 0 && SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.qpcRefreshPeriod > 0) {
-        double period_ms = (double)ti.qpcRefreshPeriod * 1000.0 / (double)qpc_freq.QuadPart;
-        if (period_ms > 0.5 && period_ms < 6.0) {
-          LARGE_INTEGER now = {};
-          QueryPerformanceCounter(&now);
-          if (pace_last_beat.QuadPart > 0 && now.QuadPart > pace_last_beat.QuadPart) {
-            ULONGLONG elapsed = (ULONGLONG)(now.QuadPart - pace_last_beat.QuadPart);
-            if (elapsed < ti.qpcRefreshPeriod) {
-              if (!pace_timer) {
-                pace_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-              }
-              if (pace_timer) {
-                LONGLONG rem_hns = (LONGLONG)(((double)(ti.qpcRefreshPeriod - elapsed) * 10000000.0) / (double)qpc_freq.QuadPart);
-                if (rem_hns > 2000) {
-                  LARGE_INTEGER due = {};
-                  due.QuadPart = -rem_hns;
-                  if (SetWaitableTimer(pace_timer, &due, 0, NULL, NULL, FALSE)) {
-                    WaitForSingleObject(pace_timer, 10);
-                  }
-                }
-                QueryPerformanceCounter(&pace_last_beat);
-                return;
-              }
-            } else {
-              pace_last_beat = now;
-              return;
-            }
-          } else {
-            pace_last_beat = now;
-            return;
-          }
-        }
-      }
-    }
-    if (allow_skip_when_late && !must_flush && pace_last_beat.QuadPart > 0) {
-      LARGE_INTEGER now;
+    LARGE_INTEGER freq = {}, now = {};
+    DWM_TIMING_INFO ti = {};
+    ti.cbSize = sizeof ti;
+    if (allow_skip_when_late && !must_flush && QueryPerformanceFrequency(&freq) && freq.QuadPart > 0 &&
+        SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.qpcRefreshPeriod > 0) {
+      double ms = 1000.0 / (double)freq.QuadPart;
+      double refresh_ms = (double)ti.qpcRefreshPeriod * ms;
       QueryPerformanceCounter(&now);
-      DWM_TIMING_INFO ti = {};
-      ti.cbSize = sizeof ti;
-      if (now.QuadPart > pace_last_beat.QuadPart &&
-          SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.qpcRefreshPeriod > 0 &&
-          win_pace_should_skip_late((ULONGLONG)(now.QuadPart - pace_last_beat.QuadPart),
-                                    ti.qpcRefreshPeriod * (ULONGLONG)beats,
-                                    allow_skip_when_late, must_flush)) {
-        pace_last_beat = now;
-        return;
+      double now_ms = (double)now.QuadPart * ms;
+      double begins_ms = pace_last_beat.QuadPart > 0 ? (double)pace_last_beat.QuadPart * ms : now_ms;
+      if (refresh_ms > 0.5 && refresh_ms < 6.0) {
+        // Where a beat is under 6 ms (past 167 a second) DwmFlush comes back 5.7 to 6.6 ms on, a beat and a half: about
+        // 130 frames a second at 240 Hz. A frame waits there by a high-resolution timer, for its beat as the compositor
+        // says they stand.
+        double rest = mb_frame_pace_beat_wait_ms(now_ms, begins_ms, beats, (double)ti.qpcVBlank * ms, refresh_ms);
+        if (rest <= 0.0 || pace_rest(rest)) {
+          QueryPerformanceCounter(&pace_last_beat);
+          return;
+        }
+      } else {
+        double beat = mb_frame_pace_late_beat_ms(now_ms, begins_ms, beats, refresh_ms);
+        if (beat > 0.0) {
+          pace_last_beat.QuadPart = (LONGLONG)(beat / ms);
+          return;
+        }
       }
     }
     if (FAILED(MB_WIN_DWM_FLUSH())) {
       Sleep(16);
     } else if (beats > 1) {
-      LARGE_INTEGER now;
       QueryPerformanceCounter(&now);
-      DWM_TIMING_INFO ti = {};
+      ti = {};
       ti.cbSize = sizeof ti;
       // (the beats since the last frame's, to the nearest: a DwmFlush comes back a little after its beat)
       int passed = 1;
@@ -5449,7 +5430,7 @@ static void win_device_teardown(void) {
   blur_layers_release();
   glass_free();
   d3d_passes.glass_idle_frames = 0;
-  pace_owed = 0;
+  pace_owed_take();
   pace_must_flush = 0;
   pace_relock = 0;
   if (off_target) {

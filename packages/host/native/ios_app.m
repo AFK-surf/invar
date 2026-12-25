@@ -1,7 +1,7 @@
 // iOS host: a UIView whose layer is a CAMetalLayer, frames from a display
 // link, touches as pointer events, and the system keyboard and input
-// methods through UITextInput. Built by scripts/ios.sh, not by moon. Under
-// it, as big, the native views' view (apple_views.m).
+// methods through UITextInput. Compiled by scripts/check-ios-host.sh into
+// libinvar_host_ios.a. Under it, as big, the native views' view (apple_views.m).
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import <AVFoundation/AVFoundation.h>
@@ -232,7 +232,7 @@ void mb_host_gpu_failed(void) {
   self.editMenu = [[UIEditMenuInteraction alloc] initWithDelegate:self];
   [self addInteraction:self.editMenu];
   self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
-  // (past 60 on an iPhone only as its Info.plist allows: scripts/ios.sh sets CADisableMinimumFrameDurationOnPhone)
+  // (past 60 on an iPhone only where the app's Info.plist has CADisableMinimumFrameDurationOnPhone: DESKTOP.md)
   link_rate(self.link);
   [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
   return self;
@@ -4039,7 +4039,7 @@ moonbit_bytes_t mb_host_shared_in_file(int32_t i) {
 }
 
 // Updates (@hostapi.app_version, update_fetch, update_apply, update_state): the build (its Info.plist's CFBundleVersion, the
-// build's number as Android's versionCode is: scripts/ios.sh), which the app shows and tells; it does not update
+// build's number as Android's versionCode is), which the app shows and tells; it does not update
 // itself here (the App Store's, TestFlight's).
 int32_t mb_host_app_version(void) {
   return (int32_t)[NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] integerValue];

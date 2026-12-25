@@ -66,6 +66,8 @@ void mb_render_set_video_support(int on);
 // the wait for the compositor (as many of its beats as mb_frame_beats says) once a round of the windows' frames is
 // presented, not after each window's: two windows drawing on did not halve their rate
 void mb_render_pace(void);
+// the frames stopped (the loop waits for what comes): the next is the first again, and waits for the beat after it
+void mb_render_pace_stopped(void);
 // Whether window `wid` has as many frames in flight as it may (win_flight.h): its next frame not built yet, the loop
 // coming back a beat on (win_app.c draw_frame).
 int mb_render_flight_full(int wid);

@@ -375,6 +375,57 @@ static void test_glass(Host *h) {
   free(stateless);
 }
 
+// Glass `c` over `a`, both drawn with one copy; other glass `b` put between them where neither lies, `c` takes a copy of
+// its own and shows `a` in it: what lies over `c` (`d`) is not shown with the blur kept from before, though each instance
+// under it is what it was.
+static void test_glass_copy_changed(Host *h) {
+  float f[MOST * MB_INST];
+  const int a = 2, b = 3, c = 4, d = 5;
+  auto frost = [&](int i, double x, double y, double w, double hh, double r, double g, double bl, double tid) {
+    float *q = f + i * MB_INST;
+    inst(q, x, y, w, hh, 5, r, g, bl, 0.7, tid);
+    q[6] = 1.0f;
+    q[7] = 2.0f;
+    q[15] = 1.0f;
+  };
+  auto scene = [&](bool between) {
+    glass(f, 5, 0);
+    frost(a, 16, 64, 64, 48, 0.1, 0.9, 0.1, -1);
+    frost(b, 100, 4, 16, 8, 1.0, 1.0, 1.0, -2);
+    frost(c, 32, 72, 64, 32, 1.0, 1.0, 1.0, -1);
+    f[c * MB_INST + 11] = 0.1f;
+    frost(d, 40, 76, 40, 24, 1.0, 1.0, 1.0, -3);
+    f[d * MB_INST + 11] = 0.1f;
+    if (between) return 6;
+    memmove(f + b * MB_INST, f + c * MB_INST, 2 * MB_INST * sizeof(float));
+    return 5;
+  };
+  auto forget = [&] { for (WinD3DGlassSlot &s : h->passes.gslots) s.valid = 0; };
+  forget();
+  draw(h, f, scene(false));
+  uint8_t *before = pixels(h);
+  draw(h, f, scene(true));
+  uint8_t *kept = pixels(h);
+  forget();
+  draw(h, f, scene(true));
+  uint8_t *cold = pixels(h);
+  CHECK(before && kept && cold);
+  if (before && kept && cold) {
+    int most = 0;
+    for (size_t i = 0; i < (size_t)W * H * 4; i++) {
+      int off = abs((int)kept[i] - (int)cold[i]);
+      if (off > most) most = off;
+    }
+    printf("win_d3d_passes_test: glass over glass of another copy: G %d, then %d, %d at most unlike cold\n",
+           at(before, 60, 88)[1], at(cold, 60, 88)[1], most);
+    CHECK(abs((int)at(before, 60, 88)[1] - (int)at(cold, 60, 88)[1]) > 30);
+    CHECK(most == 0);
+  }
+  free(before);
+  free(kept);
+  free(cold);
+}
+
 static void test_blur_layer(Host *h) {
   float f[MOST * MB_INST];
   inst(f + 0 * MB_INST, 0, 0, W, H, 0, 1.0, 1.0, 1.0, 1.0, 0);
@@ -1180,6 +1231,7 @@ int main(void) {
     test_shapes(&h);
     test_part_as_cold(&h);
     test_glass(&h);
+    test_glass_copy_changed(&h);
     test_clear_progressive_frost(&h);
     test_shown_level_let_go(&h);
     test_blur_layer(&h);

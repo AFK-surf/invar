@@ -1,5 +1,5 @@
-// The iOS app's share extension (the system's share sheet: "Share.appex" in the app's PlugIns, built by scripts/ios.sh
-// when the app names one: INVAR_IOS_SHARE_PLIST). What another app shares (words, a link, pictures and files) is kept
+// The iOS app's share extension (the system's share sheet: "Share.appex" in the app's PlugIns, made by the app's own
+// build, with an Info.plist of its own). What another app shares (words, a link, pictures and files) is kept
 // for the app in the inbox the two share (their app group's container, its Info.plist's InvarAppGroup:
 // share-inbox/<when>/, share.json written last), and the person is told to open the app, which takes it the next
 // time it comes to the front (ios_app.m's shared_in) and shows it as Android's app shows what is shared to it. A share
