@@ -1088,7 +1088,7 @@ jobs:
               [ -n "$pkg" ] && REST_ARGS+=(--exclude "$pkg")
             done <<< "$REST_EXCLUDES"
             [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS REST exclusion list" >&2; exit 1; }
-            python3 scripts/invar test --no-run --jobs 1 --pkg film --json > "$RUNNER_TEMP/seed_film.json" 2>> "$RUNNER_TEMP/seed.err" &
+            python3 scripts/invar test --no-run --jobs 1 --pkg film --pkg updater_cli --json > "$RUNNER_TEMP/seed_film.json" 2>> "$RUNNER_TEMP/seed.err" &
             FILM_PID=$!
             python3 scripts/invar test --no-run --jobs 1 "${REST_ARGS[@]}" --json > "$RUNNER_TEMP/seed_rest.json" 2>> "$RUNNER_TEMP/seed.err" &
             CHILD=$!

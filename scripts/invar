@@ -1273,6 +1273,20 @@ def _emit_test_build(args, results, start):
     return 1 if errors else 0
 
 
+def _print_isolated_reruns(data, stream=None):
+    """Say on stderr which tests failed in their shared process and passed alone: pionc counts them as passed."""
+    if not isinstance(data, dict):
+        return
+    rerun = [t for t in (data.get("tests") or []) if isinstance(t, dict) and t.get("isolated_rerun")]
+    if not rerun:
+        return
+    out = stream or sys.stderr
+    print(f"warning: {len(rerun)} test(s) failed in a shared process and passed when run again alone:", file=out)
+    for t in rerun:
+        why = str(t.get("batch_error") or t.get("batch_fail") or "").strip()
+        print(f"  {t.get('pkg', '')}: {t.get('name', '<unnamed>')}" + (f" ({why})" if why else ""), file=out)
+
+
 def cmd_test(args):
     no_run = getattr(args, "no_run", False)
     excludes = list(getattr(args, "exclude", None) or [])
@@ -1354,6 +1368,7 @@ def cmd_test(args):
 
         rc, out, err, _ws_ms = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
         data = _parse_json_tail(out)
+        _print_isolated_reruns(data)
         if no_run:
             result = _test_build_result(rc, data, out, err, spec_to_name.values())
             return _emit_test_build(args, [result], t_all)
@@ -1501,6 +1516,7 @@ def cmd_test(args):
             rc, out, err, _ = run_cmd(cmd, cwd=INVAR_ROOT, env=env)
             ms = int((time.monotonic() - t0) * 1000)
             data = _parse_json_tail(out)
+            _print_isolated_reruns(data)
             if no_run:
                 return _test_build_result(rc, data, out, err, [_read_pkg_manifest_name(pdir)])
             if isinstance(data, dict) and "passed" in data and "failed" in data:
