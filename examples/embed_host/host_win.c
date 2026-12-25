@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#pragma comment(lib, "advapi32.lib")
 #include "../../packages/host/native/win_overlay.h"
 #include "../../packages/host/tests/win_import_fixture.h"
 
@@ -66,6 +67,35 @@ typedef HRESULT(WINAPI *dwm_flush_fn)(void);
 static dwm_get_attr_fn dwm_get_attr;
 static dwm_set_attr_fn dwm_set_attr;
 static dwm_flush_fn dwm_flush;
+// The state of this user's Windows Graphics Capture service (CaptureService_<session>), 0 where there is none to see.
+static DWORD capture_service_state(void) {
+  static BYTE list[256 * 1024];  // the most the call takes
+  DWORD need = 0, n = 0, state = 0;
+  SC_HANDLE all = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT | SC_MANAGER_ENUMERATE_SERVICE);
+  if (!all) return 0;
+  EnumServicesStatusExW(all, SC_ENUM_PROCESS_INFO, SERVICE_TYPE_ALL, SERVICE_STATE_ALL, list, sizeof list, &need, &n,
+                        NULL, NULL);
+  const ENUM_SERVICE_STATUS_PROCESSW *s = (const ENUM_SERVICE_STATUS_PROCESSW *)list;
+  for (DWORD i = 0; i < n; i++) {
+    if (!wcsncmp(s[i].lpServiceName, L"CaptureService_", 15)) state = s[i].ServiceStatusProcess.dwCurrentState;
+  }
+  CloseServiceHandle(all);
+  return state;
+}
+
+// The capture service still runs with nothing captured: a stream started as it stops could wait 120 s for it.
+static int capture_service_stays(const char *after) {
+  DWORD state = SERVICE_RUNNING, until = GetTickCount() + 300;
+  while ((LONG)(until - GetTickCount()) > 0 && state == SERVICE_RUNNING) {
+    state = capture_service_state();
+    Sleep(5);
+  }
+  printf("Gate 17 capture service after %s: state %lu\n", after, (unsigned long)state);
+  if (state == SERVICE_RUNNING || !state) return 1;
+  fprintf(stderr, "FAIL: Gate 17 the capture service was let go of after %s (state %lu)\n", after, (unsigned long)state);
+  return 0;
+}
+
 // Solid-color marker window for Gate 17 display capture content/exclusion checks.
 static COLORREF g_cap_marker_color = RGB(0, 255, 0);
 static LRESULT CALLBACK cap_marker_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -2707,6 +2737,7 @@ int main(int argc, const char **argv) {
     } else {
       DWORD orig_aff = WDA_NONE;
       GetWindowDisplayAffinity(winCap, &orig_aff);
+      if (!capture_service_stays("the support check")) return 1;
       guest_cap_reset();
       DWORD t_start = GetTickCount();
       int h1 = guest_cap_start(widCap);
@@ -2846,6 +2877,7 @@ int main(int argc, const char **argv) {
                 (unsigned long)aff, (unsigned long)orig_aff);
         return 1;
       }
+      if (!capture_service_stays("the last stream")) return 1;
 
       // 3a. ui::embed_detach stops its stream synchronously and restores affinity immediately (no ok=false message).
       guest_cap_reset();
