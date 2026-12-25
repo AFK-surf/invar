@@ -1469,10 +1469,31 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
     self.upstream = -1
   }
   if kind == 0 || kind == text_paste {
+    if tree_field_read_only_st(self) {
+      return
+    }
     if self.limit > 0 && utf16::len(s) >= self.limit {
       self.pasted = Some(s)
     } else {
-      self.insert_into(s, removed)
+      let ins = if kind == text_paste {
+        match self.resolve_on_paste() {
+          Some(f) => {
+            let transformed = signals::untracked(fn() { f(s) })
+            if utf16::len(s) > 0 && utf16::len(transformed) == 0 {
+              self.retell = true
+              self.marked = ""
+              self.marked_caret = 0
+              self.marked_ins_ranges = []
+              return
+            }
+            transformed
+          }
+          Option::None => s
+        }
+      } else {
+        s
+      }
+      self.insert_into(ins, removed)
     }
   } else if kind == 1 {
     let raw_n = utf16::len(s)
@@ -2142,7 +2163,7 @@ pub fn enter_sends_by(max_lines : Int, ime_action : Int) -> Bool {
 /// UTF-16 code units a person's edits may leave in the field (0 or omitted: no limit; surrogate pairs are never split,
 /// rejected inserts at the cap leave the words, caret and undo history untouched, and programmatic `Field::set` is
 /// unaffected).
-pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, tabular? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String) -> EditorResult {
+pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, tabular? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, on_paste? : (String) -> String) -> EditorResult {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let shorter = match shorter { Some(v) => v, None => no_words }
   let w = match w { Some(v) => v, None => Size::Fill(1.0) }
@@ -2234,6 +2255,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   st.on_change = match on_change { Some(f) => Some(self.in_said_scope_1(f)), None => None }
   st.on_edit = match on_edit { Some(f) => Some(self.in_said_scope_1(f)), None => None }
   st.on_copy = on_copy
+  st.on_paste = on_paste
   st.leaves = leaves
   st.ime_action = ime_action
   st.secret = secret
@@ -3845,6 +3867,7 @@ fn EditorState::clear_handlers(self : EditorState) -> Unit {
   self.on_change = Option::None
   self.on_edit = Option::None
   self.on_copy = Option::None
+  self.on_paste = Option::None
   self.look = Option::None
   self.looked = Option::None
   self.ph_alpha_by = Option::None
@@ -3896,6 +3919,8 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     on_edit: Option::None,
     on_copy: Option::None,
     field_on_copy: Option::None,
+    on_paste: Option::None,
+    field_on_paste: Option::None,
     pref_x: -1.0,
     upstream: -1,
     upstream_wraps: false,
@@ -4170,6 +4195,19 @@ pub fn Field::spans(self : Field) -> Array[AtomicSpan] {
 /// to write to the clipboard.
 pub fn Field::on_copy(self : Field, f : (String, Array[AtomicSpan]) -> String) -> Unit {
   self.st.field_on_copy = Some(f)
+}
+
+///|
+/// Sets an optional paste preprocessing hook for this field. Receives the raw pasted text before
+/// single-line sanitization (while `text()` and `selection()` still reflect the pre-paste state) and returns
+/// the text to insert. Returning `""` for non-empty input cancels the paste without touching the selection
+/// or undo stack.
+///
+/// Note: text and file paths dropped onto the field also arrive as `text_paste` and invoke `on_paste`;
+/// text inserted directly by an Android soft keyboard via `commitText` (such as clipboard suggestion strips)
+/// does not go through the paste channel and will not invoke `on_paste`.
+pub fn Field::on_paste(self : Field, f : (String) -> String) -> Unit {
+  self.st.field_on_paste = Some(f)
 }
 
 ///|

@@ -4456,7 +4456,7 @@ fn doc_surface_text(c : Ctx, ds : DocSurface, kind : Int, s : String, a : Int, b
         ds.pref_x = -1.0
         ds.blink0 = view_moment()
         // Lone newline committed via IME (e.g. Android soft-keyboard Return) splits the block;
-        // multi-line text arriving via kind=0 (e.g. Web paste path) routes cleanly through on_paste.
+        // multi-line text committed via kind=0 routes cleanly through on_paste.
         if s == "\n" || s == "\r\n" || s == "\r" {
           (ds.model.on_split)()
         } else if doc_str_contains_newline(s) {

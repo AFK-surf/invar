@@ -21402,7 +21402,7 @@ void main() {
     // ⌘V (the browser's paste): files on the clipboard (copied in Finder, a screenshot's picture) are the app's ⌘V
     // (1000 + v), which reads the clipboard for them (H.clipRead: this paste's, as the page may not read files off the
     // clipboard itself), as the Mac's host's paste_from; so is HTML in a document that takes it (H.imeAction's 8; a
-    // paste as plain text has none, the browser's own doing); else its words, put in as typed
+    // paste as plain text has none, the browser's own doing); else its words, put in as a paste (text_paste: 8)
     const pasted = (e) => {
       const files = [...(e.clipboardData?.files || [])];
       const rich = imeKind === imeRich && imeActive && isImeEl(e.target);
@@ -21415,7 +21415,7 @@ void main() {
         if (!files.length && pasteHeld === held) pasteHeld = null;
       } else {
         const t = e.clipboardData?.getData('text/plain') || '';
-        if (t && isImeEl(e.target)) cb.text(0, t, 0, 0);
+        if (t && isImeEl(e.target)) cb.text(8, t, 0, 0);
         else if (t) return;
       }
       e.preventDefault();

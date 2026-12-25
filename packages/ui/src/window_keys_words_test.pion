@@ -114,3 +114,34 @@ test "window keys: a long line cut away whole over a short one that shows is no 
   })
   if cut_away.length() != 0 { panic("only the short line shows, far from the buttons: \{cut_away[0]}") }
 }
+
+test "window keys: ancestor clips(true) with reshaped ground_drawn clips drawn box and words" {
+  let long = "Archive the chats of every project after thirty days"
+  let clipped_out = words_under_keys_faults(fn(root) {
+    root.box(fn(cut : view::View) {
+      cut.over_at((Some(20.0), Some(20.0), None, None))
+      .width(360.0)
+      .height(32.0)
+      .clips(true)
+      .ground_drawn(view::GroundShape::{ dx: 0.0, dy: 0.0, dw: -200.0, dh: 0.0, corners: None })
+      cut.box(fn(title : view::View) {
+        title.width(360.0).height(24.0).words(long, ink=rgba(17, 17, 17, 255))
+      })
+    })
+  })
+  if clipped_out.length() != 0 { panic("ground_drawn clips words before the buttons: \{clipped_out[0]}") }
+
+  let expanded_in = words_under_keys_faults(fn(root) {
+    root.box(fn(cut : view::View) {
+      cut.over_at((Some(20.0), Some(20.0), None, None))
+      .width(120.0)
+      .height(32.0)
+      .clips(true)
+      .ground_drawn(view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 240.0, dh: 0.0, corners: None })
+      cut.box(fn(title : view::View) {
+        title.width(360.0).height(24.0).words(long, ink=rgba(17, 17, 17, 255))
+      })
+    })
+  })
+  if expanded_in.length() == 0 { panic("expanded ground_drawn reveals words under the buttons") }
+}

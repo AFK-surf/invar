@@ -7137,8 +7137,10 @@ pub fn View::holds_whole(self : View) -> View {
 ///|
 /// Whether what it holds is found by a finger or the pointer within it alone, as it changes (a column that scrolls in
 /// it: what is scrolled out of it takes nothing there, as an old view's clip; an old view hosted in what it holds found
-/// so too, what it takes asked only there: Tree::input_bounds). Where they are found only: how it is drawn is View::clips'.
-/// Hits and drops use the last placed size. A live laid_size() measurement only changes the bounds once placed.
+/// so too, what it takes asked only there: Tree::input_bounds). Where it also clips on all four sides (View::clips,
+/// not `down`, not `clips_self`, no live content lens), its input bounds follow its reshaped View::ground_drawn shape.
+/// Containers without four-sided clipping stay at their laid-out size, and the container itself is still hit as laid
+/// out. Hits and drops use the last placed size. A live laid_size() measurement only changes the bounds once placed.
 
 pub fn View::bounds_input(self : View, into on : Live[Bool], loc~ : String = "") -> View {
   self.bind(loc=loc, .BoundsInput, on, .Paint, fn(tree, at, on) {
@@ -7560,11 +7562,11 @@ fn Tree::point_in_input_bounds(self : Tree, id : NodeId, px : Double, py : Doubl
       by0 = dmax(by0, hy + signals::untracked(cover))
     }
     if n.interact.input.bit(input_bounds_input) {
-      let (x, y, sc) = self.placed(i, drawn=true)
-      bx0 = dmax(bx0, x)
-      by0 = dmax(by0, y)
-      bx1 = dmin(bx1, x + n.lw * sc)
-      by1 = dmin(by1, y + n.lh * sc)
+      let (x0, y0, x1, y1) = self.input_bounds_rect(i, n)
+      bx0 = dmax(bx0, x0)
+      by0 = dmax(by0, y0)
+      bx1 = dmin(bx1, x1)
+      by1 = dmin(by1, y1)
     }
     if n.interact.motion.lift is Some(_) {
       break
@@ -9335,9 +9337,10 @@ pub fn GroundShape::reshaped(self : GroundShape) -> Bool {
 /// left), as it changes: all of its ground (its shadow, its glass, its fill, its edge) and its ring round it, as a shape
 /// going on its own; not what it holds, which is where its layout puts it (each said to go itself); pressed where it is
 /// laid out (a thing changing shape for its cause: @motion's Moves::reshapes). Place's: nothing of it made again. Where
-/// it clips on all four sides (View::clips, not `down`, no content lens) what it holds is cut to that shape too: a clip
-/// eased without laying anything out (a card's height eased to where it was laid out at once: `dh` from the old height
-/// less the new to 0), View::clips_past's added to it at the foot.
+/// it clips on all four sides (View::clips, not `down`, not `clips_self`, no live content lens) what it holds is cut to
+/// that shape too: a clip eased without laying anything out (a card's height eased to where it was laid out at once:
+/// `dh` from the old height less the new to 0), View::clips_past's added to it at the foot; with View::bounds_input it
+/// also bounds descendant input to that reshaped box (the container itself stays hit as laid out).
 
 pub fn View::ground_drawn(self : View, into d : Live[GroundShape], loc~ : String = "") -> View {
   self.bind(loc=loc, .GroundDrawn, d, .Place, fn(tree, at, d) { tree.nodes[at].set_look_ground_drawn(d) })
@@ -9365,36 +9368,43 @@ pub fn Tree::content_lens_of(self : Tree, id : NodeId) -> paint::ContentLens {
 }
 
 ///|
+fn Tree::ground_drawn_core(self : Tree, at : Int, n : Node, px : Double, py : Double, pw : Double, ph : Double) -> GroundShape {
+  // compose morph_overlay ground_drawn providers
+  let g = match n.interact.motion.overlay_ground_drawn_fn {
+    Some(gf) => gf(px, py, pw, ph)
+    Option::None =>
+    match n.interact.motion.overlay_ground_drawn {
+      Some(ov) => ov
+      Option::None =>
+      if !self.paint_map_has(at, paint_map_shown_by) {
+        n.look.extra_part.xform.ground_drawn
+      } else {
+        match collections::ordered_map_get_mapkey(self.shown_bys, at) {
+          Some((of, f)) if self.alive_id(of) => f(self.nodes[of.at].flex.height)
+          _ => n.look.extra_part.xform.ground_drawn
+        }
+      }
+    }
+  }
+  let less = n.interact.motion.flip_in.1
+  let less_w = n.interact.motion.flip_across.1
+  let g = if less != 0.0 || less_w != 0.0 { GroundShape::{ ..g, dh: g.dh - less, dw: g.dw - less_w } } else { g }
+  match n.interact.motion.flip_round {
+    Some(r) => GroundShape::{ ..g, corners: Some(r) }
+    Option::None => g
+  }
+}
+
+///|
 /// How node `id` draws its own ground other than as it is laid out (View::ground_drawn; as laid out for one let go).
 pub fn Tree::ground_drawn_of(self : Tree, id : NodeId) -> GroundShape {
   if self.alive_id(id) {
     let n = self.nodes[id.at]
-    // compose morph_overlay ground_drawn providers
-    let g = match n.interact.motion.overlay_ground_drawn_fn {
-      Some(gf) => {
-        let (px, py, pw, ph) = View::{ tree: self, at: id.at, gen: id.gen }.placed_window_now()
-        gf(px, py, pw, ph)
-      }
-      Option::None =>
-      match n.interact.motion.overlay_ground_drawn {
-        Some(ov) => ov
-        Option::None =>
-        if !self.paint_map_has(id.at, paint_map_shown_by) {
-          n.look.extra_part.xform.ground_drawn
-        } else {
-          match collections::ordered_map_get_mapkey(self.shown_bys, id.at) {
-            Some((of, f)) if self.alive_id(of) => f(self.nodes[of.at].flex.height)
-            _ => n.look.extra_part.xform.ground_drawn
-          }
-        }
-      }
-    }
-    let less = n.interact.motion.flip_in.1
-    let less_w = n.interact.motion.flip_across.1
-    let g = if less != 0.0 || less_w != 0.0 { GroundShape::{ ..g, dh: g.dh - less, dw: g.dw - less_w } } else { g }
-    match n.interact.motion.flip_round {
-      Some(r) => GroundShape::{ ..g, corners: Some(r) }
-      Option::None => g
+    if n.interact.motion.overlay_ground_drawn_fn is Some(_) {
+      let (px, py, pw, ph) = View::{ tree: self, at: id.at, gen: id.gen }.placed_window_now()
+      self.ground_drawn_core(id.at, n, px, py, pw, ph)
+    } else {
+      self.ground_drawn_core(id.at, n, 0.0, 0.0, 0.0, 0.0)
     }
   } else {
     ground_as_laid
@@ -22205,21 +22215,12 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   // where it has no ground of its own
   let draws = look_draws_any(n.look, n.words, n.hosted(), ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows)
   let changed_any = !n.content_ready() || draws != n.draw_flag(content_draws_any)
-  let clips_way = if n.interact.motion.clips_said {
-    if n.interact.motion.clips_down { 1 } else { 0 }
-    // clip horizontally (way=2) for any active come_across resize as well as along_row slots
-  } else if (n.coming() && n.flex.style.come_across()) || self.along_row_at(at) {
-    2
-  } else if n.interact.motion.come_open_top {
-    3
-  } else {
-    1
-  }
+  let clips_way = self.node_clips_way(at, n)
   n.clear_content(self, at)
   n.draw_flags = n.draw_flags | content_ready | (clips_way.to_int64() << content_clips_way_shift)
   n.set_draw_flag(content_draws_any, draws)
   n.set_draw_flag(content_focused, focused)
-  n.set_draw_flag(content_clips_self, n.look.clips() && n.coming() && !n.interact.motion.come_uncut)
+  n.set_draw_flag(content_clips_self, n.node_clips_self())
 
   // Flight geometry and inherited bones depend on other nodes. Capture them while committing this content.
   let bones = self.bones_of_at(at)
@@ -29776,18 +29777,16 @@ fn Tree::release_held_inputs(self : Tree, at : Int, n : Node) -> Unit {
   }
 }
 
-fn View::placed_window_rect(self : View, base : Bool) -> (Double, Double, Double, Double) {
-  if self.transition_gate() && self.tree.moves_causes > 0 && self.tree.unsettled_at >= 0.0 && self.tree.unsettled_clean {
-    signals::start_batch()
-    self.tree.settle_unsettled_layout_now()
-    signals::end_batch_in_turn()
-  }
-  guard self.live() is Some(n) else { return (0.0, 0.0, 0.0, 0.0) }
+///|
+/// Pure read-only parent-chain accumulation for `View::placed_window_rect` (unscaled `(lw, lh)`, no `drawn_off`,
+/// no layout settling and no signal writes). Used by `ground_drawn_of`, `clip_at`, and `input_bounds_rect` so
+/// `overlay_ground_drawn_fn` receives identical arguments everywhere without triggering `INVAR_E007_REACTIVE_WRITE`.
+fn Tree::placed_window_raw(self : Tree, at : Int, n : Node, base : Bool) -> (Double, Double, Double, Double) {
   let mut x = 0.0
   let mut y = 0.0
-  let mut i = self.at
+  let mut i = at
   while i >= 0 {
-    let m = self.tree.nodes[i]
+    let m = self.nodes[i]
     if !m.slot() {
       x = x + m.lx
       y = y + m.ly
@@ -29801,7 +29800,7 @@ fn View::placed_window_rect(self : View, base : Bool) -> (Double, Double, Double
       if m.interact.motion.scroll_off is Some(_) {
         let (sx, sy) = match m.interact.motion.scroll_shown {
           Some(o) => o
-          Option::None => self.tree.scroll_off_now(m)
+          Option::None => self.scroll_off_now(m)
         }
         x = x + sx
         y = y + sy
@@ -29812,15 +29811,117 @@ fn View::placed_window_rect(self : View, base : Bool) -> (Double, Double, Double
   (x, y, n.lw, n.lh)
 }
 
+fn View::placed_window_rect(self : View, base : Bool) -> (Double, Double, Double, Double) {
+  if self.transition_gate() && self.tree.moves_causes > 0 && self.tree.unsettled_at >= 0.0 && self.tree.unsettled_clean {
+    signals::start_batch()
+    self.tree.settle_unsettled_layout_now()
+    signals::end_batch_in_turn()
+  }
+  guard self.live() is Some(n) else { return (0.0, 0.0, 0.0, 0.0) }
+  self.tree.placed_window_raw(self.at, n, base)
+}
+
+fn Tree::node_clips_way(self : Tree, at : Int, n : Node) -> Int {
+  if n.interact.motion.clips_said {
+    if n.interact.motion.clips_down { 1 } else { 0 }
+    // clip horizontally (way=2) for any active come_across resize as well as along_row slots
+  } else if (n.coming() && n.flex.style.come_across()) || self.along_row_at(at) {
+    2
+  } else if n.interact.motion.come_open_top {
+    3
+  } else {
+    1
+  }
+}
+
+fn Node::node_clips_self(self : Node) -> Bool {
+  self.look.clips() && self.coming() && !self.interact.motion.come_uncut
+}
+
+// Matches `PAINT_LENS` in `node_paint_flags_fast`: when a content lens is active, clipping intentionally falls back
+// to the laid-out box to stay consistent with `view_host.pion` and `audit_node_clip` (layer `view` cannot read
+// UI-level `material_lens`).
+fn Node::content_lens_active(self : Node) -> Bool {
+  let ext = self.look.extra_part
+  if physical_equal(ext, default_look_extra) || physical_equal(ext.rare, default_look_rare) {
+    return false
+  }
+  let lens = ext.rare.content_lens
+  lens.blur > 0.05 || lens.refraction > 0.05
+}
+
+fn Tree::may_have_ground_drawn(self : Tree, at : Int, n : Node) -> Bool {
+  if (n.interact.motion.motion_flags & motion_owned) != 0 {
+    let motion = n.interact.motion
+    if motion.flip_in.1 != 0.0 || motion.flip_across.1 != 0.0 || motion.flip_round is Some(_) ||
+    motion.overlay_ground_drawn is Some(_) || motion.overlay_ground_drawn_fn is Some(_) {
+      return true
+    }
+  }
+  if !physical_equal(n.look.extra_part, default_look_extra) {
+    let xf = n.look.extra_part.xform
+    if !physical_equal(xf, default_look_xform) && !physical_equal(xf.ground_drawn, ground_as_laid) {
+      return true
+    }
+  }
+  (n.paint_map_bits() & paint_map_shown_by) != 0 && self.shown_bys.contains(at)
+}
+
+fn Tree::ground_drawn_unsettled(self : Tree, at : Int, n : Node) -> GroundShape {
+  if n.interact.motion.overlay_ground_drawn_fn is Some(_) {
+    let (px, py, pw, ph) = self.placed_window_raw(at, n, false)
+    self.ground_drawn_core(at, n, px, py, pw, ph)
+  } else {
+    self.ground_drawn_core(at, n, 0.0, 0.0, 0.0, 0.0)
+  }
+}
+
+fn Tree::input_bounds_rect(self : Tree, at : Int, n : Node) -> (Double, Double, Double, Double) {
+  let (x, y, sc) = self.placed(at, drawn=true)
+  if n.look.clips() && !n.node_clips_self() && !n.content_lens_active() && self.may_have_ground_drawn(at, n) &&
+  self.node_clips_way(at, n) == 0 {
+    let gd = self.ground_drawn_unsettled(at, n)
+    if gd.reshaped() {
+      return (
+        x + gd.dx * sc,
+        y + gd.dy * sc,
+        x + (gd.dx + dmax(0.0, n.lw + gd.dw)) * sc,
+        y + (gd.dy + dmax(0.0, n.lh + gd.dh)) * sc,
+      )
+    }
+  }
+  (x, y, x + n.lw * sc, y + n.lh * sc)
+}
+
 fn Tree::clip_at(self : Tree, i : Int, bounds : (Double, Double, Double, Double), drawn : Bool, settled~ : Bool = false) -> (Double, Double, Double, Double) {
   let n = self.nodes[i]
   let (x, y, sc) = if settled { self.reveal_place(i) } else { self.placed(i, drawn=drawn) }
-  let ch = dmax(0.0, n.flex.height + n.look.extra_part.rare.clips_past + self.fades_past_now(i)) * sc
-  let (x1, y1) = (x + n.flex.width * sc, y + ch)
-  let b = if n.interact.motion.clips_down {
-    (bounds.0, dmax(bounds.1, y), bounds.2, dmin(bounds.3, y1))
+  let own = !n.node_clips_self()
+  let way = self.node_clips_way(i, n)
+  let foot_h = if own { dmax(0.0, n.flex.height + n.look.extra_part.rare.clips_past + self.fades_past_now(i)) } else { n.flex.height }
+  let b = if drawn && !settled && own && way == 0 && !n.content_lens_active() && self.may_have_ground_drawn(i, n) {
+    let gd = self.ground_drawn_unsettled(i, n)
+    if gd.reshaped() {
+      (
+        dmax(bounds.0, x + gd.dx * sc),
+        dmax(bounds.1, y + gd.dy * sc),
+        dmin(bounds.2, x + (gd.dx + dmax(0.0, n.flex.width + gd.dw)) * sc),
+        dmin(bounds.3, y + (gd.dy + dmax(0.0, foot_h + gd.dh)) * sc),
+      )
+    } else {
+      let (x1, y1) = (x + n.flex.width * sc, y + foot_h * sc)
+      (dmax(bounds.0, x), dmax(bounds.1, y), dmin(bounds.2, x1), dmin(bounds.3, y1))
+    }
   } else {
-    (dmax(bounds.0, x), dmax(bounds.1, y), dmin(bounds.2, x1), dmin(bounds.3, y1))
+    let (x1, y1) = (x + n.flex.width * sc, y + foot_h * sc)
+    let l = if way != 1 && way != 3 { dmax(bounds.0, x) } else { bounds.0 }
+    let t = if way != 2 && way != 3 { dmax(bounds.1, y) } else { bounds.1 }
+    let r = if way != 1 && way != 3 { dmin(bounds.2, x1) } else { bounds.2 }
+    let f = if way != 2 { dmin(bounds.3, y1) } else { bounds.3 }
+    (l, t, r, f)
+  }
+  if !own {
+    return b
   }
   let nid : NodeId = NodeId::{ at: i, gen: n.gen() }
   match self.cut_across_of(nid) {
@@ -29859,9 +29960,8 @@ fn Tree::bounds_with_ancestors(self : Tree, id : NodeId, drawing : Bool) -> (Dou
     if drawing && n.look.clips() {
       b = self.clip_at(i, b, true)
     } else if !drawing && n.interact.input.bit(input_bounds_input) {
-      let (x, y, sc) = self.placed(i, drawn=true)
-      let (x1, y1) = (x + n.lw * sc, y + n.lh * sc)
-      b = (dmax(b.0, x), dmax(b.1, y), dmin(b.2, x1), dmin(b.3, y1))
+      let (x0, y0, x1, y1) = self.input_bounds_rect(i, n)
+      b = (dmax(b.0, x0), dmax(b.1, y0), dmin(b.2, x1), dmin(b.3, y1))
     }
     if n.interact.motion.lift is Some(_) {
       break

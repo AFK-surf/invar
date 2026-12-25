@@ -140,6 +140,8 @@ pub struct EditorState {
   priv mut on_edit : Option[(FieldEdit) -> Unit]
   priv mut on_copy : Option[(String, Array[AtomicSpan]) -> String]
   priv mut field_on_copy : Option[(String, Array[AtomicSpan]) -> String]
+  priv mut on_paste : Option[(String) -> String]
+  priv mut field_on_paste : Option[(String) -> String]
   priv mut pref_x : Double
   priv mut upstream : Int
   ///| Whether, the caret beside the letter before it (`upstream`), it shows so where a line wraps into the next too.
