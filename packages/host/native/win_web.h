@@ -925,7 +925,8 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   if (v->kind == 5) {
     v->icon.clear();
     set_browser_error(v, web_error_words(st), 1);
-    vlog("view %d: browser page failed: %s", v->vid, utf8(v->error.c_str()).c_str());
+    vlog("view %d: browser page failed: %s (web error status %d, navigation %llu)", v->vid, utf8(v->error.c_str()).c_str(),
+         (int)st, (unsigned long long)nav);
     tell(v, 1);
     apply_visibility(v);
     return;
@@ -1800,6 +1801,7 @@ static void first_navigate(View *v) {
                     : v->kind == 3 ? std::wstring(kSite) + (v->start.empty() ? L"/" : v->start)
                                    : std::wstring(kPage) + L"/";
   if (v->kind == 5) flush_pending_cookies(v);
+  vlog("view %d: first page asked for", v->vid);
   HRESULT hr = v->web->Navigate(url.c_str());
   if (FAILED(hr)) fail(v, "its page could not be asked for", hr);
   if (v->kind == 5 && v->opts.persistent && !v->failed) {

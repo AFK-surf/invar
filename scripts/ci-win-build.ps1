@@ -385,13 +385,14 @@ if ($OverlapTests) {
   $afterBuildsCount = @($pendingTests | Where-Object { $_.ContainsKey('AfterBuilds') -and $_.AfterBuilds }).Count
   Write-Host "${jobName}: overlapping $($pendingBuilds.Count) build(s) and $($pendingTests.Count) test(s) ($($readyTargets.Count) target(s) cached, $afterBuildsCount after builds, maxProcs=$maxProcs)"
 }
-# --- Runner load while the builds run (only when there is something to build) ---------------------------------
+# --- Runner load while the builds run, and the tests started here ---------------------------------------------
 # Every 3 s: the processor queue length, and the processes whose CPU time grew most since the previous sample.
-# Started before the builds, stopped after them; printed at the end of this step.
+# Started before the builds, stopped after the last of them (what each process writes asked for no more once the
+# builds are over: asking takes a second of processor time); printed at the end of this step.
 $loadSampler = $null
 $loadFlag = Join-Path $env:RUNNER_TEMP "$jobName-sampling"
-if ($dirty.Count -gt 0) {
-  Set-Content -Path $loadFlag -Value '1'
+if ($dirty.Count -gt 0 -or $OverlapTests) {
+  Set-Content -Path $loadFlag -Value 'builds'
   # Diagnostics only: if the sampler cannot start or report, the step says so and goes on.
   try {
   $loadSampler = Start-ThreadJob -ArgumentList $loadFlag -ScriptBlock {
@@ -465,12 +466,13 @@ if ($dirty.Count -gt 0) {
       $top = ($grew | Sort-Object D -Descending | Select-Object -First 5 |
         ForEach-Object { '{0} {1:N1}s' -f $_.Name, $_.D }) -join ', '
       $io = ''
-      try {
+      $phase = try { [System.IO.File]::ReadAllText($flag).Trim() } catch { '' }
+      if ($phase -eq 'builds') { try {
         $io = (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -OperationTimeoutSec 2 -Property Name,IOWriteOperationsPersec,IODataBytesPersec -ErrorAction Stop |
           Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' -and ($_.IOWriteOperationsPersec -gt 0 -or $_.IODataBytesPersec -gt 0) } |
           Sort-Object IOWriteOperationsPersec -Descending | Select-Object -First 5 |
           ForEach-Object { '{0} w{1:N0}/s {2:N1}MB/s' -f $_.Name, $_.IOWriteOperationsPersec, ($_.IODataBytesPersec / 1MB) }) -join ', '
-      } catch {}
+      } catch {} }
       '  +{0,5:N1}s  queue={1} cpu={2} disk busy={3} disk queue={4}{6}  cpu grew: {5}{7}' -f $sw.Elapsed.TotalSeconds,
         $q, $cpuPct, $diskBusy, $diskQ, $top, $vol, $(if ($io) { "  io: $io" } else { '' })
     }
@@ -480,7 +482,7 @@ if ($dirty.Count -gt 0) {
     $loadSampler = $null
   }
 }
-$samplerStopped = $false
+$buildsOver = $false
 $buildFailed = $false
 if ($OverlapTests) {
   $testsRan = $true
@@ -513,6 +515,7 @@ if ($OverlapTests) {
         $spec = $pendingTests[$ti]
         $desk = $spec.ContainsKey('Desktop') -and $spec.Desktop
         if ($desk -and $desktopBusy) { continue }
+        if (-not (Test-AfterOpen $spec $pendingTests $running $jobName)) { continue }
         $afterBuilds = $spec.ContainsKey('AfterBuilds') -and $spec.AfterBuilds
         if ($afterBuilds -and $buildsBusy) { continue }
         $depsReady = $true
@@ -578,11 +581,11 @@ if ($OverlapTests) {
         $exited = $true
       }
     }
-    if ($null -ne $loadSampler -and -not $samplerStopped) {
+    if ($null -ne $loadSampler -and -not $buildsOver) {
       $buildsRunning = @($running | Where-Object { $_.Kind -eq 'build' }).Count
       if ($pendingBuilds.Count -eq 0 -and $buildsRunning -eq 0) {
-        Remove-Item -Path $loadFlag -ErrorAction SilentlyContinue
-        $samplerStopped = $true
+        try { [System.IO.File]::WriteAllText($loadFlag, 'tests') } catch {}
+        $buildsOver = $true
       }
     }
     if (-not $exited -and $running.Count -gt 0) {
@@ -613,13 +616,13 @@ if ($OverlapTests) {
 }
 
 if ($null -ne $loadSampler) {
-  if (-not $samplerStopped) { Remove-Item -Path $loadFlag -ErrorAction SilentlyContinue }
+  Remove-Item -Path $loadFlag -ErrorAction SilentlyContinue
   $cores = 'n/a'
   try {
     $cpus = @(Get-CimInstance Win32_Processor -ErrorAction Stop)
     $cores = '{0} physical, {1} logical' -f ($cpus | Measure-Object NumberOfCores -Sum).Sum, ($cpus | Measure-Object NumberOfLogicalProcessors -Sum).Sum
   } catch {}
-  Write-Host "=== runner load while building (every 3 s; the clock starts with the builds; cores: $cores) ==="
+  Write-Host "=== runner load (every 3 s; the clock starts with the builds; cores: $cores) ==="
   try {
     $samplerDone = Wait-Job -Job $loadSampler -Timeout 5
     Receive-Job -Job $loadSampler | ForEach-Object { Write-Host $_ }
