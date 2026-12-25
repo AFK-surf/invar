@@ -1475,11 +1475,22 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
 // click-through, the press then the views' under it (its own native views and canvas passed over with it).
 @interface MBEmbedBox : NSView
 @property(nonatomic) BOOL clickThrough;
+@property(nonatomic, weak) MBView *canvasView;
 @end
 @implementation MBEmbedBox
 - (NSView *)hitTest:(NSPoint)p {
   if (self.clickThrough) return nil;
   return [super hitTest:p];
+}
+- (void)doCommandBySelector:(SEL)sel {
+  MBView *v = self.canvasView;
+  if (v && mac_page_refuse(v)) {
+    NSResponder *last = self;
+    while (last.nextResponder) last = last.nextResponder;
+    if (last != self) [last doCommandBySelector:sel];
+    return;
+  }
+  [super doCommandBySelector:sel];
 }
 @end
 
@@ -9934,6 +9945,7 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
   v.wid = wid;
   v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   [box addSubview:v];
+  box.canvasView = v;
 
   MBWinSlot *slot = [MBWinSlot new];
   slot.wid = wid;
@@ -10009,6 +10021,7 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
     [slot.observers addObject:obs];
   }
   mac_pinch_install_embed_monitor();
+  mac_page_keys_sync_embed_monitor();
   mac_install_power_state_observer();
   return wid;
 }
@@ -10066,6 +10079,7 @@ void mb_embed_detach(int32_t wid) {
   slot.hitDragActive = NO;
   mac_stream_window_closed(wid);
   win_slot_remove(wid);
+  mac_page_keys_sync_embed_monitor();
   mac_hit_rects_sync_monitors();
   mac_outside_disarm(nil);
   mac_streams_refilter();

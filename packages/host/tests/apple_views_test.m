@@ -1815,6 +1815,79 @@ static void run_browser_set_cookies(void) {
           ([dlist[0][@"sameSite"] isEqualToString:@"unspecified"] || [dlist[0][@"sameSite"] isEqualToString:@"none"]));
     mb_host_browser_drop_partition(u16(upart));
     mb_host_browser_drop_partition(u16(@""));
+
+    // 7f. RFC 6265bis §4.1.3.1 cookie name prefixes (__Secure- / __Host-, ASCII case-insensitive).
+    NSString *pfx_part = [NSString stringWithFormat:@"cookie-prefix-%d", (int)getpid()];
+    [posted_system_events removeAllObjects];
+    NSString *pfx_json =
+        @"[{\"i\":0,\"name\":\"__Host-refused\",\"value\":\"x\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":1,\"name\":\"__HOST-nosec\",\"value\":\"x\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":2,\"name\":\"__Host-dotdom\",\"value\":\"x\",\"domain\":\".example.invalid\",\"path\":\"/\","
+        @"\"secure\":true,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":3,\"name\":\"__Host-noho\",\"value\":\"x\",\"domain\":\"example.invalid\",\"hostOnly\":false,\"path\":\"/\","
+        @"\"secure\":true,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":4,\"name\":\"__Host-subpath\",\"value\":\"x\",\"domain\":\"example.invalid\",\"path\":\"/sub\","
+        @"\"secure\":true,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":5,\"name\":\"__Secure-refused\",\"value\":\"x\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":6,\"name\":\"__SECURE-nosec\",\"value\":\"x\",\"domain\":\".example.invalid\",\"path\":\"/sub\","
+        @"\"secure\":false,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":7,\"name\":\"__Host-ok\",\"value\":\"hv1\",\"domain\":\"example.invalid\",\"path\":\"/\","
+        @"\"secure\":true,\"httpOnly\":true,\"sameSite\":\"lax\"},"
+        @"{\"i\":8,\"name\":\"__Host-ok-ho\",\"value\":\"hv2\",\"domain\":\"example.invalid\",\"hostOnly\":true,\"path\":\"/\","
+        @"\"secure\":true,\"httpOnly\":false,\"sameSite\":\"lax\"},"
+        @"{\"i\":9,\"name\":\"__Secure-ok\",\"value\":\"sv1\",\"domain\":\".example.invalid\",\"path\":\"/sub\","
+        @"\"secure\":true,\"httpOnly\":false,\"sameSite\":\"lax\"}]";
+    int32_t pset = mb_host_browser_set_cookies_async(u16(pfx_part), 0, 0, u16(pfx_json));
+    CHECK(pset > 0);
+    NSDictionary *pset_ev = nil;
+    for (int i = 0; i < 250 && !pset_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_set"][@"id"] intValue] == pset) pset_ev = ev[@"browser_cookies_set"];
+      }
+      if (!pset_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(pset_ev != nil && [pset_ev[@"ok"] boolValue]);
+    CHECK([pset_ev[@"written"] intValue] == 3 && [pset_ev[@"skipped"] intValue] == 0 &&
+          [pset_ev[@"failed"] intValue] == 7);
+    NSArray *pits = pset_ev[@"items"];
+    CHECK(pits.count == 10);
+    for (int i = 0; i < 7; i++) {
+      CHECK([pits[i][@"status"] isEqualToString:@"failed"] &&
+            [pits[i][@"error"] isKindOfClass:NSString.class] && [pits[i][@"error"] length] > 0);
+    }
+    for (int i = 7; i < 10; i++) {
+      CHECK([pits[i][@"status"] isEqualToString:@"written"]);
+    }
+    int32_t pget = mb_host_browser_get_cookies(u16(pfx_part), 0);
+    CHECK(pget > 0);
+    NSDictionary *pget_ev = nil;
+    for (int i = 0; i < 250 && !pget_ev; i++) {
+      for (NSDictionary *ev in posted_system_events) {
+        if ([ev[@"browser_cookies_get"][@"id"] intValue] == pget) pget_ev = ev[@"browser_cookies_get"];
+      }
+      if (!pget_ev) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    }
+    CHECK(pget_ev != nil && [pget_ev[@"ok"] boolValue]);
+    NSArray *plist = pget_ev[@"cookies"];
+    CHECK(plist.count == 3);
+    BOOL sawHostOk = NO, sawHostOkHo = NO, sawSecOk = NO;
+    for (NSDictionary *m in plist) {
+      NSString *nm = m[@"name"];
+      if ([nm isEqualToString:@"__Host-ok"]) {
+        sawHostOk = [m[@"hostOnly"] boolValue] && [m[@"secure"] boolValue] && [m[@"path"] isEqualToString:@"/"];
+      } else if ([nm isEqualToString:@"__Host-ok-ho"]) {
+        sawHostOkHo = [m[@"hostOnly"] boolValue] && [m[@"secure"] boolValue] && [m[@"path"] isEqualToString:@"/"];
+      } else if ([nm isEqualToString:@"__Secure-ok"]) {
+        sawSecOk = ![m[@"hostOnly"] boolValue] && [m[@"secure"] boolValue] && [m[@"path"] isEqualToString:@"/sub"];
+      } else {
+        CHECK(false);
+      }
+    }
+    CHECK(sawHostOk && sawHostOkHo && sawSecOk);
+    mb_host_browser_drop_partition(u16(pfx_part));
   }
 }
 

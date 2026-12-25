@@ -230,7 +230,8 @@ static NSHTTPCookie *apple_cookie_from_dict(NSDictionary *d, NSString **err_out)
   }
   NSString *name = (NSString *)name_v;
   NSString *val = (NSString *)val_v;
-  NSString *dom = (NSString *)dom_v;
+  NSString *raw_dom = (NSString *)dom_v;
+  NSString *dom = raw_dom;
   id ho_v = d[@"hostOnly"];
   if (ho_v) {
     if (![ho_v isKindOfClass:NSNumber.class] || (ho_v != (id)kCFBooleanTrue && ho_v != (id)kCFBooleanFalse)) {
@@ -257,6 +258,20 @@ static NSHTTPCookie *apple_cookie_from_dict(NSDictionary *d, NSString **err_out)
   }
   BOOL secure = [d[@"secure"] isKindOfClass:NSNumber.class] ? [d[@"secure"] boolValue] : NO;
   BOOL httpOnly = [d[@"httpOnly"] isKindOfClass:NSNumber.class] ? [d[@"httpOnly"] boolValue] : NO;
+  // RFC 6265bis §4.1.3.1 cookie name prefixes (ASCII case-insensitive).
+  NSString *lower_name = apple_cookie_ascii_lower(name);
+  if ([lower_name hasPrefix:@"__secure-"]) {
+    if (!secure) {
+      if (err_out) *err_out = @"__Secure- cookie requires Secure";
+      return nil;
+    }
+  } else if ([lower_name hasPrefix:@"__host-"]) {
+    BOOL host_only = ![raw_dom hasPrefix:@"."] && ![dom hasPrefix:@"."];
+    if (!secure || !host_only || ![path isEqualToString:@"/"]) {
+      if (err_out) *err_out = @"__Host- cookie requires Secure, host-only domain, and Path=/";
+      return nil;
+    }
+  }
   NSMutableDictionary<NSHTTPCookiePropertyKey, id> *props = [NSMutableDictionary dictionary];
   props[NSHTTPCookieName] = name;
   props[NSHTTPCookieValue] = val;

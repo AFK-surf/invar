@@ -95,19 +95,44 @@ static int mac_key_mods(NSEventModifierFlags m) {
          ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
 }
 
+// The window slot owning `page` in `w`: in standalone mode `win_of(w)` unchanged; in `embed_mode`, the live embedded
+// slot whose `box` contains `page`, or -1 (never intercepting a host window's own WKWebView or other native views).
+static int mac_page_wid(NSWindow *w, NSView *page) {
+  if (!page) return -1;
+  if (!embed_mode) return win_of(w);
+  if (!win_slots) return -1;
+  for (NSView *u = page; u; u = u.superview) {
+    if (win_slot_mirror_complete()) {
+      for (int k = 1; k <= win_slot_max_wid; k++) {
+        MBWinSlot *s = win_slot_by_wid[k];
+        if (s && s.embedded && s.box == u) return s.wid;
+      }
+    } else {
+      for (NSNumber *k in win_slots) {
+        MBWinSlot *s = win_slots[k];
+        if (s.embedded && s.wid > 0 && s.box == u) return s.wid;
+      }
+    }
+  }
+  return -1;
+}
+
 // Whether the command of a key a page has no use for is refused, so WebKit gives the key back: where the app asked for
 // what is left. (Noted until the key is met again.)
 static BOOL mac_page_refuse(MBView *v) {
-  if (embed_mode || !window_key || !mac_page_with_keys(v.window)) return NO;
+  if (!window_key) return NO;
+  int wid = view_wid(v);
+  NSView *page = mac_page_with_keys(v.window);
+  if (wid < 0 || !page || mac_page_wid(v.window, page) != wid) return NO;
   BOOL wanted = NO;
-  IN_EXPLICIT_WINDOW(view_wid(v), wanted = window_key(wid_, 0, MB_KEY_LEFT_OVER) != 0);
+  IN_EXPLICIT_WINDOW(wid, wanted = window_key(wid_, 0, MB_KEY_LEFT_OVER) != 0);
   if (wanted) mac_page_refused = YES;
   return wanted;
 }
 
 // Whether key `e`, handed to the canvas, is one typed in a page: the app is not asked about it, before or after.
 static BOOL mac_page_typed(NSWindow *w, NSEvent *e) {
-  return mac_page_with_keys(w) && !mac_page_key_code(e, mac_key_flags(e));
+  return mac_page_wid(w, mac_page_with_keys(w)) >= 0 && !mac_page_key_code(e, mac_key_flags(e));
 }
 
 // Whether key `e` comes by this way (`by_window`: the window's sendEvent:, else its performKeyEquivalent:) again, so sent
@@ -132,11 +157,11 @@ static BOOL mac_page_key_first(NSWindow *w, NSEvent *e, BOOL by_window) {
   if (e.type == NSEventTypeKeyUp) {
     if (![mac_page_taken containsIndex:e.keyCode]) return NO;
     [mac_page_taken removeIndex:e.keyCode];
-    return mac_page_with_keys(w) != nil;
+    return mac_page_wid(w, mac_page_with_keys(w)) >= 0;
   }
-  if (e.type != NSEventTypeKeyDown || embed_mode || !window_key || !w.isKeyWindow) return NO;
+  if (e.type != NSEventTypeKeyDown || !window_key || !w.isKeyWindow) return NO;
   NSView *page = mac_page_with_keys(w);
-  int wid = page ? win_of(w) : -1;
+  int wid = mac_page_wid(w, page);
   if (wid >= 0 && mac_page_met(e, by_window) && mac_page_refused) {
     mac_page_refused = NO;
     mac_page_key_left(page, wid, e);
@@ -161,4 +186,44 @@ static BOOL mac_page_key_first(NSWindow *w, NSEvent *e, BOOL by_window) {
   if (!mac_page_taken) mac_page_taken = [NSMutableIndexSet new];
   [mac_page_taken addIndex:e.keyCode];
   return YES;
+}
+
+// Local key monitor for `embed_mode`: mounted lazily while at least one embedded surface slot is live, and removed
+// when the last one detaches so host apps pay nothing and leak no monitor.
+static id mac_page_embed_key_monitor;
+static void mac_page_keys_sync_embed_monitor(void) {
+  BOOL need = NO;
+  if (embed_mode && win_slots) {
+    if (win_slot_mirror_complete()) {
+      for (int k = 1; k <= win_slot_max_wid; k++) {
+        MBWinSlot *s = win_slot_by_wid[k];
+        if (s && s.embedded && s.box) {
+          need = YES;
+          break;
+        }
+      }
+    } else {
+      for (NSNumber *k in win_slots) {
+        MBWinSlot *s = win_slots[k];
+        if (s.embedded && s.wid > 0 && s.box) {
+          need = YES;
+          break;
+        }
+      }
+    }
+  }
+  if (need) {
+    if (!mac_page_embed_key_monitor) {
+      mac_page_embed_key_monitor = [NSEvent
+          addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown | NSEventMaskKeyUp)
+                                       handler:^NSEvent *(NSEvent *e) {
+                                         return (e.window && mac_page_key_first(e.window, e, YES)) ? nil : e;
+                                       }];
+    }
+  } else if (mac_page_embed_key_monitor) {
+    [NSEvent removeMonitor:mac_page_embed_key_monitor];
+    mac_page_embed_key_monitor = nil;
+    [mac_page_taken removeAllIndexes];
+    mac_page_refused = NO;
+  }
 }

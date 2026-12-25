@@ -98,6 +98,11 @@ STAND_IN_KEY
 @implementation KeysPanel
 STAND_IN_KEY
 @end
+@interface PlainHostWindow : NSWindow
+@end
+@implementation PlainHostWindow
+STAND_IN_KEY
+@end
 
 static BOOL pump_until(double max_s, BOOL (^done)(void)) {
   for (CFTimeInterval end = CACurrentMediaTime() + max_s; !done();) {
@@ -380,6 +385,164 @@ static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
   mb_host_set_key_physical(NULL);
 }
 
+static void embed_page_keys(KeysHeard *heard, NSString *html) {
+  // Clean embed session: plain NSWindow (not MBWindow / MBPanel) with two embedded surfaces + one bare WKWebView.
+  NSApp.mainMenu = nil;
+  win_slots = [NSMutableDictionary new];
+  win_slots_reset_mirror();
+  win_active = 0;
+  embed_mode = NO;
+  app_takes = NO;
+  app_wants_left = NO;
+  mb_embed_start(nothing_drawn, NULL, NULL, canvas_key, nothing_typed);
+  window_key = app_asked;
+  CHECK(mac_page_embed_key_monitor == nil);
+
+  NSWindow *hostWin = [[PlainHostWindow alloc] initWithContentRect:NSMakeRect(120, 120, 640, 360)
+                                                         styleMask:NSWindowStyleMaskTitled
+                                                           backing:NSBackingStoreBuffered
+                                                             defer:NO];
+  hostWin.releasedWhenClosed = NO;
+  NSView *hostContent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 640, 360)];
+  hostWin.contentView = hostContent;
+  NSView *c1 = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 360)];
+  NSView *c2 = [[NSView alloc] initWithFrame:NSMakeRect(200, 0, 200, 360)];
+  [hostContent addSubview:c1];
+  [hostContent addSubview:c2];
+
+  int32_t wid1 = mb_embed_attach_ex((__bridge void *)c1, 0, 0);
+  int32_t wid2 = mb_embed_attach_ex((__bridge void *)c2, 0, 0);
+  CHECK(wid1 == 1 && wid2 == 2 && mac_page_embed_key_monitor != nil);
+
+  NSView *box1 = (__bridge NSView *)mb_embed_container(wid1);
+  NSView *box2 = (__bridge NSView *)mb_embed_container(wid2);
+  NSView *under1 = box1.subviews.count > 0 ? box1.subviews[0] : nil;
+  NSView *under2 = box2.subviews.count > 0 ? box2.subviews[0] : nil;
+  CHECK(under1 != nil && under2 != nil);
+
+  WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+  [cfg.userContentController addScriptMessageHandler:heard name:@"k"];
+  WKWebView *ep1 = [[WKWebView alloc] initWithFrame:under1.bounds configuration:cfg];
+  WKWebView *ep2 = [[WKWebView alloc] initWithFrame:under2.bounds configuration:cfg];
+  WKWebView *bare = [[WKWebView alloc] initWithFrame:NSMakeRect(400, 0, 240, 360) configuration:cfg];
+  [under1 addSubview:ep1];
+  [under2 addSubview:ep2];
+  [hostContent addSubview:bare];
+  for (WKWebView *p in @[ ep1, ep2, bare ]) {
+    [p loadHTMLString:html baseURL:nil];
+    BOOL loaded = pump_until(20, ^BOOL { return !p.loading; });
+    CHECK(loaded);
+  }
+
+  make_key(hostWin);
+  const Key CMD_L = {37, @"l", CMD};
+  const Key LETTER_A = {0, @"a", 0};
+
+  // (1) wid=1 WKWebView focused in plain NSWindow: Cmd+T/W/L/Esc hit window_key returning 1; page JS keydown gets 0.
+  [hostWin makeFirstResponder:ep1];
+  page_run(ep1, @"eat=1");
+  CHECK(mac_page_with_keys(hostWin) == ep1);
+  app_takes = YES;
+  press(hostWin, ep1, CMD_T);
+  CHECK_SAID(@"app1:1116/8");
+  press(hostWin, ep1, CMD_W);
+  CHECK_SAID(@"app1:1119/8");
+  press(hostWin, ep1, CMD_L);
+  CHECK_SAID(@"app1:1108/8");
+  press(hostWin, ep1, ESC);
+  CHECK_SAID(@"app1:17/0");
+
+  // (2) window_key returning 0 and plain letter typing reach the page normally.
+  app_takes = NO;
+  press(hostWin, ep1, CMD_T);
+  CHECK_SAID(@"app1:1116/8 page:t");
+  press(hostWin, ep1, CTRL_T);
+  CHECK_SAID(@"app1:1116/2 page:t page-up:t");
+  press(hostWin, ep1, LETTER_A);
+  CHECK_SAID(@"page:a page-up:a");
+
+  // (3) Multi-surface same NSWindow: focus in wid=2 reports exact wid=2 (never wid=1).
+  [hostWin makeFirstResponder:ep2];
+  page_run(ep2, @"eat=1");
+  app_takes = YES;
+  press(hostWin, ep2, CMD_T);
+  CHECK_SAID(@"app2:1116/8");
+  press(hostWin, ep2, ESC);
+  CHECK_SAID(@"app2:17/0");
+  app_takes = NO;
+  press(hostWin, ep2, CMD_L);
+  CHECK_SAID(@"app2:1108/8 page:l");
+
+  // (4) Non-Invar bare WKWebView in the same NSWindow: never triggers window_key.
+  [hostWin makeFirstResponder:bare];
+  page_run(bare, @"eat=1");
+  app_takes = YES;
+  press(hostWin, bare, CMD_T);
+  CHECK_SAID(@"page:t");
+  press(hostWin, bare, ESC);
+  CHECK_SAID(@"page:Escape page-up:Escape");
+  page_run(bare, @"eat=0");
+  app_wants_left = YES;
+  press(hostWin, bare, CMD_T);
+  CHECK_SAID(@"page:t");
+  app_wants_left = NO;
+
+  // (5) set_window_key_left_handler receives unhandled keys from embedded page.
+  app_takes = NO;
+  app_wants_left = YES;
+  [hostWin makeFirstResponder:ep1];
+  page_run(ep1, @"eat=0");
+  press(hostWin, ep1, CMD_T);
+  CHECK_SAID(@"app1:1116/8 page:t left1:1116/8");
+  press(hostWin, ep1, ESC);
+  CHECK_SAID(@"app1:17/0 page:Escape left1:17/0 page-up:Escape");
+  // Non-left-over keys (typing, arrows, scrolling) stay intact when left handler is registered.
+  press(hostWin, ep1, LETTER_A);
+  CHECK_SAID(@"page:a page-up:a");
+  press(hostWin, ep1, LEFT);
+  CHECK_SAID(@"app1:3/0 page:ArrowLeft page-up:ArrowLeft");
+  press(hostWin, ep1, (Key){121, @"\uF72D", FN});
+  CHECK_SAID(@"app1:16/0 page:PageDown page-up:PageDown");
+  [hostWin makeFirstResponder:ep2];
+  page_run(ep2, @"eat=0");
+  press(hostWin, ep2, CMD_T);
+  CHECK_SAID(@"app2:1116/8 page:t left2:1116/8");
+  app_wants_left = NO;
+
+  // (5b) KeyUp of a key taken in wid=1 is not swallowed after focus moves to bare WKWebView.
+  app_takes = YES;
+  [hostWin makeFirstResponder:ep1];
+  page_run(ep1, @"eat=1");
+  [said removeAllObjects];
+  key_send(hostWin, NSEventTypeKeyDown, 53, @"\x1b", @"\x1b", 0, NO);
+  page_run(ep1, @"1");
+  CHECK_SAID(@"app1:17/0");
+  [hostWin makeFirstResponder:bare];
+  page_run(bare, @"eat=1");
+  [said removeAllObjects];
+  key_send(hostWin, NSEventTypeKeyUp, 53, @"\x1b", @"\x1b", 0, NO);
+  page_run(bare, @"1");
+  CHECK_SAID(@"page-up:Escape");
+
+  // (6) Detaching wid=1 keeps wid=2 active; detaching wid=2 tears down monitor cleanly.
+  mb_embed_detach(wid1);
+  CHECK(mac_page_embed_key_monitor != nil);
+  [hostWin makeFirstResponder:ep2];
+  page_run(ep2, @"eat=1");
+  app_takes = YES;
+  press(hostWin, ep2, CMD_T);
+  CHECK_SAID(@"app2:1116/8");
+  mb_embed_detach(wid2);
+  CHECK(mac_page_embed_key_monitor == nil);
+  [hostWin makeFirstResponder:bare];
+  page_run(bare, @"eat=1");
+  press(hostWin, bare, CMD_T);
+  CHECK_SAID(@"page:t");
+
+  if (stand_in == hostWin) stand_in = nil;
+  [hostWin close];
+}
+
 int main(void) {
   @autoreleasepool {
     said = [NSMutableArray new];
@@ -645,6 +808,7 @@ int main(void) {
     app_takes = NO;
     make_key(w);
     physical_keys(w, canvas, page);
+    embed_page_keys(heard, html);
 
     if (!g_failed) puts("mac_page_keys_test: OK");
     fflush(stdout);
