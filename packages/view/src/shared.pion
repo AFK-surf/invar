@@ -2823,6 +2823,7 @@ fn Tree::share_taken_out(self : Tree, at : Int) -> Unit {
   } else {
     g.set_parent(-1)
   }
+  self.held_by_another(at)
   self.reparent_invalidate()
 }
 

@@ -12,36 +12,20 @@
 // - Memoized per-provider slot: `Live::By(...)` is backed by a `signals::Computed[T]`
 //   owned by the provider node, so the producer closure evaluates once per upstream
 //   change (rather than once per consumer) and respects optional `same` equality.
+// - A provider is a node that lends its slot to what it holds (`view::Lent`): found from
+//   any node under it as every lender is, let go with it.
 // - True multi-tree & sibling isolation: zero global revision signals, zero
 //   cross-tree wakeups, and zero wakeups on unrelated subtrees when mounting or
 //   unmounting provider containers (e.g. modals/popovers).
-// - Leak-free lifecycle: each provided node registers a single `View::owns` cleanup
-//   that disposes its `Computed[T]`, removes its slot on unmount or `Tree::dispose()`,
-//   and drops empty per-tree tables automatically.
 
-import "collections"
 import "signals"
 import "view"
 
+/// What a provider lends: its value as said, and that value worked out once a change for all that read it, made the
+/// first time it is one to work out (`Live::By`); one said (`Live::Is`) is read as it is.
 struct ContextSlot[T] {
   source : signals::Signal[view::Live[T]]
-  memo : signals::Computed[T]
-}
-
-/// What a walk up from a node found: the first node, itself or holding it, that provides the context or has a relevant portal
-/// origin (`stop`, at -1: none up to the top). Kept by the node's index, as long as `rev` holds (View::holders_rev: more as
-/// any node is let go, so an index is never read as another node's).
-val struct ContextNear {
-  rev : Int64
-  stop : view::NodeId
-}
-
-/// A context's providers in one tree, and what was found from each node reading it. A node kept has every node between
-/// it and its stop kept too, so a provider made on one not kept changes what was found from none.
-struct ContextTree[T] {
-  slots : collections::OrderedMap[view::NodeId, ContextSlot[T]]
-  near : Array[ContextNear]
-  mut provided : Int64
+  mut memo : Option[signals::Computed[T]]
 }
 
 /// A statically typed, tree-scoped reactive context key.
@@ -61,7 +45,7 @@ pub struct Context[T] {
   priv same : (T, T) -> Bool
   priv broadcast : Bool
   priv physical : Bool
-  priv by_tree : collections::OrderedMap[Int, ContextTree[T]]
+  priv slots : view::Lent[ContextSlot[T]]
 }
 
 fn eval_live_ctx[T](v : view::Live[T]) -> T {
@@ -90,7 +74,7 @@ pub fn Context::new[T](default_fn : () -> T, same? : (T, T) -> Bool, broadcast~ 
     same: cmp,
     broadcast,
     physical,
-    by_tree: collections::OrderedMap::new(),
+    slots: view::Lent::new(),
   }
 }
 
@@ -103,56 +87,48 @@ pub fn Context::new[T](default_fn : () -> T, same? : (T, T) -> Bool, broadcast~ 
 /// - Re-calling `provide` on the same live `View` updates its slot in place
 ///   without registering duplicate cleanup hooks or waking unrelated subtrees.
 /// - Disposing `v` (subtree unmount or `Tree::dispose()`) automatically disposes
-///   the slot's memoized `Computed[T]` and removes the entry via `v.owns(...)`.
+///   the slot's memoized `Computed[T]` and lets go of the slot.
 pub fn Context::provide[T](self : Context[T], v : view::View, value : view::Live[T]) -> Unit {
   if !v.alive() {
     return
   }
-  let tid = v.tree_id()
-  let nid = v.id()
-  let held = match self.by_tree.get(tid) {
-    Some(existing) => {
-      match existing.slots.get(nid) {
-        Some(slot) => {
-          slot.source.set(value)
-          return
-        }
-        None => existing
-      }
-    }
+  let held = v.lends_own(self.slots)
+  let slot = match held {
+    Some(slot) => slot
     None => {
-      let fresh : ContextTree[T] = ContextTree::{ slots: collections::OrderedMap::new(), near: [], provided: 0L }
-      self.by_tree.set(tid, fresh)
-      fresh
-    }
-  }
-  let source = signals::signal_by(value, same=fn(_, _) { false })
-  // (let go with the node by hand, below: no owner of its own, none made for it)
-  let memo = signals::detached(fn() {
-    signals::computed_by(
-      fn(_prev : Option[T]) -> T { eval_live_ctx(source.get()) },
-      same=self.same,
-    )
-  })
-  if self.broadcast {
-    memo.set_broadcast(true)
-  }
-  if held.near_of(v) is Some(_) {
-    held.provided = held.provided + 1L
-  }
-  held.slots.set(nid, ContextSlot::{ source, memo })
-  let _ = v.owns(fn() {
-    memo.dispose()
-    match self.by_tree.get(tid) {
-      Some(s) => {
-        s.slots.remove(nid)
-        if s.slots.is_empty() {
-          self.by_tree.remove(tid)
+      let same = self.same
+      let source = signals::signal_by(value, same=fn(a, b) {
+        match (a, b) {
+          (view::Live::Is(x), view::Live::Is(y)) => same(x, y)
+          _ => false
         }
+      })
+      if self.broadcast {
+        source.set_broadcast(true)
       }
-      None => ()
+      let made = ContextSlot::{ source, memo: None }
+      let _ = v.lends(self.slots, made)
+      made
     }
-  })
+  }
+  if value is view::Live::By(_) && slot.memo is None {
+    let source = slot.source
+    // (let go with the node by hand, below: no owner of its own, none made for it)
+    let memo = signals::detached(fn() {
+      signals::computed_by(
+        fn(_prev : Option[T]) -> T { eval_live_ctx(source.get()) },
+        same=self.same,
+      )
+    })
+    if self.broadcast {
+      memo.set_broadcast(true)
+    }
+    slot.memo = Some(memo)
+    let _ = v.owns(fn() { memo.dispose() })
+  }
+  if held is Some(_) {
+    slot.source.set(value)
+  }
 }
 
 /// Convenience shorthand for `self.provide(v, view::Live::Is(value))`.
@@ -165,103 +141,22 @@ pub fn Context::provide_by[T](self : Context[T], v : view::View, get : () -> T) 
   self.provide(v, view::Live::By(get))
 }
 
-/// What was found from `v`, where it still holds.
-fn ContextTree::near_of[T](self : ContextTree[T], v : view::View) -> Option[view::NodeId] {
-  let at = v.id().at
-  if at < self.near.length() {
-    let kept = self.near[at]
-    if kept.rev == v.holders_rev() + self.provided {
-      return Some(kept.stop)
-    }
-  }
-  None
-}
-
-/// Cache the nearest provider or, for a logical key, the first portal on the way.
-/// Each key has its own ContextTree, so all walks using this cache follow the same rule.
-fn ContextTree::stop_from[T](self : ContextTree[T], v : view::View, physical : Bool) -> view::NodeId {
-  if self.near_of(v) is Some(stop) {
-    return stop
-  }
-  let links = !physical && v.has_context_origins()
-  let none = view::NodeId::{ at: -1, gen: 0 }
-  let mut stop = none
-  let mut cur : Option[view::View] = Some(v)
-  while cur is Some(node) {
-    match self.near_of(node) {
-      Some(found) => {
-        stop = found
-        break
-      }
-      None => ()
-    }
-    if self.slots.get(node.id()) is Some(_) || (links && node.has_context_origin()) {
-      stop = node.id()
-      break
-    }
-    cur = node.parent()
-  }
-  let rev = v.holders_rev() + self.provided
-  cur = Some(v)
-  while cur is Some(node) {
-    if self.near_of(node) is Some(_) {
-      break
-    }
-    let id = node.id()
-    while self.near.length() <= id.at {
-      self.near.push(ContextNear::{ rev: -1L, stop: none })
-    }
-    self.near[id.at] = ContextNear::{ rev, stop }
-    if id == stop {
-      break
-    }
-    cur = node.parent()
-  }
-  stop
-}
-
 /// Read the nearest provider starting at `v`, or return `None` for a disposed view or a missing provider.
 /// By default the walk follows and subscribes to `View::show_scoped` and `View::inherit_context_from` links.
 /// Physical keys follow `View::parent` only. Both subscribe to the provider.
-/// What the walk finds is kept for each node on its way (`ContextTree`), so a theme read by every binding of a page
-/// is walked to once, not at each read.
 pub fn Context::try_get[T](self : Context[T], v : view::View) -> Option[T] {
   if !v.alive() {
     return None
   }
-  let held = self.by_tree.get(v.tree_id())
-  if held is None && (self.physical || !v.has_context_origins()) {
-    return None
-  }
-  let mut crossed_portal = false
-  let mut cur : Option[view::View] = Some(v)
-  while cur is Some(from) {
-    let mut node = from
-    match held {
-      Some(tree) => {
-        // (past a portal each node is asked, one held elsewhere told to what reads through it)
-        let stop = if crossed_portal { from.id() } else { tree.stop_from(from, self.physical) }
-        if stop.at < 0 {
-          return None
-        }
-        match tree.slots.get(stop) {
-          Some(slot) => return Some(slot.memo.get())
-          None => ()
-        }
-        match from.beside_id(stop) {
-          Some(there) => node = there
-          None => ()
-        }
-      }
-      None => ()
+  let slot = if self.physical { v.lent(self.slots) } else { v.lent_linked(self.slots) }
+  match slot {
+    Some(held) =>
+    match held.memo {
+      Some(memo) => Some(memo.get())
+      None => Some(eval_live_ctx(held.source.get()))
     }
-    let (next, jumped) = node.context_parent_step(track_physical=crossed_portal)
-    if jumped {
-      crossed_portal = true
-    }
-    cur = next
+    None => None
   }
-  None
 }
 
 /// Resolve the nearest provided value along `v`'s ancestor chain, falling back
@@ -287,11 +182,14 @@ pub fn Context::untracked[T](self : Context[T], v : view::View) -> T {
 
 /// Internal test helper: returns `(active_tree_count, total_active_slot_count)`.
 fn Context::debug_counts[T](self : Context[T]) -> (Int, Int) {
-  let mut total = 0
-  self.by_tree.each(fn(_tid, held) {
-    total = total + held.slots.length()
-  })
-  (self.by_tree.length(), total)
+  let trees : Array[Int] = []
+  let providers = self.slots.lenders()
+  for v in providers {
+    if !trees.contains(v.tree_id()) {
+      trees.push(v.tree_id())
+    }
+  }
+  (trees.length(), providers.length())
 }
 
 /// Package-boundary test helper for `packages/ui` integration tests (not re-exported by `ui`).

@@ -1,0 +1,132 @@
+import "signals"
+
+// What a node says to all it holds, however deep: a value it lends (View::lends, ui's Context), where what is shown in
+// it takes its context from (View::inherit_context_from), that it moves only for a cause (View::transitions_only).
+// Each node keeps the nearest that says something, itself first (Tree::nearest): its holder's as it is made, put right
+// under what is held elsewhere (View::park, View::take_in) and under what holds some as it says its first thing. A
+// reading goes from one that says something to the next above it, so it costs as many steps as there are of those,
+// never as many as there are nodes between.
+
+///|
+/// Where what is shown in it takes its context from is linked on it, or is to be (View::inherit_context_from).
+let says_origin : Int64 = 1L
+
+///|
+/// It and what it holds move only for a cause (View::transitions_only).
+let says_only_moves : Int64 = 2L
+
+// (the bits over these: a kind of value lent each, in turn, Lent::new)
+let says_lent_from : Int = 8
+
+///|
+/// A node that says something to all it holds.
+val struct Sayer {
+  // its index; -1 where it was let go of, to be another's
+  at : Int
+  // the nearest above it that says something, by its place among the tree's: -1 none (where it was let go of, the next
+  // that is another's to take)
+  outer : Int
+  // what it says, a bit a kind
+  says : Int64
+}
+
+///|
+/// The bit of a kind of value lent, a new one each time while there are any: two kinds that share one are told apart by
+/// who lends of each (View::lent_find).
+fn says_lent_next() -> Int64 {
+  let i = says_lent_made.v
+  says_lent_made.v = i + 1
+  1L << (says_lent_from + i % (64 - says_lent_from))
+}
+
+///|
+/// Node `at` says `kind` to all it holds, till it is let go.
+fn Tree::says(self : Tree, at : Int, kind : Int64) -> Unit {
+  let near = self.nearest[at]
+  if near >= 0 && self.sayers[near].at == at {
+    let s = self.sayers[near]
+    self.sayers[near] = Sayer::{ at: at, outer: s.outer, says: s.says | kind }
+    return
+  }
+  let own = Sayer::{ at: at, outer: near, says: kind }
+  let i = self.sayers_free
+  if i >= 0 {
+    self.sayers_free = self.sayers[i].outer
+    self.sayers[i] = own
+    self.nearest_put(at, near, i)
+  } else {
+    self.sayers.push(own)
+    self.nearest_put(at, near, self.sayers.length() - 1)
+  }
+}
+
+///|
+/// Whether node `at` itself says one of `kinds`.
+fn Tree::says_itself(self : Tree, at : Int, kinds : Int64) -> Bool {
+  let near = self.nearest[at]
+  near >= 0 && self.sayers[near].at == at && (self.sayers[near].says & kinds) != 0L
+}
+
+///|
+/// The nearest node that says one of `kinds`, node `at` itself first: -1 where none does.
+fn Tree::said_by(self : Tree, at : Int, kinds : Int64) -> Int {
+  let mut i = self.nearest[at]
+  while i >= 0 {
+    let s = self.sayers[i]
+    if (s.says & kinds) != 0L {
+      return s.at
+    }
+    i = s.outer
+  }
+  -1
+}
+
+///|
+/// Node `at` and what it holds as they are held now, `at`'s holder being another than it was (none: -1).
+fn Tree::held_by_another(self : Tree, at : Int) -> Unit {
+  let near = self.nearest[at]
+  let p = self.nodes[at].parent()
+  let to = if p >= 0 { self.nearest[p] } else { -1 }
+  if near >= 0 && self.sayers[near].at == at {
+    let s = self.sayers[near]
+    self.sayers[near] = Sayer::{ at: at, outer: to, says: s.says }
+  } else if near != to {
+    self.nearest_put(at, near, to)
+  }
+}
+
+///|
+/// The nearest of node `at`, and of what it holds that had the same (`was`), is `to` now: past what says something
+/// itself nothing changes but what is above that.
+fn Tree::nearest_put(self : Tree, at : Int, was : Int, to : Int) -> Unit {
+  self.nearest[at] = to
+  let one = self.kid0(at)
+  if one >= 0 {
+    self.nearest_put_kid(one, was, to)
+  } else {
+    for k in self.nodes[at].kids_arr() {
+      self.nearest_put_kid(k, was, to)
+    }
+  }
+}
+
+fn Tree::nearest_put_kid(self : Tree, at : Int, was : Int, to : Int) -> Unit {
+  let near = self.nearest[at]
+  if near == was {
+    self.nearest_put(at, was, to)
+  } else {
+    let s = self.sayers[near]
+    self.sayers[near] = Sayer::{ at: s.at, outer: to, says: s.says }
+  }
+}
+
+///|
+/// Node `at`, let go, says nothing more: its index is another's from here on.
+fn Tree::says_no_more(self : Tree, at : Int) -> Unit {
+  let near = self.nearest[at]
+  if near >= 0 && self.sayers[near].at == at {
+    self.sayers[near] = Sayer::{ at: -1, outer: self.sayers_free, says: 0L }
+    self.sayers_free = near
+  }
+  self.nearest[at] = -1
+}

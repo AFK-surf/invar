@@ -412,6 +412,7 @@ pub fn View::lends_combobox_scope(self : View, cb : ComboboxScope) -> () -> Unit
   } else {
     combobox_scope_key.index = self.lent_push(combobox_scope_key.views, combobox_scope_key.index)
     combobox_scope_key.vals.push(cb)
+    self.tree.says(self.at, combobox_scope_key.kind)
     self.tree.combobox_scope_lenders = self.tree.combobox_scope_lenders + 1
   }
   if self.tree.combobox_scope_reparented {

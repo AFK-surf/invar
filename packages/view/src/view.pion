@@ -720,11 +720,11 @@ pub struct Tree {
   mut bones_set : Int
   mut behind_set : Int
   mut transitions_only_set : Int
-  // (one more as what holds a node may be another than was found walking up from it: a node held elsewhere or let go,
-  // its index another's after, one linked to where its context comes from, one said to move only for a cause. What was
-  // found is kept by it: View::holders_rev)
-  priv mut holders_rev : Int64
-  priv only_kept : Array[Int64]
+  // (the nodes that say something to all they hold, the first of them let go of, -1 none; and for each node, by index,
+  // the nearest of them, itself first, -1 none: sayers.pion)
+  priv sayers : Array[Sayer]
+  priv mut sayers_free : Int
+  priv nearest : Array[Int]
   mut clock_read_now : Bool
   clock_readers : Array[Int]
   mut clock_readers_at : Double
@@ -1517,8 +1517,9 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     bones_set: 0,
     behind_set: 0,
     transitions_only_set: 0,
-    holders_rev: 1L,
-    only_kept: [],
+    sayers: [],
+    sayers_free: -1,
+    nearest: [],
     clock_read_now: false,
     clock_readers: [],
     clock_readers_at: -1.0,
@@ -1906,8 +1907,12 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
         life: no_node_life,
       })
       self.kid0s.push(-1)
+      self.nearest.push(-1)
       self.nodes.length() - 1
     }
+  }
+  if parent >= 0 {
+    self.nearest[at] = self.nearest[parent]
   }
   let n = self.nodes[at]
   // (what is read out of it as made: of no change yet, whatever its index's last node was)
@@ -14587,6 +14592,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   if self.takes_changes {
     self.removed.push(NodeId::{ at, gen })
   }
+  self.says_no_more(at)
   self.free.push(at)
   self.work.let_go = self.work.let_go + 1
 }
@@ -15217,6 +15223,7 @@ fn View::park(self : View, v : View, rest? : Bool) -> () -> Unit {
     }
   }
   m.set_parent(-1)
+  self.tree.held_by_another(v.at)
   self.tree.reparent_invalidate()
   // record parking source slot and notify scoped slot-order & physical-parent readers.
   self.tree.parked_slots.set(v.at, self.at)
@@ -15710,6 +15717,7 @@ fn View::take_in(self : View, v : View) -> Unit {
   // find any portal context-origin links reachable from `self` into `v`'s parked subtree before mutating `parent` (O(depth) fast path).
   let cyclic_origins = self.tree.collect_cyclic_context_origins(self.at, v.at)
   m.set_parent(self.at)
+  self.tree.held_by_another(v.at)
   self.tree.reparent_invalidate()
   self.tree.add_kid(n, self.at, v.at)
   // clear parked source slot and notify both source (on cross-slot transfer) and destination slots, plus coherent context-parent/origin updates.
@@ -18914,6 +18922,7 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     if self.takes_changes {
       self.removed.push(NodeId::{ at: at, gen: gen })
     }
+    self.says_no_more(at)
     self.free.push(at)
     self.work.let_go = self.work.let_go + 1
   }

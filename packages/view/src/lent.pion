@@ -10,6 +10,8 @@ import "signals"
 /// A kind of value nodes lend what they hold (View::lends), each lender's kept by it till it is let go: the lenders
 /// and their values side by side (what finds a lender has no value in it, made once for every kind: View::lent_find).
 pub struct Lent[T] {
+  // the bit a node that lends one says to what it holds (Tree::says)
+  priv kind : Int64
   priv views : Array[View]
   priv vals : Array[T]
   priv mut index : Option[LentIndex]
@@ -18,7 +20,13 @@ pub struct Lent[T] {
 ///|
 /// A kind of value lent, none lent yet.
 pub fn Lent::new[T]() -> Lent[T] {
-  Lent::{ views: [], vals: [], index: Option::None }
+  Lent::{ kind: says_lent_next(), views: [], vals: [], index: Option::None }
+}
+
+///|
+/// The nodes that lend one of its kind now, in no order.
+pub fn Lent::lenders[T](self : Lent[T]) -> Array[View] {
+  self.views.copy()
 }
 
 ///|
@@ -35,6 +43,7 @@ pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
   } else {
     key.index = self.lent_push(key.views, key.index)
     key.vals.push(value)
+    self.tree.says(self.at, key.kind)
     self.tree.sel_rev = self.tree.sel_rev + 1
     // (let go with it: taken out in place of the last, O(1))
     self.owns(fn() {
@@ -54,21 +63,26 @@ pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
 }
 
 ///|
+/// What of kind `key` it lends itself; None where it lends none.
+pub fn View::lends_own[T](self : View, key : Lent[T]) -> Option[T] {
+  let i = self.lent_index(key.views, key.index)
+  if i >= 0 { Some(key.vals[i]) } else { Option::None }
+}
+
+///|
 /// What of kind `key` is lent to it: its own, else the nearest of what holds it that lends one; None where none does.
 pub fn View::lent[T](self : View, key : Lent[T]) -> Option[T] {
-  let views = key.views
-  if views.length() == 1 {
-    if self.lent_from(views[0]) {
-      return Some(key.vals[0])
-    }
-    return Option::None
-  }
-  let i = self.lent_find(views, key.index)
-  if i >= 0 {
-    Some(key.vals[i])
-  } else {
-    Option::None
-  }
+  let i = self.lent_find(key.views, key.index, key.kind)
+  if i >= 0 { Some(key.vals[i]) } else { Option::None }
+}
+
+///|
+/// What of kind `key` is lent to it, what is shown in another's place taking what is lent there
+/// (View::inherit_context_from): where that comes from followed, and past it what holds each node read through
+/// (View::context_parent_step). None where none lends one, or it is let go.
+pub fn View::lent_linked[T](self : View, key : Lent[T]) -> Option[T] {
+  let i = self.lent_find_linked(key.views, key.index, key.kind)
+  if i >= 0 { Some(key.vals[i]) } else { Option::None }
 }
 
 // Allocated on the ninth lender. Values stay in the parallel array owned by Lent.
@@ -145,54 +159,57 @@ fn View::lent_drop(self : View, views : Array[View], index : Option[LentIndex]) 
   i
 }
 
-// The common single lender needs only a handle comparison and a parent walk.
-fn View::lent_from(self : View, lender : View) -> Bool {
-  guard physical_equal(self.tree, lender.tree) else { return false }
-  if self.at == lender.at {
-    return self.gen == lender.gen
-  }
-  let nodes = self.tree.nodes
-  let nlen = nodes.length()
-  guard self.at >= 0 && self.at < nlen else { return false }
-  let first = nodes[self.at]
-  guard first.is_live() && first.gen() == self.gen else { return false }
-  let mut at = first.parent()
-  while at >= 0 && at < nlen {
-    let n = nodes[at]
-    guard n.is_live() else { return false }
-    if at == lender.at {
-      return n.gen() == lender.gen
+///|
+/// Which of `views` (the lenders of a kind, `kind` its bit) lends to it: itself, else the nearest of what holds it that
+/// lends; -1 where none does (none of its tree).
+fn View::lent_find(self : View, views : Array[View], index : Option[LentIndex], kind : Int64) -> Int {
+  guard !views.is_empty() else { return -1 }
+  // (being let go: its own alone, while it lends it)
+  guard self.live() is Some(_) else { return self.lent_index(views, index) }
+  let tree = self.tree
+  let mut i = tree.nearest[self.at]
+  while i >= 0 {
+    let s = tree.sayers[i]
+    if (s.says & kind) != 0L {
+      // (none of this kind: another kind has its bit, or it lends it no more)
+      let j = lent_slot(views, index, tree, s.at, tree.nodes[s.at].gen())
+      if j >= 0 {
+        return j
+      }
     }
-    at = n.parent()
+    i = s.outer
   }
-  false
+  -1
 }
 
 ///|
-/// Which of `views` (the lenders of a kind) lends to it: itself, else the nearest of what holds it that lends; -1
-/// where none does (none of its tree, or one let go on the way up).
-fn View::lent_find(self : View, views : Array[View], index : Option[LentIndex]) -> Int {
-  let n_lenders = views.length()
-  guard n_lenders > 0 else { return -1 }
+/// View::lent_find, through where what is shown in another's place takes its context from (View::lent_linked).
+fn View::lent_find_linked(self : View, views : Array[View], index : Option[LentIndex], kind : Int64) -> Int {
   let tree = self.tree
-  let nodes = tree.nodes
-  let nlen = nodes.length()
-  let own = self.lent_index(views, index)
-  if own >= 0 {
-    return own
+  guard self.live() is Some(_) else { return -1 }
+  if tree.context_origins.is_empty() {
+    return self.lent_find(views, index, kind)
   }
-  guard self.live() is Some(first_n) else { return -1 }
-  let mut cur = first_n.parent()
-  while cur >= 0 && cur < nlen {
-    let n = nodes[cur]
-    if !n.is_live() {
-      return -1
+  let mut at = self.at
+  let mut crossed = false
+  while at >= 0 {
+    // (past one linked elsewhere each node is asked, one held elsewhere told to what reads through it)
+    if !crossed {
+      at = tree.said_by(at, kind | says_origin)
+      guard at >= 0 else { break }
     }
-    let i = lent_slot(views, index, tree, cur, n.gen())
-    if i >= 0 {
-      return i
+    if tree.says_itself(at, kind) {
+      let i = lent_slot(views, index, tree, at, tree.nodes[at].gen())
+      if i >= 0 {
+        return i
+      }
     }
-    cur = n.parent()
+    let (next, jumped) = tree.handle(at).context_parent_step(track_physical=crossed)
+    crossed = crossed || jumped
+    at = match next {
+      Some(p) => p.at
+      Option::None => -1
+    }
   }
   -1
 }

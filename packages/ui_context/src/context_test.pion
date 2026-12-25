@@ -76,6 +76,69 @@ test "ui_context: provide makes no owner for the node it provides on" {
   uc_assert(with == without, "provide_is on 8 boxes made no owners: \{with} nodes, \{without} without")
 }
 
+/// The nodes and links of the graph a box takes that follows `read`, `said` run on what holds it first.
+fn uc_graph_of(said : (view::View) -> Unit, read : (view::View) -> Int) -> (Int, Int) {
+  let nodes = signals::live_node_count()
+  let links = signals::live_link_count()
+  let t = view::Tree::new(fn(root : view::View) {
+    said(root)
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.reacts(fn() { read(b) }, fn(_) { () })
+    })
+  })
+  let took = (signals::live_node_count() - nodes, signals::live_link_count() - links)
+  t.dispose()
+  took
+}
+
+test "ui_context: a value provided as it is costs who follows it what a signal does" {
+  let one = signals::signal(1)
+  let ctx : Context[Int] = Context::new(fn() { 0 })
+  let plain = uc_graph_of(fn(_) { () }, fn(_) { one.get() })
+  let provided = uc_graph_of(fn(v) { ctx.provide_is(v, 1) }, fn(b) { ctx.get(b) })
+  uc_assert(provided.0 <= plain.0 && provided.1 <= plain.1, "\{provided.0} nodes, \{provided.1} links; a signal's \{plain.0}, \{plain.1}")
+}
+
+test "ui_context: one provider, told a value, one to work out and a value again, tells who follows it each as it changes" {
+  let ctx : Context[Int] = Context::new(fn() { 0 }, same=fn(a, b) { a == b })
+  let more = signals::signal(10)
+  let worked = signals::ref_new(0)
+  let seen : Array[Int] = []
+  let at : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = view::Tree::new(fn(root : view::View) {
+    ctx.provide_is(root, 1)
+    at.v = Some(root)
+    for _ in 0..<2 {
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.reacts(fn() { ctx.get(b) }, fn(v) { seen.push(v) })
+      })
+    }
+  })
+  let root = match at.v { Some(v) => v, None => panic("no root") }
+  uc_assert(seen == [1, 1], "as made")
+  ctx.provide_is(root, 1)
+  uc_assert(seen == [1, 1], "the same value again tells nobody")
+  ctx.provide_is(root, 2)
+  uc_assert(seen == [1, 1, 2, 2], "another value")
+  ctx.provide_by(root, fn() {
+    worked.v = worked.v + 1
+    more.get()
+  })
+  uc_assert(seen == [1, 1, 2, 2, 10, 10], "one worked out")
+  uc_assert(worked.v == 1, "worked out once for both that follow it: \{worked.v}")
+  more.set(11)
+  uc_assert(seen == [1, 1, 2, 2, 10, 10, 11, 11] && worked.v == 2, "as what it reads changes")
+  ctx.provide_is(root, 11)
+  uc_assert(seen.length() == 8, "a value that is what was worked out tells nobody")
+  ctx.provide_is(root, 12)
+  uc_assert(seen.length() == 10 && seen[9] == 12, "a value again")
+  more.set(13)
+  uc_assert(seen.length() == 10 && worked.v == 2, "what was worked out before is followed no more")
+  uc_assert(ctx.debug_counts() == (1, 1), "one provider still")
+  t.dispose()
+  uc_assert(ctx.debug_counts() == (0, 0), "none after")
+}
+
 /// What a plain walk up finds, asked of nothing kept: the nearest provider's value, by hand.
 fn uc_walked(v : view::View, held : Array[(view::NodeId, Int)]) -> Int {
   let mut cur : Option[view::View] = Some(v)
@@ -144,7 +207,7 @@ test "ui_context: what a walk found is not kept past a provider made, a portal m
   uc_assert(left.0 == 0 && left.1 == 0, "none left")
 }
 
-test "ui_context: what is kept is what a walk finds, whatever is made, provided and linked between" {
+test "ui_context: a reading finds what a walk finds, whatever is made, provided and linked between" {
   let ctx : Context[Int] = Context::new(fn() { 0 })
   let t = view::Tree::new(fn(_) { () })
   let nodes : Array[view::View] = [t.root()]

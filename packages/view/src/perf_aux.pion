@@ -809,7 +809,6 @@ fn Tree::kids_seek_invalidate(self : Tree) -> Unit {
 
 ///|
 fn Tree::reparent_invalidate(self : Tree) -> Unit {
-  self.holders_rev = self.holders_rev + 1L
   match self.perf_aux_opt() {
     Some(aux) => {
       self.layout_marks_wipe(aux)
@@ -824,10 +823,6 @@ fn Tree::reparent_invalidate(self : Tree) -> Unit {
 
 ///|
 fn Tree::perf_slot_recycled(self : Tree, at : Int) -> Unit {
-  // (what moves only for a cause, found of its last life or as it was let go: Tree::transitions_only_at)
-  if at < self.only_kept.length() {
-    { self.only_kept[at] = 0L }
-  }
   match self.perf_aux_opt() {
     Some(aux) => {
       // (its seen marks wiped, a slot made again never skipped by a mark of its last life; its index left in the lists,
