@@ -160,7 +160,19 @@ static HANDLE test_hold_open(const WCHAR *path) {
 }
 #define UPDATE_HOLD_OPEN test_hold_open
 
+// The updater of a build being tried, as far as it can get while this process looks for its lock: the PID written down
+// and the lock let go by then (test_tried_journal: what it writes, once).
+static const WCHAR *test_tried_path = NULL;
+static const char *test_tried_journal = NULL;
+static HANDLE test_open_mutex(DWORD access, BOOL inherit, const WCHAR *name) {
+  const char *text = test_tried_journal;
+  test_tried_journal = NULL;
+  if (text) write_utf8_file(test_tried_path, text);
+  return OpenMutexW(access, inherit, name);
+}
+#define OpenMutexW test_open_mutex
 #include "win_update.h"
+#undef OpenMutexW
 
 static void test_apply_join(void) {
   if (!test_worker) return;
@@ -1403,6 +1415,19 @@ int wmain(int argc, wchar_t **argv) {
     fclose(f);
     assert(strstr(buf, "--force-rollback-trial") != NULL);
   }
+
+  //    (d2) the updater writes the PID down and lets its lock go just as the build it tries looks: that build is the
+  //    trial, not one cut off, and nothing is rolled back.
+  DeleteFileW(helper_log);
+  char tried_by_us[160];
+  snprintf(tried_by_us, sizeof tried_by_us, "{\"phase\":\"trial\",\"trialBuild\":70000,\"trialPid\":%lu,\"currentBuild\":69999}",
+           (unsigned long)GetCurrentProcessId());
+  test_tried_path = state_path;
+  test_tried_journal = tried_by_us;
+  InterlockedExchange(&update_applying_now, 0);
+  assert(update_startup_check() == 0);
+  assert(test_tried_journal == NULL);
+  assert(GetFileAttributesW(helper_log) == INVALID_FILE_ATTRIBUTES);
 
   //    (e) `.zip` missing a valid newer build number is strictly rejected (never fabricates `cur + 1`).
   write_utf8_file(state_path, "{\"phase\":\"committed\",\"currentBuild\":70000,\"badBuilds\":[]}");

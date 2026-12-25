@@ -1430,6 +1430,9 @@ static int update_startup_check(void) {
       !update_self_exe_name(exe_name, MAX_PATH))
     return 0;
 
+  // (the lock before the journal: the updater writes this process's PID down and then lets go. Read the other way round,
+  // a new build it starts could see no PID and then a free lock, and have its own sound update rolled back)
+  int held = update_helper_lock_held(sdir);
   char phase[32] = "";
   long long trial_build = 0, trial_pid = 0;
   char *jtxt = update_read_journal_text();
@@ -1457,7 +1460,7 @@ static int update_startup_check(void) {
   } else if (!strcmp(phase, "trial")) {
     if (trial_build != (long long)cur) need_recover = 1;
     else if (trial_pid > 0 && trial_pid != (long long)GetCurrentProcessId()) need_recover = 1;
-    else if (trial_pid <= 0 && !update_helper_lock_held(sdir)) {
+    else if (trial_pid <= 0 && !held) {
       need_recover = 1;
       force_rollback_trial = 1;
     }
