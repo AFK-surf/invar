@@ -8,7 +8,47 @@
 #import <QuartzCore/QuartzCore.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreText/CoreText.h>
+#if TARGET_OS_OSX
+#import <objc/runtime.h>
+#endif
 #include "moonbit.h"
+
+#if TARGET_OS_OSX
+static id mb_mac_glass_hit_test(id self, SEL _cmd, CGPoint point) {
+  (void)self;
+  (void)_cmd;
+  (void)point;
+  return nil;
+}
+
+// Runtime NSGlassEffectView subclass (macOS 26+) whose hitTest: returns nil, shared by the
+// window backdrop rect (mac_app.m) and system glass native views (apple_views.m).
+static inline Class mb_mac_glass_effect_class(void) {
+  static Class cls = Nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    Class existing = NSClassFromString(@"MBBackdropGlassEffectView");
+    if (existing) {
+      cls = existing;
+      return;
+    }
+    Class base = NSClassFromString(@"NSGlassEffectView");
+    if (!base) return;
+    Class sub = objc_allocateClassPair(base, "MBBackdropGlassEffectView", 0);
+    if (!sub) {
+      cls = NSClassFromString(@"MBBackdropGlassEffectView") ?: base;
+      return;
+    }
+    Class nsViewCls = NSClassFromString(@"NSView");
+    Method m = nsViewCls ? class_getInstanceMethod(nsViewCls, @selector(hitTest:)) : NULL;
+    const char *types = m ? method_getTypeEncoding(m) : "@@:{CGPoint=dd}";
+    class_addMethod(sub, @selector(hitTest:), (IMP)mb_mac_glass_hit_test, types);
+    objc_registerClassPair(sub);
+    cls = sub;
+  });
+  return cls;
+}
+#endif
 
 typedef void (*mb_frame_fn)(int32_t, double, double, double, double);
 typedef void (*mb_pointer_fn)(int32_t, int32_t, double, double, int32_t);

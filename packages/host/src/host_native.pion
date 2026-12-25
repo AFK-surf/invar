@@ -518,6 +518,7 @@ extern "C" fn c_set_window_backdrop_rect(x : Double, y : Double, w : Double, h :
 extern "C" fn c_set_window_backdrop_appearance(code : Int) -> Int = "mb_host_set_window_backdrop_appearance"
 extern "C" fn c_set_window_backdrop_opacity(opacity : Double) -> Int = "mb_host_set_window_backdrop_opacity"
 extern "C" fn c_window_backdrop_supported() -> Int = "mb_host_window_backdrop_supported"
+extern "C" fn c_system_glass_supported() -> Int = "mb_host_system_glass_supported"
 extern "C" fn c_window_drag() -> Unit = "mb_host_window_drag"
 extern "C" fn c_window_act(what : Int) -> Unit = "mb_host_window_act"
 extern "C" fn c_window_zoomed() -> Int = "mb_host_window_zoomed"
@@ -823,6 +824,7 @@ fn set_window_backdrop_rect(x : Double, y : Double, w : Double, h : Double, radi
 fn set_window_backdrop_appearance(code : Int) -> Bool { c_set_window_backdrop_appearance(code) != 0 }
 fn set_window_backdrop_opacity(opacity : Double) -> Bool { c_set_window_backdrop_opacity(opacity) != 0 }
 fn window_backdrop_supported() -> Bool { c_window_backdrop_supported() != 0 }
+fn system_glass_supported() -> Bool { c_system_glass_supported() != 0 }
 fn window_drag() -> Unit { c_window_drag() }
 
 ///|

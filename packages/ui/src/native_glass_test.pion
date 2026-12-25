@@ -1,0 +1,305 @@
+import "halt"
+import "hostapi"
+import "signals"
+import "view"
+
+// NativeView::system_glass: a macOS 26+ NSGlassEffectView piece (@hostapi.view_open kind 8) under the canvas and over
+// the window's system backdrop. Off by default in Tester (Tester::glass_here) and during offscreen shots so existing
+// pictures do not change by a single byte.
+
+///|
+fn glass_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("native_glass_test: " + msg, loc="native_glass_test.pion")
+  }
+}
+
+///|
+fn glass_near(a : Double, b : Double, eps : Double) -> Bool {
+  let d = a - b
+  d < eps && d > -eps
+}
+
+///|
+fn glass_hole(t : Tester, v : NativeView) -> Option[Array[Double]] {
+  let tex = (hostapi::view_tex_base + v.id()).to_double()
+  for a in t.drawn_instances() {
+    if a.length() > 20 && a[5] == 9.0 && a[20] == tex {
+      return Some(a)
+    }
+  }
+  Option::None
+}
+
+///|
+fn glass_said(xs : Array[String]) -> String {
+  xs.join(" | ")
+}
+
+///|
+fn glass_lines(t : Tester, prefix : String) -> Array[String] {
+  let out : Array[String] = []
+  for l in t.views() {
+    if l.starts_with(prefix) {
+      out.push(l)
+    }
+  }
+  out
+}
+
+test "system glass 1: mounted piece paints a kind 9 hole and places matching rect/corners, no covers or touch" {
+  let held : Array[NativeView] = []
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.pad(10.0)
+    root.show(fn() { on.get() }, fn(box : view::View) {
+      let piece = NativeView::system_glass(style=GlassStyle::Regular)
+      held.push(piece)
+      native(box, piece, corners=fn() { (18.5, 18.5, 18.5, 18.5) }).width(320.0).height(37.0)
+    })
+  }, w=400.0, h=200.0, finish=false)
+  t.glass_here(true)
+  glass_check(system_glass_here(), "glass_here(true) enables system_glass_here()")
+  on.set(true)
+  t.frame()
+  let v = held[0]
+  glass_check(v.here(), "piece opened")
+  glass_check(t.views().contains("open \{v.id()} 8 7"), "opened kind 8 regular: \{glass_said(t.views())}")
+  let hole = match glass_hole(t, v) {
+    Some(a) => a
+    Option::None => {
+      glass_check(false, "expected kind 9 hole")
+      []
+    }
+  }
+  glass_check(glass_near(hole[0], 10.0, 0.01) && glass_near(hole[1], 10.0, 0.01), "hole xy: \{hole[0]} \{hole[1]}")
+  glass_check(glass_near(hole[2], 320.0, 0.01) && glass_near(hole[3], 37.0, 0.01), "hole wh: \{hole[2]} \{hole[3]}")
+  glass_check(glass_near(hole[4], 18.5, 0.01), "hole radius: \{hole[4]}")
+  let places = glass_lines(t, "place \{v.id()} ")
+  glass_check(places.length() == 1, "placed once: \{glass_said(places)}")
+  let p = places[0]
+  glass_check(p.contains("10 10 320 37 in 10 10 330 47") && p.contains("round 18.5") && !p.contains("hidden"), "place matches node: \{p}")
+  // No tell_covers (view_tell 4 -> view_covers) or touch (view_tell 2 -> "touch <id> ...")
+  v.touch(Touch::Through)
+  t.frame()
+  glass_check(glass_lines(t, "touch \{v.id()} ").is_empty(), "no touch view_tell sent for glass: \{glass_said(t.views())}")
+  glass_check(t.fake.view_covers.get(v.id()) is Option::None, "no covers view_tell sent for glass")
+  v.close()
+  t.dispose()
+}
+
+test "system glass 2: ancestor alpha 0.5 -> control 50 0.5, back to 1 -> 1, unchanged frame does not repeat" {
+  let held : Array[NativeView] = []
+  let on = signals::signal(false)
+  let alpha = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { on.get() }, fn(wrap : view::View) {
+      wrap.alpha(alpha)
+      let piece = NativeView::system_glass()
+      held.push(piece)
+      native(wrap, piece, corners=fn() { (18.0, 18.0, 18.0, 18.0) }).width(72.0).height(36.0)
+    })
+  }, w=300.0, h=200.0, finish=false)
+  t.glass_here(true)
+  on.set(true)
+  t.frame()
+  let v = held[0]
+  // Initial alpha is 1.0 (matches host default) -> no control 50 sent
+  glass_check(glass_lines(t, "control \{v.id()} 50 ").is_empty(), "no redundant initial alpha: \{glass_said(t.views())}")
+  // Ancestor alpha 0.5
+  alpha.set(0.5)
+  t.frame()
+  let c1 = glass_lines(t, "control \{v.id()} 50 ")
+  glass_check(c1.length() == 1 && c1[0] == "control \{v.id()} 50 0.5", "alpha 0.5 sent: \{glass_said(c1)}")
+  // Unchanged frame -> must not repeat
+  t.frame()
+  let c2 = glass_lines(t, "control \{v.id()} 50 ")
+  glass_check(c2.length() == 1, "unchanged frame does not repeat alpha: \{glass_said(c2)}")
+  // Back to 1.0
+  alpha.set(1.0)
+  t.frame()
+  let c3 = glass_lines(t, "control \{v.id()} 50 ")
+  glass_check(c3.length() == 2 && c3[1] == "control \{v.id()} 50 1", "alpha 1 sent: \{glass_said(c3)}")
+  v.close()
+  t.dispose()
+}
+
+test "system glass 3: ancestor alpha 0 hides piece (shown=false); removing node closes piece" {
+  let held : Array[NativeView] = []
+  let on = signals::signal(false)
+  let alpha = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { on.get() }, fn(wrap : view::View) {
+      wrap.alpha(alpha)
+      let piece = NativeView::system_glass()
+      held.push(piece)
+      native(wrap, piece, corners=fn() { (14.0, 14.0, 14.0, 14.0) }).width(72.0).height(28.0)
+    })
+  }, w=300.0, h=200.0, finish=false)
+  t.glass_here(true)
+  on.set(true)
+  t.frame()
+  let v = held[0]
+  glass_check(glass_lines(t, "place \{v.id()} ").length() == 1, "shown initially")
+  alpha.set(0.0)
+  t.frame()
+  let places = glass_lines(t, "place \{v.id()} ")
+  glass_check(places.length() == 2 && places[1].contains("hidden"), "alpha 0 hides piece: \{glass_said(places)}")
+  glass_check(glass_lines(t, "close \{v.id()}").is_empty(), "not closed yet while only hidden")
+  // Remove node
+  on.set(false)
+  t.frame()
+  glass_check(t.views().contains("close \{v.id()}"), "removing node closes piece: \{glass_said(t.views())}")
+  t.dispose()
+}
+
+test "system glass 4: ancestor scale 0.8 and translate (10, 20) updates view_place rect and corner radius" {
+  let held : Array[NativeView] = []
+  let on = signals::signal(false)
+  let sc = signals::signal(1.0)
+  let dx = signals::signal(0.0)
+  let dy = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { on.get() }, fn(wrap : view::View) {
+      wrap.width(100.0).height(50.0).scale(sc).offset(fn() { (dx.get(), dy.get()) })
+      let piece = NativeView::system_glass()
+      held.push(piece)
+      native(wrap, piece, corners=fn() { (20.0, 20.0, 20.0, 20.0) }).width(100.0).height(50.0)
+    })
+  }, w=400.0, h=300.0, finish=false)
+  t.glass_here(true)
+  on.set(true)
+  t.frame()
+  let v = held[0]
+  // Scale 0.8 around center of 100x50 -> (50, 25); scaled width = 80, height = 40, origin = (10, 5) + offset (10, 20) = (20, 25), radius = 16
+  sc.set(0.8)
+  dx.set(10.0)
+  dy.set(20.0)
+  t.frame()
+  let places = glass_lines(t, "place \{v.id()} ")
+  glass_check(places.length() == 2, "updated place after scale+offset: \{glass_said(places)}")
+  let p = places[1]
+  // Expected: x = 10 + (100 - 80)/2 = 20, y = 20 + (50 - 40)/2 = 25, w = 80, h = 40, r = 16
+  glass_check(p.contains("20 25 80 40 in 20 25 100 65") && p.contains("round 16"), "scaled+translated place: \{p}")
+  v.close()
+  t.dispose()
+}
+
+test "system glass 5: looks-only frame without repaint forwards updated alpha to host" {
+  let held : Array[NativeView] = []
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { on.get() }, fn(wrap : view::View) {
+      wrap.width(100.0).height(40.0)
+      let piece = NativeView::system_glass()
+      held.push(piece)
+      let nv = native(wrap, piece, corners=fn() { (12.0, 12.0, 12.0, 12.0) }).width(100.0).height(40.0)
+      cycle_look(nv, 1000.0, fn(p) { look(alpha=1.0 - 0.5 * p) }, resident=true)
+    })
+  }, w=300.0, h=200.0, time=0.0, finish=false)
+  t.glass_here(true)
+  on.set(true)
+  t.frame_at(0.0)
+  let v = held[0]
+  let looks_before = t.looks_alone()
+  let alphas_before = glass_lines(t, "control \{v.id()} 50 ").length()
+  // Advance 500 ms -> looks-only frame (no repaint): p = 0.5 -> alpha = 0.75
+  t.frame_at(500.0)
+  glass_check(t.painted_why() == "", "must be looks-only frame, painted_why=\{t.painted_why()}")
+  glass_check(t.looks_alone() > looks_before, "looks_alone incremented")
+  let alphas_after = glass_lines(t, "control \{v.id()} 50 ")
+  glass_check(alphas_after.length() > alphas_before, "looks-only frame updated alpha: \{glass_said(alphas_after)}")
+  glass_check(alphas_after[alphas_after.length() - 1] == "control \{v.id()} 50 0.75", "looks-only alpha 0.75: \{alphas_after[alphas_after.length() - 1]}")
+  v.close()
+  t.dispose()
+}
+
+test "system glass 6: press over a glass piece reaches the tree node (piece does not intercept)" {
+  let held : Array[NativeView] = []
+  let on = signals::signal(false)
+  let pressed = signals::ref_new(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { on.get() }, fn(btn : view::View) {
+      btn.width(120.0).height(44.0).on_press(fn() { pressed.v += 1 })
+      let piece = NativeView::system_glass()
+      held.push(piece)
+      native(btn, piece, corners=fn() { (22.0, 22.0, 22.0, 22.0) }).width(120.0).height(44.0)
+    })
+  }, w=300.0, h=200.0, finish=false)
+  t.glass_here(true)
+  on.set(true)
+  t.frame()
+  glass_check(held[0].here(), "piece opened")
+  t.tap(60.0, 22.0)
+  glass_check(pressed.v == 1, "tap over glass piece reached tree node, got \{pressed.v}")
+  held[0].close()
+  t.dispose()
+}
+
+test "system glass 7: disabled by default and during shooting: system_glass_here false, here false, no hole" {
+  let held : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let piece = NativeView::system_glass()
+    held.push(piece)
+    native(root, piece, corners=fn() { (16.0, 16.0, 16.0, 16.0) }).width(100.0).height(36.0)
+  }, w=300.0, h=200.0, finish=false)
+  t.frame()
+  glass_check(!system_glass_here(), "default Tester has system_glass_here() == false")
+  glass_check(!held[0].here(), "piece.here() == false when disabled")
+  glass_check(glass_hole(t, held[0]) is Option::None, "no hole when disabled")
+  held[0].glass_dark(Some(true))
+  held[0].glass_tint(0xFFFFFF40L)
+  glass_check(glass_lines(t, "control ").is_empty(), "controls are no-op when not here")
+  // Even with glass_here(true), shooting mode forces system_glass_here() and piece.here() to false
+  t.glass_here(true)
+  glass_check(system_glass_here(), "enabled outside shooting")
+  shooting.v = true
+  let while_shot_here = system_glass_here()
+  let shot_piece = NativeView::system_glass()
+  shooting.v = false
+  glass_check(!while_shot_here, "system_glass_here() false during shooting")
+  glass_check(!shot_piece.here(), "NativeView::system_glass().here() false during shooting")
+  t.dispose()
+}
+
+test "system glass 8: glass_dark and glass_tint send control 51 and 52 once each and deduplicate" {
+  let held : Array[NativeView] = []
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { on.get() }, fn(box : view::View) {
+      let piece = NativeView::system_glass(style=GlassStyle::Clear, dark=true, tint=0xFFFFFF40L)
+      held.push(piece)
+      native(box, piece).width(80.0).height(36.0)
+    })
+  }, w=300.0, h=200.0, finish=false)
+  t.glass_here(true)
+  on.set(true)
+  t.frame()
+  let v = held[0]
+  glass_check(v.here(), "opened clear glass")
+  glass_check(t.views().contains("open \{v.id()} 8 5"), "opened kind 8 clear: \{glass_said(t.views())}")
+  let dark_init = glass_lines(t, "control \{v.id()} 51 ")
+  let tint_init = glass_lines(t, "control \{v.id()} 52 ")
+  glass_check(dark_init == ["control \{v.id()} 51 2"], "initial dark=true -> 2: \{glass_said(dark_init)}")
+  glass_check(tint_init == ["control \{v.id()} 52 \{0xFFFFFF40L.to_double()}"], "initial tint sent: \{glass_said(tint_init)}")
+  // Same values again -> deduplicated
+  v.glass_dark(Some(true))
+  v.glass_tint(0xFFFFFF40L)
+  glass_check(glass_lines(t, "control \{v.id()} 51 ").length() == 1, "dark deduplicated")
+  glass_check(glass_lines(t, "control \{v.id()} 52 ").length() == 1, "tint deduplicated")
+  // Switch to light (1), then system (0), and clear tint (0)
+  v.glass_dark(Some(false))
+  v.glass_dark(Option::None)
+  v.glass_tint(0L)
+  let dark_all = glass_lines(t, "control \{v.id()} 51 ")
+  let tint_all = glass_lines(t, "control \{v.id()} 52 ")
+  glass_check(dark_all == ["control \{v.id()} 51 2", "control \{v.id()} 51 1", "control \{v.id()} 51 0"], "dark transitions: \{glass_said(dark_all)}")
+  glass_check(tint_all == ["control \{v.id()} 52 \{0xFFFFFF40L.to_double()}", "control \{v.id()} 52 0"], "tint cleared: \{glass_said(tint_all)}")
+  v.close()
+  // Calls after close are no-ops
+  v.glass_dark(Some(true))
+  v.glass_tint(0x11223344L)
+  glass_check(glass_lines(t, "control \{v.id()} 51 ").length() == 3, "dark ignored after close")
+  glass_check(glass_lines(t, "control \{v.id()} 52 ").length() == 2, "tint ignored after close")
+  t.dispose()
+}

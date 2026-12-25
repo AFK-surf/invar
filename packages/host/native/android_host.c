@@ -4879,6 +4879,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_windowCorners(JNIEnv *env, jclass c
 }
 double mb_host_display_corner_at(int k) { return mb_android_corners_at(&display_corners, k); }
 int32_t mb_host_window_backdrop_supported(void) { return 0; }
+int32_t mb_host_system_glass_supported(void) { return 0; }
 int32_t mb_host_set_window_backdrop(int32_t kind) { return kind <= 0 ? 1 : 0; }
 int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h, double radius) {
   (void)radius;

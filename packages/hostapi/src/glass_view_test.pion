@@ -1,0 +1,61 @@
+test "system glass view codes stay clear of the other views' kinds and ops" {
+  debug_assert(view_kind_glass == 8, "kind 8 (6 is the camera's, 7 a page with settings)")
+  debug_assert(view_kind_glass != 7 && view_kind_glass != view_kind_camera, "a kind of its own")
+  debug_assert(view_op_glass_alpha == 50, "alpha op clear of existing ops")
+  debug_assert(view_op_glass_appearance == 51, "appearance op distinct from alpha")
+  debug_assert(view_op_glass_tint == 52, "tint op distinct from alpha and appearance")
+  let ops = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+    20, 21, 22, 23,
+    view_op_camera_front, view_op_camera_luma,
+    view_op_browser_focus, view_op_browser_mute,
+    view_op_glass_alpha, view_op_glass_appearance, view_op_glass_tint,
+  ]
+  for i in 0..<ops.length() {
+    for j in (i + 1)..<ops.length() {
+      debug_assert(ops[i] != ops[j], "duplicate op code: \{ops[i]}")
+    }
+  }
+}
+
+test "system glass view arg: regular or clear, anything else refused" {
+  debug_assert(view_glass_arg(false) == "regular" && view_glass_arg(true) == "clear", "args")
+  debug_assert(view_glass_style(view_glass_arg(false)) == Some(false), "regular round trip")
+  debug_assert(view_glass_style(view_glass_arg(true)) == Some(true), "clear round trip")
+  for bad in ["", "Regular", "CLEAR", "frosted", "acrylic", "regular\n", " clear"] {
+    debug_assert(view_glass_style(bad) is Option::None, "refused: \{bad}")
+  }
+}
+
+test "a host without system glass opens none; a custom host forwards support, open, control and close" {
+  set_host(Host::noop())
+  debug_assert(!system_glass_supported(), "noop host has no system glass")
+  debug_assert(view_open(view_kind_glass, view_glass_arg(false)) == 0, "noop host opens no glass")
+  let opened : Array[(Int, String)] = []
+  let controls : Array[(Int, Int, Double)] = []
+  let closed : Array[Int] = []
+  let h = Host::noop()
+  h.system_glass_supported = Some(fn() { true })
+  h.view_open = fn(kind, arg) {
+    opened.push((kind, arg))
+    if kind == view_kind_glass && view_glass_style(arg) is Some(_) { 9 } else { 0 }
+  }
+  h.view_control = fn(id, op, value) { controls.push((id, op, value)) }
+  h.view_close = fn(id) { closed.push(id) }
+  set_host(h)
+  debug_assert(system_glass_supported(), "custom host advertises system glass")
+  debug_assert(view_open(view_kind_glass, "frosted") == 0, "bad style refused")
+  let id = view_open(view_kind_glass, view_glass_arg(true))
+  debug_assert(id == 9, "opened clear glass")
+  view_control(id, view_op_glass_alpha, 0.5)
+  view_control(id, view_op_glass_appearance, 2.0)
+  view_control(id, view_op_glass_tint, 0xFFFFFF40L.to_double())
+  view_close(id)
+  debug_assert(opened.length() == 2 && opened[1] == (8, "clear"), "kind and arg passed through")
+  debug_assert(controls.length() == 3, "three controls recorded")
+  debug_assert(controls[0] == (9, 50, 0.5), "alpha forwarded")
+  debug_assert(controls[1] == (9, 51, 2.0), "appearance forwarded")
+  debug_assert(controls[2] == (9, 52, 0xFFFFFF40L.to_double()), "tint forwarded")
+  debug_assert(closed == [9], "closed")
+  set_host(Host::noop())
+}

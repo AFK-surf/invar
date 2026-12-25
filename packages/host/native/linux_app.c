@@ -5115,6 +5115,7 @@ double mb_host_window_corner_at(int k) { (void)k; return 0; }
 // The display's corner `k` where the window reaches it (@hostapi.display_corner_at): the window's.
 double mb_host_display_corner_at(int k) { return mb_host_window_corner_at(k); }
 int32_t mb_host_window_backdrop_supported(void) { return 0; }
+int32_t mb_host_system_glass_supported(void) { return 0; }
 int32_t mb_host_set_window_backdrop(int32_t kind) { return kind <= 0 ? 1 : 0; }
 int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h, double radius) {
   (void)radius;

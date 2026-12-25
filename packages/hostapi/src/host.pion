@@ -35,6 +35,7 @@ pub struct Host {
   pub mut set_window_backdrop_appearance : Option[(Int) -> Bool]
   pub mut set_window_backdrop_opacity : Option[(Double) -> Bool]
   pub mut window_backdrop_supported : Option[() -> Bool]
+  pub mut system_glass_supported : Option[() -> Bool]
   pub mut set_color_gamut : Option[(Int) -> Bool]
   pub mut surface_gamut : Option[() -> Int]
   pub mut window_drag : () -> Unit
@@ -484,6 +485,7 @@ pub fn Host::noop() -> Host {
     set_window_backdrop_appearance: Option::None,
     set_window_backdrop_opacity: Option::None,
     window_backdrop_supported: Option::None,
+    system_glass_supported: Option::None,
     set_color_gamut: Option::None,
     surface_gamut: Option::None,
     window_state_id: Option::None,
@@ -1001,6 +1003,14 @@ pub fn Host::window_backdrop_supported(self : Host) -> Bool {
 }
 
 ///|
+pub fn Host::system_glass_supported(self : Host) -> Bool {
+  match self.system_glass_supported {
+    Some(f) => f()
+    Option::None => false
+  }
+}
+
+///|
 /// Rendering color gamut of a host surface (`Srgb` default; `DisplayP3` opt-in).
 #derive(Eq)
 pub enum ColorGamut {
@@ -1439,6 +1449,12 @@ pub fn set_window_backdrop_opacity(opacity : Double) -> Bool {
 /// (macOS vibrancy, or Windows 11 22H2+ with DirectComposition).
 pub fn window_backdrop_supported() -> Bool {
   current.v.window_backdrop_supported()
+}
+
+///|
+/// Whether the current host can open system glass pieces (`view_kind_glass`, macOS 26+ `NSGlassEffectView`).
+pub fn system_glass_supported() -> Bool {
+  current.v.system_glass_supported()
 }
 
 ///|
@@ -3565,9 +3581,29 @@ pub fn view_tell(id : Int, what : Int, text : String) -> Unit {
 /// asked), `view_camera_denied` refused, `view_camera_unavailable` none to be had; `view_control` 30 turns it to the
 /// other camera (`view_op_camera_front`), asking again from 0, 31 asks for a frame of its brightness
 /// (`view_op_camera_luma`, `view_luma`). The browser alone has one now: every other host opens
-/// none (0). Hidden until placed. 0 when this host has no such view.
+/// none (0). 8 a system glass piece (`view_kind_glass`, macOS 26+ `NSGlassEffectView`), `arg` "regular" or "clear"
+/// (`view_glass_arg`; anything else refused: 0), placed under the canvas and over the window's system backdrop,
+/// taking no input; controlled by `view_op_glass_alpha` (50), `view_op_glass_appearance` (51) and `view_op_glass_tint`
+/// (52). Hidden until placed. 0 when this host has no such view.
 pub fn view_open(kind : Int, arg : String) -> Int {
   (current.v.view_open)(kind, arg)
+}
+
+///|
+/// A system glass piece's `view_open` arg: "clear" or "regular".
+pub fn view_glass_arg(clear : Bool) -> String {
+  if clear { "clear" } else { "regular" }
+}
+
+///|
+/// Which style a system glass piece's `view_open` arg asks for: Some(false) regular, Some(true) clear, None refused
+/// (anything but "regular" or "clear", as each host reads it).
+pub fn view_glass_style(arg : String) -> Option[Bool] {
+  match arg {
+    "regular" => Some(false)
+    "clear" => Some(true)
+    _ => Option::None
+  }
 }
 
 ///|
@@ -3617,7 +3653,9 @@ pub fn view_close(id : Int) -> Unit {
 /// reload, 8 laid out at its rect over `value` and drawn at `value` times (a viewport's own size shown smaller); a
 /// camera: 30 to its front camera where `value` > 0, else its back one (`view_op_camera_front`), 21 its frame grabbed,
 /// 31 one frame of its brightness asked for, at most `value` pixels on its longer side (`view_op_camera_luma`; past
-/// 2147483647: that many, <= 0: its own size). A camera told 30 for the one it shows already: nothing.
+/// 2147483647: that many, <= 0: its own size). A camera told 30 for the one it shows already: nothing. A system glass
+/// piece (`view_kind_glass`): 50 opacity 0..1 (`view_op_glass_alpha`), 51 appearance (`view_op_glass_appearance`: 0
+/// system, 1 light, 2 dark), 52 tint colour (`view_op_glass_tint`: packed `0xRRGGBBAA` as Double, 0 = none).
 pub fn view_control(id : Int, op : Int, value : Double) -> Unit {
   (current.v.view_control)(id, op, value)
 }
