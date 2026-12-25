@@ -2095,6 +2095,10 @@ pub fn tester_capture_halts(f : () -> Unit) -> Array[String] {
 
 // invar-process-global: process-wide hook/diagnostic/compat state
 let last_damage_report : signals::Ref[DamageReport] = signals::ref_new(DamageReport::Full)
+// Whether each frame is held against the one before for view_last_damage_report: a Tester's, as it is made (TesterKeeps).
+// invar-process-global: process-wide hook/diagnostic/compat state
+let frame_damage_kept : signals::Ref[Bool] = signals::ref_new(false)
+
 // invar-process-global: process-wide hook/diagnostic/compat state
 let prev_damage_ninst : signals::Ref[Int] = signals::ref_new(-1)
 // invar-process-global: process-wide hook/diagnostic/compat state

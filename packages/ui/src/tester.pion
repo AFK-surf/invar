@@ -304,6 +304,7 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   placed_presented.v = None
   kept_presented.v = None
   text_runs.on = false
+  frame_damage_kept.v = false
   inst_owners.on = false
   inst_owners.track = false
   in_frame_looks_hook.v = Option::None
@@ -1155,6 +1156,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   }
   // (the words drawn kept a line at a time, for Tester::text_runs)
   text_runs.on = true
+  frame_damage_kept.v = true
   match text {
     Some(lines) => text_table.v = Some(text_table_of(lines))
     Option::None => ()
