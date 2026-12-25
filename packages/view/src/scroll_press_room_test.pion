@@ -453,3 +453,302 @@ test "plain scroll press room goes as it is brought past its edge back to the fo
   spr_check(ty + th == 200.0, "blank room under the tail at the foot: tail ends at \{ty + th}")
   tree.dispose()
 }
+
+///|
+/// A 300x200 column: 500pt, what opens over the disclosure (`above`), the 40pt disclosure (`act` as pressed), what it
+/// opens under it (`below`), a 20pt tail. Laid out, put at `to`, laid out again; the disclosure and the tail.
+fn spr_past(to : Double, above : signals::Signal[Double], below : signals::Signal[Double], act : (Scroll) -> Unit) -> (Tree, Scroll, View, View) {
+  let sc = Scroll::new()
+  let refs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0).scrolls(sc, fn(held : View) {
+      held.box(fn(v : View) { v.height(500.0) })
+      held.box(fn(v : View) { v.height(fn() { Some(above.get()) }) })
+      refs.push(held.box(fn(b : View) {
+        b.height(40.0)
+        b.says(said(Role::Button, label="details", expanded=true))
+        b.on_press(fn() { act(sc) })
+      }))
+      held.box(fn(v : View) { v.height(fn() { Some(below.get()) }) })
+      refs.push(held.box(fn(v : View) { v.height(20.0) }))
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  sc.put(to)
+  tree.frame(300.0, 200.0, now=16.0)
+  (tree, sc, refs[0], refs[1])
+}
+
+///|
+/// Frames to the end of the hold and past it.
+fn spr_rest(tree : Tree, from : Double) -> Unit {
+  tree.frame(300.0, 200.0, now=from)
+  tree.advance(from + 1000.0)
+  tree.frame(300.0, 200.0, now=from + 1000.0)
+  tree.frame(300.0, 200.0, now=from + 1016.0)
+}
+
+///|
+fn spr_foot() -> Double {
+  Double::from_bits(0x7ff0000000000000L)
+}
+
+///|
+/// Pressed where it was put past its end (`to`), what the press does to what is over and under the disclosure: the
+/// disclosure where it was, in the frame after and once the hold ended, and it goes as far as `most`.
+fn spr_past_press(name : String, to : Double, above : Double, below : Double, most : Double, at : Double) -> Unit {
+  let a = signals::signal(100.0)
+  let b = signals::signal(120.0)
+  let (tree, sc, v, _) = spr_past(to, a, b, fn(_) {
+    a.set(above)
+    b.set(below)
+  })
+  spr_check(sc.at(tree) == 580.0 && spr_top(v) == 20.0, "\{name}: before the press at \{sc.at(tree)}, \{spr_top(v)}")
+  v.press()
+  tree.frame(300.0, 200.0, now=32.0)
+  spr_check(spr_top(v) == 20.0, "\{name}: moved by its press: \{spr_top(v)}, \{sc.at(tree)} of \{sc.most()}")
+  spr_check(sc.at(tree) == at && sc.most() == most, "\{name}: \{sc.at(tree)} of \{sc.most()}, want \{at} of \{most}")
+  spr_rest(tree, 48.0)
+  spr_check(spr_top(v) == 20.0, "\{name}: moved once the hold ended: \{spr_top(v)}")
+  spr_check(sc.at(tree) == at && sc.most() == most, "\{name}: once the hold ended \{sc.at(tree)} of \{sc.most()}, want \{at} of \{most}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll pressed where it was put past its end stays where it shows" {
+  let to = 1.0e18
+  spr_past_press("nothing changed", to, 100.0, 120.0, 580.0, 580.0)
+  spr_past_press("shut under", to, 100.0, 0.0, 580.0, 580.0)
+  spr_past_press("opened under", to, 100.0, 220.0, 680.0, 580.0)
+  spr_past_press("opened over", to, 150.0, 120.0, 630.0, 630.0)
+  spr_past_press("shut over", to, 0.0, 120.0, 480.0, 480.0)
+}
+
+///|
+test "plain scroll pressed at its foot however far stays where it shows" {
+  let to = spr_foot()
+  spr_past_press("nothing changed", to, 100.0, 120.0, 580.0, 580.0)
+  spr_past_press("shut under", to, 100.0, 0.0, 580.0, 580.0)
+  spr_past_press("opened under", to, 100.0, 220.0, 680.0, 580.0)
+  spr_past_press("opened over", to, 150.0, 120.0, 630.0, 630.0)
+  spr_past_press("shut over", to, 0.0, 120.0, 480.0, 480.0)
+}
+
+///|
+test "plain scroll pressed at its foot goes on following it unless what was pressed opened under it" {
+  let above = signals::signal(100.0)
+  let below = signals::signal(120.0)
+  let (tree, sc, v, tail) = spr_past(spr_foot(), above, below, fn(_) { () })
+  v.press()
+  spr_rest(tree, 32.0)
+  spr_check(sc.at_foot(), "a press that changed nothing let go of the foot")
+  below.set(170.0)
+  tree.frame(300.0, 200.0, now=2000.0)
+  let (_, ty, _, th) = tail.rect()
+  spr_check(sc.at(tree) == 630.0 && ty + th == 200.0, "foot not followed: \{sc.at(tree)}, tail ends at \{ty + th}")
+  tree.dispose()
+
+  // (opened under it: held where it was pressed, off its foot, what comes after moving it none)
+  let below = signals::signal(120.0)
+  let (tree, sc, v, _) = spr_past(spr_foot(), above, below, fn(_) { below.set(220.0) })
+  v.press()
+  spr_rest(tree, 32.0)
+  spr_check(!sc.at_foot(), "still at its foot, what was pressed opened under it")
+  below.set(320.0)
+  tree.frame(300.0, 200.0, now=2000.0)
+  spr_check(sc.at(tree) == 580.0 && spr_top(v) == 20.0, "moved after the hold: \{sc.at(tree)}, \{spr_top(v)}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll press room at its foot is taken by what comes under it, then the foot is followed" {
+  let above = signals::signal(100.0)
+  let below = signals::signal(120.0)
+  let (tree, sc, v, tail) = spr_past(spr_foot(), above, below, fn(_) { below.set(0.0) })
+  v.press()
+  spr_rest(tree, 32.0)
+  spr_check(sc.most() == 580.0 && spr_top(v) == 20.0, "not held: \{spr_top(v)} of \{sc.most()}")
+  below.set(50.0)
+  tree.frame(300.0, 200.0, now=2000.0)
+  let (_, ty, _, th) = tail.rect()
+  spr_check(sc.most() == 580.0 && spr_top(v) == 20.0 && ty + th == 130.0, "50pt into the room: \{spr_top(v)} of \{sc.most()}, tail ends at \{ty + th}")
+  below.set(150.0)
+  tree.frame(300.0, 200.0, now=2016.0)
+  let (_, ty, _, th) = tail.rect()
+  spr_check(sc.at(tree) == 610.0 && sc.most() == 610.0 && ty + th == 200.0, "past the room: \{sc.at(tree)} of \{sc.most()}, tail ends at \{ty + th}")
+  tree.dispose()
+}
+
+///|
+/// Pressed past its end, then moved by the hand within the hold: held no more, no room it does not show.
+fn spr_past_moved(name : String, to : Double) -> Unit {
+  let above = signals::signal(100.0)
+  let below = signals::signal(120.0)
+  let (tree, sc, v, _) = spr_past(to, above, below, fn(_) { below.set(0.0) })
+  let id = tree.root().id()
+  v.press()
+  tree.frame(300.0, 200.0, now=32.0)
+  tree.drag_at(id, Down, 150.0, 100.0, 40.0)
+  tree.drag_at(id, Moved, 150.0, 150.0, 48.0)
+  tree.frame(300.0, 200.0, now=48.0)
+  let at = sc.at(tree)
+  spr_check(at < 580.0 && at > 460.0, "\{name}: the drag did not scroll within the room: \{at}")
+  // (over it now, still within the hold's time: it goes with what holds it, not held)
+  above.set(150.0)
+  tree.frame(300.0, 200.0, now=64.0)
+  spr_check(sc.at(tree) == at, "\{name}: still held after the hand: \{at} -> \{sc.at(tree)}")
+  tree.drag_at(id, Up, 150.0, 150.0, 1000.0)
+  tree.dispose()
+}
+
+///|
+test "plain scroll pressed past its end is let go by the hand" {
+  spr_past_moved("past its end", 1.0e18)
+  spr_past_moved("at its foot", spr_foot())
+}
+
+///|
+/// What the press itself puts past the end again stands: the foot of what it opened, not where it was pressed.
+fn spr_past_put(name : String, to : Double) -> Unit {
+  let above = signals::signal(100.0)
+  let below = signals::signal(120.0)
+  let (tree, sc, v, _) = spr_past(to, above, below, fn(sc) {
+    below.set(220.0)
+    sc.put(to)
+  })
+  v.press()
+  tree.frame(300.0, 200.0, now=32.0)
+  spr_check(sc.at(tree) == 680.0 && sc.most() == 680.0, "\{name}: the put its press asked for undone: \{sc.at(tree)} of \{sc.most()}")
+  spr_rest(tree, 48.0)
+  spr_check(sc.at(tree) == 680.0 && sc.most() == 680.0, "\{name}: once the hold ended: \{sc.at(tree)} of \{sc.most()}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll put to its end by the press itself goes there" {
+  spr_past_put("past its end", 1.0e18)
+  spr_past_put("at its foot", spr_foot())
+}
+
+///|
+test "plain scroll pressed off its end is held as what is over it comes and goes" {
+  let above = signals::signal(100.0)
+  let below = signals::signal(400.0)
+  let (tree, sc, v, _) = spr_past(560.0, above, below, fn(_) { above.set(if above.get() > 100.0 { 100.0 } else { 160.0 }) })
+  spr_check(spr_top(v) == 40.0, "before the press: \{spr_top(v)}")
+  v.press()
+  spr_rest(tree, 32.0)
+  spr_check(spr_top(v) == 40.0 && sc.at(tree) == 620.0, "opened over: \{spr_top(v)}, \{sc.at(tree)}")
+  v.press()
+  spr_rest(tree, 3000.0)
+  spr_check(spr_top(v) == 40.0 && sc.at(tree) == 560.0, "shut over: \{spr_top(v)}, \{sc.at(tree)}")
+  spr_check(sc.most() == 860.0, "room kept that nothing asked for: \{sc.most()}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll pressed while its top is held open leaves it open" {
+  let below = signals::signal(120.0)
+  let hold = signals::signal(0.0)
+  let sc = Scroll::list()
+  let refs : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0).scrolls(sc, fn(held : View) {
+      refs.push(held.box(fn(b : View) {
+        b.height(40.0)
+        b.says(said(Role::Button, label="details", expanded=true))
+        b.on_press(fn() { below.set(0.0) })
+      }))
+      held.box(fn(v : View) { v.height(fn() { Some(below.get()) }) })
+      held.box(fn(v : View) { v.height(500.0) })
+    })
+    sc.holds_top(fn() { hold.get() })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  hold.set(50.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  tree.advance(1000.0)
+  tree.frame(300.0, 200.0, now=1000.0)
+  spr_check(sc.at(tree) == -50.0, "top not held open: \{sc.at(tree)}")
+  refs[0].press()
+  tree.frame(300.0, 200.0, now=1016.0)
+  spr_check(sc.at(tree) == -50.0 && sc.most() == 340.0, "its press shut what holds its top open: \{sc.at(tree)} of \{sc.most()}")
+  spr_rest(tree, 1032.0)
+  spr_check(sc.at(tree) == -50.0 && sc.most() == 340.0, "once the hold ended: \{sc.at(tree)} of \{sc.most()}")
+  tree.dispose()
+}
+
+///|
+/// The room kept for a press once its hold ended, the column then put to its end (`to`): taken by what comes under it,
+/// then what comes after is past the end it was put to.
+fn spr_past_taken(name : String, to : Double) -> Unit {
+  let above = signals::signal(100.0)
+  let below = signals::signal(120.0)
+  let (tree, sc, v, _) = spr_past(580.0, above, below, fn(_) { below.set(0.0) })
+  v.press()
+  spr_rest(tree, 32.0)
+  spr_check(sc.most() == 580.0, "\{name}: no room kept: \{sc.most()}")
+  sc.put(to)
+  tree.frame(300.0, 200.0, now=2000.0)
+  below.set(50.0)
+  tree.frame(300.0, 200.0, now=2016.0)
+  spr_check(sc.at(tree) == 580.0 && sc.most() == 580.0 && spr_top(v) == 20.0, "\{name}: 50pt into the room: \{sc.at(tree)} of \{sc.most()}, \{spr_top(v)}")
+  below.set(150.0)
+  tree.frame(300.0, 200.0, now=2032.0)
+  spr_check(sc.most() == 610.0, "\{name}: room left past what it holds: \{sc.at(tree)} of \{sc.most()}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll press room is taken by what comes under it once put past its end" {
+  spr_past_taken("in one", 580.0)
+  spr_past_taken("past its end", 1.0e18)
+  spr_past_taken("at its foot", spr_foot())
+}
+
+///|
+/// The same, 150pt in one go: past all of the room at once.
+fn spr_past_taken_once(name : String, to : Double) -> Unit {
+  let above = signals::signal(100.0)
+  let below = signals::signal(120.0)
+  let (tree, sc, v, _) = spr_past(580.0, above, below, fn(_) { below.set(0.0) })
+  v.press()
+  spr_rest(tree, 32.0)
+  sc.put(to)
+  below.set(150.0)
+  tree.frame(300.0, 200.0, now=2016.0)
+  spr_check(sc.most() == 610.0, "\{name}: 150pt at once: \{sc.at(tree)} of \{sc.most()}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll press room is taken at once by more than it" {
+  spr_past_taken_once("in one", 580.0)
+  spr_past_taken_once("past its end", 1.0e18)
+  spr_past_taken_once("at its foot", spr_foot())
+}
+
+///|
+/// What is over what shows grows and says so (Scroll::grew_above) while the room is kept: nothing that shows moves, the
+/// room as it was.
+fn spr_past_grew(name : String, to : Double) -> Unit {
+  let above = signals::signal(100.0)
+  let below = signals::signal(120.0)
+  let (tree, sc, v, _) = spr_past(580.0, above, below, fn(_) { below.set(0.0) })
+  v.press()
+  spr_rest(tree, 32.0)
+  sc.put(to)
+  tree.frame(300.0, 200.0, now=2000.0)
+  above.set(150.0)
+  sc.grew_above(50.0)
+  tree.frame(300.0, 200.0, now=2016.0)
+  spr_check(spr_top(v) == 20.0 && sc.most() == 630.0, "\{name}: moved by what grew over it: \{spr_top(v)}, \{sc.at(tree)} of \{sc.most()}")
+  tree.dispose()
+}
+
+///|
+test "plain scroll press room is kept as what is over it grows and says so" {
+  spr_past_grew("in one", 580.0)
+  spr_past_grew("past its end", 1.0e18)
+  spr_past_grew("at its foot", spr_foot())
+}

@@ -1,6 +1,6 @@
 // Windows OS primitives for `updater_sys` (compatible with zig cc x86_64-windows-gnu & MSVC):
 // - Named Mutex cross-process lock (handles abandoned mutexes cleanly)
-// - Durable atomic file writes (`FlushFileBuffers` + `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)`)
+// - Durable atomic file writes (`FlushFileBuffers` + a write-through rename over the file, open elsewhere or not)
 // - Exact Windows OS version via `RtlGetVersion`
 // - Native `WinHTTP` resumable Range HTTPS download (inherits OS proxy & TLS trust store)
 // - `CreateProcessW` with proper Win32 argv quoting & clean `CreateEnvironmentBlock`
@@ -20,6 +20,7 @@
 #include <tlhelp32.h>
 #include <userenv.h>
 #include <winhttp.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -339,11 +340,48 @@ int32_t up_rename(const char *src, const char *dst) {
   return ok ? 0 : -1;
 }
 
+// FILE_RENAME_INFO with its Flags, and what goes with it, whatever the SDK's version (Windows 10 1709).
+typedef struct {
+  DWORD Flags;
+  HANDLE RootDirectory;
+  DWORD FileNameLength;
+  WCHAR FileName[1];
+} UpRenameInfoEx;
+#define UP_FILE_RENAME_INFO_EX ((FILE_INFO_BY_HANDLE_CLASS)22)
+#define UP_RENAME_REPLACE_POSIX 0x3u  // FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
+
+// The file `ws` put in the place of the file `wd`, one that others have open (shared for deleting) too: they go on with
+// the old one. MoveFileExW refuses that with ERROR_ACCESS_DENIED however they share it.
+static BOOL replace_open_file_w(const wchar_t *ws, const wchar_t *wd) {
+  DWORD n = GetFullPathNameW(wd, 0, NULL, NULL);  // (its NUL counted)
+  if (!n) return FALSE;
+  size_t size = offsetof(UpRenameInfoEx, FileName) + (size_t)n * sizeof(WCHAR);
+  if (size < sizeof(UpRenameInfoEx)) size = sizeof(UpRenameInfoEx);
+  UpRenameInfoEx *info = (UpRenameInfoEx *)calloc(1, size);
+  if (!info) return FALSE;
+  DWORD len = GetFullPathNameW(wd, n, info->FileName, NULL);
+  BOOL ok = FALSE;
+  if (len > 0 && len < n) {
+    info->Flags = UP_RENAME_REPLACE_POSIX;
+    info->FileNameLength = len * (DWORD)sizeof(WCHAR);
+    HANDLE f = CreateFileW(ws, DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_WRITE_THROUGH | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+      ok = SetFileInformationByHandle(f, UP_FILE_RENAME_INFO_EX, info, (DWORD)size);
+      CloseHandle(f);
+    }
+  }
+  free(info);
+  return ok;
+}
+
 // MoveFileExW, retried for up to `timeout_ms` while another process holds either path open (<= 0: tried once).
-static BOOL move_file_retry_w(const wchar_t *ws, const wchar_t *wd, DWORD flags, int64_t timeout_ms) {
+// `over_open`: replace_open_file_w first, each time (MoveFileExW is for a file system or a Windows without it).
+static BOOL move_file_retry_w(const wchar_t *ws, const wchar_t *wd, DWORD flags, int over_open, int64_t timeout_ms) {
   int64_t start = up_mono_ms();
-  int64_t delay = 25;
+  int64_t delay = 5;
   for (;;) {
+    if (over_open && replace_open_file_w(ws, wd)) return TRUE;
     if (MoveFileExW(ws, wd, flags)) return TRUE;
     DWORD err = GetLastError();
     if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION) return FALSE;
@@ -368,7 +406,7 @@ int32_t up_rename_retry(const char *src, const char *dst, int64_t timeout_ms) {
   DWORD flags = (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
                     ? MOVEFILE_WRITE_THROUGH
                     : (MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-  BOOL ok = move_file_retry_w(ws, wd, flags, timeout_ms);
+  BOOL ok = move_file_retry_w(ws, wd, flags, 0, timeout_ms);
   free(ws);
   free(wd);
   return ok ? 0 : -1;
@@ -504,11 +542,13 @@ int32_t up_write_file_atomic(const char *path, const char *data, int64_t len, in
       free(dir);
     }
   }
+  // (counted: the clock goes in steps of 16 ms, and two threads may write one file)
+  static volatile LONG64 writes;
   size_t plen = strlen(path);
-  char *tmp8 = (char *)malloc(plen + 64);
+  char *tmp8 = (char *)malloc(plen + 96);
   if (!tmp8) return -1;
-  snprintf(tmp8, plen + 64, "%s.tmp.%lu.%llu", path,
-           (unsigned long)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+  snprintf(tmp8, plen + 96, "%s.tmp.%lu.%llu.%lld", path, (unsigned long)GetCurrentProcessId(),
+           (unsigned long long)GetTickCount64(), (long long)InterlockedIncrement64(&writes));
   wchar_t *wtmp = utf8_to_wide(tmp8);
   wchar_t *wdst = utf8_to_wide(path);
   free(tmp8);
@@ -534,7 +574,7 @@ int32_t up_write_file_atomic(const char *path, const char *data, int64_t len, in
   }
   if (ok) ok = FlushFileBuffers(f) ? 1 : 0;
   CloseHandle(f);
-  if (!ok || !move_file_retry_w(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH, retry_ms)) {
+  if (!ok || !move_file_retry_w(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH, 1, retry_ms)) {
     DeleteFileW(wtmp);
     free(wtmp); free(wdst);
     return -1;

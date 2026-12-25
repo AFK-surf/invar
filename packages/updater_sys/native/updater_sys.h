@@ -73,8 +73,8 @@ int32_t up_exe_in_use(const char *exe_path, const char *env_prefix);
 char *up_read_file(const char *path, int64_t *out_len);
 
 // Write data durably via sibling tmp file + fsync/FlushFileBuffers + atomic rename + dir fsync.
-// `retry_ms` > 0: on Windows the rename is retried that long while another process (a scanner, a reader) holds the
-// target open. 0: tried once. POSIX renames over an open file and never waits.
+// A target open elsewhere is replaced all the same, its readers going on with the old one; on Windows only where they
+// share it for deleting: `retry_ms` > 0 has the rename retried that long while one (a scanner) does not. 0: tried once.
 // Returns 0 on success, negative errno/error code on failure.
 int32_t up_write_file_atomic(const char *path, const char *data, int64_t len, int64_t retry_ms);
 

@@ -41,6 +41,7 @@
 #include <tlhelp32.h>
 #include <wctype.h>
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <deque>
 #include <functional>
@@ -1658,6 +1659,7 @@ extern "C" void mb_views_device_restored(void) {
 // Standalone quit ends via TerminateProcess (preserving the 2s failsafe and avoiding static destructors).
 // Not called in production and not part of the embedded DLL public C ABI.
 extern "C" void mb_views_shutdown(void) {
+  kept_end();
   std::vector<int> vids;
   for (auto &kv : views) vids.push_back(kv.first);
   for (int vid : vids) mb_host_view_close(vid);
