@@ -309,7 +309,11 @@ static void on_cookies(void *ctx, iv_web_request, iv_web_result r, const iv_web_
   g->all.clear();
   if (n > 0 && cs) g->first = cs[0];
   for (size_t i = 0; i < n; i++) {
-    g->all += S(cs[i].name) + "=" + S(cs[i].value) + ";";
+    g->all += S(cs[i].name) + "=" + S(cs[i].value);
+    if (cs[i].partition_site.length) {
+      g->all += "@" + S(cs[i].partition_site) + (cs[i].partition_cross_site_ancestor ? ":1" : ":0");
+    }
+    g->all += ";";
   }
 }
 
@@ -667,13 +671,16 @@ static void check_cookies(void) {
   cs[1].same_site = IV_WEB_SAME_SITE_STRICT;
   cs[1].expires_unix = 2000000000.0;
 
-  // Initial cookies with first request + isolation between stores
+  // Initial cookies (including same_site=UNSPECIFIED async path) + immediate iv_web_load("/then") must land on /then
   Rec r, q, n;
+  cs[0].same_site = IV_WEB_SAME_SITE_UNSPECIFIED;
   OK(create_view(&r, g_win, a, at("/first"), [&](iv_web_options &o) {
     o.cookies = cs;
     o.cookie_count = 2;
   }));
-  CHECK(pump_until(20.0, [&] { return r.opened == 1 && r.title.find("first=1") != std::string::npos; }));
+  OK(iv_web_load(r.view, TS(at("/then"))));
+  CHECK(pump_until(20.0, [&] { return r.opened == 1 && !r.st.loading && r.title.find("/then|") != std::string::npos; }));
+  CHECK(r.title.find("first=1") != std::string::npos);
   OK(create_view(&q, g_win, again, at("/again")));
   OK(create_view(&n, g_win, b, at("/other")));
   CHECK(pump_until(20.0, [&] { return q.opened == 1 && n.opened == 1 && !q.st.loading && !n.st.loading; }));
@@ -711,6 +718,79 @@ static void check_cookies(void) {
   iv_web_cookie_key del_dom = {sizeof del_dom, T("hd"), T(".example.test"), T("/")};
   w = Got{};
   OK(iv_web_cookies_delete(a, &del_dom, 1, on_done, &w, NULL));
+  CHECK(pump_until(15.0, [&] { return w.done == 1; }) && w.res == IV_WEB_OK);
+  CHECK(cookies_at(a, "https://example.test/").count == 0);
+
+  // CHIPS partitioned cookies: cross-partition read/write/delete isolation + old-size ABI + bad stride rejection
+  iv_web_cookie_key bad_cross = {sizeof bad_cross, T("x"), T("example.test"), T("/"), {NULL, 0}, 1};
+  CHECK(IN_CALL(iv_web_cookies_delete(a, &bad_cross, 1, on_done, &w, NULL)) == IV_WEB_INVALID);
+  iv_web_cookie_key mixed_k[2] = {del_dom, del_dom};
+  mixed_k[1].struct_size = (uint32_t)(offsetof(iv_web_cookie_key, path) + sizeof(iv_web_text));
+  CHECK(IN_CALL(iv_web_cookies_delete(a, mixed_k, 2, on_done, &w, NULL)) == IV_WEB_INVALID);
+
+  iv_web_cookie ch[3] = {make_cookie("chip", "plain"), make_cookie("chip", "partA"), make_cookie("chip", "partB")};
+  for (int i = 0; i < 3; i++) {
+    ch[i].domain = T("example.test");
+    ch[i].secure = 1;
+    ch[i].same_site = IV_WEB_SAME_SITE_NONE;
+  }
+  ch[1].partition_site = T("https://top-a.test");
+  ch[1].partition_cross_site_ancestor = 0;
+  ch[2].partition_site = T("https://top-b.test");
+  ch[2].partition_cross_site_ancestor = 1;
+  w = Got{};
+  OK(iv_web_cookies_set(a, ch, 3, on_done, &w, NULL));
+  CHECK(pump_until(15.0, [&] { return w.done == 1; }) && w.res == IV_WEB_OK);
+  g = cookies_at(a, "https://example.test/");
+  CHECK(g.count == 3 && g.all.find("chip=plain;") != std::string::npos &&
+        g.all.find("chip=partA@https://top-a.test:0;") != std::string::npos &&
+        g.all.find("chip=partB@https://top-b.test:1;") != std::string::npos);
+
+  // Old-size struct_size deletes ONLY the unpartitioned cookie, leaving both partitioned cookies intact
+  struct OldCookieKey {
+    uint32_t struct_size;
+    iv_web_text name, domain, path;
+  };
+  OldCookieKey old_del = {sizeof old_del, T("chip"), T("example.test"), T("/")};
+  w = Got{};
+  OK(iv_web_cookies_delete(a, (const iv_web_cookie_key *)&old_del, 1, on_done, &w, NULL));
+  CHECK(pump_until(15.0, [&] { return w.done == 1; }) && w.res == IV_WEB_OK);
+  g = cookies_at(a, "https://example.test/");
+  CHECK(g.count == 2 && g.all.find("chip=plain;") == std::string::npos &&
+        g.all.find("chip=partA@https://top-a.test:0;") != std::string::npos &&
+        g.all.find("chip=partB@https://top-b.test:1;") != std::string::npos);
+
+  // Deleting top-a with uppercase domain leaves top-b intact (case-insensitive domain delete)
+  iv_web_cookie_key del_pa = {sizeof del_pa, T("chip"), T("EXAMPLE.TEST"), T("/"), T("https://top-a.test"), 0};
+  w = Got{};
+  OK(iv_web_cookies_delete(a, &del_pa, 1, on_done, &w, NULL));
+  CHECK(pump_until(15.0, [&] { return w.done == 1; }) && w.res == IV_WEB_OK);
+  g = cookies_at(a, "https://example.test/");
+  CHECK(g.count == 1 && g.all.find("chip=partA@") == std::string::npos &&
+        g.all.find("chip=partB@https://top-b.test:1;") != std::string::npos);
+
+  // Deleting top-b clears the last one
+  iv_web_cookie_key del_pb = {sizeof del_pb, T("chip"), T("example.test"), T("/"), T("https://top-b.test"), 1};
+  w = Got{};
+  OK(iv_web_cookies_delete(a, &del_pb, 1, on_done, &w, NULL));
+  CHECK(pump_until(15.0, [&] { return w.done == 1; }) && w.res == IV_WEB_OK);
+  CHECK(cookies_at(a, "https://example.test/").count == 0);
+
+  // Old-size iv_web_cookie (omitting partition_site) accepted by iv_web_cookies_set and deleted by uppercase domain
+  struct OldCookie {
+    uint32_t struct_size;
+    int32_t host_only, secure, http_only, same_site;
+    double expires_unix;
+    iv_web_text name, value, domain, path;
+  };
+  OldCookie old_ck = {sizeof old_ck, 1, 0, 0, IV_WEB_SAME_SITE_LAX, 0.0, T("legacy"), T("ok"), T("example.test"), T("/")};
+  w = Got{};
+  OK(iv_web_cookies_set(a, (const iv_web_cookie *)&old_ck, 1, on_done, &w, NULL));
+  CHECK(pump_until(15.0, [&] { return w.done == 1; }) && w.res == IV_WEB_OK);
+  CHECK(cookies_at(a, "https://example.test/").all.find("legacy=ok;") != std::string::npos);
+  iv_web_cookie_key del_leg = {sizeof del_leg, T("legacy"), T("EXAMPLE.TEST"), T("/")};
+  w = Got{};
+  OK(iv_web_cookies_delete(a, &del_leg, 1, on_done, &w, NULL));
   CHECK(pump_until(15.0, [&] { return w.done == 1; }) && w.res == IV_WEB_OK);
   CHECK(cookies_at(a, "https://example.test/").count == 0);
 

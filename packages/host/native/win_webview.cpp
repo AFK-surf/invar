@@ -47,6 +47,7 @@
 #include "url_parts.h"
 #include "mini_json.h"
 #include "browser_settings.h"
+#include "win_cookie_buf.h"
 
 #pragma comment(lib, "WebView2LoaderStatic.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -435,10 +436,14 @@ struct CookieData {
   int32_t same_site = 0;
   double expires_unix = 0;
   std::string name, value, domain, path;
+  std::string partition_site;
+  bool partition_cross = false;
 };
 
 struct CookieKeyData {
   std::string name, domain, path;
+  std::string partition_site;
+  bool partition_cross = false;
 };
 
 struct RequestImpl {
@@ -783,6 +788,7 @@ static bool parse_cookies(const iv_web_cookie *cookies, size_t count, std::vecto
   if (step < IVW_FIRST(iv_web_cookie, path)) return false;
   for (size_t i = 0; i < count; i++) {
     const auto *src = (const iv_web_cookie *)((const char *)cookies + i * step);
+    if (src->struct_size != step) return false;
     iv_web_cookie c;
     if (!read_struct(c, src, IVW_FIRST(iv_web_cookie, path))) return false;
     if (c.same_site < 0 || c.same_site > 3) return false;
@@ -790,11 +796,12 @@ static bool parse_cookies(const iv_web_cookie *cookies, size_t count, std::vecto
     if (c.same_site == IV_WEB_SAME_SITE_NONE && !c.secure) return false;
     CookieData d;
     if (!from_text(c.name, d.name) || !from_text(c.value, d.value) || !from_text(c.domain, d.domain) ||
-        !from_text(c.path, d.path))
+        !from_text(c.path, d.path) || !from_text(c.partition_site, d.partition_site))
       return false;
     if (d.name.empty() || d.domain.empty() || has_control(d.name) || has_control(d.value) || has_control(d.domain) ||
-        has_control(d.path))
+        has_control(d.path) || has_control(d.partition_site))
       return false;
+    if (d.partition_site.empty() && c.partition_cross_site_ancestor != 0) return false;
     if (d.path.empty()) d.path = "/";
     if (d.path[0] != '/') return false;
     d.host_only = c.host_only != 0;
@@ -802,6 +809,7 @@ static bool parse_cookies(const iv_web_cookie *cookies, size_t count, std::vecto
     d.http_only = c.http_only != 0;
     d.same_site = c.same_site;
     d.expires_unix = c.expires_unix;
+    d.partition_cross = c.partition_cross_site_ancestor != 0;
     out.push_back(std::move(d));
   }
   return true;
@@ -815,43 +823,146 @@ static bool parse_cookie_keys(const iv_web_cookie_key *keys, size_t count, std::
   if (step < IVW_FIRST(iv_web_cookie_key, path)) return false;
   for (size_t i = 0; i < count; i++) {
     const auto *src = (const iv_web_cookie_key *)((const char *)keys + i * step);
+    if (src->struct_size != step) return false;
     iv_web_cookie_key k;
     if (!read_struct(k, src, IVW_FIRST(iv_web_cookie_key, path))) return false;
     CookieKeyData d;
-    if (!from_text(k.name, d.name) || !from_text(k.domain, d.domain) || !from_text(k.path, d.path)) return false;
-    if (d.name.empty() || d.domain.empty() || has_control(d.name) || has_control(d.domain) || has_control(d.path))
+    if (!from_text(k.name, d.name) || !from_text(k.domain, d.domain) || !from_text(k.path, d.path) ||
+        !from_text(k.partition_site, d.partition_site))
       return false;
+    if (d.name.empty() || d.domain.empty() || has_control(d.name) || has_control(d.domain) || has_control(d.path) ||
+        has_control(d.partition_site))
+      return false;
+    if (d.partition_site.empty() && k.partition_cross_site_ancestor != 0) return false;
     if (d.path.empty()) d.path = "/";
+    d.domain = ascii_lower(d.domain);
+    d.partition_cross = k.partition_cross_site_ancestor != 0;
     out.push_back(std::move(d));
   }
   return true;
 }
 
-static bool apply_cookies_on_web(ICoreWebView2 *web, const std::vector<CookieData> &cookies) {
+static void cdp_call(ICoreWebView2 *web, const wchar_t *method, const std::string &params_u8,
+                     std::function<void(HRESULT, const std::string &)> cb) {
+  std::wstring wparams;
+  if (!web || !from_text_wide(make_text(params_u8), wparams)) {
+    cb(E_INVALIDARG, std::string());
+    return;
+  }
+  HRESULT hr = web->CallDevToolsProtocolMethod(
+      method, wparams.c_str(),
+      Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+          [cb](HRESULT r, LPCWSTR res_w) -> HRESULT {
+            cb(r, res_w ? to_utf8(res_w) : std::string());
+            return S_OK;
+          })
+          .Get());
+  if (FAILED(hr)) cb(hr, std::string());
+}
+
+static bool parse_cdp_cookies(const std::string &said, std::vector<MbWinCookieObserved> &out) {
+  out.clear();
+  jv root;
+  const char *p = said.c_str();
+  if (!jparse(&p, &root, 0)) return false;
+  const jv *list = jget(&root, "cookies");
+  bool ok = list && list->kind == 'a';
+  if (ok) {
+    out.reserve((size_t)list->n);
+    for (int i = 0; i < list->n; i++) {
+      const jv *c = &list->at[i];
+      const jv *key = jget(c, "partitionKey");
+      const jv *cross = key ? jget(key, "hasCrossSiteAncestor") : NULL;
+      auto yes = [c](const char *k) {
+        const jv *v = jget(c, k);
+        return v && v->kind == 't';
+      };
+      const jv *ends = jget(c, "expires");
+      std::string ss = jtext(c, "sameSite");
+      MbWinCookieObserved o;
+      o.name_utf8 = jtext(c, "name");
+      o.domain_utf8 = jtext(c, "domain");
+      o.path_utf8 = *jtext(c, "path") ? jtext(c, "path") : "/";
+      std::wstring wn, wd, wp, wv;
+      from_text_wide(make_text(o.name_utf8), wn);
+      from_text_wide(make_text(o.domain_utf8), wd);
+      from_text_wide(make_text(o.path_utf8), wp);
+      from_text_wide(make_text(jtext(c, "value")), wv);
+      o.value = std::move(wv);
+      o.secure = yes("secure");
+      o.http_only = yes("httpOnly");
+      o.is_session = yes("session");
+      o.expires = !o.is_session && ends && ends->kind == 'n' ? strtod(ends->s, NULL) : 0.0;
+      o.same_site = ss.empty() ? 0 : ss == "None" ? (o.secure ? 1 : 2) : ss == "Strict" ? 3 : 2;
+      o.parted = (key && key->kind == 'o') || (jget(c, "partitionKeyOpaque") != NULL);
+      if (o.parted && key && key->kind == 'o') o.part_site = jtext(key, "topLevelSite");
+      o.part_cross = cross && cross->kind == 't';
+      o.slot_key = mb_win_cookie_part_slot_key(mb_win_cookie_slot_key(wd, wp, wn), o.parted, o.part_site, o.part_cross);
+      out.push_back(std::move(o));
+    }
+  }
+  jv_free(&root);
+  return ok;
+}
+
+static std::wstring slot_key_of_cookie(const std::string &dom, const std::string &path, const std::string &name,
+                                       const std::string &part_site, bool part_cross) {
+  std::wstring wd, wp, wn;
+  from_text_wide(make_text(dom), wd);
+  from_text_wide(make_text(path.empty() ? "/" : path), wp);
+  from_text_wide(make_text(name), wn);
+  return mb_win_cookie_part_slot_key(mb_win_cookie_slot_key(wd, wp, wn), !part_site.empty(), part_site, part_cross);
+}
+
+static void apply_cookies_async(ICoreWebView2 *web, const std::vector<CookieData> &cookies,
+                                std::function<void(bool)> done) {
   ComPtr<ICoreWebView2_2> w2;
   ComPtr<ICoreWebView2CookieManager> cm;
-  if (!web || FAILED(web->QueryInterface(IID_PPV_ARGS(&w2))) || !w2 || FAILED(w2->get_CookieManager(&cm)) || !cm)
-    return false;
+  if (!web || FAILED(web->QueryInterface(IID_PPV_ARGS(&w2))) || !w2 || FAILED(w2->get_CookieManager(&cm)) || !cm) {
+    done(false);
+    return;
+  }
+  auto left = std::make_shared<int>(1);
+  auto all_ok = std::make_shared<bool>(true);
+  auto finish_one = [left, all_ok, done]() {
+    if (--*left == 0) done(*all_ok);
+  };
   for (const auto &c : cookies) {
     std::string dom = c.domain;
     if (c.host_only && !dom.empty() && dom[0] == '.') dom.erase(0, 1);
     else if (!c.host_only && !dom.empty() && dom[0] != '.') dom.insert(dom.begin(), '.');
+    if (!c.partition_site.empty() || c.same_site == IV_WEB_SAME_SITE_UNSPECIFIED) {
+      std::string params = mb_win_cookie_devtools_params(c.name, c.value, dom, c.path, c.secure, c.http_only,
+                                                         c.expires_unix, c.same_site, !c.partition_site.empty(),
+                                                         c.partition_site, c.partition_cross);
+      ++*left;
+      cdp_call(web, L"Network.setCookie", params, [all_ok, finish_one](HRESULT r, const std::string &said) {
+        if (FAILED(r) || said.find("\"success\":true") == std::string::npos) *all_ok = false;
+        finish_one();
+      });
+      continue;
+    }
     std::wstring wn, wv, wd, wp;
     if (!from_text_wide(make_text(c.name), wn) || !from_text_wide(make_text(c.value), wv) ||
-        !from_text_wide(make_text(dom), wd) || !from_text_wide(make_text(c.path), wp))
-      return false;
+        !from_text_wide(make_text(dom), wd) || !from_text_wide(make_text(c.path), wp)) {
+      *all_ok = false;
+      continue;
+    }
     ComPtr<ICoreWebView2Cookie> ck;
-    if (FAILED(cm->CreateCookie(wn.c_str(), wv.c_str(), wd.c_str(), wp.c_str(), &ck)) || !ck) return false;
-    if (FAILED(ck->put_IsSecure(c.secure ? TRUE : FALSE))) return false;
-    if (FAILED(ck->put_IsHttpOnly(c.http_only ? TRUE : FALSE))) return false;
-    if (c.expires_unix != 0 && FAILED(ck->put_Expires(c.expires_unix))) return false;
+    if (FAILED(cm->CreateCookie(wn.c_str(), wv.c_str(), wd.c_str(), wp.c_str(), &ck)) || !ck ||
+        FAILED(ck->put_IsSecure(c.secure ? TRUE : FALSE)) || FAILED(ck->put_IsHttpOnly(c.http_only ? TRUE : FALSE)) ||
+        (c.expires_unix != 0 && FAILED(ck->put_Expires(c.expires_unix)))) {
+      *all_ok = false;
+      continue;
+    }
     COREWEBVIEW2_COOKIE_SAME_SITE_KIND ss = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX;
     if (c.same_site == IV_WEB_SAME_SITE_NONE) ss = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE;
     else if (c.same_site == IV_WEB_SAME_SITE_STRICT) ss = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT;
-    if (FAILED(ck->put_SameSite(ss))) return false;
-    if (FAILED(cm->AddOrUpdateCookie(ck.Get()))) return false;
+    if (FAILED(ck->put_SameSite(ss)) || FAILED(cm->AddOrUpdateCookie(ck.Get()))) {
+      *all_ok = false;
+    }
   }
-  return true;
+  finish_one();
 }
 
 static bool valid_http_url(const std::string &url) {
@@ -921,6 +1032,7 @@ struct WebViewImpl : std::enable_shared_from_this<WebViewImpl> {
   ComPtr<ICoreWebView2Controller> ctl;
   ComPtr<ICoreWebView2> web;
   bool creating_ctl = false;
+  bool first_nav_started = false;
   HWND pending_destroy_hwnd = NULL;
   bool suspended = false;
   double zoom = 1.0;
@@ -2347,31 +2459,45 @@ static void wire_webview(const std::shared_ptr<WebViewImpl> &v, ICoreWebView2Com
 
   // If this view is a popup, hand it to the opener's NewWindowRequested deferral now!
   if (v->popup_deferral) {
+    v->first_nav_started = true;
     settle_popup_deferral(*v, v->web.Get());
   } else {
-    // Write initial cookies before first navigation
-    if (!v->initial_cookies.empty()) {
-      apply_cookies_on_web(v->web.Get(), v->initial_cookies);
-      v->initial_cookies.clear();
-    }
-    std::string target = v->initial_url.empty() ? "about:blank" : v->initial_url;
-    std::wstring wurl;
-    if (from_text_wide(make_text(target), wurl)) {
-      HRESULT nhr = v->web->Navigate(wurl.c_str());
-      if (FAILED(nhr)) {
+    auto start_nav = [v]() {
+      if (v->destroyed || v->closed || !v->web) return;
+      v->first_nav_started = true;
+      std::string target = v->initial_url.empty() ? "about:blank" : v->initial_url;
+      std::wstring wurl;
+      if (from_text_wide(make_text(target), wurl)) {
+        HRESULT nhr = v->web->Navigate(wurl.c_str());
+        if (FAILED(nhr)) {
+          v->error = IV_WEB_ERROR_LOAD;
+          v->error_text = "invalid url";
+          v->loading = 0;
+          fire_opened(v, IV_WEB_ERROR_LOAD, v->error_text);
+          schedule_state(v);
+        }
+      } else {
         v->error = IV_WEB_ERROR_LOAD;
         v->error_text = "invalid url";
         v->loading = 0;
         fire_opened(v, IV_WEB_ERROR_LOAD, v->error_text);
         schedule_state(v);
       }
-    } else {
-      v->error = IV_WEB_ERROR_LOAD;
-      v->error_text = "invalid url";
-      v->loading = 0;
-      fire_opened(v, IV_WEB_ERROR_LOAD, v->error_text);
-      schedule_state(v);
+      auto cmds = std::move(v->pre_web_cmds);
+      v->pre_web_cmds.clear();
+      for (auto &fn : cmds) {
+        if (v->destroyed || v->closed) break;
+        later(std::move(fn));
+      }
+    };
+    if (!v->initial_cookies.empty()) {
+      auto init_ck = std::move(v->initial_cookies);
+      v->initial_cookies.clear();
+      apply_cookies_async(v->web.Get(), init_ck, [start_nav](bool) { start_nav(); });
+      return;
     }
+    start_nav();
+    return;
   }
 
   // Run any commands queued before the controller was ready
@@ -2469,55 +2595,90 @@ static std::string expected_cookie_domain(const CookieData &c) {
   return dom;
 }
 
-static bool match_cookie_key(ICoreWebView2Cookie *ck, const CookieKeyData &k) {
-  LPWSTR nw = NULL, dw = NULL, pw = NULL;
-  ck->get_Name(&nw);
-  ck->get_Domain(&dw);
-  ck->get_Path(&pw);
-  std::string cn = to_utf8(nw);
-  std::string cd = ascii_lower(to_utf8(dw));
-  std::string cp = to_utf8(pw);
-  CoTaskMemFree(nw);
-  CoTaskMemFree(dw);
-  CoTaskMemFree(pw);
-  if (cp.empty()) cp = "/";
-  std::string kd = ascii_lower(k.domain);
-  return cn == k.name && cp == k.path && cd == kd;
+static bool parse_http_url_parts(const std::string &url, bool &https, std::string &host, std::string &path) {
+  size_t pos = url.find("://");
+  if (pos == std::string::npos || pos == 0) return false;
+  std::string scheme = ascii_lower(url.substr(0, pos));
+  if (scheme != "http" && scheme != "https") return false;
+  https = (scheme == "https");
+  size_t host_start = pos + 3;
+  size_t host_end = url.find_first_of("/?#", host_start);
+  std::string auth = host_end == std::string::npos ? url.substr(host_start) : url.substr(host_start, host_end - host_start);
+  size_t at = auth.rfind('@');
+  if (at != std::string::npos) auth = auth.substr(at + 1);
+  if (auth.empty()) return false;
+  if (auth[0] == '[') {
+    size_t rb = auth.find(']');
+    if (rb == std::string::npos) return false;
+    host = ascii_lower(auth.substr(0, rb + 1));
+  } else {
+    size_t colon = auth.find(':');
+    host = ascii_lower(colon == std::string::npos ? auth : auth.substr(0, colon));
+  }
+  if (host.empty()) return false;
+  if (host_end == std::string::npos || url[host_end] != '/') {
+    path = "/";
+  } else {
+    size_t path_end = url.find_first_of("?#", host_end);
+    path = path_end == std::string::npos ? url.substr(host_end) : url.substr(host_end, path_end - host_end);
+    if (path.empty()) path = "/";
+  }
+  return true;
 }
 
-static void delete_verify_step(std::shared_ptr<RequestImpl> req, ComPtr<ICoreWebView2CookieManager> cm,
-                               std::vector<CookieKeyData> parsed, iv_web_done_fn done, void *context, int tries) {
-  if (!req->active || !g.on || !cm) return;
-  HRESULT vr = cm->GetCookies(
-      L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
-               [req, cm, parsed, done, context, tries](HRESULT rr, ICoreWebView2CookieList *ll) -> HRESULT {
-                 if (!req->active || !g.on) return S_OK;
-                 bool still_there = false;
-                 if (SUCCEEDED(rr) && ll) {
-                   UINT cnt = 0;
-                   ll->get_Count(&cnt);
-                   for (UINT i = 0; i < cnt && !still_there; i++) {
-                     ComPtr<ICoreWebView2Cookie> ck;
-                     if (FAILED(ll->GetValueAtIndex(i, &ck)) || !ck) continue;
-                     for (const auto &k : parsed) {
-                       if (match_cookie_key(ck.Get(), k)) {
-                         still_there = true;
-                         break;
-                       }
-                     }
-                   }
+static bool is_loopback_host(const std::string &host) {
+  if (host == "localhost" || host == "127.0.0.1" || host == "[::1]") return true;
+  static const char suf[] = ".localhost";
+  return host.size() > sizeof(suf) - 1 &&
+         host.compare(host.size() - (sizeof(suf) - 1), sizeof(suf) - 1, suf) == 0;
+}
+
+static bool cookie_matches_url(const MbWinCookieObserved &o, bool https, const std::string &host,
+                               const std::string &path, double now_unix) {
+  if (o.secure && !https && !is_loopback_host(host)) return false;
+  if (!o.is_session && o.expires > 0.0 && o.expires <= now_unix) return false;
+  std::string dom = ascii_lower(o.domain_utf8);
+  if (dom.empty()) return false;
+  if (dom[0] != '.') {
+    if (host != dom) return false;
+  } else {
+    std::string bare = dom.substr(1);
+    if (host != bare && (host.size() <= dom.size() || host.compare(host.size() - dom.size(), dom.size(), dom) != 0))
+      return false;
+  }
+  const std::string &cp = o.path_utf8.empty() ? std::string("/") : o.path_utf8;
+  if (path == cp) return true;
+  if (path.size() > cp.size() && path.compare(0, cp.size(), cp) == 0) {
+    if (cp.back() == '/' || path[cp.size()] == '/') return true;
+  }
+  return false;
+}
+
+static void delete_verify_step(std::shared_ptr<RequestImpl> req, ComPtr<ICoreWebView2> web,
+                               std::set<std::wstring> wanted_keys, iv_web_done_fn done, void *context, int tries) {
+  if (!req->active || !g.on || !web) return;
+  cdp_call(web.Get(), L"Network.getAllCookies", "{}",
+           [req, web, wanted_keys, done, context, tries](HRESULT rr, const std::string &said) mutable {
+             if (!req->active || !g.on) return;
+             std::vector<MbWinCookieObserved> told;
+             bool parsed_ok = SUCCEEDED(rr) && parse_cdp_cookies(said, told);
+             bool still_there = false;
+             if (parsed_ok) {
+               for (const auto &c : told) {
+                 if (wanted_keys.count(c.slot_key)) {
+                   still_there = true;
+                   break;
                  }
-                 if (SUCCEEDED(rr) && still_there && tries > 1) {
-                   later([req, cm, parsed, done, context, tries]() mutable {
-                     delete_verify_step(std::move(req), std::move(cm), std::move(parsed), done, context, tries - 1);
-                   });
-                   return S_OK;
-                 }
-                 request_finish_done(req, (SUCCEEDED(rr) && !still_there) ? IV_WEB_OK : IV_WEB_FAILED, done, context);
-                 return S_OK;
-               })
-               .Get());
-  if (FAILED(vr)) request_finish_done(req, IV_WEB_FAILED, done, context);
+               }
+             }
+             if (parsed_ok && still_there && tries > 1) {
+               later([req, web, wanted_keys, done, context, tries]() mutable {
+                 delete_verify_step(std::move(req), std::move(web), std::move(wanted_keys), done, context, tries - 1);
+               });
+               return;
+             }
+             request_finish_done(req, (parsed_ok && !still_there) ? IV_WEB_OK : IV_WEB_FAILED, done, context);
+           });
 }
 
 }  // namespace
@@ -2695,7 +2856,7 @@ IV_WEB_API iv_web_result iv_web_cookies_for_url(iv_web_store store, iv_web_text 
   auto s = it->second;
   auto req = request_make(s, out);
 
-  store_get_web(s, [req, wu, done, context](ICoreWebView2 *web, HRESULT hr) {
+  store_get_web(s, [req, u8, wu, done, context](ICoreWebView2 *web, HRESULT hr) {
     if (!req->active || !g.on) return;
     ComPtr<ICoreWebView2_2> w2;
     ComPtr<ICoreWebView2CookieManager> cm;
@@ -2707,74 +2868,131 @@ IV_WEB_API iv_web_result iv_web_cookies_for_url(iv_web_store store, iv_web_text 
       });
       return;
     }
+    ComPtr<ICoreWebView2> web_hold = web;
     HRESULT ghr = cm->GetCookies(
         wu.c_str(),
         Callback<ICoreWebView2GetCookiesCompletedHandler>(
-            [req, done, context](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
+            [req, web_hold, u8, done, context](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
               if (!req->active || !g.on) return S_OK;
-              std::vector<CookieData> items;
-              bool ok = SUCCEEDED(r) && list != NULL;
-              if (ok) {
-                UINT count = 0;
-                list->get_Count(&count);
-                items.reserve(count);
-                for (UINT i = 0; i < count; i++) {
-                  ComPtr<ICoreWebView2Cookie> ck;
-                  if (FAILED(list->GetValueAtIndex(i, &ck)) || !ck) continue;
-                  LPWSTR nw = NULL, vw = NULL, dw = NULL, pw = NULL;
-                  ck->get_Name(&nw);
-                  ck->get_Value(&vw);
-                  ck->get_Domain(&dw);
-                  ck->get_Path(&pw);
-                  BOOL sec = FALSE, ho = FALSE, sess = FALSE;
-                  double exp = 0;
-                  COREWEBVIEW2_COOKIE_SAME_SITE_KIND ss = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX;
-                  ck->get_IsSecure(&sec);
-                  ck->get_IsHttpOnly(&ho);
-                  ck->get_IsSession(&sess);
-                  ck->get_Expires(&exp);
-                  ck->get_SameSite(&ss);
-                  CookieData d;
-                  d.name = to_utf8(nw);
-                  d.value = to_utf8(vw);
-                  d.domain = to_utf8(dw);
-                  d.path = to_utf8(pw);
-                  d.host_only = d.domain.empty() || d.domain[0] != '.';
-                  d.secure = sec != FALSE;
-                  d.http_only = ho != FALSE;
-                  d.expires_unix = sess ? 0.0 : exp;
-                  if (ss == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE)
-                    d.same_site = sec ? IV_WEB_SAME_SITE_NONE : IV_WEB_SAME_SITE_LAX;
-                  else if (ss == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT) d.same_site = IV_WEB_SAME_SITE_STRICT;
-                  else d.same_site = IV_WEB_SAME_SITE_LAX;
-                  CoTaskMemFree(nw);
-                  CoTaskMemFree(vw);
-                  CoTaskMemFree(dw);
-                  CoTaskMemFree(pw);
-                  items.push_back(std::move(d));
-                }
-              }
-              later([req, ok, items = std::move(items), done, context]() {
-                if (!request_take(req)) return;
-                if (!ok) {
+              if (FAILED(r) || !list) {
+                later([req, done, context]() {
+                  if (!request_take(req)) return;
                   IVW_CALL(done(context, req->rid, IV_WEB_FAILED, NULL, 0));
-                  return;
-                }
-                std::vector<iv_web_cookie> out_c(items.size());
-                for (size_t i = 0; i < items.size(); i++) {
-                  out_c[i].struct_size = sizeof(iv_web_cookie);
-                  out_c[i].host_only = items[i].host_only ? 1 : 0;
-                  out_c[i].secure = items[i].secure ? 1 : 0;
-                  out_c[i].http_only = items[i].http_only ? 1 : 0;
-                  out_c[i].same_site = items[i].same_site;
-                  out_c[i].expires_unix = items[i].expires_unix;
-                  out_c[i].name = make_text(items[i].name);
-                  out_c[i].value = make_text(items[i].value);
-                  out_c[i].domain = make_text(items[i].domain);
-                  out_c[i].path = make_text(items[i].path);
-                }
-                IVW_CALL(done(context, req->rid, IV_WEB_OK, out_c.empty() ? NULL : out_c.data(), out_c.size()));
-              });
+                });
+                return S_OK;
+              }
+              std::vector<MbWinCookieObserved> recs;
+              UINT count = 0;
+              list->get_Count(&count);
+              recs.reserve(count);
+              for (UINT i = 0; i < count; i++) {
+                ComPtr<ICoreWebView2Cookie> ck;
+                if (FAILED(list->GetValueAtIndex(i, &ck)) || !ck) continue;
+                LPWSTR nw = NULL, vw = NULL, dw = NULL, pw = NULL;
+                ck->get_Name(&nw);
+                ck->get_Value(&vw);
+                ck->get_Domain(&dw);
+                ck->get_Path(&pw);
+                BOOL sec = FALSE, ho = FALSE, sess = FALSE;
+                double exp = 0;
+                COREWEBVIEW2_COOKIE_SAME_SITE_KIND ss = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX;
+                ck->get_IsSecure(&sec);
+                ck->get_IsHttpOnly(&ho);
+                ck->get_IsSession(&sess);
+                ck->get_Expires(&exp);
+                ck->get_SameSite(&ss);
+                MbWinCookieObserved o;
+                o.name_utf8 = to_utf8(nw);
+                o.domain_utf8 = to_utf8(dw);
+                o.path_utf8 = pw && *pw ? to_utf8(pw) : "/";
+                o.value = vw ? std::wstring(vw) : std::wstring();
+                o.slot_key = mb_win_cookie_slot_key(dw ? std::wstring(dw) : std::wstring(),
+                                                    pw && *pw ? std::wstring(pw) : std::wstring(L"/"),
+                                                    nw ? std::wstring(nw) : std::wstring());
+                o.secure = sec != FALSE;
+                o.http_only = ho != FALSE;
+                o.is_session = sess != FALSE;
+                o.expires = sess ? 0.0 : exp;
+                if (ss == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE)
+                  o.same_site = sec ? IV_WEB_SAME_SITE_NONE : IV_WEB_SAME_SITE_LAX;
+                else if (ss == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT) o.same_site = IV_WEB_SAME_SITE_STRICT;
+                else o.same_site = IV_WEB_SAME_SITE_LAX;
+                CoTaskMemFree(nw);
+                CoTaskMemFree(vw);
+                CoTaskMemFree(dw);
+                CoTaskMemFree(pw);
+                recs.push_back(std::move(o));
+              }
+              // Enrich with DevTools partitionKey (topLevelSite + hasCrossSiteAncestor) and unspecified SameSite,
+              // and include URL-matching partitioned cookies even when no unpartitioned twin exists.
+              // Fail closed if DevTools fails so partitioned cookies are never silently misreported as unpartitioned.
+              cdp_call(web_hold.Get(), L"Network.getAllCookies", "{}",
+                       [req, u8, recs = std::move(recs), done, context](HRESULT dr, const std::string &said) mutable {
+                         if (!req->active || !g.on) return;
+                         std::vector<MbWinCookieObserved> told;
+                         if (FAILED(dr) || !parse_cdp_cookies(said, told)) {
+                           later([req, done, context]() {
+                             if (!request_take(req)) return;
+                             IVW_CALL(done(context, req->rid, IV_WEB_FAILED, NULL, 0));
+                           });
+                           return;
+                         }
+                         recs = mb_win_cookie_as_told(recs, told, /*whole=*/false);
+                         bool https = false;
+                         std::string host, path;
+                         if (parse_http_url_parts(u8, https, host, path)) {
+                           double now_unix = (double)time(NULL);
+                           std::set<std::wstring> seen;
+                           for (const auto &o : recs) seen.insert(o.slot_key);
+                           for (const auto &o : told) {
+                             if (!o.parted || o.part_site.empty() || seen.count(o.slot_key)) continue;
+                             if (cookie_matches_url(o, https, host, path, now_unix)) {
+                               seen.insert(o.slot_key);
+                               recs.push_back(o);
+                             }
+                           }
+                         }
+                         std::vector<CookieData> items;
+                         items.reserve(recs.size());
+                         for (const auto &o : recs) {
+                           if (o.parted && o.part_site.empty()) continue;
+                           CookieData d;
+                           d.name = o.name_utf8;
+                           d.value = to_utf8(o.value.c_str(), (int)o.value.size());
+                           d.domain = o.domain_utf8;
+                           d.path = o.path_utf8;
+                           d.host_only = d.domain.empty() || d.domain[0] != '.';
+                           d.secure = o.secure;
+                           d.http_only = o.http_only;
+                           d.same_site = o.same_site;
+                           d.expires_unix = o.is_session ? 0.0 : o.expires;
+                           if (o.parted) {
+                             d.partition_site = o.part_site;
+                             d.partition_cross = o.part_cross;
+                           }
+                           items.push_back(std::move(d));
+                         }
+                         later([req, items = std::move(items), done, context]() {
+                           if (!request_take(req)) return;
+                           std::vector<iv_web_cookie> out_c(items.size());
+                           for (size_t i = 0; i < items.size(); i++) {
+                             out_c[i].struct_size = sizeof(iv_web_cookie);
+                             out_c[i].host_only = items[i].host_only ? 1 : 0;
+                             out_c[i].secure = items[i].secure ? 1 : 0;
+                             out_c[i].http_only = items[i].http_only ? 1 : 0;
+                             out_c[i].same_site = items[i].same_site;
+                             out_c[i].expires_unix = items[i].expires_unix;
+                             out_c[i].name = make_text(items[i].name);
+                             out_c[i].value = make_text(items[i].value);
+                             out_c[i].domain = make_text(items[i].domain);
+                             out_c[i].path = make_text(items[i].path);
+                             out_c[i].partition_site = make_text(items[i].partition_site);
+                             out_c[i].partition_cross_site_ancestor = items[i].partition_cross ? 1 : 0;
+                           }
+                           IVW_CALL(done(context, req->rid, IV_WEB_OK, out_c.empty() ? NULL : out_c.data(),
+                                         out_c.size()));
+                         });
+                       });
               return S_OK;
             })
             .Get());
@@ -2804,80 +3022,54 @@ IV_WEB_API iv_web_result iv_web_cookies_set(iv_web_store store, const iv_web_coo
 
   store_get_web(s, [req, parsed = std::move(parsed), done, context](ICoreWebView2 *web, HRESULT hr) {
     if (!req->active || !g.on) return;
-    if (FAILED(hr) || !web || !apply_cookies_on_web(web, parsed)) {
+    if (FAILED(hr) || !web) {
       request_finish_done(req, IV_WEB_FAILED, done, context);
       return;
     }
-    // Round-trip GetCookies(L"") and verify every non-expired cookie was actually kept by Chromium.
-    ComPtr<ICoreWebView2_2> w2;
-    ComPtr<ICoreWebView2CookieManager> cm;
-    if (FAILED(web->QueryInterface(IID_PPV_ARGS(&w2))) || !w2 || FAILED(w2->get_CookieManager(&cm)) || !cm) {
-      request_finish_done(req, IV_WEB_FAILED, done, context);
-      return;
-    }
-    HRESULT ghr = cm->GetCookies(
-        L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
-                 [req, parsed, done, context](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
-                   if (!req->active || !g.on) return S_OK;
-                   if (FAILED(r) || !list) {
-                     request_finish_done(req, IV_WEB_FAILED, done, context);
-                     return S_OK;
-                   }
-                   struct Kept {
-                     std::string name, domain, path, value;
-                   };
-                   std::vector<Kept> kept;
-                   UINT cnt = 0;
-                   list->get_Count(&cnt);
-                   kept.reserve(cnt);
-                   for (UINT i = 0; i < cnt; i++) {
-                     ComPtr<ICoreWebView2Cookie> ck;
-                     if (FAILED(list->GetValueAtIndex(i, &ck)) || !ck) continue;
-                     LPWSTR nw = NULL, vw = NULL, dw = NULL, pw = NULL;
-                     ck->get_Name(&nw);
-                     ck->get_Value(&vw);
-                     ck->get_Domain(&dw);
-                     ck->get_Path(&pw);
-                     Kept k;
-                     k.name = to_utf8(nw);
-                     k.value = to_utf8(vw);
-                     k.domain = ascii_lower(to_utf8(dw));
-                     k.path = to_utf8(pw);
-                     if (k.path.empty()) k.path = "/";
-                     CoTaskMemFree(nw);
-                     CoTaskMemFree(vw);
-                     CoTaskMemFree(dw);
-                     CoTaskMemFree(pw);
-                     kept.push_back(std::move(k));
-                   }
-                   double now_unix = (double)time(NULL);
-                   std::map<std::string, const CookieData *> final_by_key;
-                   for (const auto &c : parsed) {
-                     std::string key = c.name + "\n" + expected_cookie_domain(c) + "\n" + c.path;
-                     final_by_key[key] = &c;
-                   }
-                   bool all_kept = true;
-                   for (const auto &kv : final_by_key) {
-                     const CookieData &c = *kv.second;
-                     if (c.expires_unix != 0.0 && c.expires_unix <= now_unix) continue;
-                     std::string exp_dom = expected_cookie_domain(c);
-                     bool found = false;
-                     for (const auto &k : kept) {
-                       if (k.name == c.name && k.domain == exp_dom && k.path == c.path && k.value == c.value) {
-                         found = true;
-                         break;
-                       }
-                     }
-                     if (!found) {
-                       all_kept = false;
+    ComPtr<ICoreWebView2> web_hold = web;
+    apply_cookies_async(web, parsed, [req, web_hold, parsed, done, context](bool applied) {
+      if (!req->active || !g.on) return;
+      if (!applied) {
+        request_finish_done(req, IV_WEB_FAILED, done, context);
+        return;
+      }
+      // Round-trip Network.getAllCookies and verify every non-expired cookie (including partitionKey) was kept.
+      cdp_call(web_hold.Get(), L"Network.getAllCookies", "{}",
+               [req, parsed, done, context](HRESULT r, const std::string &said) {
+                 if (!req->active || !g.on) return;
+                 std::vector<MbWinCookieObserved> kept;
+                 if (FAILED(r) || !parse_cdp_cookies(said, kept)) {
+                   request_finish_done(req, IV_WEB_FAILED, done, context);
+                   return;
+                 }
+                 double now_unix = (double)time(NULL);
+                 std::map<std::wstring, const CookieData *> final_by_key;
+                 for (const auto &c : parsed) {
+                   std::wstring sk =
+                       slot_key_of_cookie(expected_cookie_domain(c), c.path, c.name, c.partition_site, c.partition_cross);
+                   final_by_key[sk] = &c;
+                 }
+                 bool all_kept = true;
+                 for (const auto &kv : final_by_key) {
+                   const CookieData &c = *kv.second;
+                   if (c.expires_unix != 0.0 && c.expires_unix <= now_unix) continue;
+                   std::wstring wval;
+                   from_text_wide(make_text(c.value), wval);
+                   bool found = false;
+                   for (const auto &k : kept) {
+                     if (k.slot_key == kv.first && k.value == wval) {
+                       found = true;
                        break;
                      }
                    }
-                   request_finish_done(req, all_kept ? IV_WEB_OK : IV_WEB_FAILED, done, context);
-                   return S_OK;
-                 })
-                 .Get());
-    if (FAILED(ghr)) request_finish_done(req, IV_WEB_FAILED, done, context);
+                   if (!found) {
+                     all_kept = false;
+                     break;
+                   }
+                 }
+                 request_finish_done(req, all_kept ? IV_WEB_OK : IV_WEB_FAILED, done, context);
+               });
+    });
   });
   return IV_WEB_OK;
 }
@@ -2905,34 +3097,66 @@ IV_WEB_API iv_web_result iv_web_cookies_delete(iv_web_store store, const iv_web_
       request_finish_done(req, IV_WEB_FAILED, done, context);
       return;
     }
+    ComPtr<ICoreWebView2> web_hold = web;
+    std::set<std::wstring> wanted_keys;
+    for (const auto &k : parsed) {
+      wanted_keys.insert(slot_key_of_cookie(ascii_lower(k.domain), k.path, k.name, k.partition_site, k.partition_cross));
+    }
 
-    // First enumerate live ICoreWebView2Cookie objects and delete matching instances via DeleteCookie,
-    // then read back (retrying briefly if Chromium's cookie store commits asynchronously).
-    HRESULT ghr = cm->GetCookies(
-        L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
-                 [req, cm, parsed, done, context](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
-                   if (!req->active || !g.on) return S_OK;
-                   if (FAILED(r) || !list) {
-                     request_finish_done(req, IV_WEB_FAILED, done, context);
-                     return S_OK;
+    // Partitioned keys go through DevTools Network.deleteCookies; unpartitioned keys go through CookieManager
+    // DeleteCookiesWithDomainAndPath (which never touches partitioned cookies).
+    cdp_call(web, L"Network.getAllCookies", "{}",
+             [req, web_hold, cm, parsed, wanted_keys = std::move(wanted_keys), done, context](
+                 HRESULT r, const std::string &said) mutable {
+               if (!req->active || !g.on) return;
+               std::vector<MbWinCookieObserved> all;
+               if (FAILED(r) || !parse_cdp_cookies(said, all)) {
+                 request_finish_done(req, IV_WEB_FAILED, done, context);
+                 return;
+               }
+               std::set<std::wstring> present;
+               for (const auto &c : all) present.insert(c.slot_key);
+
+               auto left = std::make_shared<int>(1);
+               auto del_ok = std::make_shared<bool>(true);
+               auto one_done = [req, web_hold, wanted_keys, done, context, left, del_ok]() mutable {
+                 if (--*left != 0 || !req->active || !g.on) return;
+                 if (!*del_ok) {
+                   request_finish_done(req, IV_WEB_FAILED, done, context);
+                   return;
+                 }
+                 delete_verify_step(std::move(req), std::move(web_hold), std::move(wanted_keys), done, context, 4);
+               };
+
+               for (const auto &k : parsed) {
+                 std::wstring sk =
+                     slot_key_of_cookie(ascii_lower(k.domain), k.path, k.name, k.partition_site, k.partition_cross);
+                 if (!present.count(sk)) continue;
+                 if (k.partition_site.empty()) {
+                   std::wstring wn, wd, wp;
+                   if (!from_text_wide(make_text(k.name), wn) || !from_text_wide(make_text(k.domain), wd) ||
+                       !from_text_wide(make_text(k.path), wp) ||
+                       FAILED(cm->DeleteCookiesWithDomainAndPath(wn.c_str(), wd.c_str(), wp.c_str()))) {
+                     *del_ok = false;
                    }
-                   UINT n = 0;
-                   list->get_Count(&n);
-                   for (UINT i = 0; i < n; i++) {
-                     ComPtr<ICoreWebView2Cookie> ck;
-                     if (FAILED(list->GetValueAtIndex(i, &ck)) || !ck) continue;
-                     for (const auto &k : parsed) {
-                       if (match_cookie_key(ck.Get(), k)) {
-                         cm->DeleteCookie(ck.Get());
-                         break;
-                       }
-                     }
-                   }
-                   delete_verify_step(req, cm, parsed, done, context, 4);
-                   return S_OK;
-                 })
-                 .Get());
-    if (FAILED(ghr)) request_finish_done(req, IV_WEB_FAILED, done, context);
+                 } else {
+                   std::string params = "{\"name\":";
+                   mb_win_json_append_quoted(params, k.name);
+                   params += ",\"domain\":";
+                   mb_win_json_append_quoted(params, k.domain);
+                   params += ",\"path\":";
+                   mb_win_json_append_quoted(params, k.path);
+                   params += "," + mb_win_cookie_devtools_partition(k.partition_site, k.partition_cross) + "}";
+                   ++*left;
+                   cdp_call(web_hold.Get(), L"Network.deleteCookies", params,
+                            [del_ok, one_done](HRESULT dr, const std::string &) mutable {
+                              if (FAILED(dr)) *del_ok = false;
+                              one_done();
+                            });
+                 }
+               }
+               one_done();
+             });
   });
   return IV_WEB_OK;
 }
@@ -3236,7 +3460,7 @@ IV_WEB_API iv_web_result iv_web_parent_moved(void *parent) {
 
 static void queue_web_cmd(const std::shared_ptr<WebViewImpl> &v, std::function<void()> fn) {
   if (v->destroyed || v->closed) return;
-  if (!v->web) {
+  if (!v->web || !v->first_nav_started) {
     v->pre_web_cmds.push_back(std::move(fn));
   } else {
     later(std::move(fn));

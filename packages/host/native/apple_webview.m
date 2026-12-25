@@ -198,29 +198,41 @@ static NSHTTPCookie *ivw_cookie(const iv_web_cookie *from, NSString **why) {
   iv_web_cookie c;
   if (!ivw_read(&c, sizeof c, from, IVW_FIRST(iv_web_cookie, path))) return *why = @"its struct_size", nil;
   NSString *name = ivw_string(c.name), *value = ivw_string(c.value), *domain = ivw_string(c.domain);
-  NSString *path = ivw_string(c.path);
-  if (!name || !value || !domain || !path) return *why = @"not UTF-8", nil;
+  NSString *path = ivw_string(c.path), *part = ivw_string(c.partition_site);
+  if (!name || !value || !domain || !path || !part) return *why = @"not UTF-8", nil;
+  if (cookie_str_has_ctl(part)) return *why = @"partition_site control char", nil;
+  if (!part.length && c.partition_cross_site_ancestor) return *why = @"cross without partition_site", nil;
   NSArray *site = @[ @"unspecified", @"none", @"lax", @"strict" ];
   if (c.same_site < 0 || c.same_site > 3) return *why = @"same_site", nil;
   if (c.host_only && [domain hasPrefix:@"."]) domain = [domain substringFromIndex:1];
-  return apple_cookie_from_dict(@{
+  NSMutableDictionary *d = [@{
     @"name" : name, @"value" : value, @"domain" : domain, @"path" : path, @"hostOnly" : c.host_only ? @YES : @NO,
     @"secure" : c.secure ? @YES : @NO, @"httpOnly" : c.http_only ? @YES : @NO, @"expires" : @(c.expires_unix),
     @"sameSite" : site[(NSUInteger)c.same_site]
-  }, why);
+  } mutableCopy];
+  if (part.length) {
+    d[@"partitionKey"] = @{@"site" : part, @"cross" : c.partition_cross_site_ancestor ? @YES : @NO};
+  }
+  return apple_cookie_from_dict(d, why);
 }
 
 // `count` cookie keys, each a step of the first's struct_size from the last; nil where one cannot be.
 static NSArray<NSString *> *ivw_cookie_keys(const iv_web_cookie_key *keys, size_t count) {
   if (count && !keys) return nil;
+  uint32_t step = count ? keys->struct_size : 0;
+  if (count && step < IVW_FIRST(iv_web_cookie_key, path)) return nil;
   NSMutableArray<NSString *> *out = [NSMutableArray new];
   for (size_t i = 0; i < count; i++) {
     iv_web_cookie_key k;
-    const iv_web_cookie_key *from = (const iv_web_cookie_key *)((const char *)keys + i * keys->struct_size);
-    if (!ivw_read(&k, sizeof k, from, IVW_FIRST(iv_web_cookie_key, path))) return nil;
+    const iv_web_cookie_key *from = (const iv_web_cookie_key *)((const char *)keys + i * step);
+    if (from->struct_size != step || !ivw_read(&k, sizeof k, from, IVW_FIRST(iv_web_cookie_key, path))) return nil;
     NSString *name = ivw_string(k.name), *domain = ivw_string(k.domain), *path = ivw_string(k.path);
-    if (!name || !domain || !path || !name.length || !domain.length) return nil;
-    [out addObject:apple_cookie_slot_key(domain, path, name, nil)];
+    NSString *part = ivw_string(k.partition_site);
+    if (!name || !domain || !path || !part || !name.length || !domain.length) return nil;
+    if (cookie_str_has_ctl(name) || cookie_str_has_ctl(domain) || cookie_str_has_ctl(path) || cookie_str_has_ctl(part))
+      return nil;
+    if (!part.length && k.partition_cross_site_ancestor) return nil;
+    [out addObject:apple_cookie_slot_key(domain, path, name, part.length ? part : nil)];
   }
   return out;
 }
@@ -228,10 +240,17 @@ static NSArray<NSString *> *ivw_cookie_keys(const iv_web_cookie_key *keys, size_
 // `count` cookies, each a step of the first's struct_size from the last; nil where one cannot be (said in the log).
 static NSArray<NSHTTPCookie *> *ivw_cookies(const iv_web_cookie *cookies, size_t count) {
   if (count && !cookies) return nil;
+  uint32_t step = count ? cookies->struct_size : 0;
+  if (count && step < IVW_FIRST(iv_web_cookie, path)) return nil;
   NSMutableArray *out = [NSMutableArray new];
   for (size_t i = 0; i < count; i++) {
     NSString *why = nil;
-    NSHTTPCookie *c = ivw_cookie((const iv_web_cookie *)((const char *)cookies + i * cookies->struct_size), &why);
+    const iv_web_cookie *from = (const iv_web_cookie *)((const char *)cookies + i * step);
+    if (from->struct_size != step) {
+      vlog(@"cookie %lu of %lu refused: struct_size mismatch", (unsigned long)i + 1, (unsigned long)count);
+      return nil;
+    }
+    NSHTTPCookie *c = ivw_cookie(from, &why);
     if (!c) {
       vlog(@"cookie %lu of %lu refused: %@", (unsigned long)i + 1, (unsigned long)count, why);
       return nil;
@@ -1248,6 +1267,9 @@ iv_web_result iv_web_cookies_for_url(iv_web_store store, iv_web_text url, iv_web
           o->value = ivw_text(k.value, held);
           o->domain = ivw_text(domain, held);
           o->path = ivw_text(k.path, held);
+          NSString *part = apple_cookie_partition(k);
+          o->partition_site = part.length ? ivw_text(part, held) : (iv_web_text){0};
+          o->partition_cross_site_ancestor = 0;
         }
         IVW_CALL(done(context, r.rid, c ? IV_WEB_OK : IV_WEB_FAILED, c, n));
         free(c);
