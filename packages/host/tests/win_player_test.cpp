@@ -3544,13 +3544,42 @@ static void check_rebuffer() {
     set_cached(t.cache, 0, 4 * MB);
     win_player_io_buffering_on(&v, &engine);
     CHECK(!p.io_paused && p.io_pause_count == 1);
+    // Late and recent waits, all over, on a fast link: the demuxer read 2.5 s ahead to the last byte there is. The late
+    // picture is on its way, and a stop would hold it back until much more came. No stop.
+    EnterCriticalSection(&t.cache->mu);
+    s->pos = 5 * MB / 2;
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 5 * MB / 2);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(!p.io_paused && p.io_pause_count == 1);
+    // The same with a read waiting now (nothing comes out of the demuxer): stop.
+    {
+      ComPtr<CountingCallback> cb;
+      cb.Attach(new CountingCallback);
+      cb->stream = s;
+      BYTE bytes[64];
+      CHECK(s->BeginRead(bytes, 64, cb.Get(), NULL) == S_OK);
+      win_player_io_buffering_on(&v, &engine);
+      CHECK(p.io_paused && p.io_pause_count == 2);
+      s->Seek(msoBegin, (LONGLONG)(3 * MB / 2), MFBYTESTREAM_SEEK_FLAG_CANCEL_PENDING_IO, NULL);
+    }
+    p.io_paused = false;
+    // The same with less than 2 s after the clock and none waiting: the download is too slow, stop.
+    EnterCriticalSection(&t.cache->mu);
+    s->pos = 3 * MB / 2;
+    s->last_io_blocked_ms = GetTickCount64() - 100;
+    LeaveCriticalSection(&t.cache->mu);
+    set_cached(t.cache, 0, 3 * MB / 2);
+    win_player_io_buffering_on(&v, &engine);
+    CHECK(p.io_paused && p.io_pause_count == 3);
+    p.io_paused = false;
     // The last frame shown, long after its time: nothing is missing.
     set_cached(t.cache, 0, 600 * 1024);
     p.presented_pts = 99000000;  // 9900 ms, the last frame
     p.last_present_ms = GetTickCount64() - 1000;
     engine.now_s = 9.99;
     win_player_io_buffering_on(&v, &engine);
-    CHECK(!p.io_paused && p.io_pause_count == 1);
+    CHECK(!p.io_paused && p.io_pause_count == 3);
   }
   // A single slow check interval (>= late_idle) defers pausing once so a frame tick can run;
   // a fast follow-up or consecutive slow checks must still pause.
