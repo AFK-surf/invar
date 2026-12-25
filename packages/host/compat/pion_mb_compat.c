@@ -2195,9 +2195,10 @@ int32_t pion_host_remove_file(const char *path, int64_t len) {
   return remove(buf) == 0 ? 1 : 0;
 }
 
-// The frames' classes (@hostapi.present_classes): Apple's (apple_render.m) and Android's (android_host.c) hosts tell
-// them apart; every other host tells none apart (version 0), its `frames_dropped` alone read, as before.
-#if !defined(__APPLE__) && !defined(__ANDROID__)
+// The frames' classes (@hostapi.present_classes): Apple's (apple_render.m), Android's (android_host.c) and Windows'
+// (win_render.cpp) hosts tell them apart; every other host tells none apart (version 0), its `frames_dropped` alone
+// read, as before.
+#if !defined(__APPLE__) && !defined(__ANDROID__) && !defined(_WIN32)
 int32_t mb_host_present_classes(double *out, int32_t n) {
   (void)out;
   (void)n;

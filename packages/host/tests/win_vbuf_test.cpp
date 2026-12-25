@@ -219,6 +219,24 @@ double mb_app_scale(void) { return 1.0; }
 #include "win_suspend.h"
 static double test_present_time_ms = 0.0;
 #define MB_WIN_TEST_PRESENT_TIME_MS test_present_time_ms
+// The compositor's refresh period as a case says it (never the machine's own), its beats waited for counted.
+#include <dwmapi.h>
+static double test_dwm_period_ms = 16.67;
+static HRESULT test_dwm_timing(DWM_TIMING_INFO *ti) {
+  LARGE_INTEGER f;
+  QueryPerformanceFrequency(&f);
+  ti->qpcRefreshPeriod = (QPC_TIME)(test_dwm_period_ms * (double)f.QuadPart / 1000.0 + 0.5);
+  ti->rateRefresh.uiNumerator = (UINT32)(1000000.0 / test_dwm_period_ms + 0.5);
+  ti->rateRefresh.uiDenominator = 1000;
+  return S_OK;
+}
+static int test_dwm_flushes = 0;
+static HRESULT test_dwm_flush(void) {
+  test_dwm_flushes++;
+  return DwmFlush();
+}
+#define MB_WIN_DWM_TIMING(ti) test_dwm_timing((ti))
+#define MB_WIN_DWM_FLUSH() test_dwm_flush()
 #include <d3d11_1.h>
 struct AppliedClip {
   void *clip;
@@ -263,6 +281,22 @@ static void fence_busy(RenderWin *w) {
   if (!w->fence_n) win_fence_mark(w, 1);
   rw = back;
   force_fence_busy_count = 1;
+}
+
+// The beat a round of frames waits for, one owed, the last one `beats_ago` of `period_ms` ago: how many times the
+// compositor's own was waited for. (Periods of seconds: a test thread held up changes no answer.)
+static int pace_flushes(double period_ms, double beats_ago) {
+  double was = test_dwm_period_ms;
+  int flushes0 = test_dwm_flushes;
+  LARGE_INTEGER f, now;
+  QueryPerformanceFrequency(&f);
+  QueryPerformanceCounter(&now);
+  test_dwm_period_ms = period_ms;
+  pace_last_beat.QuadPart = now.QuadPart - (LONGLONG)(period_ms * beats_ago * (double)f.QuadPart / 1000.0);
+  pace_owed = 1;
+  render_pace_beats(1, 1);
+  test_dwm_period_ms = was;
+  return test_dwm_flushes - flushes0;
 }
 
 static void fill_rect_instances(float *inst, int count) {
@@ -6746,6 +6780,97 @@ int main(int argc, char **argv) {
       rw->present_pending = 0;
       commit_after_present = false;
     }
+    // 23c9. A display going from 120 to 60 Hz with no WM_DISPLAYCHANGE (a dynamic refresh rate), its frames refused by
+    //       the compositor: each frame not shown is told by class (replaced where the GPU had done what came before,
+    //       busy where it had not), the period kept is let go of at the refusal, and the first beat after waits for
+    //       the compositor's own however late the frame.
+    {
+      int f0 = failed;
+      double pc0[8] = {}, pc[8] = {};
+      dcomp = (IDCompositionDevice *)1;
+      dtarget = (IDCompositionTarget *)1;
+      flip_chain = 1;
+      win_present_retry_reset(rw);
+      force_fence_busy_count = 0;
+      fence_clear(rw);
+      test_present_time_ms = 20000.0;
+      CHECK(mb_host_present_classes(NULL, 8) == 0 && mb_host_present_classes(pc0, 7) == 0 && pc0[0] == 0.0);
+      CHECK(mb_host_present_classes(pc0, 8) == 1);
+      CHECK(pc0[0] == 1.0 && pc0[1] == 11.0 && pc0[2] == 0.0 && pc0[5] == -1.0 && pc0[7] == -1.0);
+      CHECK(pc0[3] + pc0[4] + pc0[6] == (double)mb_host_frames_dropped());
+
+      // The period kept: half a second, no longer.
+      cached_refresh_ms = 8.33;
+      cached_refresh_at_ms = GetTickCount64();
+      CHECK(win_refresh_period_ms() == 8.33);
+      cached_refresh_at_ms = GetTickCount64() - 600;
+      CHECK(fabs(win_refresh_period_ms() - 16.67) < 0.01);
+
+      // Refused with the GPU idle: replaced, and its next try a beat of the display's rate now (16 ms, not 8.33).
+      cached_refresh_ms = 8.33;
+      cached_refresh_at_ms = GetTickCount64();
+      pace_relock = 0;
+      sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+      sc_res.persist_count = 100;
+      CHECK(mb_render_present_opts(inst, 4, 0.51, 0.35, 0.45, 0) == 0);
+      CHECK(mb_host_present_classes(pc, 8) == 1);
+      CHECK(pc[3] == pc0[3] + 1.0 && pc[4] == pc0[4] && pc[6] == pc0[6]);
+      CHECK(test_last_wake_ms == 16.0 && fabs(cached_refresh_ms - 16.67) < 0.01);
+      CHECK(pace_relock == 1 && pace_owed == 0);
+
+      // Presented again a beat on, what was drawn for it still drawing: busy.
+      rw->present_backoff_until_ms = 0.0;
+      fence_busy(rw);
+      CHECK(mb_render_present_opts(inst, 4, 0.51, 0.35, 0.45, 0) == 0);
+      CHECK(mb_host_present_classes(pc, 8) == 1);
+      CHECK(pc[3] == pc0[3] + 1.0 && pc[4] == pc0[4] + 1.0 && pc[6] == pc0[6]);
+      CHECK(rw->present_drop_streak == 2);
+
+      // A beat with none owed (the refused frame's own) keeps it; another window's beat meanwhile takes it, and the
+      // frame shown at last asks for it again: waited for though the frame is two beats late, the next late one not.
+      pace_owed = 0;
+      render_pace_beats(1, 1);
+      CHECK(pace_relock == 1);
+      CHECK(pace_flushes(5000.0, 2.0) == 1 && pace_relock == 0);
+      rw->present_backoff_until_ms = 0.0;
+      sc_res.persist_count = 0;
+      force_fence_busy_count = 0;
+      CHECK(mb_render_present_opts(inst, 4, 0.51, 0.35, 0.45, 0) == 1);
+      CHECK(rw->present_drop_streak == 0 && pace_relock == 1);
+      CHECK(pace_flushes(5000.0, 2.0) == 1);
+      CHECK(pace_flushes(5000.0, 2.0) == 0);
+      // (a 240 Hz display, its beats timed rather than waited for: the same)
+      pace_relock = 1;
+      CHECK(pace_flushes(4.17, 2.0) == 1);
+      CHECK(pace_flushes(4.17, 2.0) == 0);
+
+      // Refused once, then taken as it is tried again in place: none dropped, the period and the beat asked again.
+      cached_refresh_ms = 8.33;
+      cached_refresh_at_ms = GetTickCount64();
+      sc_res.persist_count = 1;
+      CHECK(mb_render_present_opts(inst, 4, 0.52, 0.35, 0.45, 0) == 1);
+      CHECK(fabs(cached_refresh_ms - 16.67) < 0.01 && pace_relock == 1);
+
+      // The first refusal, the frame before it still drawing: busy, not replaced.
+      fence_clear(rw);
+      fence_busy(rw);
+      sc_res.persist_count = 100;
+      CHECK(rw->present_drop_streak == 0);
+      CHECK(mb_render_present_opts(inst, 4, 0.53, 0.35, 0.45, 0) == 0);
+      CHECK(mb_host_present_classes(pc, 8) == 1);
+      CHECK(pc[3] == pc0[3] + 1.0 && pc[4] == pc0[4] + 2.0 && pc[6] == pc0[6]);
+      CHECK(pc[3] + pc[4] + pc[6] == (double)mb_host_frames_dropped());
+
+      sc_res.persist_count = 0;
+      force_fence_busy_count = 0;
+      fence_clear(rw);
+      win_present_retry_reset(rw);
+      rw->swap_needs_full = 1;
+      pace_owed = 0;
+      pace_relock = 0;
+      test_present_time_ms = 0.0;
+      if (failed == f0) printf("win_vbuf: refresh_rate_change_refusals ok\n");
+    }
     drops0 = mb_host_frames_dropped() - 1;  // align expected baseline for 23d below
 
     // 23d. DXGI_ERROR_DEVICE_REMOVED on Present: triggers win_device_teardown() + WARP rebuild, notifies
@@ -6763,9 +6888,13 @@ int main(int argc, char **argv) {
     int32_t atl0 = test_atlas_gen;
     int req0 = test_request_frame_calls;
     uint32_t reb0 = dev_rebuild_count;
+    double lost_pc0[8] = {}, lost_pc[8] = {};
+    CHECK(mb_host_present_classes(lost_pc0, 8) == 1);
     sc_res.next_hr = DXGI_ERROR_DEVICE_REMOVED;
     CHECK(mb_render_present_opts(inst, 4, 0.3, 0.35, 0.45, 0) == 0);
     CHECK(mb_host_frames_dropped() == drops0 + 2);
+    CHECK(mb_host_present_classes(lost_pc, 8) == 1);
+    CHECK(lost_pc[6] == lost_pc0[6] + 1.0 && lost_pc[3] == lost_pc0[3] && lost_pc[4] == lost_pc0[4]);
     CHECK(test_views_lost_calls == vw_lost0 + 1 && test_views_restored_calls == vw_rest0 + 1);
     CHECK(test_image_lost_calls == img_lost0 + 1 && test_image_restored_calls == img_rest0 + 1);
     CHECK(test_stream_lost_calls == stm_lost0 + 1 && test_stream_restored_calls == stm_rest0 + 1);
