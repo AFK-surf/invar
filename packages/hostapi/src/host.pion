@@ -4516,3 +4516,8 @@ pub fn hotkey_set(id : String, accel : String) -> Bool {
 pub fn hotkey_clear(id : String) -> Unit {
   (current.v.hotkey_clear)(id)
 }
+
+/// Measurement only: makes every package above hostapi build again.
+pub fn ci_measure_probe() -> Int {
+  7
+}
