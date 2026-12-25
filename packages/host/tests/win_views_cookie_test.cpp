@@ -971,7 +971,9 @@ static void test_live_downloads(View *v) {
   CHECK(SUCCEEDED(v->web->add_NavigationStarting(
       Callback<ICoreWebView2NavigationStartingEventHandler>(
           [v](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *a) -> HRESULT {
+            printf("  diag %llu ms: navigation starting\n", GetTickCount64());
             on_nav_start(v, a);
+            printf("  diag %llu ms: navigation starting answered\n", GetTickCount64());
             return S_OK;
           }).Get(), &nav)));
   CHECK(SUCCEEDED(v->web->AddWebResourceRequestedFilter(L"https://*.example.invalid/*",
@@ -984,6 +986,7 @@ static void test_live_downloads(View *v) {
             if (FAILED(a->get_Request(&req)) || FAILED(req->get_Uri(&uri))) return E_FAIL;
             std::wstring url(uri);
             CoTaskMemFree(uri);
+            printf("  diag %llu ms: asked for %ls\n", GetTickCount64(), url.c_str());
             if (url.find(L"/attachment") != std::wstring::npos) {
               respond(a, 200, L"Content-Type: application/octet-stream\r\nContent-Length: 6\r\n"
                               L"Content-Disposition: attachment; filename=\"item.bin\"", "attach", 6);
@@ -1014,10 +1017,12 @@ static void test_live_downloads(View *v) {
     std::wstring url = L"https://dl" + std::to_wstring(i) + L".example.invalid/" +
                        (i == 1 ? L"page-blob" : i == 2 ? L"page-data" : L"attachment");
     ULONGLONG t0 = GetTickCount64();
+    printf("  diag %llu ms: navigate\n", GetTickCount64());
     CHECK(SUCCEEDED(v->web->Navigate(url.c_str())));
     ULONGLONG t_nav = GetTickCount64();
     bool asked = download_wait([&] { return v->downloads.count(id) != 0; }, 12000);
     ULONGLONG t_ask = GetTickCount64();
+    printf("  diag %llu ms: download starting seen\n", GetTickCount64());
     CHECK(asked);
     if (!asked) {
       aborted = true;
@@ -1115,7 +1120,7 @@ class CookieTestEnvOptions
   HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR *value) override {
     g_cookie_test_env_args_reads++;
     // (a page's sound starts with no press on it: test_page_sound_out_of_sight)
-    return dup(L"--disable-component-update --no-proxy-server --autoplay-policy=no-user-gesture-required", value);
+    return dup(L"--disable-component-update --autoplay-policy=no-user-gesture-required", value);
   }
   HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR) override { return E_NOTIMPL; }
   HRESULT STDMETHODCALLTYPE get_Language(LPWSTR *value) override { return dup(L"", value); }
