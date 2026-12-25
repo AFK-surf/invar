@@ -185,6 +185,7 @@ struct WebView {
   unsigned long browser_pid = 0;  // one's kept on the device: its browser process (win_web_kept.h), once made
   bool browser_ended = false;  // its browser process ended: its web view answers nothing any more (win_web_cookies.h)
   int error_kind = 0;          // 0 none, 1 load_failed, 2 renderer_unresponsive, 3 renderer_exited, 4 browser_exited
+  std::wstring error_url;      // the address `error` is about (empty: none)
   std::wstring committed_url;  // a browser's (kind 5): the address of the document on screen (browser_settle_url)
   UINT64 content_nav = 0;      // the navigation whose document is on screen, and whether that is an error page of the
   bool content_error = false;  // browser's own (its address one that did not load: ContentLoading)
@@ -262,6 +263,7 @@ struct WebView {
   double last_input_ms = 0;
   bool has_input = false;
   std::map<UINT64, bool> nav_gestures;
+  std::map<UINT64, std::wstring> nav_urls;  // a browser's navigations under way: where each is going (a redirect's own)
   int html_len = 0;
   ComPtr<ICoreWebView2CompositionController> comp;
   ComPtr<ICoreWebView2Controller> ctl;

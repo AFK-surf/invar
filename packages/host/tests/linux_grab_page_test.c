@@ -242,13 +242,30 @@ static void test_player_cancel_op23(void) {
 
 static GQuark fake_network_quark(void) { return g_quark_from_static_string("fake-network"); }
 static GQuark fake_policy_quark(void) { return g_quark_from_static_string("fake-policy"); }
+static const char *fake_uri = "https://example.com/";
+static gboolean fake_loading;
 static const char *fake_get_uri(void *web) {
   (void)web;
-  return "https://example.com/";
+  return fake_uri;
 }
+static gboolean fake_is_loading(void *web) { (void)web; return fake_loading; }
+static void fake_load_begins(void *web, const char *uri) { (void)web, fake_uri = g_intern_string(uri), fake_loading = TRUE; }
 static void fake_web_noop(void *web) { (void)web; }
 static const char *fake_get_title(void *web) { (void)web; return ""; }
 static gboolean fake_no(void *web) { (void)web; return FALSE; }
+
+static moonbit_string_t make_u16_str(const char *s, void **raw_out);
+
+// Browser `vid` told at `want` (its state's `path`).
+static void assert_address(int32_t vid, const char *want) {
+  moonbit_string_t st = mb_host_view_site_state(vid);
+  char *json = g_utf16_to_utf8((const gunichar2 *)st, Moonbit_array_length(st), NULL, NULL, NULL);
+  char *path = g_strdup_printf("{\"path\":\"%s\",", want);
+  if (!json || !g_str_has_prefix(json, path)) fprintf(stderr, "wanted %s, told %s\n", path, json), abort();
+  g_free(path);
+  g_free(json);
+  g_free((uint32_t *)st - 2);
+}
 
 // A browser's (kind 5) rule for where its page may go, the app's addresses (http(s) only), and no script of the app's
 // run in its page.
@@ -290,10 +307,11 @@ static void test_browser(void) {
   // a load that failed is said by its error, the view ready for the next
   double out[10];
   assert(mb_host_view_info(8500, out) == 0);
-  set_error(v, "the site could not be reached");
+  wk.webkit_web_view_is_loading = fake_is_loading;
+  set_error(v, "the site could not be reached", NULL);
   assert(mb_host_view_info(8500, out) == 1 && v->error && !strcmp(v->error, "the site could not be reached"));
-  set_error(v, NULL);
-  assert(v->error == NULL);
+  set_error(v, NULL, NULL);
+  assert(v->error == NULL && v->error_url == NULL);
   // a load that failed: no error page of WebKit's (TRUE), its error kept as another load starts, gone once a page loads
   wk.webkit_network_error_quark = fake_network_quark;
   wk.webkit_policy_error_quark = fake_policy_quark;
@@ -301,6 +319,7 @@ static void test_browser(void) {
   GError *refused = g_error_new_literal(g_quark_from_static_string("test-net"), 7, "Connection refused");
   assert(on_load_failed(NULL, 0, "https://example.com/?token=x", refused, GINT_TO_POINTER(8500)) == TRUE);
   assert(v->error && !strcmp(v->error, "Connection refused") && !v->loading);
+  assert(!strcmp(v->error_url, "https://example.com/?token=x"));
   on_load(NULL, WK_LOAD_STARTED, GINT_TO_POINTER(8500));
   assert(v->error && !strcmp(v->error, "Connection refused"));
   on_load(NULL, WK_LOAD_FINISHED, GINT_TO_POINTER(8500));
@@ -308,13 +327,16 @@ static void test_browser(void) {
   // its kind told with it, in the one state: a load that failed, a page's process that ended, none once cleared
   wk.webkit_web_view_get_title = fake_get_title;
   wk.webkit_web_view_can_go_back = wk.webkit_web_view_can_go_forward = fake_no;
-  struct { int gone; const char *kind; } told[] = {{0, "load_failed"}, {1, "renderer_exited"}, {-1, "none"}};
+  // (and its address: the one that failed, the page's own as its process ends, none without an error)
+  struct { int gone; const char *kind, *url; } told[] = {{0, "load_failed", "https://example.com/down"},
+                                                         {1, "renderer_exited", "https://example.com/"},
+                                                         {-1, "none", ""}};
   for (int i = 0; i < 3; i++) {
-    if (told[i].gone == 0) on_load_failed(NULL, 0, "https://example.com/", refused, GINT_TO_POINTER(8500));
+    if (told[i].gone == 0) on_load_failed(NULL, 0, told[i].url, refused, GINT_TO_POINTER(8500));
     else if (told[i].gone == 1) on_web_gone(NULL, 0, GINT_TO_POINTER(8500));
-    else set_error(v, NULL);
-    char want[64];
-    snprintf(want, sizeof want, "\"error_kind\":\"%s\"", told[i].kind);
+    else set_error(v, NULL, NULL);
+    char want[160];
+    snprintf(want, sizeof want, "\"error_kind\":\"%s\",\"error_url\":\"%s\",", told[i].kind, told[i].url);
     moonbit_string_t st = mb_host_view_site_state(8500);
     char *json = g_utf16_to_utf8((const gunichar2 *)st, Moonbit_array_length(st), NULL, NULL, NULL);
     assert(json && strstr(json, want));
@@ -323,10 +345,43 @@ static void test_browser(void) {
   }
   g_error_free(refused);
   // the app asking it to go again: what failed is past
-  set_error(v, "x");
+  set_error(v, "x", NULL);
   wk.webkit_web_view_reload = fake_web_noop;
   mb_host_view_control(8500, 7, 0);
   assert(v->error == NULL);
+  // the address told is the document's on screen, whatever WebKit's own word is while a load is under way: none before
+  // the first commit; not one asked for, started, redirected or refused; from the commit on, its own changes too
+  g_clear_pointer(&v->committed, g_free);
+  v->owns_address = v->load_asked = 0;
+  wk.webkit_web_view_load_uri = fake_load_begins;
+  void *raw = NULL;
+  fake_loading = TRUE, fake_uri = "https://example.com/one";
+  assert_address(8500, "");
+  on_load(NULL, WK_LOAD_STARTED, GINT_TO_POINTER(8500));
+  assert_address(8500, "");
+  on_load(NULL, WK_LOAD_COMMITTED, GINT_TO_POINTER(8500));
+  assert_address(8500, "https://example.com/one");
+  fake_uri = "https://example.com/pushed";
+  assert_address(8500, "https://example.com/pushed");
+  // (asked for while that still loads: its last address kept, the new one's not told before it commits)
+  fake_uri = "https://example.com/pushed-2";
+  mb_host_view_site_load(8500, make_u16_str("https://example.com/two", &raw));
+  g_free(raw);
+  assert(!strcmp(fake_uri, "https://example.com/two"));
+  assert_address(8500, "https://example.com/pushed-2");
+  on_load(NULL, WK_LOAD_STARTED, GINT_TO_POINTER(8500));
+  fake_uri = "https://example.com/two-redirected";
+  assert_address(8500, "https://example.com/pushed-2");
+  // (it failed: WebKit's word the old document's again)
+  fake_loading = FALSE, fake_uri = "https://example.com/pushed-2";
+  assert_address(8500, "https://example.com/pushed-2");
+  // (its process gone, WebKit saying none: still where it was)
+  fake_uri = "";
+  on_web_gone(NULL, 0, GINT_TO_POINTER(8500));
+  assert_address(8500, "https://example.com/pushed-2");
+  assert(!strcmp(v->error_url, "https://example.com/pushed-2"));
+  set_error(v, NULL, NULL);
+  g_free(v->committed);
   views = v->next;
   g_ptr_array_unref(v->scripts);
   g_array_unref(v->covers);

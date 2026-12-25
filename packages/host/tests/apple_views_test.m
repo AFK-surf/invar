@@ -1171,6 +1171,12 @@ static void *dl_serve(void *arg) {
       snprintf(body, sizeof body, "<html><body><img src='/held.png'>%s</body></html>",
                path[5] ? "<script>history.replaceState({},'','/app')</script>" : "");
       dl_reply(c, "text/html", "", body);
+    } else if (!strncmp(path, "/redir-down?", 12)) {
+      // (to a port of this machine, the one asked: one that refuses)
+      snprintf(body, sizeof body,
+               "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%d/redirected\r\nContent-Length: 0\r\n"
+               "Connection: close\r\n\r\n", atoi(path + 12));
+      (void)!write(c, body, strlen(body));
     } else if (!strcmp(path, "/redir")) {
       static const char to[] = "HTTP/1.1 302 Found\r\nLocation: /two\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
       (void)!write(c, to, sizeof to - 1);
@@ -3287,19 +3293,32 @@ static void run_browser_address(BOOL public_only) {
   CHECK([address_of(vid) isEqualToString:at(@"/two")]);
   // (a refused connection, not a port WebKit itself lets nobody load, as 1: macOS 15 shows about:blank in its place, a
   // document of its own and no error)
-  load([NSString stringWithFormat:@"http://127.0.0.1:%d/fail", refusing_port()]);
+  NSString *down = [NSString stringWithFormat:@"http://127.0.0.1:%d/fail", refusing_port()];
+  NSString *(^failed_at)(void) = ^{ return (NSString *)json_of(mb_host_view_site_state(vid))[@"error_url"]; };
+  CHECK([failed_at() isEqualToString:@""]);
+  load(down);
   for (int i = 0; i < 250 && v.pageErrorKind != 1; i++) {
     if (![address_of(vid) isEqualToString:at(@"/two")]) break;
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
   }
   CHECK(v.pageErrorKind == 1 && address_stays(vid, at(@"/two"), 0.3));
+  // (which address that was, told with the error)
+  CHECK([failed_at() isEqualToString:down]);
+  // (a redirect to one that fails: that one, not the one asked for)
+  load(at([@"/redir-down?" stringByAppendingString:[down componentsSeparatedByString:@":"][2]]));
+  for (int i = 0; i < 250 && ![failed_at() hasSuffix:@"/redirected"]; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  CHECK([failed_at() isEqualToString:[down stringByReplacingOccurrencesOfString:@"/fail" withString:@"/redirected"]] &&
+        [address_of(vid) isEqualToString:at(@"/two")]);
   js(@"history.pushState({},'','/three')");
   CHECK(address_until(vid, at(@"/three"), 5));
   mb_host_view_control(vid, 5, 0);
   CHECK(address_until(vid, at(@"/two"), 5));
-  // Its process gone: still where it was.
+  load(at(@"/one"));
+  CHECK(address_until(vid, at(@"/one"), 5));
+  CHECK(v.pageErrorKind == 0 && [failed_at() isEqualToString:@""]);
+  // Its process gone: still where it was, the error about that page.
   [v webViewWebContentProcessDidTerminate:v.web];
-  CHECK([address_of(vid) isEqualToString:at(@"/two")]);
+  CHECK([address_of(vid) isEqualToString:at(@"/one")] && [failed_at() isEqualToString:at(@"/one")]);
   mb_host_view_close(vid);
   address_public_only = NO;
 }

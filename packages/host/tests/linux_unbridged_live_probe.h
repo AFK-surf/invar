@@ -8,8 +8,9 @@
 // and an about:srcdoc frame all run (its page reports them to its own scheme).
 //
 // After it, in the same WebKitGTK, a page's sound while its window is out of sight (live_page_sound), and a browser's
-// page loaded again past its cache (live_reload_past_cache). Then, in a process and on a session bus of its own, a page
-// pressed by a screen reader (live_page_tap_by_reader).
+// page loaded again past its cache (live_reload_past_cache), and the address a browser is told at
+// (live_browser_address). Then, in a process and on a session bus of its own, a page pressed by a screen reader
+// (live_page_tap_by_reader).
 //
 // Included by linux_grab_page_test.c after its host stubs (it drives linux_views.c itself). Run in a child process so
 // nothing of WebKit's or GTK's is left to the deterministic tests after it. Where there is no libwebkitgtk-6.0.so.4
@@ -552,6 +553,160 @@ static int live_reload_past_cache(void) {
   return ok;
 }
 
+// ---- the address a browser is told at ----
+
+// A server of any page; /slow drawn while a picture of it (/held) never comes, /held and /held-page never answered,
+// /redir sent on to /two.
+typedef struct {
+  int fd;
+} LiveAddressServer;
+static gpointer live_address_serve(gpointer data) {
+  LiveAddressServer *s = data;
+  int held[32], n_held = 0;
+  for (int c; (c = accept(s->fd, NULL, NULL)) >= 0 || errno == EINTR || errno == ECONNABORTED;) {
+    if (c < 0) continue;
+    struct timeval wait = {1, 0};
+    setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
+    char req[4096];
+    ssize_t r = recv(c, req, sizeof req - 1, 0);
+    req[r > 0 ? r : 0] = 0;
+    if (g_str_has_prefix(req, "GET /held") && n_held < 32) {
+      held[n_held++] = c;
+      continue;
+    }
+    const char *said = g_str_has_prefix(req, "GET /redir ")
+                           ? "HTTP/1.1 302 Found\r\nLocation: /two\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                       : g_str_has_prefix(req, "GET /slow ")
+                           ? "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                             "<!doctype html><title>slow</title><body>slow<img src='/held'></body>"
+                           : "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                             "<!doctype html><title>ok</title><body>ok</body>";
+    if (r > 0) (void)!send(c, said, strlen(said), MSG_NOSIGNAL);
+    close(c);
+  }
+  for (int i = 0; i < n_held; i++) close(held[i]);
+  return NULL;
+}
+
+// Browser `vid`'s state, a frame's read of it, the field `key` (a string) of it; the caller's.
+static char *live_state_of(int32_t vid, const char *key) {
+  moonbit_string_t st = mb_host_view_site_state(vid);
+  char *json = g_utf16_to_utf8((const gunichar2 *)st, Moonbit_array_length(st), NULL, NULL, NULL);
+  char *from = g_strdup_printf("\"%s\":\"", key), *at = json ? strstr(json, from) : NULL, *out = NULL;
+  if (at) {
+    at += strlen(from);
+    out = g_strndup(at, strcspn(at, "\""));
+  }
+  g_free(from);
+  g_free(json);
+  g_free((uint32_t *)st - 2);
+  return out ? out : g_strdup("");
+}
+
+// Browser `vid` told at `want` within 10 s, its state read all along as frames read it, and until then nowhere but at
+// `before`; or, `ms` given, at `want` at every read for that long.
+static int live_address(int32_t vid, const char *step, const char *before, const char *want, int ms) {
+  gint64 t0 = g_get_monotonic_time(), all = ms ? ms * (gint64)1000 : 10 * (gint64)G_USEC_PER_SEC;
+  char *at = NULL;
+  int ok = ms != 0;
+  while (g_get_monotonic_time() - t0 < all) {
+    while (g_main_context_iteration(NULL, FALSE)) {
+      // (read between any two events too: an address told for one of them alone is told)
+      g_free(at);
+      at = live_state_of(vid, "path");
+      if (strcmp(at, want) && strcmp(at, before)) break;
+    }
+    g_free(at);
+    at = live_state_of(vid, "path");
+    int there = !strcmp(at, want);
+    if (ms ? !there : there || strcmp(at, before)) {
+      ok = !ms && there;
+      break;
+    }
+    g_usleep(3000);
+  }
+  printf("live browser address: %s: told %s%s\n", step, at ? at : "(none)", ok ? "" : ": FAIL");
+  if (!ok) printf("live browser address: %s: wanted %s after %s\n", step, want, before);
+  g_free(at);
+  return ok;
+}
+
+// The address a browser is told at (`page_at`) is that of the document on screen, whatever its load or another
+// navigation is at, and what failed is told with its own address beside it (`page_error_url`).
+static int live_browser_address(void) {
+  LiveAddressServer s = {.fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)};
+  int shut = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)}, b = a;
+  socklen_t al = sizeof a, bl = sizeof b;
+  // (`shut`: a port taken and not listened on: refused at once)
+  if (s.fd < 0 || bind(s.fd, (struct sockaddr *)&a, sizeof a) || listen(s.fd, 16) ||
+      getsockname(s.fd, (struct sockaddr *)&a, &al) || shut < 0 || bind(shut, (struct sockaddr *)&b, sizeof b) ||
+      getsockname(shut, (struct sockaddr *)&b, &bl)) {
+    printf("live browser address: FAIL (no loopback server: %s)\n", strerror(errno));
+    return 0;
+  }
+  GThread *thread = g_thread_new("live-address", live_address_serve, &s);
+#define AT(path) g_intern_string(g_strdup_printf("http://127.0.0.1:%d" path, ntohs(a.sin_port)))
+  const char *down = g_intern_string(g_strdup_printf("http://127.0.0.1:%d/down", ntohs(b.sin_port)));
+  void *raw = NULL;
+  int32_t vid = mb_host_view_open(5, make_u16_str(AT("/one"), &raw));
+  g_free(raw);
+  View *v = vid > 0 ? find(vid) : NULL;
+  int ok = v != NULL;
+  if (v) mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+#define LOAD(url) (mb_host_view_site_load(vid, make_u16_str(url, &raw)), g_free(raw))
+#define JS(code) wk.webkit_web_view_evaluate_javascript(v->web, code, -1, NULL, NULL, NULL, NULL, NULL)
+#define STEP(...) (ok = ok && live_address(vid, __VA_ARGS__))
+  STEP("first page", "", AT("/one"), 0);
+  if (ok) JS("history.pushState({},'','/pushed')");
+  STEP("its own change", AT("/one"), AT("/pushed"), 0);
+  // (committed and drawn, still loading: its address at once; its own change too; then its load stopped)
+  if (ok) LOAD(AT("/slow"));
+  STEP("a slow page", AT("/pushed"), AT("/slow"), 0);
+  ok = ok && wk.webkit_web_view_is_loading(v->web);
+  if (ok) JS("history.replaceState({},'','/slow-2')");
+  STEP("its change, loading still", AT("/slow"), AT("/slow-2"), 0);
+  ok = ok && wk.webkit_web_view_is_loading(v->web);
+  // (away to one that never answers, by the page's script and by the app: never told; stopped: still there)
+  if (ok) JS("location.href='/held-page'");
+  STEP("the page going to one never answered", "", AT("/slow-2"), 400);
+  if (ok) mb_host_view_control(vid, 12, 0);
+  STEP("stopped", "", AT("/slow-2"), 200);
+  if (ok) LOAD(AT("/held-page"));
+  STEP("the app going there", "", AT("/slow-2"), 400);
+  if (ok) mb_host_view_control(vid, 12, 0);
+  STEP("stopped again", "", AT("/slow-2"), 200);
+  if (ok) LOAD(AT("/redir"));
+  STEP("a redirect, where it ends alone", AT("/slow-2"), AT("/two"), 0);
+  // (one that fails: the page stays, the address that failed told with its error, both gone with the next)
+  if (ok) LOAD(down);
+  for (gint64 t0 = g_get_monotonic_time(); ok && !v->error && g_get_monotonic_time() - t0 < 10 * (gint64)G_USEC_PER_SEC;)
+    ok = live_address(vid, "a refused connection", "", AT("/two"), 20);
+  STEP("it failed", "", AT("/two"), 300);
+  char *failed = ok ? live_state_of(vid, "error_url") : NULL;
+  if (ok) printf("live browser address: failed: %s of %s\n", v->error ? v->error : "(nothing)", failed);
+  ok = ok && v->error && !strcmp(failed, down);
+  g_free(failed);
+  if (ok) JS("history.pushState({},'','/three')");
+  STEP("the page's change after it", AT("/two"), AT("/three"), 0);
+  if (ok) mb_host_view_control(vid, 5, 0);
+  STEP("back", AT("/three"), AT("/two"), 0);
+  failed = ok ? live_state_of(vid, "error_url") : NULL;
+  ok = ok && !v->error && !*failed;
+  g_free(failed);
+#undef STEP
+#undef JS
+#undef LOAD
+#undef AT
+  if (v) mb_host_view_close(vid);
+  shutdown(s.fd, SHUT_RDWR);
+  g_thread_join(thread);
+  close(s.fd);
+  close(shut);
+  printf("live browser address: %s\n", ok ? "ok" : "FAIL");
+  return ok;
+}
+
 // What the page of live_page_tap (media_tap_page.h) last said of itself, waited for till it has `all` of it, 15 s at most.
 static int live_tap_until(View *v, int n, int all) {
   for (gint64 t0 = g_get_monotonic_time(); (n & all) != all && g_get_monotonic_time() - t0 < 15 * (gint64)G_USEC_PER_SEC;) {
@@ -848,6 +1003,7 @@ static int live_probe_run(void) {
   }
   if (!live_page_sound(win)) ok = 0;
   if (!live_reload_past_cache()) ok = 0;
+  if (!live_browser_address()) ok = 0;
   if (!live_page_tap()) ok = 0;
   live_under = NULL;
   gtk_window_destroy(GTK_WINDOW(win));

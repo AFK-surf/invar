@@ -90,7 +90,9 @@ if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/SitePolicy.java \
     android/url/SitePolicyTest.java \
     android/app/src/main/java/dev/invar/PageError.java \
-    android/url/PageErrorTest.java
+    android/url/PageErrorTest.java \
+    android/app/src/main/java/dev/invar/PageLoad.java \
+    android/url/PageLoadTest.java
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.CameraLumaTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.DisplayDensityTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.WindowCornersTest
@@ -98,6 +100,7 @@ if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.KeepStageTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.SitePolicyTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.PageErrorTest
+  "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.PageLoadTest
 fi
 
 if [ "$STATIC_ONLY" -eq 0 ] && [ "$CI_FAST" -eq 0 ]; then

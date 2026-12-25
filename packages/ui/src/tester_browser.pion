@@ -148,8 +148,9 @@ pub fn Tester::browser_user_agent_app(self : Tester, id : Int) -> String {
 }
 
 ///|
-/// Browser view `id`'s page did not load (or its renderer/browser exited), its host says why and its classified kind.
-pub fn Tester::browser_fails(self : Tester, id : Int, error : String, kind? : hostapi::BrowserErrorKind) -> Unit {
+/// Browser view `id`'s page did not load (or its renderer/browser exited): its host says why, its classified kind and the
+/// address that is about (`url`; not given, the page's own).
+pub fn Tester::browser_fails(self : Tester, id : Int, error : String, kind? : hostapi::BrowserErrorKind, url? : String) -> Unit {
   let f = self.fake
   guard f.browsers.get(id) is Some(b) else { return }
   b.loading = false
@@ -159,6 +160,7 @@ pub fn Tester::browser_fails(self : Tester, id : Int, error : String, kind? : ho
     Some(k) => hostapi::browser_error_kind_wire(k)
     Option::None => if error == "" { "none" } else { "load_failed" }
   }
+  b.error_url = if error == "" { "" } else { url.unwrap_or(b.hist[b.at]) }
   f.wants = true
   g().wants_frame = true
 }

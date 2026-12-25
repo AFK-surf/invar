@@ -69,6 +69,11 @@ class H(http.server.BaseHTTPRequestHandler):
                     self.wfile.flush()
             except Exception:
                 LOG.write('slow: client went away\n')
+        elif u.path == '/held':
+            # (never answered, till the client goes away or half a minute is over)
+            time.sleep(30)
+        elif u.path == '/redir':
+            self.send(302, b'', extra=[('Location', q.get('to', '/clear'))])
         elif u.path == '/clear':
             self.send(200, b'<!doctype html><html style="background:transparent"><body style="background:transparent"></body></html>')
         elif u.path == '/tab':

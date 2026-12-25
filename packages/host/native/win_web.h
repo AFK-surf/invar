@@ -337,9 +337,13 @@ static const wchar_t *browser_error_kind_name(int kind) {
   }
 }
 
-static void set_browser_error(View *v, const std::wstring &msg, int kind) {
+// Why a browser's page is not there (empty: it is), its kind and the address that is about: `url`, or where none is given
+// the page it had, else the first it was to have.
+static void set_browser_error(View *v, const std::wstring &msg, int kind, const std::wstring &url = std::wstring()) {
   v->error = msg;
   v->error_kind = msg.empty() ? 0 : kind;
+  if (msg.empty()) v->error_url.clear();
+  else v->error_url = !url.empty() ? url : !v->committed_url.empty() ? v->committed_url : v->start;
 }
 
 // The address of the document on screen (page_at), the one place it is taken: `Source` at the moments it is that
@@ -785,7 +789,8 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
     }
     ok = rule == 'g';
     if (rule == 'l') leave_by(v, u.c_str(), gesture);
-    if (!ok && have_nav) v->nav_gestures.erase(nav);
+    if (have_nav) v->nav_urls[nav] = u;
+    if (!ok && have_nav) v->nav_gestures.erase(nav), v->nav_urls.erase(nav);
     if (!ok) vlog("view %d: browser navigation to a %s address stopped", v->vid, rule == 'f' ? "file" : "refused");
     else set_browser_error(v, L"", 0);
   } else if (v->kind == 3) {
@@ -880,7 +885,15 @@ static std::wstring web_error_words(COREWEBVIEW2_WEB_ERROR_STATUS st) {
 
 static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   UINT64 nav = 0;
-  if (SUCCEEDED(a->get_NavigationId(&nav))) v->nav_gestures.erase(nav);
+  std::wstring going;
+  if (SUCCEEDED(a->get_NavigationId(&nav))) {
+    v->nav_gestures.erase(nav);
+    auto it = v->nav_urls.find(nav);
+    if (it != v->nav_urls.end()) {
+      going = std::move(it->second);
+      v->nav_urls.erase(it);
+    }
+  }
   BOOL ok = FALSE;
   a->get_IsSuccess(&ok);
   COREWEBVIEW2_WEB_ERROR_STATUS st = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
@@ -889,6 +902,8 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   ComPtr<ICoreWebView2NavigationCompletedEventArgs2> a2;
   int code = 0;
   if (!ok && SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2)))) a2->get_HttpStatusCode(&code);
+  // (a redirect to an address that then failed has the redirect's own status: no page, the browser's error page shown)
+  if (code / 100 == 3 && v->content_error && nav == v->content_nav) code = 0;
   v->loading = false;
   v->progress = 1;
   page_undrawn(v);
@@ -931,7 +946,7 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   // a browser's: said (offline, a certificate refused, a host not found), the view kept for the next
   if (v->kind == 5) {
     v->icon.clear();
-    set_browser_error(v, web_error_words(st), 1);
+    set_browser_error(v, web_error_words(st), 1, going);
     vlog("view %d: browser page failed: %s (web error status %d, navigation %llu)", v->vid, utf8(v->error.c_str()).c_str(),
          (int)st, (unsigned long long)nav);
     tell(v, 1);
