@@ -295,7 +295,7 @@ def _macos_pkgs_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[s
             ready = position('wait "$CHILD"')
             if start < 0 or not lines[start].endswith(" &") or position("CHILD=$!") != start + 1 or ready <= start:
                 errors.append(f"ci.yml:{job_name} must prewarm Stage 1 with --no-run and wait for it")
-            slices = {"film": "--pkg film", "rest": '"${REST_ARGS[@]}"'}
+            slices = {"film": "--pkg film --pkg updater_cli", "rest": '"${REST_ARGS[@]}"'}
             launches = []
             for part, args in slices.items():
                 index = position(f"python3 scripts/invar test --no-run --jobs 1 {args} --json >")
@@ -328,6 +328,11 @@ def _macos_pkgs_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[s
                         if depth == 0:
                             fi_idx = idx
                             break
+            updater = position("timed_test updater python3 scripts/invar test --jobs 2 --pkg updater_cli --json >")
+            if (not 0 <= updater < if_idx or not lines[updater].endswith(" &")
+                    or lines[updater + 1:updater + 2] != ["UPDATER_PID=$!"]
+                    or position('wait "$UPDATER_PID" || RC=$?') <= fi_idx):
+                errors.append("ci.yml:macos-arm64 must launch updater_cli before the CAS branch and wait for it after")
             if if_idx < 0 or else_idx <= if_idx or fi_idx <= else_idx:
                 errors.append("ci.yml:macos-arm64 must branch on CAS_EXACT_HIT for exact vs partial/cold CAS")
             else:
@@ -371,7 +376,7 @@ def _macos_pkgs_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[s
                     errors.append("ci.yml:macos-arm64 cold-CAS branch must launch stage1, film and rest in parallel after stage1-build")
 
             verify = next((line for line in raw_lines if "ci-macos-pkgs.py --verify-json" in line), "")
-            for part in ("stage1", "film", "rest"):
+            for part in ("stage1", "film", "rest", "updater"):
                 if f'"$CI_JSON_DIR/ws_test_{part}.json"' not in verify:
                     errors.append(f"ci.yml:{job_name} must verify ws_test_{part}.json")
         for stage in ("stage1", "rest"):
@@ -929,6 +934,11 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
                 broken = ci_text[:start] + ci_text[start:].replace(f"--no-run --jobs {jobs}", f"--jobs {jobs}", 1)
                 cases.append((f"{job_name} --no-run --jobs {jobs} removed", {**workflows, "ci.yml": broken}))
         else:
+            updater = 'UPDATER_PID=$!\n'
+            broken = ci_text[:start] + ci_text[start:].replace(updater, updater + '            wait "$UPDATER_PID" || RC=$?\n', 1)
+            cases.append(("macOS updater_cli awaited before the other slices", {**workflows, "ci.yml": broken}))
+            broken = ci_text[:start] + ci_text[start:].replace('            wait "$UPDATER_PID" || RC=$?\n', "", 1)
+            cases.append(("macOS updater_cli result dropped", {**workflows, "ci.yml": broken}))
             film = "timed_test film python3 scripts/invar test --jobs 2 --pkg film"
             for branch, pos in (("exact", ci_text.find(film, start)), ("cold", ci_text.rfind(film, start))):
                 broken = ci_text[:pos] + ci_text[pos:].replace(film, film.replace("--jobs 2", "--jobs 1"), 1)
@@ -962,7 +972,7 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
     verify_lines = [l for l in ci_text.splitlines() if "scripts/ci-macos-pkgs.py --verify-json" in l and not l.lstrip().startswith("#")]
     linux_marker = "  linux-x86_64:\n"
     if len(verify_lines) == 1 and linux_marker in ci_text:
-        for part in ("stage1", "film", "rest"):
+        for part in ("stage1", "film", "rest", "updater"):
             missing = verify_lines[0].replace(f' "$CI_JSON_DIR/ws_test_{part}.json"', "")
             broken = ci_text.replace(verify_lines[0], missing, 1)
             cases.append((f"macOS {part} JSON unchecked", {**workflows, "ci.yml": broken}))
