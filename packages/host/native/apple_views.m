@@ -3601,3 +3601,4 @@ void mb_host_keep_end(int32_t kid) {
   // one whose bytes are still coming is called off; one being moved or asked about finishes on its own
   if (drop_now) keep_drop(k);
 }
+/* measured */
