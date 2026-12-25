@@ -1018,6 +1018,7 @@ static double now_ms(void) {
   X(scroll_density_3_6_1, 157) \
   X(vertex_attrib_budget, 80) \
   X(flat_either_vertex, 5) \
+  X(layer_glass, 20) \
   X(inst_ring, 9) \
   X(program_recovery, 5200) \
   X(frame_mail_quiet, 0) \
@@ -5481,9 +5482,11 @@ static void vertex_attrib_budget_test(GLuint fb) {
 // What the main vertex shader works out for an instance (adaptive glass's state, adaptive ink) reaches its pixels in
 // flat varyings: a triangle's last vertex's in GLES, its first one's on ANGLE over a Vulkan without
 // VK_EXT_provoking_vertex. So both say the same: a quad's vertices read back (transform feedback), its state's slot a
-// value no instance carries.
-static void flat_either_vertex_test(void) {
+// value no instance carries. (Drawn with `test_fb` bound: a draw without a whole framebuffer is refused, whatever of it is
+// kept.)
+static void flat_either_vertex_test(GLuint test_fb) {
   int f0 = failed;
+  epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
   enum { VARYINGS = 3, FLOATS = 6 * VARYINGS * 4 };
   static const char *const names[VARYINGS] = {"v_pad", "v_packed", "v_color"};
   static const struct {
@@ -5609,6 +5612,68 @@ static int inst_texel(GLuint tex, int x, int y, float out[4]) {
   glDeleteFramebuffers(1, &rfb);
   (void)epoxy_glGetError();
   return ok;
+}
+
+// Glass in a blur layer (kinds 14 and 15) reads past the layer's box what the layer holds there, nothing: the frame is
+// the same whatever an earlier frame's layer left in the target.
+static void layer_glass_test(void) {
+  int saved_fb_w = fb_w, saved_fb_h = fb_h;
+  double saved_cw = cur_w, saved_ch = cur_h, saved_sc = cur_scale;
+  GLuint saved_target = target_fb;
+  const double W = 120.0, H = 90.0;
+  GLuint tex, fb;
+  offscreen = 1;
+  fb_w = 240;
+  fb_h = 180;
+  cur_w = W;
+  cur_h = H;
+  cur_scale = 2.0;
+  glGenTextures(1, &tex);
+  glBindTexture(GL_TEXTURE_2D, tex);
+  glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+  glGenFramebuffers(1, &fb);
+  glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  target_fb = fb;
+  // a ground, and a layer to (80, 60) with glass to its foot and its right edge
+  float a[4 * MB_INST];
+  rect_at(a, 0, 0, W, H, 0, 0.9, 0.9, 0.9, 0, W, H);
+  rect_at(a + MB_INST, 20, 20, 60, 40, 14, 0, 0, 0, 0, W, H);
+  rect_at(a + 2 * MB_INST, 30, 25, 50, 35, 5, 1, 1, 1, -1, W, H);
+  rect_at(a + 3 * MB_INST, 20, 20, 60, 40, 15, 0, 0, 0, 0, W, H);
+  a[MB_INST + 6] = a[3 * MB_INST + 6] = 1.0f;
+  a[2 * MB_INST + 6] = 1.0f, a[2 * MB_INST + 7] = 8.0f, a[2 * MB_INST + 11] = 0.3f, a[2 * MB_INST + 15] = 1.0f;
+  // the frame before it: a layer over the whole window, red all over
+  float red[4 * MB_INST];
+  memcpy(red, a, sizeof red);
+  rect_at(red + MB_INST, 0, 0, W, H, 14, 0, 0, 0, 0, W, H);
+  rect_at(red + 2 * MB_INST, 0, 0, W, H, 0, 1, 0, 0, 0, W, H);
+  rect_at(red + 3 * MB_INST, 0, 0, W, H, 15, 0, 0, 0, 0, W, H);
+  red[MB_INST + 6] = red[3 * MB_INST + 6] = 1.0f;
+  glass_forget();
+  canvas_lost();
+  gl_present(a, 4, 1.0, 1.0, 1.0);
+  unsigned char *first = pixels_of_fb(fb);
+  gl_present(red, 4, 1.0, 1.0, 1.0);
+  glass_forget();
+  gl_present(a, 4, 1.0, 1.0, 1.0);
+  unsigned char *after = pixels_of_fb(fb);
+  int diff = max_pixel_diff(first, after, (size_t)fb_w * fb_h * 4);
+  printf("gles_render: layer_glass max_diff=%d\n", diff);
+  CHECK(diff == 0);
+  CHECK(glGetError() == GL_NO_ERROR);
+  free(first);
+  free(after);
+  glass_forget();
+  canvas_lost();
+  glDeleteFramebuffers(1, &fb);
+  glDeleteTextures(1, &tex);
+  fb_w = saved_fb_w;
+  fb_h = saved_fb_h;
+  cur_w = saved_cw;
+  cur_h = saved_ch;
+  cur_scale = saved_sc;
+  target_fb = saved_target;
 }
 
 static int test_gs_cur(void) { return gs.cur; }
@@ -11508,6 +11573,30 @@ int main(int argc, char **argv) {
     gl_set_fixed_dt(0.0);
     CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
     if (failed == f0) printf("gles_render: lens_cull_keeps_adaptive_ink ok\n");
+    // (a part over the lens's lowest row of pixels alone, where it shows what its child draws further in)
+    f0 = failed;
+    n = 0;
+    rect_at(sc + n++ * MB_INST, 0, 0, 150, 300, 0, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+    rect_at(sc + n * MB_INST, 40, 70, 60, 40, 8, 1.0, 1.0, 1.0, 0, 150.0, 300.0);
+    sc[n * MB_INST + 11] = 1.0;
+    sc[n * MB_INST + 12] = 1.0;
+    sc[n * MB_INST + 13] = 8.0;
+    sc[n * MB_INST + 14] = 6.0;
+    sc[n * MB_INST + 15] = 1.0;
+    n++;
+    rect_at(sc + n++ * MB_INST, 45, 85, 50, 20, 0, 0.8, 0.1, 0.1, 0, 150.0, 300.0);
+    rect_at(sc + n++ * MB_INST, 40, 111, 60, 20, 0, 0.1, 0.1, 0.8, 0, 150.0, 300.0);
+    gl_present(sc, n, 1.0, 1.0, 1.0);
+    same = 1;
+    for (int k = 0; k < 2; k++) {
+      sc[(n - 1) * MB_INST + 9] = (float)(0.3 + 0.3 * k);
+      gl_dirty_add(40, 110, 60, 21);
+      gl_present(sc, n, 1.0, 1.0, 1.0);
+      CHECK(canvas_ok == 1);
+      same &= surface_as_fresh(test_fb);
+    }
+    CHECK(same);
+    if (failed == f0) printf("gles_render: lens_cull_by_its_box ok\n");
   }
 
   // chat_scroll_profile: a phone's chat (351 x 805 pt @3x, 1053 x 2415 px; @1x in CI) scrolled whole frame after
@@ -15197,7 +15286,8 @@ int main(int argc, char **argv) {
   SEG(scroll_density_3_1) scroll_density_test(3, 1);
   SEG(scroll_density_3_6_1) scroll_density_test(3.6, 1);
   SEG(vertex_attrib_budget) vertex_attrib_budget_test(test_fb);
-  SEG(flat_either_vertex) flat_either_vertex_test();
+  SEG(flat_either_vertex) flat_either_vertex_test(test_fb);
+  SEG(layer_glass) layer_glass_test();
   SEG(inst_ring) inst_ring_test(test_fb);
   glass_free();
   glDeleteFramebuffers(1, &test_fb);

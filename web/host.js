@@ -20260,8 +20260,8 @@ void main() {
     } catch (e) {
       ok = false;
     } finally {
-      // (back as every other upload takes it: left on, it premultiplies the shapes' pieces too, segsUpload's floats
-      // each times its four's last, and every icon after the first glyph drawn came out torn)
+      // (back as every other upload takes it: left on, it premultiplies the instances' floats too, each
+      // times its four's last)
       if (premul) g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       if (needSrgbUnpack) {
         try { g.unpackColorSpace = prevUnpackCs; } catch {}

@@ -167,6 +167,27 @@ static inline int mb_glass_binding_boundary(int kind) {
   return kind == 8 || kind == 14 || kind == 15;
 }
 
+// Which copy each glass under a capture is drawn with, for a kept blur to be shown again only over the same: glass draws
+// with the copy taken for its capture's glass before it, till another capture's or a boundary (`bound` 0 then) comes
+// between, and with one taken anew after that, so the same instances look otherwise with other glass between them.
+// `said`: of each glass taken into what is under the capture, in order, how many of the instances taken came after its
+// copy was (0: its own).
+typedef struct {
+  float bound;
+  int32_t at;
+  uint64_t said;
+} MBGlassCopies;
+// At the first instance of each run of one id (slot 20), taken or not, `n` instances taken before it.
+static inline void mb_glass_copy_met(MBGlassCopies *c, float id, int32_t n) {
+  if (id < 0.0f && c->bound != id) c->bound = id, c->at = n;
+}
+// At each instance taken.
+static inline void mb_glass_copy_taken(MBGlassCopies *c, float id, int32_t n) {
+  if (!(id < 0.0f)) return;
+  mb_glass_copy_met(c, id, n);
+  c->said = c->said * 1099511628211ull + (uint64_t)(n - c->at) + 1;
+}
+
 // With bounds, measure the actual grab in points. Without bounds, reserve an exact cache hit through the last part.
 typedef int (*MBGlassDamageProbe)(const float *, int32_t, int32_t, int32_t, int32_t, const double *, double *);
 
