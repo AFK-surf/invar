@@ -8030,6 +8030,32 @@ static int primary_child(NSString *phase, NSString *tag) {
   return failed;
 }
 
+// The save on its way (mac_primary_schedule_save's timer) waited for until the timer itself has gone off, however late a
+// loaded runner is. NO when none is on its way: what was to start one never did, or something took it back.
+static BOOL primary_save_ran(void) {
+  NSTimer *timer = primary_save_timer;
+  return timer && wait_until(^BOOL { return !timer.valid; }, MB_TEST_WAIT_MOST, "the window's place to be saved", nil);
+}
+// What decides a save, said beside a red one.
+static void say_primary_state(int line, NSWindow *w) {
+  NSScreen *live = w.screen ?: NSScreen.screens.firstObject;
+  fprintf(stderr, "mac_tray_panel_test:%d: timer %d, frame %s, kept %d at %s, awaiting %d for %.2f s, moved %d, screen known %d "
+                  "live %d work (%g %g %g %g), now %s\n",
+          line, primary_save_timer != nil, NSStringFromRect(w.frame).UTF8String, primary_preserve_unmoved,
+          NSStringFromRect(primary_fallback_frame).UTF8String, primary_awaiting_relocation,
+          primary_reloc_deadline > 0 ? primary_reloc_deadline - CACurrentMediaTime() : 0.0, primary_local_moved,
+          primary_last_screen_valid, primary_last_screen_from_live, primary_last_screen_work.x, primary_last_screen_work.y,
+          primary_last_screen_work.w, primary_last_screen_work.h, NSStringFromRect(live.visibleFrame).UTF8String);
+}
+#define CHECK_SAVED(w, was)                                                            \
+  do {                                                                                 \
+    BOOL _ran = primary_save_ran();                                                    \
+    BOOL _saved = [test_primary_state_n(ud, stateKey) hasPrefix:(was)];                \
+    if (!_ran || !_saved) say_primary_state(__LINE__, (w));                            \
+    CHECK(_ran);                                                                       \
+    CHECK(_saved);                                                                     \
+  } while (0)
+
 static void test_primary_window_placement(void) {
   BOOL saved_in_bundle = fake_in_bundle;
   int saved_embed = embed_mode;
@@ -8159,8 +8185,7 @@ static void test_primary_window_placement(void) {
   w.mockScreenFrame = NSMakeRect(-1312, 232, 1312, 848);
   mac_primary_schedule_save(s0);
   CHECK([ud objectForKey:stateKey] == nil && [ud stringForKey:normalKey] == nil);
-  pump_until(^BOOL { return test_primary_state_n(ud, stateKey) != nil; }, 1.0);
-  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"-1200 300 900 650 "]);
+  CHECK_SAVED(w, @"-1200 300 900 650 ");
   CHECK(test_primary_state_no_z(ud, stateKey));
   CHECK([[ud stringForKey:normalKey] hasPrefix:@"-1200 300 900 650 "]);
 
@@ -8263,16 +8288,32 @@ static void test_primary_window_placement(void) {
   CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
   [w setFrame:NSMakeRect(300, 150, 850, 680) display:NO];
   [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidMoveNotification object:w];
-  pump_until(^BOOL { return [test_primary_state_n(ud, stateKey) hasPrefix:@"300 150 850 680 "]; }, 1.0);
-  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"300 150 850 680 "]);
+  CHECK_SAVED(w, @"300 150 850 680 ");
   [w setFrame:NSMakeRect(300, 150, 910, 710) display:NO];
   [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResizeNotification object:w];
-  pump_until(^BOOL { return [test_primary_state_n(ud, stateKey) hasPrefix:@"300 150 910 710 "]; }, 1.0);
-  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"300 150 910 710 "]);
+  CHECK_SAVED(w, @"300 150 910 710 ");
   [w setFrame:NSMakeRect(320, 160, 930, 720) display:NO];
   [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidEndLiveResizeNotification object:w];
-  pump_until(^BOOL { return [test_primary_state_n(ud, stateKey) hasPrefix:@"320 160 930 720 "]; }, 1.0);
-  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"320 160 930 720 "]);
+  CHECK_SAVED(w, @"320 160 930 720 ");
+  // The Dock takes a point of the work area (an app opened) while a resize waits to be saved: told of by the save's own
+  // look at the screens first, then by the system first. The window had no cause to be moved: the resize is saved.
+  Method visible = class_getInstanceMethod(NSScreen.class, @selector(visibleFrame));
+  IMP visibleWas = method_getImplementation(visible);
+  __block double dock = 0.0;
+  method_setImplementation(visible, imp_implementationWithBlock(^NSRect(NSScreen *scr) {
+    NSRect r = ((NSRect(*)(id, SEL))visibleWas)(scr, @selector(visibleFrame));
+    return NSMakeRect(NSMinX(r), NSMinY(r) + dock, NSWidth(r), NSHeight(r) - dock);
+  }));
+  [w setFrame:NSMakeRect(320, 160, 940, 730) display:NO];
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResizeNotification object:w];
+  dock = 1.0;
+  CHECK_SAVED(w, @"320 160 940 730 ");
+  [w setFrame:NSMakeRect(320, 160, 950, 740) display:NO];
+  [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidResizeNotification object:w];
+  dock = 2.0;
+  mac_primary_handle_screen_parameters_changed(s0);
+  CHECK_SAVED(w, @"320 160 950 740 ");
+  method_setImplementation(visible, visibleWas);
   for (id obs in s0.observers) [[NSNotificationCenter defaultCenter] removeObserver:obs];
   [s0.observers removeAllObjects];
 
@@ -8546,7 +8587,7 @@ static void test_primary_window_placement(void) {
   w.mockZoomed = YES;
   [w setFrame:NSMakeRect(-2392, -247, 1080, 1895) display:NO];
   mac_primary_schedule_save(s0);
-  pump_until(^BOOL { return test_primary_state_z(ud, stateKey) != nil; }, 1.0);
+  CHECK(primary_save_ran());
   CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
   CHECK([test_primary_state_z(ud, stateKey) hasPrefix:@"-2392 -247 1080 1895 "]);
 
@@ -9056,8 +9097,22 @@ static void test_primary_window_placement(void) {
   MbPlaceRect withExtraW[4] = {works[0], works[1], works[2], {1920, 0, 1440, 875}};
   mac_primary_handle_screen_parameters_changed_with_screens(s0, withExtraB, withExtraW, 4);
   CHECK(primary_save_timer != nil && primary_preserve_unmoved == NO && primary_awaiting_relocation == NO);
-  pump_until(^BOOL { return [test_primary_state_n(ud, stateKey) hasPrefix:@"-2180 -90 810 1480 "]; }, 1.0);
-  CHECK([test_primary_state_n(ud, stateKey) hasPrefix:@"-2180 -90 810 1480 "]);
+  CHECK_SAVED(w, @"-2180 -90 810 1480 ");
+
+  // (v2) The work area alone shrinks over the saved frame: AppKit moves the window up before it says so, and where it
+  // put it is not saved for the person's.
+  [ud setObject:tallSaved forKey:normalKey];
+  [ud setObject:@{ @"n" : tallSaved } forKey:stateKey];
+  mac_primary_reset_state(normalKey, stateKey);
+  CHECK(mac_primary_restore_window_with_screens(s0, bounds, works, 3, bounds[0], works[0], 0, 0, normalKey,
+                                                stateKey) == 1);
+  MbPlaceRect dockW[3] = {works[0], works[1], {-2392, -50, 1080, 1698}};
+  [w setFrame:NSMakeRect(-2200, -50, 800, 1500) display:NO];
+  mac_primary_schedule_save(s0);
+  mac_primary_handle_screen_parameters_changed_with_screens(s0, bounds, dockW, 3);
+  CHECK(primary_save_timer == nil && primary_preserve_unmoved == YES);
+  mac_primary_flush(s0);
+  CHECK([test_primary_state_n(ud, stateKey) isEqualToString:tallSaved]);
 
   // (w) R1 #4: cross-screen Zoom when main screen A disconnects causing screen B origin shift (both orders).
   // Place N on the right half of A (1360..1860) so shifted B (0..1440) has center outside and overlap 80 < 120.
