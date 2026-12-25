@@ -48,13 +48,28 @@ build_one() {
     return 0
   fi
   rm -f "$stamp" 7<&- 8<&-
-  local NATIVE_SLOT_START=$SECONDS rc=0
-  native_with_slot 7 "$@" || rc=$?
-  # (after the slot: the dependency pass only preprocesses, and in the slot it doubled a cold build's time.
-  # INVAR_NATIVE_RECORD=0: a build whose stamps nobody keeps, a pull request's, skips it)
-  if [ "$rc" -eq 0 ] && [ "$INCREMENTAL" = "1" ] && [ "${INVAR_NATIVE_RECORD:-1}" = "1" ]; then
-    python3 7<&- 8<&- "$NATIVE_FINGERPRINT" record "$stamp" "$COMPILER_ID" "$@"
+  local NATIVE_SLOT_START=$SECONDS rc=0 keep=0 a sources=0 deps=()
+  # INVAR_NATIVE_RECORD=0: a build whose stamps nobody keeps, a pull request's, records nothing
+  if [ "$INCREMENTAL" = "1" ] && [ "${INVAR_NATIVE_RECORD:-1}" = "1" ]; then
+    keep=1
+    # A compile of one source also lists what it reads (-MD). Of several, each list would overwrite the last, and a
+    # syntax check writes none: `record` then asks the compiler again.
+    for a in "$@"; do
+      case "$a" in
+        -fsyntax-only) sources=9 ;;
+        -*) ;;
+        *.c|*.cc|*.cpp|*.cxx|*.m|*.mm) sources=$((sources + 1)) ;;
+      esac
+    done
+    if [ "$sources" -eq 1 ]; then deps=(-MD -MF "$stamp.d"); fi
   fi
+  rm -f "$stamp.d" 7<&- 8<&-
+  native_with_slot 7 "$@" ${deps[@]+"${deps[@]}"} || rc=$?
+  # (after the slot: a dependency pass only preprocesses, and in the slot it doubled a cold build's time)
+  if [ "$rc" -eq 0 ] && [ "$keep" = 1 ]; then
+    NATIVE_DEPS="$stamp.d" python3 7<&- 8<&- "$NATIVE_FINGERPRINT" record "$stamp" "$COMPILER_ID" "$@"
+  fi
+  rm -f "$stamp.d" 7<&- 8<&-
   if [ "$rc" -ne 0 ]; then
     echo "  FAILED  $name (rc=$rc)"
     return "$rc"
