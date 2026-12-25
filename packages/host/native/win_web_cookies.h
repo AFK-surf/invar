@@ -338,27 +338,12 @@ static std::string win_cookie_build_for_url_empty(int32_t req_id) {
          ",\"ok\":true,\"error\":\"\",\"cookies\":[]}}";
 }
 
-struct WinCookieObserved {
-  std::string name_utf8, domain_utf8, path_utf8;
-  std::wstring slot_key;
-  std::wstring value;  // populated ONLY when value_keys != NULL for internal post-write readback
-  bool secure = false;
-  bool http_only = false;
-  bool is_session = true;
-  double expires = 0.0;
-  int same_site = 2;  // 0: unsaid (known once DevTools is asked: win_cookie_tell_unsaid), 1: none, 2: lax, 3: strict
-};
+typedef MbWinCookieObserved WinCookieObserved;
 
-// Fail-closed enumeration of an ICoreWebView2CookieList:
-// - When `value_keys == NULL` (browser_get_cookies & skip_existing pre-check):
-//   enumerates ALL cookies, NEVER calls get_Value(), and fails closed if any metadata getter fails.
-// - When `value_keys != NULL` (internal post-write readback verification):
-//   reads (name, domain, path) for each entry to compute slot_key, and ONLY reads attributes +
-//   get_Value() for keys in `*value_keys` (limiting secret read surface and preventing unrelated
-//   cookies' getter failures from aborting this batch).
+// Fail-closed enumeration of an ICoreWebView2CookieList: every cookie of it, or none where any's metadata cannot be
+// read. Its value asked only `with_values`. `only`: those of these names, domains and paths, nothing read of any other.
 static bool win_cookie_read_list(ICoreWebView2CookieList *list, std::vector<WinCookieObserved> &out,
-                                 const std::set<std::wstring> *value_keys, std::string &err_out,
-                                 bool include_all_values = false) {
+                                 std::string &err_out, bool with_values, const std::set<std::wstring> *only = NULL) {
   out.clear();
   if (!list) {
     err_out = "GetCookies returned null list";
@@ -369,7 +354,7 @@ static bool win_cookie_read_list(ICoreWebView2CookieList *list, std::vector<WinC
     err_out = "GetCookies count failed";
     return false;
   }
-  out.reserve(value_keys ? value_keys->size() : (size_t)count);
+  out.reserve((size_t)count);
   for (UINT32 i = 0; i < count; i++) {
     ComPtr<ICoreWebView2Cookie> ck;
     if (FAILED(list->GetValueAtIndex(i, &ck)) || !ck) {
@@ -390,7 +375,7 @@ static bool win_cookie_read_list(ICoreWebView2CookieList *list, std::vector<WinC
       return false;
     }
     std::wstring slot_key = mb_win_cookie_slot_key(wd ? wd : L"", (wp && *wp) ? wp : L"/", wn ? wn : L"");
-    if (value_keys && !value_keys->count(slot_key)) {
+    if (only && !only->count(slot_key)) {
       CoTaskMemFree(wn);
       CoTaskMemFree(wd);
       CoTaskMemFree(wp);
@@ -405,7 +390,7 @@ static bool win_cookie_read_list(ICoreWebView2CookieList *list, std::vector<WinC
     HRESULT h6 = ck->get_IsSession(&sess);
     HRESULT h7 = ck->get_Expires(&exp);
     HRESULT h8 = ck->get_SameSite(&ss);
-    HRESULT h9 = (value_keys || include_all_values) ? ck->get_Value(&wv) : S_OK;
+    HRESULT h9 = with_values ? ck->get_Value(&wv) : S_OK;
     bool ok = SUCCEEDED(h4) && SUCCEEDED(h5) && SUCCEEDED(h6) && SUCCEEDED(h7) && SUCCEEDED(h8) && SUCCEEDED(h9);
     if (!ok) {
       CoTaskMemFree(wn);
@@ -421,7 +406,7 @@ static bool win_cookie_read_list(ICoreWebView2CookieList *list, std::vector<WinC
     rec.domain_utf8 = wd ? utf8(wd, -1) : "";
     rec.path_utf8 = (wp && *wp) ? utf8(wp, -1) : "/";
     rec.slot_key = std::move(slot_key);
-    if (value_keys || include_all_values) rec.value = wv ? std::wstring(wv) : std::wstring();
+    if (with_values) rec.value = wv ? std::wstring(wv) : std::wstring();
     CoTaskMemFree(wn);
     CoTaskMemFree(wd);
     CoTaskMemFree(wp);
@@ -478,7 +463,7 @@ struct WinCookieSetItem {
   std::string name_utf8, domain_utf8, path_utf8;
   std::wstring slot_key;
   MbWinCookie cookie;
-  int status = 0;  // 0: pending/written, 1: skipped, 2: failed
+  int status = 0;  // 0: pending/written, 1: skipped, 2: failed; of a deletion: 0 not found, 1 deleted, 2 there still
   std::string error;
 };
 
@@ -490,6 +475,7 @@ struct WinCookieJob {
   int32_t req_id = 0;
   bool is_set = false;
   bool is_for_url = false;
+  bool is_delete = false;
   std::string url;
   std::string partition;
   std::string qkey;
@@ -718,6 +704,34 @@ static std::string win_cookie_build_set_json(const WinCookieJob &job, bool ok, c
   return o;
 }
 
+static void win_cookie_append_partition(std::string &o, const std::string &site, bool cross) {
+  o += ",\"partitionKey\":{\"site\":";
+  mb_win_json_append_quoted(o, site);
+  o += std::string(",\"cross\":") + (cross ? "true}" : "false}");
+}
+
+static std::string win_cookie_build_delete_json(const WinCookieJob &job, bool ok, const std::string &err) {
+  std::string o = "{\"browser_cookies_delete\":{\"id\":" + std::to_string(job.req_id) + ",\"ok\":" +
+                  (ok ? "true" : "false") + ",\"error\":";
+  mb_win_json_append_quoted(o, err);
+  o += ",\"items\":[";
+  for (size_t i = 0; ok && i < job.items.size(); i++) {
+    const auto &it = job.items[i];
+    o += std::string(i ? "," : "") + "{\"i\":" + std::to_string(i) + ",\"name\":";
+    mb_win_json_append_quoted(o, it.name_utf8);
+    o += ",\"domain\":";
+    mb_win_json_append_quoted(o, it.domain_utf8);
+    o += ",\"path\":";
+    mb_win_json_append_quoted(o, it.path_utf8);
+    if (it.cookie.parted) win_cookie_append_partition(o, it.cookie.part_site, it.cookie.part_cross);
+    o += std::string(",\"status\":\"") + (it.status == 0 ? "not_found" : it.status == 1 ? "deleted" : "still_there") +
+         "\",\"error\":";
+    mb_win_json_append_quoted(o, it.error);
+    o.push_back('}');
+  }
+  return o + "]}}";
+}
+
 struct WinCookieDeferredClose {
   ComPtr<ICoreWebView2Controller> ctrl;
   HWND hwnd = NULL;
@@ -843,6 +857,7 @@ static void win_cookie_finish_msg(const std::shared_ptr<WinCookieJob> &job, cons
 }
 
 static std::string win_cookie_build_empty_msg(const WinCookieJob &job) {
+  if (job.is_delete) return win_cookie_build_delete_json(job, true, "");
   return job.is_for_url ? win_cookie_build_for_url_empty(job.req_id) : win_cookie_build_get_empty(job.req_id);
 }
 
@@ -851,6 +866,7 @@ static void win_cookie_finish_err(const std::shared_ptr<WinCookieJob> &job, cons
   if (job->lost && !job->is_dropped())
     err = "the partition's browser process ended, and another could not be asked: " + (why.empty() ? "no answer" : why);
   std::string msg = job->is_set       ? win_cookie_build_set_json(*job, false, err)
+                    : job->is_delete  ? win_cookie_build_delete_json(*job, false, err)
                     : job->is_for_url ? win_cookie_build_for_url_err(job->req_id, err)
                                       : win_cookie_build_get_err(job->req_id, err);
   win_cookie_finish_msg(job, msg);
@@ -915,83 +931,229 @@ static bool win_cookie_past(const std::shared_ptr<WinCookieJob> &job, unsigned r
   return job->finished || job->run != run;
 }
 
+// The cookies the store has (`url` empty), or has for an address: told by the cookie manager, then by DevTools for what
+// that has no word for (mb_win_cookie_as_told). `then` is told them, or why they could not be read; `told`: whether
+// DevTools answered, without which no partition key is known, nor an unsaid SameSite. DevTools' answer has the cookies'
+// values in it, all the store's: let go of here but for those told `with_values`, never logged.
+typedef std::function<void(std::vector<WinCookieObserved> &, bool told, const std::string &err)> WinCookiesRead;
+static void win_cookie_read(const std::shared_ptr<WinCookieJob> &job, ComPtr<ICoreWebView2CookieManager> cm,
+                            const std::string &url, bool with_values, WinCookiesRead then,
+                            std::shared_ptr<std::set<std::wstring>> only = NULL) {
+  unsigned run = job->run;
+  auto past = [job, run]() {
+    if (win_cookie_past(job, run)) return true;
+    if (!job->is_dropped()) return false;
+    win_cookie_finish_err(job, "partition dropped");
+    return true;
+  };
+  bool whole = url.empty();
+  HRESULT hr = cm->GetCookies(
+      uri_wide(url).c_str(),
+      Callback<ICoreWebView2GetCookiesCompletedHandler>(
+          [job, past, whole, with_values, then, only](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
+            if (past()) return S_OK;
+            auto recs = std::make_shared<std::vector<WinCookieObserved>>();
+            std::string err;
+            if (FAILED(r) || !win_cookie_read_list(list, *recs, err, with_values, only.get())) {
+              recs->clear();
+              then(*recs, false, err.empty() ? "GetCookies failed" : err);
+              return S_OK;
+            }
+            if (!job->devtools) {
+              then(*recs, false, "");
+              return S_OK;
+            }
+            WinDevTools ask = job->devtools;  // (answered at once where refused: the job, and its own, ended in it)
+            ask(L"Network.getAllCookies", "{}", [past, recs, whole, with_values, then, only](HRESULT r, const std::string &said) {
+              if (past()) return;
+              jv root;
+              const char *p = said.c_str();
+              bool read = jparse(&p, &root, 0) && SUCCEEDED(r);
+              const jv *list = read ? jget(&root, "cookies") : NULL;
+              read = list && list->kind == 'a';
+              if (read) {
+                std::vector<WinCookieObserved> told;
+                told.reserve((size_t)list->n);
+                for (int i = 0; i < list->n; i++) {
+                  const jv *c = &list->at[i], *key = jget(c, "partitionKey"), *cross = key ? jget(key, "hasCrossSiteAncestor") : NULL;
+                  auto yes = [c](const char *k) {
+                    const jv *v = jget(c, k);
+                    return v && v->kind == 't';
+                  };
+                  const jv *ends = jget(c, "expires");
+                  std::string ss = jtext(c, "sameSite");
+                  WinCookieObserved o;
+                  o.name_utf8 = jtext(c, "name");
+                  o.domain_utf8 = jtext(c, "domain");
+                  o.path_utf8 = *jtext(c, "path") ? jtext(c, "path") : "/";
+                  o.slot_key = mb_win_cookie_slot_key(uri_wide(o.domain_utf8), uri_wide(o.path_utf8), uri_wide(o.name_utf8));
+                  if (only && !only->count(o.slot_key)) continue;
+                  if (with_values) o.value = uri_wide(jtext(c, "value"));
+                  o.secure = yes("secure");
+                  o.http_only = yes("httpOnly");
+                  o.is_session = yes("session");
+                  o.expires = !o.is_session && ends && ends->kind == 'n' ? strtod(ends->s, NULL) : 0.0;
+                  o.same_site = ss.empty() ? 0 : ss == "None" ? 1 : ss == "Strict" ? 3 : 2;
+                  // (an opaque one, of a page of no site, has no name to be told by: no cookie's key is asked by "")
+                  o.parted = (key && key->kind == 'o') || yes("partitionKeyOpaque");
+                  if (o.parted && key) o.part_site = jtext(key, "topLevelSite");
+                  o.part_cross = cross && cross->kind == 't';
+                  o.slot_key = mb_win_cookie_part_slot_key(o.slot_key, o.parted, o.part_site, o.part_cross);
+                  told.push_back(std::move(o));
+                }
+                *recs = mb_win_cookie_as_told(*recs, told, whole);
+              } else {
+                vlog("views: cookies not told by DevTools (0x%08lx)", (unsigned long)r);
+              }
+              jv_free(&root);
+              then(*recs, read, "");
+            });
+            return S_OK;
+          }).Get());
+  if (FAILED(hr)) {
+    std::vector<WinCookieObserved> none;
+    then(none, false, "GetCookies failed");
+  }
+}
+
 // A batch written: read back, each cookie held to the last of its writes, and told.
 static void win_cookie_read_back(const std::shared_ptr<WinCookieJob> &job, ComPtr<ICoreWebView2CookieManager> cm) {
   std::map<std::wstring, size_t> last_written_pos;
-  std::set<std::wstring> target_keys;
+  auto only = std::make_shared<std::set<std::wstring>>();
   for (size_t i = 0; i < job->items.size(); i++) {
-    if (job->items[i].status != 0) continue;
-    last_written_pos[job->items[i].slot_key] = i;
-    target_keys.insert(job->items[i].slot_key);
+    const auto &it = job->items[i];
+    if (it.status != 0) continue;
+    last_written_pos[it.slot_key] = i;
+    only->insert(mb_win_cookie_slot_key(it.cookie.domain, it.cookie.path, it.cookie.name));
   }
   if (last_written_pos.empty()) {
     win_cookie_finish_msg(job, win_cookie_build_set_json(*job, true, ""), true);
     return;
   }
-  unsigned run = job->run;
-  // Sequenced post-write GetCookies readback: reads ONLY this batch's target keys (never calling
-  // get_Value() on unrelated cookies) and verifies each key's final written state (matching Apple &
-  // Linux where same-batch duplicate keys apply in order and last write wins).
-  HRESULT hr = cm->GetCookies(
-      L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
-               [job, cm, run, last_written_pos = std::move(last_written_pos),
-                target_keys = std::move(target_keys)](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
-                 if (win_cookie_past(job, run)) return S_OK;
-                 if (job->is_dropped()) {
-                   win_cookie_finish_err(job, "partition dropped");
-                   return S_OK;
-                 }
-                 std::vector<WinCookieObserved> recs;
-                 std::string rerr;
-                 if (FAILED(r) || !win_cookie_read_list(list, recs, &target_keys, rerr)) {
-                   win_cookie_finish_err(job, rerr.empty() ? "cookie readback GetCookies failed" : rerr);
-                   return S_OK;
-                 }
-                 std::map<std::wstring, MbWinCookieReadback> obs;
-                 for (const auto &rec : recs) {
-                   MbWinCookieReadback rb;
-                   rb.slot_key = rec.slot_key;
-                   rb.value = rec.value;
-                   rb.secure = rec.secure;
-                   rb.http_only = rec.http_only;
-                   rb.is_session = rec.is_session;
-                   rb.expires = rec.expires;
-                   rb.same_site = rec.same_site;
-                   obs[rb.slot_key] = std::move(rb);
-                 }
-                 double now_sec = win_cookie_now_unix_sec();
-                 std::map<std::wstring, bool> final_ok;
-                 for (const auto &kv : last_written_pos) {
-                   auto &last_it = job->items[kv.second];
-                   std::string verr;
-                   bool ok = mb_win_cookie_matches_readback(last_it.cookie, obs, now_sec, verr);
-                   final_ok[kv.first] = ok;
-                   if (!ok) {
-                     last_it.status = 2;
-                     last_it.error = verr;
-                   }
-                 }
-                 // For earlier same-key items superseded by a later item in the same batch:
-                 // if the final item verified ok, the earlier write was legitimately superseded;
-                 // if the final item failed readback, verify the earlier item directly against obs.
-                 for (size_t i = 0; i < job->items.size(); i++) {
-                   auto &it = job->items[i];
-                   if (it.status != 0) continue;
-                   auto lit = last_written_pos.find(it.slot_key);
-                   if (lit == last_written_pos.end() || lit->second == i) continue;
-                   if (final_ok[it.slot_key]) continue;
-                   std::string verr;
-                   if (!mb_win_cookie_matches_readback(it.cookie, obs, now_sec, verr)) {
-                     it.status = 2;
-                     it.error = verr;
-                   }
-                 }
-                 win_cookie_finish_msg(job, win_cookie_build_set_json(*job, true, ""), true);
-                 return S_OK;
-               }).Get());
-  if (FAILED(hr)) {
-    win_cookie_finish_err(job, "cookie readback GetCookies failed");
+  // Sequenced post-write readback: verifies each key's final written state (matching Apple & Linux where same-batch
+  // duplicate keys apply in order and last write wins). Nothing is read of a cookie not of the batch.
+  win_cookie_read(job, cm, "", true, [job, last_written_pos](std::vector<WinCookieObserved> &recs, bool, const std::string &rerr) {
+    if (!rerr.empty()) {
+      win_cookie_finish_err(job, "cookie readback: " + rerr);
+      return;
+    }
+    std::map<std::wstring, MbWinCookieReadback> obs;
+    for (const auto &rec : recs) {
+      if (!last_written_pos.count(rec.slot_key)) continue;
+      MbWinCookieReadback rb;
+      rb.slot_key = rec.slot_key;
+      rb.value = rec.value;
+      rb.secure = rec.secure;
+      rb.http_only = rec.http_only;
+      rb.is_session = rec.is_session;
+      rb.expires = rec.expires;
+      rb.same_site = rec.same_site;
+      obs[rb.slot_key] = std::move(rb);
+    }
+    double now_sec = win_cookie_now_unix_sec();
+    std::map<std::wstring, bool> final_ok;
+    for (const auto &kv : last_written_pos) {
+      auto &last_it = job->items[kv.second];
+      std::string verr;
+      bool ok = mb_win_cookie_matches_readback(last_it.cookie, obs, now_sec, verr);
+      final_ok[kv.first] = ok;
+      if (!ok) {
+        last_it.status = 2;
+        last_it.error = verr;
+      }
+    }
+    // For earlier same-key items superseded by a later item in the same batch:
+    // if the final item verified ok, the earlier write was legitimately superseded;
+    // if the final item failed readback, verify the earlier item directly against obs.
+    for (size_t i = 0; i < job->items.size(); i++) {
+      auto &it = job->items[i];
+      if (it.status != 0) continue;
+      auto lit = last_written_pos.find(it.slot_key);
+      if (lit == last_written_pos.end() || lit->second == i) continue;
+      if (final_ok[it.slot_key]) continue;
+      std::string verr;
+      if (!mb_win_cookie_matches_readback(it.cookie, obs, now_sec, verr)) {
+        it.status = 2;
+        it.error = verr;
+      }
+    }
+    win_cookie_finish_msg(job, win_cookie_build_set_json(*job, true, ""), true);
+  }, only);
+}
+
+// Which of a deletion's cookies the store has, or false, the job ended: without DevTools' word their partition keys are
+// not known, and so not which cookies they are.
+static bool win_cookie_there(const std::shared_ptr<WinCookieJob> &job, const std::vector<WinCookieObserved> &recs, bool told,
+                             const std::string &err, std::set<std::wstring> &keys) {
+  if (!err.empty() || !told) {
+    win_cookie_finish_err(job, err.empty() ? "the cookies' partition keys could not be read" : err);
+    return false;
   }
+  for (const auto &rec : recs) keys.insert(rec.slot_key);
+  return true;
+}
+
+// The store read once its cookies were asked to go, each told as it is then. The cookie manager finds what it deletes by a
+// read of its own first, so a read asked right after it is answered before they are gone: still there is only told of one
+// that is in the last of `reads`.
+static void win_cookie_deleted_read(const std::shared_ptr<WinCookieJob> &job, ComPtr<ICoreWebView2CookieManager> cm, int reads) {
+  win_cookie_read(job, cm, "", false, [job, cm, reads](std::vector<WinCookieObserved> &recs, bool told, const std::string &err) {
+    std::set<std::wstring> keys;
+    if (!win_cookie_there(job, recs, told, err, keys)) return;
+    bool left = false;
+    for (const auto &it : job->items) left = left || keys.count(it.slot_key);
+    if (left && reads > 1) {
+      win_cookie_deleted_read(job, cm, reads - 1);
+      return;
+    }
+    for (auto &it : job->items)
+      if (keys.count(it.slot_key)) it.status = 2;
+    win_cookie_finish_msg(job, win_cookie_build_delete_json(*job, true, ""), true);
+  });
+}
+
+// Cookies deleted: those the store has asked to go, and the store read again. One in a partition key by DevTools, which
+// alone can name it; one in none by the cookie manager, which reaches no other.
+static void win_cookie_delete_on_cm(const std::shared_ptr<WinCookieJob> &job, ComPtr<ICoreWebView2CookieManager> cm) {
+  win_cookie_read(job, cm, "", false, [job, cm](std::vector<WinCookieObserved> &recs, bool told, const std::string &err) {
+    std::set<std::wstring> keys;
+    if (!win_cookie_there(job, recs, told, err, keys)) return;
+    std::set<std::wstring> asked;
+    for (auto &it : job->items) {
+      it.status = keys.count(it.slot_key) ? 1 : 0;
+      asked.insert(it.slot_key);
+    }
+    win_cookie_store.forget(job->want_persistent, job->partition, asked);
+    auto left = std::make_shared<int>(1);
+    unsigned run = job->run;
+    auto one_done = [job, cm, left, run] {
+      if (--*left == 0 && !win_cookie_past(job, run)) win_cookie_deleted_read(job, cm, 4);
+    };
+    for (size_t i = 0; i < job->items.size(); i++) {
+      auto &it = job->items[i];
+      if (it.status != 1) continue;
+      if (!it.cookie.parted) {
+        if (FAILED(cm->DeleteCookiesWithDomainAndPath(it.cookie.name.c_str(), it.cookie.domain.c_str(), it.cookie.path.c_str())))
+          it.error = "DeleteCookiesWithDomainAndPath failed";
+        continue;
+      }
+      std::string params = "{\"name\":";
+      mb_win_json_append_quoted(params, it.name_utf8);
+      params += ",\"domain\":";
+      mb_win_json_append_quoted(params, it.domain_utf8);
+      params += ",\"path\":";
+      mb_win_json_append_quoted(params, it.path_utf8);
+      params += "," + mb_win_cookie_devtools_partition(it.cookie.part_site, it.cookie.part_cross) + "}";
+      ++*left;
+      WinDevTools ask = job->devtools;
+      ask(L"Network.deleteCookies", params, [job, run, i, one_done](HRESULT r, const std::string &) {
+        if (win_cookie_past(job, run)) return;
+        if (FAILED(r)) job->items[i].error = "Network.deleteCookies failed";
+        one_done();
+      });
+    }
+    one_done();
+  });
 }
 
 static void win_cookie_apply_batch_on_cm(const std::shared_ptr<WinCookieJob> &job, ComPtr<ICoreWebView2CookieManager> cm,
@@ -1002,7 +1164,8 @@ static void win_cookie_apply_batch_on_cm(const std::shared_ptr<WinCookieJob> &jo
   }
   // In their order, by either way: both reach the browser process in the order they are called, so the last of a
   // cookie's writes in a batch is the one it keeps. SameSite unsaid has no word in the cookie manager (what it is not
-  // told, it writes as Lax): written by DevTools, its end waited for before the batch is read back.
+  // told, it writes as Lax), nor has a partition key: written by DevTools, its end waited for before the batch is read
+  // back.
   auto left = std::make_shared<int>(1);
   unsigned run = job->run;
   auto one_done = [job, cm, left, run] {
@@ -1015,10 +1178,10 @@ static void win_cookie_apply_batch_on_cm(const std::shared_ptr<WinCookieJob> &jo
       it.status = 1;
       continue;
     }
-    if (it.cookie.same_site == 0) {
+    if (it.cookie.same_site == 0 || it.cookie.parted) {
       if (!job->devtools) {
         it.status = 2;
-        it.error = "no DevTools to write a cookie of unspecified SameSite with";
+        it.error = "no DevTools to write a cookie of unspecified SameSite, or a partitioned one, with";
         continue;
       }
       ++*left;
@@ -1027,7 +1190,7 @@ static void win_cookie_apply_batch_on_cm(const std::shared_ptr<WinCookieJob> &jo
       WinDevTools ask = job->devtools;
       ask(L"Network.setCookie",
           mb_win_cookie_devtools_params(u8(c.name), u8(c.value), u8(c.domain), u8(c.path), c.secure,
-                                        c.http_only, c.expires),
+                                        c.http_only, c.expires, c.same_site, c.parted, c.part_site, c.part_cross),
           [job, run, i, one_done](HRESULT r, const std::string &said) {
             if (win_cookie_past(job, run)) return;
             // (said by its code alone: its words may have the cookie in them)
@@ -1058,6 +1221,11 @@ static void win_cookie_tell_for_url(const std::shared_ptr<WinCookieJob> &job,
     std::string val_utf8 = utf8(rec.value.c_str(), (int)rec.value.size());
     win_cookie_append_value_json(o, rec.name_utf8, val_utf8, rec.domain_utf8, rec.path_utf8, rec.secure, rec.http_only,
                                  rec.expires, win_cookie_same_site_name(rec.same_site));
+    if (rec.parted) {
+      o.pop_back();
+      win_cookie_append_partition(o, rec.part_site, rec.part_cross);
+      o.push_back('}');
+    }
   }
   o += "]}}";
   win_cookie_finish_msg(job, o, true);
@@ -1071,57 +1239,14 @@ static void win_cookie_tell_all(const std::shared_ptr<WinCookieJob> &job, const 
     const auto &rec = recs[i];
     win_cookie_append_meta_json(o, rec.name_utf8, rec.domain_utf8, rec.path_utf8, rec.secure, rec.http_only,
                                 rec.expires, win_cookie_same_site_name(rec.same_site));
+    if (rec.parted) {
+      o.pop_back();
+      win_cookie_append_partition(o, rec.part_site, rec.part_cross);
+      o.push_back('}');
+    }
   }
   o += "]}}";
   win_cookie_finish_msg(job, o, true);
-}
-
-// The cookies read, told, those of an unsaid SameSite as "unspecified": the cookie manager says Lax of them too, so
-// where it says so DevTools is asked as well (its answer has the cookies' values in it: parsed for the rest, let go of,
-// never logged). Not asked, or not answered: told as the cookie manager has them.
-static void win_cookie_tell_unsaid(const std::shared_ptr<WinCookieJob> &job, std::vector<WinCookieObserved> recs,
-                                   void (*say)(const std::shared_ptr<WinCookieJob> &,
-                                               const std::vector<WinCookieObserved> &)) {
-  bool lax = false;
-  for (const auto &rec : recs) lax = lax || rec.same_site == 2;
-  if (!lax || !job->devtools) {
-    say(job, recs);
-    return;
-  }
-  std::string params = "{}";
-  if (job->is_for_url) {
-    params = "{\"urls\":[";
-    mb_win_json_append_quoted(params, job->url);
-    params += "]}";
-  }
-  unsigned run = job->run;
-  auto held = std::make_shared<std::vector<WinCookieObserved>>(std::move(recs));
-  WinDevTools ask = job->devtools;  // (answered at once where refused: the job, and its own, ended in it)
-  ask(job->is_for_url ? L"Network.getCookies" : L"Network.getAllCookies", params,
-      [job, run, held, say](HRESULT r, const std::string &said) {
-        if (win_cookie_past(job, run)) return;
-        if (job->is_dropped()) {
-          win_cookie_finish_err(job, "partition dropped");
-          return;
-        }
-        jv root;
-        const char *p = said.c_str();
-        MbWinCookieUnsaid unsaid;
-        if (jparse(&p, &root, 0) && SUCCEEDED(r)) {
-          const jv *list = jget(&root, "cookies");
-          for (int i = 0; list && list->kind == 'a' && i < list->n; i++) {
-            const jv *c = &list->at[i];
-            unsaid.add(mb_win_cookie_slot_key(uri_wide(jtext(c, "domain")), uri_wide(jtext(c, "path")),
-                                              uri_wide(jtext(c, "name"))),
-                       jtext(c, "sameSite"));
-          }
-        } else {
-          vlog("views: cookie SameSite not told by DevTools (0x%08lx)", (unsigned long)r);
-        }
-        jv_free(&root);
-        for (auto &rec : *held) rec.same_site = unsaid.of(rec.slot_key, rec.same_site);
-        say(job, *held);
-      });
 }
 
 // Its browser process ended while it was asked: nothing asked of it is ever answered. A query is asked over, once, of
@@ -1129,7 +1254,7 @@ static void win_cookie_tell_unsaid(const std::shared_ptr<WinCookieJob> &job, std
 static void win_cookie_browser_ended(const std::shared_ptr<WinCookieJob> &job) {
   if (job->finished) return;
   job->run++;
-  if (job->is_set || job->lost) {
+  if (job->is_set || job->is_delete || job->lost) {
     bool again = job->lost;
     job->lost = false;
     win_cookie_finish_err(job, again ? "the partition's browser process ended, and the one after it"
@@ -1186,7 +1311,6 @@ static void win_cookie_watch(const std::shared_ptr<WinCookieJob> &job, ICoreWebV
 static void win_cookie_run_on_cm(const std::shared_ptr<WinCookieJob> &job, ComPtr<ICoreWebView2CookieManager> cm,
                                  ICoreWebView2 *web = NULL) {
   win_cookie_watch(job, web);
-  unsigned run = job->run;
   if (job->is_dropped()) {
     win_cookie_finish_err(job, "partition dropped");
     return;
@@ -1200,48 +1324,17 @@ static void win_cookie_run_on_cm(const std::shared_ptr<WinCookieJob> &job, ComPt
     return;
   }
 
-  if (!job->is_set && job->is_for_url) {
-    std::wstring uri = uri_wide(job->url);
-    HRESULT hr = cm->GetCookies(
-        uri.c_str(), Callback<ICoreWebView2GetCookiesCompletedHandler>(
-                         [job, cm, run](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
-                           if (win_cookie_past(job, run)) return S_OK;
-                           if (job->is_dropped()) {
-                             win_cookie_finish_err(job, "partition dropped");
-                             return S_OK;
-                           }
-                           std::vector<WinCookieObserved> recs;
-                           std::string rerr;
-                           if (FAILED(r) || !win_cookie_read_list(list, recs, NULL, rerr, true)) {
-                             win_cookie_finish_err(job, rerr.empty() ? "GetCookies failed" : rerr);
-                             return S_OK;
-                           }
-                           win_cookie_tell_unsaid(job, std::move(recs), win_cookie_tell_for_url);
-                           return S_OK;
-                         }).Get());
-    if (FAILED(hr)) win_cookie_finish_err(job, "GetCookies failed");
+  if (job->is_delete) {
+    win_cookie_delete_on_cm(job, cm);
     return;
   }
-
   if (!job->is_set) {
-    HRESULT hr = cm->GetCookies(
-        L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
-                 [job, cm, run](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
-                   if (win_cookie_past(job, run)) return S_OK;
-                   if (job->is_dropped()) {
-                     win_cookie_finish_err(job, "partition dropped");
-                     return S_OK;
-                   }
-                   std::vector<WinCookieObserved> recs;
-                   std::string rerr;
-                   if (FAILED(r) || !win_cookie_read_list(list, recs, NULL, rerr)) {
-                     win_cookie_finish_err(job, rerr.empty() ? "GetCookies failed" : rerr);
-                     return S_OK;
-                   }
-                   win_cookie_tell_unsaid(job, std::move(recs), win_cookie_tell_all);
-                   return S_OK;
-                 }).Get());
-    if (FAILED(hr)) win_cookie_finish_err(job, "GetCookies failed");
+    win_cookie_read(job, cm, job->url, job->is_for_url,
+                    [job](std::vector<WinCookieObserved> &recs, bool, const std::string &err) {
+                      if (!err.empty()) win_cookie_finish_err(job, err);
+                      else if (job->is_for_url) win_cookie_tell_for_url(job, recs);
+                      else win_cookie_tell_all(job, recs);
+                    });
     return;
   }
 
@@ -1253,26 +1346,15 @@ static void win_cookie_run_on_cm(const std::shared_ptr<WinCookieJob> &job, ComPt
     }
   }
   if (job->skip_existing && has_valid) {
-    HRESULT hr = cm->GetCookies(
-        L"", Callback<ICoreWebView2GetCookiesCompletedHandler>(
-                 [job, cm, run](HRESULT r, ICoreWebView2CookieList *list) -> HRESULT {
-                   if (win_cookie_past(job, run)) return S_OK;
-                   if (job->is_dropped()) {
-                     win_cookie_finish_err(job, "partition dropped");
-                     return S_OK;
-                   }
-                   std::vector<WinCookieObserved> recs;
-                   std::string rerr;
-                   if (FAILED(r) || !win_cookie_read_list(list, recs, NULL, rerr)) {
-                     win_cookie_finish_err(job, rerr.empty() ? "GetCookies failed before skip_existing write" : rerr);
-                     return S_OK;
-                   }
-                   std::set<std::wstring> existing;
-                   for (const auto &rec : recs) existing.insert(rec.slot_key);
-                   win_cookie_apply_batch_on_cm(job, cm, &existing);
-                   return S_OK;
-                 }).Get());
-    if (FAILED(hr)) win_cookie_finish_err(job, "GetCookies failed before skip_existing write");
+    win_cookie_read(job, cm, "", false, [job, cm](std::vector<WinCookieObserved> &recs, bool, const std::string &err) {
+      if (!err.empty()) {
+        win_cookie_finish_err(job, err + " before skip_existing write");
+        return;
+      }
+      std::set<std::wstring> existing;
+      for (const auto &rec : recs) existing.insert(rec.slot_key);
+      win_cookie_apply_batch_on_cm(job, cm, &existing);
+    });
   } else {
     win_cookie_apply_batch_on_cm(job, cm, NULL);
   }
@@ -1716,6 +1798,54 @@ extern "C" int32_t mb_host_browser_get_cookies_for_url(moonbit_string_t part_s, 
   return job->req_id;
 }
 
+// The partition key `item` is asked with, if any.
+static void win_cookie_asked_partition(const jv *item, MbWinCookie &c) {
+  const jv *key = jget(item, "partitionKey"), *cross = key && key->kind == 'o' ? jget(key, "cross") : NULL;
+  c.parted = key && key->kind == 'o';
+  if (c.parted) c.part_site = jtext(key, "site");
+  c.part_cross = cross && cross->kind == 't';
+}
+
+extern "C" int32_t mb_host_browser_delete_cookies(moonbit_string_t part_s, int32_t persistent, moonbit_string_t json_s) {
+  std::wstring pw = wstr(part_s);
+  for (wchar_t c : pw)
+    if (c < 0x20 || c == 0x7f) return 0;
+  std::wstring jw = wstr(json_s);
+  std::string js = utf8(jw.c_str(), (int)jw.size());
+  const char *p = js.c_str();
+  jv root;
+  if (!jparse(&p, &root, 0) || root.kind != 'a') {
+    jv_free(&root);
+    return 0;
+  }
+  auto job = std::make_shared<WinCookieJob>();
+  job->req_id = win_cookie_alloc_req();
+  job->is_delete = true;
+  job->partition = utf8(pw.c_str(), (int)pw.size());
+  job->want_persistent = (persistent != 0) && !job->partition.empty();
+  job->req_gen = browser_gen_of(job->partition);
+  for (int i = 0; i < root.n; i++) {
+    const jv *item = &root.at[i];
+    WinCookieSetItem it;
+    it.index = i;
+    it.path_utf8 = "/";
+    if (item->kind == 'o') {
+      it.name_utf8 = jtext(item, "name");
+      it.domain_utf8 = jtext(item, "domain");
+      if (*jtext(item, "path")) it.path_utf8 = jtext(item, "path");
+      win_cookie_asked_partition(item, it.cookie);
+    }
+    it.cookie.name = uri_wide(it.name_utf8);
+    it.cookie.domain = uri_wide(it.domain_utf8);
+    it.cookie.path = uri_wide(it.path_utf8);
+    it.slot_key = mb_win_cookie_key(it.cookie);
+    job->items.push_back(std::move(it));
+  }
+  jv_free(&root);
+  win_cookie_enqueue(job);
+  return job->req_id;
+}
+
 extern "C" int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persistent,
                                                      int32_t skip_existing, moonbit_string_t json_s) {
   std::wstring pw = wstr(part_s);
@@ -1844,7 +1974,8 @@ extern "C" int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, in
     it.cookie.http_only = http_only;
     it.cookie.expires = expires;
     it.cookie.same_site = ss;
-    it.slot_key = mb_win_cookie_slot_key(it.cookie.domain, it.cookie.path, it.cookie.name);
+    win_cookie_asked_partition(item, it.cookie);
+    it.slot_key = mb_win_cookie_key(it.cookie);
     it.status = 0;
     job->items.push_back(std::move(it));
   }

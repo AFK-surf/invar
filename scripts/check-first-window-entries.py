@@ -32,6 +32,7 @@ TABLE = {
     "mb_host_wake_window_after": ("held", "the first's: the run's wake kept (wake_after), its loop waking then"),
     "mb_host_view_control": ("held", "a deferred view's zoom kept; back / forward / reload / stop nothing to do"),
     "mb_host_a11y_tree": ("held", "its answer posted to the app"),
+    "mb_host_browser_delete_cookies": ("held", "its end posted to the app"),
     "mb_host_browser_drop_partition": ("held", "its end posted to the app"),
     "mb_host_browser_get_cookies": ("held", "its answer posted to the app"),
     "mb_host_browser_get_cookies_for_url": ("held", "its answer posted to the app"),

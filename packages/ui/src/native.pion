@@ -1516,6 +1516,11 @@ pub fn NativeView::download_answer(self : NativeView, id : Int, choice : hostapi
 /// `browser_cookies_for_url`, and `browser_set_cookies_async`.
 pub use hostapi::BrowserCookie
 pub use hostapi::BrowserCookieMeta
+pub use hostapi::BrowserCookieId
+pub use hostapi::BrowserCookiePartitionKey
+pub use hostapi::BrowserCookieDeleteStatus
+pub use hostapi::BrowserCookieDeleteItemResult
+pub use hostapi::BrowserCookieDeleteResult
 pub use hostapi::BrowserCookieListResult
 pub use hostapi::BrowserCookieForUrlResult
 pub use hostapi::BrowserCookieItemStatus
@@ -1591,6 +1596,22 @@ pub fn system_browser_cookies_for_url(json : String) -> Option[hostapi::BrowserC
 /// Parses a `"browser_cookies_set"` completion event from a `system_channel` JSON payload, if present.
 pub fn system_browser_cookies_set(json : String) -> Option[hostapi::BrowserCookieSetResult] {
   hostapi::system_browser_cookies_set(json)
+}
+
+///|
+/// Parses a `"browser_cookies_delete"` completion event from a `system_channel` JSON payload, if present.
+pub fn system_browser_cookies_delete(json : String) -> Option[hostapi::BrowserCookieDeleteResult] {
+  hostapi::system_browser_cookies_delete(json)
+}
+
+fn browser_cookies_deliver_delete(res : hostapi::BrowserCookieDeleteResult) -> Unit {
+  match collections::ordered_map_get_mapkey(browser_delete_cookie_cbs, res.id) {
+    Some(cb) => {
+      browser_delete_cookie_cbs.remove(res.id)
+      cb(res)
+    }
+    Option::None => ()
+  }
 }
 
 fn browser_cookies_deliver_get(res : hostapi::BrowserCookieListResult) -> Unit {
@@ -1706,6 +1727,28 @@ pub fn browser_set_cookies_async(
   )
   if req_id > 0 {
     browser_set_cookie_cbs.set(req_id, on_done)
+  }
+  req_id
+}
+
+///|
+/// Deletes `cookies` from the native browser (`NativeView::browser`) partition store for `(partition, persistent)`, even
+/// when 0 browser views are open: each told by its name, domain, path and partition key as they are read
+/// (`BrowserCookieMeta::id`, `BrowserCookie::id`), no other touched. `on_done` runs on the UI thread once the store was
+/// read again: each cookie deleted, not there to begin with, or there still (`hostapi::browser_delete_cookies`).
+/// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or unsupported.
+pub fn browser_delete_cookies(
+  partition : String,
+  cookies : Array[hostapi::BrowserCookieId],
+  on_done : (hostapi::BrowserCookieDeleteResult) -> Unit,
+  persistent? : Bool,
+) -> Int {
+  if !browser_partition_ok(partition) {
+    return 0
+  }
+  let req_id = hostapi::browser_delete_cookies(partition, persistent.unwrap_or(false), cookies)
+  if req_id > 0 {
+    browser_delete_cookie_cbs.set(req_id, on_done)
   }
   req_id
 }

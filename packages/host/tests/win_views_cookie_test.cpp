@@ -369,6 +369,7 @@ class FakeCookieManager : public ICoreWebView2CookieManager {
   bool corrupt_secure_on_add = false;
   bool force_persistent_on_add = false;
   bool fail_get_secure_on_read = false;
+  bool keep_on_delete = false;
 
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
     if (!ppv) return E_POINTER;
@@ -431,7 +432,16 @@ class FakeCookieManager : public ICoreWebView2CookieManager {
   }
   HRESULT STDMETHODCALLTYPE DeleteCookie(ICoreWebView2Cookie *) override { return S_OK; }
   HRESULT STDMETHODCALLTYPE DeleteCookies(LPCWSTR, LPCWSTR) override { return S_OK; }
-  HRESULT STDMETHODCALLTYPE DeleteCookiesWithDomainAndPath(LPCWSTR, LPCWSTR, LPCWSTR) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE DeleteCookiesWithDomainAndPath(LPCWSTR name, LPCWSTR domain, LPCWSTR path) override {
+    std::wstring key = mb_win_cookie_slot_key(domain, path, name);
+    for (auto it = jar.begin(); !keep_on_delete && it != jar.end(); ++it) {
+      if (mb_win_cookie_slot_key((*it)->domain, (*it)->path, (*it)->name) == key) {
+        jar.erase(it);
+        break;
+      }
+    }
+    return S_OK;
+  }
   HRESULT STDMETHODCALLTYPE DeleteAllCookies(void) override {
     jar.clear();
     return S_OK;
@@ -4237,7 +4247,7 @@ static void test_ephemeral_comp_ctrl_and_reverse_order(void) {
                                                 if (SUCCEEDED(r) && list) {
                                                   std::vector<WinCookieObserved> recs;
                                                   std::string err;
-                                                  if (win_cookie_read_list(list, recs, NULL, err)) {
+                                                  if (win_cookie_read_list(list, recs, err, false)) {
                                                     for (const auto &rec : recs)
                                                       if (rec.name_utf8 == "rev_eph") ck_res->saw_rev = true;
                                                   }
@@ -6414,17 +6424,49 @@ static void test_cookie_unsaid_doubles(void) {
   // (a session's: no "expires"; a host-only one's: its domain with no dot)
   CHECK(mb_win_cookie_devtools_params("n", "", "example.com", "", false, false, 0.0) ==
         "{\"name\":\"n\",\"value\":\"\",\"domain\":\"example.com\",\"path\":\"/\",\"secure\":false,\"httpOnly\":false}");
-  MbWinCookieUnsaid u;
-  u.add(L"unsaid", "");
-  u.add(L"lax", "Lax");
-  u.add(L"none", "None");
-  // (one in a partition of a top-level site's beside one in none: told by theirs where they differ, else not guessed)
-  u.add(L"beside_none", "None");
-  u.add(L"beside_none", "");
-  u.add(L"both", "Lax");
-  u.add(L"both", "");
-  CHECK(u.of(L"unsaid", 2) == 0 && u.of(L"lax", 2) == 2 && u.of(L"none", 1) == 1 && u.of(L"missing", 2) == 2);
-  CHECK(u.of(L"beside_none", 2) == 0 && u.of(L"beside_none", 1) == 1 && u.of(L"both", 2) == 2);
+  // (a partitioned one's: its key, and the SameSite the cookie manager would have been told)
+  CHECK(mb_win_cookie_devtools_params("n", "v", "example.com", "/", true, false, 0.0, 1, true, "https://top.example", true) ==
+        "{\"name\":\"n\",\"value\":\"v\",\"domain\":\"example.com\",\"path\":\"/\",\"secure\":true,\"httpOnly\":false,"
+        "\"sameSite\":\"None\",\"partitionKey\":{\"topLevelSite\":\"https://top.example\",\"hasCrossSiteAncestor\":true}}");
+  {
+    auto seen = [](const wchar_t *name, int same_site, const char *site = NULL, bool secure = false) {
+      MbWinCookieObserved o;
+      o.name_utf8 = utf8(name, -1);
+      o.same_site = same_site;
+      o.secure = secure;
+      o.parted = site != NULL;
+      if (site) o.part_site = site;
+      o.slot_key = mb_win_cookie_part_slot_key(mb_win_cookie_slot_key(L"example.com", L"/", name), o.parted, o.part_site, false);
+      return o;
+    };
+    // The cookie manager's word replaced by DevTools': an unsaid SameSite, two alike each in its own partition; one it
+    // has nothing of kept; one it alone has told only of the whole store.
+    std::vector<MbWinCookieObserved> recs = {seen(L"a", 2), seen(L"two", 2), seen(L"two", 2), seen(L"gone", 2)};
+    std::vector<MbWinCookieObserved> told = {seen(L"a", 0), seen(L"two", 0), seen(L"two", 2, "https://t.example"),
+                                             seen(L"new", 1)};
+    auto all = mb_win_cookie_as_told(recs, told, true), some = mb_win_cookie_as_told(recs, told, false);
+    CHECK(all.size() == 5 && some.size() == 4);
+    CHECK(all[0].same_site == 0 && all[1].same_site == 0 && !all[1].parted && all[2].same_site == 2 && all[2].parted &&
+          all[2].part_site == "https://t.example" && all[3].name_utf8 == "gone" && all[3].same_site == 2 &&
+          all[4].name_utf8 == "new");
+    // (an address not secure: the Secure one of two alike left out by the cookie manager, and so here)
+    some = mb_win_cookie_as_told({seen(L"two", 2)}, {seen(L"two", 0), seen(L"two", 1, "https://t.example", true)}, false);
+    CHECK(some.size() == 1 && !some[0].parted);
+    // One deleted is written by no seed later, the others are; one in a partition is another cookie.
+    MbWinCookieStore st;
+    MbWinCookie plain{L"n", L"v", L"example.com", L"/", false, false, 0.0, 2}, other = plain, part = plain;
+    other.name = L"o";
+    part.parted = true;
+    part.part_site = "https://t.example";
+    CHECK(mb_win_cookie_key(plain) != mb_win_cookie_key(part));
+    st.record_set(false, "p", false, {plain, other});
+    st.forget(false, "p", {mb_win_cookie_key(part)});
+    CHECK(st.pending["e:p"].size() == 2);
+    st.forget(false, "p", {mb_win_cookie_key(plain)});
+    CHECK(st.pending["e:p"].size() == 1 && st.uncommitted["e:p"].size() == 1 && st.pending["e:p"][0].name == L"o");
+    st.forget(false, "p", {mb_win_cookie_key(other)});
+    CHECK(!st.has_pending(false, "p") && !st.has_uncommitted(false, "p"));
+  }
 
   auto make = [](bool set, int same_site) {
     auto job = std::make_shared<WinCookieJob>();
@@ -6469,6 +6511,43 @@ static void test_cookie_unsaid_doubles(void) {
   g_posted_system.clear();
   win_cookie_run_on_cm(get, cm);
   CHECK(g_posted_system.size() == 1 && g_posted_system[0].find("\"sameSite\":\"lax\"") != std::string::npos);
+  // Deleted: told as the store is after it. DevTools not answering, nothing is deleted, and it says so.
+  {
+    auto del = [&](bool told) {
+      auto job = std::make_shared<WinCookieJob>();
+      job->req_id = win_cookie_alloc_req();
+      job->is_delete = true;
+      job->partition = "unsaid-doubles";
+      job->req_gen = browser_gen_of(job->partition);
+      for (const wchar_t *name : {L"u", L"missing"}) {
+        WinCookieSetItem it;
+        it.name_utf8 = utf8(name, -1);
+        it.domain_utf8 = "example.com";
+        it.path_utf8 = "/";
+        it.cookie = MbWinCookie{name, L"", L"example.com", L"/", false, false, 0.0, 2};
+        it.slot_key = mb_win_cookie_key(it.cookie);
+        job->items.push_back(it);
+      }
+      job->devtools = [told](const wchar_t *, const std::string &, WinDevToolsDone done) {
+        done(told ? S_OK : E_FAIL, told ? "{\"cookies\":[]}" : "");
+      };
+      g_posted_system.clear();
+      win_cookie_run_on_cm(job, cm);
+      CHECK(g_posted_system.size() == 1);
+      return g_posted_system.empty() ? std::string() : g_posted_system[0];
+    };
+    std::string m = del(false);
+    CHECK(m.find("\"ok\":false") != std::string::npos && m.find("\"items\":[]") != std::string::npos && cm->jar.size() == 1);
+    cm->keep_on_delete = true;
+    m = del(true);
+    CHECK(m.find("\"ok\":true") != std::string::npos && m.find("\"status\":\"still_there\"") != std::string::npos &&
+          m.find("\"status\":\"not_found\"") != std::string::npos);
+    cm->keep_on_delete = false;
+    m = del(true);
+    CHECK(m.find("\"status\":\"deleted\"") != std::string::npos && cm->jar.empty());
+    m = del(true);
+    CHECK(m.find("\"status\":\"deleted\"") == std::string::npos);
+  }
   // 3. Its browser process ended while it was asked: a write told as failed, a query asked over once, then failed; what
   // the first still says let go of.
   auto w = make(true, 0);
@@ -6524,6 +6603,70 @@ static void end_browser_process(ICoreWebView2 *web) {
   HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
   CHECK(h && TerminateProcess(h, 9));
   if (h) WaitForSingleObject(h, 5000), CloseHandle(h);
+}
+
+static size_t count_of(const std::string &m, const std::string &what) {
+  size_t n = 0;
+  for (size_t at = m.find(what); at != std::string::npos; at = m.find(what, at + 1)) n++;
+  return n;
+}
+static const char kTopKey[] = "\"partitionKey\":{\"site\":\"https://top.example\",\"cross\":true}";
+
+// Cookies deleted by what a query tells of them, in a partition with a view open: each alone, as DevTools has it after.
+static void live_cookie_delete(View *v, U16Arg &pu, int kept) {
+  auto item = [](const char *name, const char *domain, const char *path, const char *more) {
+    return std::string("{\"name\":\"") + name + "\",\"domain\":\"" + domain + "\",\"path\":\"" + path + "\"" + more + "}";
+  };
+  auto del = [&](const std::string &items) {
+    U16Arg u("[" + items + "]");
+    std::string m = cookie_answer(mb_host_browser_delete_cookies(pu.ptr(), kept, u.ptr()));
+    CHECK(m.find("\"browser_cookies_delete\"") != std::string::npos && m.find("\"ok\":true") != std::string::npos);
+    return m;
+  };
+  // (how many the engine has of a name, by its own word)
+  auto has = [&](const char *name) {
+    return count_of(devtools_now(v->web.Get(), L"Network.getAllCookies", L"{}"), std::string("\"name\":\"") + name + "\"");
+  };
+  std::string in = std::string(",") + kTopKey, in_near = ",\"partitionKey\":{\"site\":\"https://top.example\",\"cross\":false}",
+              in_far = ",\"partitionKey\":{\"site\":\"https://far.example\",\"cross\":true}";
+  std::string say = ",\"secure\":true,\"httpOnly\":true,\"expires\":0,\"sameSite\":\"none\"",
+              v1 = ",\"value\":\"1\"" + say;
+  // Written through the framework, a partitioned one too: every one of them read back, by address as well.
+  U16Arg batch("[" + item("dd", "example.com", "/", v1.c_str()) + "," + item("dd", ".example.com", "/", v1.c_str()) + "," +
+               item("dd", "example.com", "/p", v1.c_str()) + "," + item("dd", "example.com", "/", (v1 + in).c_str()) + "," +
+               item("dd", "example.com", "/", (v1 + in_near).c_str()) + "," + item("dd", "example.com", "/", (v1 + in_far).c_str()) + "]");
+  std::string m = cookie_answer(mb_host_browser_set_cookies_async(pu.ptr(), kept, 0, batch.ptr()));
+  printf("  partitioned cookies written (kept=%d): %s\n", kept, m.substr(0, 160).c_str());
+  CHECK(m.find("\"written\":6") != std::string::npos && has("dd") == 6);
+  U16Arg at_u(std::string("https://example.com/p"));
+  std::string all = cookie_answer(mb_host_browser_get_cookies(pu.ptr(), kept)),
+              at = cookie_answer(mb_host_browser_get_cookies_for_url(pu.ptr(), kept, at_u.ptr()));
+  CHECK(count_of(all, "\"name\":\"dd\"") == 6 && count_of(all, in_near) == 1 && count_of(all, in_far) == 1);
+  printf("  by address, of 6: %zu, partitioned: %zu\n", count_of(at, "\"name\":\"dd\""), count_of(at, "\"partitionKey\""));
+  CHECK(count_of(at, "\"name\":\"dd\"") >= 3);
+  // What names one is told alike by both: its domain, with its dot or without, and its path.
+  for (const char *is : {"\"domain\":\"example.com\",\"path\":\"/\",", "\"domain\":\".example.com\",\"path\":\"/\",",
+                         "\"domain\":\"example.com\",\"path\":\"/p\","})
+    CHECK(count_of(at, is) >= 1 && count_of(at, is) <= count_of(all, is));
+  // One in no partition: those of the same name, domain and path in one are kept.
+  m = del(item("dd", "example.com", "/", ""));
+  CHECK(count_of(m, "\"status\":\"deleted\"") == 1 && has("dd") == 5);
+  // One in a partition: the other two there kept, and so is one in none.
+  m = del(item("dd", "example.com", "/", in.c_str()));
+  CHECK(count_of(m, "\"status\":\"deleted\"") == 1 && count_of(m, kTopKey) == 1 && has("dd") == 4);
+  m = cookie_answer(mb_host_browser_get_cookies(pu.ptr(), kept));
+  CHECK(count_of(m, kTopKey) == 1 /* twin's */ && count_of(m, in_near) == 1 && count_of(m, in_far) == 1);
+  // Many at once, two gone already and one never there; the one of another path left.
+  m = del(item("dd", ".example.com", "/", "") + "," + item("dd", "example.com", "/", in_near.c_str()) + "," +
+          item("dd", "example.com", "/", in_far.c_str()) + "," + item("dd", "example.com", "/", "") + "," +
+          item("dd", "example.com", "/", in.c_str()) + "," + item("never", "example.com", "/", ""));
+  CHECK(count_of(m, "\"status\":\"deleted\"") == 3 && count_of(m, "\"status\":\"not_found\"") == 3 && has("dd") == 1);
+  m = del(item("dd", "example.com", "/p", ""));
+  CHECK(count_of(m, "\"status\":\"deleted\"") == 1 && has("dd") == 0);
+  // A site's own, by what is told of it.
+  CHECK(has("sitelax") == 1);
+  m = del(item("sitelax", "127.0.0.1", "/", ""));
+  CHECK(count_of(m, "\"status\":\"deleted\"") == 1 && has("sitelax") == 0 && has("site") == 1);
 }
 
 static void test_live_cookie_unsaid_and_ended(void) {
@@ -6591,6 +6734,18 @@ static void test_live_cookie_unsaid_and_ended(void) {
     std::string part = (kept ? "win-unsaid-kept-" : "win-unsaid-") + tag;
     U16Arg pu(part), bu(batch), url_u(std::string("https://example.com/p")), site_u(url);
     // (a partition of this run alone, nothing in it: not dropped first, a kept one is refused until it is deleted)
+    // 0. With nothing there: nothing found, no store made. What was kept to be written later, deleted: not written then.
+    {
+      U16Arg one(std::string("[{\"name\":\"seed\",\"value\":\"1\",\"domain\":\"example.com\",\"path\":\"/\"}]"));
+      std::string none = cookie_answer(mb_host_browser_delete_cookies(pu.ptr(), kept, one.ptr()));
+      CHECK(none.find("\"status\":\"not_found\"") != std::string::npos);
+      if (kept) CHECK(GetFileAttributesW(kept_dir(part).c_str()) == INVALID_FILE_ATTRIBUTES);
+      CHECK(mb_host_browser_set_cookies(pu.ptr(), kept, one.ptr()));
+      none = cookie_answer(mb_host_browser_delete_cookies(pu.ptr(), kept, one.ptr()));
+      CHECK(none.find("\"status\":\"deleted\"") != std::string::npos);
+      CHECK(!win_cookie_store.has_pending(kept != 0, part) && !win_cookie_store.has_uncommitted(kept != 0, part));
+      CHECK(cookie_answer(mb_host_browser_get_cookies(pu.ptr(), kept)).find("\"cookies\":[]") != std::string::npos);
+    }
     // 1. With no view open: every field kept, the SameSite not said told as such, whole store and by address.
     g_posted_system.clear();
     std::string m = cookie_answer(mb_host_browser_set_cookies_async(pu.ptr(), kept, 0, bu.ptr()));
@@ -6615,7 +6770,7 @@ static void test_live_cookie_unsaid_and_ended(void) {
     // 2. A site's own, set with none said: told so, and as said where it was.
     std::string site = cookie_answer(mb_host_browser_get_cookies_for_url(pu.ptr(), kept, site_u.ptr()));
     CHECK(entry_has(site, "site", "\"sameSite\":\"unspecified\"") && entry_has(site, "sitelax", "\"sameSite\":\"lax\""));
-    // 3. The engine's own word for them, and one of each beside the other in a site's partition: not guessed at.
+    // 3. The engine's own word for them, and one of each beside the other in a site's partition: each told as it is.
     devtools_now(v->web.Get(), L"Network.setCookie",
                  L"{\"name\":\"twin\",\"value\":\"a\",\"domain\":\"example.com\",\"path\":\"/\",\"secure\":true,"
                  L"\"sameSite\":\"Lax\",\"partitionKey\":{\"topLevelSite\":\"https://top.example\","
@@ -6627,8 +6782,13 @@ static void test_live_cookie_unsaid_and_ended(void) {
     CHECK(un_at != std::string::npos &&
           raw.substr(un_at, raw.find('}', un_at) - un_at).find("sameSite") == std::string::npos);
     std::string twins = cookie_answer(mb_host_browser_get_cookies(pu.ptr(), kept));
-    CHECK(entry_has(twins, "twin", "\"sameSite\":\"lax\"") &&
-          twins.find("\"name\":\"twin\"") != twins.rfind("\"name\":\"twin\""));
+    CHECK(count_of(twins, "\"name\":\"twin\"") == 2 && count_of(twins, kTopKey) == 1);
+    for (size_t at = twins.find("{\"name\":\"twin\""); at != std::string::npos; at = twins.find("{\"name\":\"twin\"", at + 1)) {
+      std::string e = twins.substr(at, twins.find('}', at) - at);
+      bool in = e.find("\"partitionKey\"") != std::string::npos;
+      CHECK(e.find(in ? "\"sameSite\":\"lax\"" : "\"sameSite\":\"unspecified\"") != std::string::npos);
+    }
+    live_cookie_delete(v, pu, kept);
     // 4. One cookie written by either way in turn, in one batch and in two: the last write is what stays.
     std::string turns = "[";
     for (int i = 0; i < 41; i++)

@@ -352,6 +352,7 @@ struct BrowserCookieHooks {
   mut set_cookies_async : (String, Bool, Bool, String) -> Int
   mut cookies_for_url_supported : () -> Bool
   mut get_cookies_for_url : (String, Bool, String) -> Int
+  mut delete_cookies : (String, Bool, String) -> Int
 }
 
 struct BrowserCapsHooks {
@@ -1261,6 +1262,7 @@ fn browser_cookie_hooks_noop() -> BrowserCookieHooks {
     set_cookies_async: noop_set_cookies_async,
     cookies_for_url_supported: noop_false,
     get_cookies_for_url: noop_get_cookies_for_url,
+    delete_cookies: noop_delete_cookies,
   }
 }
 
@@ -1291,6 +1293,11 @@ pub fn set_browser_cookie_for_url_hooks(
   browser_cookie_hooks.get_cookies_for_url = get_cookies_for_url
 }
 
+/// Installs the native hook that deletes cookies of a partition (`browser_delete_cookies`) alongside `HostExt`.
+pub fn set_browser_cookie_delete_hook(delete_cookies : (String, Bool, String) -> Int) -> Unit {
+  browser_cookie_hooks.delete_cookies = delete_cookies
+}
+
 /// Resets browser cookie hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_browser_cookie_hooks() -> Unit {
   browser_cookie_hooks.set_cookies = noop_set_cookies
@@ -1298,6 +1305,7 @@ pub fn reset_browser_cookie_hooks() -> Unit {
   browser_cookie_hooks.set_cookies_async = noop_set_cookies_async
   browser_cookie_hooks.cookies_for_url_supported = noop_false
   browser_cookie_hooks.get_cookies_for_url = noop_get_cookies_for_url
+  browser_cookie_hooks.delete_cookies = noop_delete_cookies
 }
 
 /// Saves the currently installed browser cookie hooks so a test harness can restore them after `set_host_ext`.
@@ -1308,6 +1316,7 @@ pub fn save_browser_cookie_hooks() -> Unit {
     set_cookies_async: browser_cookie_hooks.set_cookies_async,
     cookies_for_url_supported: browser_cookie_hooks.cookies_for_url_supported,
     get_cookies_for_url: browser_cookie_hooks.get_cookies_for_url,
+    delete_cookies: browser_cookie_hooks.delete_cookies,
   })
 }
 
@@ -1320,6 +1329,7 @@ pub fn restore_browser_cookie_hooks() -> Unit {
   browser_cookie_hooks.set_cookies_async = saved_browser_cookie_hooks.set_cookies_async
   browser_cookie_hooks.cookies_for_url_supported = saved_browser_cookie_hooks.cookies_for_url_supported
   browser_cookie_hooks.get_cookies_for_url = saved_browser_cookie_hooks.get_cookies_for_url
+  browser_cookie_hooks.delete_cookies = saved_browser_cookie_hooks.delete_cookies
 }
 
 fn noop_browser_caps() -> Int {
@@ -3272,12 +3282,48 @@ pub fn spin_layers_end() -> Unit {
   (current_host_ext.ext.spin_layers_end)()
 }
 
+/// Which partition of a partitioned cookie's (CHIPS, `Partitioned`) it is in: the site at the top of the page it was set
+/// under (`"https://example.com"`), and whether a page of another site was between them (`false` always on Apple's
+/// WebKit, which does not tell). As read: handed back as it is.
+/// Of no relation to the `partition` a browser is opened with.
+#derive(Eq)
+pub struct BrowserCookiePartitionKey {
+  pub top_level_site : String
+  pub cross_site_ancestor : Bool
+}
+
+/// What tells a cookie from the others of its store: its name, its domain (`".example.com"` and `"example.com"` are two),
+/// its path and, of a partitioned one, its partition key. From a cookie read, `BrowserCookieMeta::id` or
+/// `BrowserCookie::id`.
+#derive(Eq)
+pub struct BrowserCookieId {
+  pub name : String
+  pub domain : String
+  pub path : String
+  pub partition_key : Option[BrowserCookiePartitionKey]
+}
+
+/// The identity of the cookie `name` of `domain`, its leading dot kept as written, at `path` (default `"/"`, which an empty one is too).
+pub fn BrowserCookieId::new(
+  name : String,
+  domain : String,
+  path? : String,
+  partition_key? : BrowserCookiePartitionKey,
+) -> BrowserCookieId {
+  BrowserCookieId::{ name: name, domain: domain, path: match path {
+      Some(p) if p != "" => p
+      _ => "/"
+    }, partition_key: partition_key }
+}
+
 /// A single HTTP cookie injected into a native browser partition (`browser_set_cookies`).
 /// `value` must consist of unquoted US-ASCII RFC 6265 `cookie-octet` bytes (`0x21..0x7E` excluding `"`, `,`, `;`, `\`;
 /// percent-encode spaces, quotes, commas, backslashes, or non-ASCII bytes before calling).
 /// `expires_unix_sec <= 0.0` creates a session cookie; positive values must be finite and
 /// `<= 253402300799.0` (9999-12-31T23:59:59Z). `same_site` must be `"lax"`, `"strict"`, or `"none"`
-/// (case-insensitive; when `"none"`, `secure` must be `true` per RFC 6265bis).
+/// (case-insensitive; when `"none"`, `secure` must be `true` per RFC 6265bis). `partition_key` is that of a partitioned
+/// cookie: written by `browser_set_cookies_async` alone, which says so where the system's web engine takes none
+/// (WebKitGTK, an older macOS or iOS).
 #derive(Eq)
 pub struct BrowserCookie {
   pub name : String
@@ -3289,6 +3335,7 @@ pub struct BrowserCookie {
   pub http_only : Bool
   pub expires_unix_sec : Double
   pub same_site : String
+  pub partition_key : Option[BrowserCookiePartitionKey]
 }
 
 /// Constructs a `BrowserCookie` with secure defaults (`path="/"`, `host_only=!domain.starts_with(".")`,
@@ -3303,6 +3350,7 @@ pub fn BrowserCookie::new(
   http_only? : Bool,
   expires_unix_sec? : Double,
   same_site? : String,
+  partition_key? : BrowserCookiePartitionKey,
 ) -> BrowserCookie {
   let ho = host_only.unwrap_or(!domain.starts_with("."))
   BrowserCookie::{
@@ -3315,7 +3363,14 @@ pub fn BrowserCookie::new(
     http_only: http_only.unwrap_or(true),
     expires_unix_sec: expires_unix_sec.unwrap_or(0.0),
     same_site: match same_site { Some(v) => v, None => "lax" },
+    partition_key: partition_key,
   }
+}
+
+/// What tells this cookie from the others of its store (`browser_delete_cookies`).
+pub fn BrowserCookie::id(self : BrowserCookie) -> BrowserCookieId {
+  let domain = if !self.host_only && !self.domain.starts_with(".") { "." + self.domain } else { self.domain }
+  BrowserCookieId::{ name: self.name, domain: domain, path: self.path, partition_key: self.partition_key }
 }
 
 let cookie_expires_max : Double = 253402300799.0
@@ -3576,7 +3631,7 @@ pub fn browser_set_cookies(partition : String, persistent : Bool, cookies : Arra
       Some(v) => v
       None => return false
     }
-    if ss == "none" && !c.secure {
+    if ss == "none" && !c.secure || c.partition_key is Some(_) {
       return false
     }
     let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
@@ -3610,6 +3665,12 @@ pub struct BrowserCookieMeta {
   pub http_only : Bool
   pub expires_unix_sec : Double
   pub same_site : String
+  pub partition_key : Option[BrowserCookiePartitionKey]
+}
+
+/// What tells this cookie from the others of its store (`browser_delete_cookies`).
+pub fn BrowserCookieMeta::id(self : BrowserCookieMeta) -> BrowserCookieId {
+  BrowserCookieId::{ name: self.name, domain: self.domain, path: self.path, partition_key: self.partition_key }
 }
 
 /// Completion payload delivered on `system_channel` under `"browser_cookies_get"` for `browser_get_cookies`.
@@ -3664,6 +3725,52 @@ pub struct BrowserCookieForUrlResult {
   pub cookies : Array[BrowserCookie]
 }
 
+/// What became of one cookie `browser_delete_cookies` was asked to delete, as the store read after it says.
+#derive(Eq)
+pub enum BrowserCookieDeleteStatus {
+  Deleted
+  NotFound
+  StillThere
+}
+
+/// Per-cookie outcome entry in `BrowserCookieDeleteResult`, aligned by `index` with the cookies asked. `error` says why
+/// one is still there, where that is known.
+#derive(Eq)
+pub struct BrowserCookieDeleteItemResult {
+  pub index : Int
+  pub id : BrowserCookieId
+  pub status : BrowserCookieDeleteStatus
+  pub error : String
+}
+
+/// Completion payload delivered on `system_channel` under `"browser_cookies_delete"` for `browser_delete_cookies`.
+/// `ok=false`: the store could not be asked, or not read afterwards, so nothing is said of any cookie (`items` empty):
+/// some may be gone.
+#derive(Eq)
+pub struct BrowserCookieDeleteResult {
+  pub id : Int
+  pub ok : Bool
+  pub error : String
+  pub items : Array[BrowserCookieDeleteItemResult]
+}
+
+fn cookie_partition_key_json(key : BrowserCookiePartitionKey) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("site", codec::Json::string(key.top_level_site))
+  m.set("cross", codec::Json::boolean(key.cross_site_ancestor))
+  codec::Json::object(m)
+}
+
+fn cookie_partition_key_of(o : collections::OrderedMap[String, codec::Json]) -> Option[BrowserCookiePartitionKey] {
+  match o.get("partitionKey") {
+    Some(.Object(k)) => Some(BrowserCookiePartitionKey::{
+      top_level_site: ext_json_str(k, "site"),
+      cross_site_ancestor: ext_json_bool(k, "cross"),
+    })
+    _ => None
+  }
+}
+
 fn cookie_validate_error(c : BrowserCookie) -> String {
   if !cookie_name_ok(c.name) {
     return "invalid cookie name"
@@ -3691,6 +3798,9 @@ fn cookie_validate_error(c : BrowserCookie) -> String {
   if ss == "none" && !c.secure {
     return "SameSite=None requires Secure"
   }
+  if c.partition_key is Some(_) && !c.secure {
+    return "a partitioned cookie requires Secure"
+  }
   ""
 }
 
@@ -3703,7 +3813,7 @@ pub fn browser_cookies_for_url_supported() -> Bool {
 /// and `expires_unix_sec`) stored for `url` in the native browser partition store for
 /// `(partition, persistent)`, even when 0 browser views are open. This is a store lookup (it
 /// includes `HttpOnly` values) without a top-level site context or HTTP method, so it does not
-/// evaluate cross-site `SameSite` delivery or CHIPS partition keys. Does not require prior
+/// evaluate cross-site `SameSite` delivery or CHIPS partition keys (each cookie says its own). Does not require prior
 /// declaration and allows the default partition `""` (normalized to `persistent=false`).
 /// Native metadata limitations: WebView2's cookie manager reports an unset SameSite as Lax, so
 /// Windows asks DevTools which are `"unspecified"` (`"lax"` where that cannot be told); Apple
@@ -3790,12 +3900,47 @@ pub fn browser_set_cookies_async(
         m.set("expires", codec::Json::number(c.expires_unix_sec))
       }
       m.set("sameSite", codec::Json::string(ss))
+      match c.partition_key {
+        Some(key) => m.set("partitionKey", cookie_partition_key_json(key))
+        None => ()
+      }
     }
     arr.push(codec::Json::object(m))
     idx = idx + 1
   }
   let json = codec::Json::array(arr).stringify()
   let req_id = (browser_cookie_hooks.set_cookies_async)(partition, eff_persistent, skip_existing, json)
+  if req_id > 0 { req_id } else { 0 }
+}
+
+/// Asynchronously deletes `cookies` from the native browser partition store for `(partition, persistent)`, even when 0
+/// browser views are open, and reads the store again before it says what became of each: deleted, not there to begin
+/// with, or there still. In turn with the partition's other cookie calls. A cookie is told by its name, domain, path and
+/// partition key, exactly as `browser_get_cookies` or `browser_cookies_for_url` reads them (a site's own cookie, and one
+/// whose name or path `browser_set_cookies_async` would refuse, included); no other is touched, one of the same name in
+/// another partition key's included. A page open may set a cookie again at any time.
+/// WebKitGTK tells no cookie's partition key: one asked with a key is `StillThere` on Linux, with why.
+/// Returns a positive request id (`> 0`) if dispatched, or `0` if `partition` is invalid or the active host has no such
+/// store (Android, Web). Delivers `{"browser_cookies_delete": ...}` on `system_channel`
+/// (parse with `system_browser_cookies_delete`).
+pub fn browser_delete_cookies(partition : String, persistent : Bool, cookies : Array[BrowserCookieId]) -> Int {
+  if cookie_has_ctl(partition) {
+    return 0
+  }
+  let arr : Array[codec::Json] = []
+  for c in cookies {
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    m.set("name", codec::Json::string(c.name))
+    m.set("domain", codec::Json::string(c.domain))
+    m.set("path", codec::Json::string(if c.path == "" { "/" } else { c.path }))
+    match c.partition_key {
+      Some(key) => m.set("partitionKey", cookie_partition_key_json(key))
+      None => ()
+    }
+    arr.push(codec::Json::object(m))
+  }
+  let json = codec::Json::array(arr).stringify()
+  let req_id = (browser_cookie_hooks.delete_cookies)(partition, persistent && partition != "", json)
   if req_id > 0 { req_id } else { 0 }
 }
 
@@ -3852,6 +3997,7 @@ pub fn system_browser_cookies_get(json : String) -> Option[BrowserCookieListResu
                 http_only: ext_json_bool(co, "httpOnly"),
                 expires_unix_sec: ext_json_num(co, "expires"),
                 same_site: ss,
+                partition_key: cookie_partition_key_of(co),
               })
             }
           }
@@ -3907,6 +4053,7 @@ pub fn system_browser_cookies_for_url(json : String) -> Option[BrowserCookieForU
                 http_only: ext_json_bool(co, "httpOnly"),
                 expires_unix_sec: ext_json_num(co, "expires"),
                 same_site: ss,
+                partition_key: cookie_partition_key_of(co),
               })
             }
           }
@@ -3976,6 +4123,49 @@ pub fn system_browser_cookies_set(json : String) -> Option[BrowserCookieSetResul
     }
     _ => None
   }
+}
+
+/// Parses a `"browser_cookies_delete"` completion event from a `system_channel` JSON payload, if present.
+pub fn system_browser_cookies_delete(json : String) -> Option[BrowserCookieDeleteResult] {
+  let v = match codec::parse_json(json) {
+    Ok(parsed) => parsed
+    Err(_) => return None
+  }
+  guard v is .Object(m) else { return None }
+  guard m.get("browser_cookies_delete") is Some(.Object(o)) else { return None }
+  let id = ext_json_num(o, "id").to_int()
+  if id <= 0 {
+    return None
+  }
+  let items : Array[BrowserCookieDeleteItemResult] = []
+  match o.get("items") {
+    Some(.Array(xs)) => {
+      for x in xs {
+        if x is .Object(io) {
+          let said = ext_json_str(io, "status")
+          items.push(BrowserCookieDeleteItemResult::{
+            index: ext_json_num(io, "i").to_int(),
+            id: BrowserCookieId::{
+              name: ext_json_str(io, "name"),
+              domain: ext_json_str(io, "domain"),
+              path: ext_json_str(io, "path"),
+              partition_key: cookie_partition_key_of(io),
+            },
+            status: if said == "deleted" {
+              BrowserCookieDeleteStatus::Deleted
+            } else if said == "not_found" {
+              BrowserCookieDeleteStatus::NotFound
+            } else {
+              BrowserCookieDeleteStatus::StillThere
+            },
+            error: ext_json_str(io, "error"),
+          })
+        }
+      }
+    }
+    _ => ()
+  }
+  Some(BrowserCookieDeleteResult::{ id: id, ok: ext_json_bool(o, "ok"), error: ext_json_str(o, "error"), items: items })
 }
 
 /// Classified failure kind for a browser view (`NativeView::page_error_kind`).

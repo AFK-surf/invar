@@ -292,8 +292,38 @@ fn fake_cookie_bucket_key(partition : String, persistent : Bool) -> String {
   (if persistent { "p:" } else { "e:" }) + partition
 }
 
-fn fake_cookie_slot_key(domain : String, path : String, name : String) -> String {
-  fake_cookie_ascii_lower(domain) + "\n" + path + "\n" + name
+fn fake_cookie_slot_key(
+  domain : String,
+  path : String,
+  name : String,
+  key : Option[hostapi::BrowserCookiePartitionKey],
+) -> String {
+  let kept = match key {
+    Some(k) => "\n" + k.top_level_site + (if k.cross_site_ancestor { "\n1" } else { "\n0" })
+    Option::None => ""
+  }
+  fake_cookie_ascii_lower(domain) + "\n" + path + "\n" + name + kept
+}
+
+fn fake_cookie_partition_key(co : collections::OrderedMap[String, codec::Json]) -> Option[hostapi::BrowserCookiePartitionKey] {
+  match co.get("partitionKey") {
+    Some(.Object(k)) => Some(hostapi::BrowserCookiePartitionKey::{
+      top_level_site: match k.get("site") { Some(.String(v)) => v, _ => "" },
+      cross_site_ancestor: match k.get("cross") { Some(.True) => true, _ => false },
+    })
+    _ => Option::None
+  }
+}
+
+fn fake_cookie_set_partition_key(
+  m : collections::OrderedMap[String, codec::Json],
+  key : Option[hostapi::BrowserCookiePartitionKey],
+) -> Unit {
+  guard key is Some(k) else { return }
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  o.set("site", codec::Json::string(k.top_level_site))
+  o.set("cross", codec::Json::boolean(k.cross_site_ancestor))
+  m.set("partitionKey", codec::Json::object(o))
 }
 
 fn fake_cookie_meta_json(c : hostapi::BrowserCookieMeta) -> codec::Json {
@@ -306,6 +336,7 @@ fn fake_cookie_meta_json(c : hostapi::BrowserCookieMeta) -> codec::Json {
   m.set("httpOnly", codec::Json::boolean(c.http_only))
   m.set("expires", codec::Json::number(c.expires_unix_sec))
   m.set("sameSite", codec::Json::string(c.same_site))
+  fake_cookie_set_partition_key(m, c.partition_key)
   codec::Json::object(m)
 }
 
@@ -416,6 +447,7 @@ fn fake_cookie_json(c : hostapi::BrowserCookie) -> codec::Json {
   m.set("httpOnly", codec::Json::boolean(c.http_only))
   m.set("expires", codec::Json::number(c.expires_unix_sec))
   m.set("sameSite", codec::Json::string(c.same_site))
+  fake_cookie_set_partition_key(m, c.partition_key)
   codec::Json::object(m)
 }
 
@@ -440,11 +472,11 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
         m
       }
     }
-    let sk = fake_cookie_slot_key(meta.domain, meta.path, meta.name)
+    let sk = fake_cookie_slot_key(meta.domain, meta.path, meta.name, meta.partition_key)
     vals.set(sk, cval)
     let mut i = 0
     while i < list.length() {
-      if fake_cookie_slot_key(list[i].domain, list[i].path, list[i].name) == sk {
+      if fake_cookie_slot_key(list[i].domain, list[i].path, list[i].name, list[i].partition_key) == sk {
         list[i] = meta
         return
       }
@@ -485,6 +517,7 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
                 http_only: http_only,
                 expires_unix_sec: exp,
                 same_site: ss,
+                partition_key: Option::None,
               }, cval)
             }
           }
@@ -529,7 +562,7 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
       match collections::ordered_map_get_mapkey(fake_browser_cookies, bkey) {
         Some(xs) => {
           for c in xs {
-            existing.add(fake_cookie_slot_key(c.domain, c.path, c.name))
+            existing.add(fake_cookie_slot_key(c.domain, c.path, c.name, c.partition_key))
           }
         }
         Option::None => ()
@@ -557,7 +590,7 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
                 im.set("status", codec::Json::string("failed"))
                 im.set("error", codec::Json::string(err))
               } else {
-                let sk = fake_cookie_slot_key(dom, path, name)
+                let sk = fake_cookie_slot_key(dom, path, name, fake_cookie_partition_key(co))
                 if skip_existing && existing.contains(sk) {
                   skipped = skipped + 1
                   im.set("status", codec::Json::string("skipped"))
@@ -583,6 +616,7 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
                     http_only: http_only,
                     expires_unix_sec: exp,
                     same_site: ss,
+                    partition_key: fake_cookie_partition_key(co),
                   }, cval)
                   written = written + 1
                   im.set("status", codec::Json::string("written"))
@@ -612,6 +646,61 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
       id
     },
   )
+  hostapi::set_browser_cookie_delete_hook(fn(partition : String, persistent : Bool, json : String) -> Int {
+    seq[0] = seq[0] + 1
+    let id = seq[0]
+    let bkey = fake_cookie_bucket_key(partition, persistent)
+    let items : Array[codec::Json] = []
+    match codec::parse_json(json) {
+      Ok(.Array(xs)) => {
+        for x in xs {
+          guard x is .Object(co) else { continue }
+          let text = fn(k : String) -> String {
+            match co.get(k) { Some(.String(v)) => v, _ => "" }
+          }
+          let key = fake_cookie_partition_key(co)
+          let sk = fake_cookie_slot_key(text("domain"), text("path"), text("name"), key)
+          let mut was = false
+          match collections::ordered_map_get_mapkey(fake_browser_cookies, bkey) {
+            Some(list) => {
+              let left : Array[hostapi::BrowserCookieMeta] = []
+              for c in list {
+                if fake_cookie_slot_key(c.domain, c.path, c.name, c.partition_key) == sk { was = true } else { left.push(c) }
+              }
+              fake_browser_cookies.set(bkey, left)
+            }
+            Option::None => ()
+          }
+          match collections::ordered_map_get_mapkey(fake_browser_cookie_values, bkey) {
+            Some(vals) => vals.remove(sk)
+            Option::None => ()
+          }
+          let im : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+          im.set("i", codec::Json::number(items.length().to_double()))
+          im.set("name", codec::Json::string(text("name")))
+          im.set("domain", codec::Json::string(text("domain")))
+          im.set("path", codec::Json::string(text("path")))
+          fake_cookie_set_partition_key(im, key)
+          im.set("status", codec::Json::string(if was { "deleted" } else { "not_found" }))
+          im.set("error", codec::Json::string(""))
+          items.push(codec::Json::object(im))
+        }
+      }
+      _ => ()
+    }
+    self.lifecycle_log.push(
+      "browser_delete_cookies:" + partition + ":" + (if persistent { "1" } else { "0" }) + ":n=" + items.length().to_string(),
+    )
+    let inner : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    inner.set("id", codec::Json::number(id.to_double()))
+    inner.set("ok", codec::Json::boolean(true))
+    inner.set("error", codec::Json::string(""))
+    inner.set("items", codec::Json::array(items))
+    let root : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    root.set("browser_cookies_delete", codec::Json::object(inner))
+    fake_post(self, hostapi::system_channel, codec::Json::object(root).stringify(), None)
+    id
+  })
   hostapi::set_browser_cookie_for_url_hooks(
     fn() { true },
     fn(partition : String, persistent : Bool, url : String) -> Int {
@@ -624,7 +713,7 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
       match collections::ordered_map_get_mapkey(fake_browser_cookies, bkey) {
         Some(xs) => {
           for c in xs {
-            let sk = fake_cookie_slot_key(c.domain, c.path, c.name)
+            let sk = fake_cookie_slot_key(c.domain, c.path, c.name, c.partition_key)
             let v = match vals {
               Some(m) => collections::ordered_map_get_mapkey(m, sk).unwrap_or("")
               Option::None => ""
@@ -639,6 +728,7 @@ fn FakeHost::install_browser_cookie_hooks(self : FakeHost) -> Unit {
               http_only: c.http_only,
               expires_unix_sec: c.expires_unix_sec,
               same_site: c.same_site,
+              partition_key: c.partition_key,
             }
             if fake_cookie_matches_url(full, url, now_sec) {
               arr.push(fake_cookie_json(full))

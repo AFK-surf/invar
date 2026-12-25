@@ -678,6 +678,7 @@ extern "C" fn c_browser_set_cookies(partition : Ptr, partition_len : Int64, pers
 extern "C" fn c_browser_get_cookies(partition : Ptr, partition_len : Int64, persistent : Int) -> Int = "pion_host_browser_get_cookies"
 extern "C" fn c_browser_cookies_for_url_supported() -> Int = "mb_host_browser_cookies_for_url_supported"
 extern "C" fn c_browser_get_cookies_for_url(partition : Ptr, partition_len : Int64, persistent : Int, url : Ptr, url_len : Int64) -> Int = "pion_host_browser_get_cookies_for_url"
+extern "C" fn c_browser_delete_cookies(partition : Ptr, partition_len : Int64, persistent : Int, json : Ptr, json_len : Int64) -> Int = "pion_host_browser_delete_cookies"
 extern "C" fn c_browser_caps() -> Int = "mb_host_browser_caps"
 extern "C" fn c_browser_set_cookies_async(partition : Ptr, partition_len : Int64, persistent : Int, skip_existing : Int, json : Ptr, json_len : Int64) -> Int = "pion_host_browser_set_cookies_async"
 
@@ -2111,6 +2112,15 @@ fn browser_get_cookies_for_url(partition : String, persistent : Bool, url : Stri
     if persistent { 1 } else { 0 },
     str_data_ptr(url),
     url.length().to_int64(),
+  ) }
+}
+fn browser_delete_cookies(partition : String, persistent : Bool, json : String) -> Int {
+  unsafe { c_browser_delete_cookies(
+    str_data_ptr(partition),
+    partition.length().to_int64(),
+    if persistent { 1 } else { 0 },
+    str_data_ptr(json),
+    json.length().to_int64(),
   ) }
 }
 fn browser_set_cookies_async(partition : String, persistent : Bool, skip_existing : Bool, json : String) -> Int {

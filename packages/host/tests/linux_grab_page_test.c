@@ -533,6 +533,25 @@ static gboolean fake_wk_cookie_add_finish(void *cm, GAsyncResult *res, GError **
   }
   return TRUE;
 }
+// (one named "stuck" is refused, as the store may)
+static void fake_wk_cookie_delete(void *cm, void *ck, GCancellable *c, GAsyncReadyCallback cb, gpointer ud) {
+  (void)c;
+  FakeSoupCookie *fc = ck;
+  FakeCookieStore *st = fake_store_by_cm(cm);
+  for (guint i = 0; st && i < st->jar->len; i++) {
+    FakeSoupCookie *ex = g_ptr_array_index(st->jar, i);
+    if (strcmp(ex->name, fc->name) || strcmp(ex->domain, fc->domain) || strcmp(ex->path, fc->path)) continue;
+    if (strcmp(ex->name, "stuck")) g_ptr_array_remove_index(st->jar, i);
+    break;
+  }
+  fake_wk_cookie_get_all(cm, NULL, cb, ud);
+}
+static gboolean fake_wk_cookie_delete_finish(void *cm, GAsyncResult *res, GError **err) {
+  (void)cm;
+  (void)res;
+  *err = NULL;
+  return TRUE;
+}
 static void pump_glib_main(void) {
   for (int i = 0; i < 64; i++) {
     if (!g_main_context_iteration(NULL, FALSE)) break;
@@ -568,6 +587,8 @@ static void test_linux_async_cookies(void) {
   wk_cookie_get_all_finish = fake_wk_cookie_get_all_finish;
   wk_cookie_add = fake_wk_cookie_add;
   wk_cookie_add_finish = fake_wk_cookie_add_finish;
+  wk_cookie_delete = fake_wk_cookie_delete;
+  wk_cookie_delete_finish = fake_wk_cookie_delete_finish;
   linux_cookie_soup_override = &fake_soup_api;
   (void)fake_cookie_calls;
 
@@ -678,6 +699,50 @@ static void test_linux_async_cookies(void) {
   const char *mdup = g_ptr_array_index(posted_system, 0);
   assert(strstr(mdup, "\"ok\":true") && strstr(mdup, "\"written\":2") && strstr(mdup, "\"failed\":0"));
   g_free(rj_dup);
+
+  // Deleted by name, domain, path: the store read again for what became of each; the others kept.
+  void *rj_seed = NULL, *rj_del = NULL, *rp_none = NULL;
+  moonbit_string_t j_seed = make_u16_str(
+      "[{\"i\":0,\"name\":\"d\",\"value\":\"v\",\"domain\":\"example.com\",\"path\":\"/\",\"httpOnly\":true},"
+      "{\"i\":1,\"name\":\"d\",\"value\":\"v\",\"domain\":\".example.com\",\"path\":\"/\"},"
+      "{\"i\":2,\"name\":\"stuck\",\"value\":\"v\",\"domain\":\"example.com\",\"path\":\"/\"},"
+      "{\"i\":3,\"name\":\"d\",\"value\":\"v\",\"domain\":\"example.com\",\"path\":\"/\","
+      "\"partitionKey\":{\"site\":\"https://a.example\",\"cross\":true}}]",
+      &rj_seed);
+  moonbit_string_t j_del = make_u16_str(
+      "[{\"name\":\"d\",\"domain\":\"example.com\",\"path\":\"/\"},"
+      "{\"name\":\"d\",\"domain\":\"example.com\",\"path\":\"/other\"},"
+      "{\"name\":\"stuck\",\"domain\":\"example.com\",\"path\":\"/\"},"
+      "{\"name\":\"d\",\"domain\":\".example.com\",\"path\":\"/\",\"partitionKey\":{\"site\":\"https://a.example\",\"cross\":true}}]",
+      &rj_del);
+  g_ptr_array_set_size(posted_system, 0);
+  assert(mb_host_browser_set_cookies_async(p_ok, 1, 0, j_seed) > 0);
+  pump_glib_main();
+  assert(posted_system->len == 1 && strstr(g_ptr_array_index(posted_system, 0), "\"written\":3") &&
+         strstr(g_ptr_array_index(posted_system, 0), "partition key"));
+  g_ptr_array_set_size(posted_system, 0);
+  assert(mb_host_browser_delete_cookies(p_ok, 1, j_del) > 0 && mb_host_browser_get_cookies(p_ok, 1) > 0);
+  pump_glib_main();
+  assert(posted_system->len == 2);
+  const char *md = g_ptr_array_index(posted_system, 0), *ml = g_ptr_array_index(posted_system, 1);
+  assert(strstr(md, "\"browser_cookies_delete\"") && strstr(md, "\"ok\":true"));
+  assert(strstr(md, "\"domain\":\"example.com\",\"path\":\"/\",\"status\":\"deleted\""));
+  assert(strstr(md, "\"path\":\"/other\",\"status\":\"not_found\""));
+  assert(strstr(md, "\"name\":\"stuck\",\"domain\":\"example.com\",\"path\":\"/\",\"status\":\"still_there\""));
+  assert(strstr(md, "\"cross\":true},\"status\":\"still_there\",\"error\":\"WebKitGTK"));
+  assert(!strstr(ml, "\"name\":\"d\",\"domain\":\"example.com\"") && strstr(ml, "\"name\":\"d\",\"domain\":\".example.com\"") &&
+         strstr(ml, "\"name\":\"stuck\""));
+  // A partition never opened: none there, and none made.
+  moonbit_string_t p_none = make_u16_str("never-opened", &rp_none);
+  g_ptr_array_set_size(posted_system, 0);
+  assert(mb_host_browser_delete_cookies(p_none, 1, j_del) > 0);
+  pump_glib_main();
+  assert(posted_system->len == 1 && strstr(g_ptr_array_index(posted_system, 0), "\"ok\":true") &&
+         strstr(g_ptr_array_index(posted_system, 0), "\"not_found\"") &&
+         !strstr(g_ptr_array_index(posted_system, 0), "\"deleted\""));
+  g_free(rj_seed);
+  g_free(rj_del);
+  g_free(rp_none);
 
   // 4. In-flight drop fails queued op with ok:false.
   g_ptr_array_set_size(posted_system, 0);

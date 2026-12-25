@@ -144,6 +144,8 @@ static void *(*wk_cookie_manager)(void *);
 static void (*wk_cookie_persist)(void *, const char *, int);
 static void (*wk_cookie_add)(void *, void *, GCancellable *, GAsyncReadyCallback, gpointer);
 static gboolean (*wk_cookie_add_finish)(void *, GAsyncResult *, GError **);
+static void (*wk_cookie_delete)(void *, void *, GCancellable *, GAsyncReadyCallback, gpointer);
+static gboolean (*wk_cookie_delete_finish)(void *, GAsyncResult *, GError **);
 static void (*wk_cookie_get_all)(void *, GCancellable *, GAsyncReadyCallback, gpointer);
 static GList *(*wk_cookie_get_all_finish)(void *, GAsyncResult *, GError **);
 static void (*wk_credentials_kept)(void *, gboolean);
@@ -250,6 +252,8 @@ static int wk_here(void) {
   *(void **)&wk_cookie_persist = dlsym(h, "webkit_cookie_manager_set_persistent_storage");
   *(void **)&wk_cookie_add = dlsym(h, "webkit_cookie_manager_add_cookie");
   *(void **)&wk_cookie_add_finish = dlsym(h, "webkit_cookie_manager_add_cookie_finish");
+  *(void **)&wk_cookie_delete = dlsym(h, "webkit_cookie_manager_delete_cookie");
+  *(void **)&wk_cookie_delete_finish = dlsym(h, "webkit_cookie_manager_delete_cookie_finish");
   *(void **)&wk_cookie_get_all = dlsym(h, "webkit_cookie_manager_get_all_cookies");
   *(void **)&wk_cookie_get_all_finish = dlsym(h, "webkit_cookie_manager_get_all_cookies_finish");
   *(void **)&wk_credentials_kept = dlsym(h, "webkit_network_session_set_persistent_credential_storage_enabled");
@@ -2215,13 +2219,16 @@ typedef struct {
   char *path;
   char *slot_key;
   SoupCookie *cookie;
-  int status;  // 0: pending/written, 1: skipped, 2: failed
+  int status;  // 0: pending/written, 1: skipped, 2: failed; of a deletion: 0 not found, 1 deleted, 2 there still
   char *error;
+  char *key_site;  // (a deletion's: the partition key it was asked with, which this store tells of no cookie)
+  int key_cross;
 } LinuxCookieItem;
 
 typedef struct LinuxCookieOp {
   int32_t req_id;
   int is_set;
+  int is_delete, deleted;  // (deleted: asked of all it has, the store being read again)
   char *partition;
   char *qkey;
   int want_persistent;
@@ -2247,6 +2254,7 @@ static void linux_cookie_op_free(LinuxCookieOp *op) {
     g_free(op->items[i].path);
     g_free(op->items[i].slot_key);
     g_free(op->items[i].error);
+    g_free(op->items[i].key_site);
   }
   g_free(op->items);
   if (op->cm) g_object_unref(op->cm);
@@ -2328,6 +2336,95 @@ static void linux_cookie_finish_set(LinuxCookieOp *op, int ok, const char *err) 
   mb_post("system", msg, strlen(msg), NULL, 0);
   g_free(msg);
   linux_cookie_op_done(op);
+}
+
+// ---- a deletion (mb_host_browser_delete_cookies) ----
+static void linux_cookie_finish_delete(LinuxCookieOp *op, const char *err) {
+  static const char *const said[] = {"not_found", "deleted", "still_there"};
+  GString *o = g_string_new(NULL);
+  g_string_append_printf(o, "{\"browser_cookies_delete\":{\"id\":%d,\"ok\":%s,\"error\":", op->req_id, err ? "false" : "true");
+  jquote(o, err ? err : "");
+  g_string_append(o, ",\"items\":[");
+  for (int i = 0; !err && i < op->count; i++) {
+    const LinuxCookieItem *it = &op->items[i];
+    g_string_append_printf(o, "%s{\"i\":%d,\"name\":", i ? "," : "", i);
+    jquote(o, it->name);
+    g_string_append(o, ",\"domain\":");
+    jquote(o, it->domain);
+    g_string_append(o, ",\"path\":");
+    jquote(o, it->path);
+    if (it->key_site) {
+      g_string_append(o, ",\"partitionKey\":{\"site\":");
+      jquote(o, it->key_site);
+      g_string_append_printf(o, ",\"cross\":%s}", it->key_cross ? "true" : "false");
+    }
+    g_string_append_printf(o, ",\"status\":\"%s\",\"error\":", said[it->status]);
+    jquote(o, it->error ? it->error : "");
+    g_string_append_c(o, '}');
+  }
+  g_string_append(o, "]}}");
+  linux_cookie_finish_get_msg(op, g_string_free(o, FALSE));
+}
+
+static void linux_on_delete_read(GObject *src, GAsyncResult *res, gpointer data);
+
+static void linux_on_delete_one(GObject *src, GAsyncResult *res, gpointer data) {
+  (void)src;
+  LinuxCookieOp *op = data;
+  GError *err = NULL;
+  // (what the store has once all are asked is what is told, not this)
+  if (!wk_cookie_delete_finish(op->cm, res, &err)) vlog("view: a cookie not deleted: %s", err ? err->message : "?");
+  if (err) g_error_free(err);
+  if (--op->remaining == 0) {
+    op->deleted = 1;
+    wk_cookie_get_all(op->cm, NULL, linux_on_delete_read, op);
+  }
+}
+
+// The store read: first for the cookies asked, each deleted as it is there; then again, for what became of them.
+static void linux_on_delete_read(GObject *src, GAsyncResult *res, gpointer data) {
+  (void)src;
+  LinuxCookieOp *op = data;
+  GError *err = NULL;
+  GList *list = wk_cookie_get_all_finish(op->cm, res, &err);
+  int dropped = browser_drop_gen_of(op->partition) != op->drop_gen ||
+                (op->want_persistent && browser_being_deleted(op->partition));
+  char *why = dropped ? g_strdup("partition dropped") : err ? g_strdup(err->message) : NULL;
+  if (err) g_error_free(err);
+  GPtrArray *ask = g_ptr_array_new();
+  GHashTable *there = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  for (GList *l = why ? NULL : list; l; l = l->next) {
+    if (!l->data) continue;
+    char *k = linux_cookie_slot_key(op->soup->soup_cookie_get_domain(l->data), op->soup->soup_cookie_get_path(l->data),
+                                    op->soup->soup_cookie_get_name(l->data));
+    int asked = 0;
+    for (int i = 0; i < op->count; i++) asked |= !op->items[i].key_site && !strcmp(op->items[i].slot_key, k);
+    if (asked) g_ptr_array_add(ask, l->data);
+    g_hash_table_add(there, k);
+  }
+  for (int i = 0; i < op->count; i++) {
+    LinuxCookieItem *it = &op->items[i];
+    if (it->key_site) {
+      it->status = 2;
+      if (!it->error) it->error = g_strdup("WebKitGTK tells no cookie's partition key");
+    } else if (g_hash_table_contains(there, it->slot_key)) {
+      it->status = 2;
+    } else if (it->status == 2) {
+      it->status = 1;
+    }
+  }
+  g_hash_table_destroy(there);
+  if (why || op->deleted || ask->len == 0) {
+    linux_cookie_finish_delete(op, why);
+  } else {
+    // (held while they are asked: one's end may come before the next is)
+    op->remaining = (int)ask->len;
+    void *cm = op->cm;
+    for (guint i = 0; i < ask->len; i++) wk_cookie_delete(cm, g_ptr_array_index(ask, i), NULL, linux_on_delete_one, op);
+  }
+  g_free(why);
+  g_ptr_array_free(ask, TRUE);
+  if (list) g_list_free_full(list, (GDestroyNotify)linux_cookie_soup()->soup_cookie_free);
 }
 
 static void linux_on_get_all_cookies(GObject *src, GAsyncResult *res, gpointer data) {
@@ -2494,16 +2591,37 @@ static void linux_cookie_pump_queue(const char *qkey) {
   if (browser_drop_gen_of(op->partition) != op->drop_gen ||
       (op->want_persistent && browser_being_deleted(op->partition))) {
     if (op->is_set) linux_cookie_finish_set(op, 0, "partition dropped");
+    else if (op->is_delete) linux_cookie_finish_delete(op, "partition dropped");
     else linux_cookie_finish_get_msg(op, linux_cookie_build_get_err(op->req_id, "partition dropped"));
     return;
   }
   const MbSoupApi *soup = op->soup ? op->soup : linux_cookie_soup();
   if (!soup) {
     if (op->is_set) linux_cookie_finish_set(op, 0, "libsoup-3.0 unavailable");
+    else if (op->is_delete) linux_cookie_finish_delete(op, "libsoup-3.0 unavailable");
     else linux_cookie_finish_get_msg(op, linux_cookie_build_get_err(op->req_id, "libsoup-3.0 unavailable"));
     return;
   }
   op->soup = soup;
+  if (op->is_delete) {
+    if (!wk_here() || !wk_cookie_manager || !wk_cookie_get_all || !wk_cookie_get_all_finish || !wk_cookie_delete ||
+        !wk_cookie_delete_finish) {
+      linux_cookie_finish_delete(op, "webkit_cookie_manager_delete_cookie unavailable");
+      return;
+    }
+    int is_empty = 0;
+    const char *err = NULL;
+    void *sess = linux_cookie_open_session(op->partition, op->want_persistent, 0, &is_empty, &err);
+    void *cm = !is_empty && sess ? wk_cookie_manager(sess) : NULL;
+    if (!cm) {
+      linux_cookie_finish_delete(op, is_empty ? NULL : err ? err : "cookie manager unavailable");
+      return;
+    }
+    op->session = g_object_ref(sess);
+    op->cm = g_object_ref(cm);
+    wk_cookie_get_all(cm, NULL, linux_on_delete_read, op);
+    return;
+  }
   if (!op->is_set) {
     if (!wk_here() || !wk_cookie_manager || !wk_cookie_get_all || !wk_cookie_get_all_finish) {
       linux_cookie_finish_get_msg(op, linux_cookie_build_get_err(op->req_id, "webkit_cookie_manager_get_all_cookies unavailable"));
@@ -2591,6 +2709,44 @@ int32_t mb_host_browser_get_cookies_for_url(moonbit_string_t part_s, int32_t per
   (void)persistent;
   (void)url_s;
   return 0;
+}
+
+int32_t mb_host_browser_delete_cookies(moonbit_string_t part_s, int32_t persistent, moonbit_string_t json_s) {
+  for (int32_t i = 0; part_s && i < Moonbit_array_length(part_s); i++)
+    if (part_s[i] < 0x20 || part_s[i] == 0x7f) return 0;
+  char *js = utf8(json_s);
+  const char *p = js ? js : "";
+  jv root;
+  int read = jparse(&p, &root, 0) && root.kind == 'a';
+  LinuxCookieOp *op = read ? g_new0(LinuxCookieOp, 1) : NULL;
+  int32_t req_id = 0;
+  if (op) {
+    char *partition = utf8(part_s);
+    op->req_id = req_id = linux_cookie_alloc_req();
+    op->is_delete = 1;
+    op->partition = partition ? partition : g_strdup("");
+    op->want_persistent = (persistent != 0) && *op->partition;
+    op->drop_gen = browser_drop_gen_of(op->partition);
+    op->count = root.n;
+    op->items = root.n > 0 ? g_new0(LinuxCookieItem, (gsize)root.n) : NULL;
+    for (int i = 0; i < root.n; i++) {
+      LinuxCookieItem *it = &op->items[i];
+      const jv *item = &root.at[i], *key = item->kind == 'o' ? jget(item, "partitionKey") : NULL;
+      it->name = g_strdup(item->kind == 'o' ? jtext(item, "name") : "");
+      it->domain = g_strdup(item->kind == 'o' ? jtext(item, "domain") : "");
+      it->path = g_strdup(item->kind == 'o' && *jtext(item, "path") ? jtext(item, "path") : "/");
+      it->slot_key = linux_cookie_slot_key(it->domain, it->path, it->name);
+      if (key && key->kind == 'o') {
+        const jv *cross = jget(key, "cross");
+        it->key_site = g_strdup(jtext(key, "site"));
+        it->key_cross = cross && cross->kind == 't';
+      }
+    }
+    linux_cookie_enqueue(op);
+  }
+  jv_free(&root);
+  g_free(js);
+  return req_id;
 }
 
 int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persistent, int32_t skip_existing,
@@ -2683,6 +2839,12 @@ int32_t mb_host_browser_set_cookies_async(moonbit_string_t part_s, int32_t persi
       g_free(dom_buf);
       it->status = 2;
       it->error = g_strdup(perr->s);
+      continue;
+    }
+    if (jget(item, "partitionKey")) {
+      g_free(dom_buf);
+      it->status = 2;
+      it->error = g_strdup("WebKitGTK takes no cookie's partition key");
       continue;
     }
     const jv *vv = jget(item, "value");

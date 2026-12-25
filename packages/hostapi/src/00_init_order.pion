@@ -17,6 +17,7 @@ let noop_layer_upload : (Int, Int, Int, Bytes) -> Bool = fn(_, _, _, _) { false 
 let noop_false_int : (Int) -> Bool = fn(_) { false }
 let noop_false_int_string : (Int, String) -> Bool = fn(_, _) { false }
 let noop_get_cookies : (String, Bool) -> Int = fn(_, _) { 0 }
+let noop_delete_cookies : (String, Bool, String) -> Int = fn(_, _, _) { 0 }
 let noop_midi_inputs : () -> String = fn() { "[]" }
 let noop_read_pcm : (FixedArray[Byte], Int) -> Int = fn(_, _) { 0 }
 let noop_shader_run : (Int, Int, Int, Int, FixedArray[Double], Int, FixedArray[Int], Int, Int) -> Bool = fn(_, _, _, _, _, _, _, _, _) { false }
