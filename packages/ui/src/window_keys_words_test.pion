@@ -1,0 +1,116 @@
+import "collections"
+import "text"
+import "view"
+
+/// A 400 by 200 window whose own buttons are at its top right (290,9 104×36), and a page's title at 20,28 as wide as the
+/// page, `words` in it: what the audit says of the buttons' room.
+/// With `hint`, a field of nothing typed stands there instead, `words` its hint.
+fn title_under_keys_faults(words : String, hint~ : Bool = false) -> Array[String] {
+  let fld = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.ground(rgba(255, 255, 255, 255))
+    root.box(fn(title : view::View) {
+      title.over_at((Some(20.0), Some(28.0), None, None)).width(360.0).height(24.0)
+      if hint {
+        field(title, fld, placeholder=words)
+      } else {
+        title.words(words, ink=rgba(17, 17, 17, 255))
+      }
+    })
+  }, w=400.0, h=200.0)
+  guard view_tree() is Some(tree) else { panic("no tree") }
+  tree.keeps_away(Some((290.0, 9.0, 104.0, 36.0)))
+  t.frame()
+  let faults = collections::arr_filter(t.window_keys_faults(), fn(f) { f.contains("[WINDOW_KEYS_K1]") })
+  t.dispose()
+  faults
+}
+
+test "window keys: a title as wide as the page is under the window's buttons only where its words are drawn" {
+  let short = title_under_keys_faults("Archive")
+  if short.length() != 0 { panic("short words end long before the buttons: \{short[0]}") }
+  let long = title_under_keys_faults("Archive the chats of every project after thirty days")
+  if long.length() != 1 || !long[0].contains("text at") { panic("words drawn under the buttons are a fault: \{long.length()}") }
+}
+
+test "window keys: a field under the window's buttons is a fault however short its hint, its box what is pressed" {
+  let bare = title_under_keys_faults("Find", hint=true)
+  if bare.length() == 0 { panic("a field as wide as the page is under the buttons") }
+}
+
+/// The same window with one box of words made by `make`: what the audit says of the buttons' room.
+fn words_under_keys_faults(make : (view::View) -> Unit) -> Array[String] {
+  let t = Tester::tree(fn(root : view::View) {
+    root.ground(rgba(255, 255, 255, 255))
+    make(root)
+  }, w=400.0, h=200.0)
+  guard view_tree() is Some(tree) else { panic("no tree") }
+  tree.keeps_away(Some((290.0, 9.0, 104.0, 36.0)))
+  t.frame()
+  let faults = collections::arr_filter(t.window_keys_faults(), fn(f) { f.contains("[WINDOW_KEYS_K1]") })
+  t.dispose()
+  faults
+}
+
+/// A title as wide as the page at 20,28 with short words, `more` said of it.
+fn short_title(more : (view::View) -> Unit) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    root.box(fn(title : view::View) {
+      title.over_at((Some(20.0), Some(28.0), None, None)).width(360.0).height(24.0)
+      title.words("Archive", ink=rgba(17, 17, 17, 255))
+      more(title)
+    })
+  }
+}
+
+test "window keys: words drawn off where they are laid out are taken where they are drawn" {
+  let off = words_under_keys_faults(short_title(fn(title) { title.drawn_off((280.0, 0.0)) }))
+  if off.length() == 0 { panic("drawn_off puts the words under the buttons") }
+  let look = words_under_keys_faults(short_title(fn(title) { title.visual_look(fn(_) { (1.0, 280.0, 0.0, -1.0) }) }))
+  if look.length() == 0 { panic("visual_look puts the words under the buttons") }
+}
+
+test "window keys: words drawn off from under the buttons are no fault" {
+  let long = "Archive the chats of every project after thirty days"
+  let away = words_under_keys_faults(fn(root) {
+    root.box(fn(title : view::View) {
+      title.over_at((Some(20.0), Some(28.0), None, None)).width(360.0).height(24.0)
+      title.words(long, ink=rgba(17, 17, 17, 255)).drawn_off((0.0, 60.0))
+    })
+  })
+  if away.length() != 0 { panic("the words are drawn under the buttons' foot: \{away[0]}") }
+}
+
+test "window keys: words placed at a point of their own are held by their box" {
+  let placed = words_under_keys_faults(fn(root) {
+    root.box(fn(title : view::View) {
+      title.over_at((Some(20.0), Some(28.0), None, None)).width(360.0).height(24.0)
+      title.words_placed([text::placed_span("End", 280.0)])
+    })
+  })
+  if placed.length() == 0 { panic("words placed under the buttons are a fault") }
+}
+
+test "window keys: a line shown past what cuts its box is a fault as one inside it" {
+  let past = words_under_keys_faults(fn(root) {
+    root.box(fn(cut : view::View) {
+      cut.over_at((Some(0.0), Some(0.0), None, None)).width(400.0).height(18.0).clips(true).clips_past(30.0)
+      cut.box(fn(title : view::View) {
+        title.width(400.0).words("Hi\nArchive the chats of every project after thirty days", ink=rgba(17, 17, 17, 255))
+      })
+    })
+  })
+  if past.length() == 0 { panic("the second line is drawn under the buttons") }
+}
+
+test "window keys: a long line cut away whole over a short one that shows is no fault" {
+  let cut_away = words_under_keys_faults(fn(root) {
+    root.box(fn(cut : view::View) {
+      cut.over_at((Some(0.0), Some(32.0), None, None)).width(400.0).height(40.0).clips(true)
+      cut.box(fn(title : view::View) {
+        title.width(400.0).words("Archive the chats of every project after thirty days\nHi", ink=rgba(17, 17, 17, 255)).drawn_off((0.0, -22.0))
+      })
+    })
+  })
+  if cut_away.length() != 0 { panic("only the short line shows, far from the buttons: \{cut_away[0]}") }
+}
