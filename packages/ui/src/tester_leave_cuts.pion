@@ -1,0 +1,75 @@
+import "view"
+
+// A part said to leave over a time (`leave=80`) that is there one frame and gone the next, because the change that
+// closed it was told outside view::transition (view's leave_cut.pion): what an app's root, which moves only for a cause
+// (ui::run's `transitions_only`), does with every change not told in one. Every Tester keeps them, in two kinds:
+//
+// - told by a person's input (a press, a key, words typed): nearly always a transition left out, Tester::leave_cut_faults;
+// - told by anything else (data come in, a moment come due, a signal the test itself set): often as it should be, so said
+//   only where asked, Tester::leaves_cut.
+//
+// No test fails for either by itself: one that wants none of the first kind says Tester::assert_leaves_play.
+//
+// None found is not none there. A Tester whose root moves for any change (Tester::new, or `transitions_only=false`)
+// keeps none, since every leaving plays there; and what no test closes while it is seen is never found.
+
+///|
+/// Each part said to leave over a time and gone at once, only for the change being told outside view::transition, in
+/// the order they went, whatever told it (this file's head; `by_person` says which kind).
+pub fn Tester::leaves_cut(self : Tester) -> Array[view::LeaveCut] {
+  self.reads_own()
+  match view_tree() {
+    Some(tree) => tree.leaves_cut()
+    Option::None => []
+  }
+}
+
+///|
+/// Those of Tester::leaves_cut a person's input told, one line each: what went, where it was made, how long it was
+/// said to leave over, what the person did, and how to mend it.
+pub fn Tester::leave_cut_faults(self : Tester) -> Array[String] {
+  let out : Array[String] = []
+  for c in self.leaves_cut() {
+    if c.by_person {
+      out.push(leave_cut_said(c))
+    }
+  }
+  out
+}
+
+///|
+/// Assert nothing a person closed was gone at once where it was said to leave over a time (Tester::leave_cut_faults).
+pub fn Tester::assert_leaves_play(self : Tester, label~ : String = "") -> Unit {
+  assert_fault_list("leave_cut_faults", self.leave_cut_faults(), label)
+}
+
+///|
+/// Leaving `c` in one line.
+fn leave_cut_said(c : view::LeaveCut) -> String {
+  let name = if c.name == "" { "a part of no words" } else { "「\{words_short(c.name)}」" }
+  let many = if c.count > 1 { " and \{c.count - 1} more of the same" } else { "" }
+  let made = if c.made == "" { "" } else if c.made_for == "" { " (made at \{c.made})" } else { " (made at \{c.made}, in what was asked for at \{c.made_for})" }
+  "leave cut: \{name}\{many}\{made} is said to leave over \{c.ms.to_string()} ms and was gone at once at \{c.at.to_string()}, told by \{c.by} outside a transition; tell the change in one: view::transition(fn() { open.set(false) })"
+}
+
+///|
+/// `f` told as input `what` (view_event's) while it runs, and what it changed with it (view::input_told).
+fn told_as(what : String, f : () -> Unit) -> () -> Unit {
+  let told = match what {
+    "pointer" => ("the pointer", true)
+    "touch-down" | "touch-move" | "touch-up" | "touch-off" | "pointer-flush" => ("a finger", true)
+    "key" | "key_up" | "space" | "modifiers" => ("a key", true)
+    "text" => ("words typed", true)
+    "wheel" => ("the wheel", true)
+    "pinch" => ("a pinch", true)
+    "back" => ("a way back", true)
+    "action" => ("a screen reader's action", true)
+    "agent" => ("an agent's act", true)
+    "messages" => ("data come in", false)
+    _ => ("the host (\{what})", false)
+  }
+  fn() {
+    view::input_told.v = told
+    f()
+  }
+}

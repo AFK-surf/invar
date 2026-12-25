@@ -363,6 +363,9 @@ fn View::pick_leaving(slot : View, which : () -> Picked, at_once : Bool, leave :
           last_way_at = e.4
         }
         if unseen {
+          if quiet && tree.leaves_cut is Some(_) {
+            tree.leave_cut(old.fader, leave)
+          }
           p.leave(old.fader, 0.0)
         } else {
           // (where the place stands across in the window before the change: what fades is kept there, below)

@@ -1194,6 +1194,7 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
   tester_lines_over(self.fake)
   self.film_drawn = None
   boxes_change_track.v = false
+  leaves_cut_track.v = false
   looks_fail_catch.v = Option::None
   image_data.clear()
   image_svg_keys.clear()

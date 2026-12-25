@@ -30,6 +30,13 @@ import "signals"
 ///|
 /// `f`, a cause's change (a person's act, a live cause a page judged so): what it changes in a part of the tree said to
 /// move only for a cause (View::transitions_only) makes its way there, as anywhere else. `within`: only in that node.
+/// A change told outside one is there at once in such a part, an app's whole window by default: what is said to leave
+/// over a time (`leave`) is gone in one frame, its time not played. So a handler that closes something says so:
+/// ```
+/// close.on_press(fn() {
+///   view::transition(fn() { open.set(false) })
+/// })
+/// ```
 pub fn transition(f : () -> Unit, within? : View) -> Unit {
   transition_run(match within {
     Some(v) => TransitionScope::{ tree: v.tree.phys_id, at: v.at, gen: v.gen }

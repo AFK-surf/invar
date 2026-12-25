@@ -1122,6 +1122,9 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
     if boxes_change_track.v {
       root.tree.keep_boxes_changed(true)
     }
+    if leaves_cut_track.v {
+      root.tree.keep_leaves_cut(true)
+    }
     view_drawn_by(root.tree)
     // (told by whichever window's frame or input moved it: what it says, said in the window its tree is drawn in)
     let tree = root.tree
@@ -14086,6 +14089,10 @@ fn view_event_said(
   // (an input between frames, the outermost, is a segment of the window tree's meter; one in a frame is the frame's)
   let metered = if event_depth.v == 0 && !frame_running.v { frame_meter_open() } else { None }
   event_depth.v += 1
+  // (a Tester's tree told what input this is as it is taken, not as what came due before it is done:
+  // tester_leave_cuts.pion)
+  let told_was = view::input_told.v
+  let f = if leaves_cut_track.v { told_as(what, f) } else { f }
   let at = match on {
     Some((t, explicit_at)) => {
       t.event_said(explicit_at, said, f, brings=input, more=more)
@@ -14102,6 +14109,9 @@ fn view_event_said(
       }
       at
     }
+  }
+  if leaves_cut_track.v {
+    view::input_told.v = told_was
   }
   // (the hand as this event left it, whole, at its moment: hand_turns.pion)
   turns_said(g(), at)
