@@ -206,6 +206,8 @@ int32_t up_mac_verify_bundle(
 // (<env_prefix>_NONCE, <env_prefix>_BUILD, <env_prefix>_STATE_DIR), as the app's one run
 // (createsNewApplicationInstance = NO: an instance already running in `app_path` is activated and
 // its PID returned, without the environment; another copy of the same app elsewhere is not one).
+// A process of the app that ended is first waited for to leave LaunchServices' list (up to 2 s), and a failure is told
+// to the caller alone, never to the person in a dialog.
 // Returns:
 //   > 0 : launched process PID (checked in cleanly)
 //     0 : launch issued, completion callback still pending past timeout_ms (caller should keep
