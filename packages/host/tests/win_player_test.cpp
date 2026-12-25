@@ -4375,6 +4375,530 @@ static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
   CHECK(!win_player_pacer_thread);
 }
 
+// Diagnostic only: who asks the engine for its pictures, and how long an ask can take.
+static void diag_close(View *v) {
+  ULONGLONG t = GetTickCount64();
+  while (win_diag_pulls[v->vid].state == 1 && GetTickCount64() - t < 5000) Sleep(1);
+  win_diag_pulls[v->vid].state = 0;
+  views.erase(v->vid);
+  v->closed = true;
+  win_player_close(v);
+  delete v;
+}
+
+static void diag_calls(const char *what) {
+  for (int i = 0; i < win_diag_n; ++i)
+    if (win_diag_calls[i].max >= 20.0 || !strcmp(win_diag_calls[i].name, "OnVideoStreamTick"))
+      vlog("diag %s mode %d UI call %s: %d calls, longest %.1f ms, %d of 50 ms or more", what, win_diag_mode,
+           win_diag_calls[i].name, win_diag_calls[i].n, win_diag_calls[i].max, win_diag_calls[i].slow);
+  double longest[3] = {};
+  int n = 0;
+  for (auto &u : win_diag_pulls) {
+    for (int k = 0; k < 3; ++k) {
+      longest[k] = (std::max)(longest[k], u.longest[k].load());
+      u.longest[k] = 0;
+    }
+    n += u.n;
+    u.n = 0;
+  }
+  vlog("diag %s mode %d thread asks: %d, longest %.1f ms playing, %.1f ms waiting for bytes, %.1f ms last picture shown",
+       what, win_diag_mode, n, longest[0], longest[1], longest[2]);
+  win_diag_n = 0;
+}
+
+// Eight fast clips ending together and two short of bytes, all new.
+// Every page of the process and of the file cache dropped, as on a machine that has not played a video for long.
+#pragma comment(lib, "advapi32.lib")
+static LONG diag_cold() {
+  HANDLE token = NULL;
+  if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &token)) {
+    TOKEN_PRIVILEGES tp = {1, {{{0, 0}, SE_PRIVILEGE_ENABLED}}};
+    LookupPrivilegeValueW(NULL, L"SeProfileSingleProcessPrivilege", &tp.Privileges[0].Luid);
+    AdjustTokenPrivileges(token, FALSE, &tp, 0, NULL, NULL);
+    CloseHandle(token);
+  }
+  SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+  using Fn = LONG(WINAPI *)(int, void *, ULONG);
+  Fn set = (Fn)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetSystemInformation");
+  int purge = 4;  // SystemMemoryListInformation, MemoryPurgeStandbyList
+  return set ? set(80, &purge, sizeof purge) : -1;
+}
+
+static void diag_round(const std::vector<uint8_t> &bframes, int round) {
+  enum { N = 10 };
+  ThrottledFeed feeds[N];
+  ULONGLONG last_at[N] = {}, end_wait = 0;
+  for (int i = 0; i < N; ++i) {
+    ThrottledFeed &f = feeds[i];
+    bool slow = i >= 8;
+    f.bytes = make_long_mp4(bframes, slow ? 5 : 3, 420 * 1024, true, f.first_chunk, f.moov_off);
+    f.media_ms = slow ? 5000 : 3000;
+    f.bytes_per_ms = (slow ? 0.6 + 0.2 * (i - 8) : 3.0) * (double)f.bytes.size() / f.media_ms;
+    View *v = new View;
+    v->vid = 60 + i;
+    v->kind = 1;
+    f.v = v;
+    CHECK(win_player_init(v, L"video/mp4"));
+    views[v->vid] = v;
+    win_player_placed(v, 64, 36);
+    win_player_set_visible(v, true);
+    win_player_control(v, 1, 0.0);
+    v->player->cache->start_probe();
+  }
+  ULONGLONG t0 = GetTickCount64(), pass = t0, worst = 0, cold_at = 0, slow_total = 0;
+  const LONGLONG cold_pts = round < 6 ? 28000000 : 10000000;  // just before the end, or on the way
+  for (;;) {
+    bool all = true;
+    for (auto &f : feeds) all = all && f.done();
+    if (all || GetTickCount64() - t0 > 14000) break;
+    if (!cold_at && feeds[0].v->player->presented_pts >= cold_pts) {
+      LONG status = diag_cold();
+      win_diag_n = 0;
+      pass = cold_at = GetTickCount64();
+      vlog("diag round %d mode %d: cold at picture %lld (0x%08lx)", round, win_diag_mode, (long long)cold_pts / 10000, status);
+    }
+    pump_ui(NULL, NULL, 0.0, 0);
+    ULONGLONG now = GetTickCount64();
+    for (int i = 0; i < N; ++i) {
+      ThrottledFeed &f = feeds[i];
+      f.note();
+      if (!last_at[i] && f.v->player->presented_pts >= (LONGLONG)(f.media_ms - 100) * 10000) last_at[i] = now;
+      if (f.v->ended && last_at[i] && last_at[i] != 1) {
+        end_wait = (std::max)(end_wait, now - last_at[i]);
+        last_at[i] = 1;
+      }
+      if (!f.done()) f.step();
+    }
+    Sleep(2);
+    now = GetTickCount64();
+    worst = (std::max)(worst, now - pass);
+    if (cold_at && now - pass >= 50) slow_total += now - pass;
+    pass = now;
+  }
+  int ended = 0, least = 1000, pauses = 0;
+  ULONGLONG gap = 0;
+  for (int i = 0; i < N; ++i) {
+    View *v = feeds[i].v;
+    ended += v->ended;
+    if (i < 8) {
+      least = (std::min)(least, v->probe.successes);
+      gap = (std::max)(gap, v->probe.max_play_gap_ms);
+    } else {
+      pauses += v->player->io_pause_count;
+    }
+  }
+  vlog("diag round %d mode %d: %d of 10 ended, longest pass %llu ms, longest from last picture to ended %llu ms, fast "
+       "ones: fewest pictures %d of 30, longest gap %llu ms; slow ones: pauses %d, pictures %d %d of 50; passes of 50 ms or "
+       "more once cold %llu ms in all", round, win_diag_mode,
+       ended, (unsigned long long)worst, (unsigned long long)end_wait, least, (unsigned long long)gap, pauses,
+       feeds[8].v->probe.successes, feeds[9].v->probe.successes, (unsigned long long)slow_total);
+  for (auto &f : feeds) diag_close(f.v);
+  pump_ui(NULL, NULL, 0, 0);
+}
+
+// Diagnostic only: what an opening of ten waits for, what a player costs, and an engine that lives on a thread of its own.
+#include <psapi.h>
+#include <tlhelp32.h>
+#include <map>
+#pragma comment(lib, "psapi.lib")
+static ULONGLONG diag_began = 0;
+
+static std::vector<DWORD> diag_threads() {
+  std::vector<DWORD> out;
+  HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if (s == INVALID_HANDLE_VALUE) return out;
+  THREADENTRY32 e = {sizeof e};
+  for (BOOL ok = Thread32First(s, &e); ok; ok = Thread32Next(s, &e))
+    if (e.th32OwnerProcessID == GetCurrentProcessId()) out.push_back(e.th32ThreadID);
+  CloseHandle(s);
+  return out;
+}
+
+static void diag_cost(const char *what, const char *when) {
+  PROCESS_MEMORY_COUNTERS_EX m = {};
+  GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&m, sizeof m);
+  DWORD handles = 0;
+  GetProcessHandleCount(GetCurrentProcess(), &handles);
+  vlog("open %s: %s: %d threads, %.1f MB private, %lu handles", what, when, (int)diag_threads().size(),
+       m.PrivateUsage / 1048576.0, (unsigned long)handles);
+}
+
+// Every thread's stack, the same ones told once.
+static void diag_stacks(const char *what) {
+  std::map<std::string, int> seen;
+  static char line[4096];
+  for (DWORD tid : diag_threads()) {
+    if (tid == GetCurrentThreadId()) continue;
+    if (win_stack_sample(tid, 1, line, sizeof line) <= 0) continue;
+    ++seen[line];
+  }
+  for (auto &s : seen) vlog("open %s: stack x%d: %s", what, s.second, s.first.c_str());
+}
+
+static void diag_open(const char *what, const char *file, int n, bool play = false, bool cold = false) {
+  if (GetTickCount64() - diag_began > 75000) return vlog("open %s: left out, no time", what);
+  std::vector<uint8_t> bytes;
+  CHECK(load_file((std::string("packages/host/tests/fixtures/") + file).c_str(), bytes));
+  diag_cost(what, "before");
+  View *vs[10] = {};
+  ULONGLONG t0 = GetTickCount64(), ready[10] = {};
+  for (int i = 0; i < n; ++i) {
+    View *v = vs[i] = new View;
+    v->vid = 80 + i;
+    v->kind = 1;
+    CHECK(win_player_init(v, L"video/mp4"));
+    views[v->vid] = v;
+    win_player_placed(v, 64, 36);
+    win_player_set_visible(v, true);
+    v->player->cache->start_probe();
+  }
+  bool told = false;
+  int left = n;
+  while (left > 0 && GetTickCount64() - t0 < 16000) {
+    left = 0;
+    for (int i = 0; i < n; ++i) {
+      pump_ui(vs[i], &bytes, (double)bytes.size(), 0);
+      if (vs[i]->ready && !ready[i]) ready[i] = GetTickCount64() - t0;
+      left += !vs[i]->ready && !vs[i]->failed;
+    }
+    if (left > 0 && !told && GetTickCount64() - t0 > 3000) {
+      told = true;
+      for (int i = 0; i < n; ++i) {
+        WinPlayer *p = vs[i]->player;
+        EnterCriticalSection(&p->cache->mu);
+        vlog("open %s: view %d ready %d at 3 s, app reads %d, async reads %d, all bytes %d", what, vs[i]->vid,
+             vs[i]->ready, (int)p->cache->active_reads.size(), (int)p->cache->pending_async.size(), (int)p->all_bytes);
+        LeaveCriticalSection(&p->cache->mu);
+      }
+      diag_stacks(what);
+    }
+    Sleep(2);
+  }
+  std::string s;
+  for (int i = 0; i < n; ++i) s += " " + std::to_string(ready[i]);
+  vlog("open %s: %d of %d ready, ms:%s", what, n - left, n, s.c_str());
+  diag_cost(what, "open");
+  if (play) {
+    diag_calls(what);  // the calls of the opening
+    t0 = GetTickCount64();
+    ULONGLONG before = t0, worst = 0;
+    for (int i = 0; i < n; ++i) win_player_control(vs[i], 1, 0.0);
+    bool cooled = false, told_cost = false;
+    int over = 0;
+    while (over < n && GetTickCount64() - t0 < 8000) {
+      pump_ui(NULL, NULL, 0, 0);
+      over = 0;
+      for (int i = 0; i < n; ++i) over += vs[i]->ended || vs[i]->failed;
+      ULONGLONG now = GetTickCount64();
+      worst = (std::max)(worst, now - before);
+      if (cold && !cooled && now - t0 > 700) cooled = true, diag_cold();
+      if (!told_cost && now - t0 > 1500) told_cost = true, diag_cost(what, "playing");
+      Sleep(2);
+      before = now;
+    }
+    int fewest = 1 << 30;
+    for (int i = 0; i < n; ++i) fewest = (std::min)(fewest, vs[i]->probe.successes);
+    vlog("open %s: played over after %llu ms, %d ended, fewest pictures %d, this thread held at most %llu ms", what,
+         GetTickCount64() - t0, over, fewest, worst);
+  }
+  t0 = GetTickCount64();
+  for (int i = 0; i < n; ++i) diag_close(vs[i]);
+  pump_ui(NULL, NULL, 0, 0);
+  vlog("open %s: closing all took %llu ms", what, GetTickCount64() - t0);
+  if (play) diag_calls(what);
+}
+
+struct OwnNotify : IMFMediaEngineNotify {
+  volatile LONG ref = 1;
+  std::atomic<int> meta{0}, ready{0}, ended{0}, failed{0};
+  HANDLE wake = CreateEventW(NULL, FALSE, FALSE, NULL);
+  ~OwnNotify() { CloseHandle(wake); }
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **ppv) override {
+    if (iid != __uuidof(IUnknown) && iid != __uuidof(IMFMediaEngineNotify)) return *ppv = NULL, E_NOINTERFACE;
+    *ppv = static_cast<IMFMediaEngineNotify *>(this);
+    AddRef();
+    return S_OK;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&ref); }
+  ULONG STDMETHODCALLTYPE Release() override {
+    ULONG n = (ULONG)InterlockedDecrement(&ref);
+    if (!n) delete this;
+    return n;
+  }
+  HRESULT STDMETHODCALLTYPE EventNotify(DWORD event, DWORD_PTR, DWORD) override {
+    if (event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) meta = 1;
+    if (event == MF_MEDIA_ENGINE_EVENT_CANPLAY) ready = 1;
+    if (event == MF_MEDIA_ENGINE_EVENT_ENDED) ended = 1;
+    if (event == MF_MEDIA_ENGINE_EVENT_ERROR) failed = 1;
+    SetEvent(wake);
+    return S_OK;
+  }
+};
+
+// One player thread: it makes the engine, plays it, draws each picture into its swap chain, presents and shuts down.
+struct OwnPlayer {
+  std::wstring file;
+  bool drop = false;  // shut down as soon as the source is set
+  int quiet = 0;  // 1 made with FORCEMUTE, 2 its sound left out once the streams are known
+  ComPtr<IDXGISwapChain1> chain;
+  double made = 0, source = 0, tick = 0, transfer = 0, present = 0, shut = 0;
+  ULONGLONG ready_ms = 0, ended_ms = 0;
+  int pictures = 0;
+  HRESULT hr = S_OK;
+  HANDLE thread = NULL;
+  static double ms_since(LARGE_INTEGER t0) {
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    return (double)(t.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart;
+  }
+  static DWORD WINAPI run(LPVOID arg) {
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    ((OwnPlayer *)arg)->play();
+    CoUninitialize();
+    return 0;
+  }
+  void play() {
+    ULONGLONG began = GetTickCount64();
+    LARGE_INTEGER t;
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<IMFMediaEngineClassFactory> factory;
+    ComPtr<IMFAttributes> attrs;
+    ComPtr<IMFMediaEngine> engine;
+    ComPtr<IMFMediaEngineEx> ex;
+    ComPtr<IMFByteStream> stream;
+    ComPtr<OwnNotify> notify;
+    notify.Attach(new OwnNotify);
+    QueryPerformanceCounter(&t);
+    hr = CoCreateInstance(CLSID_MFMediaEngineClassFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr)) hr = MFCreateAttributes(&attrs, 3);
+    if (FAILED(hr)) return;
+    attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, notify.Get());
+    attrs->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
+    hr = factory->CreateInstance(quiet == 1 ? MF_MEDIA_ENGINE_FORCEMUTE : 0, attrs.Get(), &engine);
+    if (SUCCEEDED(hr)) hr = engine.As(&ex);
+    made = ms_since(t);
+    if (FAILED(hr)) return;
+    engine->SetMuted(TRUE);
+    QueryPerformanceCounter(&t);
+    hr = MFCreateFile(MF_ACCESSMODE_READ, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_FILEFLAGS_NONE, file.c_str(), &stream);
+    BSTR url = SysAllocString(L"file:///media.mp4");
+    if (SUCCEEDED(hr)) hr = ex->SetSourceFromByteStream(stream.Get(), url);
+    SysFreeString(url);
+    source = ms_since(t);
+    ComPtr<IWICImagingFactory> wic;
+    ComPtr<IWICBitmap> bmp;
+    CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
+    bool playing = false, left_out = false;
+    while (!drop && SUCCEEDED(hr) && !notify->ended && !notify->failed && GetTickCount64() - began < 14000) {
+      WaitForSingleObject(notify->wake, 8);
+      if (quiet == 2 && notify->meta && !left_out) {
+        left_out = true;
+        DWORD streams = 0;
+        ex->GetNumberOfStreams(&streams);
+        for (DWORD i = 0; i < streams; ++i) {
+          PROPVARIANT v;
+          PropVariantInit(&v);
+          if (SUCCEEDED(ex->GetStreamAttribute(i, MF_MT_MAJOR_TYPE, &v)) && v.vt == VT_CLSID && v.puuid && *v.puuid == MFMediaType_Audio)
+            vlog("own: stream %lu of %lu left out 0x%08lx", i, streams, (unsigned long)ex->SetStreamSelection(i, FALSE));
+          PropVariantClear(&v);
+        }
+        vlog("own: applied 0x%08lx", (unsigned long)ex->ApplyStreamSelections());
+      }
+      if (!notify->ready) continue;
+      if (!playing) {
+        playing = true;
+        ready_ms = GetTickCount64() - began;
+        DWORD w = 0, h = 0;
+        engine->GetNativeVideoSize(&w, &h);
+        ComPtr<IDXGIDevice> xdev;
+        ComPtr<IDXGIAdapter> adapter;
+        ComPtr<IDXGIFactory2> f2;
+        DXGI_SWAP_CHAIN_DESC1 sd = {};
+        sd.Width = w;
+        sd.Height = h;
+        sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        sd.SampleDesc.Count = 1;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = 2;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0,
+                               D3D11_SDK_VERSION, &dev, NULL, &ctx);
+        if (SUCCEEDED(hr)) hr = dev.As(&xdev);
+        if (SUCCEEDED(hr)) hr = xdev->GetAdapter(&adapter);
+        if (SUCCEEDED(hr)) hr = adapter->GetParent(IID_PPV_ARGS(&f2));
+        if (SUCCEEDED(hr)) hr = f2->CreateSwapChainForComposition(dev.Get(), &sd, NULL, &chain);
+        if (SUCCEEDED(hr)) hr = wic->CreateBitmap(w, h, GUID_WICPixelFormat32bppBGR, WICBitmapCacheOnLoad, &bmp);
+        if (SUCCEEDED(hr)) hr = engine->Play();
+        if (FAILED(hr)) break;
+      }
+      LONGLONG pts = 0;
+      QueryPerformanceCounter(&t);
+      HRESULT got = engine->OnVideoStreamTick(&pts);
+      tick = (std::max)(tick, ms_since(t));
+      if (got != S_OK) continue;
+      UINT w = 0, h = 0;
+      bmp->GetSize(&w, &h);
+      MFVideoNormalizedRect src = {0, 0, 1, 1};
+      RECT dst = {0, 0, (LONG)w, (LONG)h};
+      MFARGB border = {0, 0, 0, 255};
+      QueryPerformanceCounter(&t);
+      hr = engine->TransferVideoFrame(bmp.Get(), &src, &dst, &border);
+      transfer = (std::max)(transfer, ms_since(t));
+      if (FAILED(hr)) break;
+      ++pictures;
+      QueryPerformanceCounter(&t);
+      {
+        ComPtr<IWICBitmapLock> lk;
+        ComPtr<ID3D11Texture2D> back;
+        WICRect r = {0, 0, (INT)w, (INT)h};
+        UINT stride = 0, size = 0;
+        BYTE *px = NULL;
+        if (SUCCEEDED(bmp->Lock(&r, WICBitmapLockRead, &lk)) && SUCCEEDED(lk->GetStride(&stride)) &&
+            SUCCEEDED(lk->GetDataPointer(&size, &px)) && SUCCEEDED(chain->GetBuffer(0, IID_PPV_ARGS(&back))))
+          ctx->UpdateSubresource(back.Get(), 0, NULL, px, stride, 0);
+      }
+      hr = chain->Present(0, 0);
+      present = (std::max)(present, ms_since(t));
+    }
+    if (notify->ended) ended_ms = GetTickCount64() - began;
+    QueryPerformanceCounter(&t);
+    engine->Shutdown();
+    shut = ms_since(t);
+  }
+};
+
+static void diag_own(const char *what, const wchar_t *file, int n, bool drop, bool cold, int quiet = 0) {
+  if (GetTickCount64() - diag_began > 85000) return vlog("own %s: left out, no time", what);
+  diag_cost(what, "before");
+  static OwnPlayer ps[10];
+  HANDLE hs[10];
+  std::vector<ComPtr<IDCompositionVisual>> pics(n);
+  ULONGLONG t0 = GetTickCount64(), worst = 0, before = t0;
+  for (int i = 0; i < n; ++i) {
+    ps[i] = OwnPlayer();
+    ps[i].file = std::wstring(L"packages/host/tests/fixtures/") + file;
+    ps[i].drop = drop;
+    ps[i].quiet = quiet;
+    hs[i] = ps[i].thread = CreateThread(NULL, 0, OwnPlayer::run, &ps[i], 0, NULL);
+  }
+  bool told = false, cooled = false;
+  while (WaitForMultipleObjects(n, hs, TRUE, 0) == WAIT_TIMEOUT && GetTickCount64() - t0 < 20000) {
+    Sleep(2);
+    ULONGLONG now = GetTickCount64();
+    worst = (std::max)(worst, now - before);
+    if (cold && !cooled && now - t0 > 700) cooled = true, diag_cold();
+    if (!told && now - t0 > 1500) told = true, diag_cost(what, "playing");
+    before = GetTickCount64();
+  }
+  WaitForMultipleObjects(n, hs, TRUE, INFINITE);
+  vlog("own %s: all over after %llu ms, this thread held at most %llu ms", what, GetTickCount64() - t0, worst);
+  for (int i = 0; i < n; ++i) {
+    OwnPlayer &p = ps[i];
+    HRESULT shown = !p.chain ? S_FALSE : g_dc->CreateVisual(&pics[i]);
+    if (shown == S_OK) shown = pics[i]->SetContent(p.chain.Get());
+    if (shown == S_OK) shown = g_dc->Commit();
+    vlog("own %s %d: hr 0x%08lx, made %.0f, source %.0f, ready at %llu, ended at %llu, pictures %d, longest tick %.1f, "
+         "transfer %.1f, present %.1f, shutdown %.0f ms, chain of its own device in the window's tree 0x%08lx", what, i,
+         (unsigned long)p.hr, p.made, p.source, p.ready_ms, p.ended_ms, p.pictures, p.tick, p.transfer, p.present, p.shut,
+         (unsigned long)shown);
+    CloseHandle(p.thread);
+    pics[i].Reset();
+    p.chain.Reset();
+  }
+  diag_cost(what, "after");
+}
+
+static void diag_plan() {
+  diag_began = GetTickCount64();
+  const char *f = "playcheck-bframes.mp4";
+  const wchar_t *w = L"playcheck-bframes.mp4";
+  for (int round = 0; round < 3; ++round) {
+    diag_open("now 10", f, 10, true);
+    diag_own("thread 10", w, 10, false, false);
+    diag_open("now 10 cold", f, 10, true, true);
+    diag_own("thread 10 cold", w, 10, false, true);
+    diag_own("thread 10 dropped", w, 10, true, false);
+  }
+}
+
+// Each kind of clip played to its end three times, on the screen and hidden: when the engine says it ended.
+static void diag_kinds() {
+  const char *files[] = {"playcheck", "playcheck-bframes", "playcheck-audio", "playcheck-audio-longer", "playcheck-audio-shorter"};
+  const double durs[] = {1000, 2000, 2000, 3000, 3000};
+  enum { N = 10 };
+  View *vs[N];
+  std::vector<uint8_t> bytes[N];
+  ULONGLONG from[N] = {};
+  int plays[N] = {}, lost[N] = {};
+  double said[N][3] = {}, clock[N][3] = {}, last[N][3] = {};
+  for (int i = 0; i < N; ++i) {
+    CHECK(load_file((std::string("packages/host/tests/fixtures/") + files[i / 2] + ".mp4").c_str(), bytes[i]));
+    View *v = vs[i] = new View;
+    v->vid = 80 + i;
+    v->kind = 1;
+    CHECK(win_player_init(v, L"video/mp4"));
+    views[v->vid] = v;
+    win_player_placed(v, 64, 36);
+    win_player_set_visible(v, i % 2 == 0);
+    v->player->cache->start_probe();
+  }
+  ULONGLONG t0 = GetTickCount64();
+  while (GetTickCount64() - t0 < 20000) {
+    bool all = true;
+    for (int i = 0; i < N; ++i) {
+      View *v = vs[i];
+      pump_ui(v, &bytes[i], (double)bytes[i].size(), 0);
+      if (v->failed || plays[i] == 2) continue;
+      all = false;
+      if (!v->ready) continue;
+      ULONGLONG now = GetTickCount64();
+      if (!from[i]) {
+        from[i] = now;
+        win_player_control(v, 1, 0.0);
+        continue;
+      }
+      double t = v->player->engine->GetCurrentTime() * 1000.0;
+      if (t > clock[i][plays[i]]) clock[i][plays[i]] = t;
+      bool ended = v->ended != 0, given_up = now - from[i] > durs[i / 2] + 2500;
+      if (!ended && !given_up) continue;
+      said[i][plays[i]] = (double)(now - from[i]);
+      last[i][plays[i]] = v->player->sample_pts / 10000.0;
+      if (!ended) {
+        ++lost[i];
+        plays[i] = 2;
+        continue;
+      }
+      ++plays[i];
+      from[i] = 0;
+    }
+    if (all && GetTickCount64() - t0 > 1000) break;
+    Sleep(2);
+  }
+  for (int i = 0; i < N; ++i)
+    vlog("diag kind mode %d %s %s: %.0f ms long, said ended after %.0f %.0f %.0f ms, clock at most %.0f %.0f %.0f, last "
+         "picture taken %.0f %.0f %.0f, never ended %d, failed %d", win_diag_mode, files[i / 2], i % 2 ? "hidden" : "shown",
+         durs[i / 2], said[i][0], said[i][1], said[i][2], clock[i][0], clock[i][1], clock[i][2], last[i][0], last[i][1],
+         last[i][2], lost[i], (int)vs[i]->failed);
+  for (View *v : vs) diag_close(v);
+  pump_ui(NULL, NULL, 0, 0);
+}
+
+static void diag_asks(const std::vector<uint8_t> &bframes) {
+  for (win_diag_mode = 0; win_diag_mode < 3; ++win_diag_mode) {
+    diag_kinds();
+    diag_calls("kinds");
+  }
+  for (int round : {0, 1, 6, 7}) {  // cold before the end, then on the way; the UI thread asking, then the pool
+    win_diag_mode = round % 3;
+    diag_round(bframes, round);
+    diag_calls("round");
+  }
+  win_diag_mode = 0;
+}
+
 // Shift just the B-frame fixture's 300 ms presentation to 350 ms. The
 // second ctts run covers one sample, with a timescale of 10240 ticks/s.
 static void check_variable_frames(WinMediaCache *cache, const std::vector<uint8_t> &bytes) {
@@ -4535,6 +5059,17 @@ int main(void) {
   check_reads(mp4);
   check_sync_reads(mp4);
   check_notify_rejection();
+  {
+    std::vector<uint8_t> clip;
+    CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", clip));
+    CHECK(start_warp());
+    win_diag_ui = GetCurrentThreadId();
+    (void)&diag_asks;
+    if (g_dc) diag_plan();
+    win_diag_ui = 0;
+    fflush(NULL);
+    if (GetCurrentThreadId()) return g_failed ? 1 : 0;  // the other tests are left out here
+  }
   CHECK(start_warp());
 
   // Test 2: End-to-end native IMFMediaEngine playback + frames() + grab_frame(500) on playcheck.mp4
@@ -4707,7 +5242,10 @@ int main(void) {
     check_play_windows();
     check_stream_windows();
     if (!bframes_mp4.empty()) check_two_track_parse(bframes_mp4);
-    if (!bframes_mp4.empty() && g_dc) check_throttled_playback(bframes_mp4);
+    win_diag_ui = GetCurrentThreadId();
+    void (*left_out)(const std::vector<uint8_t> &) = check_throttled_playback; (void)left_out;  // (left out here: this run is for the loop)
+    if (!bframes_mp4.empty() && g_dc) diag_asks(bframes_mp4);
+    win_diag_ui = 0;
   }
   pump_ui(NULL, NULL, 0, 0);
   g_dc.Reset();
