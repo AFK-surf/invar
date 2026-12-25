@@ -370,15 +370,19 @@ echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 
 # Runs one test program (bounded by RUN_JOBS), or nothing under --build-only. Says how long one of 3 s or more
 # took, and when in this script it ended.
-run_t() {
+run_t() { run_timed slot "$@"; }
+# As run_t, at once and in no slot: for a program that hardly computes and waits for longer than the others take.
+run_waiting() { run_timed now "$@"; }
+run_timed() {
+  local when="$1" NATIVE_SLOT_START=$SECONDS rc=0 took
+  shift
   if [ "$BUILD_ONLY" = "1" ]; then
     echo "  BUILT  ${*##*/} (not run: --build-only)"
     return 0
   fi
-  local NATIVE_SLOT_START=$SECONDS rc=0
-  native_with_slot 8 "$@" || rc=$?
+  if [ "$when" = now ]; then "$@" 7<&- 8<&- || rc=$?; else native_with_slot 8 "$@" || rc=$?; fi
+  took=$((SECONDS - NATIVE_SLOT_START))
   # (stderr: some callers read what the program says)
-  local took=$((SECONDS - NATIVE_SLOT_START))
   if [ "$took" -ge 3 ]; then echo "  RUN    ${*##*/} (${took}s, done at ${SECONDS}s)" >&2; fi
   return "$rc"
 }
@@ -413,7 +417,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   PID_BATCH=$!
 
   # apple_views_test waits (web pages, sound, cameras) for longer than any other runs, on a tenth of a core: built among the
-  # first, its two halves run at the same time (each check in one of them: its table, `checks`).
+  # first, its two halves run at the same time (each check in one of them: its table, `checks`) and in no slot, where they
+  # stood behind the cached tests that need the cores. They take the focus from no other test: a program with no activation
+  # policy of its own is never the active one.
   (
     set -euo pipefail
     build_one apple_views_test "$OUT_DIR/apple_views_test" \
@@ -421,9 +427,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
       -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
       -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
-    run_t "$OUT_DIR/apple_views_test" --part 2 > "$SLOT_DIR/apple-views-2.log" 2>&1 &
+    run_waiting "$OUT_DIR/apple_views_test" --part 2 > "$SLOT_DIR/apple-views-2.log" 2>&1 &
     rc=0
-    run_t "$OUT_DIR/apple_views_test" --part 1 || rc=1
+    run_waiting "$OUT_DIR/apple_views_test" --part 1 || rc=1
     wait "$!" || rc=1
     cat "$SLOT_DIR/apple-views-2.log"
     exit "$rc"
