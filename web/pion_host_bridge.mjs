@@ -3678,6 +3678,15 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_cpu_ms() {
       return -1;
     },
+    // What the page's drawing has waited for its GPU process (hostapi's gpu_waits): five doubles into `out`.
+    mb_web_gpu_waits(outPtr) {
+      const H = host();
+      if (!H || !H.gpuWaits || !outPtr) return 0;
+      const said = H.gpuWaits();
+      if (!said) return 0;
+      f64View(outPtr, 5).set(said);
+      return 1;
+    },
     mb_web_perf_state() {
       return perfRecording ? 1 : 0;
     },

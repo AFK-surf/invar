@@ -932,6 +932,39 @@ test('P0-1/P1-4: pipeline rejection, warmup loss, setup throw, and sync renderIn
     assert.equal(presented, 1);
     env.H.stop();
   }
+  // gpuWaits: null before anything draws; on WebGPU, the pipelines compiling and started
+  {
+    const gpu = makeMockGpu();
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: { ...gpu, requestAdapter: async (...a) => {
+      const adapter = await gpu.requestAdapter(...a);
+      const request = adapter.requestDevice.bind(adapter);
+      adapter.requestDevice = async (...d) => {
+        const dev = await request(...d);
+        dev.createRenderPipelineAsync = async () => { await gate; return {}; };
+        return dev;
+      };
+      return adapter;
+    } } });
+    assert.equal(env.H.gpuWaits(), null);
+    await flushMicrotasks(8);
+    const initP = env.H.renderInitAsync(64, 32, 1);
+    await flushMicrotasks(8);
+    release();
+    assert.equal((await initP).backend, 'webgpu');
+    await flushMicrotasks(8);
+    const [kind, calls, , compiling, started] = env.H.gpuWaits();
+    assert.deepEqual([kind, compiling], [2, 0]);
+    assert.ok(started > 0, 'the pipelines it warmed');
+    gpu.createdDevices[0].createRenderPipeline({});
+    assert.deepEqual([env.H.gpuWaits()[1], env.H.gpuWaits()[4]], [calls + 1, started + 1], 'one made on the spot');
+    gpu.createdDevices[0].createComputePipelineAsync({});
+    assert.equal(env.H.gpuWaits()[3], 1, 'compiling until it is made');
+    await flushMicrotasks(8);
+    assert.equal(env.H.gpuWaits()[3], 0);
+    env.H.stop();
+  }
   // Device lost while warming pipelines resolves renderInitAsync instead of hanging
   {
     const gpu = makeMockGpu();

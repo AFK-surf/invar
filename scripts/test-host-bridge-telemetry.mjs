@@ -89,6 +89,18 @@ try {
   gpuMsAnswer = 2.5;
   assert.equal(bridge.mb_web_gpu_ms(), 2.5, "gpu_ms forwards H.gpuMs()");
 
+  // gpu_waits: unsaid by a host that has none or draws nothing yet (`out` left as it was), else its five slots
+  const [waitsPtr] = put("x".repeat(48));
+  const slots = () => Array.from(new Float64Array(mem.buffer, Number(waitsPtr), 5));
+  const asPut = slots();
+  assert.equal(bridge.mb_web_gpu_waits(waitsPtr), 0, "no H.gpuWaits: unsaid");
+  globalThis.__mbhost.gpuWaits = () => null;
+  assert.equal(bridge.mb_web_gpu_waits(waitsPtr), 0, "nothing draws yet: unsaid");
+  assert.deepEqual(slots(), asPut);
+  globalThis.__mbhost.gpuWaits = () => Float64Array.of(1, 12, 340.5, 3, 20);
+  assert.equal(bridge.mb_web_gpu_waits(waitsPtr), 1);
+  assert.deepEqual(slots(), [1, 12, 340.5, 3, 20]);
+
   bridge.mb_web_run(...put("Telemetry Test"));
   assert.equal(typeof onFrameCb, "function", "H.run received frame callback");
 

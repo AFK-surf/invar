@@ -197,6 +197,7 @@ pub struct Host {
   pub mut thread_cpu_ms : () -> Double
   pub mut thread_rusage : (FixedArray[Double]) -> Bool
   pub mut thread_run_delay_ms : () -> Double
+  pub mut gpu_waits : (FixedArray[Double]) -> Bool
   pub mut display_hz : () -> Double
   pub mut env : (String) -> String
   pub mut set_app_state : ((Int) -> Unit) -> Unit
@@ -642,6 +643,7 @@ pub fn Host::noop() -> Host {
     cpu_ms: local_neg_double,
     thread_cpu_ms: local_neg_double,
     thread_rusage: fn(_) { false },
+    gpu_waits: fn(_) { false },
     thread_run_delay_ms: local_neg_double,
     display_hz: local_zero_double,
     env: local_empty_string,
@@ -2947,6 +2949,17 @@ pub fn thread_rusage(out : FixedArray[Double]) -> Bool {
 /// waiting for a CPU from one doing its own work.
 pub fn thread_run_delay_ms() -> Double {
   (current.v.thread_run_delay_ms)()
+}
+
+///|
+/// What the page's drawing has waited for its GPU process so far, into `out` (5 slots, each said): `out[0]` what draws
+/// it now (1 WebGL2, 2 WebGPU); `out[1]` and `out[2]` the calls made of it that answer only once the GPU process has
+/// come to them, and the ms they took (WebGL2: its queries, `getError`, `checkFramebufferStatus`, a link's status and
+/// the like; WebGPU: a pipeline made on the spot); `out[3]` the shaders being compiled now; `out[4]` the shaders whose
+/// compiling was started. Returns false where the host does not say (every native one; `out` left as it was): used by
+/// the journal to tell a frame held by the GPU process from one doing its own work.
+pub fn gpu_waits(out : FixedArray[Double]) -> Bool {
+  (current.v.gpu_waits)(out)
 }
 
 ///|
