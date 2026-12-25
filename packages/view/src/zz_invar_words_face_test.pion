@@ -367,3 +367,270 @@ test "words_face: root words_face added after words_face_memo already traversed 
   wf_check(other_word[0].words_face_said() == 5, "after root.words_face: \{other_word[0].words_face_said()}")
   t.dispose()
 }
+
+test "words_face: empty-tree first node chained after words handles static and dynamic faces with zero leak" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+
+  // Static face chained directly after words on a child node of an empty tree
+  let static_word : Array[View] = []
+  let t_static = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      static_word.push(b.words(Is("first")).words_face(Is(Some(11))))
+    })
+    |> ignore
+  })
+  t_static.frame(300.0, 200.0, now=10.0)
+  wf_check(static_word[0].words_face_said() == 11, "static first node after words: \{static_word[0].words_face_said()}")
+  let binds_once = t_static.bindings_held()
+  static_word[0].words_face(Is(Some(12))) |> ignore
+  t_static.frame(300.0, 200.0, now=26.0)
+  wf_check(
+    static_word[0].words_face_said() == 12 && t_static.bindings_held() == binds_once,
+    "re-saying words_face updates in place without extra binding",
+  )
+  t_static.dispose()
+  wf_check(t_static.words_faces_said() == 0, "static slots cleared")
+
+  // Dynamic face chained after words on the first node of an empty tree
+  let dyn_face = signals::signal(Some(11))
+  let dyn_word : Array[View] = []
+  let t_dyn = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      dyn_word.push(b.words(Is("dynamic")).words_face(By(fn() { dyn_face.get() })))
+    })
+    |> ignore
+  })
+  t_dyn.frame(300.0, 200.0, now=10.0)
+  wf_check(dyn_word[0].words_face_said() == 11, "dynamic initial 11: \{dyn_word[0].words_face_said()}")
+  dyn_face.set(Some(12))
+  t_dyn.frame(300.0, 200.0, now=26.0)
+  wf_check(dyn_word[0].words_face_said() == 12, "dynamic -> 12: \{dyn_word[0].words_face_said()}")
+  dyn_face.set(Option::None)
+  t_dyn.frame(300.0, 200.0, now=42.0)
+  wf_check(dyn_word[0].words_face_said() == 0, "dynamic -> None: \{dyn_word[0].words_face_said()}")
+  dyn_face.set(Some(13))
+  t_dyn.frame(300.0, 200.0, now=58.0)
+  wf_check(dyn_word[0].words_face_said() == 13, "dynamic -> 13: \{dyn_word[0].words_face_said()}")
+  t_dyn.dispose()
+
+  // Same-node chaining directly on the root node (at == 0) of an empty tree
+  let root_face = signals::signal(Some(11))
+  let root_word : Array[View] = []
+  let t_root = Tree::new(fn(root : View) {
+    root_word.push(root.words(Is("root words")).words_face(By(fn() { root_face.get() })))
+  })
+  t_root.frame(300.0, 200.0, now=10.0)
+  wf_check(root_word[0].words_face_said() == 11, "root initial 11: \{root_word[0].words_face_said()}")
+  root_face.set(Option::None)
+  t_root.frame(300.0, 200.0, now=26.0)
+  wf_check(root_word[0].words_face_said() == 0, "root -> None: \{root_word[0].words_face_said()}")
+  root_face.set(Some(13))
+  t_root.frame(300.0, 200.0, now=42.0)
+  wf_check(root_word[0].words_face_said() == 13, "root -> 13: \{root_word[0].words_face_said()}")
+  t_root.dispose()
+
+  wf_check(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "leaked signals: nodes=\{signals::live_node_count() - base_nodes}, links=\{signals::live_link_count() - base_links}",
+  )
+}
+
+test "words_face: empty-tree first node chained after empty words keeps face when text turns non-empty" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+
+  let static_empty : Array[View] = []
+  let t_static = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      static_empty.push(b.words(Is("")).words_face(Is(Some(11))))
+    })
+    |> ignore
+  })
+  t_static.frame(300.0, 200.0, now=10.0)
+  wf_check(static_empty[0].words_face_said() == 11, "empty static words gets 11: \{static_empty[0].words_face_said()}")
+  t_static.dispose()
+
+  let text = signals::signal("")
+  let dyn_empty : Array[View] = []
+  let t_dyn = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      dyn_empty.push(b.words(By(fn() { text.get() })).words_face(Is(Some(11))))
+    })
+    |> ignore
+  })
+  t_dyn.frame(300.0, 200.0, now=10.0)
+  wf_check(dyn_empty[0].words_face_said() == 11, "empty dynamic words gets 11: \{dyn_empty[0].words_face_said()}")
+  text.set("later")
+  t_dyn.frame(300.0, 200.0, now=26.0)
+  wf_check(
+    dyn_empty[0].words_face_said() == 11 && t_dyn.nodes[dyn_empty[0].at].words == "later",
+    "non-empty words retains 11",
+  )
+  t_dyn.dispose()
+
+  wf_check(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "leaked signals: nodes=\{signals::live_node_count() - base_nodes}, links=\{signals::live_link_count() - base_links}",
+  )
+}
+
+test "words_face: empty-tree first node chained after words_runs and words_placed handles static and dynamic faces" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+
+  // words_runs static
+  let rs_node : Array[View] = []
+  let t_rs = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      rs_node.push(b.words_runs(Is([text::span("rich")])).words_face(Is(Some(11))))
+    })
+    |> ignore
+  })
+  t_rs.frame(300.0, 200.0, now=10.0)
+  wf_check(rs_node[0].words_face_said() == 11, "words_runs static 11: \{rs_node[0].words_face_said()}")
+  t_rs.dispose()
+
+  // words_runs dynamic
+  let rs_face = signals::signal(Some(11))
+  let rd_node : Array[View] = []
+  let t_rd = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      rd_node.push(b.words_runs(Is([text::span("rich")])).words_face(By(fn() { rs_face.get() })))
+    })
+    |> ignore
+  })
+  t_rd.frame(300.0, 200.0, now=10.0)
+  wf_check(rd_node[0].words_face_said() == 11, "words_runs dynamic initial 11: \{rd_node[0].words_face_said()}")
+  let laids0 = t_rd.laids
+  rs_face.set(Some(12))
+  t_rd.frame(300.0, 200.0, now=26.0)
+  wf_check(rd_node[0].words_face_said() == 12 && t_rd.laids > laids0, "words_runs dynamic -> 12")
+  rs_face.set(Option::None)
+  t_rd.frame(300.0, 200.0, now=42.0)
+  wf_check(rd_node[0].words_face_said() == 0, "words_runs dynamic -> None")
+  rs_face.set(Some(13))
+  t_rd.frame(300.0, 200.0, now=58.0)
+  wf_check(rd_node[0].words_face_said() == 13, "words_runs dynamic -> 13")
+  t_rd.dispose()
+
+  // words_placed static
+  let ps_node : Array[View] = []
+  let t_ps = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      ps_node.push(b.words_placed(Is([text::placed_span("placed", 0.0)])).words_face(Is(Some(11))))
+    })
+    |> ignore
+  })
+  t_ps.frame(300.0, 200.0, now=10.0)
+  wf_check(ps_node[0].words_face_said() == 11, "words_placed static 11: \{ps_node[0].words_face_said()}")
+  t_ps.dispose()
+
+  // words_placed dynamic
+  let ps_face = signals::signal(Some(11))
+  let pd_node : Array[View] = []
+  let t_pd = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      pd_node.push(b.words_placed(Is([text::placed_span("placed", 0.0)])).words_face(By(fn() { ps_face.get() })))
+    })
+    |> ignore
+  })
+  t_pd.frame(300.0, 200.0, now=10.0)
+  wf_check(pd_node[0].words_face_said() == 11, "words_placed dynamic initial 11: \{pd_node[0].words_face_said()}")
+  ps_face.set(Some(12))
+  t_pd.frame(300.0, 200.0, now=26.0)
+  wf_check(pd_node[0].words_face_said() == 12, "words_placed dynamic -> 12")
+  ps_face.set(Option::None)
+  t_pd.frame(300.0, 200.0, now=42.0)
+  wf_check(pd_node[0].words_face_said() == 0, "words_placed dynamic -> None")
+  ps_face.set(Some(13))
+  t_pd.frame(300.0, 200.0, now=58.0)
+  wf_check(pd_node[0].words_face_said() == 13, "words_placed dynamic -> 13")
+  t_pd.dispose()
+
+  wf_check(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "leaked signals: nodes=\{signals::live_node_count() - base_nodes}, links=\{signals::live_link_count() - base_links}",
+  )
+}
+
+test "words_face: empty-tree first node chained with None then updated to Some takes effect" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+
+  let node : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      node.push(b.words(Is("first")).words_face(Is(Option::None)))
+    })
+    |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  wf_check(node[0].words_face_said() == 0, "initial None: \{node[0].words_face_said()}")
+  let binds_once = t.bindings_held()
+  node[0].words_face(Is(Some(11))) |> ignore
+  t.frame(300.0, 200.0, now=26.0)
+  wf_check(
+    node[0].words_face_said() == 11 && t.bindings_held() == binds_once,
+    "None -> Some(11) takes effect on same node: \{node[0].words_face_said()}",
+  )
+  t.dispose()
+
+  wf_check(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "leaked signals: nodes=\{signals::live_node_count() - base_nodes}, links=\{signals::live_link_count() - base_links}",
+  )
+}
+
+test "words_face: negative controls keep zero bindings when unused and never back-scan descendants" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+
+  // Tree that never calls words_face: zero slots, zero bindings for static words
+  let plain_w : Array[View] = []
+  let plain = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      plain_w.push(b.words(Is("plain")))
+    })
+    |> ignore
+  })
+  plain.frame(300.0, 200.0, now=10.0)
+  wf_check(
+    plain.words_faces_said() == 0 && plain.bindings_held() == 0 && plain_w[0].words_face_said() == 0,
+    "unused tree binds nothing",
+  )
+  plain.dispose()
+
+  // Ancestor calling words_face after descendant words must not back-scan existing descendants
+  let early_w : Array[View] = []
+  let late_w : Array[View] = []
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  root.box(fn(b : View) {
+    early_w.push(b.words(Is("early")))
+  })
+  |> ignore
+  t.frame(300.0, 200.0, now=10.0)
+  wf_check(t.bindings_held() == 0, "before ancestor words_face: zero bindings")
+  root.words_face(Is(Some(11))) |> ignore
+  t.frame(300.0, 200.0, now=26.0)
+  wf_check(
+    early_w[0].words_face_said() == 0 && t.words_faces_said() == 1 && t.bindings_held() == 0,
+    "ancestor words_face does not back-scan existing descendant",
+  )
+  root.box(fn(b : View) {
+    late_w.push(b.words(Is("late")))
+  })
+  |> ignore
+  t.frame(300.0, 200.0, now=42.0)
+  wf_check(
+    early_w[0].words_face_said() == 0 && late_w[0].words_face_said() == 11,
+    "only descendants created after inherit ancestor words_face",
+  )
+  t.dispose()
+
+  wf_check(
+    signals::live_node_count() == base_nodes && signals::live_link_count() == base_links,
+    "leaked signals: nodes=\{signals::live_node_count() - base_nodes}, links=\{signals::live_link_count() - base_links}",
+  )
+}

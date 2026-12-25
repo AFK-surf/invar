@@ -35,11 +35,11 @@ pub fn words_face_valid(face : Option[Int]) -> Option[Int] {
 ///|
 /// The face the words of what it holds are set in (`Some(f)`, f one of words_face_least to words_face_most), as it
 /// changes; `None`, or any other, says nothing: they are in the face the nearest of what holds it says, else their own.
-/// Said on what holds them before they are made (as ui's Context is provided): words made in it before take nothing
-/// of it. What says it in its words in pieces (a piece's own `face`, its code, `mono`) is kept as it says; a field said
-/// `mono` stays in it. Said again on the same node, followed in place.
+/// On the same node, `words_face` may be called before or after `words`, `words_runs`, or `words_placed`; for
+/// descendants, it must still be said before they are made (as ui's Context is provided): words made in it before take
+/// nothing of it. What says it in its words in pieces (a piece's own `face`, its code, `mono`) is kept as it says; a
+/// field said `mono` stays in it. Said again on the same node, followed in place.
 pub fn View::words_face(self : View, into face : Live[Option[Int]], loc~ : String = "") -> View {
-  let _ = loc
   guard self.alive() else { return self }
   let tree = self.tree
   let at = self.at
@@ -88,6 +88,14 @@ pub fn View::words_face(self : View, into face : Live[Option[Int]], loc~ : Strin
       _ => ()
     }
   })
+  // If words/words_runs/words_placed already ran on this node while the tree had no words_faces,
+  // bind WordsFace now so same-node chaining order does not matter (without back-scanning descendants).
+  if self.live() is Some(n) &&
+  !n.prop_has(Prop::WordsFace.ord()) &&
+  (n.flex.is_ctx_measure() || n.words != "" || !n.look.extra_part.runs.is_empty() ||
+    (tree.placed_words_n > 0 && tree.placed_at(at, gen) is Some(_))) {
+    self.words_face_followed(loc)
+  }
   self
 }
 
