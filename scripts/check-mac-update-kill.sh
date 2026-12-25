@@ -71,7 +71,7 @@ for what in $KINDS; do
   old="$(cat "$WORK/$what"-*.log | grep -c ': killed, opened 2042' || true)"
   echo "update killed at each of $killed steps ($what): the app opened after each ($old old, $((killed - old)) new)"
   # (another count: the updater was not watched all the way, or what it does has changed; then say the new count here)
-  case "$what" in apply | helper) want=27 ;; legacy) want=29 ;; rollback) want=31 ;; recover) want=18 ;; health) want=7 ;; *) want=0 ;; esac
+  case "$what" in apply | helper) want=26 ;; legacy) want=28 ;; rollback) want=30 ;; recover) want=18 ;; health) want=7 ;; *) want=0 ;; esac
   [ "$killed" -eq "$want" ] || { echo "$killed steps were killed, not $want ($what)" >&2; bad=1; }
 done
 [ -z "${bad:-}" ] || exit 1

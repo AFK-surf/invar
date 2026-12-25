@@ -2052,6 +2052,40 @@ test "apply-mac probes only InvarUpdaterHelper without running other programs in
   let _ = updater_sys::rm_rf(root)
 }
 
+test "a staged helper is read for what it supports and never run" {
+  if updater_sys::os_name() != "darwin" {
+    return
+  }
+  let root = make_temp_root("mac-helper-read")
+  let staged = join_path(root, "stage-1-1/next.bundle")
+  write_sample_bundle(staged, 801L)
+  let helper = join_path(staged, "Contents/Helpers/invar-updater")
+  let ran = join_path(root, "ran.txt")
+  let supports = fn(body : String) -> Bool {
+    debug_assert(updater_sys::write_text_atomic(helper, body), "write helper")
+    debug_assert(updater_sys::set_exec(helper), "chmod helper")
+    updater_sys::mac_bundle_supports_non_app_names(staged)
+  }
+  // One that never answers, as a first run macOS holds up looks from outside.
+  let hangs = "#!/bin/sh\necho ran > \"" + ran + "\"\nsleep 30\n"
+  debug_assert(supports(hangs + "echo caps:non-app-bundles\n"), "a helper that would hang still tells what it supports")
+  debug_assert(!supports(hangs), "one without the words does not support it")
+  debug_assert(!supports(hangs + "echo caps:non-app-bundle\n"), "nor does one with part of them, as this program has")
+  debug_assert(!updater_sys::exists(ran), "no helper was run")
+  // The words wherever they lie in the file, over the edges of the 64 KB pieces it is read in too.
+  let words = "caps:non-app-bundles"
+  for lead in [65518, 65530, 65535, 65536, 131060] {
+    let sb = StringBuilder::new()
+    for _ in 0..<lead {
+      sb.write_string("#")
+    }
+    let filler = sb.to_string()
+    debug_assert(supports(filler + words + "\n"), "found after " + lead.to_string() + " bytes")
+    debug_assert(!supports(filler + "caps:non-app-bundle"), "not found cut off after " + lead.to_string() + " bytes")
+  }
+  let _ = updater_sys::rm_rf(root)
+}
+
 /// The app opened three times over an update cut off in its trial, while `lock_args` holds: how many of those starts
 /// were told to quit, the builds reopened and the build at the target after them, and whether the third one's recovery
 /// still found work once `unlock_args` undid it.
