@@ -694,36 +694,7 @@ fn paints_one_colour(a : FixedArray[Float], j : Int, clip : Rect) -> Bool {
   if !rounded_rect_holds(ax + e, ay + e, ax1 - e, ay1 - e, box_reach_at(a, o, 0), box_reach_at(a, o, 1), box_reach_at(a, o, 2), box_reach_at(a, o, 3), reach_pad, clip) {
     return false
   }
-  // (its square cut, hard; its first rounded shape, whole: 60-63, its corners 24-27)
-  if !rounded_rect_holds(a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double(), 0.0, 0.0, 0.0, 0.0, 0.0, clip) {
-    return false
-  }
-  if clip_rounds(a, o + 24) && !rounded_rect_holds(
-    a[o + 60].to_double(),
-    a[o + 61].to_double(),
-    a[o + 62].to_double(),
-    a[o + 63].to_double(),
-    clip_corner_reach(a[o + 24].to_double(), a[o + 28].to_double()),
-    clip_corner_reach(a[o + 25].to_double(), a[o + 29].to_double()),
-    clip_corner_reach(a[o + 26].to_double(), a[o + 30].to_double()),
-    clip_corner_reach(a[o + 27].to_double(), a[o + 31].to_double()),
-    reach_pad,
-    clip,
-  ) {
-    return false
-  }
-  !clip_rounds(a, o + 44) || rounded_rect_holds(
-    a[o + 40].to_double(),
-    a[o + 41].to_double(),
-    a[o + 42].to_double(),
-    a[o + 43].to_double(),
-    clip_corner_reach(a[o + 44].to_double(), a[o + 48].to_double()),
-    clip_corner_reach(a[o + 45].to_double(), a[o + 49].to_double()),
-    clip_corner_reach(a[o + 46].to_double(), a[o + 50].to_double()),
-    clip_corner_reach(a[o + 47].to_double(), a[o + 51].to_double()),
-    reach_pad,
-    clip,
-  )
+  cuts_clear(a, o, clip)
 }
 
 /// The largest flat inside of `clip` that box unit `j` of `a` paints one colour, opaque (one_colour_box): cut clear of

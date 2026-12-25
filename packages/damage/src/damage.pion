@@ -124,6 +124,7 @@ fn Rect::holds(self : Rect, o : Rect) -> Bool {
 let f0 : Float = Float::from_double(0.0)
 let f1 : Float = Float::from_double(1.0)
 let f4_5 : Float = Float::from_double(4.5)
+let f10 : Float = Float::from_double(10.0)
 let f11 : Float = Float::from_double(11.0)
 let f12 : Float = Float::from_double(12.0)
 let f13 : Float = Float::from_double(13.0)
@@ -1782,7 +1783,7 @@ fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -
   // Multiplication intentionally wraps to the historical slot offset. Comparing
   // whole-instance capacity before forming byte addresses also handles empty frames.
   if oa >= 0 && ob >= 0 && oa / inst_size < a.length() / inst_size && ob / inst_size < b.length() / inst_size {
-    if a[oa] != b[ob] {
+    if a[oa].reinterpret_as_int() != b[ob].reinterpret_as_int() && a[oa] != b[ob] {
       return 0
     }
     let pa = unsafe { ptr_offset(fixed_array_data_ptr(a), oa.to_int64() * 4L) }
@@ -1809,35 +1810,43 @@ fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -
   -1
 }
 
-// Both complete instances were checked by the caller. Compare sixteen quads,
-// then resolve signed zeros and NaNs numerically from the first suspect quad.
+// Both complete instances were checked by the caller. Sixteen numbers at a time by their bits: the same bits are drawn
+// the same, whatever they stand for. Where some are not, those one by one, as the two zeroes are one number.
 unsafe fn pair_diff_bytes(pa : Ptr, pb : Ptr, start : Int64) -> Int {
   let end = start + 256L
-  let mut ia = start
-  while ia < end {
-    let lo = ptr_read_i64(pa, ia)
-    let hi = ptr_read_i64(pa, ia + 8L)
-    let nan = ((lo & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
-    ((hi & 0x7fffffff7fffffffL) + 0x007fffff007fffffL)
-    let bits = (lo ^ ptr_read_i64(pb, ia)) | (hi ^ ptr_read_i64(pb, ia + 8L))
-    let nan_signs = nan & 0x8000000080000000L
-    if (bits | nan_signs) != 0L {
-      // All four lanes belong to the same reported chunk. Only a sign-only change
-      // can still compare equal as numbers and require inspection of later slots.
-      if ((bits & 0x7fffffff7fffffffL) | nan_signs) != 0L {
-        return ((ia - start).to_int() >> 2) & -8
-      }
-      while ia < end {
-        if Float::from_bits(ptr_read_i32(pa, ia)) != Float::from_bits(ptr_read_i32(pb, ia)) {
-          return ((ia - start).to_int() >> 2) & -8
+  let mut zeroes = false
+  let mut at = start
+  while at < end {
+    let bits = (ptr_read_i64(pa, at) ^ ptr_read_i64(pb, at)) |
+    (ptr_read_i64(pa, at + 8L) ^ ptr_read_i64(pb, at + 8L)) |
+    (ptr_read_i64(pa, at + 16L) ^ ptr_read_i64(pb, at + 16L)) |
+    (ptr_read_i64(pa, at + 24L) ^ ptr_read_i64(pb, at + 24L)) |
+    (ptr_read_i64(pa, at + 32L) ^ ptr_read_i64(pb, at + 32L)) |
+    (ptr_read_i64(pa, at + 40L) ^ ptr_read_i64(pb, at + 40L)) |
+    (ptr_read_i64(pa, at + 48L) ^ ptr_read_i64(pb, at + 48L)) |
+    (ptr_read_i64(pa, at + 56L) ^ ptr_read_i64(pb, at + 56L))
+    if bits != 0L {
+      let mut q = at
+      while q < at + 64L {
+        if ptr_read_i64(pa, q) != ptr_read_i64(pb, q) {
+          if number_differs(pa, pb, q) || number_differs(pa, pb, q + 4L) {
+            return ((q - start).to_int() >> 2) & -8
+          }
+          zeroes = true
         }
-        ia += 4L
+        q += 8L
       }
-      return -3
     }
-    ia += 16L
+    at += 64L
   }
-  -1
+  if zeroes { -3 } else { -1 }
+}
+
+// Whether the numbers at `off` differ: not where their bits are the same.
+unsafe fn number_differs(pa : Ptr, pb : Ptr, off : Int64) -> Bool {
+  let x = ptr_read_i32(pa, off)
+  let y = ptr_read_i32(pb, off)
+  x != y && Float::from_bits(x) != Float::from_bits(y)
 }
 
 fn same_pair(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Bool {
@@ -1853,24 +1862,18 @@ fn seg_slot_at(i : Int) -> Int {
   else { 7 }
 }
 
-/// Whether the four numbers of `a` from `ia` differ from those of `b` from `ib`, as numbers: the same bits and none NaN
-/// (their sum is not) is the same, as pair_diff reads them; else compared as numbers. Branch-free in the common case:
-/// on Wasm32 (V8) it compares a band's pieces about twice as fast as a chain of 24 comparisons.
+/// Whether the four numbers of `a` from `ia` differ from those of `b` from `ib`: not where their bits are the same, as
+/// pair_diff reads them, else as numbers.
 fn quad_differs(a : FixedArray[Float], ia : Int, b : FixedArray[Float], ib : Int) -> Bool {
-  let a0 = a[ia]
-  let a1 = a[ia + 1]
-  let a2 = a[ia + 2]
-  let a3 = a[ia + 3]
-  let b0 = b[ib]
-  let b1 = b[ib + 1]
-  let b2 = b[ib + 2]
-  let b3 = b[ib + 3]
-  let x = (a0.reinterpret_as_int() ^ b0.reinterpret_as_int()) |
-  (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
-  (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
-  (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
-  let sum = a0 + a1 + (a2 + a3)
-  (x != 0 || sum != sum) && (a0 != b0 || a1 != b1 || a2 != b2 || a3 != b3)
+  if ia >= 0 && ib >= 0 && ia <= a.length() - 4 && ib <= b.length() - 4 {
+    let pa = unsafe { ptr_offset(fixed_array_data_ptr(a), ia.to_int64() * 4L) }
+    let pb = unsafe { ptr_offset(fixed_array_data_ptr(b), ib.to_int64() * 4L) }
+    let bits = unsafe { (ptr_read_i64(pa, 0L) ^ ptr_read_i64(pb, 0L)) | (ptr_read_i64(pa, 8L) ^ ptr_read_i64(pb, 8L)) }
+    if bits == 0L {
+      return false
+    }
+  }
+  a[ia] != b[ib] || a[ia + 1] != b[ib + 1] || a[ia + 2] != b[ib + 2] || a[ia + 3] != b[ib + 3]
 }
 
 fn same_pieces(
@@ -1943,10 +1946,10 @@ let fnv_seed1 : Int64 = fnv_offset_val ^ ((0x9E37.to_int64() << 48) | (0x79B9.to
 let fnv_seed2 : Int64 = fnv_offset_val ^ ((0x517C.to_int64() << 48) | (0xC1B7.to_int64() << 32) | (0x2722.to_int64() << 16) | 0x0A95.to_int64())
 let fnv_seed3 : Int64 = fnv_offset_val ^ ((0x2545.to_int64() << 48) | (0xF491.to_int64() << 32) | (0x4F6C.to_int64() << 16) | 0xDD1D.to_int64())
 
-/// Four-lane FNV-1a fingerprint over an instance's 24 core slots (`0..23`: rect, radius, kind,
-/// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). What `Damage::changed` pairs
-/// units by where their number changed (match_runs): one that differs in its last slots alone pairs with what it was,
-/// and each pair is compared whole after (`Damage::unit_diff`).
+/// Four-lane FNV-1a fingerprint over 20 of an instance's slots (`0..15`: rect, radius, kind, style/border/glyphs, fill
+/// color, border/atlas/band slots; `20..23`: texture/ink). What `Damage::changed` pairs units by where their number
+/// changed (match_runs): one that differs in its cuts or its last slots alone pairs with what it was, and each pair is
+/// compared whole after (`Damage::unit_diff`).
 fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
   guard k >= 0 && k < a.length() / inst_size else {
     halt::saying("damage: an instance past its frame", loc="damage.pion:inst_hash")
@@ -1958,6 +1961,7 @@ fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
   let mut h3 = fnv_seed3
   let p = unsafe { fixed_array_data_ptr(a) }
   let mut off = k.to_int64() * 256L
+  let cut = off + 64L
   let end = off + 96L
   while off < end {
     h0 = (h0 ^ unsafe { ptr_read_i32(p, off) }.to_int64()) * prime
@@ -1965,6 +1969,7 @@ fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
     h2 = (h2 ^ unsafe { ptr_read_i32(p, off + 8L) }.to_int64()) * prime
     h3 = (h3 ^ unsafe { ptr_read_i32(p, off + 12L) }.to_int64()) * prime
     off += 16L
+    if off == cut { off += 16L }
   }
   let mut h = (h0 ^ h1) * prime
   h = (h ^ h2) * prime
@@ -2310,7 +2315,7 @@ fn Damage::unit_diff(
     return 0
   }
   let diff = pair_diff(prev, k_old, inst, k)
-  if diff >= 0 {
+  if diff >= 0 && !idle_cuts(prev, k_old, inst, k, diff) && !self.idle_head_cut(prev, k_old, inst, k, diff) {
     return diff
   }
   let kind = inst[o + 5]
@@ -2565,7 +2570,11 @@ fn Damage::try_expanded_diff(
   let tb = self.scratch_exp_orig_b
   let seg = self.seg_now
   let exp_same = fn(ia : Int, ib : Int) -> Bool {
-    if inst_tex_dirty(eb, ib, dirty_tids, has_dirty_tids) || same_pair_diff(ea, ia, eb, ib) != -1 {
+    if inst_tex_dirty(eb, ib, dirty_tids, has_dirty_tids) {
+      return false
+    }
+    let diff = same_pair_diff(ea, ia, eb, ib)
+    if diff != -1 && !idle_cuts(ea, ia, eb, ib, diff) {
       return false
     }
     let o = ib * inst_size
@@ -2772,11 +2781,15 @@ fn Damage::changed(
       (tf < f_view_tex_base || (has_dirty_tids && is_dirty_tex(dirty_tids, tf.to_double()))) {
         0
       } else {
-        let d = if complete { unsafe { pair_diff_bytes(pa, pb, off) } } else { pair_diff(prev, k, inst, k) }
+        let mut d = if complete { unsafe { pair_diff_bytes(pa, pb, off) } } else { pair_diff(prev, k, inst, k) }
         if d == -1 && kv < f4_5 {
           o += inst_size
           off += 256L
           continue
+        }
+        // (drawn as it was, its numbers alone to be kept)
+        if d >= 16 && (idle_cuts(prev, k, inst, k, d) || self.idle_head_cut(prev, k, inst, k, d)) {
+          d = -3
         }
         if d >= 0 {
           d

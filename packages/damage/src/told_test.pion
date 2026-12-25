@@ -53,7 +53,7 @@ fn TdPic::new(s : Int) -> TdPic {
   TdPic::{ s, w: td_w * s, h: td_h * s, px: FixedArray::make(td_w * s * td_h * s, 0L), taken: Map::new(), times: Map::new(), bound: 0, with: FixedArray::make(0, 0L) }
 }
 
-/// A group: its instances, and which of each one's cuts move with it.
+/// A group: its instances, and which of each one's cuts and fades move with it (group_info.pion's `raw_inst_out`).
 struct TdGroup {
   inst : FixedArray[Float]
   moves : FixedArray[Int]
@@ -67,17 +67,18 @@ struct TdWorld {
 }
 
 /// What the rounded cut of radii at `r`, smoothness at `sm`, box at `b` of `a` leaves of the pixel whose middle is at
-/// `x`, `y` (sixteenths), its box moved by `mx` `my`: 0 all of it, 1 none, else what of a corner it is.
-fn td_round(a : FixedArray[Float], r : Int, sm : Int, b : Int, x : Int, y : Int, mx : Int, my : Int) -> Int64 {
+/// `x`, `y` (sixteenths), the edges of its box `bits` says moved by `mx` `my`: 0 all of it, 1 none, else what of a corner
+/// it is.
+fn td_round(a : FixedArray[Float], r : Int, sm : Int, b : Int, x : Int, y : Int, bits : Int, mx : Int, my : Int) -> Int64 {
   let most = dmax(dmax(a[r].to_double(), a[r + 1].to_double()), dmax(a[r + 2].to_double(), a[r + 3].to_double()))
   let least = dmin(dmin(a[r].to_double(), a[r + 1].to_double()), dmin(a[r + 2].to_double(), a[r + 3].to_double()))
   if most <= 0.0 && least >= 0.0 {
     return 0L
   }
-  let x0 = td_16(a[b]) + mx
-  let y0 = td_16(a[b + 1]) + my
-  let x1 = td_16(a[b + 2]) + mx
-  let y1 = td_16(a[b + 3]) + my
+  let x0 = td_16(a[b]) + (if (bits & 1) != 0 { mx } else { 0 })
+  let y0 = td_16(a[b + 1]) + (if (bits & 2) != 0 { my } else { 0 })
+  let x1 = td_16(a[b + 2]) + (if (bits & 4) != 0 { mx } else { 0 })
+  let y1 = td_16(a[b + 3]) + (if (bits & 8) != 0 { my } else { 0 })
   let inside = x >= x0 && x < x1 && y >= y0 && y < y1
   if most > 0.0 && !inside {
     return 1L
@@ -96,8 +97,8 @@ fn td_round(a : FixedArray[Float], r : Int, sm : Int, b : Int, x : Int, y : Int,
   if most > 0.0 || !inside { 0L } else { 1L }
 }
 
-/// The instance at `k` of `a` drawn where `mask` holds, moved by `mx` `my` (sixteenths; its cuts as `bits` say) and cut
-/// also to `cut`.
+/// The instance at `k` of `a` drawn where `mask` holds, moved by `mx` `my` (sixteenths; its cuts and fades as `bits` say)
+/// and cut also to `cut`.
 fn TdPic::unit(self : TdPic, world : TdWorld, a : FixedArray[Float], k : Int, count : Int, bits : Int, mx : Int, my : Int, cut : (Int, Int, Int, Int), mask : FixedArray[Bool]) -> Unit {
   let o = k * inst_size
   let kind = a[o + 5].to_int()
@@ -198,8 +199,8 @@ fn TdPic::unit(self : TdPic, world : TdWorld, a : FixedArray[Float], k : Int, co
       let cy = py * step + step / 2
       let mut h = if flat { look } else { td_mix(look, (cx - x).to_int64() * 65536L + (cy - y).to_int64()) }
       let mut part = false
-      let first = td_round(a, o + 24, o + 28, o + 60, cx, cy, if (bits & 0x100) != 0 { mx } else { 0 }, if (bits & 0x100) != 0 { my } else { 0 })
-      let outer = td_round(a, o + 44, o + 48, o + 40, cx, cy, if (bits & 0x100) != 0 { mx } else { 0 }, if (bits & 0x100) != 0 { my } else { 0 })
+      let first = td_round(a, o + 24, o + 28, o + 60, cx, cy, bits >> 14, mx, my)
+      let outer = td_round(a, o + 44, o + 48, o + 40, cx, cy, bits >> 4, mx, my)
       if first == 1L || outer == 1L {
         continue
       }
@@ -212,7 +213,7 @@ fn TdPic::unit(self : TdPic, world : TdWorld, a : FixedArray[Float], k : Int, co
         for f in 0..<4 {
           let width = (a[o + 53 + f * 2].to_double().abs() * 16.0).to_int()
           if width == 0 { continue }
-          let place = td_16(a[o + 52 + f * 2])
+          let place = td_16(a[o + 52 + f * 2]) + (if (bits & (512 << f)) == 0 { 0 } else if f < 2 { my } else { mx })
           let into = if f == 0 { cy - place } else if f == 1 { place - cy } else if f == 2 { cx - place } else { place - cx }
           if into <= 0 {
             gone = true
@@ -326,10 +327,14 @@ fn td_cut(r : TdRng, u : FixedArray[Float]) -> Unit {
 fn td_cut_round(r : TdRng, u : FixedArray[Float], outer : Bool) -> Unit {
   let (rad, smooth, box) = if outer { (44, 48, 40) } else { (24, 28, 60) }
   let way = r.below(5)
+  // (gone: its corners alone, or all of it)
+  let stays = way == 0 && r.one_in(2)
   for c in 0..<4 {
     td_put(u, rad + c, 0.0)
-    td_put(u, smooth + c, 0.0)
-    td_put(u, box + c, 0.0)
+    if !stays {
+      td_put(u, smooth + c, 0.0)
+      td_put(u, box + c, 0.0)
+    }
   }
   if way == 0 {
     return
@@ -397,6 +402,13 @@ fn td_unit(r : TdRng) -> FixedArray[Float] {
   if r.one_in(4) { td_cut_round(r, u, true) }
   if r.one_in(6) { td_fade(r, u) }
   u
+}
+
+/// One edge of one of the cuts of `u` where it was or some way off: a column made wider or longer round it.
+fn td_edge(r : TdRng, u : FixedArray[Float]) -> Unit {
+  let at = [16, 40, 60][r.below(3)] + r.below(4)
+  let out = if (at & 3) < 2 { -1.0 } else { 1.0 }
+  td_put(u, at, u[at].to_double() + out * (r.below(40) - 8).to_double() * 0.5)
 }
 
 /// `u` and all it is cut and faded by, or it alone (`along` false), moved.
@@ -472,6 +484,7 @@ fn td_edit(r : TdRng, units : Array[FixedArray[Float]], way : Int) -> Unit {
     6 => some(fn(k) { td_cut_round(r, own(k), true) })
     7 => some(fn(k) { td_fade(r, own(k)) })
     8 => some(fn(k) { td_look(r, own(k)) })
+    14 => some(fn(k) { td_edge(r, own(k)) })
     9 => { for k in 0..<n { if !r.one_in(8) { units[k] = td_unit(r) } } }
     10 => {
       // (what the list holds scrolled in its cut)
@@ -515,10 +528,11 @@ enum TdKind {
   Group
 }
 
-/// `rows` set in `d` and `world` as group `id`, each one's cuts moving with it, and header `h` drawing it.
-fn td_group(d : Damage, world : TdWorld, id : Int, rows : Array[FixedArray[Float]], h : FixedArray[Float]) -> Unit {
+/// `rows` set in `d` and `world` as group `id`, the cuts of most moving with them, and header `h` drawing it.
+fn td_group(r : TdRng, d : Damage, world : TdWorld, id : Int, rows : Array[FixedArray[Float]], h : FixedArray[Float]) -> Unit {
   let (inst, n) = td_flat(rows)
-  let moves = FixedArray::make(n, 0x1FF)
+  let moves = FixedArray::make(n, 0x3FFFF)
+  for i in 0..<n { if r.one_in(4) { moves[i] = r.below(0x40000) } }
   d.group_set(id, inst, n, moves~, frozen=true)
   world.groups.set(id, TdGroup::{ inst, moves, n })
   td_put(h, 12, id.to_double())
@@ -546,7 +560,7 @@ fn td_play(seed : Int, scale : Int, frames : Int, ways : Array[Int], edits~ : In
       td_put(h, 17, 6.0)
       td_put(h, 18, 74.0)
       td_put(h, 19, 100.0)
-      td_group(d, world, 1, rows, h)
+      td_group(r, d, world, 1, rows, h)
       now.push(h)
     }
   }
@@ -576,19 +590,24 @@ fn td_play(seed : Int, scale : Int, frames : Int, ways : Array[Int], edits~ : In
           let tid = 12582912 + r.below(3)
           world.drawn.set(tid, world.drawn.get(tid).unwrap_or(0) + 1)
           d.mark_tex_dirty(tid)
-        } else if way < 12 {
+        } else if way < 12 || way == 14 {
           td_edit(r, now, way)
         } else {
-          // (the group moved by its header, 12, or what it holds edited and set again, as itself or as another, 13)
+          // (the group moved by its header, 12, what it holds edited and set again, as itself or as another, 13, or the
+          // header's cut made longer or shorter, or none, 15)
           for k in 0..<now.length() {
             if now[k][5] == f13 {
               now[k] = now[k].copy()
               if way == 12 {
                 td_put(now[k], 1, now[k][1].to_double() + (r.below(13) - 6).to_double())
-              } else {
-                td_edit(r, rows, r.below(9))
+              } else if way == 13 {
+                td_edit(r, rows, if r.one_in(3) { 14 } else { r.below(9) })
                 let id = now[k][12].to_int()
-                td_group(d, world, if r.one_in(2) { id } else { id + 1 }, rows, now[k])
+                td_group(r, d, world, if r.one_in(2) { id } else { id + 1 }, rows, now[k])
+              } else {
+                let none = r.one_in(6)
+                let cut = [6.0, 6.0, 74.0, 60.0 + r.below(100).to_double()]
+                for j in 0..<4 { td_put(now[k], 16 + j, if none { 0.0 } else { cut[j] }) }
               }
             }
           }
@@ -633,13 +652,15 @@ test "told: units put in, taken out, moved, put elsewhere, cut, faded and drawn 
     shifts += of_play.2
   }
   for scale in 1..<3 {
-    for way in 0..<14 {
-      count(td_play(way + 100 * scale, scale, 24, [way], kind=if way < 10 { Loose } else if way < 12 { List } else { Group }))
+    for way in 0..<16 {
+      count(td_play(way + 100 * scale, scale, 24, [way], kind=if way < 10 || way == 14 { Loose } else if way < 12 { List } else { Group }))
     }
-    let ways = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10, 11]
+    let ways = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10, 11, 14, 14]
     count(td_play(1000 + scale, scale, 60, ways, edits=2))
     count(td_play(1000 + scale, scale, 60, ways, edits=2, kind=List))
-    count(td_play(1000 + scale, scale, 60, [0, 1, 2, 8, 11, 12, 12, 12, 13, 13, 13], edits=2, kind=Group))
+    count(td_play(1000 + scale, scale, 60, [0, 1, 2, 8, 11, 12, 12, 12, 13, 13, 13, 15], edits=2, kind=Group))
+    // (what a header has moved, edited where it is)
+    count(td_play(2000 + scale, scale, 60, [12, 13, 13, 13], kind=Group))
   }
   td_check(parted > 500 && shifts > 60, "frames told in parts (\{parted}) and by a shift (\{shifts})")
 }

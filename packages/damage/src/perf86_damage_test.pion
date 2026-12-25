@@ -1,7 +1,7 @@
 // Perf-86 parity tests for `packages/damage/src/damage.pion`:
 // - `same_pair` 4-way pointer-advance loop across all 60 slots.
 // - `same_pieces` hoisted `base_a`/`base_b` across multi-group segment spans.
-// - `inst_hash` 4-way FNV-1a determinism & sensitivity on core slots `0..<24`.
+// - `inst_hash` 4-way FNV-1a determinism & sensitivity on the slots it is of (all before 24 but the cut's, 16 to 19).
 
 fn d86_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -9,7 +9,7 @@ fn d86_assert(cond : Bool, msg : String) -> Unit {
   }
 }
 
-test "perf86: same_pair detects single-slot changes across all 60 slots and inst_hash is sensitive on core slots 0..<24" {
+test "perf86: same_pair detects single-slot changes across all 60 slots and inst_hash is sensitive on its own" {
   let a = make_floats(inst_size * 2, f0)
   let b = make_floats(inst_size * 2, f0)
   for j in 0..<inst_size {
@@ -24,7 +24,7 @@ test "perf86: same_pair detects single-slot changes across all 60 slots and inst
     let orig = b[inst_size + j]
     b[inst_size + j] = orig + 0.5
     d86_assert(!same_pair(a, 0, b, 1), "same_pair must detect slot " + j.to_string())
-    let is_hashed = j < 24
+    let is_hashed = j < 24 && (j < 16 || j >= 20)
     if is_hashed {
       d86_assert(inst_hash(b, 1) != h_base, "inst_hash must detect hashed slot " + j.to_string())
     }

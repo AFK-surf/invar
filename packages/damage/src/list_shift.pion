@@ -391,8 +391,9 @@ fn own_hash(a : FixedArray[Float], i : Int, m : Int, bucket : Int) -> Int64 {
 }
 
 /// Whether two of a list's own instances (`ia` of `a`, `ib` of `b`, their bits `ma` and `mb`, after as many rows kept
-/// as `ba` and `bb`) draw the same pixels: the same numbers, bits and place among the rows kept, and nothing drawn from
-/// a picture that changes as its numbers stay.
+/// as `ba` and `bb`), drawn by `at` in both frames, draw the same pixels: the same numbers but for cuts that take nothing
+/// of them (idle_cuts), bits and place among the rows kept, and nothing drawn from a picture that changes as its
+/// numbers stay.
 fn Damage::own_same(
   self : Damage,
   a : FixedArray[Float],
@@ -403,6 +404,7 @@ fn Damage::own_same(
   ib : Int,
   mb : Int,
   bb : Int,
+  at : GroupAt,
 ) -> Bool {
   if ba != bb || ma != mb {
     return false
@@ -412,7 +414,8 @@ fn Damage::own_same(
   (tf < f_view_tex_base || (self.dirty_tids.length() > 0 && is_dirty_tex(self.dirty_tids, tf.to_double()))) {
     return false
   }
-  same_pair_diff(a, ia, b, ib) < 0
+  let diff = same_pair_diff(a, ia, b, ib)
+  diff < 0 || idle_cuts(a, ia, b, ib, diff, m=ma, dx=at.dx, dy=at.dy)
 }
 
 /// Whether list headers `a` and `b` draw their group's own alike: the same place, to the bit, and clip.
@@ -499,30 +502,17 @@ fn Damage::own_diff(
     Some(x) => x
     None => FixedArray::make(0, 0)
   }
-  self.diff_own_slice(
-    a,
-    g_old.own_moves,
-    n_a,
-    seg_a,
-    kept_before(kept_old),
-    h_old,
-    b,
-    g_new.own_moves,
-    n_b,
-    seg_b,
-    kept_before(kept_new),
-    h_new,
-    window,
-    more,
-    more_at,
-    order,
-  )
+  let before_a = kept_before(kept_old)
+  let before_b = kept_before(kept_new)
+  let _ = self.own_compare(a, g_old.own_moves, n_a, seg_a, before_a, b, g_new.own_moves, n_b, seg_b, before_b, h_old)
+  self.own_redraw(a, g_old.own_moves, n_a, seg_a, before_a, h_old, b, g_new.own_moves, n_b, seg_b, before_b, h_new, window, more, more_at, order)
 }
 
 // The two reaches are live together. Only copies escape to the damage list.
 let own_was : Rect = Rect::none()
 let own_now : Rect = Rect::none()
 
+/// `r` cut to `window` added to `more`, at `order`: joined to the last put there where the two make one part.
 fn put_own(
   window : Rect,
   more : Array[Rect],
@@ -531,7 +521,13 @@ fn put_own(
   r : Rect,
 ) -> Unit {
   r.cut_to(window)
-  if !r.empty() {
+  if r.empty() {
+    return
+  }
+  let n = more.length()
+  if n > 0 && more_at[n - 1] == order && more[n - 1].near(r) && compact_pair(more[n - 1], r) {
+    more[n - 1].add(r.x0, r.y0, r.x1, r.y1)
+  } else {
     more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
     more_at.push(order)
   }
@@ -582,6 +578,7 @@ fn Damage::same_own_pair(
   seg_b : FixedArray[Int],
   before_b : FixedArray[Int],
   ia : Int, ib : Int,
+  at : GroupAt,
 ) -> Bool {
   self.own_same(
     a,
@@ -592,16 +589,70 @@ fn Damage::same_own_pair(
     ib,
     own_bits(moves_b, ib),
     own_bucket(seg_b, before_b, ib),
+    at,
   )
 }
 
-/// Instances `a` (`n_a` of them, their bits `moves_a`) as `at_a` drew them in the kept frame, and `b` (`n_b`, `moves_b`)
-/// as `at_b` draws them now, each after as many rows kept as `seg_*` and `before_*` say (own_bucket): compared one by
-/// one, in order (the same first and last, those between matched by what they are, as Damage::changed matches units),
-/// those that differ, come, go or are drawn among other rows kept drawn again where they were and where they are, added
-/// to `more` (each at `order`); the rest left. Of a list's own (Damage::own_diff) and of a row drawn now by another
-/// group than it was (Damage::leaf_row_diff_try).
-fn Damage::diff_own_slice(
+/// Two runs of own instances compared where they are (Damage::own_ends): which differ, of as many in both; else how many
+/// are the same at the first and at the last.
+struct OwnEnds {
+  differ : Array[Int]
+  mut head : Int
+  mut tail : Int
+}
+
+// kept across runs: rooms of the comparing, filled anew by Damage::own_ends and read before it is asked again
+let own_ends : OwnEnds = OwnEnds::{ differ: [], head: 0, tail: 0 }
+
+/// Instances `a` (`n_a` of them, their bits `moves_a`) and `b` (`n_b`, `moves_b`), drawn by `at` in both frames, each
+/// after as many rows kept as `seg_*` and `before_*` say (own_bucket), compared where they are into `own_ends`: how many
+/// differ, or lie between the same first and last.
+fn Damage::own_compare(
+  self : Damage,
+  a : FixedArray[Float],
+  moves_a : Option[FixedArray[Int]],
+  n_a : Int,
+  seg_a : FixedArray[Int],
+  before_a : FixedArray[Int],
+  b : FixedArray[Float],
+  moves_b : Option[FixedArray[Int]],
+  n_b : Int,
+  seg_b : FixedArray[Int],
+  before_b : FixedArray[Int],
+  at : GroupAt,
+) -> Int {
+  let ends = own_ends
+  ends.differ.clear()
+  ends.head = 0
+  ends.tail = 0
+  if n_a == n_b {
+    for i in 0..<n_a {
+      if !self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, i, i, at) {
+        ends.differ.push(i)
+      }
+    }
+    return ends.differ.length()
+  }
+  let least = if n_a < n_b { n_a } else { n_b }
+  let mut head = 0
+  while head < least && self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, head, head, at) {
+    head += 1
+  }
+  let mut tail = 0
+  while tail < least - head && self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, n_a - 1 - tail, n_b - 1 - tail, at) {
+    tail += 1
+  }
+  ends.head = head
+  ends.tail = tail
+  n_a + n_b - least - head - tail
+}
+
+/// Those same instances, compared (Damage::own_compare), drawn by `at_a` and `at_b`: those that differ, come, go or are
+/// drawn among other rows kept drawn again where they were and where they are, added to `more` (each at `order`), those
+/// between the same first and last matched by what they are, as Damage::changed matches units; the rest left. Of a
+/// list's own (Damage::own_diff), of a row drawn now by another group than it was (Damage::leaf_row_diff_try) and of a
+/// list kept as one group (Damage::leaf_list_diff_try).
+fn Damage::own_redraw(
   self : Damage,
   a : FixedArray[Float],
   moves_a : Option[FixedArray[Int]],
@@ -621,24 +672,13 @@ fn Damage::diff_own_slice(
   order : Int,
 ) -> Unit {
   if n_a == n_b {
-    for i in 0..<n_a {
-      if !self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, i, i) {
-        redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, i, i)
-      }
+    for i in own_ends.differ {
+      redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, i, i)
     }
     return
   }
-  // (some come or gone: the same first and last left, those between matched in order by what they are, as
-  // Damage::changed matches units, each pair matched compared whole)
-  let least = if n_a < n_b { n_a } else { n_b }
-  let mut head = 0
-  while head < least && self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, head, head) {
-    head += 1
-  }
-  let mut tail = 0
-  while tail < least - head && self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, n_a - 1 - tail, n_b - 1 - tail) {
-    tail += 1
-  }
+  let head = own_ends.head
+  let tail = own_ends.tail
   let ha = self.scratch_ha
   ha.clear()
   for i in head..<(n_a - tail) {
@@ -650,7 +690,7 @@ fn Damage::diff_own_slice(
     hb.push(own_hash(b, j, own_bits(moves_b, j), own_bucket(seg_b, before_b, j)))
   }
   match_runs(ha, hb, fn(i, j, n) {
-    if i < 0 || j < 0 || !self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, head + i, head + j) {
+    if i < 0 || j < 0 || !self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, head + i, head + j, at_a) {
       for q in 0..<n {
         redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order,
           if i < 0 { -1 } else { head + i + q }, if j < 0 { -1 } else { head + j + q })
@@ -663,7 +703,7 @@ fn Damage::diff_own_slice(
 /// Row `ro` of the kept frame and row `rn` of this frame, neither kept, in the same place among the rows kept (between
 /// the same two of them, as many before it): where each draws a group holding no headers, all of it, in the same place
 /// and clip, and both groups' instances are known (GroupInfo::own_inst, of a group set frozen), its instances compared
-/// one by one (Damage::diff_own_slice), what differs added to `more`; else none (false), the rows to be drawn again
+/// one by one (Damage::own_compare), what differs added to `more`; else none (false), the rows to be drawn again
 /// whole. Rows drawn so have no glass (none is known of a group with glass).
 fn Damage::leaf_row_diff_try(
   self : Damage,
@@ -702,7 +742,8 @@ fn Damage::leaf_row_diff_try(
     None => if g_n.n > 0 { return false } else { FixedArray::make(0, f0) }
   }
   let none : FixedArray[Int] = FixedArray::make(0, 0)
-  self.diff_own_slice(a, g_o.own_moves, g_o.n, none, none, ro, b, g_n.own_moves, g_n.n, none, none, rn, window, more, more_at, order)
+  let _ = self.own_compare(a, g_o.own_moves, g_o.n, none, none, b, g_n.own_moves, g_n.n, none, none, ro)
+  self.own_redraw(a, g_o.own_moves, g_o.n, none, none, ro, b, g_n.own_moves, g_n.n, none, none, rn, window, more, more_at, order)
   true
 }
 
@@ -869,7 +910,7 @@ fn Damage::list_diff_try(
   shift_ok : Bool,
 ) -> Bool {
   let result = if self.is_leaf_list_pair(prev, k, inst, k, window) {
-    shift_ok && self.leaf_list_shift_try(prev, seg_old, inst, seg, k, scale, window, parts, orders, order)
+    self.leaf_list_diff_try(prev, seg_old, inst, seg, k, scale, window, parts, orders, order, shift_ok)
   } else {
     self.list_diff_rows(prev, seg_old, n_old, inst, seg, count, k, scale, window, parts, orders, old_changed, order, shift_ok)
   }
@@ -878,10 +919,53 @@ fn Damage::list_diff_try(
 }
 
 /// As Damage::list_diff_try for a list kept as one group holding no headers (Damage::is_leaf_list_pair), set again as
-/// another or moved where a shift of all of it is refused: how far most of its instances moved, by whole pixels of the
-/// window (as a span's loose units tell it, Damage::span_pairs), said as a shift of its clip, those the shift does not
-/// carry drawn again where they were moved to and where they are (Damage::list_own_pair, as a list's own beside its
-/// rows). Not so (none moved, none carried): nothing added.
+/// another or moved where a shift of all of it is refused. Drawn where it was, its instances are compared one by one
+/// where they are, and what differs of them is drawn again; a shift is asked (`shift_ok`) only where more of them differ
+/// than stay, as one moves all there is in the clip.
+fn Damage::leaf_list_diff_try(
+  self : Damage,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  k : Int,
+  scale : Double,
+  window : Rect,
+  parts : Array[Rect],
+  orders : Array[Int],
+  order : Int,
+  shift_ok : Bool,
+) -> Bool {
+  let h_old = group_at(prev, k)
+  let h_new = group_at(inst, k)
+  if !own_still(h_old, h_new) {
+    return shift_ok && self.leaf_list_shift_try(prev, seg_old, inst, seg, k, scale, window, parts, orders, order)
+  }
+  let (g_old, g_new) = match (self.info(h_old.id, true), self.info(h_new.id, false)) {
+    (Some(a), Some(b)) => (a, b)
+    _ => return false
+  }
+  let (a, b) = match (g_old.own_inst, g_new.own_inst) {
+    (Some(a), Some(b)) => (a, b)
+    _ => return false
+  }
+  let none = list_own_no_seg
+  let differ = self.own_compare(a, g_old.own_moves, g_old.n, none, none, b, g_new.own_moves, g_new.n, none, none, h_old)
+  if shift_ok && differ * 2 > (if g_old.n > g_new.n { g_old.n } else { g_new.n }) &&
+  self.leaf_list_shift_try(prev, seg_old, inst, seg, k, scale, window, parts, orders, order) {
+    return true
+  }
+  let more : Array[Rect] = []
+  let more_at : Array[Int] = []
+  self.own_redraw(a, g_old.own_moves, g_old.n, none, none, h_old, b, g_new.own_moves, g_new.n, none, none, h_new, window, more, more_at, order)
+  add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
+  true
+}
+
+/// How far most of such a list's instances moved, by whole pixels of the window (as a span's loose units tell it,
+/// Damage::span_pairs), said as a shift of its clip, those the shift does not carry drawn again where they were moved to
+/// and where they are (Damage::list_own_pair, as a list's own beside its rows). Not so (none moved, none carried):
+/// nothing added.
 fn Damage::leaf_list_shift_try(
   self : Damage,
   prev : FixedArray[Float],

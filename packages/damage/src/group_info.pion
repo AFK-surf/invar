@@ -69,7 +69,7 @@ struct GroupInfo {
   /// What of it a pixel shift of the canvas cannot carry (scroll_shift.pion), of its own instances.
   fixed : ShiftNote
   /// Its own instances (all but its headers) in the order it draws them, compared one by one with another frame's
-  /// (list_shift.pion's Damage::diff_own_slice): of a group holding headers (a list) a copy; of one holding none, set
+  /// (list_shift.pion's Damage::own_compare): of a group holding headers (a list) a copy; of one holding none, set
   /// frozen (Damage::group_set), the instances given themselves (more than it holds, maybe). None of a group holding
   /// none set otherwise, holding nothing of its own, or holding a piece (kind 12), glass, a layer, a band, something
   /// drawn from a picture that changes as its numbers stay or whose reach cannot be told.

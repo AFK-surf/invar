@@ -45,26 +45,9 @@ fn span_alike(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb :
   if prev[oa + 2] != inst[ob + 2] || prev[oa + 3] != inst[ob + 3] {
     return false
   }
-  // (its numbers 4 to 51 but its clips' places (16 to 19, 40 to 43), four at a time as pair_diff compares them)
-  let mut j = 4
-  while j < 52 {
-    let a0 = prev[oa + j]
-    let a1 = prev[oa + j + 1]
-    let a2 = prev[oa + j + 2]
-    let a3 = prev[oa + j + 3]
-    let b0 = inst[ob + j]
-    let b1 = inst[ob + j + 1]
-    let b2 = inst[ob + j + 2]
-    let b3 = inst[ob + j + 3]
-    let x = (a0.reinterpret_as_int() ^ b0.reinterpret_as_int()) |
-    (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
-    (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
-    (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
-    let sum = a0 + a1 + (a2 + a3)
-    if (x != 0 || sum != sum) && (a0 != b0 || a1 != b1 || a2 != b2 || a3 != b3) {
-      return false
-    }
-    j += if j == 12 || j == 36 { 8 } else { 4 }
+  // (its numbers 4 to 51 but its clips' places, 16 to 19 and 40 to 43)
+  if !quads_same(prev, oa, inst, ob, 4, 16) || !quads_same(prev, oa, inst, ob, 20, 40) || !quads_same(prev, oa, inst, ob, 44, 52) {
+    return false
   }
   if !span_can_pair(inst, kb, exact, dirty_tids, has_dirty_tids) { return false }
   // (most fade as they did, or not at all: told at once)

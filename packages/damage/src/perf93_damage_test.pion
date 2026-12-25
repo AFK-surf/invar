@@ -1,6 +1,6 @@
 // Perf-93 tests for `packages/damage`:
-// - `pair_diff` compares by bits first yet answers as numbers: every single-slot change, `0.0` against `-0.0` (alike:
-//   `-3`, `same_pair_diff` `-1`), NaN of the same bits (a change), infinities.
+// - `pair_diff` tells the same bits the same, and others as numbers: every single-slot change, `0.0` against `-0.0`
+//   (alike: `-3`, `same_pair_diff` `-1`), NaN of the same bits (no change) and of others (one), infinities.
 // - `Damage::keep` copying only the units that differ leaves the kept frame equal to the frame to the bit, `-0.0`
 //   included, frame after frame; a frame without headers compared where it is (`units_of`) is never kept by reference.
 // - `Damage::shown_put` copying runs of shown units gives what copying them one by one gives.
@@ -61,7 +61,7 @@ test "perf93: pair_diff answers as numbers while comparing bits first" {
     d93_check(same_pair(z, 0, nz, 0), "-0.0 same_pair")
     nz[s] = 0.0
   }
-  // (NaN of the same bits: never the same, as numbers)
+  // (NaN of the same bits: drawn the same; of others, a change)
   let nan = (0.0 / 0.0).to_float()
   for j in [0, 7, 8, 33, 59] {
     let p = make_floats(64, Float::from_double(1.0))
@@ -69,13 +69,15 @@ test "perf93: pair_diff answers as numbers while comparing bits first" {
     p[j] = nan
     q[j] = nan
     d93_check(p[j].reinterpret_as_int() == q[j].reinterpret_as_int(), "NaN of the same bits")
-    d93_check(pair_diff(p, 0, q, 0) == (j & -8), "NaN at " + j.to_string() + " differs")
-    // (a NaN and -0.0 in one chunk: the NaN's chunk still answered)
+    d93_check(pair_diff(p, 0, q, 0) == -1, "NaN at " + j.to_string() + " the same")
+    // (a NaN and -0.0 in one chunk: the zeroes' signs still told)
     q[j ^ 1] = -0.0
     p[j ^ 1] = 0.0
-    d93_check(pair_diff(p, 0, q, 0) == (j & -8), "NaN beside -0.0 at " + j.to_string())
+    d93_check(pair_diff(p, 0, q, 0) == -3, "NaN beside -0.0 at " + j.to_string())
+    q[j] = Float::from_bits(0x7fc00001)
+    d93_check(pair_diff(p, 0, q, 0) == (j & -8), "NaN of other bits at " + j.to_string())
   }
-  // (infinities: the same where they are; their sum NaN sends the chunk to numbers, still the same)
+  // (infinities: the same where they are)
   let inf = (1.0 / 0.0).to_float()
   let p = make_floats(64, Float::from_double(2.0))
   let q = make_floats(64, Float::from_double(2.0))

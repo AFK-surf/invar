@@ -1,6 +1,6 @@
 // Two runs of units of unlike length, the kept frame's and this one's, matched in the order of both by what each is and
 // where it is drawn (a hash of it): what Damage::changed, the draws of its headers (Damage::try_expanded_diff) and a
-// list's own instances (Damage::diff_own_slice) are told apart by. A hash says where its unit is, so nearly each is one
+// list's own instances (Damage::own_redraw) are told apart by. A hash says where its unit is, so nearly each is one
 // unit's alone: each of the one run is paired with the first of the other alike not paired yet, and of those pairs the
 // longest run in the order of both is kept. The work grows with how many units there are, however many of them are new.
 

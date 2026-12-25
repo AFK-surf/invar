@@ -1,0 +1,168 @@
+// A unit whose cuts take the same of it. A column, a card and a scroller each cut all that is painted in them, and what
+// is painted says each cut it is under, whether that takes anything of it or not. So a column growing, or a card's foot
+// moving, writes other numbers into every word inside, and every word is drawn as it was: such a word has not changed.
+// An edge of a cut that is not where it was has to lie clear of the unit in both frames; one that comes to the unit has
+// to be the same in both.
+
+/// As far as the unit asked reaches, uncut (idle_cuts, Damage::idle_head_cut).
+let idle_reach : Rect = Rect::none()
+
+/// Which of the square cut's edges (its four numbers at `at` of `a`) come to `r`: bits 0 to 3, in their order.
+fn square_cut_meets(a : FixedArray[Float], at : Int, r : Rect) -> Int {
+  let mut meets = 0
+  if !(a[at].to_double() <= r.x0) { meets = 1 }
+  if !(a[at + 1].to_double() <= r.y0) { meets |= 2 }
+  if !(a[at + 2].to_double() >= r.x1) { meets |= 4 }
+  if !(a[at + 3].to_double() >= r.y1) { meets |= 8 }
+  meets
+}
+
+/// As square_cut_meets for a rounded cut, its corners at `at` of `a` and its box at `box`: the edges that have to be the
+/// same for it to take the same of `r`. The hosts measure a rounded cut from its middle, so one edge that comes to `r`
+/// asks for the other of its way too, and a corner's curve for the whole box. One that is not round cuts nothing.
+fn round_cut_meets(a : FixedArray[Float], at : Int, box : Int, r : Rect) -> Int {
+  let mut most = f0
+  for c in 0..<4 { if a[at + c] > most { most = a[at + c] } }
+  if most == f0 { return 0 }
+  let x0 = a[box].to_double()
+  let y0 = a[box + 1].to_double()
+  let x1 = a[box + 2].to_double()
+  let y1 = a[box + 3].to_double()
+  // (most: well inside it, the furthest a corner of the largest radius reaches)
+  let far = clip_corner_reach(most.to_double(), 0.0) + reach_pad
+  if r.x0 >= x0 + far && r.y0 >= y0 + far && r.x1 <= x1 - far && r.y1 <= y1 - far { return 0 }
+  let mut meets = 0
+  if !(x0 <= r.x0 && x1 >= r.x1) { meets = 5 }
+  if !(y0 <= r.y0 && y1 >= r.y1) { meets |= 10 }
+  for c in 0..<4 {
+    let k = clip_corner_reach(a[at + c].to_double(), a[at + 4 + c].to_double()) + reach_pad
+    let clear_x = if c == 0 || c == 3 { r.x0 >= x0 + k } else { r.x1 <= x1 - k }
+    let clear_y = if c < 2 { r.y0 >= y0 + k } else { r.y1 <= y1 - k }
+    if !(clear_x || clear_y || a[at + c] <= f0) { return 15 }
+  }
+  meets
+}
+
+/// Whether the cuts of the instance at `o` of `a` leave all of `r`: its square one holds it, and so does each rounded one,
+/// no corner's curve near.
+fn cuts_clear(a : FixedArray[Float], o : Int, r : Rect) -> Bool {
+  square_cut_meets(a, o + 16, r) == 0 && round_cut_meets(a, o + 24, o + 60, r) == 0 && round_cut_meets(a, o + 44, o + 40, r) == 0
+}
+
+/// Whether edges `ask` (bits 0 to 3) of the box at `at` of `a` and at `bt` of `b` are the same.
+fn edges_same(a : FixedArray[Float], at : Int, b : FixedArray[Float], bt : Int, ask : Int) -> Bool {
+  ask == 0 ||
+  (((ask & 1) == 0 || a[at] == b[bt]) && ((ask & 2) == 0 || a[at + 1] == b[bt + 1]) &&
+    ((ask & 4) == 0 || a[at + 2] == b[bt + 2]) && ((ask & 8) == 0 || a[at + 3] == b[bt + 3]))
+}
+
+/// Whether the rounded cuts of the instances at `oa` of `a` and `ob` of `b` (corners at `at`, box at `box`) take the same
+/// of `r`. Of two that both round, one that comes to it with a corner has its corners the same as well.
+fn round_cuts_alike(a : FixedArray[Float], oa : Int, b : FixedArray[Float], ob : Int, at : Int, box : Int, r : Rect) -> Bool {
+  let ask = round_cut_meets(a, oa + at, oa + box, r) | round_cut_meets(b, ob + at, ob + box, r)
+  ask == 0 ||
+  (clip_rounds(a, oa + at) == clip_rounds(b, ob + at) && edges_same(a, oa + box, b, ob + box, ask) &&
+    (ask != 15 || quads_same(a, oa, b, ob, at, at + 8)))
+}
+
+/// What differs, by its bits, of two whole instances from their 20th number on and in their square cuts: 1 the square
+/// cut, 2 the first rounded one, 4 the outer one, 8 anything else (their picture and ink, turn and corners, fades).
+unsafe fn cuts_differ(pa : Ptr, pb : Ptr) -> Int {
+  let other = (ptr_read_i64(pa, 80L) ^ ptr_read_i64(pb, 80L)) |
+  (ptr_read_i64(pa, 88L) ^ ptr_read_i64(pb, 88L)) |
+  (ptr_read_i64(pa, 128L) ^ ptr_read_i64(pb, 128L)) |
+  (ptr_read_i64(pa, 136L) ^ ptr_read_i64(pb, 136L)) |
+  (ptr_read_i64(pa, 144L) ^ ptr_read_i64(pb, 144L)) |
+  (ptr_read_i64(pa, 152L) ^ ptr_read_i64(pb, 152L)) |
+  (ptr_read_i64(pa, 208L) ^ ptr_read_i64(pb, 208L)) |
+  (ptr_read_i64(pa, 216L) ^ ptr_read_i64(pb, 216L)) |
+  (ptr_read_i64(pa, 224L) ^ ptr_read_i64(pb, 224L)) |
+  (ptr_read_i64(pa, 232L) ^ ptr_read_i64(pb, 232L))
+  if other != 0L { return 8 }
+  let square = (ptr_read_i64(pa, 64L) ^ ptr_read_i64(pb, 64L)) | (ptr_read_i64(pa, 72L) ^ ptr_read_i64(pb, 72L))
+  let first = (ptr_read_i64(pa, 96L) ^ ptr_read_i64(pb, 96L)) |
+  (ptr_read_i64(pa, 104L) ^ ptr_read_i64(pb, 104L)) |
+  (ptr_read_i64(pa, 112L) ^ ptr_read_i64(pb, 112L)) |
+  (ptr_read_i64(pa, 120L) ^ ptr_read_i64(pb, 120L)) |
+  (ptr_read_i64(pa, 240L) ^ ptr_read_i64(pb, 240L)) |
+  (ptr_read_i64(pa, 248L) ^ ptr_read_i64(pb, 248L))
+  let outer = (ptr_read_i64(pa, 160L) ^ ptr_read_i64(pb, 160L)) |
+  (ptr_read_i64(pa, 168L) ^ ptr_read_i64(pb, 168L)) |
+  (ptr_read_i64(pa, 176L) ^ ptr_read_i64(pb, 176L)) |
+  (ptr_read_i64(pa, 184L) ^ ptr_read_i64(pb, 184L)) |
+  (ptr_read_i64(pa, 192L) ^ ptr_read_i64(pb, 192L)) |
+  (ptr_read_i64(pa, 200L) ^ ptr_read_i64(pb, 200L))
+  (if square != 0L { 1 } else { 0 }) | (if first != 0L { 2 } else { 0 }) | (if outer != 0L { 4 } else { 0 })
+}
+
+/// Whether instances `ka` of `a` and `kb` of `b`, found to differ first among the eight numbers from `diff` on
+/// (pair_diff), are drawn the same all the same: what differs is only the cuts they are under, and both frames' take the
+/// same of them. Of boxes, glyphs, shadows, pictures and lines, unturned (one turned is cut in its own frame). Drawn by
+/// a header that moves both by `dx`, `dy`, with the bits `m` of both.
+fn idle_cuts(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int, diff : Int, m~ : Int = 0, dx~ : Double = 0.0, dy~ : Double = 0.0) -> Bool {
+  let oa = ka * inst_size
+  let ob = kb * inst_size
+  let kind = b[ob + 5]
+  if diff < 16 || !(kind < f4_5 || kind == f10 || kind == f11) || b[ob + 32] != f0 ||
+  oa < 0 || ob < 0 || oa + inst_size > a.length() || ob + inst_size > b.length() {
+    return false
+  }
+  let differ = unsafe { cuts_differ(ptr_offset(fixed_array_data_ptr(a), oa.to_int64() * 4L), ptr_offset(fixed_array_data_ptr(b), ob.to_int64() * 4L)) }
+  // (an outer cut that cuts out what is in it: the same)
+  if differ >= 8 || (differ >= 4 && (cuts_out(a, oa) || cuts_out(b, ob))) {
+    return false
+  }
+  let r = idle_reach
+  r.clear()
+  reach(b, kb, r, cut=false)
+  if r.empty() {
+    return false
+  }
+  let still = dx == 0.0 && dy == 0.0
+  if (differ & 1) != 0 {
+    let r = if still { r } else { met_by(r, m, dx, dy) }
+    if !edges_same(a, oa + 16, b, ob + 16, square_cut_meets(a, oa + 16, r) | square_cut_meets(b, ob + 16, r)) {
+      return false
+    }
+  }
+  ((differ & 2) == 0 || round_cuts_alike(a, oa, b, ob, 24, 60, if still { r } else { met_by(r, m >> 14, dx, dy) })) &&
+  ((differ & 4) == 0 || round_cuts_alike(a, oa, b, ob, 44, 40, if still { r } else { met_by(r, m >> 4, dx, dy) }))
+}
+
+/// `r`, a unit's reach where its group holds it, as each edge of one of its cuts meets it where a header moves the group
+/// by `dx`, `dy`: an edge moved with it (its bit of `m` set) there, one that stays where the unit is drawn.
+fn met_by(r : Rect, m : Int, dx : Double, dy : Double) -> Rect {
+  Rect::{
+    x0: if (m & 1) != 0 { r.x0 } else { r.x0 + dx },
+    y0: if (m & 2) != 0 { r.y0 } else { r.y0 + dy },
+    x1: if (m & 4) != 0 { r.x1 } else { r.x1 + dx },
+    y1: if (m & 8) != 0 { r.y1 } else { r.y1 + dy },
+  }
+}
+
+/// Whether the outer rounded cut of the instance at `o` of `a` cuts out what is in it (its radii below 0).
+fn cuts_out(a : FixedArray[Float], o : Int) -> Bool {
+  a[o + 44] < f0 || a[o + 45] < f0 || a[o + 46] < f0 || a[o + 47] < f0
+}
+
+/// Whether header units `ka` of the kept frame `a` and `kb` of `b`, the first number of them to differ among the eight
+/// from `diff` on, differ only in how they cut what they draw, and both cut it the same.
+fn Damage::idle_head_cut(self : Damage, a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int, diff : Int) -> Bool {
+  let oa = ka * inst_size
+  let ob = kb * inst_size
+  if diff != 16 || a[oa + 5] != f13 || b[ob + 5] != f13 || !quads_same(a, oa, b, ob, 20, inst_size) {
+    return false
+  }
+  let r = idle_reach
+  r.clear()
+  self.reach_walk(b[ob + 12].to_int(), span_of(b, kb), b[ob].to_double(), b[ob + 1].to_double(), false, 0.0, 0.0, 0.0, 0.0, 0, r, false)
+  let cut_a = head_cuts(a, oa)
+  let cut_b = head_cuts(b, ob)
+  let ask = (if cut_a { square_cut_meets(a, oa + 16, r) } else { 0 }) | (if cut_b { square_cut_meets(b, ob + 16, r) } else { 0 })
+  ask == 0 || (cut_a == cut_b && edges_same(a, oa + 16, b, ob + 16, ask))
+}
+
+/// Whether the header at `o` of `a` cuts what it draws (its cut all 0: none).
+fn head_cuts(a : FixedArray[Float], o : Int) -> Bool {
+  a[o + 16] != f0 || a[o + 17] != f0 || a[o + 18] != f0 || a[o + 19] != f0
+}

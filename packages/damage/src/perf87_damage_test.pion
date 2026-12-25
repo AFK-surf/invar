@@ -74,10 +74,7 @@ test "perf87: Damage::pair_step 8-double fast skip detects changes in every slot
   base_a[2] = 40.0
   base_a[3] = 20.0
   base_a[5] = 0.0
-  base_a[16] = 0.0
-  base_a[17] = 0.0
-  base_a[18] = 400.0
-  base_a[19] = 400.0
+  ic_cut_close(base_a, 0)
   for slot in 0..<inst_size {
     if slot == 5 {
       continue
