@@ -166,6 +166,18 @@ test "table_columns: unicode case-insensitive string filters match non-ASCII let
   assert(!inc("Élodie", "élise") && !eq("ÉLODIE", "élod"), "non-matching unicode rejected")
 }
 
+test "table_columns: a filter answers by what is written now, whatever it was asked before" {
+  let inc = filter_includes_string(fn(s : String) -> String { s })
+  let eq = filter_equals_string(fn(s : String) -> String { s })
+  for written in ["KEN", "Abe", "KEN", "", "É", "abe"] {
+    for value in ["ken", "Abe", "é", "Kenneth", ""] {
+      let (w, v) = (table_unicode_lower(written), table_unicode_lower(value))
+      assert(inc(value, written) == v.contains(w), "\{value} holds \{written}")
+      assert(eq(value, written) == (v == w), "\{value} is \{written}")
+    }
+  }
+}
+
 test "table_columns: controlled hidden hiding all columns including locked returns CheckedNone" {
   let (model, _) = tc_setup()
   let cols = TableColumns::new(

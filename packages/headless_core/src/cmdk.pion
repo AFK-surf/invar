@@ -219,16 +219,6 @@ fn cmp_double_desc(a : Double, b : Double) -> Int {
   }
 }
 
-fn cmp_int_asc(a : Int, b : Int) -> Int {
-  if a < b {
-    -1
-  } else if a > b {
-    1
-  } else {
-    0
-  }
-}
-
 /// Filter, score, sort, and group `items` for `query`.
 pub fn cmdk_filter[K](
   items : Array[CmdkItem[K]],
@@ -248,10 +238,7 @@ pub fn cmdk_filter[K](
       out.push(x)
     }
     if searching {
-      array_sort_by(out, fn(x : Int, y : Int) -> Int {
-        let c = cmp_double_desc(scores[x], scores[y])
-        if c != 0 { c } else { cmp_int_asc(x, y) }
-      })
+      array_sort_by(out, fn(x : Int, y : Int) -> Int { cmp_double_desc(scores[x], scores[y]) })
     }
     out
   }
@@ -290,10 +277,7 @@ pub fn cmdk_filter[K](
     ni += 1
   }
   if searching {
-    array_sort_by(lit, fn(x : (Int, Double), y : (Int, Double)) -> Int {
-      let c = cmp_double_desc(x.1, y.1)
-      if c != 0 { c } else { cmp_int_asc(x.0, y.0) }
-    })
+    array_sort_by(lit, fn(x : (Int, Double), y : (Int, Double)) -> Int { cmp_double_desc(x.1, y.1) })
   }
   for g in lit {
     let name = names[g.0]

@@ -62,7 +62,9 @@ pub struct TableModel[R, K] {
   priv stop_column_reset : signals::Ref[Option[() -> Unit]]
   priv sorts : TableHeld[Array[GridSortEntry]]
   priv selected : TableHeld[Array[K]]
+  // the keys selected, to ask one by: the model's own, told row by row, or those the caller holds, as they change
   priv chosen : signals::Keyed[K]
+  priv chosen_held : Option[signals::Computed[Map[K, Bool]]]
   priv page : TableHeld[Int]
   priv page_size : signals::Signal[Int]
   priv shown : signals::Computed[Array[R]]
@@ -100,34 +102,10 @@ fn table_keys_same[K : Eq](a : Array[K], b : Array[K]) -> Bool {
   true
 }
 
-/// `xs` (indexes) in `cmp`'s order, those `cmp` calls equal kept in the order they came.
-fn table_merge_sort(xs : Array[Int], cmp : (Int, Int) -> Int) -> Array[Int] {
-  if xs.length() <= 1 {
-    return xs
-  }
-  let mid = xs.length() / 2
-  let l : Array[Int] = []
-  let r : Array[Int] = []
-  for i in 0..<xs.length() {
-    if i < mid {
-      l.push(xs[i])
-    } else {
-      r.push(xs[i])
-    }
-  }
-  let a = table_merge_sort(l, cmp)
-  let b = table_merge_sort(r, cmp)
-  let out : Array[Int] = []
-  let mut i = 0
-  let mut j = 0
-  while i < a.length() || j < b.length() {
-    if j >= b.length() || (i < a.length() && cmp(a[i], b[j]) <= 0) {
-      out.push(a[i])
-      i = i + 1
-    } else {
-      out.push(b[j])
-      j = j + 1
-    }
+fn table_key_set[K : Eq](ks : Array[K]) -> Map[K, Bool] {
+  let out : Map[K, Bool] = Map::new()
+  for k in ks {
+    out.set(k, true)
   }
   out
 }
@@ -182,10 +160,8 @@ pub fn TableModel::new[R, K : Eq](
       Some(g) => g()
       None => sorts_own.get()
     }
-    let order = if stack.length() == 0 {
-      idx
-    } else {
-      table_merge_sort(idx, fn(a : Int, b : Int) -> Int {
+    if stack.length() > 0 {
+      array_sort_by(idx, fn(a : Int, b : Int) -> Int {
         for s in stack {
           let k = compare(s.col_id, all[a], all[b])
           if k != 0 {
@@ -198,13 +174,17 @@ pub fn TableModel::new[R, K : Eq](
         0
       })
     }
-    let out : Array[R] = []
-    for i in order {
+    let out : Array[R] = Array::with_capacity(idx.length())
+    for i in idx {
       out.push(all[i])
     }
     out
   })
   let chosen : signals::Keyed[K] = signals::keyed()
+  let chosen_held = match kg {
+    Some(g) => Some(signals::computed_ref(fn(_was : Option[Map[K, Bool]]) -> Map[K, Bool] { table_key_set(g()) }))
+    None => None
+  }
   TableModel::{
     rows,
     key,
@@ -215,6 +195,7 @@ pub fn TableModel::new[R, K : Eq](
     sorts: TableHeld::{ own: sorts_own, get: sg, put: ss },
     selected: TableHeld::new([], table_keys_same, kg, ks),
     chosen,
+    chosen_held,
     page: TableHeld::new(0, fn(a, b) { a == b }, pg, ps),
     page_size: signals::signal(if page_size < 1 { 1 } else { page_size }),
     shown,
@@ -395,24 +376,30 @@ pub fn TableModel::selected_count[R, K : Eq](self : TableModel[R, K]) -> Int {
 /// Whether the row of `key` is selected (followed: told only as that row's selection changes, where the selection is
 /// the model's own).
 pub fn TableModel::is_selected[R, K : Eq](self : TableModel[R, K], key : K) -> Bool {
-  match self.selected.get {
-    Some(g) => {
-      let ks = g()
-      for k in ks {
-        if k == key {
-          return true
-        }
-      }
-      false
-    }
+  match self.chosen_held {
+    Some(held) => held.get().contains(key)
     None => self.chosen.has(key)
+  }
+}
+
+/// What says of a key whether it is selected, the whole selection followed: asked of many rows, it costs the rows.
+fn TableModel::among_selected[R, K : Eq](self : TableModel[R, K]) -> (K) -> Bool {
+  match self.chosen_held {
+    Some(held) => {
+      let ks = held.get()
+      fn(k) { ks.contains(k) }
+    }
+    None => {
+      self.selected.own.get() |> ignore
+      fn(k) { self.chosen.peek(k) }
+    }
   }
 }
 
 fn TableModel::put_selected[R, K : Eq](self : TableModel[R, K], ks : Array[K]) -> Unit {
   signals::batch(fn() {
     self.selected.write(ks)
-    if self.selected.get is None {
+    if self.chosen_held is None {
       self.chosen.set(ks)
     }
   })
@@ -421,37 +408,30 @@ fn TableModel::put_selected[R, K : Eq](self : TableModel[R, K], ks : Array[K]) -
 ///|
 /// The row of `key` selected (`on`) or not.
 pub fn TableModel::set_selected[R, K : Eq](self : TableModel[R, K], key : K, on : Bool) -> Unit {
-  let cur = self.selected.peek()
+  if signals::untracked(fn() { self.is_selected(key) }) == on {
+    return
+  }
   let next : Array[K] = []
-  let mut had = false
-  for k in cur {
-    if k == key {
-      had = true
-      if on {
-        next.push(k)
-      }
-    } else {
+  for k in self.selected.peek() {
+    if on || k != key {
       next.push(k)
     }
   }
-  if on && !had {
+  if on {
     next.push(key)
   }
-  if had != on {
-    self.put_selected(next)
-  }
+  signals::batch(fn() {
+    self.selected.write(next)
+    if self.chosen_held is None {
+      if on { self.chosen.add(key) } else { self.chosen.remove(key) }
+    }
+  })
 }
 
 ///|
 /// The row of `key` selected where it was not, and not where it was.
 pub fn TableModel::toggle_selected[R, K : Eq](self : TableModel[R, K], key : K) -> Unit {
-  let mut had = false
-  for k in self.selected.peek() {
-    if k == key {
-      had = true
-    }
-  }
-  self.set_selected(key, !had)
+  self.set_selected(key, !signals::untracked(fn() { self.is_selected(key) }))
 }
 
 /// The keys of `rows` all selected (`on`) or none of them, the other keys kept.
@@ -461,28 +441,24 @@ fn TableModel::set_rows_selected[R, K : Eq](self : TableModel[R, K], rows : Arra
   for r in rows {
     keys.push((self.key)(r))
   }
-  let has = fn(arr : Array[K], k : K) -> Bool {
-    for x in arr {
-      if x == k {
-        return true
+  let next : Array[K] = []
+  if on {
+    let was = signals::untracked(fn() { self.among_selected() })
+    next.extend(cur)
+    for k in keys {
+      if !was(k) {
+        next.push(k)
       }
     }
-    false
-  }
-  let next : Array[K] = []
-  for k in cur {
-    if on || !has(keys, k) {
-      next.push(k)
-    }
-  }
-  if on {
-    for k in keys {
-      if !has(cur, k) {
+  } else {
+    let off : Map[K, Bool] = table_key_set(keys)
+    for k in cur {
+      if !off.contains(k) {
         next.push(k)
       }
     }
   }
-  if !table_keys_same(cur, next) {
+  if next.length() != cur.length() {
     self.put_selected(next)
   }
 }
@@ -507,18 +483,20 @@ pub fn TableModel::clear_selection[R, K : Eq](self : TableModel[R, K]) -> Unit {
   }
 }
 
-fn TableModel::checked_of[R, K : Eq](self : TableModel[R, K], rows : Array[R]) -> TableChecked {
-  let ks = self.selected()
+/// How many of `rows` are selected (followed).
+fn TableModel::selected_of[R, K : Eq](self : TableModel[R, K], rows : Array[R]) -> Int {
+  let chosen = self.among_selected()
   let mut on = 0
   for r in rows {
-    let k = (self.key)(r)
-    for x in ks {
-      if x == k {
-        on = on + 1
-        break
-      }
+    if chosen((self.key)(r)) {
+      on = on + 1
     }
   }
+  on
+}
+
+fn TableModel::checked_of[R, K : Eq](self : TableModel[R, K], rows : Array[R]) -> TableChecked {
+  let on = self.selected_of(rows)
   if on == 0 {
     TableChecked::CheckedNone
   } else if on == rows.length() {

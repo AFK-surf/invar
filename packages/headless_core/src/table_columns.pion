@@ -25,13 +25,29 @@ pub fn TableColumn::new[R](id : String, can_hide~ : Bool = true, filter? : (R, S
 /// TanStack's `includesString`: a row passes where the column's value (`value`), lower-cased (Unicode), holds what was
 /// written, lower-cased.
 pub fn filter_includes_string[R](value : (R) -> String) -> (R, String) -> Bool {
-  fn(r : R, written : String) -> Bool { table_unicode_lower(value(r)).index_of(table_unicode_lower(written)) >= 0 }
+  let small = filter_written()
+  fn(r : R, written : String) -> Bool { table_unicode_lower(value(r)).index_of(small(written)) >= 0 }
 }
 
 ///|
 /// TanStack's `equalsString`: a row passes where the column's value equals what was written, letters' case aside (Unicode).
 pub fn filter_equals_string[R](value : (R) -> String) -> (R, String) -> Bool {
-  fn(r : R, written : String) -> Bool { table_unicode_lower(value(r)) == table_unicode_lower(written) }
+  let small = filter_written()
+  fn(r : R, written : String) -> Bool { table_unicode_lower(value(r)) == small(written) }
+}
+
+///|
+/// What is written, lower-cased once for all the rows it is asked of: again only as it is another.
+fn filter_written() -> (String) -> String {
+  let mut last = ""
+  let mut small = ""
+  fn(written : String) -> String {
+    if written != last {
+      last = written
+      small = table_unicode_lower(written)
+    }
+    small
+  }
 }
 
 ///|
@@ -314,12 +330,5 @@ pub fn TableColumns::filters[R, K](self : TableColumns[R, K]) -> Array[(String, 
 /// How many of the rows shown (on every page, passing the filters) are selected (followed): TanStack's
 /// `getFilteredSelectedRowModel().rows.length`, a footer's "n of m row(s) selected".
 pub fn TableModel::shown_selected_count[R, K : Eq](self : TableModel[R, K]) -> Int {
-  let keys = self.selected()
-  let mut n = 0
-  for r in self.rows_shown() {
-    if keys.contains((self.key)(r)) {
-      n = n + 1
-    }
-  }
-  n
+  self.selected_of(self.rows_shown())
 }
