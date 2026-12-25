@@ -31,6 +31,7 @@
 static int luma_copies;  // how many frames' brightness were copied (counted on the camera's queue, read once it is done)
 #define mb_luma_copy(...) (luma_copies++, mb_luma_copy(__VA_ARGS__))
 #import "../native/apple_views.m"
+#include "media_tap_page.h"
 
 // (what apple_views.m asks of the rest of the host: none of it asked of here but strings, read as the test writes
 // them: ended by a 0, where MoonBit's carry their length)
@@ -3589,6 +3590,84 @@ static void run_page_sound_out_of_sight(void) {
   mb_views_use(0);
 }
 
+// A page's `media_needs_tap` (NativeView::page) in a real WKWebView: with it an <audio>, a <video> with sound and Web
+// Audio are all held back till the page is pressed, and sound as its press's handler starts them; a muted video plays all
+// the same. Without it (a page opened as before, and one said false) all three sound with no press, as they did.
+// (what the page itself says: a script asked of it just after a press would be a press of its own to WebKit)
+static int tap_until(MBNative *v, int n, int all) {
+  for (double t0 = CFAbsoluteTimeGetCurrent();; pump_for(0.02)) {
+    for (NSString *e in v.said) {
+      NSRange at = [e rangeOfString:@"\"tap "];
+      if (at.location != NSNotFound) n = [e substringFromIndex:NSMaxRange(at)].intValue;
+    }
+    [v.said removeAllObjects];
+    if ((n & all) == all || CFAbsoluteTimeGetCurrent() - t0 > 20) return n;
+  }
+}
+// (a press as the window hands one to its web view)
+static void tap_press(MBNative *v, NSWindow *w) {
+  NSPoint at = [v.web convertPoint:NSMakePoint(80, 100) toView:nil];
+  for (int up = 0; up < 2; up++) {
+    NSEvent *e = [NSEvent mouseEventWithType:up ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown
+                                    location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                windowNumber:w.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+    if (up) [v.web mouseUp:e];
+    else [v.web mouseDown:e];
+  }
+}
+static void run_page_needs_tap(void) {
+  mb_views_forget(9);
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 160, 200)
+                                            styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  w.releasedWhenClosed = NO;
+  [w.contentView addSubview:mb_views_root_of(9, NSMakeRect(0, 0, 160, 200))];
+  mb_views_use(9);
+  [w orderFront:nil];
+  enum { PLAIN, SAID_NO, NEEDS_TAP, AWAY, CASES };
+  const char *said[] = {"no settings", "media_needs_tap false", "media_needs_tap true", "media_needs_tap true, put away"};
+  NSString *page = @MEDIA_TAP_PAGE;
+  NSString *const quiet = @"c.state=='suspended'&&c.currentTime==0&&a.paused&&document.getElementById('v').paused?1:0";
+  for (int k = 0; k < CASES; k++) {
+    BOOL tap = k >= NEEDS_TAP;
+    NSString *arg = k == PLAIN ? page : [NSString stringWithFormat:@"{\"media_needs_tap\":%@}\n%@", tap ? @"true" : @"false", page];
+    int32_t vid = mb_host_view_open(k == PLAIN ? 2 : 7, u16(arg));
+    MBNative *v = views[@(vid)];
+    CHECK(v != nil && v.kind == 2 && v.htmlLen == (int)page.length);
+    mb_host_view_place(vid, 0, 0, 160, 200, 0, 0, 160, 200, 0, 0, 0, 0, k != AWAY);
+    for (int i = 0; i < 1000 && !v.there; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+    CHECK(v.there);
+    if (k == AWAY) {
+      // put away before anyone pressed it, its page asking to sound meanwhile, and shown again: still nothing (what the
+      // host runs in a page to start its sound again counts as a press in WebKit)
+      CHECK(v.mediaSuspended && !v.hasInput);
+      page_number(v, @"go();1");
+      mb_host_view_place(vid, 0, 0, 160, 200, 0, 0, 160, 200, 0, 0, 0, 0, 1);
+      CHECK(!v.mediaSuspended);
+    }
+    int want = (tap ? TAP_REFUSED : TAP_SOUNDS) | (k == AWAY ? 0 : TAP_MUTED_PLAYS), n = tap_until(v, 0, want);
+    fprintf(stderr, "page needs a tap: %s: %d before a press\n", said[k], n);
+    CHECK((n & want) == want && !(n & (tap ? TAP_SOUNDS : TAP_REFUSED)));
+    if (tap) {
+      if (k == AWAY) pump_for(0.5);
+      CHECK(page_number(v, quiet) == 1);
+      tap_press(v, w);
+      n = tap_until(v, n, TAP_PRESSED | TAP_SOUNDS);
+      fprintf(stderr, "page needs a tap: %s: %d after it\n", said[k], n);
+      CHECK((n & (TAP_PRESSED | TAP_SOUNDS)) == (TAP_PRESSED | TAP_SOUNDS) && !(n & TAP_EARLY));
+      CHECK(page_clock_goes(v) >= 0.2);
+    }
+    mb_host_view_close(vid);
+  }
+  // settings that are not one: no view
+  for (NSString *bad in @[ @"<p>no settings", @"{\"media_needs_tap\":1}\n<p>", @"{\"x\":true}\n<p>", @"[true]\n<p>", @"\n<p>" ])
+    CHECK(mb_host_view_open(7, u16(bad)) == 0);
+  [w close];
+  mb_views_forget(9);
+  mb_views_use(0);
+}
+
 static void run_browser_background_playback_mute(void) {
   mb_views_forget(9);
   int32_t caps = mb_host_browser_caps();
@@ -3743,6 +3822,7 @@ int main(void) {
     run_browser_background_playback_mute();
     run_page_sound_out_of_sight();
     run_browser_reload_past_cache();
+    run_page_needs_tap();
     run_native_view_backing();
     run_browser_dialogs();
     run_site_media_and_input();

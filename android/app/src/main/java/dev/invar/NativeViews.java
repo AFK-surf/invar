@@ -934,8 +934,25 @@ public final class NativeViews {
         Site.HOST = "preview." + name + ".invalid";
     }
 
-    static int open(int kind, String arg) {
-        if (kind < 1 || kind > CameraView.KIND) return 0;
+    /** view_open's kind of a page opened with settings (@hostapi.view_kind_page_set). */
+    static final int PAGE_SET = 7;
+
+    static int open(int asked, String arg) {
+        if (asked < 1 || asked > PAGE_SET) return 0;
+        // a page with settings (ui's NativeView::page `media_needs_tap`): a line of them, read whole or refused as the
+        // other hosts read it (BrowserSettings.pageNeedsTap), then its HTML; a page from here on
+        final int kind = asked == PAGE_SET ? 2 : asked;
+        boolean needsTap = false;
+        if (asked == PAGE_SET) {
+            int nl = arg == null ? -1 : arg.indexOf('\n');
+            int tap = nl < 0 ? -1 : BrowserSettings.pageNeedsTap(arg.substring(0, nl));
+            if (tap < 0) {
+                Host.log("view: page refused its settings");
+                return 0;
+            }
+            needsTap = tap == 1;
+            arg = arg.substring(nl + 1);
+        }
         if (kind == CameraView.KIND && !"front".equals(arg) && !"back".equals(arg)) return 0;
         // a browser's settings past its address and a line break (ui's browser_settings: `partition`, `leave_zones`,
         // `persistent`, `open_tab`, `hover`, `download`, `bg`)
@@ -974,7 +991,7 @@ public final class NativeViews {
         NView v;
         switch (kind) {
             case 1: v = new Video(id, arg); break;
-            case 2: v = new Page(id, arg); break;
+            case 2: v = new Page(id, arg, needsTap); break;
             case 5: v = new Browser(id, arg, bs); break;
             case CameraView.KIND: v = new CameraView(id, "front".equals(arg)); break;
             default: v = new Site(id, arg); break;
@@ -3048,8 +3065,16 @@ public final class NativeViews {
          */
         static volatile String PAGE_HOST = "page.mbui.invalid";
 
-        Page(int id, String html) {
+        /**
+         * Its `<audio>` and `<video>` wait for a person's tap to sound (ui's NativeView::page `media_needs_tap`): the
+         * WebView's own default, said so that it holds whatever that becomes. Web Audio in the page itself the WebView
+         * holds back with neither (Chromium's policy for it there: a frame of another origin's alone).
+         */
+        final boolean needsTap;
+
+        Page(int id, String html, boolean needsTap) {
             super(id, 2);
+            this.needsTap = needsTap;
             this.page = html.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         }
 
@@ -3150,6 +3175,7 @@ public final class NativeViews {
             s.setAllowFileAccess(false);
             s.setAllowContentAccess(false);
             s.setDomStorageEnabled(false);
+            if (needsTap) s.setMediaPlaybackRequiresUserGesture(true);
             // all of its page drawn, not only what was on the screen as it last drew: its picture is moved by the
             // canvas, the page not told (a page scrolled in from off the screen shows whole)
             s.setOffscreenPreRaster(true);

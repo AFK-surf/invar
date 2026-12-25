@@ -146,6 +146,10 @@ pub let view_tex_base : Int = 8388608
 /// `view_open`'s kind of a live camera preview (`arg` "front" or "back": view_camera_arg).
 pub let view_kind_camera : Int = 6
 
+/// `view_open`'s kind of a web page opened with settings of its own: its `arg` one line of JSON, a line break, then the
+/// page's HTML. A page (kind 2) from there on.
+pub let view_kind_page_set : Int = 7
+
 /// A camera view's `view_info` while the person, the system or the page's policy refused it the camera (the browser's
 /// NotAllowedError, or SecurityError from getUserMedia in a secure context).
 pub let view_camera_denied : Int = -5

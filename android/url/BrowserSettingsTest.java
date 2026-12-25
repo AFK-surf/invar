@@ -98,6 +98,15 @@ public final class BrowserSettingsTest {
                 "{\"media_ask\":true}x", "{bad", "", "null", "{\"media_ask\":true}\n{}"})
             expect("site refused: " + bad.replace("\n", "\\n"), BrowserSettings.siteSettings(bad), -1);
         expect("site null refused", BrowserSettings.siteSettings(null), -1);
+        // a page's settings (kind 7): `media_needs_tap` true or false, as browser_settings.h's mb_page_settings_opts
+        expect("page needs a tap", BrowserSettings.pageNeedsTap("{\"media_needs_tap\":true}"), 1);
+        expect("page needs none", BrowserSettings.pageNeedsTap(" {\"media_needs_tap\":false} "), 0);
+        expect("page default", BrowserSettings.pageNeedsTap("{}"), 0);
+        for (String bad : new String[] {"{\"media_needs_tap\":1}", "{\"media_needs_tap\":\"true\"}",
+                "{\"media_needs_tap\":true,\"x\":1}", "{\"media_ask\":true}", "[true]", "{\"media_needs_tap\":true}x",
+                "{bad", "", "null"})
+            expect("page refused: " + bad, BrowserSettings.pageNeedsTap(bad), -1);
+        expect("page null refused", BrowserSettings.pageNeedsTap(null), -1);
         // a browser's opt-in bridge: `bridge` true or false, `preload_b64` as browser_bridge.h decodes it (the same
         // cases as browser_settings_test.c); neither asked, none
         o = BrowserSettings.parse("{}");

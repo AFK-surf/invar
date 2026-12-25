@@ -8,7 +8,8 @@
 // and an about:srcdoc frame all run (its page reports them to its own scheme).
 //
 // After it, in the same WebKitGTK, a page's sound while its window is out of sight (live_page_sound), and a browser's
-// page loaded again past its cache (live_reload_past_cache).
+// page loaded again past its cache (live_reload_past_cache). Then, in a process and on a session bus of its own, a page
+// pressed by a screen reader (live_page_tap_by_reader).
 //
 // Included by linux_grab_page_test.c after its host stubs (it drives linux_views.c itself). Run in a child process so
 // nothing of WebKit's or GTK's is left to the deterministic tests after it. Where there is no libwebkitgtk-6.0.so.4
@@ -24,6 +25,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include "media_tap_page.h"
 
 enum { LIVE_PASS = 0, LIVE_FAIL = 1, LIVE_SKIP = 77 };
 
@@ -550,6 +552,227 @@ static int live_reload_past_cache(void) {
   return ok;
 }
 
+// What the page of live_page_tap (media_tap_page.h) last said of itself, waited for till it has `all` of it, 15 s at most.
+static int live_tap_until(View *v, int n, int all) {
+  for (gint64 t0 = g_get_monotonic_time(); (n & all) != all && g_get_monotonic_time() - t0 < 15 * (gint64)G_USEC_PER_SEC;) {
+    while (g_main_context_iteration(NULL, FALSE)) {
+    }
+    while (!g_queue_is_empty(&v->said)) {
+      char *e = g_queue_pop_head(&v->said);
+      const char *at = strstr(e, "\"tap ");
+      if (at) n = atoi(at + 5);
+      g_free(e);
+    }
+    g_usleep(5000);
+  }
+  return n;
+}
+// A page's `media_needs_tap` (NativeView::page) in a real WebKitGTK: an <audio>, a <video> with sound and Web Audio are
+// all held back before a press, with the setting and without it (WebKitGTK's own default). A <video> may begin and be
+// paused again, some ms of it played (some 4 in 100 of them on a busy machine): with the setting nothing of that is heard,
+// the web view muted till a person's press. The press is not a real one here: the host is told of one, and what it runs in
+// a page counts as one in WebKit, its handler run so starting them (where anything can sound: else said, and the holding
+// back asked alone).
+static int live_page_tap(void) {
+  static const char *const said[] = {"no settings", "media_needs_tap true"};
+  int ok = 1;
+  void *lib = dlopen("libwebkitgtk-6.0.so.4", RTLD_LAZY | RTLD_LOCAL);
+  gboolean (*is_muted)(void *) = (gboolean(*)(void *))dlsym(lib, "webkit_web_view_get_is_muted");
+  for (int k = 0; k < 2; k++) {
+    void *raw = NULL;
+    char *arg = g_strconcat(k ? "{\"media_needs_tap\":true}\n" : "", MEDIA_TAP_PAGE, NULL);
+    int32_t vid = mb_host_view_open(k ? 7 : 2, make_u16_str(arg, &raw));
+    g_free(raw);
+    g_free(arg);
+    View *v = vid > 0 ? find(vid) : NULL;
+    if (!v || v->kind != 2 || v->needs_tap != k || strcmp(v->html, MEDIA_TAP_PAGE) != 0) {
+      printf("live page tap: FAIL (%s: not opened as it was asked)\n", said[k]);
+      return 0;
+    }
+    mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+    int before = live_tap_until(v, 0, TAP_REFUSED);
+    if ((before & TAP_REFUSED) != TAP_REFUSED || (before & (TAP_AUDIO_SOUNDS | TAP_WEB_AUDIO_RUNS))) ok = 0;
+    int quiet = is_muted(v->web);
+    page_pressed(v);
+    if (quiet != k || is_muted(v->web)) ok = 0;
+    wk.webkit_web_view_evaluate_javascript(v->web, "on(128);go()", -1, NULL, NULL, NULL, NULL, NULL);
+    int after = live_tap_until(v, before, TAP_PRESSED | TAP_SOUNDS);
+    if (!(after & TAP_PRESSED)) ok = 0;
+    printf("live page tap: %s: %d before a press (muted %d), %d after it%s\n", said[k], before, quiet, after,
+           (after & TAP_SOUNDS) == TAP_SOUNDS ? "" : " (not all of it sounds here)");
+    mb_host_view_close(vid);
+  }
+  printf("live page tap: %s\n", ok ? "ok" : "FAIL");
+  return ok;
+}
+
+// One call on a bus, answered within 5 s; NULL where it is not.
+static GVariant *live_bus_call(GDBusConnection *bus, const char *to, const char *at, const char *iface, const char *what,
+                               GVariant *args, const char *type) {
+  return g_dbus_connection_call_sync(bus, to, at, iface, what, args, type ? G_VARIANT_TYPE(type) : NULL,
+                                     G_DBUS_CALL_FLAGS_NONE, 5000, NULL, NULL);
+}
+// The push button `name` in what is under `to`'s `at` on the accessibility bus, pressed as a screen reader does it (NULL:
+// all of it looked through, none pressed).
+static int live_reader_press_in(GDBusConnection *bus, const char *to, const char *at, const char *name, int deep) {
+  GVariant *r = live_bus_call(bus, to, at, "org.freedesktop.DBus.Properties", "Get",
+                              g_variant_new("(ss)", "org.a11y.atspi.Accessible", "Name"), "(v)");
+  char *own = NULL;
+  if (r) {
+    GVariant *in;
+    g_variant_get(r, "(v)", &in);
+    if (g_variant_is_of_type(in, G_VARIANT_TYPE_STRING)) own = g_variant_dup_string(in, NULL);
+    g_variant_unref(in);
+    g_variant_unref(r);
+  }
+  int done = 0;
+  if (name && !g_strcmp0(own, name) &&
+      (r = live_bus_call(bus, to, at, "org.a11y.atspi.Action", "DoAction", g_variant_new("(i)", 0), "(b)"))) {
+    gboolean yes = FALSE;
+    g_variant_get(r, "(b)", &yes);
+    g_variant_unref(r);
+    done = yes;
+  }
+  g_free(own);
+  // (a child at a time, as libatspi asks: of GetChildren GTK 4.14 gives its own stand-in for a web page, not the page)
+  for (int i = 0; !done && deep < 20 && i < 64; i++) {
+    const char *n, *p;
+    if (!(r = live_bus_call(bus, to, at, "org.a11y.atspi.Accessible", "GetChildAtIndex", g_variant_new("(i)", i), "((so))"))) break;
+    g_variant_get(r, "((&s&o))", &n, &p);
+    int none = !*n || g_str_has_suffix(p, "/null");
+    if (!none) done = live_reader_press_in(bus, n, p, name, deep + 1);
+    g_variant_unref(r);
+    if (none) break;
+  }
+  return done;
+}
+typedef struct {
+  const char *name;
+  int go;    // the page is there: its button to be pressed
+  int done;  // 0 not yet, 1 pressed, -1 not to be had
+} LiveReader;
+// (a thread's: GTK's part of the tree is answered by this process's own main loop)
+static gpointer live_reader_thread(gpointer data) {
+  LiveReader *l = data;
+  GDBusConnection *session = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL), *bus = NULL;
+  GVariant *r = session ? live_bus_call(session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", NULL, "(s)") : NULL;
+  if (r) {
+    const char *address;
+    g_variant_get(r, "(&s)", &address);
+    bus = g_dbus_connection_new_for_address_sync(
+        address, G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION, NULL, NULL, NULL);
+    g_variant_unref(r);
+  }
+  // (it reads all the while, from before the web view is there, as one that is running does: GTK 4.14 takes a page into
+  // its tree only where the web view was asked about before the page came, never after)
+  int done = 0;
+  for (gint64 end = 0; bus && !done && (!end || g_get_monotonic_time() < end);) {
+    int go = g_atomic_int_get(&l->go);
+    if (go && !end) end = g_get_monotonic_time() + 15 * G_USEC_PER_SEC;  // (a page's tree comes some time after the page)
+    done = live_reader_press_in(bus, "org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root", go ? l->name : NULL, 0);
+    if (!done) g_usleep(20000);
+  }
+  if (bus) g_object_unref(bus);
+  if (session) g_object_unref(session);
+  g_atomic_int_set(&l->done, done ? 1 : -1);
+  return NULL;
+}
+// A page that needs a tap to sound (`media_needs_tap`), pressed by a screen reader: over the accessibility bus, straight
+// to the page's process, with no event of GTK's; heard from then on. Pressed by a script (its click(), a label's passed
+// on, events it makes; begun by the host, so that WebKit lets what it starts play), it is as silent as before.
+static int live_page_tap_by_reader(gboolean (*is_muted)(void *)) {
+  int ok = 1;
+  for (int reader = 0; reader < 2; reader++) {
+    LiveReader l = {.name = "tap"};
+    GThread *t = reader ? g_thread_new("reader", live_reader_thread, &l) : NULL;
+    for (gint64 end = g_get_monotonic_time() + G_USEC_PER_SEC; t && g_get_monotonic_time() < end; g_usleep(2000))
+      g_main_context_iteration(NULL, FALSE);
+    void *raw = NULL;
+    char *arg = g_strconcat("{\"media_needs_tap\":true}\n", MEDIA_TAP_PAGE, reader ? "" : "<label id=l for=b>l</label>", NULL);
+    int32_t vid = mb_host_view_open(7, make_u16_str(arg, &raw));
+    g_free(raw);
+    g_free(arg);
+    View *v = vid > 0 ? find(vid) : NULL;
+    if (!v) return 0;  // (the process ends with it, a reader too)
+    mb_host_view_place(vid, 0, 0, 480, 360, 0, 0, 480, 360, 0, 0, 0, 0, 1);
+    int before = live_tap_until(v, 0, TAP_REFUSED);
+    if ((before & TAP_REFUSED) != TAP_REFUSED || !is_muted(v->web) || v->has_input) ok = 0;
+    int after, pressed = 1;
+    if (reader) {
+      g_atomic_int_set(&l.go, 1);
+      while (!g_atomic_int_get(&l.done)) {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(2000);
+      }
+      g_thread_join(t);
+      pressed = l.done > 0;
+      after = live_tap_until(v, before, TAP_SOUNDS);
+      if (!pressed || is_muted(v->web) || !v->has_input) ok = 0;
+    } else {
+      // (its last word sent after whatever its presses sent)
+      wk.webkit_web_view_evaluate_javascript(
+          v->web,
+          "for(const t of ['pointerdown','mousedown','mouseup','click'])b.dispatchEvent(new MouseEvent(t,{bubbles:true}));"
+          "b.click();l.click();setTimeout(()=>{b.click();l.click();on(256)})", -1, NULL, NULL, NULL, NULL, NULL);
+      after = live_tap_until(v, before, TAP_PRESSED | 256);
+      if (!(after & 256) || !is_muted(v->web) || v->has_input) ok = 0;
+    }
+    printf("live page tap: %s: %d before, %d after it, muted %d, a person's %d%s\n",
+           reader ? "a screen reader's press" : "a script's presses", before, after, is_muted(v->web), v->has_input,
+           pressed ? "" : " (its button not found on the accessibility bus)");
+    mb_host_view_close(vid);
+  }
+  printf("live page tap by a screen reader: %s\n", ok ? "ok" : "FAIL");
+  return ok;
+}
+// In a process of its own: a session bus of its own, whose accessibility bus GTK and WebKitGTK find as they start.
+static int live_reader_run(void) {
+  const char *want = getenv("INVAR_LIVE_WEBKIT_PROBE"), *x11 = getenv("DISPLAY"), *wl = getenv("WAYLAND_DISPLAY");
+  int must = want && !strcmp(want, "1");
+  const char *no = !(x11 && *x11) && !(wl && *wl)                                             ? "no display"
+                   : access("/usr/share/dbus-1/services/org.a11y.Bus.service", R_OK) != 0 ? "no at-spi2-core"
+                                                                                              : NULL;
+  void *lib = no ? NULL : dlopen("libwebkitgtk-6.0.so.4", RTLD_LAZY | RTLD_LOCAL);
+  if (!no && !lib) no = "no libwebkitgtk-6.0.so.4";
+  if (no) {
+    printf("live page tap by a screen reader: skipped (%s)%s\n", no, must ? ": INVAR_LIVE_WEBKIT_PROBE=1 wants it run" : "");
+    return must ? LIVE_FAIL : LIVE_SKIP;
+  }
+  GTestDBus *dbus = g_test_dbus_new(G_TEST_DBUS_NONE);
+  g_test_dbus_add_service_dir(dbus, "/usr/share/dbus-1/services");
+  char *shown[2] = {g_strdup(x11), g_strdup(wl)};  // (GTestDBus takes the display out of the environment)
+  g_test_dbus_up(dbus);
+  if (shown[0]) g_setenv("DISPLAY", shown[0], TRUE);
+  if (shown[1]) g_setenv("WAYLAND_DISPLAY", shown[1], TRUE);
+  g_free(shown[0]);
+  g_free(shown[1]);
+  // (as a screen reader does as it starts: WebKitGTK gives its pages to the bus only where this is on as it begins)
+  GDBusConnection *session = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
+  GVariant *on = session ? live_bus_call(session, "org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
+                                         g_variant_new("(ssv)", "org.a11y.Status", "IsEnabled", g_variant_new_boolean(TRUE)), NULL)
+                         : NULL;
+  if (on) g_variant_unref(on);
+  if (session) g_object_unref(session);
+  g_setenv("GTK_A11Y", "atspi", TRUE);
+  // (with a session bus WebKitGTK's sandbox runs a proxy of it, which needs user namespaces: a CI runner has none)
+  g_setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", TRUE);
+  int ok = 0;
+  if (gtk_init_check() && wk_here()) {
+    GtkWidget *win = gtk_window_new(), *fixed = gtk_fixed_new();
+    gtk_window_set_default_size(GTK_WINDOW(win), 480, 360);
+    gtk_window_set_child(GTK_WINDOW(win), fixed);
+    gtk_window_present(GTK_WINDOW(win));
+    live_under = fixed;
+    ok = live_page_tap_by_reader((gboolean(*)(void *))dlsym(lib, "webkit_web_view_get_is_muted"));
+    live_under = NULL;
+    gtk_window_destroy(GTK_WINDOW(win));
+  } else {
+    printf("live page tap by a screen reader: FAIL (GTK or WebKitGTK could not start)\n");
+  }
+  g_test_dbus_stop(dbus);  // (not _down: it waits for GTK to let go of the bus, which it never does)
+  return ok ? LIVE_PASS : LIVE_FAIL;
+}
+
 static int live_probe_run(void) {
   const char *want = getenv("INVAR_LIVE_WEBKIT_PROBE");
   int must = want && !strcmp(want, "1");
@@ -625,6 +848,7 @@ static int live_probe_run(void) {
   }
   if (!live_page_sound(win)) ok = 0;
   if (!live_reload_past_cache()) ok = 0;
+  if (!live_page_tap()) ok = 0;
   live_under = NULL;
   gtk_window_destroy(GTK_WINDOW(win));
   printf("live unbridged webkit probe: %s\n", ok ? "ok" : "FAILED");
@@ -632,14 +856,14 @@ static int live_probe_run(void) {
 }
 
 // (its output flushed whichever way it ends: the child leaves by _exit, which flushes nothing)
-static int live_probe_child(void) {
-  int r = live_probe_run();
+static int live_probe_child(int (*run)(void)) {
+  int r = run();
   fflush(stdout);
   return r;
 }
 
 // Run in a child (nothing of WebKit's or GTK's left in this process): 0 where it passed or was skipped, else 1.
-static int live_unbridged_webkit_probe(void) {
+static int live_probe_in_child(int (*run)(void)) {
   const char *want = getenv("INVAR_LIVE_WEBKIT_PROBE");
   if (want && !strcmp(want, "0")) {
     printf("live unbridged webkit probe: skipped (INVAR_LIVE_WEBKIT_PROBE=0)\n");
@@ -652,7 +876,7 @@ static int live_unbridged_webkit_probe(void) {
     return 1;
   }
   if (pid == 0) {
-    int r = live_probe_child();
+    int r = live_probe_child(run);
     fflush(stdout);
     _exit(r);
   }
@@ -667,6 +891,9 @@ static int live_unbridged_webkit_probe(void) {
   if (WIFEXITED(status) && (WEXITSTATUS(status) == LIVE_PASS || WEXITSTATUS(status) == LIVE_SKIP)) return 0;
   printf("live unbridged webkit probe: FAIL (child status %d)\n", status);
   return 1;
+}
+static int live_unbridged_webkit_probe(void) {
+  return live_probe_in_child(live_probe_run) | live_probe_in_child(live_reader_run);
 }
 
 #endif

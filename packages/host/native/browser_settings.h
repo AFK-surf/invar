@@ -187,6 +187,27 @@ static inline int mb_site_settings_opts(const char *json, int *media_ask, int *b
   return ok;
 }
 
+// A page's settings (@hostapi.view_open kind 7: the line its `arg` begins with, ui's NativeView::page:
+// `{"media_needs_tap":true}`), read as a site's are: `media_needs_tap` (default 0) true or false if there and no other
+// field. 1 with it in `needs_tap`, or 0 where refused (the view never opened).
+static inline int mb_page_settings_opts(const char *json, int *needs_tap) {
+  *needs_tap = 0;
+  if (!json || mb_text_has_control(json)) return 0;
+  const char *p = json;
+  jv o;
+  int ok = jparse(&p, &o, 0) && o.kind == 'o';
+  if (ok) {
+    jws(&p);
+    ok = *p == 0;
+  }
+  for (int i = 0; ok && i < o.n; i++)
+    if (strcmp(o.keys[i], "media_needs_tap") != 0) ok = 0;
+  if (ok) ok = mb_bs_flag(jget(&o, "media_needs_tap"), needs_tap);
+  if (!ok) *needs_tap = 0;
+  jv_free(&o);
+  return ok;
+}
+
 static inline int mb_site_settings(const char *json, int *media_ask) {
   return mb_site_settings_opts(json, media_ask, NULL);
 }

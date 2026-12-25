@@ -80,6 +80,8 @@ static void vlog(NSString *fmt, ...) {
 @property(nonatomic, strong) WKWebView *web;
 @property(nonatomic) BOOL loaded;
 @property(nonatomic) int htmlLen;
+// a page's: nothing in it sounds before a person's tap (ui's NativeView::page `media_needs_tap`)
+@property(nonatomic) BOOL needsTap;
 @property(nonatomic) BOOL mediaSuspended;
 @property(nonatomic) BOOL pageHovered;
 @property(nonatomic) BOOL ignoringMouseMove;
