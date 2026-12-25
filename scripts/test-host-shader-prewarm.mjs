@@ -5189,34 +5189,67 @@ test('no room for a layer: one that waits and shows it is let go with it, the ap
   assert.deepEqual([5, 6, 7].map(p.b.H.layerReady), [0, 0, 1]);
 });
 
-// Whatever puts something in the atlas, lets a picture go or draws in a layer does it through the one function that draws
-// what waits first (atlasWrite, texTake, layerOver). A place found here that was not known: take it through that one, or, where no
-// layer that waits can show what it changes, name it with why.
-test('nothing is put over or let go in the host but through what draws the layers that wait first', () => {
-  const src = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8').split('\n');
+// Which functions of the host hold a line that matches, for each of `what` ([name, pattern]); and each function's text.
+function hostPlaces(what) {
   const found = {}, bodies = {};
   let fn = '';
-  for (const line of src) {
+  for (const line of readFileSync(new URL('../web/host.js', import.meta.url), 'utf8').split('\n')) {
     const at = /^  (?:async )?function (\w+)|^  (?:const|let) (\w+) = (?:async )?(?:\([^)]*\)|\w+) =>|^  H\.(\w+) = /.exec(line);
     if (at) fn = at[1] || at[2] || at[3];
     if (/^\s*\/\//.test(line)) continue;
     bodies[fn] = (bodies[fn] || '') + line + '\n';
-    for (const [what, re] of [
-      ['atlas', /texSubImage3D\(|\batlasTex = (?!null)/],
-      ['gone', /\b(?:images|streams|views|layers)\.(?:delete|clear)\(/],
-      ['drawn', /\blayers\.set\(|slotsForget\(LAYER_TEX/],
-    ]) if (re.test(line)) (found[what] ||= new Set()).add(fn);
+    for (const [name, re] of what) if (re.test(line)) (found[name] ||= new Set()).add(fn);
   }
-  assert.deepEqual(Object.fromEntries(Object.entries(found).map(([k, v]) => [k, [...v].sort()])), {
+  for (const k in found) found[k] = [...found[k]].sort();
+  return { found, bodies };
+}
+
+// Whatever puts something in the atlas, lets a picture go or draws in a layer does it through the one function that draws
+// what waits first (atlasWrite, texTake, layerOver). A place found here that was not known: take it through that one, or, where no
+// layer that waits can show what it changes, name it with why.
+test('nothing is put over or let go in the host but through what draws the layers that wait first', () => {
+  const { found, bodies } = hostPlaces([
+    ['atlas', /texSubImage3D\(|\batlasTex = (?!null)/],
+    ['gone', /\b(?:images|streams|views|layers)\.(?:delete|clear)\(/],
+    ['drawn', /\blayers\.set\(|slotsForget\(LAYER_TEX/],
+  ]);
+  assert.deepEqual(found, {
     // (atlasAgain: where there was none; contextRestored, setupGL: a context's first; slotAtlas: a window's beside the page)
     atlas: ['atlasAgain', 'atlasPages', 'atlasWrite', 'contextRestored', 'setupGL', 'slotAtlas'],
     // (layersForget: their context is gone; layerGone: those that show it go too)
     gone: ['glLayerRender', 'layerGone', 'layersForget'],
     drawn: ['glGpu3dPassRun', 'glLayerRender', 'layerJobDraw', 'layerUploadRgba', 'meshDrawBatch', 'shaderRun'],
   });
-  found.drawn.delete('layerJobDraw');  // (what waited, drawn)
   assert.match(bodies.atlasPages, /atlasLeaves\(/);
-  for (const f of found.drawn) assert.match(bodies[f], /layerOver\(/, f);
+  for (const f of found.drawn) if (f !== 'layerJobDraw') assert.match(bodies[f], /layerOver\(/, f);  // (layerJobDraw: what waited, drawn)
+});
+
+// A picture's id stands for one picture from its load to its end, so nothing draws the layers that wait as one is filled: its pixels
+// go in a texture made for them, once. Something found here that gives an id other pixels: draw the layers that wait first (layerOver).
+// (Read off the text: it knows these places as they are written now, not the same done under another name, such as a bound
+// gl.texImage2D, another name for `images`, or images.get(id).tex = ….)
+test('a picture in the host never gets other pixels under the same id', () => {
+  const { found, bodies } = hostPlaces([
+    ['uploads', /\btex(?:Sub)?Image2D\(/],
+    ['sets', /\bimages\.set\(/],
+    ['fills', /\bObject\.assign\(im\b|\bim\.tex = (?!null)/],
+    ['loads', /(?<!function )\b(?:decodeImage|enqueuePdfPage)\(/],
+  ]);
+  assert.deepEqual(found, {
+    // (decodeImage, pumpPdfQueue, uploadPremulRgbaToGl: a picture's. uploadStream, uploadVideo: a moving one's next, which a layer may show as well as the
+    // last. layerUploadRgba: through layerOver. slotTex: a window's copy. The others: what no id stands for)
+    uploads: ['compInst', 'decodeImage', 'frameUpload', 'glGpu3dTextureCreate', 'layerUploadRgba', 'pumpPdfQueue', 'slotTex',
+      'uploadPremulRgbaToGl', 'uploadStream', 'uploadVideo'],
+    sets: ['imageLoad', 'imageLoadBytes', 'pdfPageLoad'],
+    // (contextRestored, fallbackToWebGL2: the same picture again, the layers gone with their context)
+    fills: ['contextRestored', 'decodeImage', 'fallbackToWebGL2', 'pumpPdfQueue'],
+    loads: ['contextRestored', 'fallbackToWebGL2', 'imageLoad', 'imageLoadBytes', 'pdfPageLoad'],
+  });
+  const count = (f, re) => (bodies[f].match(re) || []).length;
+  for (const f of found.sets) assert.equal(count(f, /= \+\+nextImage;/g), count(f, /images\.set\(/g), f + ': an id of its own');
+  for (const f of ['decodeImage', 'pumpPdfQueue', 'uploadPremulRgbaToGl']) {
+    assert.equal(count(f, /const tex = \w+\.createTexture\(\);/g), count(f, /\btex(?:Sub)?Image2D\(/g), f + ': a texture of its own');
+  }
 });
 
 test('a layer that shows one that waits, waits', () => {
@@ -5291,6 +5324,34 @@ test('a program new to a frame is not asked about while the GPU process is still
   gl.fenceSync = (...a) => { fences++; return fence(...a); };
   assert.equal(p.present(words), 'presented', 'nothing new to it: nothing to ask');
   assert.equal(fences, 0, 'nor to fence');
+});
+
+test('a program new to a frame is not asked about while the GPU process is still at a layer drawn just before', () => {
+  const p = layerPage(), gl = p.b.gl.gl, fence = gl.fenceSync, ask = gl.getProgramParameter;
+  p.on.linked = false;
+  p.render(5, 64, 64, p.box, makeInst(1));
+  const page = frameOf(makeInst(2), makeInst(4, 0, LAYER_TEX + 5));
+  assert.equal(p.present(page), 'deferred');
+  p.timers();
+  const all = p.b.gl.drawnIn.length, after = new Set();
+  gl.fenceSync = (...a) => { const sy = fence(...a); if (p.b.gl.drawnIn.length > all) after.add(sy); return sy; };
+  let late = 0;
+  gl.getProgramParameter = (prog, what) => { if (what === gl.LINK_STATUS && p.b.gl.drawnIn.length > all) late++; return ask(prog, what); };
+  p.on.linked = true;
+  p.on.reached = (sy) => !after.has(sy);
+  const frame = () => { p.nowRef.now += 16; p.b.runNextRaf(); };
+  frame();
+  const layer = p.b.gl.drawnIn.length;
+  assert.ok(layer > all && after.size === 1, 'the layer is drawn, and fenced');
+  frame();
+  assert.deepEqual([late, p.b.gl.drawnIn.length, p.b.H.isShaderWaiting()], [0, layer, true]);
+  p.on.reached = true;
+  frame();
+  assert.deepEqual([late, p.b.H.isShaderWaiting()], [1, false]);
+  // (one drawn again with nothing new to it: nothing to fence)
+  after.clear();
+  p.render(5, 64, 64, p.box, makeInst(1));
+  assert.deepEqual([p.present(page), after.size], ['presented', 0]);
 });
 
 test('a layer whose programs the page has taken meanwhile does not wait for that frame', () => {
