@@ -1,0 +1,290 @@
+import "signals"
+import "view"
+
+fn wk_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("warm_keys_test: " + msg, loc="warm_keys_test.pion")
+  }
+}
+
+fn check_take_in_pok(contents : Bool) -> Unit {
+  let which = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.pick_kept(fn() { which.get() }, fn(slot : view::View, _a : Bool) -> Unit {
+      slot.box(fn(col : view::View) -> Unit {
+        col.fill() |> ignore
+        for _i in 0..<31 {
+          col.box(fn(r : view::View) -> Unit {
+            r.height(20.0).rigid() |> ignore
+            r.box(fn(b : view::View) -> Unit {
+              b.width(10.0).height(10.0).ground(0xFF0000FFL) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    }, at_once=true, contents=contents, keeps_max=2)
+  }, w=200.0, h=700.0)
+  t.run_for(100.0)
+  // first switch builds the second branch
+  t.tree_frames_from_now()
+  which.set(false)
+  t.run_for(100.0)
+  let mut first_made = 0
+  for f in t.tree_frames() {
+    first_made = first_made + f.made
+  }
+  wk_check(first_made > 0, "contents=\{contents}: first switch should build")
+  // back and second switches must reuse with made == 0 and laid == 1 (holder only, subtree laid == 0)
+  for step in ["back", "second"] {
+    t.tree_frames_from_now()
+    which.set(!which.untracked())
+    t.run_for(100.0)
+    let mut made = 0
+    let mut laid = 0
+    for f in t.tree_frames() {
+      made = made + f.made
+      laid = laid + f.laid
+    }
+    wk_check(made == 0 && laid == 1, "contents=\{contents} \{step}: expected made=0 laid=1, got made=\{made} laid=\{laid}")
+  }
+}
+
+test "take_in preserves CACHE_P_OK for parked subtrees (contents=false and contents=true)" {
+  check_take_in_pok(false)
+  check_take_in_pok(true)
+}
+
+test "take_in re-lays out after resize and updates coords on offset move and signal change" {
+  let which = signals::signal(true)
+  let off_y = signals::signal(0.0)
+  let box_h = signals::signal(20.0)
+  let a_id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.as_col() |> ignore
+    root.box(fn(sp : view::View) -> Unit {
+      sp.width(100.0).height(view::Live::By(fn() { Some(off_y.get()) })).shrink(0.0) |> ignore
+    }) |> ignore
+    root.pick_kept(fn() { which.get() }, fn(slot : view::View, a : Bool) -> Unit {
+      if a {
+        slot.box(fn(b : view::View) -> Unit {
+          a_id.v = Some(b.id())
+          b.fill().height(view::Live::By(fn() { Some(box_h.get()) })).ground(0xFF00AA00L) |> ignore
+        }) |> ignore
+      } else {
+        slot.box(fn(b : view::View) -> Unit {
+          b.width(50.0).height(30.0).ground(0xFF0000AAL) |> ignore
+        }) |> ignore
+      }
+    }, at_once=true, contents=false, keeps_max=2)
+  }, w=200.0, h=400.0)
+  t.frame(ms=16.0)
+  // Find helper for branch-a drawn rect
+  let find_a = fn() -> Option[view::Drawn] {
+    match a_id.v {
+      Some(id) => {
+        for d in t.drawn() {
+          if d.id == id {
+            return Some(d)
+          }
+        }
+        None
+      }
+      None => None
+    }
+  }
+  // Park branch-a
+  which.set(false)
+  t.frame(ms=16.0)
+  wk_check(find_a() is None, "parked branch-a must not be drawn")
+  // Change offset while parked (same width/height) and switch back
+  off_y.set(60.0)
+  which.set(true)
+  t.frame(ms=16.0)
+  let a1 = find_a()
+  wk_check(a1 is Some(r) && r.y >= 59.0 && r.y <= 61.0, "expected branch-a shifted to y=60")
+  // Park again, mutate internal signal while parked, switch back
+  which.set(false)
+  t.frame(ms=16.0)
+  box_h.set(90.0)
+  which.set(true)
+  t.frame(ms=16.0)
+  let a2 = find_a()
+  wk_check(a2 is Some(r) && r.h >= 89.0 && r.h <= 91.0, "expected branch-a resized to h=90")
+  // Park again, resize window while parked, switch back
+  which.set(false)
+  t.frame(ms=16.0)
+  t.resize(320.0, 400.0)
+  t.frame(ms=16.0)
+  which.set(true)
+  t.frame(ms=16.0)
+  let a3 = find_a()
+  wk_check(a3 is Some(r) && r.w >= 319.0 && r.w <= 321.0, "expected branch-a widened to w=320")
+}
+
+fn check_warm_keys_repro(contents : Bool) -> Unit {
+  let which = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.pick_kept(
+      fn() { which.get() },
+      fn(slot : view::View, _a : Bool) -> Unit {
+        slot.box(fn(col : view::View) -> Unit {
+          col.fill() |> ignore
+          for _i in 0..<31 {
+            col.box(fn(r : view::View) -> Unit {
+              r.height(20.0).rigid() |> ignore
+              r.box(fn(b : view::View) -> Unit {
+                b.width(10.0).height(10.0).ground(0xFF0000FFL) |> ignore
+              }) |> ignore
+            }) |> ignore
+          }
+        }) |> ignore
+      },
+      at_once=true,
+      contents=contents,
+      keeps_max=2,
+      warm=warm_keys(root, fn() { [true, false] }),
+    )
+  }, w=200.0, h=700.0)
+  t.run_for(2000.0)
+  // First switch to false must have made == 0 because warm_keys pre-built it while idle
+  for step in ["first", "back", "second"] {
+    t.tree_frames_from_now()
+    which.set(!which.untracked())
+    t.run_for(100.0)
+    let mut made = 0
+    let mut laid = 0
+    for f in t.tree_frames() {
+      made = made + f.made
+      laid = laid + f.laid
+    }
+    wk_check(made == 0, "warm contents=\{contents} \{step}: expected made=0, got made=\{made}")
+    if step != "first" {
+      wk_check(laid == 1, "warm contents=\{contents} \{step}: expected laid=1, got laid=\{laid}")
+    }
+  }
+}
+
+test "warm_keys + pick_kept: first switch makes 0 nodes (contents=false and contents=true)" {
+  check_warm_keys_repro(false)
+  check_warm_keys_repro(true)
+}
+
+test "warm_keys: at most one key per idle frame, pauses when on=false, resets on anew change" {
+  let on = signals::signal(true)
+  let anew = signals::signal("en")
+  let keys = signals::signal([1, 2, 3])
+  let warmed : signals::Ref[() -> Array[Int]] = signals::ref_new(fn() { [] })
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    warmed.v = warm_keys(root, fn() { keys.get() }, on=fn() { on.get() }, anew=fn() { anew.get() })
+  }, w=200.0, h=200.0)
+  // After initial Tester::tree frame, at most 1 key may have warmed.
+  let after_init = signals::untracked(warmed.v).length()
+  wk_check(after_init <= 1, "initial frame must warm at most 1 key, got \{after_init}")
+  t.frame(ms=16.0)
+  let after_one = signals::untracked(warmed.v).length()
+  wk_check(after_one <= after_init + 1, "one idle frame must warm at most 1 more key: \{after_init} -> \{after_one}")
+  t.run_as_host(1000.0, skip_unasked=true)
+  wk_check(signals::untracked(warmed.v).length() == 3, "expected all 3 keys warmed while idle")
+  on.set(false)
+  t.frame(ms=16.0)
+  wk_check(signals::untracked(warmed.v).is_empty(), "on=false must clear warmed keys")
+  on.set(true)
+  t.run_as_host(1000.0, skip_unasked=true)
+  wk_check(signals::untracked(warmed.v).length() == 3, "on=true must re-warm all 3 keys")
+  anew.set("zh")
+  t.frame(ms=16.0)
+  wk_check(signals::untracked(warmed.v).length() <= 1, "anew change must reset and warm at most 1 key on that frame")
+  t.run_as_host(1000.0, skip_unasked=true)
+  wk_check(signals::untracked(warmed.v).length() == 3, "after anew change must re-warm all 3 keys")
+}
+
+test "warm_keys + pick_kept: anew disposes warmed-unshown branches but keeps visited ones; on=false releases warmed-unshown" {
+  let which = signals::signal(0)
+  let lang = signals::signal("en")
+  let on = signals::signal(true)
+  let built_langs : Array[(Int, String)] = []
+  let shown_lang = signals::ref_new("")
+  let t = Tester::tree(fn(root : view::View) -> Unit {
+    root.pick_kept(
+      fn() { which.get() },
+      fn(slot : view::View, k : Int) -> Unit {
+        // Snapshot language at creation time (simulating non-reactive creation-time read).
+        let snap = lang.untracked()
+        built_langs.push((k, snap))
+        slot.box(fn(b : view::View) -> Unit {
+          b.width(80.0).height(40.0).words("\{k}:\{snap}") |> ignore
+        }) |> ignore
+      },
+      at_once=true,
+      keeps_max=3,
+      on_take=fn(_v : view::View, k : Int) -> Unit {
+        // Look up the last built snapshot for k if needed (or rely on drawn words).
+        shown_lang.v = "taken-\{k}"
+      },
+      warm=warm_keys(root, fn() { [0, 1, 2] }, on=fn() { on.get() }, anew=fn() { lang.get() }),
+    )
+  }, w=200.0, h=200.0)
+  // Let idle frames warm branches 1 and 2 with "en"
+  t.run_as_host(1000.0, skip_unasked=true)
+  let mut has_1_en = false
+  let mut has_2_en = false
+  for pair in built_langs {
+    if pair.0 == 1 && pair.1 == "en" { has_1_en = true }
+    if pair.0 == 2 && pair.1 == "en" { has_2_en = true }
+  }
+  wk_check(has_1_en && has_2_en, "expected branches 1 and 2 warmed with en")
+  // Switch lang to "fr" (triggers anew): must dispose warmed-unshown branches 1 & 2,
+  // while keeping visited active branch 0 untouched.
+  let count_0_before = {
+    let mut c = 0
+    for pair in built_langs { if pair.0 == 0 { c = c + 1 } }
+    c
+  }
+  lang.set("fr")
+  t.frame(ms=16.0)
+  // Wait for idle frames to re-warm with "fr"
+  t.run_as_host(1000.0, skip_unasked=true)
+  // Opening branch 1 for the first time MUST show "1:fr" (not stale "1:en")
+  which.set(1)
+  t.frame(ms=16.0)
+  let mut saw_1_fr = false
+  let mut saw_1_en = false
+  for d in t.drawn() {
+    if d.words == "1:fr" { saw_1_fr = true }
+    if d.words == "1:en" { saw_1_en = true }
+  }
+  wk_check(saw_1_fr && !saw_1_en, "expected branch 1 to show 1:fr after anew, not stale 1:en")
+  // Returning to visited branch 0 must NOT have rebuilt branch 0 on anew
+  which.set(0)
+  t.frame(ms=16.0)
+  let mut count_0_after = 0
+  for pair in built_langs { if pair.0 == 0 { count_0_after = count_0_after + 1 } }
+  wk_check(count_0_after == count_0_before, "visited branch 0 must not be dropped by anew")
+  // Turn on=false and switch to fresh key 3 warmed scenario: verify warmed-unshown 2 is released on on=false
+  // First make branch 2 warmed-unshown again by switching lang to "de" then idle
+  lang.set("de")
+  t.run_as_host(1000.0, skip_unasked=true)
+  let built_2_before = {
+    let mut c = 0
+    for pair in built_langs { if pair.0 == 2 { c = c + 1 } }
+    c
+  }
+  // Now set on=false: must release warmed-unshown branch 2 and stop warming
+  on.set(false)
+  t.run_as_host(500.0, skip_unasked=true)
+  let built_2_after_off = {
+    let mut c = 0
+    for pair in built_langs { if pair.0 == 2 { c = c + 1 } }
+    c
+  }
+  wk_check(built_2_after_off == built_2_before, "on=false must not keep warming branch 2")
+  // Opening branch 2 while on=false must rebuild it because the warmed-unshown copy was released
+  which.set(2)
+  t.frame(ms=16.0)
+  let built_2_after_open = {
+    let mut c = 0
+    for pair in built_langs { if pair.0 == 2 { c = c + 1 } }
+    c
+  }
+  wk_check(built_2_after_open == built_2_before + 1, "opening branch 2 after on=false must rebuild released warmed-unshown branch")
+}
