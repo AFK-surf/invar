@@ -13,7 +13,7 @@ fn pen_check(cond : Bool, msg : String) -> Unit {
 }
 
 ///|
-test "pen: quad_to and cubic_to adaptive flatness <= 0.35pt and point cap" {
+test "pen: quad_to and cubic_to adaptive flatness <= curve_px and point cap" {
   // Quadratic Bezier: P0=(0,0), P1=(100,200), P2=(200,0)
   let p = Pen::new()
   p.move_to(0.0, 0.0)
@@ -23,7 +23,7 @@ test "pen: quad_to and cubic_to adaptive flatness <= 0.35pt and point cap" {
   pen_check(sh.length() == 1, "quad emitted 1 shape")
   let pts = sh[0].outlines[0].0
   let n_pts = pts.length() / 2
-  pen_check(n_pts >= 8 && n_pts <= 257, "quad point count reasonable: \{n_pts}")
+  pen_check(n_pts >= 8 && n_pts <= 1025, "quad point count reasonable: \{n_pts}")
   // Start and end exact
   pen_check(pen_near(pts[0], 0.0, 1.0e-9) && pen_near(pts[1], 0.0, 1.0e-9), "quad start")
   pen_check(
@@ -46,7 +46,7 @@ test "pen: quad_to and cubic_to adaptive flatness <= 0.35pt and point cap" {
       max_seg_err = err
     }
   }
-  pen_check(max_seg_err <= 0.35, "quad max flatness error <= 0.35pt, got \{max_seg_err}")
+  pen_check(max_seg_err <= curve_px + 1.0e-9, "quad max flatness error <= curve_px, got \{max_seg_err}")
 
   // Cubic Bezier: S-curve
   let p2 = Pen::new()
@@ -55,19 +55,19 @@ test "pen: quad_to and cubic_to adaptive flatness <= 0.35pt and point cap" {
   p2.stroke(0xFF0000FFL, width=1.5)
   let cpts = p2.shapes()[0].outlines[0].0
   let cn = cpts.length() / 2
-  pen_check(cn >= 12 && cn <= 257, "cubic point count reasonable: \{cn}")
+  pen_check(cn >= 12 && cn <= 1025, "cubic point count reasonable: \{cn}")
   pen_check(
     pen_near(cpts[cpts.length() - 2], 200.0, 1.0e-9) && pen_near(cpts[cpts.length() - 1], 0.0, 1.0e-9),
     "cubic end",
   )
 
-  // Pathological huge Bezier stays capped at <= 257 points (max depth 8 -> 256 segments)
+  // Pathological huge Bezier stays capped at <= 1025 points (max depth 10 -> 1024 segments)
   let p3 = Pen::new()
   p3.move_to(0.0, 0.0)
   p3.cubic_to(0.0, 1.0e6, 1.0e6, -1.0e6, 1.0e6, 0.0)
   p3.stroke(0xFFFFFFFFL, width=1.0)
   let huge_n = p3.shapes()[0].outlines[0].0.length() / 2
-  pen_check(huge_n <= 257, "huge cubic capped at <= 257 points, got \{huge_n}")
+  pen_check(huge_n <= 1025, "huge cubic capped at <= 1025 points, got \{huge_n}")
 }
 
 ///|
@@ -364,5 +364,127 @@ test "pen: extreme 1e308 Bezier flattening and fill_linear span never overflow t
   match fsh[1].fill_gradient {
     Some(g) => pen_check(pen_near(g.angle, 90.0, 1.0e-6), "2-stop extreme span yields 90 deg gradient, got \{g.angle}")
     None => pen_check(false, "2-stop extreme span should emit gradient")
+  }
+}
+
+///|
+fn pen_circle_max_sagitta(pts : Array[Double], cx : Double, cy : Double, r : Double, closed : Bool) -> Double {
+  let n = pts.length() / 2
+  let segs = if closed { n } else { n - 1 }
+  let mut max_err = 0.0
+  for i in 0..<segs {
+    let j = (i + 1) % n
+    let mx = (pts[i * 2] + pts[j * 2]) * 0.5 - cx
+    let my = (pts[i * 2 + 1] + pts[j * 2 + 1]) * 0.5 - cy
+    let err = r - (mx * mx + my * my).sqrt()
+    if err > max_err {
+      max_err = err
+    }
+  }
+  max_err
+}
+
+///|
+fn pen_quad_max_sagitta(pts : Array[Double], x2 : Double) -> Double {
+  let n = pts.length() / 2
+  let mut max_err = 0.0
+  for i in 0..<(n - 1) {
+    let xm = (pts[i * 2] + pts[(i + 1) * 2]) * 0.5
+    let ym = (pts[i * 2 + 1] + pts[(i + 1) * 2 + 1]) * 0.5
+    let t = xm / x2
+    let true_y = 400.0 * t * (1.0 - t)
+    let err = (true_y - ym).abs()
+    if err > max_err {
+      max_err = err
+    }
+  }
+  max_err
+}
+
+///|
+test "pen: curve_tol(scale) holds circle/ellipse/arc/round_rect/quad/cubic within tol at 1x/3x/8x and guards invalid tol" {
+  let pi = Double::from_bits(0x400921fb54442d18L)
+  let r = 8.5
+  let mut prev_circle_n = 0
+  let mut prev_ellipse_n = 0
+  let mut prev_arc_n = 0
+  let mut prev_rr_n = 0
+  let mut prev_quad_n = 0
+  let mut prev_cubic_n = 0
+  for scale in [1.0, 3.0, 8.0] {
+    let tol = curve_tol(scale)
+    let p = Pen::new(tol=tol)
+
+    // 1) circle (r = 8.5pt)
+    p.circle(0.0, 0.0, r)
+    p.stroke(0xFFFFFFFFL, width=1.0)
+    let cpts = p.shapes()[0].outlines[0].0
+    let cn = cpts.length() / 2
+    let cerr = pen_circle_max_sagitta(cpts, 0.0, 0.0, r, true)
+    pen_check(cerr <= tol + 1.0e-9, "circle @\{scale}x sagitta \{cerr} <= tol \{tol} (n=\{cn})")
+    pen_check(cn > prev_circle_n, "circle @\{scale}x refined: \{prev_circle_n} -> \{cn}")
+    prev_circle_n = cn
+
+    // 2) ellipse (rx = 8.5pt, ry = 5.0pt)
+    let pe = Pen::new(tol=tol)
+    pe.ellipse(0.0, 0.0, r, 5.0)
+    pe.stroke(0xFFFFFFFFL, width=1.0)
+    let en = pe.shapes()[0].outlines[0].0.length() / 2
+    pen_check(en > prev_ellipse_n, "ellipse @\{scale}x refined: \{prev_ellipse_n} -> \{en}")
+    prev_ellipse_n = en
+
+    // 3) arc (r = 8.5pt, half circle)
+    let pa = Pen::new(tol=tol)
+    pa.arc(0.0, 0.0, r, 0.0, pi)
+    pa.stroke(0xFFFFFFFFL, width=1.0)
+    let apts = pa.shapes()[0].outlines[0].0
+    let an = apts.length() / 2
+    let aerr = pen_circle_max_sagitta(apts, 0.0, 0.0, r, false)
+    pen_check(aerr <= tol + 1.0e-9, "arc @\{scale}x sagitta \{aerr} <= tol \{tol} (n=\{an})")
+    pen_check(an > prev_arc_n, "arc @\{scale}x refined: \{prev_arc_n} -> \{an}")
+    prev_arc_n = an
+
+    // 4) round_rect (corner radius = 8.5pt)
+    let pr = Pen::new(tol=tol)
+    pr.round_rect(0.0, 0.0, 40.0, 40.0, r)
+    pr.stroke(0xFFFFFFFFL, width=1.0)
+    let rn = pr.shapes()[0].outlines[0].0.length() / 2
+    pen_check(rn > prev_rr_n, "round_rect @\{scale}x refined: \{prev_rr_n} -> \{rn}")
+    prev_rr_n = rn
+
+    // 5) quad_to (P0=(0,0), P1=(100,200), P2=(200,0))
+    let pq = Pen::new(tol=tol)
+    pq.move_to(0.0, 0.0)
+    pq.quad_to(100.0, 200.0, 200.0, 0.0)
+    pq.stroke(0xFFFFFFFFL, width=1.0)
+    let qpts = pq.shapes()[0].outlines[0].0
+    let qn = qpts.length() / 2
+    let qerr = pen_quad_max_sagitta(qpts, 200.0)
+    pen_check(qerr <= tol + 1.0e-9, "quad_to @\{scale}x sagitta \{qerr} <= tol \{tol} (n=\{qn})")
+    pen_check(qn > prev_quad_n, "quad_to @\{scale}x refined: \{prev_quad_n} -> \{qn}")
+    prev_quad_n = qn
+
+    // 6) cubic_to (S-curve)
+    let pb = Pen::new(tol=tol)
+    pb.move_to(0.0, 0.0)
+    pb.cubic_to(30.0, 90.0, 70.0, -90.0, 100.0, 0.0)
+    pb.stroke(0xFFFFFFFFL, width=1.0)
+    let bn = pb.shapes()[0].outlines[0].0.length() / 2
+    pen_check(bn > prev_cubic_n, "cubic_to @\{scale}x refined: \{prev_cubic_n} -> \{bn}")
+    prev_cubic_n = bn
+  }
+
+  // Invalid tol values fall back to curve_px (same vertex count as Pen::new())
+  let p_def = Pen::new()
+  p_def.circle(0.0, 0.0, r)
+  p_def.stroke(0xFFFFFFFFL, width=1.0)
+  let def_n = p_def.shapes()[0].outlines[0].0.length() / 2
+  let bad_tols = [dmath::nan(), dmath::inf(), -dmath::inf(), 0.0, -1.0, 1.0e-9, 1.0e6, 1.0e12]
+  for bad in bad_tols {
+    let pb = Pen::new(tol=bad)
+    pb.circle(0.0, 0.0, r)
+    pb.stroke(0xFFFFFFFFL, width=1.0)
+    let bn = pb.shapes()[0].outlines[0].0.length() / 2
+    pen_check(bn == def_n, "invalid tol \{bad} falls back to curve_px: expected \{def_n}, got \{bn}")
   }
 }

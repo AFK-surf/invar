@@ -13,7 +13,8 @@ pub let curve_px : Double = 0.1
 ///|
 /// How far, in points, a straight piece may stray from its curve where a point is `pixel_scale` device pixels
 /// (`view::View::pixel_scale`, read where the shape is made so it is cut again when the scale changes): `curve_px` of a
-/// pixel there. The `tol` of `circle`, `arc` and `headless_core::ring_piece`. A scale not above 0 or not a number: 1.
+/// pixel there. The `tol` of `circle`, `arc`, `Pen::new` and `headless_core::ring_piece`. A scale not above 0 or not a
+/// number: 1.
 pub fn curve_tol(pixel_scale : Double) -> Double {
   let s = if pixel_scale > 0.0 && pixel_scale < 1.0e6 { pixel_scale } else { 1.0 }
   curve_px / s
