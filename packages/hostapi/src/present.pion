@@ -7,8 +7,8 @@ import "signals"
 // start, its quality said apart (measured, estimated, unknown: a class the host cannot see is unknown, never 0), so a
 // reader keeps where it read last and takes the rise, reading the same twice counting nothing twice.
 //
-// A host says it can tell them apart (present_classes_by): Apple's (Metal) and Android's (EGL) today; one that does
-// not (any other) leaves `frames_dropped` alone what it says, read as before.
+// A host says it can tell them apart (present_classes_by): Apple's (Metal), Android's (EGL) and Windows' (D3D11) today;
+// one that does not (any other) leaves `frames_dropped` alone what it says, read as before.
 
 ///|
 /// The layout a host fills (present_classes): its version, the classes it measures and estimates (bits: present_cap_*),

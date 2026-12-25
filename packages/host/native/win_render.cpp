@@ -159,7 +159,17 @@ static void win_device_unpublish(void) {
   InterlockedExchange(&dev_published, 0);
   ReleaseSRWLockExclusive(&dev_lock);
 }
+// The frames not shown (@hostapi.frames_dropped), and the same by class (@hostapi.present_classes; their sum is
+// win_frames_dropped): refused or held back with the GPU done with what came before (the compositor had not taken it
+// yet: the next one takes its place, no harm), the same with the GPU still drawing, lost with the device.
 static volatile LONG win_frames_dropped = 0;
+static volatile LONG win_frames_replaced = 0;
+static volatile LONG win_frames_busy = 0;
+static volatile LONG win_frames_device_lost = 0;
+static void win_count_dropped(volatile LONG *cls) {
+  InterlockedIncrement(cls);
+  InterlockedIncrement(&win_frames_dropped);
+}
 static uint32_t dev_rebuild_count = 0;
 static int dev_lost_streak = 0;
 static ULONGLONG dev_lost_until_ms = 0;
@@ -254,9 +264,20 @@ void mb_render_display_changed(void) {
 
 static int win_try_recover_hardware(void);
 
+// The compositor's timing and its next composition waited for, unless a test gives them.
+#ifndef MB_WIN_DWM_TIMING
+#define MB_WIN_DWM_TIMING(ti) DwmGetCompositionTimingInfo(NULL, (ti))
+#endif
+#ifndef MB_WIN_DWM_FLUSH
+#define MB_WIN_DWM_FLUSH() DwmFlush()
+#endif
+
+// The display's refresh period (ms), asked of the compositor at most twice a second: a display with a dynamic refresh
+// rate goes between 60 and 120 Hz without a WM_DISPLAYCHANGE, so it is also asked again at once after a refused
+// Present (win_present_refused).
 static double win_refresh_period_ms(void) {
   uint64_t now = GetTickCount64();
-  if (cached_refresh_ms > 0.0 && now >= cached_refresh_at_ms && (now - cached_refresh_at_ms) < 5000) {
+  if (cached_refresh_ms > 0.0 && now >= cached_refresh_at_ms && (now - cached_refresh_at_ms) < 500) {
     return cached_refresh_ms;
   }
   double out = 16.67;
@@ -264,7 +285,7 @@ static double win_refresh_period_ms(void) {
   ti.cbSize = sizeof ti;
   LARGE_INTEGER freq = {};
   if (QueryPerformanceFrequency(&freq) && freq.QuadPart > 0 &&
-      SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod > 0) {
+      SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.qpcRefreshPeriod > 0) {
     double ms = (double)ti.qpcRefreshPeriod * 1000.0 / (double)freq.QuadPart;
     if (ms >= 2.0 && ms <= 50.0) out = ms;
   }
@@ -473,8 +494,12 @@ static inline void render_win_invalidate_layer(RenderWin *w) {
   w->shown_ok = 0;
   w->canvas_ok = 0;
 }
+// Whether the next beat waited for is the compositor's own (DwmFlush), however late the frame: a Present was refused
+// since the last one, so the frames are out of step with the display (render_pace_beats).
+static int pace_relock;
 static inline void win_present_retry_reset(RenderWin *w) {
   if (!w) return;
+  if (w->present_drop_streak > 0) pace_relock = 1;
   w->present_pending = 0;
   w->present_drop_streak = 0;
   w->present_backoff_until_ms = 0.0;
@@ -3792,11 +3817,24 @@ static double win_present_backoff_ms(int streak, int gpu_busy) {
   return win_present_backoff_for_period_ms(streak, win_refresh_period_ms(), gpu_busy);
 }
 
+// A Present was refused (WAS_STILL_DRAWING), tried again in place or not: the refresh period known may be of a rate the
+// display left, and the frames are out of step with it.
+static void win_present_refused(void) {
+  cached_refresh_ms = 0.0;
+  cached_refresh_at_ms = 0;
+  pace_relock = 1;
+}
+
+// Whether the GPU still draws a frame of `w` from before the one just refused, whose own fence is the newest in flight
+// (win_fence_mark): what tells a GPU behind from a compositor that has not taken the last frame yet.
+static int win_refused_gpu_busy(RenderWin *w) { return win_fence_poll(w) > 1; }
+
 // Unified WAS_STILL_DRAWING / backoff drop handler across unchanged retries, changed presents, and adaptive steps:
 // - Before `present_backoff_until_ms` expires: never escalate `present_drop_streak`, rate-limit `win_frames_dropped`
 //   to at most once per ~0.8 display beat (sub-ms QPC time), and wake for the remaining deadline.
 // - Once the deadline expires (or on first drop, streak == 0): count +1 genuine beat drop, escalate streak,
 //   and arm the next refresh-aware backoff deadline.
+// - `gpu_busy` says the drop's class too: busy, or replaced (the GPU done, only the compositor waited for).
 static double win_present_record_drop(RenderWin *w, double now_ms, int gpu_busy) {
   int before_deadline = (w->present_drop_streak > 0 && w->present_backoff_until_ms > 0.0 &&
                          now_ms < w->present_backoff_until_ms);
@@ -3804,7 +3842,7 @@ static double win_present_record_drop(RenderWin *w, double now_ms, int gpu_busy)
   double min_gap_ms = (beat_ms >= 1.0 && beat_ms < 1000.0) ? (beat_ms * 0.8) : 12.8;
   if (!before_deadline || w->present_last_drop_ms <= 0.0 ||
       now_ms < w->present_last_drop_ms || (now_ms - w->present_last_drop_ms) >= min_gap_ms) {
-    InterlockedIncrement(&win_frames_dropped);
+    win_count_dropped(gpu_busy ? &win_frames_busy : &win_frames_replaced);
     w->present_last_drop_ms = now_ms;
   }
   double wake_ms;
@@ -4016,7 +4054,7 @@ int mb_frame_beats(void) {
   beats = 1;
   DWM_TIMING_INFO ti = {};
   ti.cbSize = sizeof ti;
-  if (most > 0 && SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.rateRefresh.uiDenominator) {
+  if (most > 0 && SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.rateRefresh.uiDenominator) {
     // (a display's 239.76 is 240)
     double hz = (double)ti.rateRefresh.uiNumerator / (double)ti.rateRefresh.uiDenominator;
     int k = (int)((hz + 1.0) / (double)most);
@@ -4491,7 +4529,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       st->hr = hr;
       st->valid = 1;
       if (is_device_lost_hr(hr)) {
-        InterlockedIncrement(&win_frames_dropped);
+        win_count_dropped(&win_frames_device_lost);
         rw->last_presented = 0;
         rw->shown_ok = 0;
         rw->swap_needs_full = 1;
@@ -4502,6 +4540,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
         return 0;
       }
       if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+        win_present_refused();
         double drop_now = win_now_qpc_ms();
         flight_refused++, flight_refused_w[rw - render_wins]++;
         // (what was drawn for the refused frame still in flight on the device: win_fence_poll)
@@ -4628,7 +4667,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   }
   if (device_lost_pending) {
     device_lost_pending = 0;
-    InterlockedIncrement(&win_frames_dropped);
+    win_count_dropped(&win_frames_device_lost);
     rw->last_presented = 0;
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
@@ -4749,6 +4788,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   HRESULT hr = S_OK;
   for (int attempt = 0; attempt < max_attempts; attempt++) {
     hr = use_p1 ? chain->Present1(sync_interval, pflags, &pp) : chain->Present(sync_interval, pflags);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) win_present_refused();
     if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt + 1 >= max_attempts) break;
     win_sleep_short_ms(2);
   }
@@ -4759,7 +4799,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   st->si = sync_interval;
   st->hr = hr;
   if (is_device_lost_hr(hr)) {
-    InterlockedIncrement(&win_frames_dropped);
+    win_count_dropped(&win_frames_device_lost);
     rw->last_presented = 0;
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
@@ -4778,7 +4818,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     rw->swap_needs_full = 1;
     rw->present_pending = canvas_ok ? 1 : 0;
     rw->present_backed_off = 1;
-    double wake_ms = win_present_record_drop(rw, drop_now, pre_gpu_busy);
+    double wake_ms = win_present_record_drop(rw, drop_now, win_refused_gpu_busy(rw));
     // (its drawing in flight all the same, its fence with it: submitted now, no Present to do it)
     flight_refused++, flight_refused_w[rw - render_wins]++;
     ctx->Flush();
@@ -4963,7 +5003,7 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
     device_lost_pending = 0;
     rw->last_presented = 0;
     if (lost) {
-      InterlockedIncrement(&win_frames_dropped);
+      win_count_dropped(&win_frames_device_lost);
       rw->shown_ok = 0;
       rw->swap_needs_full = 1;
       canvas_ok = 0;
@@ -5007,7 +5047,7 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
     rw->last_presented = 0;
     rw->shown_ok = 0;
     if (lost) {
-      InterlockedIncrement(&win_frames_dropped);
+      win_count_dropped(&win_frames_device_lost);
       rw->swap_needs_full = 1;
       canvas_ok = 0;
       rw = back;
@@ -5080,6 +5120,7 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
   QueryPerformanceCounter(&step_call_t0);
   for (int attempt = 0; attempt < max_attempts; attempt++) {
     hr = use_p1 ? chain->Present1(sync_interval, pflags, &pp) : chain->Present(sync_interval, pflags);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) win_present_refused();
     if (hr != DXGI_ERROR_WAS_STILL_DRAWING || pflags == 0 || attempt + 1 >= max_attempts) break;
     win_sleep_short_ms(2);
   }
@@ -5089,7 +5130,7 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
   st->si = sync_interval;
   st->hr = hr;
   if (is_device_lost_hr(hr)) {
-    InterlockedIncrement(&win_frames_dropped);
+    win_count_dropped(&win_frames_device_lost);
     rw->last_presented = 0;
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
@@ -5107,7 +5148,7 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
     rw->last_presented = 0;
     rw->swap_needs_full = 1;
     rw->present_pending = canvas_ok ? 1 : 0;
-    double wake_ms = win_present_record_drop(rw, drop_now, ad_gpu_busy);
+    double wake_ms = win_present_record_drop(rw, drop_now, win_refused_gpu_busy(rw));
     flight_refused++, flight_refused_w[rw - render_wins]++;
     ctx->Flush();
     pace_owed = 0;
@@ -5153,13 +5194,16 @@ static int render_adaptive_step(int wid, WinPresentStages *st) {
   // second in an uneven step; counted from the last, 118 to 120 a second, 8.3 ms apart (2026-11-15).
 // Skip DwmFlush only for a genuinely late frame during continuous animation (1..2 beats since last_beat).
 // Waking from idle (>= 3 beats) or presenting a held/newly-revealed window (must_flush) always runs DwmFlush
-// to re-lock phase to VBlank (avoiding a permanent +1 queued frame of latency) and ensure DWM composition.
+// to re-lock phase to VBlank (avoiding a permanent +1 queued frame of latency) and ensure DWM composition; so does the
+// first beat after a refused Present (pace_relock), a late frame let go on unflushed there being refused again.
 static int win_pace_should_skip_late(ULONGLONG elapsed, ULONGLONG target_ticks,
                                      int allow_skip_when_late, int must_flush) {
   if (!allow_skip_when_late || must_flush || target_ticks == 0) return 0;
   if (elapsed < target_ticks) return 0;
   return (elapsed / target_ticks) < 3ULL ? 1 : 0;
 }
+
+static LARGE_INTEGER pace_last_beat;
 
 static void render_pace_beats(int max_beats, int allow_skip_when_late) {
   int owed = pace_owed;
@@ -5169,7 +5213,9 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
   if (!owed && !must_flush) return;
   if (owed == 2 && !must_flush) Sleep(16);
   else if (dcomp) {
-    static LARGE_INTEGER last_beat;
+    // (kept till a beat is owed: a frame refused owes none itself)
+    if (pace_relock) must_flush = 1;
+    pace_relock = 0;
     int beats = max_beats > 0 ? max_beats : 1;
     // On high-refresh displays (>= 167 Hz, period < 6 ms) when uncapped to 1 beat (e.g. INVAR_FRAMES_MOST=0),
     // DwmFlush() routinely blocks 5.7-6.6 ms (~1.5 vblanks), capping 240 Hz overlays to ~130 FPS.
@@ -5180,13 +5226,13 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
       if (qpc_freq.QuadPart <= 0) QueryPerformanceFrequency(&qpc_freq);
       DWM_TIMING_INFO ti = {};
       ti.cbSize = sizeof ti;
-      if (qpc_freq.QuadPart > 0 && SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod > 0) {
+      if (qpc_freq.QuadPart > 0 && SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.qpcRefreshPeriod > 0) {
         double period_ms = (double)ti.qpcRefreshPeriod * 1000.0 / (double)qpc_freq.QuadPart;
         if (period_ms > 0.5 && period_ms < 6.0) {
           LARGE_INTEGER now = {};
           QueryPerformanceCounter(&now);
-          if (last_beat.QuadPart > 0 && now.QuadPart > last_beat.QuadPart) {
-            ULONGLONG elapsed = (ULONGLONG)(now.QuadPart - last_beat.QuadPart);
+          if (pace_last_beat.QuadPart > 0 && now.QuadPart > pace_last_beat.QuadPart) {
+            ULONGLONG elapsed = (ULONGLONG)(now.QuadPart - pace_last_beat.QuadPart);
             if (elapsed < ti.qpcRefreshPeriod) {
               if (!pace_timer) {
                 pace_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -5200,35 +5246,35 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
                     WaitForSingleObject(pace_timer, 10);
                   }
                 }
-                QueryPerformanceCounter(&last_beat);
+                QueryPerformanceCounter(&pace_last_beat);
                 return;
               }
             } else {
-              last_beat = now;
+              pace_last_beat = now;
               return;
             }
           } else {
-            last_beat = now;
+            pace_last_beat = now;
             return;
           }
         }
       }
     }
-    if (allow_skip_when_late && !must_flush && last_beat.QuadPart > 0) {
+    if (allow_skip_when_late && !must_flush && pace_last_beat.QuadPart > 0) {
       LARGE_INTEGER now;
       QueryPerformanceCounter(&now);
       DWM_TIMING_INFO ti = {};
       ti.cbSize = sizeof ti;
-      if (now.QuadPart > last_beat.QuadPart &&
-          SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod > 0 &&
-          win_pace_should_skip_late((ULONGLONG)(now.QuadPart - last_beat.QuadPart),
+      if (now.QuadPart > pace_last_beat.QuadPart &&
+          SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.qpcRefreshPeriod > 0 &&
+          win_pace_should_skip_late((ULONGLONG)(now.QuadPart - pace_last_beat.QuadPart),
                                     ti.qpcRefreshPeriod * (ULONGLONG)beats,
                                     allow_skip_when_late, must_flush)) {
-        last_beat = now;
+        pace_last_beat = now;
         return;
       }
     }
-    if (FAILED(DwmFlush())) {
+    if (FAILED(MB_WIN_DWM_FLUSH())) {
       Sleep(16);
     } else if (beats > 1) {
       LARGE_INTEGER now;
@@ -5237,12 +5283,12 @@ static void render_pace_beats(int max_beats, int allow_skip_when_late) {
       ti.cbSize = sizeof ti;
       // (the beats since the last frame's, to the nearest: a DwmFlush comes back a little after its beat)
       int passed = 1;
-      if (last_beat.QuadPart && SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &ti)) && ti.qpcRefreshPeriod)
-        passed = (int)((double)(now.QuadPart - last_beat.QuadPart) / (double)ti.qpcRefreshPeriod + 0.5);
+      if (pace_last_beat.QuadPart && SUCCEEDED(MB_WIN_DWM_TIMING(&ti)) && ti.qpcRefreshPeriod)
+        passed = (int)((double)(now.QuadPart - pace_last_beat.QuadPart) / (double)ti.qpcRefreshPeriod + 0.5);
       for (int i = passed < 1 ? 1 : passed; i < beats; i++)
-        if (FAILED(DwmFlush())) break;
+        if (FAILED(MB_WIN_DWM_FLUSH())) break;
     }
-    QueryPerformanceCounter(&last_beat);
+    QueryPerformanceCounter(&pace_last_beat);
   }
 }
 
@@ -5405,6 +5451,7 @@ static void win_device_teardown(void) {
   d3d_passes.glass_idle_frames = 0;
   pace_owed = 0;
   pace_must_flush = 0;
+  pace_relock = 0;
   if (off_target) {
     off_target->Release();
     off_target = NULL;
@@ -6389,6 +6436,22 @@ extern "C" int32_t mb_host_frames_dropped(void) {
   return (int32_t)InterlockedCompareExchange(&win_frames_dropped, 0, 0);
 }
 
+// The frames' classes (@hostapi.present_classes, version 1): replaced, busy and the device lost measured here (what
+// each is: win_frames_dropped); a resource that could not be had and lateness to the screen not told (-1). Read with no
+// lock: each count only grows.
+extern "C" int32_t mb_host_present_classes(double *out, int32_t n) {
+  if (!out || n < 8) return 0;
+  out[0] = 1.0;
+  out[1] = (double)(1 | 2 | 8);
+  out[2] = 0.0;
+  out[3] = (double)InterlockedCompareExchange(&win_frames_replaced, 0, 0);
+  out[4] = (double)InterlockedCompareExchange(&win_frames_busy, 0, 0);
+  out[5] = -1.0;
+  out[6] = (double)InterlockedCompareExchange(&win_frames_device_lost, 0, 0);
+  out[7] = -1.0;
+  return 1;
+}
+
 extern "C" int32_t mb_host_gpu_sample(double *out) {
   out[0] = mb_host_gpu_ms();
   out[1] = (double)mb_host_frames_dropped();
@@ -7166,7 +7229,7 @@ extern "C" int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, doub
   if (device_lost_pending) {
     device_lost_pending = 0;
     ok = 0;
-    InterlockedIncrement(&win_frames_dropped);
+    win_count_dropped(&win_frames_device_lost);
     win_handle_device_lost();
   }
   if (ctx) {
