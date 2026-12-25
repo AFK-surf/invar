@@ -31,6 +31,12 @@
 #include <atomic>
 #include <memory>
 
+#ifdef MB_WIN_PLAYER_TEST  // the test times the calls that can hold the UI thread and names a slow one
+#define WIN_PLAYER_CALL(view, name, call) ([&] { WinPlayerTestCall timed(view, name); return call; }())
+#else
+#define WIN_PLAYER_CALL(view, name, call) (call)
+#endif
+
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
 #pragma comment(lib, "mfuuid.lib")
@@ -2180,7 +2186,7 @@ static bool win_player_sample(View *v, Engine *engine, bool force, bool discard 
   bool drain = discard || (!v->ready && p->has_pending_seek) ||
                (p->seeking && !landed && engine->IsSeeking());
   LONGLONG pts = 0;
-  HRESULT tick = engine->OnVideoStreamTick(&pts);
+  HRESULT tick = WIN_PLAYER_CALL(v, "OnVideoStreamTick", engine->OnVideoStreamTick(&pts));
   if (FAILED(tick) && !drain && (!p->seeking || landed) && v->ready && p->visible && p->pic &&
       !p->layer_waiting && !win_player_device_removed(p) && !engine->IsSeeking() && !engine->IsEnded() &&
       engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA)
@@ -2235,7 +2241,7 @@ static HRESULT win_player_present(View *v, bool &decoder_error) {
       return E_FAIL;
     }
 #endif
-    hr = p->engine->TransferVideoFrame(back.Get(), &src, &dst, &border);
+    hr = WIN_PLAYER_CALL(v, "TransferVideoFrame", p->engine->TransferVideoFrame(back.Get(), &src, &dst, &border));
     if (FAILED(hr)) {
       decoder_error = true;
       return hr;
@@ -2261,7 +2267,7 @@ static HRESULT win_player_present(View *v, bool &decoder_error) {
   hr = win_player_test_before_present(v, back.Get());
   if (hr != S_OK) return hr;
 #endif
-  return p->chain->Present(0, 0);
+  return WIN_PLAYER_CALL(v, "Present", p->chain->Present(0, 0));
 }
 
 static void win_player_deliver(View *v) {
