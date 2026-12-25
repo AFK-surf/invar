@@ -120,6 +120,7 @@ together --pool browser="$browser_slots" --pool background=2 \
   menu_probe@app_build sh -c 'PIONC="$1" python3 scripts/invar web build --pkg scripts/web_menu_probe --out "$2/menu_probe" --json >/dev/null' sh "$PIONC" "$TMPD" :: \
   "$@" :: \
   browser/menu_host@menu_probe node website/e2e/menu_host.mjs "$TMPD/menu_probe" :: \
+  browser/ime_host@menu_probe node website/e2e/ime_host.mjs "$TMPD/menu_probe" :: \
   bundle_page@app_build,site_bundler,lg_web sh -c '
     set -eu
     TMPD="$1"; ROOT_DIR="$2"

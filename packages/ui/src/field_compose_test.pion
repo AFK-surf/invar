@@ -155,3 +155,23 @@ test "field_compose: unmodified Escape while composing stays with IME and does n
   fc_assert(!open.get() && closed.v == 1 && layer_esc.v == 1, "Escape after composition must close the layer")
   t.dispose()
 }
+
+test "field_compose: a press in the field that composes commits its words, and a browser and iOS are told to let go" {
+  for platform in [0, 1, 4] {
+    let told = if platform == 0 { 0 } else { 1 }
+    let f = Field::new(text="abc ")
+    let t = Tester::tree(fn(root : view::View) {
+      field(root, f, max_lines=1, label="IME").width(300.0).height(40.0) |> ignore
+    }, platform=platform)
+    f.focus()
+    t.frame(ms=16.0)
+    t.compose("ni")
+    let before = t.ime_let_go()
+    t.press_at(1.0, 20.0)
+    t.release(1.0, 20.0)
+    t.frame(ms=16.0)
+    fc_assert(!f.composing() && f.text() == "abc ni", "platform \{platform}: committed: \{f.text()}")
+    fc_assert(t.ime_let_go() == before + told, "platform \{platform}: let go \{t.ime_let_go() - before} times, not \{told}")
+    t.dispose()
+  }
+}
