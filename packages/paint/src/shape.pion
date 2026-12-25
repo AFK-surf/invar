@@ -55,66 +55,125 @@ pub fn vector_shapes(v : pixels::Vector, w : Double, scale : Double, tint? : Int
 /// widths, a gap two, spread to come round evenly), each a run of points along the frame clockwise from its top's
 /// start, from its top left: what a stroke `line` wide draws with its middle on the frame.
 pub fn dashed_outlines(w : Double, h : Double, r : Double, line : Double) -> Array[(Array[Double], Bool)] {
-  let pi = Double::from_bits(0x400921fb54442d18L)
   let r = dclamp(r, 0.0, dmin(w, h) / 2.0)
+  let (n, step) = dash_steps(w, h, r, line)
+  let out : Array[(Array[Double], Bool)] = []
+  for k in 0..<n {
+    out.push((dash_points(w, h, r, k.to_double() * step, step * 3.0 / 5.0), false))
+  }
+  out
+}
+
+///|
+/// One dash of a frame, as what draws it whole: a stroke of one piece where it lies on a side or on a corner, else its
+/// points.
+
+pub enum Dash {
+  /// On a side: its two ends.
+  Side(Double, Double, Double, Double)
+  /// On a corner: the corner's middle, the angle it starts at and how far it goes round.
+  Corner(Double, Double, Double, Double)
+  /// From one onto the other: a run of points (x0 y0 x1 y1 …).
+  Bent(Array[Double])
+}
+
+///|
+/// The dashes `dashed_outlines` gives, each as what draws it whole.
+pub fn frame_dashes(w : Double, h : Double, r : Double, line : Double) -> Array[Dash] {
+  let half_pi = Double::from_bits(0x400921fb54442d18L) / 2.0
+  let r = dclamp(r, 0.0, dmin(w, h) / 2.0)
+  let (n, step) = dash_steps(w, h, r, line)
+  let dash = step * 3.0 / 5.0
+  let arc = half_pi * r
+  let mids = [(w - r, r), (w - r, h - r), (r, h - r), (r, r)]
+  let out : Array[Dash] = []
+  for k in 0..<n {
+    let from = k.to_double() * step
+    let mut side = 0.0
+    let mut whole : Option[Dash] = Option::None
+    for q in 0..<4 {
+      let corner = side + (if q % 2 == 0 { w } else { h }) - 2.0 * r
+      let next = corner + arc
+      if from >= side && from + dash <= corner {
+        let (x0, y0) = frame_at(w, h, r, from)
+        let (x1, y1) = frame_at(w, h, r, from + dash)
+        whole = Some(Dash::Side(x0, y0, x1, y1))
+      } else if r > 0.0 && from >= corner && from + dash <= next {
+        whole = Some(Dash::Corner(mids[q].0, mids[q].1, (q.to_double() - 1.0) * half_pi + (from - corner) / r, dash / r))
+      }
+      side = next
+    }
+    out.push(match whole {
+      Some(d) => d
+      Option::None => Dash::Bent(dash_points(w, h, r, from, dash))
+    })
+  }
+  out
+}
+
+///|
+/// How many dashes go round a frame, and how far each starts from the one before.
+fn dash_steps(w : Double, h : Double, r : Double, line : Double) -> (Int, Double) {
+  let whole = 2.0 * (w + h - 4.0 * r) + 2.0 * Double::from_bits(0x400921fb54442d18L) * r
+  let n = dmax(1.0, (whole / (5.0 * line)).round())
+  (n.to_int(), whole / n)
+}
+
+///|
+/// The points of a frame's dash `dash` long from `from` along it.
+fn dash_points(w : Double, h : Double, r : Double, from : Double, dash : Double) -> Array[Double] {
+  // (a piece every 0.75 along it: its corners' curves as fine as the frame's)
+  let pieces = dmax(1.0, (dash / 0.75).ceil()).to_int()
+  let pts : Array[Double] = []
+  for i in 0..=pieces {
+    let (x, y) = frame_at(w, h, r, from + dash * i.to_double() / pieces.to_double())
+    pts.push(x)
+    pts.push(y)
+  }
+  pts
+}
+
+///|
+/// The point `s` along a frame.
+fn frame_at(w : Double, h : Double, r : Double, s : Double) -> (Double, Double) {
+  let pi = Double::from_bits(0x400921fb54442d18L)
   let straight_w = w - 2.0 * r
   let straight_h = h - 2.0 * r
   let arc = pi * r / 2.0
-  let whole = 2.0 * (straight_w + straight_h) + 4.0 * arc
-  let n = dmax(1.0, (whole / (5.0 * line)).round())
-  let step = whole / n
-  let dash = step * 3.0 / 5.0
-  // a point `s` along it
   let corner = fn(cx : Double, cy : Double, from : Double, k : Double) -> (Double, Double) {
     let a = from + k * pi / 2.0
     (cx + r * dmath::cos(a), cy + r * dmath::sin(a))
   }
-  let at = fn(s : Double) -> (Double, Double) {
-    let mut s = s
-    if s < straight_w {
-      return (r + s, 0.0)
-    }
-    s = s - straight_w
-    if s < arc {
-      return corner(w - r, r, -pi / 2.0, s / arc)
-    }
-    s = s - arc
-    if s < straight_h {
-      return (w, r + s)
-    }
-    s = s - straight_h
-    if s < arc {
-      return corner(w - r, h - r, 0.0, s / arc)
-    }
-    s = s - arc
-    if s < straight_w {
-      return (w - r - s, h)
-    }
-    s = s - straight_w
-    if s < arc {
-      return corner(r, h - r, pi / 2.0, s / arc)
-    }
-    s = s - arc
-    if s < straight_h {
-      return (0.0, h - r - s)
-    }
-    s = s - straight_h
-    corner(r, r, pi, dmin(1.0, s / arc))
+  let mut s = s
+  if s < straight_w {
+    return (r + s, 0.0)
   }
-  // (a piece every 0.75 along it: its corners' curves as fine as the frame's)
-  let pieces = dmax(1.0, (dash / 0.75).ceil()).to_int()
-  let out : Array[(Array[Double], Bool)] = []
-  for k in 0..<n.to_int() {
-    let from = k.to_double() * step
-    let pts : Array[Double] = []
-    for i in 0..=pieces {
-      let (x, y) = at(from + dash * i.to_double() / pieces.to_double())
-      pts.push(x)
-      pts.push(y)
-    }
-    out.push((pts, false))
+  s = s - straight_w
+  if s < arc {
+    return corner(w - r, r, -pi / 2.0, s / arc)
   }
-  out
+  s = s - arc
+  if s < straight_h {
+    return (w, r + s)
+  }
+  s = s - straight_h
+  if s < arc {
+    return corner(w - r, h - r, 0.0, s / arc)
+  }
+  s = s - arc
+  if s < straight_w {
+    return (w - r - s, h)
+  }
+  s = s - straight_w
+  if s < arc {
+    return corner(r, h - r, pi / 2.0, s / arc)
+  }
+  s = s - arc
+  if s < straight_h {
+    return (0.0, h - r - s)
+  }
+  s = s - straight_h
+  corner(r, r, pi, dmin(1.0, s / arc))
 }
 
 ///|

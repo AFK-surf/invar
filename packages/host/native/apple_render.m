@@ -21,17 +21,34 @@ static int inflight_wait_drain_ms = 500;
 static int inflight_wait_atlas_ms = 1500;
 static int gpu_backoff_base_ms = 50;
 static int gpu_backoff_max_ms = 1000;
-static int mb_test_fail_alloc;
+static atomic_int mb_test_fail_alloc;
 // (command buffers that complete taken as failed, as a GPU error leaves them: counted down)
 static atomic_int mb_test_cb_fail;
 // (frames given no drawable, as nextDrawable's 1 s timeout leaves one on a loaded machine: counted down)
 static atomic_int mb_test_no_drawable;
+// (3D passes that complete taken as failed: counted down)
+static atomic_int mb_test_gpu3d_fail;
+// (3D passes committed and not over: the GPU done with each, and its failure, if it failed, told on the main thread)
+static atomic_int mb_test_gpu3d_on_way;
+// (layer pictures copied for frames made before a write: layer_keep_for_frames)
+static int mb_test_layer_copies;
+// (told on the queue as a frame is drawn: its textures read by commands not committed yet, or about to ask for its
+// drawable)
+enum { MB_TEST_READING, MB_TEST_DRAWABLE };
+typedef void (*draw_gate_fn)(int at);
+static _Atomic(draw_gate_fn) mb_test_draw_gate;
+#define MB_TEST_AT(at)                                                       \
+  do {                                                                       \
+    draw_gate_fn gate = atomic_load_explicit(&mb_test_draw_gate, memory_order_acquire); \
+    if (gate) gate(at);                                                      \
+  } while (0)
 // (a frame's completed handler held once it found its window in its slot, before it records the frame's outcome there,
 // `done` 0; told again with `done` 1 once recorded where the call before returned 1)
 // (published atomically: installed and cleared on the main thread, read on Metal's)
 typedef int (*cb_gate_fn)(int wid, int done);
 static _Atomic(cb_gate_fn) cb_record_test_gate;
 #else
+#define MB_TEST_AT(at) ((void)0)
 static const int inflight_wait_frame_ms = 500;
 static const int inflight_wait_tx_ms = 150;
 static const int inflight_wait_drain_ms = 500;
@@ -45,6 +62,8 @@ static const int gpu_backoff_max_ms = 1000;
 typedef struct {
   int key;
   int8_t gamut_p3;
+  // (a layer's: which write its picture is of, layer_written)
+  uint64_t rev;
   CFTypeRef value;
 } MBTexEntry;
 
@@ -61,6 +80,20 @@ static id<MTLCommandQueue> queue;
 static MBFrameTexTable layer_texs;
 static const mb_gpu3d_host_api *gpu3d_api;
 static mb_gpu3d_exec gpu3d_exec;
+// The 3D passes drawn into a layer, for telling the app of those the GPU fails (gpu3d_pass_lost). The main thread's.
+@interface MBPassLayer : NSObject {
+ @public
+  // how many so far, and up to which of them a failure is nothing new: drawn over whole since, or told of already
+  uint64_t passes, settled;
+  // failed with the app in the background: told as it is back
+  int owed;
+}
+@end
+@implementation MBPassLayer
+@end
+// By the layer's id. Emptied as every 3D resource is let go of (mb_host_gpu3d_reset, another API): a pass before is
+// nothing to the app.
+static NSMutableDictionary<NSNumber *, MBPassLayer *> *pass_layers;
 static int gpu3d_timing_on;
 static double gpu3d_last_cpu_ms;
 static double gpu3d_last_gpu_ms;
@@ -92,7 +125,7 @@ static int tex_append_gamut(MBFrameTexTable *t, int key, id value, int8_t gamut_
     t->capacity = 2 * cap;
   }
   MBTexEntry *entries = t->heap ?: t->inline_entries;
-  entries[t->n++] = (MBTexEntry){key, gamut_p3, CFBridgingRetain(value)};
+  entries[t->n++] = (MBTexEntry){.key = key, .gamut_p3 = gamut_p3, .value = CFBridgingRetain(value)};
   return 1;
 }
 
@@ -136,6 +169,10 @@ static dispatch_semaphore_t inflight;
 }
 @end
 
+// A frame's textures: still to be drawn from; drawn from already, its canvas committed, unless its drawable is of another
+// size than the canvas and it is drawn again; so too, and one of them written over since: it cannot be drawn again.
+enum { MB_TEXS_NEEDED, MB_TEXS_DRAWN, MB_TEXS_GONE };
+
 // A frame handed from the main thread to the presenting queue (present_q, below): its instances as floats (`buf`'s,
 // the window's last frame's: `inst` reads them; a frame drawn on the main thread reads next_inst with no `buf`), its ground, the size it was made at and the drawable's then, what of it differs from the frame before,
 // whether it has glass and which of its captures frost a native view (glass_through), the atlas's puts it needs
@@ -152,6 +189,8 @@ static dispatch_semaphore_t inflight;
   // (a settle step's frame, mb_render_adaptive_step's: the last frame drawn again for glass easing out, never one the
   // app built, so one that takes its place before it is drawn is no frame dropped)
   int is_settle;
+  // (under present_mu, of the frame drawn now: MB_TEXS_*, how its textures stand)
+  int texs_state;
   MBDirty parts;
   int through_n;
   float through_tid[MB_THROUGH];
@@ -326,6 +365,16 @@ int32_t mb_host_surface_gamut(void) {
 // The window whose frame present_q draws now (present_job, under present_mu), -1 none: the one window a window let go
 // of (mb_render_forget) has to wait for the queue for, never another's frame waiting on a drawable.
 static int present_drawing_wid = -1;
+// That frame (under present_mu), nil once all it draws is committed: until then its textures are still to be drawn from.
+static MBFrame *present_drawing_fr;
+// Held by the presenting queue from where it begins to draw from a frame's textures (at_texs) to where those commands
+// are committed, never as it waits for a drawable or a buffer of the ring; by the main thread as it gives frames
+// another texture (layer_keep_for_frames). Taken before present_mu.
+static os_unfair_lock frame_texs_mu = OS_UNFAIR_LOCK_INIT;
+static void frame_texs_unlock(os_unfair_lock_t *held) {
+  if (*held) os_unfair_lock_unlock(*held);
+  *held = NULL;
+}
 // The windows let go of whose frames kept for what the screen did with them are still to be let go of on the queue
 // (mb_render_forget; under present_mu): by the block it queued, or by a frame's job for the slot run before it, a job
 // queued before the window was let go of drawing a frame of the window given the slot since. Either way before any
@@ -1195,6 +1244,18 @@ static int tex_is_p3(int tid) {
   return (int)tex_gamut_state(tid, tex);
 }
 
+// 0 for no layer, and for one never written over (layer_written). The first the main thread's, the second whose frame
+// is drawn.
+static uint64_t live_rev(int tid) {
+  const MBTexEntry *e = tid > MB_LAYER_TEX ? tex_find(&layer_texs, tid - MB_LAYER_TEX) : NULL;
+  return e ? e->rev : 0;
+}
+static uint64_t tex_rev_of(int tid) {
+  if (!at_texs) return live_rev(tid);
+  const MBTexEntry *e = tex_find(at_texs, tid);
+  return e ? e->rev : 0;
+}
+
 #ifdef MB_RENDER_TEST_HOOKS
 static int test_frame_tex_scans;
 #endif
@@ -1215,7 +1276,93 @@ static void frame_texs(MBFrameTexTable *t, const float *f, int32_t count) {
     int8_t g = tex_gamut_state(tid, tex);
     // On allocation failure leave a nonempty snapshot. Missing entries draw as unavailable.
     if (!tex_append_gamut(t, tid, tex, g)) break;
+    if (tid > MB_LAYER_TEX) (t->heap ?: t->inline_entries)[t->n - 1].rev = live_rev(tid);
   }
+}
+
+// How many of `t`'s entries are `tex`; each given `to` instead where there is one (its number and gamut kept: the same
+// picture).
+static int texs_swap(MBFrameTexTable *t, id<MTLTexture> tex, id<MTLTexture> to) {
+  MBTexEntry *entries = t->heap ?: t->inline_entries;
+  int n = 0;
+  for (size_t i = 0; i < t->n; i++) {
+    if (entries[i].value != (__bridge CFTypeRef)tex) continue;
+    n++;
+    if (!to) continue;
+    entries[i].value = CFBridgingRetain(to);
+    // (never the last hold of it: the layer's table has it)
+    CFRelease((__bridge CFTypeRef)tex);
+  }
+  return n;
+}
+
+// The same over every frame handed over that is still to draw from them: each window's waiting and the one drawn. One
+// drawn from them already is only marked.
+static int frames_texs_swap(id<MTLTexture> tex, id<MTLTexture> to) {
+  int n = 0;
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_WINS; i++)
+    if (render_wins[i].pending) n += texs_swap(&render_wins[i].pending->texs, tex, to);
+  MBFrame *fr = present_drawing_fr;
+  if (fr && fr->texs_state == MB_TEXS_NEEDED) n += texs_swap(&fr->texs, tex, to);
+  else if (fr && texs_swap(&fr->texs, tex, nil)) fr->texs_state = MB_TEXS_GONE;
+  os_unfair_lock_unlock(&present_mu);
+  return n;
+}
+
+// Called on the main thread before commands that write over layer texture `tex` are committed (`queue`): frames made
+// before the write and not drawn yet show the picture as it was. The queue runs what is committed in order, so only
+// those whose own commands are not committed yet would find the new one: they are given a copy, made on the GPU ahead
+// of the write. None such (the steady state): nothing is copied or waited for. Else the main thread waits at most for
+// the frame being encoded, never for a drawable, the ring or a frame still waiting. With no memory for the copy, those
+// frames are drawn first (present_drain).
+static void layer_keep_for_frames(id<MTLTexture> tex) {
+  if (!tex || !frames_texs_swap(tex, nil)) return;
+  os_unfair_lock_lock(&frame_texs_mu);
+  // (looked at again: a frame encoded meanwhile is drawn from the texture itself)
+  int needs = frames_texs_swap(tex, nil);
+  if (needs) {
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:tex.pixelFormat
+                                                                                  width:tex.width
+                                                                                 height:tex.height
+                                                                              mipmapped:tex.mipmapLevelCount > 1];
+    td.usage = MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> copy = mb_new_tex(td);
+    id<MTLCommandBuffer> cb = copy ? [queue commandBuffer] : nil;
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    if (blit) {
+      [blit copyFromTexture:tex toTexture:copy];
+      [blit endEncoding];
+      [cb commit];
+      frames_texs_swap(tex, copy);
+      needs = 0;
+#ifdef MB_RENDER_TEST_HOOKS
+      mb_test_layer_copies++;
+#endif
+    }
+  }
+  os_unfair_lock_unlock(&frame_texs_mu);
+  if (needs) present_drain();
+}
+
+// Layer `layer_id` written over (main thread): the frames made from now on show another picture under the same
+// instances, so none is the one shown, and glass over it is blurred again (slot_same). Nothing of the presenting
+// queue's is touched: a frame made before, drawn after, finds and keeps the blurs of its own picture.
+static void layer_written(int32_t layer_id) {
+  static uint64_t writes;
+  MBTexEntry *entries = layer_texs.heap ?: layer_texs.inline_entries;
+  for (size_t i = 0; i < layer_texs.n; i++)
+    if (entries[i].key == layer_id) entries[i].rev = ++writes;
+  shown_forget_all();
+}
+
+// Everything in layer `layer_id` is replaced (main thread): passes before that failed, or yet will, are nothing to it.
+static void layer_replaced(int32_t layer_id) {
+  MBPassLayer *l = pass_layers[@(layer_id)];
+  if (!l) return;
+  l->settled = l->passes;
+  l->owed = 0;
 }
 
 // What of the frame's pictures, streams and layers' textures (slot 20 above 0) the frame shows: only once its drawing
@@ -1963,11 +2110,14 @@ int mb_render_gpu_unhealthy(void) {
   return now_us < until_us ? 1 : 0;
 }
 
+static void gpu3d_tell_owed(void);
 void mb_render_foreground(void) {
   if (!atomic_exchange(&render_bg, 0)) return;
   mb_gpu3d_exec_jobs_resume(&gpu3d_exec);
   present_drain();
   glass_forget();
+  // (after what the app is doing now: it may be in the middle of a frame)
+  dispatch_async(dispatch_get_main_queue(), ^{ gpu3d_tell_owed(); });
   atomic_store_explicit(&gpu_unhealthy_until_us, 0, memory_order_relaxed);
   atomic_store(&glass_lost_asked, 0);
   atomic_fetch_add_explicit(&gpu_unhealthy_timer_gen, 1, memory_order_relaxed);
@@ -2335,6 +2485,8 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // canvas defer draw_parts into `pcb` after nextDrawable so the whole frame takes a single command buffer and commit.
   int checked = 0;
   int frame_degraded = 0;
+  // (held while the frame's textures are drawn from, let go of by each way out)
+  __attribute__((cleanup(frame_texs_unlock))) os_unfair_lock_t texs_held = NULL;
   id<MTLCommandBuffer> cb = nil;
   // (the canvas's command buffer once committed: its failure is the frame's, though a resize draws the canvas again)
   id<MTLCommandBuffer> ccb = nil;
@@ -2353,13 +2505,24 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
         w->cv_ok = 0;
         direct = 1;
       } else {
+        if (at_texs) os_unfair_lock_lock(texs_held = &frame_texs_mu);
         checked = draw_parts(cb, w->cv, buf, count, r, g, b, ga, w->cv_ok, &fr->parts, ad_dt, ad_serial);
         frame_degraded |= draw_parts_degraded;
         w->cv_ok = frame_degraded ? 0 : 1;
+        if (at_texs) MB_TEST_AT(MB_TEST_READING);
         if (checked != 0) {
           [cb commit];
           ccb = cb;
         }
+        // (a layer written while the drawable is waited for costs no copy; where the drawable is known to be of another
+        // size, the frame is still to be drawn again)
+        CGSize ds = w->layer.drawableSize;
+        if (texs_held && !check && (int)ds.width == tw && (int)ds.height == th) {
+          os_unfair_lock_lock(&present_mu);
+          if (present_drawing_fr == fr) fr->texs_state = MB_TEXS_DRAWN;
+          os_unfair_lock_unlock(&present_mu);
+        }
+        frame_texs_unlock(&texs_held);
       }
     }
   }
@@ -2367,6 +2530,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   // (the presenting queue's wait on the swapchain told the main thread, which builds no frame that would only take
   // this one's place meanwhile: mb_render_present_busy_of. A frame drawn in the main thread's transaction is not)
   if (!tx) atomic_store_explicit(&w->waiting_drawable, 1, memory_order_release);
+  MB_TEST_AT(MB_TEST_DRAWABLE);
   id<CAMetalDrawable> drawable = [w->layer nextDrawable];
   if (!tx) atomic_store_explicit(&w->waiting_drawable, 0, memory_order_release);
 #ifdef MB_RENDER_TEST_HOOKS
@@ -2375,6 +2539,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   double p3 = CACurrentMediaTime();
   id<MTLCommandBuffer> pcb = [queue commandBuffer];
   if (!pcb) return drop_frame(w, 1, 0, DROP_RESOURCE);
+  if (at_texs) os_unfair_lock_lock(texs_held = &frame_texs_mu);
   if (drawable && direct) {
     encode(pcb, drawable.texture, mpipe, buf, count, r, g, b, ga, NULL, ad_dt, ad_serial);
     pictures_missing = encode_missing;
@@ -2382,6 +2547,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   } else if (drawable) {
     int dw = (int)drawable.texture.width, dh = (int)drawable.texture.height;
     if (dw != tw || dh != th || !w->cv || (int)w->cv.width != dw || (int)w->cv.height != dh) {
+      os_unfair_lock_lock(&present_mu);
+      int gone = fr->texs_state == MB_TEXS_GONE;
+      fr->texs_state = MB_TEXS_NEEDED;
+      os_unfair_lock_unlock(&present_mu);
+      // (resized in that very wait and a layer of it written: not shown with the newer picture, a new frame asked for)
+      if (gone) return drop_frame(w, 1, 0, DROP_BUSY);
       if (defer_ring) {
         double start = CACurrentMediaTime();
         buf = ring_put(fr->inst, count, r, g, b, (float)ga);
@@ -2538,6 +2709,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     }];
   }
 #endif
+  if (texs_held) MB_TEST_AT(MB_TEST_READING);
   if (drawable && tx) {
     [pcb commit];
     [pcb waitUntilScheduled];
@@ -2545,6 +2717,13 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   } else {
     if (drawable) [pcb presentDrawable:drawable];
     [pcb commit];
+  }
+  if (texs_held) {
+    // (all it draws is committed: a layer written from now on is written after it)
+    os_unfair_lock_lock(&present_mu);
+    present_drawing_fr = nil;
+    os_unfair_lock_unlock(&present_mu);
+    frame_texs_unlock(&texs_held);
   }
   glass_idle_tick(fr->glass);
   present_drawn++;
@@ -2607,6 +2786,7 @@ static void present_job(MBRenderWin *w) {
     if (go) {
       atomic_store(&w->ad_drawing, 1);
       present_drawing_wid = wid;
+      present_drawing_fr = fr;
     }
     os_unfair_lock_unlock(&present_mu);
     if (owed) ps_forget_clear(wid);
@@ -2616,6 +2796,7 @@ static void present_job(MBRenderWin *w) {
     atomic_store(&w->ad_drawing, 0);
     os_unfair_lock_lock(&present_mu);
     present_drawing_wid = -1;
+    present_drawing_fr = nil;
     os_unfair_lock_unlock(&present_mu);
   }
 }
@@ -3677,8 +3858,8 @@ int32_t mb_host_layer_supported(void) {
   return dev != nil ? 1 : 0;
 }
 
+// Layer `layer`'s texture where it is a BGRA one of this size, else a new one, not the layer's yet (layer_put).
 static id<MTLTexture> layer_bgra(int32_t layer, int w, int h, BOOL mips) {
-  layer_table_used = 1;
   id<MTLTexture> tex = layer_tex_of(layer);
   mips = mips && (w > 1 || h > 1);
   if (tex && (int)tex.width == w && (int)tex.height == h && tex.pixelFormat == MTLPixelFormatBGRA8Unorm &&
@@ -3687,12 +3868,13 @@ static id<MTLTexture> layer_bgra(int32_t layer, int w, int h, BOOL mips) {
                                                                               width:w height:h mipmapped:mips];
   td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
   td.storageMode = MTLStorageModePrivate;
-  tex = mb_new_tex(td);
-  if (tex) {
-    mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer);
-    if (!tex_set(&layer_texs, layer, tex)) return nil;
-  }
-  return tex;
+  return mb_new_tex(td);
+}
+static int layer_put(int32_t layer, id<MTLTexture> tex) {
+  layer_table_used = 1;
+  if (layer_tex_of(layer) == tex) return 1;
+  mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer);
+  return tex_set(&layer_texs, layer, tex);
 }
 
 #if TARGET_OS_OSX
@@ -3717,12 +3899,15 @@ BOOL mb_render_capture_surface(int32_t layer, IOSurfaceRef surface, int w, int h
       destinationOrigin:MTLOriginMake(0, 0, 0)];
   if (dst.mipmapLevelCount > 1) [blit generateMipmapsForTexture:dst];
   [blit endEncoding];
-  dst.label = @"invar.srgb";
+  // (all of it made: refused before here, the layer is as it was)
+  if (!layer_put(layer, dst)) return NO;
   [cb addCompletedHandler:^(id<MTLCommandBuffer> buffer) { done(buffer.status == MTLCommandBufferStatusCompleted); }];
   mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer);
+  layer_keep_for_frames(dst);
+  dst.label = @"invar.srgb";
   [cb commit];
-  slots_invalidate_layer(layer);
-  shown_forget_all();
+  layer_written(layer);
+  layer_replaced(layer);
   return YES;
 }
 #endif
@@ -3736,7 +3921,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     present_drain();
     if (!atlas_flush(UINT64_MAX, 0)) return 0;
     id<MTLTexture> tex = layer_bgra(layer_id, phys_w, phys_h, NO);
-    if (!tex) return 0;
+    if (!tex || !layer_put(layer_id, tex)) return 0;
     const MBFrameTexTable *saved_texs = at_texs;
     int saved_gamut_p3 = at_gamut_p3;
     at_texs = NULL;
@@ -3776,6 +3961,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     at_texs = saved_texs;
     slots_invalidate_layer(layer_id);
     shown_forget_all();
+    layer_replaced(layer_id);
   }
   return 1;
 }
@@ -3986,6 +4172,7 @@ static int32_t layer_upload_px(int32_t layer_id, int32_t phys_w, int32_t phys_h,
     [cb commit];
     slots_invalidate_layer(layer_id);
     shown_forget_all();
+    layer_replaced(layer_id);
   }
   return 1;
 }
@@ -4013,6 +4200,7 @@ void mb_host_layer_destroy(int32_t layer_id) {
   present_drain();
   mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
   tex_set(&layer_texs, layer_id, nil);
+  [pass_layers removeObjectForKey:@(layer_id)];
   slots_invalidate_layer(layer_id);
   shown_forget_all();
 }
@@ -4195,6 +4383,7 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
     [cb commit];
     slots_invalidate_layer(target_layer_id);
     shown_forget_all();
+    layer_replaced(target_layer_id);
   }
   return 1;
 }
@@ -4308,6 +4497,7 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t
     [cb commit];
     slots_invalidate_layer(target_layer_id);
     shown_forget_all();
+    if (clear || fresh) layer_replaced(target_layer_id);
   }
   return 1;
 }
@@ -4427,21 +4617,6 @@ static int apple_gpu3d_lookup_tex(void *ctx, int32_t tid, mb_gpu3d_host_texture 
 // From any thread: a frame of every window (the app's: mac_app.m, ios_app.m).
 __attribute__((weak)) void mb_host_wake_now(void) {}
 
-// As many pipeline jobs at once as there are cores: each waits on the system's compiler, and one apiece on a global
-// queue would take the threads other work of the app waits for.
-static int apple_gpu3d_spawn(void (*fn)(void *arg), void *arg) {
-  static NSOperationQueue *jobs;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{
-    jobs = [NSOperationQueue new];
-    jobs.name = @"invar.gpu3d.pipelines";
-    jobs.qualityOfService = NSQualityOfServiceUserInitiated;
-    jobs.maxConcurrentOperationCount = MAX(2, (NSInteger)NSProcessInfo.processInfo.activeProcessorCount);
-  });
-  [jobs addOperationWithBlock:^{ fn(arg); }];
-  return 1;
-}
-
 static void apple_gpu3d_say(const char *line) { NSLog(@"%s", line); }
 
 static int apple_gpu3d_ensure_ready(void) {
@@ -4458,6 +4633,7 @@ int32_t mb_host_gpu3d_set_api(const void *api_ptr) {
   if (!api_ptr) {
     present_drain();
     mb_gpu3d_exec_reset(&gpu3d_exec);
+    [pass_layers removeAllObjects];
     gpu3d_api = NULL;
     return 1;
   }
@@ -4473,6 +4649,7 @@ int32_t mb_host_gpu3d_set_api(const void *api_ptr) {
   if (!mb_gpu3d_api_valid(api)) return 0;
   present_drain();
   mb_gpu3d_exec_reset(&gpu3d_exec);
+  [pass_layers removeAllObjects];
   gpu3d_api = api;
   if (dev) (void)apple_gpu3d_ensure_ready();
   return 1;
@@ -4626,6 +4803,55 @@ void mb_host_gpu3d_pipeline_destroy(int32_t id) {
   mb_gpu3d_exec_pipeline_destroy(&gpu3d_exec, id);
 }
 
+#ifdef MB_RENDER_TEST_HOOKS
+static int mb_test_outside_n, mb_test_outside_last[3], mb_test_quitting;
+#endif
+// Told between frames (mac_app.m, ios_app.m).
+__attribute__((weak)) void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
+#ifdef MB_RENDER_TEST_HOOKS
+  mb_test_outside_n++;
+  mb_test_outside_last[0] = kind, mb_test_outside_last[1] = id, mb_test_outside_last[2] = state;
+#else
+  (void)kind, (void)id, (void)state;
+#endif
+}
+
+// Whether the app is quitting (mac_app.m, ios_app.m).
+__attribute__((weak)) int mb_host_quitting(void) {
+#ifdef MB_RENDER_TEST_HOOKS
+  return mb_test_quitting;
+#else
+  return 0;
+#endif
+}
+
+// Layer `layer_id` told as lost (@hostapi.outside_layer_lost): its picture is not what the app drew, which draws it
+// again. Every pass so far is settled by it; one the app draws after, failing too, is told of anew.
+static void gpu3d_tell_lost(int32_t layer_id, MBPassLayer *l) {
+  l->settled = l->passes;
+  l->owed = atomic_load(&render_bg);
+  if (!l->owed && !mb_host_quitting()) mb_host_outside(MB_OUTSIDE_LAYER_LOST, layer_id, 0);
+}
+
+// Pass `n` into layer `layer_id` failed on the GPU (main thread, after). Nothing where the layer was destroyed since or
+// everything 3D reset (`l` no longer its), or everything in it replaced; a pass drawn over what this one left is no such
+// thing. What the target's own depth and samples hold is let go of with it.
+static void gpu3d_pass_lost(int32_t layer_id, MBPassLayer *l, uint64_t n) {
+  if (pass_layers[@(layer_id)] != l || n <= l->settled) return;
+  mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
+  gpu3d_tell_lost(layer_id, l);
+}
+
+// The layers lost with the app in the background, told once it is back.
+static void gpu3d_tell_owed(void) {
+  if (atomic_load(&render_bg)) return;
+  // (the app told may destroy layers)
+  for (NSNumber *k in pass_layers.allKeys) {
+    MBPassLayer *l = pass_layers[k];
+    if (l && l->owed) gpu3d_tell_lost(k.intValue, l);
+  }
+}
+
 // of the last pass: no error for one that only waits for its pipelines
 static int32_t gpu3d_last_err;
 
@@ -4636,6 +4862,12 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
       phys_w <= 0 || phys_h <= 0 || !pass_bytes || pass_len <= 0)
     return 0;
   if (!apple_gpu3d_ensure_ready() || !queue) return 0;
+  // (iOS fails what is given to the GPU from the background: not taken, the app's to draw again in the next frame, which
+  // comes once it is back)
+  if (atomic_load(&render_bg)) {
+    gpu3d_last_err = MB_GPU3D_ERR_FULL;
+    return 0;
+  }
   int32_t ok = 0;
   @autoreleasepool {
     int want_f16 = (target_flags & MB_GPU3D_TARGET_FLOAT16) != 0;
@@ -4650,10 +4882,9 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
       if (waits > 0) gpu3d_last_err = MB_GPU3D_ERR_NONE;
       return 0;
     }
-    present_drain();
 
-    id<MTLTexture> prev_dst = layer_tex_of(target_layer_id);
-    id<MTLTexture> dst = prev_dst;
+    // (no wait for the presenting queue: the frames it still has to draw keep their picture, layer_keep_for_frames)
+    id<MTLTexture> dst = layer_tex_of(target_layer_id);
     int allocated_new = 0;
     if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h || dst.pixelFormat != fmt ||
         (dst.mipmapLevelCount > 1) != mips) {
@@ -4687,7 +4918,34 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
         return 0;
       }
     }
+    if (!allocated_new) layer_keep_for_frames(dst);
     dst.label = nil;
+    // (its first word: whether it clears the picture first; the pass was read whole above)
+    int32_t clears = 0;
+    memcpy(&clears, pass_bytes, sizeof clears);
+    if (allocated_new || clears) layer_replaced(target_layer_id);
+    if (!pass_layers) pass_layers = [NSMutableDictionary new];
+    MBPassLayer *l = pass_layers[@(target_layer_id)];
+    if (!l) pass_layers[@(target_layer_id)] = l = [MBPassLayer new];
+    uint64_t n = ++l->passes;
+#ifdef MB_RENDER_TEST_HOOKS
+    atomic_fetch_add(&mb_test_gpu3d_on_way, 1);
+#endif
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+      int failed = done.status != MTLCommandBufferStatusCompleted;
+#ifdef MB_RENDER_TEST_HOOKS
+      if (!failed && atomic_load(&mb_test_gpu3d_fail) > 0) failed = atomic_fetch_sub(&mb_test_gpu3d_fail, 1) > 0;
+      if (!failed) atomic_fetch_sub(&mb_test_gpu3d_on_way, 1);
+#endif
+      if (!failed) return;
+      NSLog(@"invar gpu3d: pass into layer %d failed on the GPU: %@", target_layer_id, done.error);
+      dispatch_async(dispatch_get_main_queue(), ^{
+        gpu3d_pass_lost(target_layer_id, l, n);
+#ifdef MB_RENDER_TEST_HOOKS
+        atomic_fetch_sub(&mb_test_gpu3d_on_way, 1);
+#endif
+      });
+    }];
     [cb commit];
     gpu3d_last_cpu_ms = (t1 - t0) * 1000.0;
     if (gpu3d_timing_on) {
@@ -4696,8 +4954,7 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
       double ge = cb.GPUEndTime;
       gpu3d_last_gpu_ms = (ge > gs && gs > 0.0) ? (ge - gs) * 1000.0 : 0.0;
     }
-    slots_invalidate_layer(target_layer_id);
-    shown_forget_all();
+    layer_written(target_layer_id);
   }
   gpu3d_last_err = MB_GPU3D_ERR_NONE;
   return ok;
@@ -4706,6 +4963,7 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
 void mb_host_gpu3d_reset(void) {
   present_drain();
   mb_gpu3d_exec_reset(&gpu3d_exec);
+  [pass_layers removeAllObjects];
 }
 
 int32_t mb_host_gpu3d_last_error(void) { return gpu3d_last_err; }

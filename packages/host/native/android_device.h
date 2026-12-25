@@ -12,7 +12,7 @@ static jmethodID m_na_call, m_na_state, m_na_result, m_na_end;
 
 static void device_init(JNIEnv *env) {
   device_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Device"));
-  m_dv_catch = (*env)->GetStaticMethodID(env, device_cls, "keyCatch", "(Z)V");
+  m_dv_catch = (*env)->GetStaticMethodID(env, device_cls, "keyCatch", "(I)V");
   m_dv_inset = (*env)->GetStaticMethodID(env, device_cls, "imeInset", "()D");
   m_dv_copy_shown = (*env)->GetStaticMethodID(env, device_cls, "copyShown", "()Z");
   m_dv_read = (*env)->GetStaticMethodID(env, device_cls, "clipRead", "()I");
@@ -38,7 +38,7 @@ static void device_init(JNIEnv *env) {
 
 void mb_host_key_catch(int32_t on) {
   JNIEnv *env = env_();
-  (*env)->CallStaticVoidMethod(env, device_cls, m_dv_catch, on ? JNI_TRUE : JNI_FALSE);
+  (*env)->CallStaticVoidMethod(env, device_cls, m_dv_catch, on);
 }
 
 double mb_host_ime_inset(void) {

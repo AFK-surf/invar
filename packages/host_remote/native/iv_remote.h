@@ -35,7 +35,7 @@ typedef struct {
   int (*packet)(void *, const iv_gpu_lease *, const uint8_t *, size_t);
   int (*hit)(void *, int id, double x, double y);
   uint32_t capabilities;  // optional (checked via struct_size); older sinks default to 0
-  uint32_t gpu3d_caps;    // optional (checked via struct_size); initial runtime 3D caps (IV_G3D_CAP_*) before first report; updated before entry flush on each report v3
+  uint32_t gpu3d_caps;    // optional (checked via struct_size); initial runtime 3D caps (IV_G3D_CAP_*, iv_gpu_gpu3d_caps() as it is) before first report; updated before entry flush on each report v3
   // Optional (checked via struct_size); 0 = IV_GPU_LIVE_BYTES (128 MiB), else
   // [IV_GPU_LIVE_BYTES, IV_GPU_LIVE_BYTES_MAX] (1 GiB); out-of-range returns IV_INVALID.
   // Must match iv_gpu_device.live_bytes (device does not advertise its budget;

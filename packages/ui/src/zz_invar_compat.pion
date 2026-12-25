@@ -210,13 +210,14 @@ fn run_before_frame_hooks() -> Unit {
   // Each runs untracked inside its own batch (as Tree::event_said): what its writes rebuild is flushed once the
   // untracked scope has closed, so boxes made then stay under the strict read check.
   for entry in snap {
+    // (one removed by a hook before it in this pass: what it uses may be gone)
+    let (h_owner, h_loc) = match before_frame_meta.get(entry.0) {
+      Some(m) => m
+      None => continue
+    }
     let prev_id = before_frame_active_id.v
     let prev_owner = before_frame_active_owner.v
     let prev_loc = before_frame_active_loc.v
-    let (h_owner, h_loc) = match before_frame_meta.get(entry.0) {
-      Some(m) => m
-      None => ("<before_frame#\{entry.0}>", "")
-    }
     before_frame_active_id.v = entry.0
     before_frame_active_owner.v = h_owner
     before_frame_active_loc.v = h_loc
@@ -457,16 +458,24 @@ pub fn Field::set_selection(self : Field, from : Int, to : Int) -> Unit {
 }
 
 pub fn Field::insert(self : Field, ins : String) -> Unit {
-  self.st.insert(ins)
-  self.app_edited()
+  let st = self.st
+  let changes = ins != "" || st.anchor != st.caret || st.marked != ""
+  st.insert(ins)
+  self.app_edited(changes)
 }
 
 ///|
 /// An edit of the app's to the field done (Field::insert, Field::compose): marked for the input method, told where its
-/// words and what is composed in them are followed, and the input method told now where the field has the focus.
-fn Field::app_edited(self : Field) -> Unit {
+/// words and what is composed in them are followed, drawn in the next frame where it changed anything (`changes`), and
+/// the input method told now where the field has the focus.
+fn Field::app_edited(self : Field, changes : Bool) -> Unit {
   self.st.bump_app_edit()
   self.st.words_told()
+  if changes {
+    self.st.written.set(self.st.written.untracked() + 1)
+    field_written()
+    tree_field_redraw_st(self.st)
+  }
   sync_ime_if_focused_outside_build(self.st)
 }
 
@@ -490,6 +499,7 @@ pub fn Field::handle_key(self : Field, code : Int, mods : Int) -> Bool {
   let before_caret = self.st.caret
   let before_anchor = self.st.anchor
   let before_marked = self.st.marked
+  let before_blink = self.st.blink0
   self.st.key(code, mods, h_now())
   let changed = self.st.text != before_text || self.st.caret != before_caret || self.st.anchor != before_anchor || self.st.marked != before_marked
   if changed {
@@ -497,6 +507,9 @@ pub fn Field::handle_key(self : Field, code : Int, mods : Int) -> Bool {
     self.st.bump_app_edit()
     tree_field_redraw_st(self.st)
     sync_ime_if_focused_outside_build(self.st)
+  } else {
+    // (nothing moved, no frame asked: its caret blinks on as it did)
+    self.st.blink0 = before_blink
   }
   changed
 }
@@ -1194,6 +1207,7 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
   tester_lines_over(self.fake)
   self.film_drawn = None
   boxes_change_track.v = false
+  leaves_cut_track.v = false
   looks_fail_catch.v = Option::None
   image_data.clear()
   image_svg_keys.clear()
@@ -2310,7 +2324,7 @@ pub fn Field::compose(self : Field, text : String) -> Unit {
     st.marked_caret = utf16::len(text)
     st.marked_ins_ranges = [(0, utf16::len(text))]
   }
-  self.app_edited()
+  self.app_edited(true)
 }
 
 pub fn EditorState::display_text(self : EditorState) -> String {

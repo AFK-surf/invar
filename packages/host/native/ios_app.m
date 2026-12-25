@@ -702,7 +702,9 @@ static int32_t ios_held_take(UIKeyboardHIDUsage usage) {
   return n.intValue;
 }
 
+static void ios_phys_all_up(void);
 static void ios_held_release_all(void) {
+  ios_phys_all_up();
   if (!ios_held_keys.count) return;
   NSArray<NSNumber *> *codes = [ios_held_keys.allValues copy];
   [ios_held_keys removeAllObjects];
@@ -1478,6 +1480,8 @@ static BOOL ios_other_subview_focused(void) {
 }
 
 // Observe hardware keys in the window even when the canvas has no text responder (e.g. iPad keyboard without IME).
+#include "ios_key_physical.h"
+
 @interface MBInputWindow : UIWindow
 @end
 @implementation MBInputWindow
@@ -1485,6 +1489,8 @@ static BOOL ios_other_subview_focused(void) {
   if (event.type == UIEventTypePresses) {
     NSSet<UIPress *> *presses = ((UIPressesEvent *)event).allPresses;
     BOOL otherFocused = !the_view.imeActive && ios_other_subview_focused();
+    for (UIPress *press in presses)
+      if (press.phase == UIPressPhaseBegan) ios_phys_press(press, YES);
     for (UIPress *press in presses) {
       if (!press.key || press.phase != UIPressPhaseBegan || the_view.imeActive || otherFocused) continue;
       if (press.key.keyCode == UIKeyboardHIDUsageKeyboardSpacebar) {
@@ -1503,6 +1509,7 @@ static BOOL ios_other_subview_focused(void) {
     for (UIPress *press in presses) {
       if (!press.key) continue;
       if (press.phase == UIPressPhaseEnded || press.phase == UIPressPhaseCancelled) {
+        ios_phys_press(press, NO);
         if (press.key.keyCode == UIKeyboardHIDUsageKeyboardSpacebar) {
           mb_host_outside(MB_OUTSIDE_SPACE, 0, 0);
         }
@@ -3032,7 +3039,13 @@ int32_t mb_host_bench_mode(void) {
   return b ? atoi(b) : 0;
 }
 
-void mb_host_exit(int32_t code) { exit(code); }
+static BOOL ios_quitting;
+int mb_host_quitting(void) { return ios_quitting; }
+
+void mb_host_exit(int32_t code) {
+  ios_quitting = YES;
+  exit(code);
+}
 
 // The system's Reduce Transparency (glass drawn solid).
 int32_t mb_host_reduce_transparency(void) { return UIAccessibilityIsReduceTransparencyEnabled() ? 1 : 0; }
@@ -3149,6 +3162,11 @@ static void watch_shown(void) {
     mb_render_background();
     if (!hidden_at) hidden_at = clock_gettime_nsec_np(CLOCK_MONOTONIC);
     mb_perf_note("app: background");
+  }];
+  [nc addObserverForName:UIApplicationWillTerminateNotification object:nil queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification *n) {
+    (void)n;
+    ios_quitting = YES;
   }];
   [nc addObserverForName:UIApplicationDidReceiveMemoryWarningNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
@@ -3394,6 +3412,7 @@ void mb_host_set_app_state(void (*f)(int32_t)) {
 // Words as the app sizes them (@hostapi.font_scale): the system's own size of words not followed here yet.
 void mb_host_set_window_zoom(double zoom) { (void)zoom; }
 void mb_host_set_window_key(mb_window_key_fn f) { (void)f; }
+void mb_host_set_key_physical(mb_key_physical_fn f) { key_physical = f; }
 void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
 double mb_host_font_scale(void) { return 1.0; }
 // What the app was started to be used with (@hostapi.native_pointing): keyboard and mouse where a mouse or a trackpad is

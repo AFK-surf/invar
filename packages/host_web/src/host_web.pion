@@ -16,6 +16,7 @@ struct WebCbSlots {
   mut outside : (Int, Int, Int) -> Unit
   mut back : (Int, Int, Double, Double, Int) -> Unit
   mut app_state : (Int) -> Unit
+  mut key_physical : (Int, Int, Int, Int, Int, Int, Int, String) -> Unit
   mut idle_prewarm : (Int) -> Int
 }
 
@@ -29,6 +30,7 @@ let cb_slots : WebCbSlots = WebCbSlots::{
   outside: fn(_k : Int, _id : Int, _st : Int) -> Unit { () },
   back: fn(_wid : Int, _k : Int, _x : Double, _p : Double, _e : Int) -> Unit { () },
   app_state: fn(_st : Int) -> Unit { () },
+  key_physical: fn(_, _, _, _, _, _, _, _) { () },
   idle_prewarm: fn(_step : Int) -> Int { 0 },
 }
 
@@ -86,6 +88,13 @@ extern "C" fn web_cb_outside(kind : Int, id : Int, st : Int) -> Unit = "web_outs
 
 extern "C" fn web_cb_back(wid : Int, kind : Int, x : Double, p : Double, e : Int) -> Unit = "web_back" {
   (cb_slots.back)(wid, kind, x, p, e)
+}
+
+// (`names`: the event's `code` and `key` on two lines; `location` where the others have a scan code)
+extern "C" fn web_cb_key_physical(wid : Int, flags : Int, location : Int, key_code : Int, mods : Int, names : Ptr) -> Unit = "web_key_physical" {
+  (cb_slots.key_physical)(
+    wid, flags | hostapi::key_physical_web, location, key_code, mods, 0, 0, unsafe { cstr_to_str(names) },
+  )
 }
 
 extern "C" fn web_cb_app_state(st : Int) -> Unit = "web_app_state" {
@@ -283,6 +292,7 @@ extern "C" fn mb_web_scroll_shift(cx : Double, cy : Double, cw : Double, ch : Do
 extern "C" fn mb_web_glass_light_angle(rad : Double) -> Unit = "mb_web_glass_light_angle"
 extern "C" fn web_layer_supported() -> Int = "mb_web_layer_supported"
 extern "C" fn web_layer_render(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : Ptr, count : Int) -> Int = "mb_web_layer_render"
+extern "C" fn web_layer_ready(id : Int) -> Int = "mb_web_layer_ready"
 extern "C" fn web_layer_destroy(id : Int) -> Unit = "mb_web_layer_destroy"
 extern "C" fn web_layer_read_rgba(id : Int, out : Ptr, max_len : Int) -> Int = "mb_web_layer_read_rgba"
 extern "C" fn web_layer_upload_rgba(id : Int, pw : Int, ph : Int, rgba : Ptr, len : Int) -> Int = "mb_web_layer_upload_rgba"
@@ -630,6 +640,7 @@ extern "C" fn mb_web_gpu_ms() -> Double = "mb_web_gpu_ms"
 extern "C" fn mb_web_mem_bytes() -> Double = "mb_web_mem_bytes"
 extern "C" fn mb_web_frames_dropped() -> Int = "mb_web_frames_dropped"
 extern "C" fn mb_web_cpu_ms() -> Double = "mb_web_cpu_ms"
+extern "C" fn mb_web_gpu_waits(out : Ptr) -> Int = "mb_web_gpu_waits"
 extern "C" fn mb_web_perf_state() -> Int = "mb_web_perf_state"
 extern "C" fn mb_web_set_perf(on : Int) -> Unit = "mb_web_set_perf"
 extern "C" fn mb_web_perf_line(line : Ptr, line_len : Int64) -> Unit = "mb_web_perf_line"
@@ -1242,6 +1253,7 @@ pub fn web_host() -> hostapi::Host {
     unsafe { mb_web_set_back() }
   }
   h.back_enabled = fn(on : Bool) -> Unit { unsafe { mb_web_back_enabled(if on { 1 } else { 0 }) } }
+  h.set_key_physical = fn(f) { cb_slots.key_physical = f }
   h.set_app_state = fn(f : (Int) -> Unit) -> Unit {
     cb_slots.app_state = f
     unsafe { mb_web_set_app_state() }
@@ -1289,6 +1301,9 @@ pub fn web_host() -> hostapi::Host {
   h.frames_dropped = fn() -> Int { unsafe { mb_web_frames_dropped() } }
   h.cpu_ms = fn() -> Double { unsafe { mb_web_cpu_ms() } }
   h.thread_cpu_ms = fn() -> Double { unsafe { mb_web_cpu_ms() } }
+  h.gpu_waits = fn(out : FixedArray[Double]) -> Bool {
+    out.length() >= 5 && unsafe { mb_web_gpu_waits(array_data_ptr(out)) } != 0
+  }
   h.perf_state = fn() -> Int { unsafe { mb_web_perf_state() } }
   h.set_perf = fn(on : Bool) -> Unit { unsafe { mb_web_set_perf(if on { 1 } else { 0 }) } }
   h.perf_line = fn(line : String) -> Unit {
@@ -1340,6 +1355,7 @@ pub fn web_host_ext() -> hostapi::HostExt {
     let ptr = if count == 0 { ptr_null() } else { unsafe { array_data_ptr(inst) } }
     unsafe { web_layer_render(id, phys_w, phys_h, scale, ptr, count) } != 0
   }
+  ext.layer_ready = fn(id : Int) -> Bool { unsafe { web_layer_ready(id) } != 0 }
   ext.layer_destroy = fn(id : Int) -> Unit {
     unsafe { web_layer_destroy(id) }
   }

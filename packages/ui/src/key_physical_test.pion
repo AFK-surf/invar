@@ -1,0 +1,249 @@
+import "signals"
+import "view"
+
+struct KpRig {
+  t : Tester
+  a : view::View
+  b : view::View
+  here : signals::Signal[Bool]
+  said : Array[String]
+  keys : Array[KeyPhysical]
+}
+
+fn kp_word(k : KeyPhysical) -> String {
+  let side = match k.location { Some(1) => "<" Some(2) => ">" Some(3) => "#" _ => "" }
+  (if k.down { "+" } else { "-" }) + k.code.unwrap_or("?") + side + ":" + k.key + (if k.repeat { " again" } else { "" }) +
+  (if k.composing { " composing" } else { "" }) + (if k.made_up { " made up" } else { "" })
+}
+
+fn kp_old(k : KeyIn) -> String {
+  match k {
+    KeyIn::Text(s) => "text " + s
+    KeyIn::Key(down, key, code, mods) => (if down { "key+" } else { "key-" }) + key + "/" + code + "/" + mods.to_string()
+  }
+}
+
+// Two catchers, `a` asking for the keys (unless `asks` is false) and `b` not.
+fn kp_rig(asks : Bool, platform : Int) -> KpRig {
+  let said : Array[String] = []
+  let keys : Array[KeyPhysical] = []
+  let refs : Array[view::View] = []
+  let here = signals::signal(true)
+  let size = fn(v : view::View) { v.width(100.0).height(50.0) |> ignore }
+  let physical : Option[(KeyPhysical) -> Unit] = if asks {
+    Some(fn(k : KeyPhysical) {
+      keys.push(k)
+      said.push(kp_word(k))
+    })
+  } else {
+    None
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { here.get() }, fn(box : view::View) {
+        refs.push(key_catcher_node(box, "a", fn(k) { said.push(kp_old(k)) }, size, physical?=physical))
+      }, at_once=true)
+      refs.push(key_catcher_node(root, "b", fn(k) { said.push("b " + kp_old(k)) }, size))
+    },
+    w=300.0,
+    h=200.0,
+    platform=platform,
+  )
+  key_catcher_focus_set(refs[0], true)
+  t.draw()
+  KpRig::{ t: t, a: refs[0], b: refs[1], here: here, said: said, keys: keys }
+}
+
+fn KpRig::want(self : KpRig, words : Array[String], loc~ : String = "") -> Unit {
+  debug_assert(self.said == words, "\{loc} said \{self.said.join(" | ")} want \{words.join(" | ")}")
+  self.said.clear()
+}
+
+test "a key catcher's physical keys: each key down, again and up, before what it has always been told" {
+  let r = kp_rig(true, 3)
+  // a letter: its place and its character, then the text as ever
+  r.t.key_physical(true, "KeyQ", typed="a", layout_key="a", native_code=65)
+  on_text(0, "a", 0, 0)
+  r.t.key_physical(true, "KeyQ", typed="a", layout_key="a", native_code=65, repeat=true)
+  r.t.key_physical(false, "KeyQ", typed="a", layout_key="a", native_code=65)
+  r.want(["+KeyQ:a", "text a", "+KeyQ:a again", "-KeyQ:a"])
+  let k = r.keys[0]
+  debug_assert(k.native_code == Some(65) && k.location == Some(0) && k.layout_key == Some("a") && k.mods == 0, "fields")
+  debug_assert(k.host == KeyHost::Windows, "host")
+  // both Shifts, each its own; the locks lit
+  r.t.key_physical(true, "ShiftLeft", mods=1)
+  r.t.key_physical(true, "ShiftRight", mods=1 | 16 | 32)
+  r.t.key_physical(false, "ShiftLeft", mods=1)
+  r.t.key_physical(false, "ShiftRight")
+  r.want(["+ShiftLeft<:Shift", "+ShiftRight>:Shift", "-ShiftLeft<:Shift", "-ShiftRight>:Shift"])
+  debug_assert(r.keys[4].mods == (key_in_shift | key_in_caps_lock | key_in_num_lock), "locks")
+  // the pad's, Num Lock on and off; Caps Lock; a dead key; a key with no place
+  r.t.key_physical(true, "Numpad1", typed="1")
+  r.t.key_physical(false, "Numpad1", typed="1")
+  r.t.key_physical(true, "Numpad1")
+  r.t.key_physical(false, "Numpad1")
+  r.t.key_physical(true, "CapsLock", mods=16)
+  r.t.key_physical(false, "CapsLock", mods=16)
+  r.t.key_physical(true, "Equal", typed="Dead")
+  r.t.key_physical(false, "Equal", typed="Dead")
+  r.t.key_physical(true, "", typed="x", native_code=88)
+  r.t.key_physical(false, "", typed="x", native_code=88)
+  r.want([
+    "+Numpad1#:1", "-Numpad1#:1", "+Numpad1#:End", "-Numpad1#:End", "+CapsLock:CapsLock", "-CapsLock:CapsLock",
+    "+Equal:Dead", "-Equal:Dead", "+?:x", "-?:x",
+  ])
+  debug_assert(r.keys[r.keys.length() - 1].location is None, "no place, no side")
+  // composing: told so
+  r.t.key_physical(true, "KeyN", typed="n", composing=true)
+  r.t.key_physical(false, "KeyN", typed="n", composing=true)
+  r.want(["+KeyN:n composing", "-KeyN:n composing"])
+  r.t.dispose()
+}
+
+test "a key catcher's physical keys: let go of with the focus, the window and the catcher, the last pressed first" {
+  let r = kp_rig(true, 0)
+  let hold = fn() {
+    r.t.key_physical(true, "ControlLeft", mods=2)
+    r.t.key_physical(true, "KeyC", typed="c", mods=2)
+    r.t.key(key_of_char('c'), mods=mod_ctrl)
+    r.want(["+ControlLeft<:Control", "+KeyC:c", "key+c/KeyC/2"])
+  }
+  // the focus elsewhere: then the real release is nobody's, nor is a repeat of a key held since before
+  hold()
+  key_catcher_focus_set(r.b, true)
+  r.t.draw()
+  r.want(["-KeyC:c made up", "-ControlLeft<:Control made up", "key-c/KeyC/0"])
+  r.t.key_physical(false, "KeyC", typed="c")
+  key_catcher_focus_set(r.a, true)
+  r.t.draw()
+  r.t.key_physical(true, "KeyC", typed="c", repeat=true)
+  r.t.key_physical(false, "KeyC", typed="c")
+  r.want([])
+  // the window
+  hold()
+  r.t.keys_let_go()
+  r.t.key_release(key_of_char('c'))
+  r.want(["-KeyC:c made up", "-ControlLeft<:Control made up", "key-c/KeyC/0"])
+  // a release the host made up (⌘ let go of on a Mac)
+  r.t.key_physical(true, "KeyT", typed="t", mods=8)
+  r.t.key_physical(false, "KeyT", typed="t", made_up=true)
+  r.t.key_physical(false, "KeyT", typed="t")
+  r.want(["+KeyT:t", "-KeyT:t made up"])
+  // the catcher gone
+  hold()
+  r.here.set(false)
+  r.t.draw()
+  r.want(["-KeyC:c made up", "-ControlLeft<:Control made up", "key-c/KeyC/0"])
+  r.t.dispose()
+}
+
+test "a key catcher that does not ask for the physical keys hears what it always did, and the host sends none" {
+  let input = fn(r : KpRig) {
+    let t = r.t
+    t.key_physical(true, "KeyA", typed="a")
+    t.key(key_right)
+    t.key(key_right)
+    t.key_release(key_right)
+    t.key(key_of_char('c'), mods=mod_ctrl | mod_shift_key)
+    on_text(0, "é", 0, 0)
+    t.key_release(key_of_char('c'))
+    t.key_physical(false, "KeyA", typed="a")
+  }
+  let plain = kp_rig(false, 0)
+  input(plain)
+  debug_assert(!plain.t.fake.dev.key_catch_physical, "the host not asked")
+  plain.t.dispose()
+  let asks = kp_rig(true, 0)
+  input(asks)
+  debug_assert(asks.t.fake.dev.key_catch_physical, "the host asked")
+  let old : Array[String] = []
+  for s in asks.said {
+    if s.starts_with("key") || s.starts_with("text") {
+      old.push(s)
+    }
+  }
+  debug_assert(old.length() == asks.said.length() - 2, "two physical")
+  debug_assert(plain.said == old, "\{plain.said.join(" | ")} / \{old.join(" | ")}")
+  // the focus on one that does not ask: the host told so
+  key_catcher_focus_set(asks.b, true)
+  asks.t.draw()
+  debug_assert(asks.t.key_catching() && !asks.t.fake.dev.key_catch_physical, "not for the other")
+  asks.t.dispose()
+}
+
+fn kp_key(host : KeyHost, code : String, layout : String, key~ : String = "", native~ : Int = 0) -> KeyPhysical {
+  KeyPhysical::{
+    down: true,
+    key: if key != "" { key } else if layout != "" { layout } else { key_name_of_code(code) },
+    code: if code == "" { None } else { Some(code) },
+    native_code: if native == 0 { None } else { Some(native) },
+    location: Some(key_side(code)),
+    repeat: false,
+    composing: false,
+    mods: key_in_ctrl,
+    layout_key: if layout == "" { None } else { Some(layout) },
+    made_up: false,
+    host: host,
+  }
+}
+
+test "dom_key_code: Ctrl with a letter by the layout, the rest by place" {
+  let want = fn(k : KeyPhysical, n : Int) {
+    let got = dom_key_code(k)
+    debug_assert(got == n, "\{k.code.unwrap_or("?")} \{k.layout_key.unwrap_or("-")} \{k.key}: \{got}, want \{n}")
+  }
+  for host in [KeyHost::MacOS, KeyHost::Linux, KeyHost::IOS, KeyHost::Android] {
+    // US; French, whose A is at Q, M at the semicolon, digits with Shift; German, Y and Z changed over; Russian
+    for row in [
+      ("KeyA", "a", 65), ("KeyZ", "z", 90), ("Digit1", "1", 49), ("Semicolon", ";", 186), ("Backslash", "\\", 220),
+      ("KeyQ", "a", 65), ("KeyA", "q", 81), ("KeyW", "z", 90), ("Semicolon", "m", 77), ("KeyM", ",", 188),
+      ("Digit1", "&", 49), ("Digit2", "é", 50), ("Digit0", "à", 48), ("Digit6", "-", 54),
+      ("KeyY", "z", 90), ("KeyZ", "y", 89), ("Slash", "-", 189), ("BracketLeft", "ü", 219), ("Digit7", "7", 55),
+      ("KeyC", "с", 67), ("KeyV", "м", 86), ("KeyA", "ф", 65), ("BracketLeft", "х", 219), ("Slash", ".", 190),
+    ] {
+      want(kp_key(host, row.0, row.1), row.2)
+    }
+    // what ⌥ types is not looked at
+    want(kp_key(host, "KeyQ", "a", key="æ"), 65)
+    // the pad, Num Lock on and off; the sides; what has a name
+    for row in [
+      ("Numpad1", "1", 97), ("Numpad0", "0", 96), ("NumpadDecimal", ".", 110), ("NumpadEnter", "", 13), ("NumpadAdd", "+", 107),
+      ("NumpadMultiply", "*", 106), ("NumpadSubtract", "-", 109), ("NumpadDivide", "/", 111), ("NumpadEqual", "=", 187),
+      ("Numpad1", "", 35), ("Numpad5", "", 12), ("Numpad8", "", 38), ("NumpadDecimal", "", 46),
+      ("ShiftLeft", "", 16), ("ShiftRight", "", 16), ("ControlLeft", "", 17), ("ControlRight", "", 17), ("AltLeft", "", 18),
+      ("AltRight", "", 18), ("MetaLeft", "", 91), ("MetaRight", "", 91), ("ArrowLeft", "", 37), ("F5", "", 116), ("F13", "", 124),
+      ("Escape", "", 27), ("Enter", "", 13), ("Space", " ", 32), ("CapsLock", "", 20), ("IntlBackslash", "<", 188),
+    ] {
+      want(kp_key(host, row.0, row.1), row.2)
+    }
+    // no place: by what it types, or its name
+    want(kp_key(host, "", "", key="g"), 71)
+    want(kp_key(host, "", "", key="7"), 55)
+    want(kp_key(host, "", "", key="Backspace"), 8)
+    want(kp_key(host, "", "", key="Unidentified"), 0)
+  }
+  // Windows and the web say it themselves, but not of what an input method took
+  for host in [KeyHost::Windows, KeyHost::Web] {
+    want(kp_key(host, "BracketLeft", "ü", native=186), 186)
+    want(kp_key(host, "KeyQ", "a", native=65), 65)
+    want(kp_key(host, "KeyQ", "a", native=229), 65)
+    want(kp_key(host, "KeyN", "", native=229), 78)
+  }
+}
+
+test "the keyboard's own codes are each one key's on every host" {
+  for host in [KeyHost::MacOS, KeyHost::Windows, KeyHost::Linux, KeyHost::IOS] {
+    for row in key_places {
+      let scan = match host {
+        KeyHost::MacOS => row.4
+        KeyHost::Windows => row.3
+        KeyHost::IOS => row.1
+        _ => row.2
+      }
+      if scan > 0 || (scan == 0 && host == KeyHost::MacOS) {
+        debug_assert(key_code_of_scan(host, scan) == row.0, "\{row.0} \{scan}: \{key_code_of_scan(host, scan)}")
+      }
+    }
+    debug_assert(key_code_of_scan(host, -1) == "" && key_code_of_scan(host, 60000) == "", "none")
+  }
+}

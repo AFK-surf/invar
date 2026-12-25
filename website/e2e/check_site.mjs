@@ -333,9 +333,9 @@ async function phoneScreen() {
 
 // Hold the first nonzero drop while the host compiles another shader. Like the
 // host, retain only the latest submission and replay it without a Wasm frame.
-// The drop must not go on meanwhile: each held frame draws the same box. Only its edges may come to rest, once: first
-// drawn on its way, it stands between two pixels, and held, each edge is set on the pixel nearest to where that same
-// size is laid out (packages/ui/src/edge_set.pion).
+// The drop must not go on meanwhile: each held frame draws the same box. Only its middle may come to rest, once: first
+// drawn on its way, it stands between two pixels, and held, a circle as big as before is set in the middle of the pixels
+// nearest its sides (packages/ui/src/edge_set.pion).
 async function openingAfterShaderWait(query = '?lang=en', onSettled = null) {
   await size(1440, 900, false);
   function install() {
@@ -418,13 +418,14 @@ async function openingAfterShaderWait(query = '?lang=en', onSettled = null) {
     await waitFor(v => v.middle !== undefined, 'no intermediate drop after shader replay');
     await waitFor(v => v.last === 168, 'drop did not reach its final width');
     // (first drawn on its way it is as big as it is laid out, at one device pixel a point: size(). Across, its middle is
-    // the page's, so where its edges rest is known. Down, its middle is where the words leave it, between pixels: one
-    // middle has to give all four edges, held and whole, each set by half a pixel at most)
+    // the page's, so where it rests is known. Down, its middle is where the words leave it, between pixels: held and
+    // whole it is as big as laid out, each middle set by half a pixel at most)
     const half = t.first / 2, near = (v) => Math.floor(v + 0.5), same = (a, b) => Math.abs(a - b) < 1e-3;
     const rests = ([left, top, right, bottom]) => {
-      const middles = [top + half, bottom - half, t.whole[1] + 84, t.whole[3] - 84];
-      return same(left, near(720 - half)) && same(right, near(720 + half)) && same(top, near(top)) &&
-        same(bottom, near(bottom)) && Math.max(...middles) - Math.min(...middles) < 1;
+      const middle = (near(720 - half) + near(720 + half)) / 2, down = (top + bottom) / 2;
+      const near2 = (v) => same(v * 2, Math.round(v * 2));
+      return same(left, middle - half) && same(right, middle + half) && same(bottom - top, 2 * half) &&
+        near2(down) && Math.abs(down - (t.whole[1] + t.whole[3]) / 2) < 1;
     };
     const rested = !t.rest || (t.rest.length === 4 && rests(t.rest));
     const paused = t.visibility.filter(v => v.during);

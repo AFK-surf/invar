@@ -2085,7 +2085,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         press_pin.v = Some((v, over, was, x0, used_y))
         press_put.v = x0
         press_ends.v = false
-        press_unpin.v = self.at_moment(tree.cause_now() + flex::move_most_ms, fn() {
+        press_unpin.v = self.at_moment(tree.change_now() + flex::move_most_ms, fn() {
           press_ends.v = true
           tree.layout_marked_at(me, within=true)
         })
@@ -3074,6 +3074,45 @@ pub fn Tree::in_scroller(self : Tree, id : NodeId) -> Bool {
     i = self.nodes[i].parent()
   }
   false
+}
+
+///|
+/// What lays out node `id` (past the slots holding it), where that draws a ground or an edge of its own: the box it lies in.
+pub fn Tree::box_over(self : Tree, id : NodeId) -> Option[NodeId] {
+  guard self.alive_id(id) else { return None }
+  let p = self.column_of(id.at)
+  guard p >= 0 && (self.nodes[p].look.ground != 0L || self.nodes[p].look.extra_part.glass is Some(_)) else { return None }
+  Some(NodeId::{ at: p, gen: self.nodes[p].gen() })
+}
+
+///|
+/// Whether node `id` is as big as what lays it out (past the slots holding it) and where that is, which cuts what it
+/// holds to a circle: a picture that fills a round mark.
+pub fn Tree::fills_circle(self : Tree, id : NodeId) -> Bool {
+  guard self.alive_id(id) else { return false }
+  let p = self.column_of(id.at)
+  guard p >= 0 && self.nodes[p].look.clips() else { return false }
+  let n = self.nodes[id.at]
+  let m = self.nodes[p]
+  (n.lx.abs() < 1.0e-6 && n.ly.abs() < 1.0e-6 && (n.lw - m.lw).abs() < 1.0e-6 && (n.lh - m.lh).abs() < 1.0e-6 && (m.lw - m.lh).abs() < 1.0e-6) &&
+  m.look.extra_part.corners is Option::None &&
+  m.look.radius * 2.0 >= m.lw - 1.0e-6
+}
+
+///|
+/// The nearest that scrolls of those node `id` is moved by (Tree::in_scroller): none where it is in none.
+pub fn Tree::scroller_over(self : Tree, id : NodeId) -> Option[NodeId] {
+  guard self.alive_id(id) else { return None }
+  let mut child = id.at
+  let mut i = self.nodes[id.at].parent()
+  while i >= 0 {
+    if self.nodes[i].scroll_held() == child {
+      return Some(NodeId::{ at: i, gen: self.nodes[i].gen() })
+    }
+    child = i
+    i = self.nodes[i].parent()
+  }
+  None
 }
 
 ///|

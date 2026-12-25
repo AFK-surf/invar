@@ -44,6 +44,7 @@
 #include "android_corners.h"
 #include "android_sp_present.h"
 #include "locale_parse.h"
+#include "key_physical.h"  // the keys as the keyboard has them, for a key catcher that asks
 #include "raw_premul.h"
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "invar", __VA_ARGS__)
@@ -2482,6 +2483,15 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_key(JNIEnv *env, jclass c, jint cod
   if (cb.key) cb.key(0, code, mods);
 }
 
+JNIEXPORT void JNICALL Java_dev_invar_Native_keyPhysical(JNIEnv *env, jclass c, jint flags, jint scan, jint code,
+                                                       jint mods, jint plain, jint typed) {
+  (void)env, (void)c;
+  if (!key_physical) return;
+  drive_take_back();
+  key_physical(0, MB_KEY_PHYS_ANDROID | flags, scan, code, mods, plain > 0 ? mb_key_phys_char((uint32_t)plain) : 0,
+               typed > 0 ? mb_key_phys_char((uint32_t)typed) : typed);
+}
+
 JNIEXPORT void JNICALL Java_dev_invar_Native_text(JNIEnv *env, jclass c, jint kind, jstring s,
                                                 jint a, jint b) {
   if (cb.text) cb.text(0, kind, mstr(env, s), a, b);
@@ -2634,6 +2644,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
 
 void mb_host_set_window_zoom(double zoom) { (void)zoom; }
 void mb_host_set_window_key(mb_window_key_fn f) { (void)f; }
+void mb_host_set_key_physical(mb_key_physical_fn f) { key_physical = f; }
 void mb_host_set_pinch(mb_pinch_fn f) { (void)f; }
 
 // How much bigger the system's words setting makes words (@hostapi.font_scale), as MainActivity keeps it (Host.fontScale:

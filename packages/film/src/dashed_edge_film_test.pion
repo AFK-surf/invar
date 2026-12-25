@@ -1,0 +1,85 @@
+// A dashed border on Metal/EGL: each dash one piece whose colour is blended once, on a side, on a corner and from one
+// onto the other, translucent, or opaque and faded, whichever path draws it.
+
+import "dmath"
+import "paint"
+import "ui"
+import "view"
+
+/// A box `w` by 44, its corner 12, drawn by `path`: a leaf, one whose border is over what it holds, an old view.
+fn dash_box(root : view::View, y : Double, w : Double, line : Double, color : Int64, alpha : Double, path : Int) -> Unit {
+  root.box(fn(v : view::View) -> Unit {
+    v.over_xy(8.0, y).size(w, 44.0)
+    if path == 2 {
+      ui::old(v, fn(c : ui::Ctx) -> Unit {
+        c.box(style=ui::css("dashed"), w=ui::Size::Px(w), h=ui::Size::Px(44.0), radius=12.0, border=line, border_color=color, opacity=alpha, fn() -> Unit { () }) |> ignore
+      }).size(w, 44.0) |> ignore
+    } else {
+      v.radius(12.0).edge((line, color)).edge_dashed(true).alpha(alpha)
+      if path == 1 {
+        v.clips(true)
+        v.box(fn(k : view::View) -> Unit { k.size(20.0, 20.0).over_xy(40.0, 12.0) |> ignore })
+      }
+    }
+  })
+}
+
+test "a dashed border's dash is blended once: on a side, a corner and across both, translucent or faded" {
+  if !is_supported() {
+    return
+  }
+  let at = film_test_tmp("dashed_once_\{process_id()}.png")
+  let paths = ["a leaf", "over what it holds", "an old view"]
+  let mut faults = ""
+  for line in [1.0, 2.0] {
+    // (black at 20%, then opaque black faded to a half: over white 204 and 128)
+    for look in [(0x00000033L, 1.0, 204), (0x000000FFL, 0.5, 128)] {
+      let (color, alpha, once) = look
+      let ok = picture(fn(root : view::View) -> Unit {
+        root.fill().ground(0xFFFFFFFFL)
+        for p in 0..<3 {
+          dash_box(root, 8.0 + p.to_double() * 60.0, 101.5, line, color, alpha, p)
+        }
+      }, path=at, w=120.0, h=196.0, scale=3.0)
+      halo_check(ok, "the picture is made")
+      let (pw, _, px) = halo_load_rgba(at)
+      let half = line / 2.0
+      for p in 0..<3 {
+        let y0 = 8.0 + p.to_double() * 60.0
+        let red = fn(x : Double, y : Double) -> Int { px[((y * 3.0).floor().to_int() * pw + (x * 3.0).floor().to_int()) * 4].to_int() }
+        let mut seen = [0, 0, 0]
+        for d in paint::frame_dashes(101.5 - line, 44.0 - line, 12.0 - half, line) {
+          let (kind, x, y) = match d {
+            paint::Dash::Side(xa, ya, xb, yb) => (0, (xa + xb) / 2.0, (ya + yb) / 2.0)
+            paint::Dash::Corner(cx, cy, from, sweep) => {
+              let a = from + sweep / 2.0
+              (1, cx + (12.0 - half) * dmath::cos(a), cy + (12.0 - half) * dmath::sin(a))
+            }
+            paint::Dash::Bent(pts) => {
+              let m = pts.length() / 4 * 2
+              (2, pts[m], pts[m + 1])
+            }
+          }
+          seen[kind] = seen[kind] + 1
+          let got = red(8.0 + half + x, y0 + half + y)
+          if (got - once).abs() > 3 {
+            faults = faults + "\n  \{paths[p]}, \{line}pt, \{once}: a \{["side", "corner", "bent"][kind]} dash's middle is \{got}"
+          }
+        }
+        halo_check(seen[0] > 0 && seen[1] + seen[2] > 0 && seen[2] > 0, "dashes of each kind: \{seen[0]}, \{seen[1]}, \{seen[2]}")
+        // (nowhere drawn over itself)
+        let mut least = 255
+        for y in (y0 * 3.0).to_int()..<((y0 + 44.0) * 3.0).to_int() {
+          for x in 24..<329 {
+            least = if px[(y * pw + x) * 4].to_int() < least { px[(y * pw + x) * 4].to_int() } else { least }
+          }
+        }
+        if least < once - 3 {
+          faults = faults + "\n  \{paths[p]}, \{line}pt, \{once}: darkest \{least}"
+        }
+      }
+    }
+  }
+  let _ = remove_file(at)
+  halo_check(faults == "", "each dash blended once:" + faults)
+}

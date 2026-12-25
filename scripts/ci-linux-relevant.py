@@ -248,6 +248,7 @@ WEBKIT_PROBE = (
     "packages/host/native/linux_views.c",
     "packages/host/tests/linux_grab_page_test.c",
     "packages/host/tests/linux_unbridged_live_probe.h",
+    "packages/host/tests/media_tap_page.h",
     # (where an unbridged site's addresses are classed and its own network is set up)
     "packages/host/native/url_parts.h",
     "packages/host/native/linux_soup.h",

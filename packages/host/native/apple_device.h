@@ -5,6 +5,7 @@
 
 #include <TargetConditionals.h>
 #import <ImageIO/ImageIO.h>
+#include "key_physical.h"
 
 void mb_host_request_frame(void);
 
@@ -13,11 +14,24 @@ void mb_host_request_frame(void);
 #if TARGET_OS_IPHONE
 // the focus is a key catcher's: the view's keys are its (catch_press below), its input method has no text of its own
 static int key_catching;
+// …which asks for the keys as the keyboard has them, and those told down (ios_key_physical.h)
+static BOOL ios_key_physical;
+static NSMutableSet<NSNumber *> *ios_phys_told;
 
-void mb_host_key_catch(int32_t on) { key_catching = on != 0; }
+void mb_host_key_catch(int32_t on) {
+  key_catching = (on & ~MB_KEY_CATCH_PHYSICAL) != 0;
+  ios_key_physical = (on & MB_KEY_CATCH_PHYSICAL) != 0;
+  // (the app let go of what its catcher held as the keyboard left it)
+  if (!ios_key_physical) [ios_phys_told removeAllObjects];
+}
 #else
 // per-window on macOS so multi-window redraws never clobber another window's key catcher (0 off, 1 terminal, 2 screen)
-void mb_host_key_catch(int32_t on) { if (the_view) the_view.keyCatching = on; }
+void mb_host_key_catch(int32_t on) {
+  the_view.keyCatching = on & ~MB_KEY_CATCH_PHYSICAL;
+  the_view.keyPhysical = (on & MB_KEY_CATCH_PHYSICAL) != 0;
+  // (the app let go of what its catcher held as the keyboard left it)
+  if (the_view && !the_view.keyPhysical) [win_slot_of(the_view.wid).physHeld removeAllObjects];
+}
 #endif
 
 // The framework's modifiers (packages/ui/src/desktop.pion: Shift 1, Ctrl 2, Alt 4, ⌘ 8) and a key's code for the catcher, by

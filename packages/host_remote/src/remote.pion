@@ -124,6 +124,8 @@ extern "C" fn gpu3d_pipeline_destroy(wid : Int, id : Int) -> Unit = "ivr_gpu3d_p
 extern "C" fn gpu3d_pipeline_status(id : Int) -> Int = "ivr_gpu3d_pipeline_status"
 extern "C" fn gpu3d_pass_run(wid : Int, layer : Int, pw : Int, ph : Int, flags : Int, pass : Ptr, len : Int) -> Int = "ivr_gpu3d_pass_run"
 extern "C" fn gpu3d_reset(wid : Int) -> Unit = "ivr_gpu3d_reset"
+extern "C" fn gpu3d_last_error() -> Int = "ivr_gpu3d_last_error"
+extern "C" fn gpu3d_refused() -> Unit = "ivr_gpu3d_refused"
 extern "C" fn layer_render(wid : Int, id : Int, pw : Int, ph : Int, scale : Double, inst : Ptr, count : Int) -> Int = "ivr_layer_render"
 extern "C" fn mesh_draw_batch(
   wid : Int,
@@ -261,6 +263,12 @@ fn sync_gpu3d_hooks(enabled : Bool) -> Unit {
       },
       fn() { unsafe { gpu3d_reset(ui::current_window_id()) } },
       pipeline_status=Some(fn(a) { unsafe { gpu3d_pipeline_status(a) } }),
+      // (no standalone textures over the wire yet: refused for that, not for what the call before was)
+      texture_create=Some(fn(_, _, _, _, _, _) {
+        unsafe { gpu3d_refused() }
+        false
+      }),
+      last_error=Some(fn() { unsafe { gpu3d_last_error() } }),
     )
   } else {
     hostapi::reset_gpu3d_hooks()

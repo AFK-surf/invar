@@ -99,6 +99,7 @@ pub struct DocModel {
   pub copy_text : Option[(DocSelection) -> (String, String)]
   /// Optional pre-hook before default key handling (e.g. `Shift+Enter`, code-block `Enter`,
   /// `Cmd+Enter`, `Cmd+B`, `Cmd+Z`, `Tab`). Return `true` to consume the key.
+  /// `false` for one it acted on hands it on: to the surface's own keys, then to `set_window_key_left_handler`.
   pub on_key : Option[(Int, Int) -> Bool]
   /// Optional reveal hook called when editing or navigation targets a virtualized block not currently mounted.
   pub on_reveal : Option[(String) -> Unit]
@@ -239,6 +240,10 @@ pub struct DocSurface {
   priv mut comp_a : Int
   priv mut comp_b : Int
   priv mut blink0 : Double
+  // (where its caret was last painted: the block, the offset, its words and app_edit_rev then, none where it was not;
+  // and what it blinked from: DocSurface::blink_from_changes)
+  priv mut caret_painted : Option[(String, Int, String, Int)]
+  priv mut blink0_painted : Double
   priv mut pref_x : Double
   priv mut last_ime_x : Double
   priv mut last_ime_y : Double
@@ -450,6 +455,8 @@ pub fn DocSurface::new(model : DocModel) -> DocSurface {
     comp_a: -1,
     comp_b: -1,
     blink0: 0.0,
+    caret_painted: Option::None,
+    blink0_painted: 0.0,
     pref_x: -1.0,
     last_ime_x: 0.0,
     last_ime_y: 0.0,
@@ -1645,6 +1652,25 @@ fn Ctx::emit_doc_sel_handle(
 // ── painting: doc_block (with paint_cache fast path) & doc_atom ────────────────────────────────────────────────
 
 ///|
+/// Its caret's blinking as it is painted at `now` at `offset` in block `key` of words `text`: begun again where the
+/// caret or those words changed since it was last painted, or the app told of a change (DocSurface::model_changed), as
+/// a field's (EditorState::blink_from_changes): its selection and its words are the app's own, changed with nothing of
+/// the surface's called.
+fn DocSurface::blink_from_changes(self : DocSurface, key : String, offset : Int, text : String, now : Double) -> Unit {
+  let same = match self.caret_painted {
+    Some((k, o, t, rev)) => o == offset && rev == self.app_edit_rev && k == key && t == text
+    Option::None => false
+  }
+  if !same {
+    if self.blink0 <= self.blink0_painted {
+      self.blink0 = now
+    }
+    self.caret_painted = Some((key, offset, text, self.app_edit_rev))
+  }
+  self.blink0_painted = self.blink0
+}
+
+///|
 /// A document's block drawn this frame, its glyphs never left out across by its clip (glyphs_cut_across): what it paints
 /// is kept and drawn again as painted (its paint_cache), the same whether kept or not.
 fn Ctx::paint_doc_block(
@@ -1703,6 +1729,10 @@ fn Ctx::paint_doc_block_held(
     Option::None
   }
   let has_caret = focused && is_focus_block && (has_marked || (match sel_opt { Some(sel) => sel.is_collapsed(); Option::None => false }))
+  if !has_caret && ds.caret_painted is Some((key, _, _, _)) && key == blk.key {
+    // (gone from here: shown at once where it comes back)
+    ds.caret_painted = Option::None
+  }
   let sel_bounds : Option[(DocPos, DocPos)] = if focused && doc_touch_mode() && ml == 0 && ds.touch_sel_handles {
     match sel_opt {
       Some(sel) if !sel.is_collapsed() => Some(doc_sel_endpoints(ds, self.frame_no, sel))
@@ -1967,6 +1997,7 @@ fn Ctx::paint_doc_block_held(
 
   // 4. Blinking caret (ONLY on the single active focus block; zero idle wakeups on all other blocks).
   if has_caret {
+    ds.blink_from_changes(blk.key, focus_off, base_text, self.clock)
     let since = self.clock - ds.blink0
     // (each blink a look by the clock, Ctx::blink_look: the block painted again only as it comes to rest; a block with
     // its caret is never kept, cache_eligible's)

@@ -74,6 +74,7 @@ void ivr_gpu3d_pipeline_destroy(int wid, int id);
 int ivr_gpu3d_pipeline_status(int id);
 int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
                        const uint8_t *pass_bytes, int pass_len);
+int ivr_gpu3d_last_error(void);
 void ivr_gpu3d_reset(int wid);
 // win_text.cpp's.
 int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style);
@@ -254,6 +255,9 @@ struct Packet {
 };
 static std::vector<Packet> packets;
 static void on_wake(void *) {}
+// The device service's: a 3D pipeline it compiled on another thread has ended. Called on any thread.
+static HANDLE late_ended;
+static void on_late_ended(void *) { SetEvent(late_ended); }
 static int on_packet(void *, const iv_gpu_lease *lease, const uint8_t *p, size_t n) {
   packets.push_back({*lease, std::vector<uint8_t>(p, p + n)});
   return 1;
@@ -445,6 +449,33 @@ static int play_retired(Consumer &c, const Packet &p) {
   iv_remote_presented(&p.lease);
   iv_remote_retire(&p.lease, IV_RELEASED);
   return 1;
+}
+
+// A report with nothing lost in it: its only records say that a 3D pipeline is ready.
+static int only_ready(const uint8_t *rep, size_t n) {
+  auto u32 = [&](size_t at) { uint32_t v; memcpy(&v, rep + at, 4); return v; };
+  if (n < IV_REPORT_HEADER_BYTES || n != IV_REPORT_HEADER_BYTES + (size_t)u32(4) * IV_REPORT_RECORD_BYTES) return 0;
+  for (size_t at = IV_REPORT_HEADER_BYTES; at < n; at += IV_REPORT_RECORD_BYTES)
+    if (u32(at) != IV_OP_G3D_PIPELINE_READY || u32(at + 8) != IV_G3D_OBJ_PIPELINE) return 0;
+  return 1;
+}
+// Reports taken as the device service asks for it, until none of these pipelines is pending (a minute for WARP on a
+// busy machine). Nothing is drawn meanwhile: a pipeline's end needs no frame.
+static int wait_pipelines(iv_gpu *gpu, const int *ids, int n) {
+  uint8_t rep[IV_REPORT_MAX];
+  ULONGLONG until = GetTickCount64() + 60000;
+  for (;;) {
+    size_t len = iv_gpu_take_report(gpu, rep, sizeof rep);
+    if (len) {
+      CHECK(only_ready(rep, len));
+      iv_remote_ops_report(rep, len);
+    }
+    int pending = 0;
+    for (int i = 0; i < n; i++) pending += ivr_gpu3d_pipeline_status(ids[i]) == 0;
+    if (!pending) return 1;
+    ULONGLONG now = GetTickCount64();
+    if (now >= until || WaitForSingleObject(late_ended, (DWORD)(until - now)) != WAIT_OBJECT_0) return 0;
+  }
 }
 
 // The target read back, BGRA rows (freed by the caller; NULL when it could not be).
@@ -1777,7 +1808,7 @@ static int e2e_direct_lookup(void *p, int32_t tid, mb_gpu3d_host_texture *out) {
 static struct {
   int wid;
   int fired;
-  int rebuilt_ok;
+  int rebuilt_ok, waits;
   int target_layer;
   int vb_id, ub_id, pipe_id;
   const uint8_t *vb_bytes;
@@ -1802,9 +1833,12 @@ static void e2e_g3d_on_reset(void) {
                                 e2e_g3d_reset_state.ub_len);
   ok &= ivr_gpu3d_pipeline_create(w, e2e_g3d_reset_state.pipe_id, e2e_g3d_reset_state.pipe_bytes,
                                   e2e_g3d_reset_state.pipe_len);
-  ok &= ivr_gpu3d_pass_run(w, e2e_g3d_reset_state.target_layer, 16, 16, 0, e2e_g3d_reset_state.pass_bytes,
-                           e2e_g3d_reset_state.pass_len);
   e2e_g3d_reset_state.rebuilt_ok = ok;
+  // Its pipeline is still to be compiled: the pass is for later.
+  e2e_g3d_reset_state.waits =
+      ivr_gpu3d_pass_run(w, e2e_g3d_reset_state.target_layer, 16, 16, 0, e2e_g3d_reset_state.pass_bytes,
+                         e2e_g3d_reset_state.pass_len) == 0 &&
+      ivr_gpu3d_last_error() == MB_GPU3D_ERR_NONE;
 }
 
 static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
@@ -1852,6 +1886,8 @@ static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) 
   gd.native.d3d11.device = a.dev;
   gd.native.d3d11.context = a.ctx;
   gd.gpu3d_api = real_api;
+  if (!late_ended) late_ended = CreateEventW(NULL, FALSE, FALSE, NULL);
+  gd.wake = on_late_ended;
   CHECK(iv_gpu_create(&gd, &a.gpu) == IV_OK && a.gpu != NULL);
   if (!a.gpu) {
     consumer_close(a);
@@ -1860,6 +1896,7 @@ static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) 
   print_g3d_adapter_line(a.dev, label);
   uint32_t dev_caps = iv_gpu_gpu3d_caps(a.gpu);
   CHECK((dev_caps & IV_G3D_CAP_SUPPORTED) != 0);
+  CHECK((dev_caps & IV_G3D_CAP_LATE_PIPELINES) != 0);  // this pion-native has the job API
 
   iv_remote_win_set_layer_cooldown_for_test(2000.0, 64000.0, 1000.0);
   iv_remote_sink sink = {};
@@ -1982,7 +2019,7 @@ static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) 
       CHECK(play_retired(a, pkt));
       size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
       if (rlen) {
-        CHECK(rlen == IV_REPORT_HEADER_BYTES && rd32_le(rep + 4) == 0);
+        CHECK(only_ready(rep, rlen));
         iv_remote_ops_report(rep, rlen);
       }
     }
@@ -2000,22 +2037,29 @@ static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) 
     CHECK(ivr_gpu3d_pipeline_create(id, p_solid, pipe_solid.p, (int)pipe_solid.len) == 1);
     CHECK(ivr_gpu3d_pipeline_create(id, p_tex, pipe_tex.p, (int)pipe_tex.len) == 1);
     CHECK(ivr_gpu3d_pipeline_create(id, p_inst, pipe_inst.p, (int)pipe_inst.len) == 1);
+    const int pipes[3] = {p_solid, p_tex, p_inst};
+    for (int p : pipes) CHECK(ivr_gpu3d_pipeline_status(p) == 0);  // pending
+    // They are compiled on another thread: until one is, a pass with it is for later, which is no error.
+    CHECK(ivr_gpu3d_pass_run(id, l_s0, 16, 16, 0, pass_s0.p, (int)pass_s0.len) == 0);
+    CHECK(ivr_gpu3d_last_error() == MB_GPU3D_ERR_NONE);
+
+    auto pump_g3d = [&]() {
+      for (int step = 0; step < 6; ++step) {
+        size_t before = packets.size();
+        iv_remote_invalidate(id);
+        if (tick() == 0) break;
+        drain_g3d(before, NULL, NULL);
+        CHECK(ivr_gpu3d_caps() == (int)dev_caps);
+      }
+    };
+    pump_g3d();
+    CHECK(wait_pipelines(a.gpu, pipes, 3));
+    for (int p : pipes) CHECK(ivr_gpu3d_pipeline_status(p) == 1);  // ready
     CHECK(ivr_gpu3d_pass_run(id, l_s0, 16, 16, 0, pass_s0.p, (int)pass_s0.len) == 1);
     CHECK(ivr_gpu3d_pass_run(id, l_s1, 16, 16, 0, pass_s1.p, (int)pass_s1.len) == 1);
     CHECK(ivr_gpu3d_pass_run(id, l_s2, 16, 16, IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X, pass_s2.p,
                              (int)pass_s2.len) == 1);
-    for (int p : {p_solid, p_tex, p_inst}) CHECK(ivr_gpu3d_pipeline_status(p) == 0);  // pending
-
-    // Pump ticks until all queued ops are flushed (3 pipelines exceed per-packet compile quota of 2).
-    for (int step = 0; step < 6; ++step) {
-      size_t before = packets.size();
-      iv_remote_invalidate(id);
-      if (tick() == 0) break;
-      drain_g3d(before, NULL, NULL);
-      if (step == 0) CHECK(ivr_gpu3d_caps() == (int)dev_caps);
-    }
-    CHECK(ivr_gpu3d_caps() == (int)dev_caps);
-    for (int p : {p_solid, p_tex, p_inst}) CHECK(ivr_gpu3d_pipeline_status(p) == 1);  // ready
+    pump_g3d();
 
     // Direct executor on the same adapter/device for byte-for-byte comparison of the 3 scenes.
     mb_gpu3d_exec dex = {};
@@ -2179,7 +2223,7 @@ static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) 
       CHECK(ivr_gpu3d_pass_run(id, l_reset, 16, 16, 0, pass_s0.p, (int)pass_s0.len) == 0);
 
       // Advancing clock past cooldown fires OUTSIDE_GPU_RESET synchronously inside tick(), and the app callback
-      // enqueues RESET + rebuilt objects + pass which schedule this surface in the same tick().
+      // enqueues RESET + rebuilt objects which schedule this surface in the same tick().
       iv_remote_win_set_clock_for_test(3100.0);
       size_t before_reset_tick = packets.size();
       (void)tick();
@@ -2188,7 +2232,12 @@ static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) 
       CHECK(e2e_g3d_reset_state.fired == 1 && e2e_g3d_reset_state.rebuilt_ok == 1);
       drain_g3d(before_reset_tick, NULL, NULL);
 
-      // Flush any remaining rebuilt ops across subsequent ticks.
+      // Its pipeline once compiled, the pass is taken; the rest of the ops go out with the ticks after.
+      CHECK(e2e_g3d_reset_state.waits == 1);
+      pump_g3d();
+      const int rebuilt = p_reb;
+      CHECK(wait_pipelines(a.gpu, &rebuilt, 1) && ivr_gpu3d_pipeline_status(p_reb) == 1);
+      CHECK(ivr_gpu3d_pass_run(id, l_reset, 16, 16, 0, pass_reb.p, (int)pass_reb.len) == 1);
       for (int step = 0; step < 4; ++step) {
         size_t before = packets.size();
         iv_remote_invalidate(id);
@@ -2397,6 +2446,8 @@ static int run_bench_hair(void) {
   gd.native.d3d11.device = a.dev;
   gd.native.d3d11.context = a.ctx;
   gd.gpu3d_api = real_api;
+  if (!late_ended) late_ended = CreateEventW(NULL, FALSE, FALSE, NULL);
+  gd.wake = on_late_ended;
   if (iv_gpu_create(&gd, &a.gpu) != IV_OK || !a.gpu) {
     fprintf(stderr, "bench-hair: iv_gpu_create failed\n");
     consumer_close(a);
@@ -2516,7 +2567,7 @@ static int run_bench_hair(void) {
       iv_remote_retire(&packets[pi].lease, IV_RELEASED);
       size_t rlen = iv_gpu_take_report(a.gpu, rep, sizeof rep);
       if (rlen) {
-        if (rlen < IV_REPORT_HEADER_BYTES || rd32_le(rep + 4) != 0) {
+        if (!only_ready(rep, rlen)) {
           fprintf(stderr, "bench-hair: setup report had failures (rlen=%zu fails=%u)\n", rlen,
                   rlen >= IV_REPORT_HEADER_BYTES ? rd32_le(rep + 4) : 0u);
           ivr_detach(id);
@@ -2532,6 +2583,15 @@ static int run_bench_hair(void) {
   if (last_ack != expected_setup_ops) {
     fprintf(stderr, "bench-hair: setup ops not fully acknowledged (ack=%llu expected=%llu)\n",
             (unsigned long long)last_ack, (unsigned long long)expected_setup_ops);
+    ivr_detach(id);
+    v2_bench_show_layer = 0;
+    consumer_close(a);
+    return 1;
+  }
+
+  const int hair_pipe = 1;
+  if (!wait_pipelines(a.gpu, &hair_pipe, 1) || ivr_gpu3d_pipeline_status(hair_pipe) != 1) {
+    fprintf(stderr, "bench-hair: its pipeline did not compile\n");
     ivr_detach(id);
     v2_bench_show_layer = 0;
     consumer_close(a);

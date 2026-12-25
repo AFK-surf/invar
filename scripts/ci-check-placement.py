@@ -58,6 +58,7 @@ COMMANDS = {
     "linux-host-build": re.compile(r"bash scripts/check-linux-host\.sh\b.*--build-only"),
     "web-shaders": re.compile(r"scripts/check-web-shaders\.mjs\b"),
     "linux-update-kill": re.compile(r"scripts/check-linux-update-kill\.sh\b"),
+    "mac-update-kill": re.compile(r"scripts/check-mac-update-kill\.sh --run\b"),
     "android-static": re.compile(r"scripts/check-android-host\.sh\b"),
     # linux-x86_64's workspace unit tests: disjoint slices (scripts/ci-linux-pkgs.py) and the check of their union.
     "ws-test-linux-pure": re.compile(r"scripts/ci-linux-pkgs\.py --pure\b"),
@@ -72,6 +73,7 @@ COMMANDS = {
     "embed-host-macos": re.compile(r"examples/embed_host/run_smoke\.sh\b"),
     "cli-macos-native": re.compile(r"scripts/test-invar-cli\.sh --only-macos-native\b"),
     "ws-test-macos-verify": re.compile(r"scripts/ci-macos-pkgs\.py --verify-json\b"),
+    "warm-smoke-cas": re.compile(r"scripts/ci-warm-smoke-cas\.py\b"),
 }
 EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     # linux-gate (PR) and main-gate (push) run the full-checkout self-tests before job selection.
@@ -97,6 +99,7 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "linux-host": "ci.yml:linux-native",
     "linux-host-build": "ci.yml:linux-native",
     "linux-update-kill": "ci.yml:linux-update-kill",
+    "mac-update-kill": "ci.yml:macos-smoke",
     "android-static": "ci.yml:linux-static-js-java",
     "ws-test-linux-pure": "ci.yml:linux-x86_64",
     "ws-test-linux-stage1": "ci.yml:linux-x86_64",
@@ -105,6 +108,7 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "ws-test-linux-run-pure": "ci.yml:linux-x86_64",
     "ws-test-full-json": "ci.yml:linux-x86_64",
     "ws-test-macos-verify": "ci.yml:macos-arm64",
+    "warm-smoke-cas": "ci.yml:macos-arm64",
     "damage-parity-release": "ci.yml:linux-x86_64",
     "mt-stress-macos": ("ci.yml:macos-smoke", "ci.yml:linux-x86_64"),
     "jsx-build-macos": "ci.yml:macos-smoke",
@@ -293,7 +297,7 @@ def _macos_pkgs_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[s
             ready = position('wait "$CHILD"')
             if start < 0 or not lines[start].endswith(" &") or position("CHILD=$!") != start + 1 or ready <= start:
                 errors.append(f"ci.yml:{job_name} must prewarm Stage 1 with --no-run and wait for it")
-            slices = {"film": "--pkg film", "rest": '"${REST_ARGS[@]}"'}
+            slices = {"film": "--pkg film --pkg updater_cli", "rest": '"${REST_ARGS[@]}"'}
             launches = []
             for part, args in slices.items():
                 index = position(f"python3 scripts/invar test --no-run --jobs 1 {args} --json >")
@@ -326,6 +330,11 @@ def _macos_pkgs_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[s
                         if depth == 0:
                             fi_idx = idx
                             break
+            updater = position("timed_test updater python3 scripts/invar test --jobs 2 --pkg updater_cli --json >")
+            if (not 0 <= updater < if_idx or not lines[updater].endswith(" &")
+                    or lines[updater + 1:updater + 2] != ["UPDATER_PID=$!"]
+                    or position('wait "$UPDATER_PID" || RC=$?') <= fi_idx):
+                errors.append("ci.yml:macos-arm64 must launch updater_cli before the CAS branch and wait for it after")
             if if_idx < 0 or else_idx <= if_idx or fi_idx <= else_idx:
                 errors.append("ci.yml:macos-arm64 must branch on CAS_EXACT_HIT for exact vs partial/cold CAS")
             else:
@@ -334,9 +343,9 @@ def _macos_pkgs_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[s
                 if any("--no-run" in line or "__invar_cas_warm__" in line for line in exact_lines):
                     errors.append("ci.yml:macos-arm64 exact-CAS branch must not run a warmup")
                 test_slices = (
-                    ("stage1", '"${STAGE1_ARGS[@]}"', 1),
+                    ("stage1", '"${STAGE1_ARGS[@]}"', "1 --run-jobs 2"),
                     ("film", "--pkg film", 2),
-                    ("rest", '"${REST_ARGS[@]}"', 1),
+                    ("rest", '"${REST_ARGS[@]}"', "1 --run-jobs 2"),
                 )
                 exact_launches = []
                 for part, args, jobs in test_slices:
@@ -369,7 +378,7 @@ def _macos_pkgs_errors(arm64: tuple[str, ...], seed: tuple[str, ...]) -> tuple[s
                     errors.append("ci.yml:macos-arm64 cold-CAS branch must launch stage1, film and rest in parallel after stage1-build")
 
             verify = next((line for line in raw_lines if "ci-macos-pkgs.py --verify-json" in line), "")
-            for part in ("stage1", "film", "rest"):
+            for part in ("stage1", "film", "rest", "updater"):
                 if f'"$CI_JSON_DIR/ws_test_{part}.json"' not in verify:
                     errors.append(f"ci.yml:{job_name} must verify ws_test_{part}.json")
         for stage in ("stage1", "rest"):
@@ -829,6 +838,16 @@ def macos_pkgs_self_test_errors(root: Path) -> list[str]:
     return []
 
 
+def warm_smoke_cas_self_test_errors(root: Path) -> list[str]:
+    """Run scripts/ci-warm-smoke-cas.py --self-test once (kept out of workflow mutation loops)."""
+    p = subprocess.run([sys.executable, str(root / "scripts" / "ci-warm-smoke-cas.py"), "--self-test"],
+                       capture_output=True, text=True, cwd=root)
+    if p.returncode != 0:
+        detail = (p.stderr or p.stdout).strip()
+        return [f"scripts/ci-warm-smoke-cas.py --self-test failed (rc={p.returncode}): {detail}"]
+    return []
+
+
 def linux_pkgs_self_test_errors(root: Path) -> list[str]:
     """Run scripts/ci-linux-pkgs.py --self-test once (kept out of workflow mutation loops)."""
     p = subprocess.run([sys.executable, str(root / "scripts" / "ci-linux-pkgs.py"), "--self-test"],
@@ -927,12 +946,22 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
                 broken = ci_text[:start] + ci_text[start:].replace(f"--no-run --jobs {jobs}", f"--jobs {jobs}", 1)
                 cases.append((f"{job_name} --no-run --jobs {jobs} removed", {**workflows, "ci.yml": broken}))
         else:
+            updater = 'UPDATER_PID=$!\n'
+            broken = ci_text[:start] + ci_text[start:].replace(updater, updater + '            wait "$UPDATER_PID" || RC=$?\n', 1)
+            cases.append(("macOS updater_cli awaited before the other slices", {**workflows, "ci.yml": broken}))
+            broken = ci_text[:start] + ci_text[start:].replace('            wait "$UPDATER_PID" || RC=$?\n', "", 1)
+            cases.append(("macOS updater_cli result dropped", {**workflows, "ci.yml": broken}))
             film = "timed_test film python3 scripts/invar test --jobs 2 --pkg film"
             for branch, pos in (("exact", ci_text.find(film, start)), ("cold", ci_text.rfind(film, start))):
                 broken = ci_text[:pos] + ci_text[pos:].replace(film, film.replace("--jobs 2", "--jobs 1"), 1)
                 cases.append((f"macOS {branch}-CAS film serialized", {**workflows, "ci.yml": broken}))
-            broken = ci_text[:start] + ci_text[start:].replace('test --jobs 1 "${STAGE1_ARGS[@]}"', 'test --no-run --jobs 1 "${STAGE1_ARGS[@]}"', 1)
+            broken = ci_text[:start] + ci_text[start:].replace('test --jobs 1 --run-jobs 2 "${STAGE1_ARGS[@]}"', 'test --no-run --jobs 1 "${STAGE1_ARGS[@]}"', 1)
             cases.append(("macos-arm64 exact-CAS branch --no-run reintroduced", {**workflows, "ci.yml": broken}))
+            for part in ("stage1", "rest"):
+                runs = f'test --jobs 1 --run-jobs 2 "${{{part.upper()}_ARGS[@]}}"'
+                for branch, pos in (("exact", ci_text.find(runs, start)), ("cold", ci_text.rfind(runs, start))):
+                    broken = ci_text[:pos] + ci_text[pos:].replace(" --run-jobs 2", "", 1)
+                    cases.append((f"macOS {branch}-CAS {part} tests in one process", {**workflows, "ci.yml": broken}))
             broken = ci_text[:start] + ci_text[start:].replace("STAGE1_PID=$!", 'STAGE1_PID=$!\n              wait "$STAGE1_PID"', 1)
             cases.append(("macOS Stage 1 serialized in exact-CAS branch", {**workflows, "ci.yml": broken}))
             broken = ci_text[:start] + ci_text[start:].replace('ws-test-stage1.err" &', 'ws-test-stage1.err"', 1)
@@ -945,7 +974,7 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             if else_pos >= 0:
                 broken = ci_text[:else_pos] + ci_text[else_pos:].replace('ws-test-stage1.err" &\n              STAGE1_PID=$!', 'ws-test-stage1.err" &\n              STAGE1_PID=$!\n              wait "$STAGE1_PID"', 1)
                 cases.append(("macOS cold-CAS stage1 serialized before film/rest", {**workflows, "ci.yml": broken}))
-                broken = ci_text[:else_pos] + ci_text[else_pos:].replace('test --jobs 1 "${REST_ARGS[@]}"', 'test --jobs 2 "${REST_ARGS[@]}"', 1)
+                broken = ci_text[:else_pos] + ci_text[else_pos:].replace('test --jobs 1 --run-jobs 2 "${REST_ARGS[@]}"', 'test --jobs 2 "${REST_ARGS[@]}"', 1)
                 cases.append(("macOS cold-CAS rest --jobs 1 changed", {**workflows, "ci.yml": broken}))
         broken = ci_text[:start] + ci_text[start:].replace("--pkg film", "", 1)
         cases.append((f"{job_name} film removed", {**workflows, "ci.yml": broken}))
@@ -960,7 +989,7 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
     verify_lines = [l for l in ci_text.splitlines() if "scripts/ci-macos-pkgs.py --verify-json" in l and not l.lstrip().startswith("#")]
     linux_marker = "  linux-x86_64:\n"
     if len(verify_lines) == 1 and linux_marker in ci_text:
-        for part in ("stage1", "film", "rest"):
+        for part in ("stage1", "film", "rest", "updater"):
             missing = verify_lines[0].replace(f' "$CI_JSON_DIR/ws_test_{part}.json"', "")
             broken = ci_text.replace(verify_lines[0], missing, 1)
             cases.append((f"macOS {part} JSON unchecked", {**workflows, "ci.yml": broken}))
@@ -1160,6 +1189,7 @@ def main() -> int:
     workflows, script = load(ROOT)
     errors, where = check(workflows, script, ROOT)
     errors += macos_pkgs_self_test_errors(ROOT)
+    errors += warm_smoke_cas_self_test_errors(ROOT)
     errors += linux_pkgs_self_test_errors(ROOT)
     print("Where each moved check runs:")
     report(errors, where)

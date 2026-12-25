@@ -1,4 +1,5 @@
 import "collections"
+import "paint"
 // Regression tests for View::edge_dashed under edge_after (words, clipped children, dynamic toggle, and shot replay).
 
 test "view_host edge_dashed under edge_after: pill with words emits dashed bands after glyphs, not solid border" {
@@ -85,7 +86,7 @@ test "view_host edge_dashed under edge_after: clipped card with child replays da
     platform=0,
   )
 
-  // 1. dashed=true: fill before child, dash bands (kind=11) after child, zero solid border rects.
+  // 1. dashed=true: fill before child, dashes after child, zero solid border rects.
   let c1 = g()
   let mut child_idx = -1
   let mut first_dash = -1
@@ -182,6 +183,15 @@ test "tree_shot_paint and view_paint replay edge_after dash bands in forward ord
     li = li + 1
   }
   debug_assert(leaf_xy.length() > 1, "leaf dashed capsule must emit multiple kind=10 segments")
+  let mut bent = 0
+  for d in paint::frame_dashes(178.0, 42.0, 21.0, 2.0) {
+    if d is paint::Dash::Bent(_) { bent = bent + 1 }
+  }
+  let mut shapes = 0
+  for i in 0..<c_leaf.ninst {
+    if c_leaf.inst[i * inst_size + 5] == 11.0f { shapes = shapes + 1 }
+  }
+  debug_assert(bent > 0 && shapes == bent && leaf_xy.length() + bent == paint::frame_dashes(178.0, 42.0, 21.0, 2.0).length(), "each dash is one piece")
   t_leaf.dispose()
 
   // 2. Build an edge_after dashed capsule (with words) at the exact same position/size.

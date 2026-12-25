@@ -747,3 +747,72 @@ test "nav page layer: gpu reset invalidates layers, re-renders on next frame, se
   t.dispose()
   set_reduced_motion(None)
 }
+
+test "nav page layer: a page's layer lost is let go, its page alone drawn live, and the slide ends" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let t = npl_tree(nav, bar, npl_no_extra)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  debug_assert(t.frame_as_host() && t.frame_as_host(), "the slide began")
+  debug_assert(h.renders.length() == 2 && nav_page_layer_live_count() == 2, "both pages baked")
+  let lost = nav_page_layers[0].layer_id
+  let kept = nav_page_layers[1].layer_id
+  let owed_before = frame_owed_count.v
+  on_outside(hostapi::outside_layer_lost, 999999, 0)
+  debug_assert(nav_page_layer_live_count() == 2 && frame_owed_count.v == owed_before, "another's layer: nothing")
+  // (no more room: the host refuses it as it is asked for again)
+  hostapi::host_ext().layer_render = fn(_, _, _, _, _, _) { false }
+  on_outside(hostapi::outside_layer_lost, lost, 0)
+  debug_assert(nav_page_layer_live_count() == 1 && nav_page_layers[0].layer_id == kept, "the lost one alone is let go")
+  debug_assert(frame_owed_count.v > owed_before && paint_watch_of().is_stale(), "a paint is owed")
+  debug_assert(t.frame_as_host(), "it is painted")
+  let (_, quads, _) = npl_counts(t)
+  debug_assert(quads == 1, "its page is drawn live, the other from its layer: \{quads}")
+  npl_run(t, nav, fn(_) { }) |> ignore
+  debug_assert(nav_page_layer_live_count() == 0, "none live after the slide")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "nav page layer: a layer the host has yet to draw leaves its page live, shown once it is told" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let t = npl_tree(nav, bar, npl_no_extra)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  let ready : Array[Int] = []
+  hostapi::host_ext().layer_ready = fn(id) { ready.contains(id) }
+  nav.push("detail")
+  debug_assert(t.frame_as_host() && t.frame_as_host(), "the slide began")
+  debug_assert(h.renders.length() == 2 && nav_page_layer_live_count() == 2, "both asked for once")
+  let (_, quads, glyphs) = npl_counts(t)
+  debug_assert(quads == 0 && glyphs > 20, "both pages live: \{quads} quads, \{glyphs} glyphs")
+  let live = npl_frame(t, 794.0f)
+  debug_assert(live.pages.length() == 2, "both there: \{live.pages.length()}")
+  // (they slide by their looks alone; a paint meanwhile asks for no layer again)
+  let looks = t.looks_alone()
+  debug_assert(t.frame_as_host() && t.looks_alone() == looks + 1, "looks alone")
+  bar.set("bar 1")
+  debug_assert(t.frame_as_host() && h.renders.length() == 2 && h.destroys.is_empty(), "kept, not asked for again")
+  // (told of another's, nothing; of one, that page alone is shown from it; of both, both)
+  let owed = frame_owed_count.v
+  on_outside(hostapi::outside_layer_ready, 999999, 0)
+  debug_assert(frame_owed_count.v == owed, "another's: nothing")
+  for k in 0..<2 {
+    ready.push(h.renders[k].0)
+    on_outside(hostapi::outside_layer_ready, h.renders[k].0, 0)
+    debug_assert(frame_owed_count.v > owed && paint_watch_of().is_stale(), "a paint is owed")
+    debug_assert(t.frame_as_host(), "it is painted")
+    let (_, quads, _) = npl_counts(t)
+    debug_assert(quads == k + 1 && npl_frame(t, 794.0f).pages.length() == 2, "\{k}: \{quads} quads")
+  }
+  debug_assert(h.renders.length() == 2, "never rendered again")
+  npl_run(t, nav, fn(_) { }) |> ignore
+  npl_paired(h, "told ready")
+  t.dispose()
+  set_reduced_motion(None)
+}

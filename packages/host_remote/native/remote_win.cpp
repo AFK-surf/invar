@@ -2952,5 +2952,7 @@ int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int
   return ivo_gpu3d_pass_run(wid, target_layer_id, phys_w, phys_h, flags, pass_bytes, pass_len);
 }
 void ivr_gpu3d_reset(int wid) { ivo_gpu3d_reset(wid); }
+int ivr_gpu3d_last_error(void) { return ivo_gpu3d_last_error(); }
+void ivr_gpu3d_refused(void) { ivo_gpu3d_refused(); }
 
 }  // extern "C"

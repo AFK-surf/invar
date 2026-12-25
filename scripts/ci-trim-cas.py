@@ -149,6 +149,71 @@ def pack_ci(cas_dir: Path, *, partial: bool) -> bool:
     return ok
 
 
+def lock_subdirs(locks: list) -> dict:
+    """Git revision -> the subdirs the lockfiles take from it."""
+    subdirs: dict[str, set[str]] = {}
+    for lock in locks:
+        for block in Path(lock).read_text(encoding="utf-8").split("[[package]]")[1:]:
+            fields = dict(re.findall(r'^(rev|subdir) = "([^"]*)"', block, re.M))
+            if "rev" in fields:
+                subdirs.setdefault(fields["rev"], set()).add(fields.get("subdir", ""))
+    return subdirs
+
+
+def used_packages(checkout: Path, subdirs: set) -> set | None:
+    """The directories of `packages/` that `subdirs` need, or None when that cannot be told."""
+    used: set[str] = set()
+    pending = list(subdirs)
+    while pending:
+        parts = os.path.normpath(pending.pop()).replace(os.sep, "/").split("/")
+        if len(parts) < 2 or parts[0] != "packages":
+            return None
+        if parts[1] in used:
+            continue
+        root = checkout / "packages" / parts[1]
+        if not (root / "pion.toml").is_file():
+            return None
+        used.add(parts[1])
+        # Whatever a manifest or native source names above its own directory: path dependencies, sources, headers.
+        for path in root.rglob("*"):
+            if path.name != "pion.toml" and path.suffix not in (".c", ".cc", ".cpp", ".h", ".hpp", ".inc", ".m", ".mm", ".S"):
+                continue
+            here = path.parent.relative_to(checkout)
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if path.name == "pion.toml" and re.search(r"\bworkspace\s*=\s*true", text):
+                return None
+            for rel in re.findall(r"""["<'](\.\./[^"'>\n]*)["'>]""", text):
+                target = os.path.normpath(here / rel).replace(os.sep, "/")
+                if target != f"packages/{parts[1]}" and not target.startswith(f"packages/{parts[1]}/"):
+                    pending.append(target)
+    return used
+
+
+def prune_checkouts(cas_dir: Path, locks: list) -> int:
+    """Drop from each full git checkout the packages that no lockfile needs, whole; returns the files removed.
+
+    A dependency pionc cannot check out sparsely brings all of its repository: 9,000 of the 10,400 files of the macOS
+    CAS, which every save packs and every restore unpacks. pionc checks out again what a restored checkout lacks: it
+    looks for the package's pion.toml, so that goes first.
+    """
+    removed = 0
+    subdirs = lock_subdirs(locks)
+    for checkout in sorted((cas_dir / "git" / "checkouts").glob("*")):
+        if checkout.is_symlink() or not checkout.is_dir() or checkout.name not in subdirs:
+            continue
+        used = used_packages(checkout, subdirs[checkout.name])
+        if used is None:
+            continue
+        for package in sorted((checkout / "packages").iterdir()):
+            if package.name in used or package.is_symlink() or not (package / "pion.toml").is_file():
+                continue
+            files = sum(len(names) for _, _, names in os.walk(package))
+            (package / "pion.toml").unlink()
+            shutil.rmtree(package, ignore_errors=True)
+            removed += files
+    return removed
+
+
 def trim() -> bool:
     t0 = time.monotonic()
     cas_raw = os.getenv("PION_CACHE_DIR")
@@ -161,6 +226,12 @@ def trim() -> bool:
     before = index_stats(index_path)
     removed_stage = clean_ephemeral_cas(cas_dir)
     ok = pack_ci(cas_dir, partial=False)
+    pruned = 0
+    if ok and os.getenv("PION_CAS_TRIM_LOCKS"):
+        try:
+            pruned = prune_checkouts(cas_dir, os.environ["PION_CAS_TRIM_LOCKS"].split(","))
+        except OSError as exc:
+            print(f"trim-cas: git checkouts kept as they are: {exc}")
     after_disk, after_dirs = dir_stats(cas_dir)
     after = index_stats(index_path)
     indexed_before = sum(row[1] for row in before.values())
@@ -168,7 +239,7 @@ def trim() -> bool:
     lines = [
         f"trim-cas: on disk {mb(before_disk)} -> {mb(after_disk)}, "
         f"indexed {mb(indexed_before)} -> {mb(indexed_after)}, "
-        f"stage leftovers removed={removed_stage}, {time.monotonic() - t0:.1f}s",
+        f"stage leftovers removed={removed_stage}, files of unused git packages removed={pruned}, {time.monotonic() - t0:.1f}s",
         f"{'kind':<14}{'rows before':>12}{'before':>12}{'rows after':>12}{'after':>12}",
     ]
     for kind in sorted(set(before) | set(after)):

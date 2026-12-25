@@ -1197,6 +1197,7 @@
   const OUTSIDE_PDF = 23; // Async PDF document open settled (id = doc, state = 1 ready / -1 failed).
   const OUTSIDE_LAYER_READ = 26; // Async GPU layer RGBA readback settled (id = reqId, state = byteLength or -1).
   const OUTSIDE_LAYER_LOST = 27; // A layer write accepted before failed after all (id = the layer).
+  const OUTSIDE_LAYER_READY = 31; // A layer H.layerReady said no of may be shown now (id = the layer).
   const OUTSIDE_GPU3D_FAILED = 30; // 3D buffers or textures accepted before failed after all: H.gpu3dTakeFailures.
   const OUTSIDE_MIDI = 25; // MIDI messages queued, inputs plugged in/out or MIDI state changed, id = state, state = inputs seq.
   let outside = null, awaiting = 0, why = '';
@@ -5528,10 +5529,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   function isPendReady(pend) {
     if (!pend || pend.done) return true;
-    if (hasParallelExt()) {
-      return !!gl.getProgramParameter(pend.p, extParallel.COMPLETION_STATUS_KHR);
-    }
-    return fenceReady(pend.fence);
+    // (kept: one compiled and never drawn with is not one compiling, H.gpuWaits)
+    pend.ready = hasParallelExt() ? !!gl.getProgramParameter(pend.p, extParallel.COMPLETION_STATUS_KHR) : fenceReady(pend.fence);
+    return pend.ready;
+  }
+  // The GPU process makes a pipeline at its first draw, so it may be far behind after a frame drawn with programs new to
+  // it (or a layer drawn just before one), and the first question about a program compiled meanwhile waits for all of
+  // that. Such a program is taken once a fence after it is reached (main window, with KHR_parallel_shader_compile; else
+  // a link's own fence is it).
+  let firstUsed = false, firstUseFence = null;
+  function fenceFirstUse() {
+    if (!firstUsed || winActive !== 0) return;
+    firstUsed = false;
+    if (firstUseFence) releaseFence(firstUseFence, false);
+    firstUseFence = hasParallelExt() && hasFenceSync() && canAsyncShaders() ? issueFence() : null;
+  }
+  function canTakePend(pend) {
+    if (!isPendReady(pend)) return false;
+    return !pend || pend.done || winActive !== 0 || fenceReady(firstUseFence);
   }
 
   // Adopt all ready pending programs for the upcoming frame BEFORE the first draw/blit call,
@@ -5541,6 +5556,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let i = 0; i < list.length; i++) {
       const pend = list[i];
       if (!pend || pend.done) continue;
+      if (winActive === 0) firstUsed = true;
       if (pend.idx !== undefined) getProg(pend.idx);
       else if (pend.postMode !== undefined) getPostMode(pend.postMode);
       else if (pend.label === 'rect') ensureProgRect();
@@ -6173,7 +6189,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // null where the context could not make it.
   // The atlas's texture of `pages` pages in `g`, or null where GL could not make it (out of memory, the context lost).
   // Its storage is immutable (texStorage3D): this is the one place the atlas's memory is taken, so the one place GL's
-  // errors are read for it (each read a synchronous GPU round trip on WebGL2: never as glyphs are put, putGlyph).
+  // errors are read for it (each read a synchronous GPU round trip on WebGL2: never as glyphs are put, atlasWrite).
   // While a window has no atlas (atlasMake refused), it is tried again on a timer as well as at the next put
   // (atlasAgain): no put may come, and a popup opened with none would show none of the glyphs the page already has.
   let atlasAgainTimer = 0;
@@ -6215,6 +6231,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!gl) {
       throw new Error('WebGL2 is required to run this application.');
     }
+    watchGl(gl);
     resetPendingState();
     extParallel = gl.getExtension('KHR_parallel_shader_compile');
     prewarmPlan = { items: PREWARM_PLAN, cursor: 0, checked: false, wheelUntil: 0 };
@@ -7402,6 +7419,85 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let y = 0; y < h; y++) out.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
     return { w, h, px: out };
   }
+  // What the drawing has waited for the GPU process (H.gpuWaits), so the journal can say of its worst frame whether it
+  // was held by it. Each of WebGL2's calls that gives an answer waits in Chrome until the GPU process has done all it
+  // was handed before (what the browser answers by itself takes next to nothing, and adds as much): counted and timed on
+  // the context itself, wherever it is made. Not the two polls made so as not to wait: a program's
+  // COMPLETION_STATUS_KHR and a fence's SYNC_STATUS.
+  const GL_ANSWERS = ['getError', 'checkFramebufferStatus', 'getProgramParameter', 'getShaderParameter',
+    'getProgramInfoLog', 'getShaderInfoLog', 'getUniformLocation', 'getAttribLocation', 'getActiveUniform',
+    'getUniformBlockIndex', 'getParameter', 'getExtension', 'readPixels', 'getBufferSubData', 'clientWaitSync', 'finish'];
+  const waits = { calls: 0, ms: 0, open: 0, started: 0 };
+  const waitsTold = new Float64Array(5);
+  const waitsWatched = new WeakSet();
+  function watchCall(o, name, wrap) {
+    const f = o[name];
+    if (typeof f !== 'function') return;
+    try { o[name] = wrap(f); } catch (e) { /* its call left as it is: not counted */ }
+  }
+  const timedCall = (f) => function (...a) {
+    const t = performance.now();
+    try { return f.apply(this, a); } finally {
+      waits.calls++;
+      waits.ms += performance.now() - t;
+    }
+  };
+  function watchGl(g) {
+    if (waitsWatched.has(g)) return;
+    waitsWatched.add(g);
+    for (const name of GL_ANSWERS) {
+      watchCall(g, name, (f) => {
+        const timed = timedCall(f);
+        if (name === 'getProgramParameter') return function (p, k) { return k === 0x91B1 ? f.call(this, p, k) : timed.call(this, p, k); };
+        // (into a pixel buffer: read later, not waited for)
+        if (name === 'readPixels') return function (...a) { return (typeof a[6] === 'number' ? f : timed).apply(this, a); };
+        return timed;
+      });
+    }
+    watchCall(g, 'linkProgram', (f) => function (p) { waits.started++; return f.call(this, p); });
+  }
+  // WebGPU answers nothing as it is asked: only a pipeline made on the spot is counted and timed.
+  function watchDevice(d) {
+    if (!d || waitsWatched.has(d)) return;
+    waitsWatched.add(d);
+    watchCall(d, 'createRenderPipeline', (f) => {
+      const timed = timedCall(f);
+      return function (desc) { waits.started++; return timed.call(this, desc); };
+    });
+    for (const name of ['createRenderPipelineAsync', 'createComputePipelineAsync']) {
+      watchCall(d, name, (f) => function (desc) {
+        const made = f.call(this, desc);
+        waits.started++;
+        waits.open++;
+        const over = () => { waits.open--; };
+        Promise.resolve(made).then(over, over);
+        return made;
+      });
+    }
+  }
+  // (asked whether it is compiled, not waited for, until it is: the two setupGL starts are asked by nothing else)
+  const linking = (p) => {
+    if (!p || p.done || p.prepared || p.ready) return 0;
+    try { return isPendReady(p) ? 0 : 1; } catch (e) { return 0; }
+  };
+  // hostapi's gpu_waits: what draws (1 WebGL2, 2 WebGPU), the calls waited for and their ms so far, the shaders being
+  // compiled now and those started so far; null before either draws.
+  H.gpuWaits = () => {
+    const kind = activeBackendKind === 'webgl2' ? 1 : activeBackendKind === 'webgpu' ? 2 : 0;
+    if (!kind) return null;
+    let open = waits.open;
+    if (kind === 1) {
+      open = linking(pendingFlat) + linking(pendingRect) + linking(pendingAd) + linking(pendingAdPeak) + linking(veil && veil.pending);
+      for (let i = 0; i < pendingProgs.length; i++) open += linking(pendingProgs[i]);
+      for (let i = 0; i < pendingPostProgs.length; i++) open += linking(pendingPostProgs[i]);
+    }
+    waitsTold[0] = kind;
+    waitsTold[1] = waits.calls;
+    waitsTold[2] = waits.ms;
+    waitsTold[3] = open;
+    waitsTold[4] = waits.started;
+    return waitsTold;
+  };
   // What draws each window's context, by its own words: asked once, as the context is made (setupGL).
   const glNames = new WeakMap();
   function askRendererName() {
@@ -9469,6 +9565,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // (layer ids of pictures of a window's frame shown, ui's capture_frame_snapshot: the only layers drawn with the
   // window's adaptive glass and bare words' state, read only, where they are its size and scale)
   const FRAME_SNAP_ID_MIN = 1048576, FRAME_SNAP_ID_MAX = 1572863;
+  const SNAP_ID_MAX = 2097151;  // (snapshot.pion: a subtree's from there on)
   const layers = new Map();
   let layerF32 = new Float32Array(INST * 256);
   const customShaders = new Map();
@@ -9504,6 +9601,346 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
   }
 
+  // A layer is drawn at once where nothing it needs is waited for. Else it is a job (L.job), drawn before a later frame:
+  // it waits for the programs it draws with, and for new storage to be known to have got its memory, which is asked
+  // between frames, once the GPU process has come to it, never as a frame draws (each asking waits for all the GPU
+  // process was handed before). An app that can do without the layer meanwhile asks H.layerReady and is told when it is;
+  // a frame that shows it waits for it as for its own programs (drawCached), the picture before staying up.
+  const LAYER_CHECK_MS = 4, LAYER_REFUSED_MS = 10000, LAYER_AGAIN_MS = 100, LAYER_LOST_MS = 1000;
+  const layerJobs = new Set();  // ids (one let go since: passed over)
+  const layersGone = new Set();  // ids there was no room for after all, the app told, its next frame not here yet
+  let layerChecks = [], layerCheckTimer = 0, layerRefused = Infinity, layerRefusedAt = 0, layerGoneAt = 0, layerDoubtAt = -Infinity;
+  function layerBytes() {
+    let n = 0;
+    for (const L of layers.values()) n += L.w * L.h * (L.isF16 ? 8 : 4);
+    return n;
+  }
+  // The layers are of a context gone.
+  function layersForget() {
+    layers.clear();
+    layerJobs.clear();
+    layersGone.clear();
+    layerChecks = [];
+    layerRefused = Infinity;
+    layerDoubtAt = -Infinity;
+  }
+  function layerFree(L) {
+    glGpu3dDestroyAttachments(L);
+    glLayerDropFlip(L);
+    if (L.fb) gl.deleteFramebuffer(L.fb);
+    if (L.tex) gl.deleteTexture(L.tex);
+    L.tex = L.fb = null;
+  }
+  // An RGBA8 texture and its framebuffer of that size, not known yet to have got its memory (layerChecks), or null.
+  function layerMake(id, w, h) {
+    if (performance.now() - layerRefusedAt >= LAYER_REFUSED_MS) layerRefused = Infinity;
+    const bytes = layerBytes() + w * h * 4;
+    if (bytes >= layerRefused || (gl.isContextLost && gl.isContextLost())) return null;
+    const tex = gl.createTexture(), fb = gl.createFramebuffer();
+    if (!tex || !fb) {
+      if (tex) gl.deleteTexture(tex);
+      if (fb) gl.deleteFramebuffer(fb);
+      return null;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const L = { tex, fb, w, h, isF16: false, topDown: false, job: null, unsure: true, made: performance.now(), asked: false };
+    layerChecks.push({ id, L, bytes, fence: null });
+    return L;
+  }
+  // (a fence of its own, polled by a timer; without one the layer is asked about at once, as one kept is wanted now)
+  function layerCheckSoon() {
+    if (layerCheckTimer || !layerChecks.length) return;
+    const at = layerChecks[layerChecks.length - 1];
+    if (!at.fence) at.fence = issueFence();
+    layerCheckTimer = setTimeout(() => {
+      layerCheckTimer = 0;
+      inWin(0, layerCheckNow);
+    }, LAYER_CHECK_MS);
+  }
+  // (with it the jobs that show it, which would have a hole where it was)
+  function layerGone(id, L, tell) {
+    layerFree(L);
+    layers.delete(id);
+    for (const j of layerJobs) {
+      const J = layers.get(j);
+      if (J?.job?.tids.has(LAYER_TEX + id)) layerGone(j, J, true);
+    }
+    if (!tell) return;
+    layerGoneAt = performance.now();
+    layersGone.add(id);
+    layerLost(id);
+  }
+  // `own`: the layer being asked for, which the app is told of by the 0 it gets back.
+  function layerCheckNow(wait = true, own = 0) {
+    if (stopped || !gl || !layerChecks.length) return;
+    if (gl.isContextLost && gl.isContextLost()) { layerChecks = []; return; }
+    if (wait && !layerChecks.some((c) => c.fence && fenceReady(c.fence))) { layerCheckSoon(); return; }
+    // (all of them: the first question waits for the GPU process to come to the last, and its answer may be any one's)
+    const some = layerChecks;
+    layerChecks = [];
+    // (GL keeps one error for all it does: out of memory may be a picture's, these layers whole. None is kept, one with
+    // nothing in it being worse than none, but it counts as no room for them only when it comes again at once)
+    const oom = glDrainError(gl), now = performance.now(), again = now - layerDoubtAt < LAYER_LOST_MS;
+    for (const c of some) {
+      if (c.fence) releaseFence(c.fence, false);
+      if (layers.get(c.id) !== c.L || !c.L.fb) continue;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, c.L.fb);
+      const whole = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      if (whole && !oom) {
+        c.L.unsure = false;
+        continue;
+      }
+      // No room: none kept under its id, none as large made for a while, and the app told, whose next frame draws
+      // without it. A frame that shows it is not drawn (layersGone).
+      if (!whole || again) {
+        layerRefused = Math.min(layerRefused, c.bytes);
+        layerRefusedAt = now;
+      } else {
+        layerDoubtAt = now;
+      }
+      layerGone(c.id, c.L, c.id !== own);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  // What a job draws from is said by number in its instances: a glyph by where it is in the atlas, a picture, a stream, a
+  // view or a layer by its id. Before anything else is put there, or it is let go, the jobs that show it are drawn,
+  // waiting for what they need. (Before a layer is drawn again in place, the snapshots alone, pictures of a moment: any
+  // other job shows it as it is by then.)
+  function layerJobsBefore(shows) {
+    for (const id of layerJobs) {
+      const job = layers.get(id)?.job;
+      if (job && shows(job, id)) layerNow(id);
+    }
+  }
+  // The one way out of the maps texSourceOf reads: what `id` was in `map` (its texture ids from `base` on), let go of.
+  function texTake(map, base, id) {
+    const it = map.get(id);
+    if (!it) return null;
+    if (layerJobs.size) layerJobsBefore((job) => job.tids.has(base + id));
+    map.delete(id);
+    slotsForget(base + id);
+    return it;
+  }
+  // (what is in the atlas from x, y on, w by h, about to go)
+  function atlasLeaves(x, y, w, h) {
+    layerJobsBefore(({ cells }) => {
+      for (let i = 0; i < cells.length; i += 4) {
+        if (cells[i] < x + w && x < cells[i] + cells[i + 2] && cells[i + 1] < y + h && y < cells[i + 1] + cells[i + 3]) return true;
+      }
+      return false;
+    });
+  }
+  // Layer `id`, if there is one, as whatever draws in it takes it, at w by h (of another size, its texture is let go).
+  function layerOver(id, w, h) {
+    const L = layers.get(id);
+    if (!L || !layerJobs.size) return L;
+    const leaves = L.w !== w || L.h !== h;
+    layerJobsBefore((job, j) => j !== id && job.tids.has(LAYER_TEX + id) && (leaves || (j >= FRAME_SNAP_ID_MIN && j <= SNAP_ID_MAX)));
+    return layers.get(id);
+  }
+  function glLayerRender(id, physW, physH, scale, f64, count) {
+    const now = performance.now(), had = layerOver(id, physW, physH), at = had && had.job ? had.job.at : now;
+    let L = had;
+    layersGone.delete(id);
+    const refused = () => {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return 0;
+    };
+    // (asked about now, and told by the answer, where the caller cannot be told later)
+    const roomNow = () => {
+      if (L.unsure) layerCheckNow(false, id);
+      return layers.get(id) === L;
+    };
+    if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps) {
+      if (L) layerFree(L);
+      layers.delete(id);
+      L = layerMake(id, physW, physH);
+      if (!L) return refused();
+      layers.set(id, L);
+      // (one of another size every frame, a window being pulled: the picture is held for the first of them alone)
+      if (had && now - had.made < LAYER_AGAIN_MS && !roomNow()) return refused();
+    }
+    // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the
+    // window's state has them now, read only; any other layer stateless, a subtree's of the same size too)
+    const whole = adMode >= 0 && id >= FRAME_SNAP_ID_MIN && id <= FRAME_SNAP_ID_MAX &&
+      Math.abs(scale - curScale) < 1e-3 && physW === curW && physH === curH;
+    const job = { f64, count, scale, whole, angle: glassLightAngle, at, pends: null, tids: new Set(), cells: [], going: false };
+    const jobShows = () => {
+      for (let b = 0; b < count * INST; b += INST) {
+        const tid = f64[b + 20] | 0, k = Math.round(f64[b + 5]);
+        if (tid > STREAM_TEX || (tid > 0 && (k === 4 || k === 17))) job.tids.add(tid);
+        if (k === 1 || k === 3 || k === 7 || k === 11) job.cells.push(f64[b + 12], f64[b + 13], f64[b + 14], f64[b + 15]);
+      }
+    };
+    const others = layerJobs.size > 0;
+    if (others) jobShows();
+    if (!layerJobWaits(L, job)) {
+      if (!roomNow()) return refused();
+      layerCheckSoon();
+      layerJobDraw(id, L, job);
+      return 1;
+    }
+    // (the caller's instances are its own again once it returns)
+    job.f64 = Float32Array.from(typeof f64.subarray === 'function' ? f64.subarray(0, count * INST) : f64);
+    if (!others) jobShows();
+    L.job = job;
+    layerJobs.delete(id);
+    layerJobs.add(id);
+    slotsForget(LAYER_TEX + id);
+    slotsInvalidateLayer(LAYER_TEX + id);
+    cvOk = false;
+    layerCheckSoon();
+    return 1;
+  }
+  // Whether a job has to wait: for its programs (started here), its storage, or those of a layer it shows.
+  function layerJobWaits(L, job, seen = new Set()) {
+    seen.add(job);
+    if (winActive !== 0 || winsOpen || coldDraws || !canAsyncShaders() || typeof requestAnimationFrame !== 'function' ||
+        typeof setTimeout !== 'function' || (typeof document !== 'undefined' && document.hidden)) return false;
+    if (performance.now() - job.at >= (hasParallelExt() ? SHADER_WAIT_MAX_MS : SHADER_WAIT_FENCE_MAX_MS)) return false;
+    if (!job.pends) {
+      const kept = f32;
+      try {
+        f32 = job.f64;
+        f32Gen++;
+        job.pends = startNeeded(job.count, job.scale).slice();
+        attachFence(job.pends);
+      } finally {
+        f32 = kept;
+        f32Gen++;
+        startNeededGen = -1;
+        startNeededScale = 0;
+      }
+    }
+    let waits = !!L.unsure;
+    for (const p of job.pends) if (!canTakePend(p)) waits = true;
+    if (layerJobs.size) {
+      for (const tid of job.tids) {
+        const S = tid > LAYER_TEX ? layers.get(tid - LAYER_TEX) : null;
+        if (S && S.job && !seen.has(S.job) && layerJobWaits(S, S.job, seen)) waits = true;
+      }
+    }
+    return waits;
+  }
+  // The jobs that wait no more, drawn; whether any still waits.
+  function layerJobsRun() {
+    let waits = false;
+    // (the programs of them all first: one taken after another's draws would wait for those)
+    for (const id of layerJobs) {
+      const pends = layers.get(id)?.job?.pends;
+      if (pends && !pends.links && pends.every(canTakePend)) adoptPending(pends);
+    }
+    for (const id of layerJobs) {
+      const L = layers.get(id);
+      if (!L || !L.job) layerJobs.delete(id);
+      else if (layerJobWaits(L, L.job)) waits = true;
+      else layerJobDraw(id, L, L.job);
+    }
+    return waits;
+  }
+  // Whether the frame's `n` instances show a layer that `is` holds of.
+  function frameShows(n, is) {
+    for (let i = 0; i < n; i++) {
+      const tid = f32[i * INST + 20] | 0;
+      if (tid > LAYER_TEX && tid < LAYER_DEPTH_TEX && is(tid - LAYER_TEX)) return true;
+    }
+    return false;
+  }
+  // Layer `id` as something else than a frame wants it: drawn now, waited for if it must be.
+  function layerNow(id) {
+    const L = layers.get(id);
+    if (!L || !L.job) return L;
+    inWin(0, () => layerJobDraw(id, L, L.job));
+    return L;
+  }
+  const texSourceNow = (tid) => (tid > LAYER_TEX && tid < LAYER_DEPTH_TEX ? layerNow(tid - LAYER_TEX) : texSourceOf(tid));
+  // (after the layers it shows that wait too, but where they show it in turn)
+  function layerJobDraw(id, L, job) {
+    const { f64, count, scale } = job, physW = L.w, physH = L.h;
+    job.going = true;
+    for (const tid of job.tids) {
+      const S = tid > LAYER_TEX ? layers.get(tid - LAYER_TEX) : null;
+      if (S && S.job && !S.job.going) layerJobDraw(tid - LAYER_TEX, S, S.job);
+    }
+    if (layers.get(id) !== L) return;
+    L.job = null;
+    layerJobs.delete(id);
+    if (L.unsure) {
+      layerCheckNow(false);
+      if (layers.get(id) !== L) return;
+    }
+    if (job.pends && job.pends.links) startFrameBatch(job.pends, false);
+    adoptPending(job.pends);
+    const len = count * INST;
+    if (layerF32.length < len + INST) layerF32 = new Float32Array(len * 2 + INST);
+    if (len > 0) {
+      if (typeof f64.subarray === 'function') layerF32.set(f64.subarray(0, len), 0);
+      else for (let i = 0; i < len; i++) layerF32[i] = f64[i];
+      flipLayerUVs(layerF32, count);
+    }
+    layerF32.fill(0, len, len + INST);
+    f32Gen++;
+
+    const savedF32 = f32;
+    const savedTarget = target;
+    const savedCurW = curW, savedCurH = curH, savedCurScale = curScale;
+    const savedCutOn = cutOn;
+    const savedCut0 = cut[0], savedCut1 = cut[1], savedCut2 = cut[2], savedCut3 = cut[3];
+    const savedDrewMissing = drewMissing;
+    const savedAdMode = adMode;
+    const savedAngle = glassLightAngle;
+    try {
+      f32 = layerF32;
+      target = L.fb;
+      if (job.angle !== savedAngle) {
+        glassLightAngle = job.angle;
+        progGen++;
+      }
+      adMode = job.whole ? 0 : -1;
+      if (job.whole) veilAssign(count, adFrameSerial);
+      uploadedFor = -1;
+      frameUpload(count);
+      drawFrame(count, 0, 0, 0, false, 0, physW, physH, scale, false);
+    } finally {
+      if (coldDraws?.turn?.pend.done && !coldDraws.fence) endColdTurn(coldDraws);
+      glassLightAngle = savedAngle;
+      f32 = savedF32;
+      f32Gen++;
+      startNeededGen = -1;
+      startNeededScale = 0;
+      target = savedTarget;
+      adMode = savedAdMode;
+      uploadedFor = -1;
+      curW = savedCurW;
+      curH = savedCurH;
+      curScale = savedCurScale;
+      cutOn = savedCutOn;
+      cut[0] = savedCut0; cut[1] = savedCut1; cut[2] = savedCut2; cut[3] = savedCut3;
+      drewMissing = savedDrewMissing;
+      progGen++;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    // (what is asked for next, the frame's own programs among it, waits no less for this than for a frame before)
+    fenceFirstUse();
+    L.gamutP3 = surfaceGamutP3 ? 1 : 0;
+    L.topDown = false;
+    glGpu3dDestroyAttachments(L);
+    slotsForget(LAYER_TEX + id);
+    slotsInvalidateLayer(LAYER_TEX + id);
+    cvOk = false;
+    if (L.asked) {
+      L.asked = false;
+      queueMicrotask(() => { if (!stopped && outside) outside(OUTSIDE_LAYER_READY, id, 0); });
+    }
+  }
+
   H.layerSupported = () => (activeBackendKind === 'webgpu' ? (isWgpuActive() ? 1 : 0) : (mainGl() ? 1 : 0));
   H.layerRender = (id, physW, physH, scale, f64, count) => {
     if (expandGroups(f64, count)) { f64 = expanded; count = written; }
@@ -9521,89 +9958,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         for (let i = 0; i < count; i++) {
           if ((f64[i * INST + 20] | 0) >= LAYER_DEPTH_TEX) return 0;
         }
-        let L = layers.get(id);
-        if (!L || L.w !== physW || L.h !== physH || L.isF16 || L.mipmaps) {
-          if (L) {
-            glGpu3dDestroyAttachments(L);
-            glLayerDropFlip(L);
-            if (L.fb) gl.deleteFramebuffer(L.fb);
-            if (L.tex) gl.deleteTexture(L.tex);
-          }
-          const tex = gl.createTexture();
-          gl.bindTexture(gl.TEXTURE_2D, tex);
-          gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, physW, physH);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-          const fb = gl.createFramebuffer();
-          gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-          // (a layer the context could not make: none kept under its id, the caller told it failed)
-          if (!tex || !fb || gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-            if (fb) gl.deleteFramebuffer(fb);
-            if (tex) gl.deleteTexture(tex);
-            layers.delete(id);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-            return 0;
-          }
-          L = { tex, fb, w: physW, h: physH, isF16: false, topDown: false };
-          layers.set(id, L);
-        }
-        const len = count * INST;
-        if (layerF32.length < len + INST) layerF32 = new Float32Array(len * 2 + INST);
-        if (len > 0) {
-          if (typeof f64.subarray === 'function') layerF32.set(f64.subarray(0, len), 0);
-          else for (let i = 0; i < len; i++) layerF32[i] = f64[i];
-          flipLayerUVs(layerF32, count);
-        }
-        layerF32.fill(0, len, len + INST);
-        f32Gen++;
-
-        const savedF32 = f32;
-        const savedTarget = target;
-        const savedCurW = curW, savedCurH = curH, savedCurScale = curScale;
-        const savedCutOn = cutOn;
-        const savedCut0 = cut[0], savedCut1 = cut[1], savedCut2 = cut[2], savedCut3 = cut[3];
-        const savedDrewMissing = drewMissing;
-        const savedAdMode = adMode;
-        try {
-          f32 = layerF32;
-          target = L.fb;
-          // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the
-          // window's state has them now, read only; any other layer stateless, a subtree's of the same size too)
-          const wholeWindow = savedAdMode >= 0 && id >= FRAME_SNAP_ID_MIN && id <= FRAME_SNAP_ID_MAX &&
-            Math.abs(scale - savedCurScale) < 1e-3 &&
-            physW === savedCurW && physH === savedCurH;
-          adMode = wholeWindow ? 0 : -1;
-          if (wholeWindow) veilAssign(count, adFrameSerial);
-          uploadedFor = -1;
-          frameUpload(count);
-          drawFrame(count, 0, 0, 0, false, 0, physW, physH, scale, false);
-        } finally {
-          if (coldDraws?.turn?.pend.done && !coldDraws.fence) endColdTurn(coldDraws);
-          f32 = savedF32;
-          startNeededGen = -1;
-          startNeededScale = 0;
-          target = savedTarget;
-          adMode = savedAdMode;
-          uploadedFor = -1;
-          curW = savedCurW;
-          curH = savedCurH;
-          curScale = savedCurScale;
-          cutOn = savedCutOn;
-          cut[0] = savedCut0; cut[1] = savedCut1; cut[2] = savedCut2; cut[3] = savedCut3;
-          drewMissing = savedDrewMissing;
-          progGen++;
-          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        }
-        L.gamutP3 = surfaceGamutP3 ? 1 : 0;
-        L.topDown = false;
-        glGpu3dDestroyAttachments(L);
-        slotsForget(LAYER_TEX + id);
-        slotsInvalidateLayer(LAYER_TEX + id);
-        cvOk = false;
-        return 1;
+        return glLayerRender(id, physW, physH, scale, f64, count);
       } finally {
         if (angleChanged) {
           glassLightAngle = prevAngle;
@@ -9612,11 +9967,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
     }) || 0;
   };
+  // Whether layer `id` may be shown with nothing waited for; where not, OUTSIDE_LAYER_READY says when (or
+  // OUTSIDE_LAYER_LOST that it never will).
+  H.layerReady = (id) => {
+    if (isWgpuActive()) return 1;
+    const L = layers.get(id);
+    if (L && L.job) L.asked = true;
+    return L && !L.job ? 1 : 0;
+  };
   H.layerDestroy = (id) => {
     inWin(0, () => {
-      const L = layers.get(id);
+      const L = texTake(layers, LAYER_TEX, id);
       if (!L) return;
-      layers.delete(id);
       if (L.gpu3dWgpu && wgpuState && wgpuState.backend && wgpuState.backend.gpu3dDestroyLayer) {
         wgpuState.backend.gpu3dDestroyLayer(L);
       }
@@ -9629,7 +9991,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (L.fb) gl.deleteFramebuffer(L.fb);
         if (L.tex) gl.deleteTexture(L.tex);
       }
-      slotsForget(LAYER_TEX + id);
       slotsInvalidateLayer(LAYER_TEX + id);
       cvOk = false;
       invalidateWgpuSurfaces(true);
@@ -9638,7 +9999,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   H.layerReadRgba = (id, dst) => inWin(0, () => {
     if (activeBackendKind === 'webgpu') return 0;
     if (!gl || (id | 0) <= 0 || !dst || !dst.byteLength) return 0;
-    const L = layers.get(id | 0);
+    const L = layerNow(id | 0);
     if (!L || !L.fb || L.w <= 0 || L.h <= 0) return 0;
     const w = L.w | 0, h = L.h | 0;
     const rowBytes = w * 4;
@@ -9704,7 +10065,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const rowBytes = w * 4;
     const need = rowBytes * h;
     if (src.byteLength < need) return 0;
-    let L = layers.get(id | 0);
+    layerNow(id | 0);
+    let L = layerOver(id | 0, w, h);
     if (L && L.isF16) return 0;
     const same = !!(L && L.tex && L.fb && L.w === w && L.h === h);
     if (!same) {
@@ -10044,7 +10406,7 @@ void main() {
       const tid = texIds[i] | 0;
       if (tid === targetTid || tid >= LAYER_DEPTH_TEX) return 0;
       if (tid >= LAYER_TEX) {
-        const srcL = layers.get(tid - LAYER_TEX);
+        const srcL = layerNow(tid - LAYER_TEX);
         if (!srcL || !srcL.tex) return 0;
       }
     }
@@ -10055,7 +10417,8 @@ void main() {
     if (shaderF16Ok === null) {
       shaderF16Ok = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
     }
-    let L = layers.get(targetLayerId);
+    layerNow(targetLayerId);
+    let L = layerOver(targetLayerId, physW, physH);
     const resized = !L || L.w !== physW || L.h !== physH;
     const f16Oom = !resized && !!L.f16Oom;
     const wantF16 = ((flags & 1) !== 0) && shaderF16Ok && !f16Oom;
@@ -10313,8 +10676,10 @@ void main() {
         if (idx < 0 || idx >= maxRel) return 0;
       }
     }
+    if (layerJobs.size) for (let i = 0; i < nCmds; i++) { texSourceNow(cmds[i * 24 + 3]); texSourceNow(cmds[i * 24 + 4]); }
     if (!ensureMeshProg()) return 0;
-    let L = layers.get(targetLayerId);
+    layerNow(targetLayerId);
+    let L = layerOver(targetLayerId, physW, physH);
     if (L && L.isF16) return 0;
     let fresh = false;
     if (!L || L.w !== physW || L.h !== physH) {
@@ -12119,7 +12484,8 @@ void main() {
     if (!pass) return fail();
 
     const levels = mipmaps ? mipCount(physW, physH) : 1;
-    let L = layers.get(targetLayerId);
+    layerNow(targetLayerId);
+    let L = layerOver(targetLayerId, physW, physH);
     const needNew = !L || !L.tex || !L.fb || L.w !== physW || L.h !== physH || !!L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps || (L.mips || 1) !== levels;
 
     const resolvedDraws = [];
@@ -12238,7 +12604,7 @@ void main() {
           texKind = tx.fmt === 0 ? 0 : tx.fmt === 1 ? 1 : tx.fmt === 2 ? 2 : tx.fmt === 3 ? 3 : 4;
         } else if (te.tid >= LAYER_DEPTH_TEX) {
           const srcLid = te.tid - LAYER_DEPTH_TEX;
-          const srcL = layers.get(srcLid);
+          const srcL = layerNow(srcLid);
           const sg = srcL && srcL.gpu3dGl;
           if (!srcL || !sg || !sg.hasDepth || sg.colorTex !== srcL.tex || sg.w !== srcL.w || sg.h !== srcL.h || sg.isF16 !== !!srcL.isF16 || sg.mips !== (srcL.mips || 1)) {
             if (srcL) glGpu3dDestroyAttachments(srcL);
@@ -12253,7 +12619,7 @@ void main() {
           }
           texKind = 5;
         } else {
-          const src = texSourceOf(te.tid);
+          const src = texSourceNow(te.tid);
           if (!src || !src.tex) return fail();
           texObj = src.tex;
           if (te.tid > LAYER_TEX && te.tid < LAYER_DEPTH_TEX) {
@@ -13528,6 +13894,7 @@ void main() {
 
   function finishPresent() {
     if (renderBackend.isLost()) return false;
+    fenceFirstUse();
     lastPresentAt = typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
     if (!presentedOnce) {
       presentedOnce = true;
@@ -13972,6 +14339,15 @@ void main() {
         }
       }
     }
+    // A frame that shows a layer there was no room for: the app's next will be without.
+    if (layersGone.size && winActive === 0) {
+      if (fromCache && performance.now() - layerGoneAt < LAYER_LOST_MS && frameShows(n, (id) => layersGone.has(id))) {
+        return deferShaderFrame();
+      }
+      if (!fromCache) layersGone.clear();
+    }
+    // The layers that wait no more are drawn before the frame, and it waits where it shows one that does.
+    const layersWait = layerJobs.size > 0 && inWin(0, layerJobsRun) && frameShows(n, (id) => !!layers.get(id)?.job);
     adMode = 1;
     adCurDt = adNextDt();
     adSameAgain = (fromCache || adToldSame) && adStreamsSeen === streamShows;
@@ -13989,6 +14365,10 @@ void main() {
       return false;
     }
     if (cold?.turn && !pendingProgsForFrame.includes(cold.turn.pend)) endColdTurn(cold);
+    if (layersWait) {
+      attachFence(pendingProgsForFrame);
+      return deferShaderFrame();
+    }
     const reportMainBoot = winActive === 0 && !presentedOnce && bootStageCb !== null;
     if (n > 0 && pendingProgsForFrame.length > 0 && !fenceFailed && canAsyncShaders() && !(gl.isContextLost && gl.isContextLost())) {
       const hasRaf = winActive === 0
@@ -14003,7 +14383,7 @@ void main() {
           // A newly attached link can signal on its first poll. A fence
           // already released at the deadline is not evidence of recovery.
           const live = cold && cold.overdue && !p.done && p.fence?.sync;
-          if (isPendReady(p)) {
+          if (canTakePend(p)) {
             readyCount++;
             if (live && !p.fence.failed) cold.overdue = false;
           } else waiting = p;
@@ -15838,7 +16218,20 @@ void main() {
     // (a browser's view of the open web, kind 5: none here. An <iframe> of another site is refused by most of them
     // (X-Frame-Options, CSP frame-ancestors) and tells the app nothing of where it is, its title or its history (another
     // origin's): no view, so the app knows it cannot show one (NativeView::here false) rather than showing a blank frame)
-    if (kind !== 1 && kind !== 2 && kind !== 6 && !(kind === 3 && H.siteFrame)) return 0;
+    if (kind !== 1 && kind !== 2 && kind !== 6 && kind !== 7 && !(kind === 3 && H.siteFrame)) return 0;
+    // (a page with settings, ui's NativeView::page: a line of them, read whole or refused as every host reads them, then
+    // its HTML; a page from here on. `media_needs_tap`: the browser's own rule for a page that sounds by itself, which
+    // its frame can only be given less of, nothing to say here)
+    if (kind === 7) {
+      const nl = arg.indexOf('\n');
+      const line = nl < 0 ? '' : arg.slice(0, nl);
+      let o = null;
+      try { o = /[\u0000-\u001f\u007f]/.test(line) ? null : JSON.parse(line); } catch (e) { o = null; }
+      if (o === null || typeof o !== 'object' || Array.isArray(o) || !Object.keys(o).every((k) => k === 'media_needs_tap') ||
+        ('media_needs_tap' in o && typeof o.media_needs_tap !== 'boolean')) return 0;
+      arg = arg.slice(nl + 1);
+      kind = 2;
+    }
     // (a camera's: the front one or the back one, anything else refused)
     if (kind === 6 && arg !== 'front' && arg !== 'back') return 0;
     // (a site's settings past its start and a line break, ui's NativeView::site: `media_ask` and `bridged` true or
@@ -16080,9 +16473,8 @@ void main() {
     }
   };
   H.viewClose = (id) => {
-    const v = views.get(id);
+    const v = texTake(views, VIEW_TEX, id);
     if (!v) return;
-    views.delete(id);
     dropGrab(v);
     if (v.kind === 1) {
       stopFrames(v);
@@ -16571,12 +16963,15 @@ void main() {
     return typeof v === 'number' && v > 0 ? v : 4096;
   }
   function glDrainError(g) {
-    if (!g || typeof g.getError !== 'function') return;
+    if (!g || typeof g.getError !== 'function') return false;
     const noErr = typeof g.NO_ERROR === 'number' ? g.NO_ERROR : 0;
+    let oom = false;
     for (let i = 0; i < 8; i++) {
       const e = g.getError();
       if (typeof e !== 'number' || e === noErr) break;
+      if (e === 0x0505) oom = true;
     }
+    return oom;
   }
   function glHasError(g) {
     if (!g || typeof g.getError !== 'function') return false;
@@ -16948,7 +17343,7 @@ void main() {
     return ok ? 1 : 0;
   };
   H.imageFree = (id) => {
-    const im = images.get(id);
+    const im = texTake(images, 0, id);
     if (im) {
       if (im.wgpuTex) {
         destroyWgpuTex(im.wgpuTex);
@@ -16964,10 +17359,8 @@ void main() {
         if (g) g.deleteTexture(im.tex);
       }
     }
-    images.delete(id);
     // (what was told of it forgotten with it: a page that shows and lets go of pictures without end keeps no key each)
     told.delete(OUTSIDE_IMAGE + ':' + id);
-    slotsForget(id);
   };
 
   // ---- PDFs (hostapi pdf_*, pluggable via H.pdfProvider) ----
@@ -17649,7 +18042,7 @@ void main() {
     uploadStream(s);
   };
   H.streamClose = (id) => {
-    const s = streams.get(id);
+    const s = texTake(streams, STREAM_TEX, id);
     if (!s) return;
     stopDecoder(s);
     s.closed = true;
@@ -17664,9 +18057,7 @@ void main() {
       const g = mainGl();
       if (g) g.deleteTexture(s.tex);
     }
-    streams.delete(id);
     streamShows++;
-    slotsForget(STREAM_TEX + id);
   };
 
   // ---- text ----
@@ -19636,8 +20027,10 @@ void main() {
   // (false where it did not reach `tex`: its context lost, no texture, or the upload threw. No getError after it: on
   // WebGL2 that is a synchronous round trip to the GPU process, CommandBufferHelper::Finish, and a put into the
   // immutable texStorage3D pages allocates nothing, so out of memory is read only where they are made, atlasMake)
-  const putGlyph = (g, tex, x, y, src, premul) => {
+  // (the one way in: a glyph's picture, or a cover of the app's)
+  const atlasWrite = (g, tex, x, y, w, h, src, premul) => {
     if (!tex || g.isContextLost() === true) return false;
+    if (layerJobs.size) atlasLeaves(x, y, w, h);
     const page = Math.floor(y / ATLAS);
     g.bindTexture(g.TEXTURE_2D_ARRAY, tex);
     // Monochrome text glyphs are rasterized in pure black (#000) and sampled only by alpha, so premultiply is a no-op.
@@ -19652,8 +20045,7 @@ void main() {
     if (premul) g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     let ok = true;
     try {
-      g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * ATLAS, page, held.pw, held.ph, 1, g.RGBA, g.UNSIGNED_BYTE,
-        src);
+      g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * ATLAS, page, w, h, 1, g.RGBA, g.UNSIGNED_BYTE, src);
     } catch (e) {
       ok = false;
     } finally {
@@ -19742,12 +20134,12 @@ void main() {
     }
     // (every window put in, one refused or not: the rest hold it as the main one does, and all are put again)
     const premul = !!held.color;
-    let ok = putGlyph(gl, atlasTex, x, y, held.img, premul);
+    let ok = atlasWrite(gl, atlasTex, x, y, held.pw, held.ph, held.img, premul);
     if (winsOpen) {
       for (let i = 0; i < MB_WINS; i++) {
         const s = wins[i];
         if (i !== winActive && s && !s.closed && s.gl) {
-          if (!putGlyph(s.gl, s.atlasTex, x, y, held.img, premul)) ok = false;
+          if (!atlasWrite(s.gl, s.atlasTex, x, y, held.pw, held.ph, held.img, premul)) ok = false;
         }
       }
     }
@@ -19790,7 +20182,7 @@ void main() {
   // Cover made by the app (a halo: `w` by `h`, a byte a pixel) put in the atlas at x, y (y: its page, ATLAS down for
   // each, and where on it), as a glyph's mask is (each pixel's colour its cover), in every open window's texture of it.
   // False, nothing put, where it is outside the pages the atlas has or `px` is short; false too where it did not reach
-  // every window's texture (a context lost, no texture, or the upload threw: no getError, as for a glyph's, putGlyph),
+  // every window's texture (a context lost, no texture, or the upload threw: no getError, as for a glyph's, atlasWrite),
   // the app asking again as where there was no room (halo.pion), as apple_text.m and
   // linux_text.c refuse one their queue had no memory for.
   let atlasPutBuf = null;
@@ -19824,21 +20216,11 @@ void main() {
       return true;
     }
     atlasAgain();
-    const put = (g, tex) => {
-      if (!tex || g.isContextLost() === true) return false;
-      g.bindTexture(g.TEXTURE_2D_ARRAY, tex);
-      try {
-        g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * ATLAS, page, w, h, 1, g.RGBA, g.UNSIGNED_BYTE, rgba);
-      } catch (e) {
-        return false;
-      }
-      return true;
-    };
-    let ok = put(gl, atlasTex);
+    let ok = atlasWrite(gl, atlasTex, x, y, w, h, rgba, false);
     if (winsOpen) {
       for (let i = 0; i < MB_WINS; i++) {
         const s = wins[i];
-        if (i !== winActive && s && !s.closed && s.gl && !put(s.gl, s.atlasTex)) ok = false;
+        if (i !== winActive && s && !s.closed && s.gl && !atlasWrite(s.gl, s.atlasTex, x, y, w, h, rgba, false)) ok = false;
       }
     }
     if (!ok) return false;
@@ -19879,6 +20261,7 @@ void main() {
       while (atlasUsed.length < n) atlasUsed.push([0, 0]);
       return true;
     }
+    if (n < atlasPagesN && layerJobs.size) atlasLeaves(0, n * ATLAS, ATLAS, (atlasPagesN - n) * ATLAS);
     const keep = Math.min(n, atlasPagesN);
     const made = [];
     let ok = true;
@@ -20438,7 +20821,73 @@ void main() {
     nonModKeysByWin.set(wid, physNonModKeys);
     const heldKeys = new Map();
     const modifierKey = (e) => { if (modifiers.has(e.key)) tellModifiers(modsOf(e), true); };
+    // The keys as the keyboard has them, told a key catcher that asks for them (H.setKeyPhysical, hostapi's
+    // set_key_physical: its flags 1 down, 2 a repeat, 4 composing, 8 all let go of, 16 made up) before anything is made
+    // of them; and those told down.
+    const physTold = new Map();
+    const physTell = (flags, k) => keyPhysical?.(flags, k.location, k.keyCode, k.mods, k.code, k.key);
+    const physOf = (e) => ({
+      location: e.location | 0, keyCode: e.keyCode | 0, code: e.code || '', key: e.key || 'Unidentified',
+      mods: modsOf(e) | (e.getModifierState?.('CapsLock') ? 16 : 0) | (e.getModifierState?.('NumLock') ? 32 : 0),
+    });
+    const physComposing = (e) => (e.isComposing || e.keyCode === 229 ? 4 : 0);
+    // AltGr on Windows comes as a left Ctrl of the system's own, then the right Alt: a left Ctrl there waits for the key after
+    // it, or a moment, and is dropped where that is AltGr.
+    let physCtrl = null;
+    const physCtrlDue = () => {
+      if (!physCtrl) return;
+      const { k, flags, timer } = physCtrl;
+      physCtrl = null;
+      win.clearTimeout(timer);
+      if (!catchingPhysical || !imeActive) return;
+      physTold.set(k.code, k);
+      physTell(flags, k);
+    };
+    const physDown = (e) => {
+      if (!catchingPhysical || !imeActive || !isImeEl(e.target)) return;
+      const k = physOf(e), flags = 1 | (e.repeat ? 2 : 0) | physComposing(e);
+      if (physCtrl) {
+        if (k.code === 'ControlLeft') return;
+        if (k.code === 'AltRight' && (k.key === 'AltGraph' || e.getModifierState?.('AltGraph'))) {
+          win.clearTimeout(physCtrl.timer);
+          physCtrl = null;
+        } else physCtrlDue();
+      }
+      if (k.code === 'ControlLeft' && !physTold.has(k.code) && /win/i.test(navigator.userAgentData?.platform || navigator.platform || '')) {
+        if (e.getModifierState?.('AltGraph')) return;
+        physCtrl = { k, flags, timer: win.setTimeout(() => inWin(wid, physCtrlDue), 50) };
+        return;
+      }
+      physTold.set(k.code || k.key, k);
+      physTell(flags, k);
+    };
+    const physUp = (e) => {
+      physCtrlDue();
+      const k = physOf(e);
+      if (!physTold.delete(k.code || k.key)) {
+        // (PrintScreen: a browser on Windows tells of its release alone)
+        if (k.code !== 'PrintScreen' || !catchingPhysical || !imeActive || !isImeEl(e.target)) return;
+        physTell(1, k);
+      }
+      // A Mac's browsers tell of no key let go of while ⌘ is held, and nothing says which still are: with ⌘ all are.
+      if (e.key === 'Meta' && keysCmd() === 8) {
+        for (const [at, held] of [...physTold].reverse()) {
+          if (nonModExcludedCodes.has(held.code) || nonModExcludedKeys.has(held.key)) continue;
+          physTold.delete(at);
+          physTell(16, { ...held, mods: k.mods });
+        }
+      }
+      physTell(physComposing(e), k);
+    };
+    const physAllUp = () => {
+      if (physCtrl) win.clearTimeout(physCtrl.timer);
+      physCtrl = null;
+      if (!physTold.size) return;
+      physTold.clear();
+      physTell(8, { location: 0, keyCode: 0, mods: 0, code: '', key: '' });
+    };
     onInput(win, 'keydown', (e) => {
+      physDown(e);
       if ((e.key === 'Meta' || e.key === 'OS') && keysCmd() === 8) {
         // On macOS browsers, pressing Meta suppresses keyup even for keys pressed before Meta went down.
         for (const entry of physNonModKeys.values()) entry.meta = true;
@@ -20452,7 +20901,7 @@ void main() {
       }
       modifierKey(e);
     }, true);
-    onInput(win, 'keyup', modifierKey, true);
+    onInput(win, 'keyup', (e) => { physUp(e); modifierKey(e); }, true);
     const tellSpace = (held) => outside?.(OUTSIDE_SPACE, 0, held ? 1 : 0);
     // Physical key (e.code || e.key) -> { code, meta } dispatched to cb.key on keydown.
     // Paired so keyup never leaks IME composition, DOM inputs, or browser shortcuts, and always matches keydown's code.
@@ -20481,6 +20930,7 @@ void main() {
     };
     const resetKeys = () => {
       physNonModKeys.clear();
+      physAllUp();
       tellSpace(false);
       if (heldKeys.size) {
         const pending = [...heldKeys.values()];
@@ -21459,7 +21909,7 @@ void main() {
     setupGL();
     glassLost();
     glGpu3dResetStateOnly();
-    layers.clear();
+    layersForget();
     glFlipLayers.clear();
     for (const sh of customShaders.values()) sh.prog = null;
     shaderVao = null;
@@ -22579,6 +23029,7 @@ void main() {
             return;
           }
           token.device = device;
+          watchDevice(device);
           if (device.limits && !wgpuCheckLimits(device.limits)) {
             token.settle({ ok: false, reason: 'wgpu-device-limits-insufficient' });
             return;
@@ -23043,7 +23494,7 @@ void main() {
     if (wasRuntimeActive) {
       glassLost();
       glGpu3dResetStateOnly();
-      layers.clear();
+      layersForget();
       glFlipLayers.clear();
       for (const sh of customShaders.values()) { sh.prog = null; sh.wgpu = null; }
       shaderVao = null;
@@ -24250,8 +24701,10 @@ void main() {
   // A key catcher's focus (keyCatch: the textarea's keys, above); the soft keyboard's height (keyboardOver); the
   // clipboard read and written where the page may (navigator.clipboard: a picture of another kind made a PNG through a
   // canvas; refused or absent, read as empty); the screen kept on (a wake lock); no haptics.
-  let catching = false;
-  H.keyCatch = (on) => { catching = !!on; };
+  let catching = false, catchingPhysical = false, keyPhysical = null;
+  // (`mode`: hostapi's key_catch_mode, its 4 the keys as the keyboard has them too)
+  H.keyCatch = (mode) => { catching = (mode & ~4) !== 0; catchingPhysical = (mode & 4) !== 0; };
+  H.setKeyPhysical = (f) => { keyPhysical = f; };
   // How far the soft keyboard reaches over the canvas's foot, in points. A phone's browser puts it over the page and
   // leaves the page's size alone (Safari always, Chrome since 108): only the visual viewport ends above it. None while
   // the page is pinched in (less of it shown, with no keyboard), nor for less than a point (a browser zoomed to a

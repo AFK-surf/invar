@@ -415,6 +415,8 @@ pub struct Tree {
   mut cause_at : Double
   // keep sibling reactive effects within the same flush sharing one cause_at
   mut flush_cause_at : Double
+  // (the host's now as something read in this flush took it before its first cause: that cause's too, Tree::change_now)
+  mut flush_read_at : Double
   mut measuring_tabular : Option[Bool]
   mut measuring_face : Int
   mut measuring_trim : Bool
@@ -742,6 +744,8 @@ pub struct Tree {
   mut composed : Array[NodeId]
   mut scrolled_now : Bool
   scrolled_ats : Array[NodeId]
+  /// Those that moved what they hold by their offset alone (Tree::take_offset_moved).
+  offset_ats : Array[NodeId]
   mut drawn_revs : Int
   priv mut places_rev : Int
   priv mut sel_rev : Int
@@ -802,6 +806,8 @@ pub struct Tree {
   // Tree::said_rev_at and the others)
   priv said_revs_buf : Array[Int64]
   mut removed : Array[NodeId]
+  /// The nodes held again since the host last asked (View::take_in; Tree::take_held_again).
+  mut held_again : Array[NodeId]
   mut pending : Array[NodeId]
   // (whether something takes what it changed and let go of (take_changed, take_removed): only then are `pending` and
   // `removed` kept, for nothing else empties them. A tree no host takes from (a picture's, a bench's, a headless
@@ -937,6 +943,8 @@ pub struct Tree {
   priv props_answered_at : Array[Int]
   priv props_answered_time : Array[Double]
   priv props_answered_gen : Array[Int]
+  // (each leaving gone at once outside a transition, where kept: leave_cut.pion)
+  priv mut leaves_cut : Option[Array[LeaveCut]]
   priv mut boxes_kept : Bool
   priv boxes_changed : Array[BoxChange]
   priv mut boxes_prev_taken : Bool
@@ -1254,6 +1262,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     time: time,
     cause_at: -1.0,
     flush_cause_at: -1.0,
+    flush_read_at: -1.0,
     by_host: TreeSaid::{
       ..TreeSaid::none(),
       measure,
@@ -1528,6 +1537,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     composed: [],
     scrolled_now: false,
     scrolled_ats: [],
+    offset_ats: [],
     drawn_revs: 1,
     places_rev: 0,
     sel_rev: 0,
@@ -1562,6 +1572,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     said_tracking: false,
     said_revs_buf: [],
     removed: [],
+    held_again: [],
     pending: [],
     takes_changes: takes_changes,
     drawn_due: false,
@@ -1667,6 +1678,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     props_answered_at: [],
     props_answered_time: [],
     props_answered_gen: [],
+    leaves_cut: Option::None,
     boxes_kept: false,
     boxes_changed: [],
     boxes_prev_taken: false,
@@ -2397,8 +2409,9 @@ fn Tree::resident_slow_read(self : Tree) -> Bool {
 /// Whether node `at` is attached (or lifted), awake (not inside a covered/deep sleep scope), not laid out nowhere, and
 /// intersects the window and its ancestors' clip bounds at the moment's layout/offsets. When `allow_self_alpha_zero` is
 /// true, `at`'s own zero opacity does not hide it (a `View::cycle` fade-from-0 starts at alpha 0 at `t == 0`), while
-/// any zero-alpha ancestor still hides it.
-fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layout_bounds~ : Bool = true) -> Bool {
+/// any zero-alpha ancestor still hides it. `pad`: how far past its box (points, at its own scale) it is still taken to
+/// draw.
+fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layout_bounds~ : Bool = true, pad~ : Double = 32.0) -> Bool {
   let chain = []
   let mut i = at
   let mut top = -1
@@ -2523,7 +2536,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layo
   let n = self.nodes[at]
   if layout_bounds && n.placed() && (n.lw > 0.0 || n.lh > 0.0) {
     // Generous pad keeps scaled/shadowed/overhanging marks animating right up to the clip edge.
-    let pad = 32.0 * s
+    let pad = pad * s
     let nx0 = x - pad
     let ny0 = y - pad
     let nx1 = x + n.lw * s + pad
@@ -4852,6 +4865,8 @@ fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
     self.cause_at
   } else if already_in_flush {
     self.flush_cause_at
+  } else if self.flush_read_at >= 0.0 {
+    self.read_moment()
   } else {
     match self.time {
       Some(now) => now()
@@ -15093,6 +15108,9 @@ fn Tree::box_taken_out(self : Tree, h : Int, b : flex::Node) -> Bool {
 ///|
 /// Node `v` let go and taken out of what it holds.
 fn View::drop(self : View, v : View) -> Unit {
+  if self.tree.leaves_cut is Some(_) {
+    self.tree.leaves_cut_with(v)
+  }
   // (one of an id in it, in a change: kept till the change is committed whole, flying from there or let go of then)
   if self.tree.departs(self, v) {
     return
@@ -15716,6 +15734,9 @@ fn View::take_in(self : View, v : View) -> Unit {
   self.tree.layout_marked_at(v.at)
   self.tree.place_marked_at(v.at)
   self.tree.touched(v.at, kids=true, state=true)
+  if self.tree.takes_changes {
+    self.tree.held_again.push(v.id())
+  }
   self.tree.said_marked(self.at, holds=true)
   self.tree.modals_told(within=v.at)
   // (what in it was owed its picking asked again, held again where it is asked for: Tree::runs_pickers_again)
@@ -15735,7 +15756,14 @@ fn View::take_in(self : View, v : View) -> Unit {
 /// `at_once`, or where it is said to go over a time (`leave`: its coming and going its own; but under a page's list, where
 /// what goes and comes goes as a key does, `leave` or not: pick_leave.pion's head); along a
 /// row the same across where `along_row` is said (Tree::along_row_at; with `at_once`, or where no row lays it out, a
-/// fault). `contents`: make the branch in a node of no box (View::contents) instead of a box of its own, so what it
+/// fault). Where only a cause moves things (View::transitions_only: an app's root, by default), `leave` plays only for a
+/// change told in `transition`; any other lets it go at once (a Tester keeps which: ui's Tester::leaves_cut):
+/// ```
+/// close.on_press(fn() {
+///   view::transition(fn() { open.set(false) })
+/// })
+/// ```
+/// `contents`: make the branch in a node of no box (View::contents) instead of a box of its own, so what it
 /// makes is laid out by the box holding this show; comes and goes at once (any way in or out is a fault).
 
 // optional lives_with? forwarding to show_scoped
@@ -15822,6 +15850,10 @@ pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? 
           slot.pop_leaves(v, leave)
           gone.v = Option::None
           return
+        }
+        // (held by its list's way in place of its own time: asked of that time here, View::goes given none)
+        if held && slot.tree.leaves_cut is Some(_) {
+          slot.tree.leave_cut(v, leave)
         }
         // (gone at once, no way closed: View::goes marks it outside a transition where only one moves it, not where an
         // answer told it)
@@ -16016,6 +16048,8 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
       Option::None => ()
     }
     match (had.v, leave_of) {
+      (Some((was, v)), Some(of)) if slot.tree.leaves_cut is Some(_) && !keeps && was != k && !at_once && v.alive() && !slot.tree.transition_gate(v.at) =>
+      slot.tree.leave_cut(v, of(was, k))
       (Some((was, v)), Some(of)) if !keeps && was != k && !at_once && v.alive() && slot.tree.transition_gate(v.at) => {
         let ms = if signals::untracked(slot.tree.by_host.motion_reduced) { 0.0 } else { of(was, k) }
         if ms > 0.0 {
@@ -16905,6 +16939,39 @@ fn Tree::cause_now(self : Tree) -> Double {
   } else {
     self.logic
   }
+}
+
+///|
+/// The moment of the change being told, for what works out its data before the change is committed (a list's keys): its
+/// cause's, else the one what it sets going will start at (Tree::at_cause): this flush's, else the host's now, which
+/// is this flush's from then on. What is due by then is still at_cause's to do, once. In what a committed change does,
+/// the same as `cause_now`.
+fn Tree::change_now(self : Tree) -> Double {
+  if self.cause_at >= 0.0 {
+    self.cause_at
+  } else if self.flush_cause_at >= 0.0 {
+    self.flush_cause_at
+  } else if self.flush_read_at >= 0.0 {
+    self.read_moment()
+  } else {
+    match self.time {
+      Some(now) => {
+        self.flush_read_at = signals::untracked(now)
+        // (read before the flush's end is waited for: outside any, that is told at once)
+        let at = self.read_moment()
+        signals::after_flush(fn() { self.flush_read_at = -1.0 })
+        at
+      }
+      Option::None => self.logic
+    }
+  }
+}
+
+///|
+/// The host's now as this flush first read it, or where the logic stands if an event or an advance in the same batch
+/// has brought it further since: no change is of a moment before one already done.
+fn Tree::read_moment(self : Tree) -> Double {
+  if self.logic > self.flush_read_at { self.logic } else { self.flush_read_at }
 }
 
 ///|
@@ -17834,6 +17901,14 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool,
   // gone at once, no way closed, nothing left fading or holding an unmount timer)
   let quiet = !self.tree.transition_gate(v.at)
   if self.tree.nowhere_at(self.at) || quiet || signals::untracked(self.tree.by_host.motion_reduced) {
+    if self.tree.leaves_cut is Some(_) {
+      // (`go_way`'s time too, where it would have closed its way over it)
+      let way = match spec {
+        Some((over, _)) if !at_once && self.tree.makes_way(v.at) => over
+        _ => 0.0
+      }
+      self.tree.leave_cut(v, dmax(ms, way))
+    }
     self.leave(v, 0.0)
     return false
   }
@@ -22246,6 +22321,30 @@ pub fn Tree::take_removed(self : Tree) -> Array[NodeId] {
 }
 
 ///|
+/// The nodes held again since this was last asked, having been held by nothing (View::park: a page put by and taken back,
+/// a list's block made another row's), each with all it holds: what the host keeps of where each was last drawn is of
+/// before. Taken: asked again, only those since.
+pub fn Tree::take_held_again(self : Tree) -> Array[NodeId] {
+  if self.held_again.is_empty() {
+    return []
+  }
+  let out = self.held_again
+  self.held_again = []
+  let mut i = 0
+  while i < out.length() {
+    let at = out[i].at
+    if at < self.nodes.length() && self.nodes[at].is_live() && self.nodes[at].gen() == out[i].gen {
+      for k in 0..<self.kid_count(at) {
+        let kid = self.kid_at(at, k)
+        out.push(NodeId::{ at: kid, gen: self.nodes[kid].gen() })
+      }
+    }
+    i = i + 1
+  }
+  out
+}
+
+///|
 /// What the last frame composed again: the nodes placed or faded otherwise (what they hold left as it was).
 pub fn Tree::composed(self : Tree) -> Array[NodeId] {
   self.composed
@@ -22275,6 +22374,27 @@ pub fn Tree::take_scrolled_nodes(self : Tree) -> Array[NodeId] {
 pub fn Tree::take_scrolled_nodes_for_paint(self : Tree) -> Array[NodeId] {
   if self.scrolled_ats.is_empty() { return empty_node_ids }
   self.take_scrolled_nodes()
+}
+
+///|
+/// The nodes that scroll that were moved by their offset alone since this was last asked (Tree::offset_told), which
+/// Tree::take_scrolled_nodes says nothing of. Not those going on by the clock: Tree::offset_goes.
+pub fn Tree::take_offset_moved(self : Tree) -> Array[NodeId] {
+  if self.offset_ats.is_empty() { return empty_node_ids }
+  let out = self.offset_ats.copy()
+  self.offset_ats.clear()
+  out
+}
+
+///|
+/// Whether node `id`, which scrolls what it holds by its offset alone, draws that elsewhere at `to` than at `from` as
+/// the clock has it.
+pub fn Tree::offset_goes(self : Tree, id : NodeId, from : Double, to : Double) -> Bool {
+  guard self.alive_id(id) && self.nodes[id.at].scroll_held() >= 0 else { return false }
+  match self.nodes[self.nodes[id.at].scroll_held()].interact.motion.scroll_off {
+    Some(o) => o.at(from) != o.at(to)
+    Option::None => false
+  }
 }
 
 ///|
@@ -25642,6 +25762,9 @@ fn Tree::offset_told(self : Tree, at : Int) -> Unit {
   let id = NodeId::{ at: at, gen: self.nodes[at].gen() }
   // (what a point hits moved under it, nothing laid out or placed to say so: what a still pointer is over worked out
   // again, at the change's moment in one (Tree::hits_bump), else at the logic's (Scroll::put between events))
+  if !self.offset_ats.contains(id) {
+    self.offset_ats.push(id)
+  }
   self.hits_bump(covers=false)
   self.scroll_covers_hits = self.scroll_covers_hits + 1
   if !self.handing && !self.laying && !self.ticking && !self.bound_by_clock && !self.hand_owed {

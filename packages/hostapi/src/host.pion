@@ -42,6 +42,7 @@ pub fn NativeHandle::as_ptr(self : NativeHandle) -> Ptr {
 pub struct Host {
   pub mut set_window_zoom : (Double) -> Unit
   pub mut set_window_key : ((Int, Int, Int) -> Int) -> Unit
+  pub mut set_key_physical : ((Int, Int, Int, Int, Int, Int, Int, String) -> Unit) -> Unit
   pub mut set_pinch : ((Int, Int, Double, Double, Double, Int) -> Bool) -> Unit
   pub mut wheel_kept : (Bool) -> Unit
   pub mut menu_kept : (Bool) -> Unit
@@ -197,6 +198,7 @@ pub struct Host {
   pub mut thread_cpu_ms : () -> Double
   pub mut thread_rusage : (FixedArray[Double]) -> Bool
   pub mut thread_run_delay_ms : () -> Double
+  pub mut gpu_waits : (FixedArray[Double]) -> Bool
   pub mut display_hz : () -> Double
   pub mut env : (String) -> String
   pub mut set_app_state : ((Int) -> Unit) -> Unit
@@ -491,6 +493,7 @@ pub fn Host::noop() -> Host {
   Host::{
     set_window_zoom: local_unit_double,
     set_window_key: fn(_) { () },
+    set_key_physical: fn(_) { () },
     set_pinch: fn(_) { () },
     wheel_kept: local_unit_bool,
     menu_kept: local_unit_bool,
@@ -642,6 +645,7 @@ pub fn Host::noop() -> Host {
     cpu_ms: local_neg_double,
     thread_cpu_ms: local_neg_double,
     thread_rusage: fn(_) { false },
+    gpu_waits: fn(_) { false },
     thread_run_delay_ms: local_neg_double,
     display_hz: local_zero_double,
     env: local_empty_string,
@@ -1578,6 +1582,34 @@ pub fn set_window_zoom(zoom : Double) -> Unit {
 pub fn set_window_key(f : (Int, Int, Int) -> Int) -> Unit {
   (current.v.set_window_key)(f)
 }
+
+///|
+/// The keys as the keyboard has them, told only while key_catch_mode has key_catch_physical: `(wid, flags, scan, native,
+/// mods, plain, ch, names)`. `flags`: key_physical_* with the host's kind (key_physical_mac ...) over the low byte.
+/// `scan`: the keyboard's own code of the key (macOS its virtual key code, which is the key's place; Windows the scan
+/// code, 0xE000 with an extended one's; Linux and Android evdev's; iOS the HID usage), -1 none. `native`: the
+/// system's own virtual code, 0 none. `mods`: Shift 1, Ctrl 2, Alt 4, ⌘ or Win 8, Caps Lock on 16, Num Lock on 32.
+/// `plain`: the character the key types in the layout in use with nothing held, 0 none. `ch`: what it types now, 0
+/// none, -1 a dead key, -2 AltGr itself. `names`: the browser's `code` and `key` on two lines (`scan` then its
+/// `location`), "" elsewhere.
+pub fn set_key_physical(f : (Int, Int, Int, Int, Int, Int, Int, String) -> Unit) -> Unit {
+  (current.v.set_key_physical)(f)
+}
+
+///|
+pub let key_physical_down : Int = 1
+pub let key_physical_repeat : Int = 2
+pub let key_physical_composing : Int = 4
+/// Every key held is let go of (the window lost the keyboard).
+pub let key_physical_all_up : Int = 8
+/// A release nobody was told of, made up by the host.
+pub let key_physical_made_up : Int = 16
+pub let key_physical_mac : Int = 0x100
+pub let key_physical_windows : Int = 0x200
+pub let key_physical_linux : Int = 0x300
+pub let key_physical_ios : Int = 0x400
+pub let key_physical_android : Int = 0x500
+pub let key_physical_web : Int = 0x600
 
 ///|
 /// A staged pinch gesture at `(wx, wy)` in the window (`phase`: 1 Began, 2 Changed, 3 Ended, 4 Cancelled;
@@ -2950,6 +2982,17 @@ pub fn thread_run_delay_ms() -> Double {
 }
 
 ///|
+/// What the page's drawing has waited for its GPU process so far, into `out` (5 slots, each said): `out[0]` what draws
+/// it now (1 WebGL2, 2 WebGPU); `out[1]` and `out[2]` the calls made of it that answer only once the GPU process has
+/// come to them, and the ms they took (WebGL2: its queries, `getError`, `checkFramebufferStatus`, a link's status and
+/// the like; WebGPU: a pipeline made on the spot); `out[3]` the shaders being compiled now; `out[4]` the shaders whose
+/// compiling was started. Returns false where the host does not say (every native one; `out` left as it was): used by
+/// the journal to tell a frame held by the GPU process from one doing its own work.
+pub fn gpu_waits(out : FixedArray[Double]) -> Bool {
+  (current.v.gpu_waits)(out)
+}
+
+///|
 /// The display's refresh rate in Hz (0.0: unknown or fake host).
 pub fn display_hz() -> Double {
   (current.v.display_hz)()
@@ -3573,7 +3616,9 @@ pub fn view_tell(id : Int, what : Int, text : String) -> Unit {
 ///|
 /// A native view of `kind`: 1 a video (and audio) player, its bytes read through the app (`view_read_next`), `arg`
 /// its MIME type ("video/mp4"); 2 a web page of `arg`'s HTML, its scripts on, nothing of the device's files or the
-/// app's reachable, its links not followed (said as a site's are, `{"leave":…,"gesture":…}`); 3 a site served by the
+/// app's reachable, its links not followed (said as a site's are, `{"leave":…,"gesture":…}`); 7 (`view_kind_page_set`)
+/// the same page with settings: `arg` one line of JSON (`{"media_needs_tap":true}`: nothing in it sounds before a
+/// person's tap, ui's NativeView::page; read whole or refused: 0), a line break, its HTML; 3 a site served by the
 /// app: a web view at `arg` (a path) of a host of its own, each of whose requests the app answers (`view_site_next`);
 /// 5 a browser of the open web at `arg` (an http(s) address; any other refused: 0), nothing of the app's in its page, where it is said as a site's is (`view_site_state`,
 /// with `error`: why its last page did not load), driven as a site's (`view_control` 5, 6, 7; `view_site_load` an

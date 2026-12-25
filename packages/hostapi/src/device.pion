@@ -141,10 +141,15 @@ pub fn key_catch(on : Bool) -> Unit {
 }
 
 ///|
-/// Key-catcher mode: 0 off, 1 focused catcher (terminal), 2 focused catcher that also captures macOS ⌘W (remote screen).
+/// Key-catcher mode: 0 off, 1 focused catcher (terminal), 2 focused catcher that also captures macOS ⌘W (remote screen);
+/// with key_catch_physical besides, the keys are told as the keyboard has them too (set_key_physical).
 pub fn key_catch_mode(mode : Int) -> Unit {
   dv_key_catch(mode)
 }
+
+///|
+/// key_catch_mode's bit: set_key_physical's keys told.
+pub let key_catch_physical : Int = 4
 
 ///|
 /// How far the soft keyboard reaches over the host view's foot, in points, as it moves (0: down, or none). The window

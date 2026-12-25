@@ -98,6 +98,11 @@ STAND_IN_KEY
 @implementation KeysPanel
 STAND_IN_KEY
 @end
+@interface PlainHostWindow : NSWindow
+@end
+@implementation PlainHostWindow
+STAND_IN_KEY
+@end
 
 static BOOL pump_until(double max_s, BOOL (^done)(void)) {
   for (CFTimeInterval end = CACurrentMediaTime() + max_s; !done();) {
@@ -169,7 +174,9 @@ static void press_as(NSWindow *w, WKWebView *page, Key k, BOOL repeat) {
 // some with windows): a window that is not the key one is asked about nothing, so the key is pressed over.
 static int key_lost;
 static void press_times(NSWindow *w, WKWebView *page, Key k, int times) {
+  NSResponder *had = w.firstResponder;  // (a press that moved the focus is pressed over from where it was)
   for (int tries = 0; tries < 10; tries++) {
+    if (w.firstResponder != had) [w makeFirstResponder:had];
     if (!stand_in && !(w.isKeyWindow && NSApp.isActive)) make_key(w);
     int lost = key_lost;
     [said removeAllObjects];
@@ -205,6 +212,335 @@ static NSWindow *window_open(Class of, int wid, NSString *html, KeysHeard *heard
   CHECK(loaded);
   *page_out = page;
   return w;
+}
+
+// ---- the keys as the keyboard has them (native/mac_key_physical.h) ----
+// `+` a key down, `-` up, then its place, `/` the modifiers, `:` what it types, `=` what it types with nothing held;
+// `again`, `composing`, `made-up`; `all-up`.
+static void physical_said(int32_t wid, int32_t flags, int32_t scan, int32_t native, int32_t mods, int32_t plain, int32_t ch) {
+  CHECK((flags & 0xF00) == MB_KEY_PHYS_MAC && win_active == wid);
+  if (flags & MB_KEY_PHYS_ALL_UP) {
+    [said addObject:@"all-up"];
+    return;
+  }
+  CHECK(native == scan || ((native == 10 || native == 50) && scan == 60 - native));
+  NSMutableString *s = [NSMutableString stringWithFormat:@"%s%d/%d", flags & MB_KEY_PHYS_DOWN ? "+" : "-", native, mods];
+  if (ch == MB_KEY_PHYS_DEAD) [s appendString:@":dead"];
+  else if (ch) [s appendFormat:@":%C", (unichar)ch];
+  if (plain) [s appendFormat:@"=%C", (unichar)plain];
+  if (flags & MB_KEY_PHYS_REPEAT) [s appendString:@"again"];
+  if (flags & MB_KEY_PHYS_COMPOSING) [s appendString:@"composing"];
+  if (flags & MB_KEY_PHYS_MADE_UP) [s appendString:@"made-up"];
+  [said addObject:s];
+}
+static void outside_said(int32_t kind, int32_t a, int32_t b) {
+  if (kind == MB_OUTSIDE_KEY_UP) [said addObject:[NSString stringWithFormat:@"up:%d/%d", a, b]];
+}
+static void key_send(NSWindow *w, NSEventType t, unsigned short kc, NSString *chars, NSString *bare, NSUInteger held, BOOL again) {
+  BOOL flags = t == NSEventTypeFlagsChanged;
+  [NSApp sendEvent:[NSEvent keyEventWithType:t location:NSZeroPoint modifierFlags:held
+                                   timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber context:nil
+                                  characters:flags ? @"" : chars charactersIgnoringModifiers:flags ? @"" : bare
+                                   isARepeat:again keyCode:kc]];
+}
+static void physical_keys(NSWindow *w, MBView *canvas, WKWebView *page) {
+  mac_install_key_up_monitor();
+  mb_host_set_key_physical(physical_said);
+  mb_host_set_outside(outside_said);
+  [w makeFirstResponder:canvas];
+  canvas.imeActive = YES;
+  __block unsigned short still_down = 0xFFFF;
+  BOOL (^asks_system)(unsigned short) = mac_phys_key_is_down;
+  mac_phys_key_is_down = ^BOOL(unsigned short kc) { return kc == still_down; };
+  enum { DOWN = NSEventTypeKeyDown, UP = NSEventTypeKeyUp, FLAGS = NSEventTypeFlagsChanged };
+  const NSUInteger LSHIFT = SHIFT | NX_DEVICELSHIFTKEYMASK, RSHIFT = SHIFT | NX_DEVICERSHIFTKEYMASK;
+  const NSUInteger LCMD = CMD | NX_DEVICELCMDKEYMASK, LCTRL = CTRL | NX_DEVICELCTLKEYMASK;
+
+  // (what of a key the canvas is told, with and without: the same)
+  NSMutableArray<NSString *> *before = nil;
+  for (int asks = 0; asks < 2; asks++) {
+    mb_host_key_catch(asks ? 1 | MB_KEY_CATCH_PHYSICAL : 1);
+    CHECK(canvas.keyCatching == 1);
+    [said removeAllObjects];
+    key_send(w, FLAGS, 56, nil, nil, LSHIFT, NO);
+    key_send(w, DOWN, 124, @"\uF703", @"\uF703", FN | LSHIFT, NO);
+    key_send(w, DOWN, 124, @"\uF703", @"\uF703", FN | LSHIFT, YES);
+    key_send(w, UP, 124, @"\uF703", @"\uF703", FN | LSHIFT, NO);
+    key_send(w, FLAGS, 56, nil, nil, 0, NO);
+    if (!asks) {
+      before = [said mutableCopy];
+      CHECK(before.count == 5);
+      continue;
+    }
+    CHECK_SAID(@"+56/1 canvas:0/1 +124/1 canvas:4/1 +124/1again canvas:4/1 -124/1 up:4/1 -56/0 canvas:0/0");
+    NSPredicate *old = [NSPredicate predicateWithBlock:^BOOL(NSString *s, NSDictionary *b) {
+      (void)b;
+      return [s hasPrefix:@"canvas"] || [s hasPrefix:@"up"];
+    }];
+    CHECK([[said filteredArrayUsingPredicate:old] isEqual:before]);
+  }
+  // each Shift its own, the one still held; Caps Lock by its light
+  [said removeAllObjects];
+  key_send(w, FLAGS, 56, nil, nil, LSHIFT, NO);
+  key_send(w, FLAGS, 60, nil, nil, LSHIFT | RSHIFT, NO);
+  key_send(w, FLAGS, 56, nil, nil, RSHIFT, NO);
+  key_send(w, FLAGS, 60, nil, nil, 0, NO);
+  key_send(w, FLAGS, 57, nil, nil, NSEventModifierFlagCapsLock, NO);
+  key_send(w, FLAGS, 57, nil, nil, 0, NO);
+  CHECK_SAID(@"+56/1 canvas:0/1 +60/1 canvas:0/1 -56/1 canvas:0/1 -60/0 canvas:0/0 +57/16 canvas:0/0 -57/0 canvas:0/0");
+  // Ctrl's character is its key's; a dead key, a keypad's
+  [said removeAllObjects];
+  key_send(w, FLAGS, 59, nil, nil, LCTRL, NO);
+  key_send(w, DOWN, 8, @"\x03", @"c", LCTRL, NO);
+  key_send(w, UP, 8, @"\x03", @"c", LCTRL, NO);
+  key_send(w, FLAGS, 59, nil, nil, 0, NO);
+  CHECK_SAID(@"+59/2 canvas:0/2 +8/2:c=c canvas:1099/2 -8/2:c=c up:1099/2 -59/0 canvas:0/0");
+  [said removeAllObjects];
+  // (AppKit sends on no made-up event of a dead key's: handed to the canvas)
+  NSEvent *dead = [NSEvent keyEventWithType:DOWN location:NSZeroPoint modifierFlags:ALT timestamp:1
+                               windowNumber:w.windowNumber context:nil characters:@"" charactersIgnoringModifiers:@""
+                                  isARepeat:NO keyCode:32];
+  [canvas keyDown:dead];
+  CHECK(said.count > 0 && [said[0] isEqual:@"+32/4:dead=u"]);
+  [canvas unmarkText];
+  mac_held_release_all(win_slot_of(0));
+  [said removeAllObjects];
+  key_send(w, DOWN, 83, @"1", @"1", NSEventModifierFlagNumericPad, NO);
+  key_send(w, UP, 83, @"1", @"1", NSEventModifierFlagNumericPad, NO);
+  CHECK_SAID(@"+83/0:1=1 -83/0:1=1");
+  // ⌘: the release the monitor hears; one nobody does, told as ⌘ is let go of; one held still, not
+  [said removeAllObjects];
+  key_send(w, FLAGS, 55, nil, nil, LCMD, NO);
+  key_send(w, DOWN, 40, @"k", @"k", LCMD, NO);
+  key_send(w, UP, 40, @"k", @"k", LCMD, NO);
+  key_send(w, FLAGS, 55, nil, nil, 0, NO);
+  CHECK_SAID(@"+55/8 canvas:0/8 +40/8:k=k canvas:1107/8 -40/8:k=k up:1107/8 -55/0 canvas:0/0");
+  [said removeAllObjects];
+  key_send(w, FLAGS, 55, nil, nil, LCMD, NO);
+  key_send(w, DOWN, 40, @"k", @"k", LCMD, NO);
+  key_send(w, DOWN, 37, @"l", @"l", LCMD, NO);
+  key_send(w, DOWN, 38, @"j", @"j", LCMD, NO);
+  still_down = 37;
+  [said removeAllObjects];
+  key_send(w, FLAGS, 55, nil, nil, 0, NO);
+  CHECK_SAID(@"-38/0made-up -40/0made-up -55/0 canvas:0/0");
+  [said removeAllObjects];
+  key_send(w, UP, 37, @"l", @"l", 0, NO);
+  CHECK_SAID(@"-37/0:l=l up:1108/0");
+  mac_held_release_all(win_slot_of(0));
+  // composing: said so, the key the input method's still
+  [canvas setMarkedText:@"ni" selectedRange:NSMakeRange(2, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
+  [said removeAllObjects];
+  key_send(w, DOWN, 122, @"\uF704", @"\uF704", FN, NO);
+  key_send(w, UP, 122, @"\uF704", @"\uF704", FN, NO);
+  CHECK_SAID(@"+122/0composing -122/0composing");
+  [canvas unmarkText];
+  // the window left: all let go of, and nothing of the real release
+  key_send(w, DOWN, 0, @"a", @"a", 0, NO);
+  [said removeAllObjects];
+  window_modifiers(0, NO);
+  key_send(w, UP, 0, @"a", @"a", 0, NO);
+  CHECK_SAID(@"all-up canvas:0/0");
+  // a page with the keyboard, a field of the app's: none of their keys
+  [w makeFirstResponder:page];
+  [said removeAllObjects];
+  key_send(w, DOWN, 0, @"a", @"a", 0, NO);
+  key_send(w, UP, 0, @"a", @"a", 0, NO);
+  page_run(page, @"1");
+  CHECK(![[said componentsJoinedByString:@" "] containsString:@"+0/"]);
+  [w makeFirstResponder:canvas];
+  mb_host_key_catch(0);
+  [said removeAllObjects];
+  key_send(w, FLAGS, 56, nil, nil, LSHIFT, NO);
+  key_send(w, DOWN, 0, @"A", @"A", LSHIFT, NO);
+  key_send(w, UP, 0, @"A", @"A", LSHIFT, NO);
+  key_send(w, FLAGS, 56, nil, nil, 0, NO);
+  CHECK_SAID(@"canvas:0/1 canvas:0/0");
+  mac_phys_key_is_down = asks_system;
+
+  // ⌘K as the system itself sends it, where it lets a program type: its release is heard
+  if (!stand_in && CGPreflightPostEventAccess()) {
+    mb_host_key_catch(1 | MB_KEY_CATCH_PHYSICAL);
+    [said removeAllObjects];
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    struct { CGKeyCode kc; bool down; CGEventFlags f; } typed[] = {
+        {55, true, kCGEventFlagMaskCommand}, {40, true, kCGEventFlagMaskCommand},
+        {40, false, kCGEventFlagMaskCommand}, {55, false, 0}};
+    for (int i = 0; i < 4; i++) {
+      CGEventRef e = CGEventCreateKeyboardEvent(src, typed[i].kc, typed[i].down);
+      CGEventSetFlags(e, typed[i].f);
+      CGEventPost(kCGHIDEventTap, e);
+      CFRelease(e);
+    }
+    CFRelease(src);
+    BOOL all = pump_until(5, ^BOOL { return [[said componentsJoinedByString:@" "] containsString:@"-55/"]; });
+    printf("mac_page_keys_test: the system's own ⌘K: %s\n", [said componentsJoinedByString:@" "].UTF8String);
+    CHECK(all && [[said componentsJoinedByString:@" "] containsString:@"-40/8:k=k"]);
+    mb_host_key_catch(0);
+  } else {
+    puts("mac_page_keys_test: the system's own ⌘K not tried: no typing here");
+  }
+  canvas.imeActive = NO;
+  mb_host_set_outside(NULL);
+  mb_host_set_key_physical(NULL);
+}
+
+static void embed_page_keys(KeysHeard *heard, NSString *html) {
+  // Clean embed session: plain NSWindow (not MBWindow / MBPanel) with two embedded surfaces + one bare WKWebView.
+  NSApp.mainMenu = nil;
+  win_slots = [NSMutableDictionary new];
+  win_slots_reset_mirror();
+  win_active = 0;
+  embed_mode = NO;
+  app_takes = NO;
+  app_wants_left = NO;
+  mb_embed_start(nothing_drawn, NULL, NULL, canvas_key, nothing_typed);
+  window_key = app_asked;
+  CHECK(mac_page_embed_key_monitor == nil);
+
+  NSWindow *hostWin = [[PlainHostWindow alloc] initWithContentRect:NSMakeRect(120, 120, 640, 360)
+                                                         styleMask:NSWindowStyleMaskTitled
+                                                           backing:NSBackingStoreBuffered
+                                                             defer:NO];
+  hostWin.releasedWhenClosed = NO;
+  NSView *hostContent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 640, 360)];
+  hostWin.contentView = hostContent;
+  NSView *c1 = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 360)];
+  NSView *c2 = [[NSView alloc] initWithFrame:NSMakeRect(200, 0, 200, 360)];
+  [hostContent addSubview:c1];
+  [hostContent addSubview:c2];
+
+  int32_t wid1 = mb_embed_attach_ex((__bridge void *)c1, 0, 0);
+  int32_t wid2 = mb_embed_attach_ex((__bridge void *)c2, 0, 0);
+  CHECK(wid1 == 1 && wid2 == 2 && mac_page_embed_key_monitor != nil);
+
+  NSView *box1 = (__bridge NSView *)mb_embed_container(wid1);
+  NSView *box2 = (__bridge NSView *)mb_embed_container(wid2);
+  NSView *under1 = box1.subviews.count > 0 ? box1.subviews[0] : nil;
+  NSView *under2 = box2.subviews.count > 0 ? box2.subviews[0] : nil;
+  CHECK(under1 != nil && under2 != nil);
+
+  WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+  [cfg.userContentController addScriptMessageHandler:heard name:@"k"];
+  WKWebView *ep1 = [[WKWebView alloc] initWithFrame:under1.bounds configuration:cfg];
+  WKWebView *ep2 = [[WKWebView alloc] initWithFrame:under2.bounds configuration:cfg];
+  WKWebView *bare = [[WKWebView alloc] initWithFrame:NSMakeRect(400, 0, 240, 360) configuration:cfg];
+  [under1 addSubview:ep1];
+  [under2 addSubview:ep2];
+  [hostContent addSubview:bare];
+  for (WKWebView *p in @[ ep1, ep2, bare ]) {
+    [p loadHTMLString:html baseURL:nil];
+    BOOL loaded = pump_until(20, ^BOOL { return !p.loading; });
+    CHECK(loaded);
+  }
+
+  make_key(hostWin);
+  const Key CMD_L = {37, @"l", CMD};
+  const Key LETTER_A = {0, @"a", 0};
+
+  // (1) wid=1 WKWebView focused in plain NSWindow: Cmd+T/W/L/Esc hit window_key returning 1; page JS keydown gets 0.
+  [hostWin makeFirstResponder:ep1];
+  page_run(ep1, @"eat=1");
+  CHECK(mac_page_with_keys(hostWin) == ep1);
+  app_takes = YES;
+  press(hostWin, ep1, CMD_T);
+  CHECK_SAID(@"app1:1116/8");
+  press(hostWin, ep1, CMD_W);
+  CHECK_SAID(@"app1:1119/8");
+  press(hostWin, ep1, CMD_L);
+  CHECK_SAID(@"app1:1108/8");
+  press(hostWin, ep1, ESC);
+  CHECK_SAID(@"app1:17/0");
+
+  // (2) window_key returning 0 and plain letter typing reach the page normally.
+  app_takes = NO;
+  press(hostWin, ep1, CMD_T);
+  CHECK_SAID(@"app1:1116/8 page:t");
+  press(hostWin, ep1, CTRL_T);
+  CHECK_SAID(@"app1:1116/2 page:t page-up:t");
+  press(hostWin, ep1, LETTER_A);
+  CHECK_SAID(@"page:a page-up:a");
+
+  // (3) Multi-surface same NSWindow: focus in wid=2 reports exact wid=2 (never wid=1).
+  [hostWin makeFirstResponder:ep2];
+  page_run(ep2, @"eat=1");
+  app_takes = YES;
+  press(hostWin, ep2, CMD_T);
+  CHECK_SAID(@"app2:1116/8");
+  press(hostWin, ep2, ESC);
+  CHECK_SAID(@"app2:17/0");
+  app_takes = NO;
+  press(hostWin, ep2, CMD_L);
+  CHECK_SAID(@"app2:1108/8 page:l");
+
+  // (4) Non-Invar bare WKWebView in the same NSWindow: never triggers window_key.
+  [hostWin makeFirstResponder:bare];
+  page_run(bare, @"eat=1");
+  app_takes = YES;
+  press(hostWin, bare, CMD_T);
+  CHECK_SAID(@"page:t");
+  press(hostWin, bare, ESC);
+  CHECK_SAID(@"page:Escape page-up:Escape");
+  page_run(bare, @"eat=0");
+  app_wants_left = YES;
+  press(hostWin, bare, CMD_T);
+  CHECK_SAID(@"page:t");
+  app_wants_left = NO;
+
+  // (5) set_window_key_left_handler receives unhandled keys from embedded page.
+  app_takes = NO;
+  app_wants_left = YES;
+  [hostWin makeFirstResponder:ep1];
+  page_run(ep1, @"eat=0");
+  press(hostWin, ep1, CMD_T);
+  CHECK_SAID(@"app1:1116/8 page:t left1:1116/8");
+  press(hostWin, ep1, ESC);
+  CHECK_SAID(@"app1:17/0 page:Escape left1:17/0 page-up:Escape");
+  // Non-left-over keys (typing, arrows, scrolling) stay intact when left handler is registered.
+  press(hostWin, ep1, LETTER_A);
+  CHECK_SAID(@"page:a page-up:a");
+  press(hostWin, ep1, LEFT);
+  CHECK_SAID(@"app1:3/0 page:ArrowLeft page-up:ArrowLeft");
+  press(hostWin, ep1, (Key){121, @"\uF72D", FN});
+  CHECK_SAID(@"app1:16/0 page:PageDown page-up:PageDown");
+  [hostWin makeFirstResponder:ep2];
+  page_run(ep2, @"eat=0");
+  press(hostWin, ep2, CMD_T);
+  CHECK_SAID(@"app2:1116/8 page:t left2:1116/8");
+  app_wants_left = NO;
+
+  // (5b) KeyUp of a key taken in wid=1 is not swallowed after focus moves to bare WKWebView.
+  app_takes = YES;
+  [hostWin makeFirstResponder:ep1];
+  page_run(ep1, @"eat=1");
+  [said removeAllObjects];
+  key_send(hostWin, NSEventTypeKeyDown, 53, @"\x1b", @"\x1b", 0, NO);
+  page_run(ep1, @"1");
+  CHECK_SAID(@"app1:17/0");
+  [hostWin makeFirstResponder:bare];
+  page_run(bare, @"eat=1");
+  [said removeAllObjects];
+  key_send(hostWin, NSEventTypeKeyUp, 53, @"\x1b", @"\x1b", 0, NO);
+  page_run(bare, @"1");
+  CHECK_SAID(@"page-up:Escape");
+
+  // (6) Detaching wid=1 keeps wid=2 active; detaching wid=2 tears down monitor cleanly.
+  mb_embed_detach(wid1);
+  CHECK(mac_page_embed_key_monitor != nil);
+  [hostWin makeFirstResponder:ep2];
+  page_run(ep2, @"eat=1");
+  app_takes = YES;
+  press(hostWin, ep2, CMD_T);
+  CHECK_SAID(@"app2:1116/8");
+  mb_embed_detach(wid2);
+  CHECK(mac_page_embed_key_monitor == nil);
+  [hostWin makeFirstResponder:bare];
+  page_run(bare, @"eat=1");
+  press(hostWin, bare, CMD_T);
+  CHECK_SAID(@"page:t");
+
+  if (stand_in == hostWin) stand_in = nil;
+  [hostWin close];
 }
 
 int main(void) {
@@ -468,6 +804,11 @@ int main(void) {
     press(panel, page2, ESC);
     CHECK_SAID(@"app1:17/0");
     CHECK(win_active == 0);
+
+    app_takes = NO;
+    make_key(w);
+    physical_keys(w, canvas, page);
+    embed_page_keys(heard, html);
 
     if (!g_failed) puts("mac_page_keys_test: OK");
     fflush(stdout);

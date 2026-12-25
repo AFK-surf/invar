@@ -1736,6 +1736,10 @@ let journal_worst_run_delay_ms : signals::Ref[Double] = signals::ref_new(-1.0)
 // (hostapi::thread_rusage slot 3 `ru_minflt` rise over its own work; -1: not said), put back with journal_worst_stages
 let journal_worst_minor_faults : signals::Ref[Int] = signals::ref_new(-1)
 
+// invar-process-global: process-wide performance/telemetry/journal state: what the worst frame waited for the GPU
+// process (hostapi::gpu_waits over its own work; none where the host does not say), put back with journal_worst_stages
+let journal_worst_gpu : signals::Ref[Option[WorstFrameGpu]] = signals::ref_new(Option::None)
+
 // a window's (window_kept.pion, beside journal_tree_work): blocks made (its view_paint_work.made) as its last frame
 // was kept
 let journal_blocks_made : signals::Ref[Int] = signals::ref_new(0)
@@ -2442,6 +2446,12 @@ let frame_rusage_began : FixedArray[Double] = FixedArray::make(4, 0.0)
 // invar-process-global: process-wide shared runtime state
 let frame_rusage_ended : FixedArray[Double] = FixedArray::make(4, 0.0)
 
+// invar-process-global: process-wide shared runtime state
+let frame_gpu_waits_began : FixedArray[Double] = FixedArray::make(5, 0.0)
+
+// invar-process-global: process-wide shared runtime state
+let frame_gpu_waits_ended : FixedArray[Double] = FixedArray::make(5, 0.0)
+
 // invar-process-global: process-wide performance/telemetry/journal state
 let perf_touch_at : signals::Ref[Double] = signals::ref_new(-1.0)
 
@@ -2706,6 +2716,10 @@ let view_slide_dy : signals::Ref[Double] = signals::ref_new(0.0)
 // (the window's tree's clock followed, or the hand: an old view's pointer down or a drag of the tree's, view_dragging),
 // so a block whose words moved since the frame before may yet move on; else this frame is where it rests
 let view_slide_moving : signals::Ref[Bool] = signals::ref_new(false)
+
+// invar-process-global: per-paint scratch (Ctx::view_paint): the tree painted, what of it scrolled since the last paint,
+// and what moved what it holds by its offset alone (Ctx::list_sets)
+let edges_lists : signals::Ref[Option[(view::Tree, Array[view::NodeId], Array[view::NodeId])]] = signals::ref_new(Option::None)
 
 // invar-process-global: per-paint scratch (Ctx::view_paint): whether the window's tree's clock was followed as the
 // frame was painted (view_slide_moving's part the frames come of themselves for)
@@ -2974,6 +2988,9 @@ let frame_quiet : signals::Ref[Bool] = signals::ref_new(false)
 
 // invar-process-global: process-wide shared runtime state
 let boxes_change_track : signals::Ref[Bool] = signals::ref_new(false)
+
+// invar-process-global: process-wide shared runtime state
+let leaves_cut_track : signals::Ref[Bool] = signals::ref_new(false)
 
 let stop_jerk : Double = 1.5
 
@@ -3666,6 +3683,10 @@ let view_slide_lost : ByNode[ViewBlock] = ByNode::new()
 let edge_sets : ByNode[EdgeSet] = ByNode::new()
 // and of each line drawn between two, by the second (Ctx::lines_set)
 let line_sets : ByNode[EdgeSet] = ByNode::new()
+// the nodes held again since the last paint (Tree::take_held_again) that were drawn before: set as first drawn now
+let edges_anew : ByNode[Bool] = ByNode::new()
+// the moment of the last paint that kept what it set
+let edges_drawn_at : signals::Ref[Double] = signals::ref_new(0.0)
 // the pixels a point edge_sets and the edge widths in view_blocks were worked out at
 let edge_sets_scale : signals::Ref[Double] = signals::ref_new(0.0)
 let weight_regular : Int = 400

@@ -1525,6 +1525,10 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     layer_lost_heard(id)
     return
   }
+  if kind == hostapi::outside_layer_ready {
+    nav_page_layer_on_layer_ready(id)
+    return
+  }
   if kind == hostapi::outside_a11y {
     a11y_now(id) |> ignore
     return
@@ -1765,7 +1769,7 @@ fn h_image_free(id : Int) -> Unit {
 fn view_kind_name(kind : Int, arg : String) -> String {
   match kind {
     1 => if arg.starts_with("audio/") { "audio" } else { "video" }
-    2 => "web"
+    2 | 7 => "web"
     3 => "site"
     5 => "browser"
     6 => "camera"

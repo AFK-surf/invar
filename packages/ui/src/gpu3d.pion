@@ -1936,8 +1936,8 @@ fn encode_gpu3d_pass(
 /// lost; what needed it is lost with it. `Gpu3dPipeline::status()` says the first and the last. After the first two the
 /// next draw on the target (an upload aside) returns `false` with `Invalid`, once.
 ///
-/// Remote/async host note: `true` means the pass was accepted. Async hosts accept a pass whose
-/// pipeline is still `Pending` and execute compilation before the pass; pipeline failures surface
+/// Remote/async host note: `true` means the pass was accepted. A remote device that compiles in
+/// order is sent a pass whose pipeline is still `Pending`, and compiles before it; pipeline failures surface
 /// via `Gpu3dPipeline::status()` (`Failed`), buffer/sampler/texture failures via `outside_gpu3d_failed`
 /// (dead handles), and pass failures via `outside_layer_lost` (marking the target so the next
 /// `draw_3d` returns `false` with `Invalid`; context loss clears that flag). With `QueueFull`, earlier

@@ -166,7 +166,7 @@ test "field_lines 03: kept, put, put_kept restore selection, upstream, undo/redo
     f.st.caret == 8 && f.st.anchor == 8 && f.st.upstream == 8 && f.st.undos.length() == 1 && f.st.redos.length() == 0,
     "put installed caret/anchor/upstream/undos/redos",
   )
-  field_lines_assert(f.st.pref_x == -1.0 && f.st.blink_again && f.st.typed is Option::None, "put reset editor transient fields")
+  field_lines_assert(f.st.pref_x == -1.0 && f.st.typed is Option::None, "put reset editor transient fields")
 
   // Edit recalled message: must NOT mutate `kept` snapshot's undo/redo arrays
   t.frame(ms=1200.0)

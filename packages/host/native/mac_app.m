@@ -13,6 +13,7 @@
 #import <Security/Security.h>
 #include <sys/resource.h>
 #include <sys/sysctl.h>
+#include <libproc.h>
 #include <limits.h>
 #include <errno.h>
 #include <sys/mount.h>
@@ -94,6 +95,7 @@ static int go_back(int wid);
 @property(nonatomic) int32_t imeFieldSession;
 @property(nonatomic) BOOL imeFocusRecoveryPending;
 @property(nonatomic) int keyCatching;
+@property(nonatomic) BOOL keyPhysical;  // that catcher asks for the keys as the keyboard has them (mac_key_physical.h)
 @property(nonatomic) BOOL pasteTakesHtml;  // the field focused is a document's whose paste takes HTML (mb_host_ime_action)
 @property(nonatomic) NSRect caretRect;
 @property(nonatomic, copy) NSString *mirror;  // the field's text, for the input method
@@ -322,6 +324,7 @@ static NSView *the_box;
 @property(nonatomic, strong) NSColor *savedBgColor;
 // Hardware keyCode -> exact framework key code dispatched to mb_cb.key on keyDown (paired for MB_OUTSIDE_KEY_UP).
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *heldKeys;
+@property(nonatomic, strong) NSMutableOrderedSet<NSNumber *> *physHeld;  // the keys told down, as pressed (mac_key_physical.h)
 // Tracks whether MB_OUTSIDE_SPACE=1 was delivered to this surface so keyUp pairs
 // back to the exact originating surface even if firstResponder moved within the same window.
 @property(nonatomic) BOOL spaceHeld;
@@ -792,7 +795,10 @@ static int32_t mac_held_take(MBWinSlot *slot, unsigned short kc) {
   [slot.heldKeys removeObjectForKey:@(kc)];
   return n.intValue;
 }
+#include "mac_key_physical.h"
+
 static void mac_held_release_all(MBWinSlot *slot) {
+  mac_phys_all_up(slot);
   if (!slot || !slot.heldKeys.count) return;
   NSArray<NSNumber *> *codes = [slot.heldKeys.allValues copy];
   [slot.heldKeys removeAllObjects];
@@ -1211,6 +1217,7 @@ void mb_host_set_window_zoom(double zoom) {
 }
 
 void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
+void mb_host_set_key_physical(mb_key_physical_fn f) { key_physical = f; }
 void mb_host_set_pinch(mb_pinch_fn f) { pinch_cb = f; }
 
 static MBPinchEmit mac_pinch_emit(int wid) {
@@ -1468,11 +1475,22 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
 // click-through, the press then the views' under it (its own native views and canvas passed over with it).
 @interface MBEmbedBox : NSView
 @property(nonatomic) BOOL clickThrough;
+@property(nonatomic, weak) MBView *canvasView;
 @end
 @implementation MBEmbedBox
 - (NSView *)hitTest:(NSPoint)p {
   if (self.clickThrough) return nil;
   return [super hitTest:p];
+}
+- (void)doCommandBySelector:(SEL)sel {
+  MBView *v = self.canvasView;
+  if (v && mac_page_refuse(v)) {
+    NSResponder *last = self;
+    while (last.nextResponder) last = last.nextResponder;
+    if (last != self) [last doCommandBySelector:sel];
+    return;
+  }
+  [super doCommandBySelector:sel];
 }
 @end
 
@@ -2816,6 +2834,7 @@ static NSCursor *cursor_of(int kind) {
   NSEventModifierFlags m = e.modifierFlags;
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+  mac_phys_flags(self, win_slot_of(wid), e);
   // (this view's window's, as its keys are: one that has closed, dropped, late_event.h)
   mb_cb.key(wid, 0, mods);
 }
@@ -3008,6 +3027,7 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
                          (uint32_t)e.keyCode);
     (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
   }
+  mac_phys_down(self, cur_key_down_slot, e);
   [self handleKeyDown:e];
   key_down_offered = prevOffered;
   cur_key_down_active = prevActive;
@@ -3435,6 +3455,8 @@ static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin) {
   for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
     mb_non_mod_keys_up(&slot->physNonModKeys, (uint32_t)e.keyCode);
     if (!slot.view) return;
+    mac_phys_up(slot, e);
+    if (win_slots[k] != slot || !slot.view) return;
     BOOL hasSpace = (e.keyCode == 49 && slot.spaceHeld);
     int32_t code = mac_held_take(slot, e.keyCode);
     if (!hasSpace && !code) return;
@@ -5837,6 +5859,39 @@ static BOOL mac_primary_screen_unchanged(const MbPlaceRect *bounds, const MbPlac
   return NO;
 }
 
+// How far `f` stands out of `work` past each edge (left, bottom, right, top), 0 where it does not.
+static void mac_primary_stands_out(NSRect f, MbPlaceRect work, double out[4]) {
+  out[0] = fmax(0.0, work.x - NSMinX(f));
+  out[1] = fmax(0.0, work.y - NSMinY(f));
+  out[2] = fmax(0.0, NSMaxX(f) - (work.x + work.w));
+  out[3] = fmax(0.0, NSMaxY(f) - (work.y + work.h));
+}
+
+// YES when the screens now said give AppKit no cause to move this window: its own is as it was, or only that screen's
+// work area changed (the Dock grows and shrinks as apps come and go) and the frame last saved stands no further out of
+// it than before. A frame other than that one is then the person's, to be saved, never one AppKit put the window at.
+// The new work area is taken as the one known.
+static BOOL mac_primary_screen_moves_nothing(MBWinSlot *slot, const MbPlaceRect *bounds, const MbPlaceRect *works,
+                                             const uint32_t *display_ids, int n) {
+  if (mac_primary_screen_unchanged(bounds, works, display_ids, n)) return YES;
+  if (!primary_last_screen_valid || !bounds || !works || primary_is_zoomed || slot.win.isZoomed ||
+      slot.fullScreenOn || slot.fullScreenEntering || slot.fullScreenExiting || window_is_full_screen(slot.win) ||
+      NSIsEmptyRect(slot.normalFrame))
+    return NO;
+  for (int i = 0; i < n; i++) {
+    if (primary_last_screen_display_id != 0 && display_ids && display_ids[i] != primary_last_screen_display_id) continue;
+    if (!mac_place_rect_eq(bounds[i], primary_last_screen_bounds) || !mb_place_rect_ok_finite(works[i])) continue;
+    double was[4], now[4];
+    mac_primary_stands_out(slot.normalFrame, primary_last_screen_work, was);
+    mac_primary_stands_out(slot.normalFrame, works[i], now);
+    for (int e = 0; e < 4; e++)
+      if (now[e] > was[e]) return NO;
+    primary_last_screen_work = works[i];
+    return YES;
+  }
+  return NO;
+}
+
 __attribute__((unused)) static void mac_primary_reset_state(NSString *frame_key, NSString *state_key) {
   mac_primary_cancel_timer();
   primary_restoring = NO;
@@ -5943,7 +5998,7 @@ static void mac_primary_handle_screen_parameters_changed_with_screens_ids(MBWinS
     return;
   }
   if (!primary_preserve_unmoved && !primary_awaiting_relocation &&
-      mac_primary_screen_unchanged(bounds, works, display_ids, n)) {
+      mac_primary_screen_moves_nothing(slot, bounds, works, display_ids, n)) {
     return;
   }
   mac_primary_cancel_timer();
@@ -6168,7 +6223,7 @@ static BOOL mac_primary_snapshot(MBWinSlot *slot) {
     MbPlaceRect *live_w = NULL;
     uint32_t *live_ids = NULL;
     int live_n = mac_primary_copy_live_screens(stack_b, stack_w, stack_ids, &live_b, &live_w, &live_ids);
-    BOOL unchanged = (live_n > 0) ? mac_primary_screen_unchanged(live_b, live_w, live_ids, live_n) : YES;
+    BOOL unchanged = (live_n > 0) ? mac_primary_screen_moves_nothing(slot, live_b, live_w, live_ids, live_n) : YES;
     if (!unchanged) {
       mac_primary_handle_screen_parameters_changed_with_screens_ids(slot, live_b, live_w, live_ids, live_n);
       if (live_b && live_b != stack_b) free(live_b);
@@ -9890,6 +9945,7 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
   v.wid = wid;
   v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   [box addSubview:v];
+  box.canvasView = v;
 
   MBWinSlot *slot = [MBWinSlot new];
   slot.wid = wid;
@@ -9965,6 +10021,7 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
     [slot.observers addObject:obs];
   }
   mac_pinch_install_embed_monitor();
+  mac_page_keys_sync_embed_monitor();
   mac_install_power_state_observer();
   return wid;
 }
@@ -10022,6 +10079,7 @@ void mb_embed_detach(int32_t wid) {
   slot.hitDragActive = NO;
   mac_stream_window_closed(wid);
   win_slot_remove(wid);
+  mac_page_keys_sync_embed_monitor();
   mac_hit_rects_sync_monitors();
   mac_outside_disarm(nil);
   mac_streams_refilter();
@@ -11662,6 +11720,8 @@ void mb_host_exit(int32_t code) {
   exit(0);
 }
 
+int mb_host_quitting(void) { return mac_quitting; }
+
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
 void mb_host_back_enabled(int32_t on) {
   MBWinSlot *slot = slot_now();
@@ -12839,6 +12899,12 @@ void mb_host_install_package_end(int32_t handle) { (void)handle; }
 //   (never in `Caches` or `NSItemReplacementDirectory` / `TemporaryItems`). If the installed bundle sits on a
 //   different volume, staging uses a durable hidden sibling directory on the target volume so APFS `RENAME_SWAP`
 //   stays single-syscall atomic.
+// - No copy of the app other than the installed one stays on disk as a `*.app`: the staged build is renamed to
+//   `stage/next.bundle` as soon as it is unzipped (LaunchServices and Spotlight register any `*.app` directory they
+//   see, which shows a second app in Launchpad, Spotlight and Open With), the helper keeps the build it replaced as a
+//   non-`.app` backup, the state and staging roots carry `.metadata_never_index`, and a bundle let go is unregistered
+//   from LaunchServices (`lsregister -u`) before it is removed. The swap renames the bundle's directory onto the
+//   target, so the installed app keeps its own name; code signatures and `NSBundle` do not depend on the extension.
 // - Downloads (delta first via `update_delta.h`, falling back to full resumable Range download) are verified by size,
 //   SHA-256, `CFBundleIdentifier`, monotonic `CFBundleVersion`, `LSMinimumSystemVersion`, executable bit, and strict
 //   nested `SecStaticCodeCheckValidity` against this process's designated requirement.
@@ -12852,8 +12918,10 @@ void mb_host_install_package_end(int32_t handle) { (void)handle; }
 //   the running app; any preflight rejection (unwritable target dir, quarantined build, lock busy, signature mismatch)
 //   keeps the app open and reports the error.
 // - On startup before window creation, `update_startup_check()` hands off interrupted `swapping`/`rolling_back`/
-//   orphaned `trial` recovery (`recover --caller-pid --reopen 1 --accept-file`), consumes valid `pending-apply.json`,
-//   and garbage-collects orphaned `stage-*` directories.
+//   orphaned `trial` recovery (`recover --caller-pid --reopen 1 --accept-file`; it moves the good build back first and
+//   tells this app to quit only then, so a restore that fails leaves it open), consumes valid `pending-apply.json`,
+//   and garbage-collects orphaned `stage-*` directories, unregistering and removing any `*.app` left under the state
+//   and staging roots that no update in flight names (those of earlier layouts).
 // - After the app confirms core/startup readiness via `mb_host_update_mark_ready()` and the first real frame renders,
 //   `update_commit_health_once()` invokes `commit-health --bundle-path ...` to commit the active trial.
 //   Contract: every macOS app that bundles an updater helper in `Contents/Helpers/` MUST call
@@ -12960,6 +13028,82 @@ static void mac_default_updater_reopen(NSString *appPath, NSString *logPath) {
 }
 #define MB_MAC_UPDATER_REOPEN(app_path, log_path) mac_default_updater_reopen((app_path), (log_path))
 #endif
+
+// The name a staged build is kept under in its `stage-*` directory until it is swapped in: never `*.app`, so neither
+// LaunchServices nor Spotlight takes a waiting update for a second copy of the app (Launchpad, the apps Spotlight
+// finds, Open With). The swap renames entries, not bundles: the target keeps its own name, and the build it replaces
+// goes where this was, under this name (never an app either).
+#ifndef MB_MAC_UPDATER_STAGED_NAME
+#define MB_MAC_UPDATER_STAGED_NAME @"next.bundle"
+#endif
+
+// LaunchServices' record of a bundle the updater kept dropped (`lsregister -u`), before the bundle is removed: a copy
+// of the app an older updater left as `*.app` (a staged build, the build a swap replaced) was registered as an app of
+// its own. Waited for: it is quick, and runs only where such a copy is found.
+#ifndef MB_MAC_UPDATER_LS_UNREGISTER
+static void mac_default_updater_ls_unregister(NSString *path) {
+  static const char *tool =
+      "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/"
+      "Versions/A/Support/lsregister";
+  if (!path.length || access(tool, X_OK) != 0) return;
+  char *const argv[] = {(char *)tool, "-u", (char *)path.fileSystemRepresentation, NULL};
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+  pid_t child = 0;
+  int rc = posix_spawn(&child, tool, &actions, NULL, argv, *_NSGetEnviron());
+  posix_spawn_file_actions_destroy(&actions);
+  if (rc != 0) return;
+  int st = 0;
+  for (int i = 0; i < 200; i++) {
+    pid_t wr = waitpid(child, &st, WNOHANG);
+    if (wr == child) return;
+    if (wr < 0 && errno != EINTR) return;
+    usleep(10 * 1000);
+  }
+  kill(child, SIGKILL);
+  while (waitpid(child, &st, 0) < 0 && errno == EINTR) {}
+}
+#define MB_MAC_UPDATER_LS_UNREGISTER(path) mac_default_updater_ls_unregister(path)
+#endif
+
+// A directory of the updater's kept out of Spotlight's index (`.metadata_never_index` in it).
+static void update_never_index(NSString *dir) {
+  if (!dir.length) return;
+  NSString *mark = [dir stringByAppendingPathComponent:@".metadata_never_index"];
+  if ([NSFileManager.defaultManager fileExistsAtPath:mark]) return;
+  [NSFileManager.defaultManager createFileAtPath:mark contents:[NSData data] attributes:nil];
+}
+
+// Whether `name` is a bundle the updater keeps (a staged or replaced build): `*.app`, as older updaters kept them, or
+// `*.bundle`, as they are kept now.
+static BOOL update_is_kept_bundle_name(NSString *name) {
+  NSString *ext = name.pathExtension.lowercaseString;
+  return [ext isEqualToString:@"app"] || [ext isEqualToString:@"bundle"];
+}
+
+// `path` removed, LaunchServices' record of each bundle it holds (itself, or its children: a `stage-*` or backup
+// directory) dropped first. Symlinks are never followed.
+static void update_forget_and_remove(NSString *path) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  struct stat st;
+  if (lstat(path.fileSystemRepresentation, &st) != 0) return;
+  if (S_ISDIR(st.st_mode)) {
+    if (update_is_kept_bundle_name(path.lastPathComponent)) {
+      MB_MAC_UPDATER_LS_UNREGISTER(path);
+    } else {
+      for (NSString *name in [fm contentsOfDirectoryAtPath:path error:NULL]) {
+        NSString *child = [path stringByAppendingPathComponent:name];
+        struct stat cst;
+        if (update_is_kept_bundle_name(name) && lstat(child.fileSystemRepresentation, &cst) == 0 && S_ISDIR(cst.st_mode))
+          MB_MAC_UPDATER_LS_UNREGISTER(child);
+      }
+    }
+  }
+  [fm removeItemAtPath:path error:NULL];
+}
 
 #ifndef MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS
 #define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 8000.0
@@ -13214,17 +13358,229 @@ static BOOL update_helper_lock_held(void) {
 static NSURL *update_home(void);
 static NSString *update_stage_root(NSURL *target);
 
+// The app's own bundle identifier: a bundle the updater removes as a copy it kept must carry it.
+#ifndef MB_MAC_UPDATER_BUNDLE_ID
+#define MB_MAC_UPDATER_BUNDLE_ID() (NSBundle.mainBundle.bundleIdentifier ?: @"")
+#endif
+
+// Whether `path` itself is a real directory (a symlink there is not one).
+static BOOL update_is_real_dir(NSString *path) {
+  struct stat st;
+  return path.length && lstat(path.fileSystemRepresentation, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+// Whether `path` itself is a regular file (never a symlink).
+static BOOL update_is_real_file(NSString *path) {
+  struct stat st;
+  return path.length && lstat(path.fileSystemRepresentation, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static BOOL update_all_digits(NSString *s) {
+  if (!s.length) return NO;
+  for (NSUInteger i = 0; i < s.length; i++) {
+    unichar c = [s characterAtIndex:i];
+    if (c < '0' || c > '9') return NO;
+  }
+  return YES;
+}
+
+static BOOL update_stage_name(NSString *name) {
+  NSArray<NSString *> *parts = [name componentsSeparatedByString:@"-"];
+  return parts.count == 3 && [parts[0] isEqualToString:@"stage"] && update_all_digits(parts[1]) &&
+         update_all_digits(parts[2]);
+}
+
+static BOOL update_owned_bundle(NSString *path) {
+  if (!update_is_real_dir(path)) return NO;
+  NSString *contents = [path stringByAppendingPathComponent:@"Contents"];
+  NSString *plist = [contents stringByAppendingPathComponent:@"Info.plist"];
+  if (!update_is_real_dir(contents) || !update_is_real_file(plist)) return NO;
+  NSString *own = MB_MAC_UPDATER_BUNDLE_ID();
+  NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plist];
+  id bid = [info isKindOfClass:NSDictionary.class] ? info[@"CFBundleIdentifier"] : nil;
+  return own.length && [bid isKindOfClass:NSString.class] && [bid isEqualToString:own];
+}
+
+// Acquire `<stateDir>/updater.lock` exclusively without blocking (and without following a symlink at the lock path).
+// Returns the open descriptor (>= 0) on success, -1 if another helper/cleanup holds it or the lock cannot be opened.
+static int update_try_lock_exclusive(NSString *stateDir) {
+  if (!update_is_real_dir(stateDir)) return -1;
+  int fd = open([stateDir stringByAppendingPathComponent:@"updater.lock"].fileSystemRepresentation,
+                O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
+  if (fd < 0) return -1;
+  if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+static BOOL update_journal_in_flight(NSDictionary *j) {
+  NSString *phase = (j && [j[@"phase"] isKindOfClass:NSString.class]) ? j[@"phase"] : @"";
+  return phase.length > 0 && ![phase isEqualToString:@"idle"] && ![phase isEqualToString:@"committed"];
+}
+
+// When process `pid` started (microseconds since the epoch), 0 where it is not running or cannot be read.
+static long long update_proc_started(pid_t pid) {
+  struct kinfo_proc kp;
+  size_t len = sizeof kp;
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+  memset(&kp, 0, sizeof kp);
+  if (pid <= 0 || sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len != sizeof kp || kp.kp_proc.p_pid != pid) return 0;
+  return (long long)kp.kp_proc.p_starttime.tv_sec * 1000000LL + kp.kp_proc.p_starttime.tv_usec;
+}
+
+// A staging directory's lease: the process unpacking into it (update_stage), as `<pid> <started>` in this file.
+#define MB_MAC_UPDATER_STAGE_LEASE @".invar-stage-lease"
+
+// Whether `stage-<pid>-<n>` (update_stage's name) is held by another live process: its PID runs and, where the lease
+// was written, is the same process (its start time), so a PID taken again by another process holds nothing. A lease
+// not yet written (the directory made a moment ago) counts as held while the PID runs.
+static BOOL update_stage_leased(NSString *stageDir) {
+  if (!update_is_real_dir(stageDir)) return NO;
+  NSArray<NSString *> *parts = [stageDir.lastPathComponent componentsSeparatedByString:@"-"];
+  if (parts.count != 3 || ![parts[0] isEqualToString:@"stage"] || !update_all_digits(parts[1]) ||
+      !update_all_digits(parts[2]))
+    return NO;
+  long long pid = [parts[1] longLongValue];
+  if (pid <= 0 || pid > INT32_MAX || pid == getpid()) return NO;
+  long long started = update_proc_started((pid_t)pid);
+  if (!started) return NO;
+  NSString *leasePath = [stageDir stringByAppendingPathComponent:MB_MAC_UPDATER_STAGE_LEASE];
+  struct stat st;
+  if (lstat(leasePath.fileSystemRepresentation, &st) != 0) return YES;
+  if (!S_ISREG(st.st_mode)) return YES;
+  NSString *lease = [NSString stringWithContentsOfFile:leasePath encoding:NSUTF8StringEncoding error:NULL];
+  if (!lease) return YES;
+  NSArray<NSString *> *f = [lease componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  return f.count >= 2 && [f[0] longLongValue] == pid && [f[1] longLongValue] == started;
+}
+
+// Whether `stage-<pid>-<n>` carries a valid lease file written by an earlier updater unpack whose process has exited
+// (or whose PID has been recycled to another process). Such a directory is provably updater-owned even if `ditto` was
+// killed before writing `Contents/Info.plist`.
+static BOOL update_stage_has_dead_lease(NSString *stageDir) {
+  if (!update_is_real_dir(stageDir) || !update_stage_name(stageDir.lastPathComponent)) return NO;
+  NSString *leasePath = [stageDir stringByAppendingPathComponent:MB_MAC_UPDATER_STAGE_LEASE];
+  if (!update_is_real_file(leasePath)) return NO;
+  NSString *lease = [NSString stringWithContentsOfFile:leasePath encoding:NSUTF8StringEncoding error:NULL];
+  if (!lease.length) return NO;
+  NSArray<NSString *> *f = [lease componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+  if (f.count < 2 || !update_all_digits(f[0]) || !update_all_digits(f[1])) return NO;
+  long long pid = [f[0] longLongValue];
+  long long started = [f[1] longLongValue];
+  if (pid <= 0 || pid > INT32_MAX || started <= 0 || pid == getpid()) return NO;
+  return update_proc_started((pid_t)pid) != started;
+}
+
+// Whether removing `candidateStd` would remove or disturb the bundle this process is running from (`homeStd`).
+static BOOL update_path_protects_home(NSString *candidateStd, NSString *homeStd) {
+  if (!candidateStd.length || !homeStd.length) return NO;
+  return [homeStd isEqualToString:candidateStd] || [homeStd hasPrefix:[candidateStd stringByAppendingString:@"/"]];
+}
+
+// Whether any live process on this machine is currently running an executable inside `dirPath`.
+// Returns YES conservatively if process enumeration fails so cleanup never deletes an in-use bundle.
+static BOOL update_bundle_has_running_process(NSString *dirPath) {
+  if (!dirPath.length) return NO;
+  char resolved[PATH_MAX];
+  if (!realpath(dirPath.fileSystemRepresentation, resolved)) return NO;
+  size_t blen = strlen(resolved);
+  while (blen > 1 && resolved[blen - 1] == '/') blen--;
+  int npids = proc_listallpids(NULL, 0);
+  if (npids <= 0) return YES;
+  int cap = npids + 128;
+  pid_t *pids = NULL;
+  int count = -1;
+  BOOL complete = NO;
+  for (int attempt = 0; attempt < 4; attempt++) {
+    pid_t *next = (pid_t *)realloc(pids, (size_t)cap * sizeof(pid_t));
+    if (!next) {
+      free(pids);
+      return YES;
+    }
+    pids = next;
+    count = proc_listallpids(pids, cap * (int)sizeof(pid_t));
+    if (count <= 0) break;
+    if (count < cap) {
+      complete = YES;
+      break;
+    }
+    cap *= 2;
+  }
+  if (!complete || count <= 0) {
+    free(pids);
+    return YES;
+  }
+  BOOL found = NO;
+  pid_t selfPid = getpid();
+  for (int i = 0; i < count; i++) {
+    pid_t p = pids[i];
+    if (p <= 1 || p == selfPid) continue;
+    char pbuf[PROC_PIDPATHINFO_MAXSIZE];
+    int rlen = proc_pidpath(p, pbuf, sizeof pbuf);
+    if (rlen > (int)blen && strncmp(pbuf, resolved, blen) == 0 && pbuf[blen] == '/') {
+      found = YES;
+      break;
+    }
+  }
+  free(pids);
+  return found;
+}
+
+// Whether the journal and the pending update, where there are, could be read: the updater deletes nothing it could
+// not prove unused, and an unreadable one may name what another run still needs.
+static BOOL update_state_files_readable(void) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  if ([fm fileExistsAtPath:[update_state_dir() stringByAppendingPathComponent:@"state.json"]] && !update_read_journal())
+    return NO;
+  if ([fm fileExistsAtPath:update_pending_apply_path()] && !update_read_pending_apply()) return NO;
+  return YES;
+}
+
 // Remove orphaned `stage-*` directories left behind by interrupted downloads, power-off quits, or completed swaps,
-// preserving any directory still referenced by `keepStageDir`, `activeStagedPath`, `state.json`, or `pending-apply.json`.
+// preserving any directory still referenced by `keepStageDir`, `activeStagedPath`, `state.json`, `pending-apply.json`,
+// or the bundle this process is currently running from (`update_home()`).
 // Strictly operates on direct real-directory children under `root` and refuses to follow symlinks out of `root`.
+// Synchronized with helpers via `updater.lock`, and snapshots live stage leases BEFORE reading `state.json` and
+// `pending-apply.json` so another installation quitting after publishing `pending-apply.json` can never lose its stage.
 // Callers on background queues MUST snapshot `update_staged.path` on the main thread before passing `activeStagedPath`.
 static void update_gc_staged(NSString *keepStageDir, NSString *activeStagedPath) {
   NSFileManager *fm = NSFileManager.defaultManager;
-  NSString *root = update_stage_root(update_home());
-  struct stat rootSt;
-  if (lstat(root.fileSystemRepresentation, &rootSt) != 0 || !S_ISDIR(rootSt.st_mode)) return;
+  NSString *stateDir = update_state_dir();
+  if (!update_is_real_dir(stateDir)) return;
+  int lockFd = update_try_lock_exclusive(stateDir);
+  if (lockFd < 0) return;
+  NSURL *homeUrl = update_home();
+  NSString *homeStd = homeUrl.path.length ? homeUrl.path.stringByResolvingSymlinksInPath.stringByStandardizingPath : @"";
+  NSString *root = update_stage_root(homeUrl);
+  if (!update_is_real_dir(root)) {
+    flock(lockFd, LOCK_UN);
+    close(lockFd);
+    return;
+  }
   NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:root error:NULL];
-  if (!items.count) return;
+  NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+  for (NSString *name in items) {
+    if (!update_stage_name(name)) continue;
+    NSString *direct = [root stringByAppendingPathComponent:name];
+    if (!update_is_real_dir(direct)) continue;
+    // Check leases BEFORE reading `pending-apply.json` / `state.json`: if another process already exited before this
+    // check, its quit-time `pending-apply.json` write is already on disk and will be seen below.
+    if (update_stage_leased(direct)) continue;
+    [candidates addObject:name];
+  }
+  if (!candidates.count || !update_state_files_readable()) {
+    flock(lockFd, LOCK_UN);
+    close(lockFd);
+    return;
+  }
+  NSDictionary *j = update_read_journal();
+  if (update_journal_in_flight(j)) {
+    flock(lockFd, LOCK_UN);
+    close(lockFd);
+    return;
+  }
   NSString *rootStd = root.stringByResolvingSymlinksInPath.stringByStandardizingPath;
   NSMutableSet<NSString *> *keep = [NSMutableSet set];
   void (^protectPath)(NSString *) = ^(NSString *p) {
@@ -13235,23 +13591,106 @@ static void update_gc_staged(NSString *keepStageDir, NSString *activeStagedPath)
   };
   protectPath(keepStageDir);
   if (activeStagedPath.length) protectPath(activeStagedPath);
-  NSDictionary *j = update_read_journal();
   if (j) {
     protectPath(j[@"stagedPath"]);
     protectPath(j[@"backupPath"]);
   }
   NSDictionary *pa = update_read_pending_apply();
   if (pa) protectPath(pa[@"stagedPath"]);
-  for (NSString *name in items) {
-    if (![name hasPrefix:@"stage-"] || [name containsString:@"/"]) continue;
+  for (NSString *name in candidates) {
     NSString *direct = [root stringByAppendingPathComponent:name];
-    struct stat itemSt;
-    if (lstat(direct.fileSystemRepresentation, &itemSt) != 0) continue;
-    if (S_ISLNK(itemSt.st_mode) || !S_ISDIR(itemSt.st_mode)) continue;
+    if (!update_is_real_dir(direct)) continue;
     NSString *checkStd = [rootStd stringByAppendingPathComponent:name];
-    if ([keep containsObject:checkStd]) continue;
-    [fm removeItemAtPath:direct error:NULL];
+    if ([keep containsObject:checkStd] || update_path_protects_home(checkStd, homeStd)) continue;
+    if (update_bundle_has_running_process(direct)) continue;
+    if (update_stage_has_dead_lease(direct)) {
+      // Provably created by an earlier updater unpack that exited before finishing (including interrupted `ditto`
+      // before `Info.plist` was written): unregister any kept bundles inside and remove the whole stage directory.
+      update_forget_and_remove(direct);
+      continue;
+    }
+    for (NSString *child in [fm contentsOfDirectoryAtPath:direct error:NULL]) {
+      NSString *p = [direct stringByAppendingPathComponent:child];
+      if (([child isEqualToString:MB_MAC_UPDATER_STAGED_NAME] || [child.pathExtension.lowercaseString isEqualToString:@"app"]) &&
+          update_owned_bundle(p)) update_forget_and_remove(p);
+    }
+    NSString *leasePath = [direct stringByAppendingPathComponent:MB_MAC_UPDATER_STAGE_LEASE];
+    if (update_is_real_file(leasePath)) unlink(leasePath.fileSystemRepresentation);
+    rmdir(direct.fileSystemRepresentation); // Unknown contents keep the directory intact.
   }
+  flock(lockFd, LOCK_UN);
+  close(lockFd);
+}
+
+// Orphaned backup copies of the app left by older or interrupted updaters, unregistered from LaunchServices and
+// removed: only what is provably the updater's own goes: a bundle of this app (its bundle identifier) at
+// `<state>/backup/<build>/{backup.app,prev.bundle}` (legacy backup layout) or
+// `<state>/backup-<build>-<pid>/{prev.app,prev.bundle}` (e.g. if `commit-health` committed and cleared `backupPath`
+// before `apply-mac` died); staged directories are already collected by `update_gc_staged`. Never removes anything
+// referenced by `state.json` / `pending-apply.json` / `activeStagedPath`, nor `update_home()`, nor any bundle with a
+// live running process. Anything else is left, and so is everything when a root is no real directory (a symlink), the
+// journal or the pending update cannot be read, or a helper holds the updater's lock.
+static void update_sweep_stray_apps(NSString *activeStagedPath) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSString *stateDir = update_state_dir();
+  if (!update_is_real_dir(stateDir)) return;
+  int lockFd = update_try_lock_exclusive(stateDir);
+  if (lockFd < 0) return;
+  NSURL *homeUrl = update_home();
+  NSString *homeStd = homeUrl.path.length ? homeUrl.path.stringByResolvingSymlinksInPath.stringByStandardizingPath : @"";
+  NSMutableArray<NSString *> *found = [NSMutableArray array];
+  NSString *backupRoot = [stateDir stringByAppendingPathComponent:@"backup"];
+  if (update_is_real_dir(backupRoot)) {
+    for (NSString *name in [fm contentsOfDirectoryAtPath:backupRoot error:NULL]) {
+      NSString *dir = [backupRoot stringByAppendingPathComponent:name];
+      if (update_all_digits(name) && update_is_real_dir(dir)) {
+        [found addObject:[dir stringByAppendingPathComponent:@"backup.app"]];
+        [found addObject:[dir stringByAppendingPathComponent:@"prev.bundle"]];
+      }
+    }
+  }
+  for (NSString *name in [fm contentsOfDirectoryAtPath:stateDir error:NULL]) {
+    NSString *dir = [stateDir stringByAppendingPathComponent:name];
+    NSArray<NSString *> *parts = [name componentsSeparatedByString:@"-"];
+    if (parts.count == 3 && [parts[0] isEqualToString:@"backup"] && update_all_digits(parts[1]) &&
+        update_all_digits(parts[2]) && update_is_real_dir(dir)) {
+      [found addObject:[dir stringByAppendingPathComponent:@"prev.app"]];
+      [found addObject:[dir stringByAppendingPathComponent:@"prev.bundle"]];
+    }
+  }
+  if (!found.count || !update_state_files_readable()) {
+    flock(lockFd, LOCK_UN);
+    close(lockFd);
+    return;
+  }
+  NSDictionary *j = update_read_journal();
+  if (update_journal_in_flight(j)) {
+    flock(lockFd, LOCK_UN);
+    close(lockFd);
+    return;
+  }
+  NSMutableSet<NSString *> *keep = [NSMutableSet set];
+  void (^protect)(id) = ^(id p) {
+    if ([p isKindOfClass:NSString.class] && [(NSString *)p length])
+      [keep addObject:[(NSString *)p stringByResolvingSymlinksInPath].stringByStandardizingPath];
+  };
+  protect(activeStagedPath);
+  protect(j[@"stagedPath"]);
+  protect(j[@"backupPath"]);
+  protect(update_read_pending_apply()[@"stagedPath"]);
+  for (NSString *p in found) {
+    if (!update_owned_bundle(p)) continue;
+    NSString *pStd = p.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+    if ([keep containsObject:pStd] || update_path_protects_home(pStd, homeStd)) continue;
+    if (update_bundle_has_running_process(p)) continue;
+    update_log([NSString stringWithFormat:@"removing a copy of the app an older updater left: %@", p]);
+    update_forget_and_remove(p);
+    NSString *parent = p.stringByDeletingLastPathComponent;
+    if (update_is_real_dir(parent) && !update_path_protects_home(parent.stringByResolvingSymlinksInPath.stringByStandardizingPath, homeStd))
+      rmdir(parent.fileSystemRepresentation);
+  }
+  flock(lockFd, LOCK_UN);
+  close(lockFd);
 }
 
 // The replacement is already waiting for this process. Finish any pending
@@ -13289,7 +13728,8 @@ static BOOL update_startup_check(void) {
       needRecover = YES;
     } else if (trialPid > 0 && trialPid != (long long)getpid()) {
       needRecover = YES;
-    } else if (trialPid < 0 && !update_helper_lock_held()) {
+    } else if (trialPid <= 0 && !update_helper_lock_held()) {
+      // No PID known: this build's first start (`recover` then takes it for the trial and writes its PID down).
       needRecover = YES;
     }
   }
@@ -13376,6 +13816,7 @@ static BOOL update_startup_check(void) {
       }
     }
     update_gc_staged(nil, update_staged.path);
+    update_sweep_stray_apps(update_staged.path);
   }
   return NO;
 }
@@ -13383,12 +13824,27 @@ static BOOL update_startup_check(void) {
 // First-frame Boot Commit: confirms health to the updater helper ONLY after the app explicitly confirmed
 // core/startup readiness (`mb_host_update_mark_ready`) and the first real frame rendered cleanly.
 // Zero helper spawns when no matching trial is active in `state.json`.
+// The updater writes `trial` down only after the swap, so a build its person opened in between may still read
+// `swapping` here: while the updater is at it (it holds the lock), the journal is read again a moment later, frame or
+// no frame. Said to nobody, the build would be taken for a sick one, rolled back and never installed again.
+// It lets the lock go only once `trial` is written: a lock found free after `swapping` was read is a reason to read
+// once more, and `swapping` still there then is an update cut off, which the start-up check settles.
 static void update_commit_health_once(void) {
   if (update_health_sent || !update_app_ready || settle || record_dir || script || update_is_child_window()) return;
   int32_t cur = mb_host_app_version();
   if (cur <= 0) return;
   update_health_sent = YES;
   NSDictionary *j = update_read_journal();
+  if ([j[@"phase"] isEqual:@"swapping"]) {
+    if (update_helper_lock_held()) {
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        update_health_sent = NO;
+        update_commit_health_once();
+      });
+      return;
+    }
+    j = update_read_journal();
+  }
   if (!j) return;
   NSString *phase = [j[@"phase"] isKindOfClass:NSString.class] ? j[@"phase"] : @"";
   long long trialBuild = [j[@"trialBuild"] isKindOfClass:NSNumber.class] ? [j[@"trialBuild"] longLongValue] : 0;
@@ -13754,6 +14210,7 @@ static NSString *update_stage_root(NSURL *target) {
   NSString *stateDir = update_state_dir();
   NSFileManager *fm = NSFileManager.defaultManager;
   [fm createDirectoryAtPath:stateDir withIntermediateDirectories:YES attributes:nil error:NULL];
+  update_never_index(stateDir);
   NSString *targetParent = target.URLByDeletingLastPathComponent.path ?: @"/Applications";
   if (update_same_volume(stateDir, targetParent)) {
     return [stateDir stringByAppendingPathComponent:@"staged"];
@@ -13768,10 +14225,12 @@ static NSURL *update_stage(NSString *zip, NSString *activeStagedPath, long long 
   NSURL *here = update_home();
   NSString *root = update_stage_root(here);
   NSError *e = nil;
-  if (![fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:&e]) {
-    *why = [NSString stringWithFormat:@"can't create staging dir %@: %@", root, e.localizedDescription];
+  if (![fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:&e] ||
+      !update_is_real_dir(root)) {
+    *why = [NSString stringWithFormat:@"can't create staging dir %@: %@", root, e.localizedDescription ?: @"not a real directory"];
     return nil;
   }
+  update_never_index(root);
   NSString *slotName = [NSString stringWithFormat:@"stage-%d-%u", (int)getpid(), arc4random()];
   NSURL *stage = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:slotName]];
   update_gc_staged(stage.path, activeStagedPath);
@@ -13779,14 +14238,25 @@ static NSURL *update_stage(NSString *zip, NSString *activeStagedPath, long long 
     *why = [NSString stringWithFormat:@"can't write stage %@: %@", stage.path, e.localizedDescription];
     return nil;
   }
+  [[NSString stringWithFormat:@"%d %lld\n", (int)getpid(), update_proc_started(getpid())]
+      writeToFile:[stage.path stringByAppendingPathComponent:MB_MAC_UPDATER_STAGE_LEASE]
+       atomically:YES
+         encoding:NSUTF8StringEncoding
+            error:NULL];
   NSTask *unzip = [NSTask new];
   unzip.launchPath = @"/usr/bin/ditto";
   unzip.arguments = @[ @"-x", @"-k", zip, stage.path ];
   [unzip launch];
   [unzip waitUntilExit];
-  NSURL *app = nil;
+  NSURL *unpacked = nil;
   for (NSURL *u in [fm contentsOfDirectoryAtURL:stage includingPropertiesForKeys:nil options:0 error:NULL])
-    if ([u.pathExtension isEqualToString:@"app"]) app = u;
+    if ([u.pathExtension isEqualToString:@"app"]) unpacked = u;
+  // (kept as MB_MAC_UPDATER_STAGED_NAME, never `*.app`, from here until it is swapped in)
+  NSURL *app = nil;
+  if (unpacked) {
+    NSURL *kept = [stage URLByAppendingPathComponent:MB_MAC_UPDATER_STAGED_NAME isDirectory:YES];
+    if ([fm moveItemAtURL:unpacked toURL:kept error:NULL]) app = kept;
+  }
   NSBundle *b = app ? [NSBundle bundleWithURL:app] : nil;
   long long ver = b ? [[b objectForInfoDictionaryKey:@"CFBundleVersion"] longLongValue] : 0;
   NSString *minOs = b ? [b objectForInfoDictionaryKey:@"LSMinimumSystemVersion"] : nil;

@@ -153,6 +153,9 @@ fn start_host_window(title : String) -> Unit {
     })
     if taken.v { 1 } else { 0 }
   })
+  hostapi::set_key_physical(fn(wid, flags, scan, native, mods, plain, ch, names) {
+    in_host_window_id(wid, fn() { on_key_physical(flags, scan, native, mods, plain, ch, names) })
+  })
   hostapi::set_pinch(fn(wid, phase, wx, wy, mag, mods) {
     host_pinch_window(wid, phase, wx, wy, mag, mods)
   })
@@ -578,6 +581,8 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   let rw = hostapi::thread_rusage(frame_rusage_began)
   // (and the time it has waited on a runqueue, where the host says it: asked again as its work ends only then)
   let rd0 = hostapi::thread_run_delay_ms()
+  // (what the page has waited for its GPU process, where the host says it: asked again likewise)
+  let gw = hostapi::gpu_waits(frame_gpu_waits_began)
   probe_arrive_msgs_ms.v = 0.0
   frame_budget_begin(tw)
   view_frame(w, h, scale, t)
@@ -587,8 +592,8 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   // own: a host's text scale is the last shown window's), nothing handed to the host. What it owes is painted whole
   // by its next presented frame: what only a paint reads was not read since, and the host's picture is still the one it
   // presented last, what the next is compared with). The window's first is painted all the same, where its native views
-  // are is read from what it paints (Ctx::sync_views): painted for that alone, handed to no host (`first_unseen`), and
-  // owed whole to its first presented frame as any built unseen
+  // are is read from what it paints (Ctx::sync_views): painted for that alone, handed to no host (`first_unseen`). It owes
+  // nothing: painted whole, and a window that has handed its host nothing hands it all of itself the first time
   let unseen = c.shots.is_empty() && hostapi::frame_unpresented()
   frame_unseen.v = painted_once.v && unseen
   let first_unseen = !painted_once.v && unseen
@@ -677,7 +682,9 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   // (asked again only where the frame may be its window's worst, the one frame whose wait the journal keeps: one not
   // away, as journal_frame keeps it, presented or not. The host asked once whether the frame is hidden, for both)
   let frame_hidden = frame_hidden_now()
-  let rd1 = if rd0 >= 0.0 && !journal_away_with(frame_hidden) && journal_might_be_worst(t3 - tw) { hostapi::thread_run_delay_ms() } else { -1.0 }
+  let might_be_worst = (rd0 >= 0.0 || gw) && !journal_away_with(frame_hidden) && journal_might_be_worst(t3 - tw)
+  let rd1 = if rd0 >= 0.0 && might_be_worst { hostapi::thread_run_delay_ms() } else { -1.0 }
+  let gpu_waits = gw && might_be_worst && hostapi::gpu_waits(frame_gpu_waits_ended)
   let frame_notes = journal_take_notes()
   // Read tree clock/cycle state once so `h_present` (`Damage::pair_step_from` gating) and `view_frame_end` share it
   // without walking `cycle_readers` twice per frame.
@@ -700,7 +707,6 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
     ride_groups_told()
     if first_unseen {
       painted_once.v = true
-      unseen_owed.v = true
     }
   } else {
     hostapi::work_part(fn() { "present/host" }, fn() { h_present(c.inst, c.ninst, track_step=track_step) })
@@ -731,7 +737,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double, before_driv
   // (the frame into the window thread's journal, the interval it closes looked over: journal.pion)
   // (its parts kept before the journal, whose sealing a window may end in: frame_meter.pion)
   frame_work_parts(c, tw, t0, t3, t4)
-  journal_frame(c, tw, t0, t3, t4, cw=cw, c3=c3, c4=c4, frame_notes=Some(frame_notes), rusage=r3, rd0=rd0, rd1=rd1, hidden=frame_hidden)
+  journal_frame(c, tw, t0, t3, t4, cw=cw, c3=c3, c4=c4, frame_notes=Some(frame_notes), rusage=r3, rd0=rd0, rd1=rd1, gpu_waits=gpu_waits, hidden=frame_hidden)
   slow_probe(c, t, t3 - t0, t4 - t3, tree=dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v))
   perf_log(c, t, dmax(0.0, (t0 - tw) - probe_arrive_msgs_ms.v), t3 - tw, t4 - t3)
   run_frame_stats_hooks(t, tw, t4, t4 - t3)

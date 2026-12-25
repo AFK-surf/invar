@@ -171,7 +171,8 @@ pub struct EditorState {
   priv mut mono : Bool
   priv mut look : Option[(String) -> (String, Array[(Int, Int, Int64)])]
   priv mut looked : Option[(String, String, Array[(Int, Int, Int64)])]
-  priv mut blink_again : Bool
+  // (what it held as its caret was last painted: EditorState::blink_from_changes)
+  priv mut painted : FieldPainted
   priv undos : Array[UndoEntry]
   priv redos : Array[UndoEntry]
   priv mut typed : Option[TypingRun]

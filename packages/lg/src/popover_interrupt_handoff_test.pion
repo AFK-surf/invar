@@ -438,5 +438,5 @@ test "lg_menu_untouched_open_and_close_draw_as_before" {
   }
   ui::set_glass_solid(None)
   ui::set_reduced_motion(None)
-  debug_assert(h == -8643795150589062388L, "untouched frames digest \{h}")
+  debug_assert(h == -2923801836565228788L, "untouched frames digest \{h}")
 }

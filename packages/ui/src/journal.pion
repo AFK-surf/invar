@@ -300,6 +300,34 @@ pub struct WorstFrameStages {
 }
 
 ///|
+/// What the worst frame waited for the GPU process over its own work (hostapi::gpu_waits, a page's; apart so the others'
+/// literals stand): what drew it (`backend`: "webgl2", "webgpu"), the calls that answer only once the GPU process has
+/// come to them and the ms they took, and the shaders not compiled as it began or started in it. Its presenting, after
+/// its own work, is not in it.
+#derive(Eq)
+pub struct WorstFrameGpu {
+  pub backend : String
+  pub sync_calls : Int
+  pub sync_ms : Double
+  pub compiling : Int
+}
+
+///|
+/// The WorstFrameGpu of what the host said as the frame began and as its own work ended (hostapi::gpu_waits' slots).
+fn worst_frame_gpu(began : FixedArray[Double], ended : FixedArray[Double]) -> WorstFrameGpu {
+  WorstFrameGpu::{
+    backend: match ended[0].to_int() {
+      1 => "webgl2"
+      2 => "webgpu"
+      _ => ""
+    },
+    sync_calls: dmax(0.0, ended[1] - began[1]).to_int(),
+    sync_ms: dmax(0.0, ended[2] - began[2]),
+    compiling: dmax(0.0, began[3] + ended[4] - began[4]).to_int(),
+  }
+}
+
+///|
 /// The names of an app's own parts (what it gives @hostapi.work_part or work_took: a core's messages decoded, applied
 /// to its signals, its effects run) a summary may say as they are (frame_note_name), beside invar's: each a constant of
 /// the app's code, never anything made of what it shows or of a key, a place or a person's words. Said again, nothing
@@ -374,6 +402,8 @@ struct SummaryExtra {
   worst_run_delay_ms : Double
   // (the worst frame's minor page faults over its own work, -1 where the host does not say them)
   worst_minor_faults : Int
+  // (what the worst frame waited for the GPU process, none where the host does not say it)
+  worst_gpu : Option[WorstFrameGpu]
   // (times the atlas started over, every glyph forgotten (glyphs_forget), and the window's scale changed, in the window)
   atlas_resets : Int
   scale_changes : Int
@@ -732,6 +762,7 @@ fn journal_reset() -> Unit {
   journal_worst_stages.v = Option::None
   journal_worst_run_delay_ms.v = -1.0
   journal_worst_minor_faults.v = -1
+  journal_worst_gpu.v = Option::None
   paint_glyph_drawn.v = 0
   journal_blocks_made.v = view_paint_work.made
   journal_atlas_resets.v = 0
@@ -1100,7 +1131,7 @@ fn journal_away_with(hidden : Bool) -> Bool {
 ///|
 /// A frame's work from `tw` (its tree brought) and its own from `t0`, presented from `t3` to `t4`: kept, and the
 /// interval closed by it.
-fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw? : Double, c3? : Double, c4? : Double, frame_notes? : Option[Array[(String, Double)]], rusage? : Bool, rd0? : Double, rd1? : Double, hidden? : Bool) -> Unit {
+fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw? : Double, c3? : Double, c4? : Double, frame_notes? : Option[Array[(String, Double)]], rusage? : Bool, rd0? : Double, rd1? : Double, gpu_waits~ : Bool = false, hidden? : Bool) -> Unit {
   let cw = cw.unwrap_or(-1.0)
   let c3 = c3.unwrap_or(-1.0)
   let c4 = c4.unwrap_or(-1.0)
@@ -1110,6 +1141,7 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
   // (the thread's runqueue wait as the frame began and as its own work ended, hostapi::thread_run_delay_ms: -1 unsaid)
   let rd0 = rd0.unwrap_or(-1.0)
   let rd1 = rd1.unwrap_or(-1.0)
+  // (gpu_waits: what the page waited for its GPU process, frame_gpu_waits_began/_ended, both said)
 
   let why = if t3 - tw < probe_slow_ms {
     ""
@@ -1284,6 +1316,7 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
       })
       journal_worst_run_delay_ms.v = journal_cpu_delta(rd0, rd1)
       journal_worst_minor_faults.v = if rusage { journal_count_delta(frame_rusage_began[3], frame_rusage_ended[3]) } else { -1 }
+      journal_worst_gpu.v = if gpu_waits { Some(worst_frame_gpu(frame_gpu_waits_began, frame_gpu_waits_ended)) } else { Option::None }
     }
     // (the frame's parts, for its seal to tell which was most where it is a slow moved_laid one: journal_mlo8_count)
     journal_mlo8_took[0] = frame_total_ms
@@ -1620,6 +1653,7 @@ fn journal_said_shown(at : Double) -> Unit {
     worst_stages: journal_worst_stages.v,
     worst_run_delay_ms: journal_worst_run_delay_ms.v,
     worst_minor_faults: journal_worst_minor_faults.v,
+    worst_gpu: journal_worst_gpu.v,
     atlas_resets: journal_atlas_resets.v,
     scale_changes: journal_scale_changes.v,
     atlas_resets_face: journal_atlas_resets_face.v,
@@ -1684,6 +1718,7 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_worst_stages.v = Option::None
   journal_worst_run_delay_ms.v = -1.0
   journal_worst_minor_faults.v = -1
+  journal_worst_gpu.v = Option::None
   journal_atlas_resets.v = 0
   journal_atlas_resets_reasons_clear()
   journal_scale_changes.v = 0
@@ -1960,6 +1995,16 @@ pub fn HangSummary::worst_frame_stages(self : HangSummary) -> Option[WorstFrameS
 }
 
 ///|
+/// What the heaviest foreground presented frame of this summary window waited for the GPU process (WorstFrameGpu): none
+/// where the host does not say it (every native one), or no frame was kept.
+pub fn HangSummary::worst_frame_gpu(self : HangSummary) -> Option[WorstFrameGpu] {
+  match summary_extra_of(self) {
+    Some(e) => e.worst_gpu
+    Option::None => Option::None
+  }
+}
+
+///|
 /// The time the heaviest foreground presented frame of this summary window waited on a runqueue over its own work, in
 /// ms (hostapi::thread_run_delay_ms): -1 where the host does not say it, or no frame was kept.
 pub fn HangSummary::worst_frame_run_delay_ms(self : HangSummary) -> Double {
@@ -2166,6 +2211,15 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
           o.set("worst_build_ms", codec::Json::number(journal_ms(ws.build_ms)))
           o.set("worst_layout_ms", codec::Json::number(journal_ms(ws.layout_ms)))
           o.set("worst_fx_ms", codec::Json::number(journal_ms(ws.fx_ms)))
+        }
+        Option::None => ()
+      }
+      match e.worst_gpu {
+        Some(wg) => {
+          o.set("worst_gpu_backend", codec::Json::string(wg.backend))
+          o.set("worst_gpu_sync_calls", codec::Json::number(wg.sync_calls.to_double()))
+          o.set("worst_gpu_sync_ms", codec::Json::number(journal_ms(wg.sync_ms)))
+          o.set("worst_gpu_compiling", codec::Json::number(wg.compiling.to_double()))
         }
         Option::None => ()
       }

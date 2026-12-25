@@ -1,4 +1,5 @@
 import "signals"
+import "flex"
 
 test "drawer motion keeps the section clip fixed and moves only its contents" {
   let clock = signals::ref_new(0.0)
@@ -138,5 +139,209 @@ test "drawer motion retains live clips with uncut rows and overestimated heights
     }
   }
   debug_assert(moving && !tree.nodes[pair[0].at].coming(), "observed moving and settled slot")
+  tree.dispose()
+}
+
+///|
+/// A list of rows 30 tall in a window of 210, keys 1 to 4 a section that opens and shuts as one curtain, on a host whose
+/// clock is `time`. `head`: keys 0 and 5 the heads of sections. The row of key 5 is put in `five`.
+fn told_list(keys : signals::Signal[Array[Int]], five : signals::Ref[Option[View]], time : () -> Double, sc~ : Scroll = Scroll::list(), head~ : Bool = false) -> Tree {
+  let place : ListPlace[Int] = ListPlace::new()
+  if head {
+    place.set_sections(fn(k) { k == 0 || k == 5 })
+  }
+  place.set_curtain(fn(k) { k > 0 && k < 5 })
+  Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(p : View) {
+      p.width(240.0).height(210.0)
+      p.scrolls_window(sc, fn() { keys.get() }, fn(row : View, k : Int) {
+        let b = row.box(fn(b : View) { b.height(30.0) |> ignore })
+        if k == 5 { five.v = Some(b) }
+      }, est=30.0, place=place, flips=false, at_once=false) |> ignore
+    }) |> ignore
+  }, time=time)
+}
+
+///|
+fn told_shut() -> Array[Int] { [0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] }
+
+///|
+fn told_open() -> Array[Int] { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] }
+
+///|
+/// The section told open and shut between frames, two of the turns midway, the clock `tick` further at each reading.
+fn check_told_between_frames(tick : Double) -> Unit {
+  let clock = signals::ref_new(0.0)
+  let keys = signals::signal(told_shut())
+  let tree = told_list(keys, signals::ref_new(Option::None), fn() { clock.v = clock.v + tick; clock.v })
+  tree.frame(240.0, 210.0, now=clock.v)
+  let mut last : Option[flex::CurtainRun] = None
+  for turn in [(true, 40), (false, 40), (true, 6), (false, 6), (true, 40)] {
+    let (opening, steps) = turn
+    clock.v = clock.v + 10.0
+    let told = clock.v
+    let was = last
+    transition(fn() { keys.set(if opening { told_open() } else { told_shut() }) })
+    let told_by = clock.v
+    let mut on_way = 0
+    last = None
+    for step in 0..<steps {
+      clock.v = clock.v + 7.0
+      tree.frame(240.0, 210.0, now=clock.v)
+      last = None
+      for n in tree.nodes {
+        guard n.is_live() && n.coming() else { continue }
+        guard n.flex.style.come_curtain() is Some((run, _)) else {
+          panic("step \{step}, opening \{opening}: a row goes its own way")
+        }
+        debug_assert(run.at == n.flex.style.come_at() && run.at >= told && run.at <= told_by,
+          "run \{run.at}, row \{n.flex.style.come_at()}, told \{told} to \{told_by}")
+        if step == 0 {
+          // (where the way under way had it as this one set out, how tall and how fast)
+          let (tall, speed) = run.state_at(run.at)
+          let (tall_was, speed_was) = match was {
+            Some(r) => r.state_at(run.at)
+            None => (if opening { 0.0 } else { 120.0 }, 0.0)
+          }
+          debug_assert((tall - tall_was).abs() < 0.001 && (speed - speed_was).abs() < 0.001,
+            "opening \{opening}: \{tall_was} tall at \{speed_was}, then \{tall} at \{speed}")
+        }
+        last = Some(run)
+        on_way = on_way + 1
+      }
+    }
+    debug_assert(on_way >= 8, "opening \{opening}: \{on_way} rows seen on their way")
+  }
+  debug_assert(last is None, "all at rest at the end")
+  tree.dispose()
+}
+
+test "a section told between frames, outside an event, goes as one curtain, reversed too" {
+  // (a host's answer: the list reads its keys as the change is told, its rows set out at the host's now, some ms after
+  // the last frame)
+  check_told_between_frames(0.0)
+}
+
+test "a section told outside an event goes as one curtain on a clock that moves on at each reading" {
+  // (as a real one does: the list's reading and the rows' setting out share the first)
+  check_told_between_frames(0.5)
+}
+
+///|
+/// A row of key 5 held as the section over it opens, told long after the last frame, the list scrolled to `x` first: where
+/// the row is and how far the list is scrolled at each frame. `event`: told in an event of that moment.
+fn held_after_idle(head : Bool, x : Double, event : Bool) -> Array[(Double, Double)] {
+  let clock = signals::ref_new(16.0)
+  let keys = signals::signal(told_shut())
+  let five : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let sc = Scroll::list()
+  let tree = told_list(keys, five, fn() { clock.v }, sc~, head~)
+  tree.frame(240.0, 210.0, now=0.0)
+  sc.put(x)
+  tree.frame(240.0, 210.0, now=16.0)
+  guard five.v is Some(v) else { panic("no row") }
+  clock.v = 516.0
+  let tell = fn() { v.hold_position(fn() { transition(fn() { keys.set(told_open()) }) }) }
+  if event { tree.event(516.0, tell) } else { tell() }
+  let seen : Array[(Double, Double)] = []
+  let mut ways = 0
+  for _ in 0..<60 {
+    clock.v = clock.v + 10.0
+    tree.frame(240.0, 210.0, now=clock.v)
+    let (_, y, _, _) = v.rect()
+    seen.push((y, sc.at(tree)))
+    for n in tree.nodes { if n.is_live() && n.coming() { ways = ways + 1 } }
+  }
+  debug_assert(ways >= 8, "\{ways} rows seen on their way")
+  tree.dispose()
+  seen
+}
+
+test "hold_position outside an event, long after a frame, holds a row till what opens over it is open" {
+  for step, at in held_after_idle(false, 0.0, false) {
+    debug_assert((at.0 - 30.0).abs() < 0.01, "step \{step}: moved from 30 to \{at.0}")
+  }
+}
+
+test "hold_position outside an event, long after a frame, holds a section's head at the top as in an event" {
+  let told = held_after_idle(true, 45.0, false)
+  let want = held_after_idle(true, 45.0, true)
+  for step, at in told {
+    debug_assert((at.0 - want[step].0).abs() < 0.01 && (at.1 - want[step].1).abs() < 0.01,
+      "step \{step}: at \{at.0}, scrolled \{at.1}; in an event at \{want[step].0}, scrolled \{want[step].1}")
+  }
+}
+
+test "hold_position outside an event, long after a frame, holds in a plain scroll column for a whole move" {
+  let clock = signals::ref_new(16.0)
+  let above = signals::signal(80.0)
+  let target : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(300.0).height(200.0).scrolls(Scroll::new(), fn(body : View) {
+      body.box(fn(v : View) { v.height(fn() { Some(above.get()) }) |> ignore }) |> ignore
+      target.v = Some(body.box(fn(v : View) { v.height(400.0) |> ignore }))
+    }) |> ignore
+  }, time=fn() { clock.v })
+  tree.frame(300.0, 200.0, now=0.0)
+  tree.frame(300.0, 200.0, now=16.0)
+  guard target.v is Some(v) else { panic("no row") }
+  clock.v = 516.0
+  v.hold_position(fn() { above.set(100.0) })
+  // (what is over it goes on growing, as an opening does)
+  for step in 1..<6 {
+    clock.v = clock.v + 16.0
+    above.set(100.0 + step.to_double() * 4.0)
+    tree.frame(300.0, 200.0, now=clock.v)
+    let (_, y, _, _) = v.rect()
+    debug_assert((y - 80.0).abs() < 0.01, "step \{step}: moved from 80 to \{y}")
+  }
+  tree.dispose()
+}
+
+///|
+/// A batch that reads its moment, then is brought further by `later`, then tells the list: of no moment before that.
+fn check_brought_on_in_batch(later : (Tree) -> Unit) -> Unit {
+  let clock = signals::ref_new(0.0)
+  let keys = signals::signal(told_shut())
+  let tree = told_list(keys, signals::ref_new(Option::None), fn() { clock.v })
+  tree.frame(240.0, 210.0, now=0.0)
+  clock.v = 10.0
+  transition(fn() {
+    debug_assert(tree.change_now() == 10.0, "read at \{tree.change_now()}")
+    clock.v = 20.0
+    later(tree)
+    keys.set(told_open())
+  })
+  clock.v = 27.0
+  tree.frame(240.0, 210.0, now=27.0)
+  let mut seen = 0
+  for n in tree.nodes {
+    guard n.is_live() && n.coming() else { continue }
+    guard n.flex.style.come_curtain() is Some((run, _)) else { panic("a row goes its own way") }
+    debug_assert(run.at == 20.0 && n.flex.style.come_at() == 20.0, "run \{run.at}, row \{n.flex.style.come_at()}, brought to 20")
+    seen = seen + 1
+  }
+  debug_assert(seen > 0, "no row on its way")
+  tree.dispose()
+}
+
+test "a change told after its batch was brought further by an event is of that event's moment" {
+  check_brought_on_in_batch(fn(tree) { tree.event(20.0, fn() { }) })
+}
+
+test "a change told after its batch was brought further by an advance is of that moment" {
+  check_brought_on_in_batch(fn(tree) { tree.advance(20.0) })
+}
+
+test "the moment of a change asked for outside a batch is the host's now, kept for nothing after" {
+  let clock = signals::ref_new(16.0)
+  let tree = told_list(signals::signal(told_shut()), signals::ref_new(Option::None), fn() { clock.v })
+  tree.frame(240.0, 210.0, now=16.0)
+  for now in [516.0, 600.0] {
+    clock.v = now
+    let at = tree.change_now()
+    debug_assert(at == now && tree.flush_read_at == -1.0, "got \{at}, want \{now}; kept \{tree.flush_read_at}")
+  }
   tree.dispose()
 }

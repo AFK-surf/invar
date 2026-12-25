@@ -2169,6 +2169,38 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 && (e.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) == 0;
     }
 
+    /** The keys told down (tellPhysical), by their place, else by their code. */
+    private final java.util.HashSet<Integer> physicalTold = new java.util.HashSet<>();
+
+    /** A keyboard's keys before the input method has them, for a key catcher that asks for them as the keyboard has them
+     * (Device.physical). What the input method sends of its own (a soft keyboard's keys) never comes here. */
+    @Override
+    public boolean dispatchKeyEventPreIme(KeyEvent e) {
+        tellPhysical(e);
+        return super.dispatchKeyEventPreIme(e);
+    }
+
+    private void tellPhysical(KeyEvent e) {
+        final int action = e.getAction();
+        final boolean down = action == KeyEvent.ACTION_DOWN;
+        final int vgen = viewGen;
+        if ((!down && action != KeyEvent.ACTION_UP) || !isHardwareKey(e.getKeyCode(), e) || vgen == 0) return;
+        final int place = e.getScanCode() != 0 ? e.getScanCode() : 0x10000 | e.getKeyCode();
+        if (down) {
+            if (!Device.physical || !Host.imeSession.mainCatching || !Host.imeSession.mainActive) return;
+            physicalTold.add(place);
+        } else if (!physicalTold.remove(place)) {
+            return;
+        }
+        final int[] k = Device.physicalKey(e);
+        final CatchInput composer = catchInput;
+        final int flags = (down ? Device.PHYS_DOWN : 0) | (down && e.getRepeatCount() > 0 ? Device.PHYS_REPEAT : 0)
+                | (composer != null && !composer.isStale() && composer.composing ? Device.PHYS_COMPOSING : 0);
+        toApp(() -> {
+            if (Host.activeViewGen == vgen) Native.keyPhysical(flags, k[0], k[1], k[2], k[3], k[4]);
+        });
+    }
+
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
         if (code == KeyEvent.KEYCODE_SPACE && !Host.imeSession.mainActive) {
@@ -2298,6 +2330,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     private void releaseHeldKeys() {
+        if (!physicalTold.isEmpty()) {
+            physicalTold.clear();
+            final int vgen = viewGen;
+            toApp(() -> {
+                if (Host.activeViewGen == vgen) Native.keyPhysical(Device.PHYS_ALL_UP, -1, 0, 0, 0, 0);
+            });
+        }
         if (heldKeys.isEmpty()) return;
         java.util.ArrayList<Integer> codes = new java.util.ArrayList<>(heldKeys.values());
         heldKeys.clear();

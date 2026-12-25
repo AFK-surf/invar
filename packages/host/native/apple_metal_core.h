@@ -3876,6 +3876,8 @@ typedef struct {
   int tid;
   unsigned used;
   uint64_t gen;
+  // (the newest write of the layers in `under`, tex_rev_of: 0 none)
+  uint64_t rev;
 } GlassSlot;
 static GlassSlot slots[MB_GLASS_SLOTS];
 static id<MTLTexture> slot_bt[MB_GLASS_SLOTS];
@@ -3897,6 +3899,7 @@ static size_t slots_total_bytes(void) {
 // what the capture now is of (under_take), as a slot keeps it
 static float *under_now;
 static size_t under_now_cap, under_now_n;
+static uint64_t under_rev;
 static int32_t under_whole, under_picked;
 
 static MBRenderWin *at_win;
@@ -4825,6 +4828,19 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
 // the capture's rectangle, plus the frame's referenced shapes' pieces (from `pieces` on). 0 when a stream or a native
 // view's hole is among them.
 static const int *active_donor_of(void);
+// (a layer's number, the renderer's, of its newest write that did not wait for the presenting queue: a 3D pass's or a
+// captured surface's, above every number before, so of two frames over the same instances the newest number among their
+// layers is the same only where none of them was written so between. The other writes, a 2D picture, an upload, a shader,
+// a mesh batch, take none: they drain the queue and let go of the slots over the layer themselves,
+// slots_invalidate_layer)
+#ifdef MB_FRAME_TEX_TABLE
+static uint64_t tex_rev_of(int tid);
+#else
+static uint64_t tex_rev_of(int tid) {
+  (void)tid;
+  return 0;
+}
+#endif
 static int under_take(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m, int tw, int th) {
   float sc = (float)at_scale;
   float dep[4] = {(float)m->px0 / sc, (float)m->py0 / sc, (float)(m->px0 + m->w) / sc,
@@ -4929,6 +4945,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   }
   int in_blur = 0, blur_hit = 0;
   size_t off = 0;
+  uint64_t rev = 0;
   int32_t picked = 0, run = 0;
   for (int32_t i = 0; i < start; i++) {
     float tid = f[(size_t)i * MB_INST + 20];
@@ -4944,6 +4961,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
           int32_t jtid = (int32_t)bj[20];
           if (jtid > MB_LAYER_TEX) {
             if (!tex_of(jtid)) return 0;
+            rev = MAX(rev, tex_rev_of(jtid));
           } else if (jtid > MB_STREAM_TEX) return 0;
           memcpy(under_now + off, bj, MB_INST * sizeof(float));
           off += MB_INST;
@@ -4966,6 +4984,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
     int32_t itid = (int32_t)tid;
     if (itid > MB_LAYER_TEX) {
       if (!tex_of(itid)) return 0;
+      rev = MAX(rev, tex_rev_of(itid));
     } else if (itid > MB_STREAM_TEX) return 0;
     memcpy(under_now + off, f + (size_t)i * MB_INST, MB_INST * sizeof(float));
     off += MB_INST;
@@ -4973,6 +4992,7 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   }
   (void)pieces;
   under_now_n = off;
+  under_rev = rev;
   under_whole = 0;
   under_picked = picked;
   return 1;
@@ -4988,7 +5008,8 @@ static uint64_t slot_owner(void) {
   return (uint64_t)atomic_load_explicit(&win_forget_epoch[wid], memory_order_relaxed) << 8 | (uint64_t)wid;
 }
 
-// This window's slot whose blur is of what the capture now is (under_now), or -1.
+// This window's slot whose blur is of what the capture now is (under_now), or -1. One of the same instances over an
+// older picture of their layers (rev) is let go of: no frame made after shows it.
 static int slot_same(const Grab *m, const double key[7]) {
   int cur_p3 = at_gamut_p3 ? 1 : 0;
   uint64_t owner = slot_owner();
@@ -4997,8 +5018,10 @@ static int slot_same(const Grab *m, const double key[7]) {
     if (s->valid && s->owner == owner && s->gamut_p3 == cur_p3 && s->under_n == under_now_n && s->whole == under_whole &&
         s->picked == under_picked && memcmp(&s->grab, m, sizeof *m) == 0 &&
         memcmp(s->key, key, sizeof s->key) == 0 &&
-        memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0)
-      return i;
+        memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0) {
+      if (s->rev == under_rev) return i;
+      if (s->rev < under_rev) s->valid = 0;
+    }
   }
   return -1;
 }
@@ -5446,6 +5469,7 @@ static void slot_keep(int i, const Grab *m, const double key[7]) {
   }
   memcpy(s->under, under_now, under_now_n * sizeof(float));
   s->under_n = under_now_n;
+  s->rev = under_rev;
   s->whole = under_whole;
   s->picked = under_picked;
   s->grab = *m;
@@ -7558,6 +7582,22 @@ static void layer_render_encode(id<MTLCommandBuffer> cb, id<MTLTexture> tex, id<
 }
 
 #include "gpu3d_exec.h"
+
+// As many pipeline jobs at once as there are cores: each waits on the system's compiler, and one apiece on a global
+// queue would take the threads other work of the app waits for.
+static int apple_gpu3d_spawn(void (*fn)(void *arg), void *arg) {
+  static NSOperationQueue *jobs;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    jobs = [NSOperationQueue new];
+    jobs.name = @"invar.gpu3d.pipelines";
+    jobs.qualityOfService = NSQualityOfServiceUserInitiated;
+    jobs.maxConcurrentOperationCount = MAX(2, (NSInteger)NSProcessInfo.processInfo.activeProcessorCount);
+  });
+  [jobs addOperationWithBlock:^{ fn(arg); }];
+  return 1;
+}
+
 static int apple_gpu3d_fmt_from_mtl(MTLPixelFormat fmt) {
   switch (fmt) {
     case MTLPixelFormatRGBA8Unorm: return MB_GPU3D_FMT_RGBA8_UNORM;

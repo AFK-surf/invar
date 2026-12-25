@@ -1350,6 +1350,20 @@ export function attachHostBridge(rt, perfHooks = {}) {
         markStopped(new Error("host stopped during startup"));
       } else {
         attachDesktopListeners();
+        if (H && typeof H.setKeyPhysical === "function") {
+          H.setKeyPhysical((flags, location, keyCode, mods, code, key) => {
+            const exp = wasm();
+            if (!exp || !exp.web_key_physical) return;
+            const cptr = enter(rt.mkCStr, rt, [`${code}\n${key}`]);
+            if (dead) return;
+            try {
+              exp.web_key_physical(curWid(), flags | 0, location | 0, keyCode | 0, mods | 0, cptr);
+            } finally {
+              if (!dead) rt.rawFree(Number(cptr));
+            }
+            if (!dead) H.requestFrame();
+          });
+        }
         if (H && typeof H.setIdlePrewarm === "function") {
           const rawExp = rt.getExports();
           if (rawExp && typeof rawExp.web_idle_prewarm === "function") {
@@ -1968,6 +1982,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const n = count | 0;
       const view = f32View(ptr, n * INST);
       return H.layerRender(id | 0, physW | 0, physH | 0, scale, view, n) ? 1 : 0;
+    },
+    mb_web_layer_ready(id) {
+      const H = host();
+      return !H || !H.layerReady || H.layerReady(id | 0) ? 1 : 0;
     },
     mb_web_layer_destroy(id) {
       const H = host();
@@ -3082,7 +3100,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     },
     mb_web_key_catch(on) {
       const H = host();
-      if (H && H.keyCatch) H.keyCatch(!!on);
+      if (H && H.keyCatch) H.keyCatch(on | 0);
     },
     mb_web_ime_inset() {
       const H = host();
@@ -3677,6 +3695,15 @@ export function attachHostBridge(rt, perfHooks = {}) {
     // A browser does not report per-process/thread CPU time (-1: not known here).
     mb_web_cpu_ms() {
       return -1;
+    },
+    // What the page's drawing has waited for its GPU process (hostapi's gpu_waits): five doubles into `out`.
+    mb_web_gpu_waits(outPtr) {
+      const H = host();
+      if (!H || !H.gpuWaits || !outPtr) return 0;
+      const said = H.gpuWaits();
+      if (!said) return 0;
+      f64View(outPtr, 5).set(said);
+      return 1;
     },
     mb_web_perf_state() {
       return perfRecording ? 1 : 0;

@@ -1,0 +1,39 @@
+import "hostapi"
+import "view"
+
+// NativeView::page's `media_needs_tap`: said to the host as the page is opened, only where it is asked for.
+
+///|
+fn page_opened(make : () -> NativeView) -> Array[String] {
+  let t = Tester::tree(fn(root : view::View) {
+    native(root, make()).width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(120.0)))
+  })
+  t.frame()
+  let told : Array[String] = []
+  for l in t.views() {
+    if l.starts_with("open ") || l.starts_with("page ") || l.starts_with("refused ") {
+      told.push(l)
+    }
+  }
+  told
+}
+
+test "page: media_needs_tap is said to the host only where it is asked for" {
+  debug_assert(page_opened(fn() { NativeView::page("<p>a\nb") }) == ["open 1 2 6"], "a page as before")
+  debug_assert(page_opened(fn() { NativeView::page("<p>a\nb", media_needs_tap=false) }) == ["open 1 2 6"], "false: the same")
+  let set = "page 1 settings {\"media_needs_tap\":true}"
+  debug_assert(page_opened(fn() { NativeView::page("<p>a\nb", media_needs_tap=true) }) == ["open 1 2 6", set], "said, its HTML whole")
+  let left = page_opened(fn() { NativeView::page("<p>a\nb", leave=fn(_) { () }, media_needs_tap=true) })
+  debug_assert(left == ["open 1 2 6", set], "with its links left by told")
+}
+
+test "page: a host refuses settings that are not a page's" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  t.frame()
+  for bad in ["<p>none", "{\"media_needs_tap\":1}\n<p>", "{\"media_needs_tap\":true,\"x\":1}\n<p>", "[true]\n<p>", "{bad\n<p>", "\n<p>"] {
+    debug_assert(h_view_open(hostapi::view_kind_page_set, bad) == 0, "refused")
+  }
+  let id = h_view_open(hostapi::view_kind_page_set, "{}\n<p>")
+  debug_assert(id > 0, "no setting: a page")
+  h_view_close(id)
+}

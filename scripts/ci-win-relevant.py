@@ -80,6 +80,7 @@ SHADERS_ONLY_NATIVE = (
     "packages/host/native/win_d3d_custom.h",
     "packages/host/native/win_d3d_mesh.h",
     "packages/host/native/win_d3d_passes.h",
+    "packages/host/native/win_gpu3d_jobs.h",
     "packages/host/native/win_render.cpp",
     "packages/host/native/win_shaders_baked.h",
 )
@@ -109,6 +110,7 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_image.cpp",
     "packages/host/native/win_ime.h",
     "packages/host/native/win_key_codes.h",
+    "packages/host/native/win_key_physical.h",
     "packages/host/native/win_key_trace.h",
     "packages/host/native/win_keys.h",
     "packages/host/native/win_launch_queue.h",
@@ -184,6 +186,7 @@ TEST_SCRIPTS = ("scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1")
 # The remote device on Direct3D 11 and the wire it decodes (iv_d3d11_test, built beside the passes' test).
 REMOTE_D3D11 = (
     "packages/host/remote/iv_d3d11.cpp",
+    "packages/host/remote/iv_g3d_late.h",
     "packages/host/remote/iv_gpu.h",
     "packages/host/wire/iv_wire.c",
     "packages/host/wire/iv_wire.h",
@@ -258,6 +261,7 @@ INPUTS = {
     # `[dependencies]` closure (excluding test files and nested sub-packages).
     "embed": COMMON_ALL + HOST_AND_EMBED + IMPORT_FIXTURE + REMOTE_E2E + (
         "packages/host/remote/iv_d3d11.cpp",
+        "packages/host/remote/iv_g3d_late.h",
         "packages/host/remote/iv_gpu.h",
         "packages/host/wire/iv_wire.c",
         "packages/host/wire/iv_wire.h",
@@ -583,8 +587,8 @@ CASES = {
         "Packages/Host/Native/WIN_SHADERS_BAKED.H",
     ),
     ("shaders", "embed"): (
-        "packages/host/native/win_render.cpp",
-        "packages/host/remote/iv_d3d11.cpp",
+        "packages/host/native/win_render.cpp", "packages/host/native/win_gpu3d_jobs.h",
+        "packages/host/remote/iv_d3d11.cpp", "packages/host/remote/iv_g3d_late.h",
         "pion.lock",
     ),
     ("shaders-bake", "shaders", "host"): (

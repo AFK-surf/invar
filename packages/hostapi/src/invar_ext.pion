@@ -13,6 +13,7 @@ pub struct HostExt {
   pub mut layer_supported : () -> Bool
   pub mut layer_render_supported : Option[() -> Bool]
   pub mut layer_render : (Int, Int, Int, Double, FixedArray[Float], Int) -> Bool
+  pub mut layer_ready : (Int) -> Bool
   pub mut layer_destroy : (Int) -> Unit
   pub mut set_window_close : (() -> Bool) -> Unit
   pub mut set_before_quit : (() -> Bool) -> Unit
@@ -79,6 +80,7 @@ pub fn HostExt::noop() -> HostExt {
     ) -> Bool {
       false
     },
+    layer_ready: fn(_) { true },
     layer_destroy: local_unit_int,
     set_window_close: fn(_f : () -> Bool) -> Unit { () },
     set_before_quit: fn(_f : () -> Bool) -> Unit { () },
@@ -713,6 +715,9 @@ pub let outside_a11y : Int = 29
 /// sampler operation fails on the GL thread. Logic drains the failed `(kind, id)` pairs with
 /// `gpu3d_take_failures`. Pipelines answer through `gpu3d_pipeline_status` instead.
 pub let outside_gpu3d_failed : Int = 30
+
+/// Outside-event kind (`31`): layer `id`, which `layer_ready` answered `false` for, may be shown now.
+pub let outside_layer_ready : Int = 31
 
 /// Error codes returned by `gpu3d_last_error()` (1:1 with `mb_host_gpu3d_last_error()`).
 pub let gpu3d_err_none : Int = 0
@@ -2513,6 +2518,14 @@ pub fn layer_render(
     return false
   }
   (current_host_ext.ext.layer_render)(id, phys_w, phys_h, scale, inst, count)
+}
+
+/// Whether layer `id`, which `layer_render` answered `true` for, may be shown now with nothing waited for. A host that
+/// draws it later (WebGL2, its shaders still being compiled or its memory not known to be there) answers `false`: a
+/// frame that shows it all the same waits for it, the picture before staying up. One that can do without it meanwhile
+/// is told by `outside_layer_ready` when it may be shown, by `outside_layer_lost` that it never will.
+pub fn layer_ready(id : Int) -> Bool {
+  id > 0 && (current_host_ext.ext.layer_ready)(id)
 }
 
 pub fn layer_destroy(id : Int) -> Unit {

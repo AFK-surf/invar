@@ -5140,6 +5140,7 @@ static void test_gpu3d_v2(void) {
     uint32_t expected_caps = (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_MSAA_4X |
                                         MB_GPU3D_CAP_FLOAT_TARGETS | MB_GPU3D_CAP_FLOAT_MSAA |
                                         MB_GPU3D_CAP_BGRA8_TARGETS);
+    expected_caps |= IV_G3D_CAP_LATE_PIPELINES;
     assert(iv_gpu_gpu3d_caps(gpu) == expected_caps);
     assert((expected_caps & (MB_GPU3D_CAP_DEPTH_SAMPLE | MB_GPU3D_CAP_DEPTH_RESOLVE_4X)) == 0);
     assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
@@ -6424,6 +6425,549 @@ static void test_non_msl_program_rejected_v2(void) {
   puts("remote non-msl program rejection: ok");
 }
 
+// ---- IV_OP_G3D_PIPELINE_LATE ----
+//
+// The fake bridge with pipeline jobs: each waits in its `run`, on the thread the service gave it, until it is let go (or
+// dropped: the bridge's own stops then too). So what is asserted while one waits holds however long a compile takes.
+enum { LATE_JOBS = 1024 };
+typedef struct {
+  dispatch_semaphore_t go;
+  uint8_t tag;     // as fake_g3d.pipe_tag: the last field but none of the descriptor
+  int rc;          // what `finish` answers with, if < 0
+  int dropped, finished;
+} late_job;
+static late_job late_jobs[LATE_JOBS];
+static int late_n, late_new_rc, late_next_rc;
+static atomic_int late_ended, late_wakes;
+static dispatch_semaphore_t late_ran, late_woken;
+static pthread_t late_caller;
+
+static int64_t late_job_new(int64_t d, const void *p, int64_t l, char **e) {
+  (void)d; (void)e;
+  assert(pthread_equal(pthread_self(), late_caller));
+  if (late_new_rc < 0) return late_new_rc;
+  assert(late_n < LATE_JOBS && l >= 12);
+  // (a batch of one: a count and a length before it)
+  int32_t n = 0, len = 0;
+  memcpy(&n, p, 4);
+  memcpy(&len, (const uint8_t *)p + 4, 4);
+  assert(n == 1 && len == l - 8);
+  late_jobs[late_n] = (late_job){.go = dispatch_semaphore_create(0), .tag = ((const uint8_t *)p)[l - 4], .rc = late_next_rc};
+  return ++late_n;
+}
+static int late_job_run(int64_t j) {
+  assert(!pthread_equal(pthread_self(), late_caller));  // never on the thread that encodes
+  dispatch_semaphore_wait(late_jobs[j - 1].go, DISPATCH_TIME_FOREVER);
+  dispatch_semaphore_signal(late_ran);
+  atomic_fetch_add(&late_ended, 1);
+  return 0;
+}
+static int late_job_finish(int64_t d, int64_t j, int64_t *out, int64_t cap, int32_t *failed_index, char **e) {
+  (void)d; (void)e;
+  assert(pthread_equal(pthread_self(), late_caller));
+  late_job *job = &late_jobs[j - 1];
+  assert(cap == 1 && !job->dropped && !job->finished);
+  job->finished = 1;
+  if (job->rc < 0) {
+    *failed_index = 0;
+    return job->rc;
+  }
+  out[0] = fake_alloc_h(3);
+  fake_g3d.pipe_tag[out[0]] = job->tag;
+  return 1;
+}
+static void late_job_drop(int64_t j) {
+  late_job *job = &late_jobs[j - 1];
+  assert(!job->dropped);
+  if (!job->finished) dispatch_semaphore_signal(job->go);
+  job->dropped = 1;
+}
+static int late_pipes_new(int64_t d, const void *p, int64_t l, int64_t *out, int64_t cap, int32_t *failed_index, char **e) {
+  (void)d; (void)p; (void)l; (void)out; (void)cap; (void)failed_index; (void)e;
+  assert(0 && "compiled by the thread that encodes");
+  return -1;
+}
+static mb_gpu3d_host_api late_api(void) {
+  mb_gpu3d_host_api api = fake_g3d_api;
+  api.pipelines_new = late_pipes_new;
+  api.pipeline_job_new = late_job_new;
+  api.pipeline_job_run = late_job_run;
+  api.pipeline_job_finish = late_job_finish;
+  api.pipeline_job_drop = late_job_drop;
+  return api;
+}
+
+static void late_wake(void *ctx) {
+  atomic_fetch_add((atomic_int *)ctx, 1);
+  dispatch_semaphore_signal(late_woken);
+}
+// Lets job `j` (from 1) end and waits for the embedder to be told.
+static void late_let_go(int j) {
+  dispatch_semaphore_signal(late_jobs[j - 1].go);
+  dispatch_semaphore_wait(late_woken, DISPATCH_TIME_FOREVER);
+}
+
+static const uint32_t late_mask = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D;
+static id<MTLTexture> late_target;
+static uint64_t late_seq;
+static uint8_t late_blank[16];
+
+static iv_gpu_device late_device(uint64_t epoch, const mb_gpu3d_host_api *api) {
+  return (iv_gpu_device){.struct_size = sizeof(iv_gpu_device), .abi_version = IV_WIRE_V2, .capabilities = late_mask,
+                         .backend = IV_GPU_METAL, .epoch = epoch,
+                         .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
+                         .gpu3d_api = api, .wake = late_wake, .wake_ctx = &late_wakes};
+}
+static void late_begin(const iv_gpu_device *d) {
+  fake_g3d_reset();
+  late_n = late_new_rc = late_next_rc = 0;
+  atomic_store(&late_ended, 0);
+  atomic_store(&late_wakes, 0);
+  if (!late_ran) late_ran = dispatch_semaphore_create(0), late_woken = dispatch_semaphore_create(0);
+  while (dispatch_semaphore_wait(late_ran, DISPATCH_TIME_NOW) == 0) {}
+  while (dispatch_semaphore_wait(late_woken, DISPATCH_TIME_NOW) == 0) {}
+  late_caller = pthread_self();
+  late_target = texture(16, 16, NULL);
+  late_seq = 1;
+  assert(iv_gpu_create(d, &gpu) == IV_OK && iv_gpu_bind(gpu, 1, 1) == IV_OK);
+  f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V2, .capabilities = late_mask,
+                 .flags = IV_FULL_FRAME | IV_FULL_RESOURCES, .epoch = d->epoch, .generation = 1, .surface = 1,
+                 .atlas_generation = 1, .width = 16, .height = 16, .logical_width = 16, .logical_height = 16, .scale = 1,
+                 .clear = {0, 0, 0, 1}, .update_count = 1,
+                 .updates = {{IV_ATLAS_MASK, IV_R8, {0, 0, 4, 4}, sizeof(late_blank), late_blank}}};
+}
+// A frame with `n` ops, the first of them op `first`: encoded, not committed.
+static id<MTLCommandBuffer> late_encode(const iv_op *ops, uint32_t n, uint64_t first, iv_gpu_lease *l) {
+  ++f.serial;
+  f.flags = IV_FULL_FRAME | IV_FULL_RESOURCES;
+  f.op_count = n;
+  f.ops_first_seq = n ? first : 0;
+  f.ops = n ? ops : NULL;
+  id<MTLCommandBuffer> cb = [injected commandBuffer];
+  assert(submit(cb, late_target, nil, l) == IV_OK);
+  return cb;
+}
+// A whole frame with the next `n` ops.
+static void late_frame(const iv_op *ops, uint32_t n) {
+  iv_gpu_lease l;
+  id<MTLCommandBuffer> cb = late_encode(ops, n, late_seq, &l);
+  late_seq += n;
+  commit_and_wait(cb);
+  assert(iv_gpu_retire(gpu, &l) == IV_OK);
+}
+// Every job the service was given has run, also the dropped ones (each has its `run`, however late).
+static void late_all_ran(void) {
+  while (atomic_load(&late_ended) < late_n) usleep(200);
+}
+static void late_end(void) {
+  int wakes = atomic_load(&late_wakes);
+  assert(iv_gpu_unbind(gpu, 1, 1) == IV_OK && iv_gpu_destroy(gpu) == IV_OK);
+  gpu = NULL;
+  for (int k = 1; k <= 5; ++k) assert(fake_live_count(k) == 0);
+  for (int j = 0; j < late_n; ++j) assert(late_jobs[j].finished || late_jobs[j].dropped);
+  // Those that were still compiling end after the service did, and nobody is told.
+  late_all_ran();
+  assert(atomic_load(&late_wakes) == wakes);
+}
+
+static G3dBuf late_descs[8];  // the same but for the tag
+static iv_op late_op(uint32_t kind, uint32_t id, int tag) {
+  late_descs[tag] = g3d_make_color_pipeline();
+  late_descs[tag].buf[late_descs[tag].len - 4] = (uint8_t)tag;
+  return (iv_op){.kind = kind, .u.g3d_pipeline = {.id = id, .length = (uint32_t)late_descs[tag].len, .data = late_descs[tag].buf}};
+}
+static iv_op late_drop(uint32_t id) { return (iv_op){.kind = IV_OP_G3D_PIPELINE_DROP, .u.g3d_pipeline_drop = {.id = id}}; }
+static const uint8_t late_vertices[16] = {1, 2, 3, 4};
+static const iv_op late_buffer = {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 1, .total_length = 16, .length = 16,
+                                                                             .data = late_vertices}};
+// Draws with pipeline `id`: the tag of what it was drawn with.
+static int late_draws_with(uint32_t id) {
+  G3dBuf b = g3d_make_pass(1, 0, 0, 0, 1, (int)id, 1, 0, 3, 0, 0, 0);
+  iv_op op = {.kind = IV_OP_G3D_PASS, .u.g3d_pass = {.layer = 10, .width = 16, .height = 16, .length = (uint32_t)b.len, .data = b.buf}};
+  int calls = fake_g3d.pass_calls;
+  late_frame(&op, 1);
+  return fake_g3d.pass_calls == calls + 1 ? fake_g3d.last_pass_pipe_tag : -1;
+}
+static uint64_t late_fails;
+// The next report: exactly one record, of pipeline `id` as op `seq` defined it.
+static void late_expect(uint32_t reason, uint64_t seq, uint32_t id) {
+  ParsedReport rep;
+  assert(take_report(gpu, &rep) && rep.count == 1);
+  assert(rep.reason[0] == reason && rep.seq[0] == (uint32_t)seq && rep.layer[0] == IV_G3D_OBJ_PIPELINE && rep.aux[0] == id);
+  assert(rep.fail_total == ++late_fails);
+}
+// The next report, if there is one, has no record; 0 if there is none.
+static int late_expect_none(void) {
+  ParsedReport rep;
+  if (!take_report(gpu, &rep)) return 0;
+  if (rep.count || rep.fail_total != late_fails || rep.ops_applied != late_seq - 1U)
+    fprintf(stderr, "report: %u records (%u of %u by op %u), %llu in all, op %llu of %llu\n", rep.count, rep.reason[0], rep.aux[0], rep.seq[0],
+            rep.fail_total, rep.ops_applied, late_seq - 1U);
+  assert(rep.count == 0 && rep.fail_total == late_fails && rep.ops_applied == late_seq - 1U);
+  return 1;
+}
+
+static dispatch_semaphore_t late_in_wake, late_wake_go;
+static iv_result late_wake_got[6];
+static size_t late_wake_report;
+static int late_wake_settling;
+// What an embedder must not do.
+static void late_wake_calls_back(void *ctx) {
+  static uint8_t bytes[IV_REPORT_MAX];
+  iv_gpu_device d = late_device(999, NULL);
+  iv_gpu *other = NULL;
+  iv_gpu_lease l = {0};
+  iv_gpu_pass pass = {.struct_size = sizeof(pass), .backend = IV_GPU_METAL, .surface = 1};
+  late_wake_got[0] = iv_gpu_create(&d, &other);
+  late_wake_got[1] = iv_gpu_bind(gpu, 2, 1);
+  late_wake_got[2] = iv_gpu_unbind(gpu, 1, 1);
+  late_wake_got[3] = iv_gpu_encode(gpu, &pass, bytes, sizeof(bytes), &l);
+  late_wake_got[4] = iv_gpu_retire(gpu, &l);
+  late_wake_got[5] = iv_gpu_destroy(gpu);
+  late_wake_report = iv_gpu_take_report(gpu, bytes, sizeof(bytes));
+  late_wake_settling = iv_gpu_settling(gpu, 1);
+  late_wake(ctx);
+}
+static void late_wake_waits(void *ctx) {
+  dispatch_semaphore_signal(late_in_wake);
+  dispatch_semaphore_wait(late_wake_go, DISPATCH_TIME_FOREVER);
+  late_wake(ctx);
+}
+// Holds the thread that encodes, within iv_gpu_encode, until the embedder is told.
+static int64_t late_buf_new_waits(int64_t d, int u, const void *p, int64_t l, char **e) {
+  late_let_go(late_n);
+  return fake_buf_new(d, u, p, l, e);
+}
+
+static void test_gpu3d_late(void) {
+  const uint32_t READY = IV_OP_G3D_PIPELINE_READY, CONTENT = IV_OP_FAIL_G3D_OBJECT_CONTENT,
+                 INTERNAL = IV_OP_FAIL_G3D_OBJECT_INTERNAL, LATE = IV_OP_G3D_PIPELINE_LATE;
+  mb_gpu3d_host_api api = late_api();
+  iv_gpu_device d = late_device(201, &api);
+  iv_gpu_lease l;
+  id<MTLCommandBuffer> cb;
+
+  // 1. While none has compiled, frames go on, with whatever else is asked for: more pipelines in one packet than are
+  //    compiled there at once, buffers, drops, a pass with another pipeline. Then each is told of once it is there.
+  {
+    late_begin(&d);
+    late_fails = 0;
+    assert(iv_gpu_gpu3d_caps(gpu) & IV_G3D_CAP_LATE_PIPELINES);
+    iv_gpu_test_reset_quota_stops();
+    iv_op ops[7] = {late_op(IV_OP_G3D_PIPELINE, 9, 7), late_buffer, late_op(LATE, 1, 1), late_op(LATE, 2, 2),
+                    late_op(LATE, 3, 3), late_op(LATE, 4, 4), late_op(LATE, 5, 5)};
+    late_frame(ops, 7);
+    assert(late_expect_none() && iv_gpu_test_quota_stops() == 0 && late_n == 5);
+    for (int i = 0; i < 20; ++i) {
+      late_frame(i % 2 ? &late_buffer : NULL, i % 2 ? 1 : 0);
+      (void)late_expect_none();
+    }
+    assert(late_draws_with(9) == 7 && late_expect_none());
+    assert(late_draws_with(1) == -1);  // (a guest never sends that)
+    ParsedReport rep;
+    assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_CONTENT);
+    late_fails = rep.fail_total;
+    iv_op drop = late_drop(3);
+    late_frame(&drop, 1);
+    assert(late_expect_none() && late_jobs[2].dropped);
+
+    late_let_go(2);  // no frame is needed to hear of it
+    late_expect(READY, 4, 2);
+    assert(late_draws_with(2) == 2 && late_expect_none());
+    late_jobs[0].rc = -5;
+    late_let_go(1);
+    late_expect(CONTENT, 3, 1);
+    late_jobs[3].rc = -7;
+    late_let_go(4);
+    late_expect(INTERNAL, 6, 4);
+    assert(!late_expect_none());
+    assert(fake_live_count(3) == 2 && fake_g3d.pipe_news == 1);
+    late_end();  // 5 is still compiling
+  }
+
+  // 2. Defined again. The same: not compiled again, and it is the last op's. Another: only that is told of. The same id
+  //    by the other op: whichever came last is what is drawn with.
+  {
+    late_begin(&d);
+    late_fails = 0;
+    iv_op ops[2] = {late_buffer, late_op(LATE, 1, 1)};
+    late_frame(ops, 2);
+    late_frame(&ops[1], 1);
+    assert(late_n == 1 && late_expect_none());
+    late_let_go(1);
+    late_expect(READY, 3, 1);
+    late_frame(&ops[1], 1);  // there already
+    late_expect(READY, 4, 1);
+    assert(late_n == 1 && late_draws_with(1) == 1 && late_expect_none());
+
+    iv_op two = late_op(LATE, 1, 2), three = late_op(LATE, 1, 3);
+    late_frame(&two, 1);
+    assert(fake_live_count(3) == 0 && late_expect_none());  // (what it was is gone at once)
+    late_frame(&three, 1);
+    assert(late_n == 3 && late_jobs[1].dropped);
+    late_let_go(3);
+    late_expect(READY, late_seq - 1U, 1);
+    assert(late_draws_with(1) == 3 && late_expect_none());
+
+    late_frame(&two, 1);
+    iv_op now = late_op(IV_OP_G3D_PIPELINE, 1, 4);
+    late_frame(&now, 1);
+    assert(late_jobs[3].dropped && late_expect_none());
+    assert(late_draws_with(1) == 4 && late_expect_none() && fake_live_count(3) == 1);
+    late_end();
+  }
+
+  // 3. A frame given up on before it was committed: its ops come again with the same numbers. Nothing compiles twice, and
+  //    nothing is said of an op before the guest is told it was applied.
+  {
+    late_begin(&d);
+    late_fails = 0;
+    iv_op ops[3] = {late_op(LATE, 1, 1), late_op(LATE, 2, 2), late_buffer};
+    late_frame(ops, 1);
+    assert(late_expect_none());
+    iv_op next[3] = {late_drop(1), ops[1], ops[2]};
+    cb = late_encode(next, 3, late_seq, &l);
+    late_let_go(2);
+    assert(!late_expect_none());
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);  // given up on
+    assert(!late_expect_none());
+    late_frame(next, 3);
+    late_expect(READY, 3, 2);
+    assert(late_n == 2 && late_draws_with(2) == 2 && late_expect_none());
+
+    // One done while a frame waits for its commit is told of after it, with the frame before it given up on or not.
+    iv_op three = late_op(LATE, 3, 3), four = late_op(LATE, 4, 4), reset = {.kind = IV_OP_G3D_RESET};
+    late_frame(&three, 1);
+    assert(late_expect_none());
+    cb = late_encode(NULL, 0, 0, &l);
+    late_let_go(3);
+    assert(!late_expect_none());
+    commit_and_wait(cb);
+    late_expect(READY, late_seq - 1U, 3);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+
+    // A reset, given up on and come again: what compiled is gone, and what the packet defines after it compiles once.
+    iv_op again[2] = {reset, four};
+    int live = fake_live_count(3);
+    cb = late_encode(again, 2, late_seq, &l);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK && fake_live_count(3) == live);
+    late_frame(again, 2);
+    assert(late_expect_none() && fake_live_count(3) == 0 && late_n == 5 && late_jobs[3].dropped);
+    late_let_go(5);
+    late_expect(READY, late_seq - 1U, 4);
+
+    // The GPU fails after the commit: the frame is gone, the pipelines are not.
+    iv_op five = late_op(LATE, 5, 5);
+    cb = late_encode(&five, 1, late_seq++, &l);
+    commit_and_wait(cb);
+    iv_gpu_test_force_next_retire_error();
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    ParsedReport rep;
+    assert(take_report(gpu, &rep) && rep.content_lost == 1 && rep.count == 0);
+    late_let_go(6);
+    late_expect(READY, late_seq - 1U, 5);
+    late_frame(&late_buffer, 1);
+    assert(late_draws_with(5) == 5);
+    late_end();
+  }
+
+  // 4. Refused before it compiles, by the bridge or for want of room: said in the report that acknowledges it.
+  {
+    late_begin(&d);
+    late_fails = 0;
+    iv_op one = late_op(LATE, 1, 1);
+    late_new_rc = -4;
+    late_frame(&one, 1);
+    late_expect(CONTENT, 1, 1);
+    late_new_rc = -1;
+    late_frame(&one, 1);
+    late_expect(INTERNAL, 2, 1);
+    late_new_rc = 0;
+    static iv_op many[IV_MAX_G3D_PIPELINES];
+    iv_op sync = late_op(IV_OP_G3D_PIPELINE, 1000, 6);
+    late_frame(&sync, 1);
+    for (int i = 0; i < IV_MAX_G3D_PIPELINES; ++i) many[i] = late_op(LATE, (uint32_t)i + 1U, 1);
+    late_frame(many, IV_MAX_OPS < IV_MAX_G3D_PIPELINES ? IV_MAX_OPS : IV_MAX_G3D_PIPELINES);
+    if (late_seq < 4U + IV_MAX_G3D_PIPELINES) {
+      uint32_t sent = (uint32_t)late_seq - 4U;
+      late_frame(many + sent, IV_MAX_G3D_PIPELINES - sent);
+    }
+    late_expect(INTERNAL, late_seq - 1U, IV_MAX_G3D_PIPELINES);
+    assert(late_n == IV_MAX_G3D_PIPELINES - 1);
+    late_frame(&many[7], 1);  // (one there is room for: it has it)
+    assert(late_expect_none());
+    late_end();
+  }
+
+  // 4b. The bridge has room for one job. The end of the first asks for the second one's, which is refused again (-7):
+  //     each fails for its own reason. The third has no room at first, then its job is refused for good.
+  {
+    late_begin(&d);
+    late_fails = 0;
+    iv_op one = late_op(LATE, 1, 1), two = late_op(LATE, 2, 2), three = late_op(LATE, 3, 3);
+    late_frame(&one, 1);
+    late_new_rc = -7;
+    late_frame(&two, 1);
+    late_jobs[0].rc = -5;
+    late_let_go(1);
+    late_expect(CONTENT, 1, 1);
+    late_new_rc = 0;
+    late_next_rc = -5;
+    (void)late_expect_none();
+    assert(late_n == 2);
+    while (dispatch_semaphore_wait(late_woken, DISPATCH_TIME_NOW) == 0) {}  // (told of the wait for room)
+    late_let_go(2);
+    late_expect(CONTENT, 2, 2);
+    late_new_rc = -7;
+    late_frame(&three, 1);
+    late_new_rc = -4;
+    late_expect(CONTENT, 3, 3);
+    late_end();
+  }
+
+  // 5. The embedder is told on another thread, also while this one is in iv_gpu_encode, and what it asks of the service
+  //    there is refused.
+  {
+    iv_gpu_device back = d;
+    back.wake = late_wake_calls_back;
+    mb_gpu3d_host_api waits = api;
+    waits.buffer_new = late_buf_new_waits;
+    back.gpu3d_api = &waits;
+    late_begin(&back);
+    late_fails = 0;
+    memset(late_wake_got, 0, sizeof(late_wake_got));
+    late_wake_report = 1;
+    late_wake_settling = 1;
+    iv_op ops[2] = {late_op(LATE, 1, 1), late_buffer};
+    cb = late_encode(ops, 2, late_seq, &l);
+    late_seq += 2;
+    assert(atomic_load(&late_wakes) == 1);
+    for (int i = 0; i < 6; ++i) assert(late_wake_got[i] == IV_BUSY);
+    assert(late_wake_report == 0 && late_wake_settling == 0);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    late_expect(READY, 1, 1);
+    assert(late_draws_with(1) == 1);
+    late_end();
+  }
+
+  // 6. iv_gpu_destroy waits for a call under way, and none comes after it.
+  {
+    iv_gpu_device slow = d;
+    slow.wake = late_wake_waits;
+    late_in_wake = dispatch_semaphore_create(0);
+    late_wake_go = dispatch_semaphore_create(0);
+    late_begin(&slow);
+    iv_op ops[2] = {late_op(LATE, 1, 1), late_op(LATE, 2, 2)};
+    late_frame(ops, 2);
+    dispatch_semaphore_signal(late_jobs[0].go);
+    dispatch_semaphore_wait(late_in_wake, DISPATCH_TIME_FOREVER);
+    assert(iv_gpu_unbind(gpu, 1, 1) == IV_OK);
+    __block atomic_int destroyed = 0;
+    dispatch_semaphore_t gone = dispatch_semaphore_create(0);
+    iv_gpu *old = gpu;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      assert(iv_gpu_destroy(old) == IV_OK);
+      assert(atomic_load(&late_wakes) == 1);
+      atomic_store(&destroyed, 1);
+      dispatch_semaphore_signal(gone);
+    });
+    // (the only wait of a fixed length here: too short, and a service that did not wait might pass, never the reverse)
+    assert(dispatch_semaphore_wait(gone, dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC)) != 0);
+    assert(!atomic_load(&destroyed));
+    dispatch_semaphore_signal(late_wake_go);
+    dispatch_semaphore_wait(gone, DISPATCH_TIME_FOREVER);
+    gpu = NULL;
+    late_all_ran();
+    assert(atomic_load(&late_wakes) == 1 && fake_live_count(3) == 0);
+  }
+
+  // 7. An embedder built before `wake`, whose struct ends sooner (what comes after it in memory is not its): never called,
+  //    and it hears with the next report. One that gives none, likewise.
+  for (int given = 0; given < 2; ++given) {
+    iv_gpu_device old = d;
+    if (given) old.wake = NULL;
+    else old.struct_size = (uint32_t)offsetof(iv_gpu_device, wake);
+    old.live_bytes = IV_GPU_LIVE_BYTES * 2U;
+    late_begin(&old);
+    late_fails = 0;
+    assert(iv_gpu_test_set_live_bytes(gpu, IV_GPU_LIVE_BYTES * 2U) == IV_GPU_LIVE_BYTES * 2U);  // (was read)
+    iv_op one = late_op(LATE, 1, 1);
+    late_frame(&one, 1);
+    assert(late_expect_none());
+    dispatch_semaphore_signal(late_jobs[0].go);
+    dispatch_semaphore_wait(late_ran, DISPATCH_TIME_FOREVER);
+    ParsedReport rep;
+    while (!take_report(gpu, &rep)) late_frame(NULL, 0);
+    assert(rep.count == 1 && rep.reason[0] == READY && rep.aux[0] == 1);
+    assert(atomic_load(&late_wakes) == 0);
+    late_end();
+  }
+
+  // 8. A bridge without jobs: no bit, and everything as before.
+  {
+    iv_gpu_device plain = d;
+    plain.gpu3d_api = &fake_g3d_api;
+    late_begin(&plain);
+    assert(!(iv_gpu_gpu3d_caps(gpu) & IV_G3D_CAP_LATE_PIPELINES));
+    iv_op ops[2] = {late_buffer, late_op(IV_OP_G3D_PIPELINE, 1, 1)};
+    late_frame(ops, 2);
+    late_fails = 0;
+    assert(late_expect_none() && late_draws_with(1) == 1);
+    late_end();
+  }
+
+  // 9. The real bridge: the same pixels as a pipeline compiled as it is taken in.
+  {
+    const float verts[16] = {-0.75f, 0.75f, 0, 0, 0.75f, 0.75f, 1, 0, 0.75f, -0.75f, 1, 1, -0.75f, -0.75f, 0, 1};
+    const uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+    const float tint[4] = {0.9f, 0.75f, 0.35f, 1.0f};
+    static uint8_t got[2][16 * 16 * 4];
+    for (int late = 0; late < 2; ++late) {
+      iv_gpu_device real = d;
+      real.gpu3d_api = pion_gpu_host_api_v1();
+      late_begin(&real);
+      late_fails = 0;
+      G3dBuf desc = g3d_make_color_pipeline();
+      G3dBuf pass = g3d_make_pass(1, 0.1f, 0.2f, 0.3f, 1.0f, 1, 1, 2, 6, 3, 0, 0);
+      iv_op ops[5] = {
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 1, .total_length = sizeof(verts), .length = sizeof(verts), .data = (const uint8_t *)verts}},
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 2, .usage = 1, .total_length = sizeof(idx), .length = sizeof(idx), .data = (const uint8_t *)idx}},
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 3, .usage = 3, .total_length = sizeof(tint), .length = sizeof(tint), .data = (const uint8_t *)tint}},
+          {.kind = late ? LATE : IV_OP_G3D_PIPELINE, .u.g3d_pipeline = {.id = 1, .length = (uint32_t)desc.len, .data = desc.buf}},
+          {.kind = IV_OP_G3D_PASS, .u.g3d_pass = {.layer = 10, .width = 16, .height = 16, .length = (uint32_t)pass.len, .data = pass.buf}},
+      };
+      late_frame(ops, 4);
+      if (late) {
+        dispatch_semaphore_wait(late_woken, DISPATCH_TIME_FOREVER);
+        late_expect(READY, 4, 1);
+        // and one that does not compile, by its shader
+        G3dBuf bad = desc;
+        char *at = memmem(bad.buf, bad.len, "return", 6);
+        assert(at);
+        memcpy(at, "retuxn", 6);
+        iv_op wrong = {.kind = LATE, .u.g3d_pipeline = {.id = 2, .length = (uint32_t)bad.len, .data = bad.buf}};
+        late_frame(&wrong, 1);
+        dispatch_semaphore_wait(late_woken, DISPATCH_TIME_FOREVER);
+        late_expect(CONTENT, 5, 2);
+      }
+      late_frame(&ops[4], 1);
+      assert(late_expect_none());
+      float *p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+      p[14] = p[15] = 1; p[18] = 16; p[19] = 16;
+      p[20] = (float)(IV_LAYER_TEX_BASE + 10);
+      f.instance_count = 1;
+      late_frame(NULL, 0);
+      f.instance_count = 0;
+      read_synced_region(late_target, got[late], 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
+      late_end();
+    }
+    assert(memcmp(got[0], got[1], sizeof(got[0])) == 0);
+    assert(memcmp(got[0], got[0] + 4 * (16 * 8 + 8), 4) != 0);  // (a picture, not one color)
+  }
+  puts("remote gpu3d pipelines compiled late (frames go on, redefined, given up on, refused, wake, old embedder, pixels): ok");
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     setbuf(stdout, NULL);
@@ -6454,6 +6998,7 @@ int main(int argc, char **argv) {
     @autoreleasepool { test_mesh_draw_v2(); }
     @autoreleasepool { test_report_v2_and_missing_input(); }
     @autoreleasepool { test_gpu3d_v2(); }
+    @autoreleasepool { test_gpu3d_late(); }
     @autoreleasepool { test_configurable_live_bytes(); }
     @autoreleasepool { test_layer_import_v2(); }
     @autoreleasepool { test_non_msl_program_rejected_v2(); }

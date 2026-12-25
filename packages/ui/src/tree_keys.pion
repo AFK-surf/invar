@@ -11,8 +11,16 @@ import "view"
 /// A key catcher in `parent`, read out as `label` (what a screen reader says it is), told each key and word typed into
 /// it while it has the keyboard's focus (`keys`, at the input's moment); a press on it gives it the focus. `on`: whether
 /// it takes the focus at all (not on, the focus on it let go of). What it shows is made in it by `make`.
+/// `physical`: told each key as the keyboard has it besides (KeyPhysical), its press, repeats and release, each before
+/// `keys` is told what comes of it; what `keys` is told is the same with it or without. Only what this catcher is given the
+/// keyboard for: nothing typed into a field or a web page, nor what the system keeps. Each press it was told of is let go of:
+/// as the focus, the window or the catcher goes, the last pressed first (`made_up`), the real release then untold. While
+/// an input method composes the keys come too (`composing`). In a browser on a Mac no key's release is heard while ⌘ is
+/// held: every key down is said let go of as ⌘ is, though a person may hold it still. Windows tells of PrintScreen's release
+/// alone: its press is said right before it, so the two come together however long it was held. A soft keyboard's keys come
+/// to `keys` only.
 
-pub fn key_catcher_node(parent : view::View, label : String, keys : (KeyIn) -> Unit, make : (view::View) -> Unit, on? : view::Live[Bool], paste? : (String) -> Unit, catch_close? : Bool, loc~ : String = "") -> view::View {
+pub fn key_catcher_node(parent : view::View, label : String, keys : (KeyIn) -> Unit, make : (view::View) -> Unit, on? : view::Live[Bool], paste? : (String) -> Unit, catch_close? : Bool, physical? : (KeyPhysical) -> Unit, loc~ : String = "") -> view::View {
   let on = match on { Some(v) => v, None => .Is(true) }
   let catch_close = catch_close.unwrap_or(false)
 
@@ -24,6 +32,7 @@ pub fn key_catcher_node(parent : view::View, label : String, keys : (KeyIn) -> U
     st.told = Some(keys)
     st.paste_told = paste
     st.catch_close = catch_close
+    st.physical = physical
     k
     .focusable(on, keys=0)
     .says(view::Live::Is(Some(view::said(.TextField, label=label))))

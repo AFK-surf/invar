@@ -937,8 +937,9 @@ test "the drop waits for the uncovered page and skips hidden time" {
 }
 
 // A frame just past the drop's delay lays it out too small to draw. First seen in the next, on its way, it stands between
-// two pixels: held there, only its edges come to rest, once.
-test "a drop held as it is first seen stays as big, its edges set on whole pixels once" {
+// two pixels: held there, it comes to rest once, as big as it is, in the middle of the pixels nearest its sides (a circle's
+// edges are set on none).
+test "a drop held as it is first seen stays as big, its middle set once" {
   let c = cfg(motion=true)
   let got : Array[Site] = []
   let t = ui::Tester::tree(fn(root : view::View) {
@@ -967,7 +968,8 @@ test "a drop held as it is first seen stays as big, its edges set on whole pixel
   t.frame()
   let rest = drawn()
   let (lx, _, lw, _) = node(site, "drop").laid_window_now()
-  debug_assert(rest == ((lx + 0.5).floor(), (lx + lw + 0.5).floor()), "laid out from \{lx}, \{lw} wide, it rests at \{rest.0} to \{rest.1}")
+  let middle = ((lx + 0.5).floor() + (lx + lw + 0.5).floor()) / 2.0
+  debug_assert((rest.0 - (middle - lw / 2.0)).abs() < 1.0e-3 && (rest.1 - (middle + lw / 2.0)).abs() < 1.0e-3, "laid out from \{lx}, \{lw} wide, it rests at \{rest.0} to \{rest.1}")
   for _i in 0..<12 {
     t.frame()
     debug_assert(drawn() == rest && side_of(site, "drop") == laid, "the held drop went on")

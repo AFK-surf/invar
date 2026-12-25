@@ -9,13 +9,19 @@
 // uploads to the swap chain. While paused or hidden, no video tick timer runs (zero idle GPU work).
 //
 // Bytes arrive solely through the app's view_read_next / view_read_answer protocol into a shared per-player
-// WinMediaCache (temporary FILE_FLAG_DELETE_ON_CLOSE backing file with byte-exact cached range tracking and in-memory
-// fallback). The player's IMFMediaEngine stream, grab_frame's IMFSourceReader stream, and the MP4 sample-table parser
+// WinMediaCache (byte-exact cached range tracking; the bytes are held in memory until a thread of its own has written them
+// to a temporary FILE_FLAG_DELETE_ON_CLOSE file, and for good where that cannot be). The player's IMFMediaEngine stream, grab_frame's IMFSourceReader stream, and the MP4 sample-table parser
 // all share this cache so bytes already delivered by the app are never fetched twice.
 //
 // Threads: UI thread owns View / WinPlayer state, IMFMediaEngine calls, DComp / D3D11 swap-chain presentation, and
 // mb_host_view_* entry points. Media Foundation callbacks (IMFMediaEngineNotify) and background threadpool workers
-// (grab_frame, MP4 frame-table scan) marshal results back to the UI thread via mb_app_call. Included by win_views.cpp.
+// (grab_frame, MP4 frame-table scan) marshal results back to the UI thread via mb_app_call. An engine let go of is shut
+// down on one of a few threads for that (win_player_end_engine), which no one waits for. Included by win_views.cpp.
+//
+// With no sound output, Media Foundation opens clips with a sound track one after another, about 2.15 s each: as it
+// makes the audio renderer, its thread sleeps and tries again (10 silent clips open in 0.1 s). Neither
+// MF_MEDIA_ENGINE_FORCEMUTE nor deselecting the sound's stream once the metadata is loaded avoids it, and Shutdown of
+// an engine still opening waits for it too. Not measured with a sound output.
 #pragma once
 
 #include <audioclient.h>
@@ -29,7 +35,14 @@
 #include <mfreadwrite.h>
 #include <mmdeviceapi.h>
 #include <atomic>
+#include <functional>
 #include <memory>
+
+#ifdef MB_WIN_PLAYER_TEST  // the test times the calls that can hold the UI thread and names a slow one
+#define WIN_PLAYER_CALL(view, name, call) ([&] { WinPlayerTestCall timed(view, name); return call; }())
+#else
+#define WIN_PLAYER_CALL(view, name, call) (call)
+#endif
 
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfreadwrite.lib")
@@ -43,7 +56,8 @@ static inline uint64_t win_min_u64(uint64_t a, uint64_t b) { return a < b ? a : 
 
 static DWORD win_player_ui_tid = 0;
 static bool win_player_mf_started = false;
-static ComPtr<IMFDXGIDeviceManager> win_player_dxgi_mgr;
+// Never destroyed: at the process's end or a DLL's, that would be a COM call under the loader lock.
+static ComPtr<IMFDXGIDeviceManager> &win_player_dxgi_mgr = *new ComPtr<IMFDXGIDeviceManager>;
 static UINT win_player_dxgi_token = 0;
 static int win_player_dxgi_state = 0;  // 0 unchecked, 1 available, -1 software-only
 static HANDLE win_player_pacer_stop = NULL;
@@ -151,6 +165,156 @@ struct WinReadOp : IUnknown {
   }
 };
 
+// A few threads for what can take long and no one waits for: the UI thread hands it over. Each ends after `linger` ms
+// with nothing to do. Never destroyed (win_player_dxgi_mgr).
+struct WinPlayerThreads {
+  const int most;
+  const DWORD linger;
+  SRWLOCK lock = SRWLOCK_INIT;  // the rest
+  CONDITION_VARIABLE more = CONDITION_VARIABLE_INIT;
+  std::deque<std::function<void()>> work;
+  int threads = 0, idle = 0;
+
+  WinPlayerThreads(int n, DWORD ms) : most(n), linger(ms) {}
+
+  // False when there is no thread and none can be made: the work then waits for the next that is handed over (`keep`),
+  // or is forgotten.
+  bool run(std::function<void()> job, bool keep, bool first = false) {
+    AcquireSRWLockExclusive(&lock);
+    if (first) work.push_front(std::move(job));
+    else work.push_back(std::move(job));
+    HMODULE module = NULL;  // a host's DLL stays loaded until the thread is over
+    if ((size_t)idle >= work.size()) {
+      WakeConditionVariable(&more);
+    } else if (threads < most && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&proc, &module)) {
+      auto *arg = new std::pair<WinPlayerThreads *, HMODULE>(this, module);
+      HANDLE thread = CreateThread(NULL, 0, proc, arg, 0, NULL);
+      if (thread) {
+        ++threads;
+        CloseHandle(thread);
+      } else {
+        delete arg;
+        FreeLibrary(module);
+      }
+    }
+    bool ok = threads > 0;
+    std::function<void()> dropped;
+    if (!ok && !keep) {
+      dropped.swap(first ? work.front() : work.back());
+      if (first) work.pop_front();
+      else work.pop_back();
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return ok;
+  }
+
+  static DWORD WINAPI proc(LPVOID arg) {
+    WinPlayerThreads *t = ((std::pair<WinPlayerThreads *, HMODULE> *)arg)->first;
+    HMODULE module = ((std::pair<WinPlayerThreads *, HMODULE> *)arg)->second;
+    delete (std::pair<WinPlayerThreads *, HMODULE> *)arg;
+    HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    AcquireSRWLockExclusive(&t->lock);
+    for (;;) {
+      if (t->work.empty() && t->linger) {
+        ++t->idle;
+        SleepConditionVariableSRW(&t->more, &t->lock, t->linger, 0);
+        --t->idle;
+      }
+      if (t->work.empty()) break;
+      std::function<void()> job = std::move(t->work.front());
+      t->work.pop_front();
+      ReleaseSRWLockExclusive(&t->lock);
+      job();
+      job = nullptr;  // what it holds goes here, not under the lock
+      AcquireSRWLockExclusive(&t->lock);
+    }
+    --t->threads;
+    ReleaseSRWLockExclusive(&t->lock);
+    if (SUCCEEDED(co)) CoUninitialize();
+    FreeLibraryAndExitThread(module, 0);
+  }
+};
+
+// Every player's reads and writes of its temporary file.
+static WinPlayerThreads &win_player_disk = *new WinPlayerThreads(2, 2000);
+
+typedef std::vector<std::pair<uint64_t, uint64_t>> WinRanges;  // sorted, disjoint [a, b)
+
+static void win_ranges_add(WinRanges &ranges, uint64_t a, uint64_t b) {
+  if (b <= a) return;
+  WinRanges out;
+  out.reserve(ranges.size() + 1);
+  bool placed = false;
+  for (auto &r : ranges) {
+    if (r.second < a) {
+      out.push_back(r);
+    } else if (b < r.first) {
+      if (!placed) {
+        out.push_back({a, b});
+        placed = true;
+      }
+      out.push_back(r);
+    } else {
+      if (r.first < a) a = r.first;
+      if (r.second > b) b = r.second;
+    }
+  }
+  if (!placed) out.push_back({a, b});
+  ranges.swap(out);
+}
+
+// Where the range holding `off` ends, or, with none (false), where the next one starts (UINT64_MAX).
+static bool win_ranges_at(const WinRanges &ranges, uint64_t off, uint64_t &stop) {
+  stop = UINT64_MAX;
+  for (auto &r : ranges) {
+    if (r.second <= off) continue;
+    stop = r.first <= off ? r.second : r.first;
+    return r.first <= off;
+  }
+  return false;
+}
+
+// A player's temporary file, gone with its last user. Any thread but the UI's may read and write it, at the same time.
+struct WinDiskFile {
+  HANDLE h = INVALID_HANDLE_VALUE;
+
+  WinDiskFile() {
+    wchar_t dir[MAX_PATH + 1], path[MAX_PATH + 1];
+    if (!GetTempPathW(MAX_PATH, dir) || !GetTempFileNameW(dir, L"mbv", 0, path)) return;
+    h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OVERLAPPED, NULL);
+    if (h == INVALID_HANDLE_VALUE) DeleteFileW(path);
+  }
+  ~WinDiskFile() {
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+  }
+  WinDiskFile(const WinDiskFile &) = delete;
+  WinDiskFile &operator=(const WinDiskFile &) = delete;
+
+  bool transfer(bool write, uint64_t off, uint8_t *bytes, size_t n) {
+#ifdef MB_WIN_PLAYER_TEST
+    if (!win_player_test_disk(write)) return false;
+#endif
+    HANDLE done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!done) return false;
+    while (n > 0) {
+      DWORD ask = (DWORD)win_min_sz(n, 64u * 1024u * 1024u), got = 0;
+      OVERLAPPED at = {};
+      at.Offset = (DWORD)off;
+      at.OffsetHigh = (DWORD)(off >> 32);
+      at.hEvent = done;
+      BOOL ok = write ? WriteFile(h, bytes, ask, NULL, &at) : ReadFile(h, bytes, ask, NULL, &at);
+      if (!ok && GetLastError() != ERROR_IO_PENDING) break;
+      if (!GetOverlappedResult(h, &at, &got, TRUE) || got == 0) break;
+      off += got;
+      bytes += got;
+      n -= got;
+    }
+    CloseHandle(done);
+    return n == 0;
+  }
+};
+
 class WinByteStream;
 
 struct WinMediaCache {
@@ -163,6 +327,38 @@ struct WinMediaCache {
   static const uint64_t kReadAhead = 8 * 1024 * 1024;
   static const int kMaxStreamInFlight = 2;
   static const int kMaxOwnerInFlight = 3;
+  // The bytes come to memory, in pages, and are written to the file from there (win_player_disk). A page once written
+  // is kept while it is among the last kKeepWritten. A disk slower than the app: no more is asked for than makes
+  // kMaxUnwritten with what is not written yet. No file, or no more room on its disk: everything stays in memory, and
+  // more than kMaxNoFile is a failure.
+  static const uint64_t kPageBytes = 64 * 1024;
+  static const uint64_t kKeepWritten = 4 * 1024 * 1024;
+  static const uint64_t kMaxUnwritten = 32 * 1024 * 1024;
+  static const uint64_t kMaxNoFile = 256 * 1024 * 1024;
+
+  struct Page {
+    std::unique_ptr<uint8_t[]> bytes{new uint8_t[kPageBytes]};
+    WinRanges valid, dirty;  // held, and of those not written yet (offsets in the media)
+    bool writing = false;
+    uint64_t used = 0;
+    bool written() const { return !writing && dirty.empty(); }
+  };
+
+  // Bytes of a read that only the file has.
+  struct DiskPart {
+    uint64_t off;
+    uint8_t *to;
+    size_t n;
+  };
+  struct DiskRead {
+    std::shared_ptr<WinDiskFile> file;
+    std::vector<DiskPart> parts;
+    bool run() {
+      for (DiskPart &d : parts)
+        if (!file || !file->transfer(false, d.off, d.to, d.n)) return false;
+      return true;
+    }
+  };
 
   struct AppRead {
     int rid = 0;
@@ -193,9 +389,15 @@ struct WinMediaCache {
   int vid = 0;
   CRITICAL_SECTION mu;
   CONDITION_VARIABLE cv;
-  HANDLE file = INVALID_HANDLE_VALUE;
-  std::vector<uint8_t> mem;  // fallback if temp file could not be created
-  std::vector<std::pair<uint64_t, uint64_t>> ranges;  // sorted, disjoint [a, b) cached byte intervals
+  std::shared_ptr<WinDiskFile> file;  // made by the first write
+  std::map<uint64_t, std::shared_ptr<Page>> pages;
+  uint64_t page_clock = 0;
+  WinRanges on_disk;
+  WinRanges ranges;  // cached: in memory, on disk or both
+  bool no_file = false;
+  bool storing = false;  // store() is under way or on its way
+  bool short_of_room = false;  // a read was not asked for: kMaxUnwritten
+  bool ui_missed = false;  // the UI thread wanted bytes only the file has
   int64_t total = -1;  // -1 unknown
   double given = 0;
   bool failed = false;
@@ -210,18 +412,10 @@ struct WinMediaCache {
   explicit WinMediaCache(int view_id) : vid(view_id) {
     InitializeCriticalSection(&mu);
     InitializeConditionVariable(&cv);
-    wchar_t dir[MAX_PATH + 1], path[MAX_PATH + 1];
-    if (GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"mbv", 0, path)) {
-      file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                         CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
-    }
   }
 
   ~WinMediaCache() {
-    if (file != INVALID_HANDLE_VALUE) {
-      CloseHandle(file);
-      file = INVALID_HANDLE_VALUE;
-    }
+    let_go_of_file();
     DeleteCriticalSection(&mu);
   }
 
@@ -230,29 +424,14 @@ struct WinMediaCache {
     if (InterlockedDecrement(&ref) == 0) delete this;
   }
 
-  // (under mu) merge [a, b) into sorted disjoint ranges
-  void add_range_locked(uint64_t a, uint64_t b) {
-    if (b <= a) return;
-    std::vector<std::pair<uint64_t, uint64_t>> out;
-    out.reserve(ranges.size() + 1);
-    bool placed = false;
-    for (auto &r : ranges) {
-      if (r.second < a) {
-        out.push_back(r);
-      } else if (b < r.first) {
-        if (!placed) {
-          out.push_back({a, b});
-          placed = true;
-        }
-        out.push_back(r);
-      } else {
-        if (r.first < a) a = r.first;
-        if (r.second > b) b = r.second;
-      }
-    }
-    if (!placed) out.push_back({a, b});
-    ranges.swap(out);
+  // The file is closed, and so deleted, by the last to use it, never on the UI thread.
+  void let_go_of_file() {
+    if (file) win_player_disk.run([last = std::move(file)] {}, false);
+    file.reset();
   }
+
+  // (under mu) merge [a, b) into sorted disjoint ranges
+  void add_range_locked(uint64_t a, uint64_t b) { win_ranges_add(ranges, a, b); }
 
   // (under mu) end of contiguous cached region starting at `off` (returns `off` if `off` is not cached)
   uint64_t cached_end_locked(uint64_t off) const {
@@ -277,48 +456,144 @@ struct WinMediaCache {
     return end >= off + cb || (total >= 0 && (int64_t)end >= total);
   }
 
-  // (under mu) write bytes at `off`
+  // (under mu) take bytes at `off`: to memory, and on their way to the file. False: more than can be held.
   bool write_store_locked(uint64_t off, const uint8_t *data, size_t n) {
-    if (n == 0) return true;
-    if (file != INVALID_HANDLE_VALUE) {
-      LARGE_INTEGER pos;
-      pos.QuadPart = (LONGLONG)off;
-      if (!SetFilePointerEx(file, pos, NULL, FILE_BEGIN)) return false;
-      size_t done = 0;
-      while (done < n) {
-        DWORD chunk = (DWORD)win_min_sz(n - done, 64u * 1024u * 1024u);
-        DWORD wrote = 0;
-        if (!WriteFile(file, data + done, chunk, &wrote, NULL) || wrote == 0) return false;
-        done += wrote;
-      }
-      return true;
+    while (n > 0) {
+      uint64_t start = off / kPageBytes * kPageBytes;
+      size_t take = win_min_sz(n, (size_t)(start + kPageBytes - off));
+      std::shared_ptr<Page> &page = pages[start];
+      if (!page) page = std::make_shared<Page>();
+      memcpy(page->bytes.get() + (off - start), data, take);
+      win_ranges_add(page->valid, off, off + take);
+      win_ranges_add(page->dirty, off, off + take);
+      page->used = ++page_clock;
+      off += take;
+      data += take;
+      n -= take;
     }
-    if (off + n > mem.size()) mem.resize((size_t)(off + n));
-    memcpy(mem.data() + off, data, n);
-    return true;
+    if (!no_file && !storing && !closed) {
+      storing = true;
+      add_ref();
+      if (!win_player_disk.run([this] { store(); }, false)) {
+        storing = false;
+        no_file = true;
+        InterlockedDecrement(&ref);  // the caller has one
+      }
+    }
+    return !no_file || pages.size() * kPageBytes <= kMaxNoFile;
   }
 
-  // (under mu) read bytes at `off` (caller verified [off, off+n) is cached)
-  size_t read_store_locked(uint64_t off, uint8_t *dst, size_t n) const {
-    if (n == 0) return 0;
-    if (file != INVALID_HANDLE_VALUE) {
-      LARGE_INTEGER pos;
-      pos.QuadPart = (LONGLONG)off;
-      if (!SetFilePointerEx(file, pos, NULL, FILE_BEGIN)) return 0;
-      size_t done = 0;
-      while (done < n) {
-        DWORD chunk = (DWORD)win_min_sz(n - done, 64u * 1024u * 1024u);
-        DWORD got = 0;
-        if (!ReadFile(file, dst + done, chunk, &got, NULL) || got == 0) break;
-        done += got;
+  // (under mu) read bytes at `off` (caller verified [off, off+n) is cached): what memory has is copied, the rest is
+  // for `rest` to read, not under mu and not on the UI thread.
+  void read_store_locked(uint64_t off, uint8_t *dst, size_t n, DiskRead &rest) {
+    while (n > 0) {
+      uint64_t start = off / kPageBytes * kPageBytes, stop = start + kPageBytes;
+      auto it = pages.find(start);
+      bool held = false;
+      if (it != pages.end()) {
+        uint64_t to = 0;
+        held = win_ranges_at(it->second->valid, off, to);
+        stop = win_min_u64(stop, to);
       }
-      return done;
+      size_t take = (size_t)win_min_u64(n, stop - off);
+      if (held) {
+        memcpy(dst, it->second->bytes.get() + (off - start), take);
+        it->second->used = ++page_clock;
+      } else if (!rest.parts.empty() && rest.parts.back().off + rest.parts.back().n == off) {
+        rest.parts.back().n += take;
+      } else {
+        rest.parts.push_back({off, dst, take});
+      }
+      off += take;
+      dst += take;
+      n -= take;
     }
-    if (off >= mem.size()) return 0;
-    size_t avail = win_min_sz(n, mem.size() - (size_t)off);
-    memcpy(dst, mem.data() + off, avail);
-    return avail;
+    if (!rest.parts.empty()) rest.file = file;
   }
+
+  // (under mu) how much more may be asked for. Less than anyone needs only while something waits to be written: store()
+  // asks again for what was refused.
+  uint64_t room_locked() const {
+    uint64_t held = 0;
+    for (auto &kv : pages) held += kv.second->written() ? 0 : kPageBytes;
+    if (no_file || !held) return UINT64_MAX;
+    for (auto &kv : active_reads) {
+      const AppRead &r = kv.second;
+      if (r.cursor < r.start + r.len) held += r.start + r.len - r.cursor;
+    }
+    return held < kMaxUnwritten ? kMaxUnwritten - held : 0;
+  }
+
+  // (under mu) let go of written pages, the longest unused first, down to kKeepWritten.
+  void forget_pages_locked() {
+    size_t written = 0;
+    for (auto &kv : pages) written += kv.second->written();
+    for (; written * kPageBytes > kKeepWritten; --written) {
+      auto oldest = pages.end();
+      for (auto it = pages.begin(); it != pages.end(); ++it)
+        if (it->second->written() && (oldest == pages.end() || it->second->used < oldest->second->used)) oldest = it;
+      pages.erase(oldest);
+    }
+  }
+
+  // On win_player_disk: writes what is not written yet, one page at a time and none of it under mu, then lets another
+  // player's bytes go first.
+  void store() {
+    for (int i = 0; i < 32; ++i) {
+      std::shared_ptr<Page> page;
+      WinRanges parts;
+      EnterCriticalSection(&mu);
+      if (!closed && !no_file) {
+        for (auto &kv : pages) {
+          if (kv.second->dirty.empty()) continue;
+          page = kv.second;
+          break;
+        }
+      }
+      if (!page) {
+        storing = false;
+        LeaveCriticalSection(&mu);
+        release();
+        return;
+      }
+      parts.swap(page->dirty);
+      page->writing = true;
+      std::shared_ptr<WinDiskFile> to = file;
+      LeaveCriticalSection(&mu);
+      if (!to) to = std::make_shared<WinDiskFile>();
+      bool ok = to->h != INVALID_HANDLE_VALUE;
+      for (auto &part : parts)
+        ok = ok && to->transfer(true, part.first, page->bytes.get() + part.first % kPageBytes, (size_t)(part.second - part.first));
+      bool notify = false, check = false;
+      EnterCriticalSection(&mu);
+      page->writing = false;
+      if (ok) {
+        if (!closed) file = to;
+        for (auto &part : parts) win_ranges_add(on_disk, part.first, part.second);
+        forget_pages_locked();
+      } else {
+        for (auto &part : parts) win_ranges_add(page->dirty, part.first, part.second);
+        no_file = true;
+        vlog("view %d: its temporary file cannot be written, its media stays in memory", vid);
+      }
+      if (short_of_room && !closed && room_locked() >= kMaxChunk) {
+        short_of_room = false;
+        notify = ask_waiting_locked();
+        check = !io_check_pending;
+        io_check_pending = true;
+        WakeAllConditionVariable(&cv);
+      }
+      LeaveCriticalSection(&mu);
+      if (notify) schedule_notify();
+      if (check) schedule_io_check();
+    }
+    win_player_disk.run([this] { store(); }, true);
+  }
+
+  // (under mu) ask for what waiting reads still lack. True: the UI needs notification.
+  bool ask_waiting_locked();
+  // Answers a read whose bytes the file has some of.
+  static void finish_read(ComPtr<IMFAsyncResult> result, DiskRead rest);
 
   static void notify_ui_cb(void *arg);
   static void io_check_ui_cb(void *arg);
@@ -327,12 +602,15 @@ struct WinMediaCache {
     if (n == 0) return true;
     if (!dst || (uint64_t)n > UINT64_MAX - off) return false;
     EnterCriticalSection(&mu);
-    bool ok = false;
-    if (!closed && !failed && cached_end_locked(off) >= off + (uint64_t)n) {
-      ok = read_store_locked(off, dst, n) == n;
+    DiskRead rest;
+    bool ok = !closed && !failed && cached_end_locked(off) >= off + (uint64_t)n;
+    if (ok) read_store_locked(off, dst, n, rest);
+    if (ok && !rest.parts.empty() && GetCurrentThreadId() == win_player_ui_tid) {
+      ui_missed = true;
+      ok = false;
     }
     LeaveCriticalSection(&mu);
-    return ok;
+    return ok && rest.run();
   }
 
   void schedule_io_check() {
@@ -363,6 +641,10 @@ struct WinMediaCache {
       len = r.start <= off ? 0 : win_min_u64(len, r.start - off);
     }
     if (len == 0) return false;
+    if (!for_length && len > room_locked()) {
+      short_of_room = true;
+      return false;
+    }
     AppRead r;
     r.rid = ++next_rid;
     r.start = off;
@@ -442,6 +724,8 @@ struct WinMediaCache {
     for (WinByteStream *o : affected) update_io_blocked_locked(o);
     active_reads.clear();
     unread_rids.clear();
+    pages.clear();  // written or not
+    let_go_of_file();
     LeaveCriticalSection(&mu);
     WakeAllConditionVariable(&cv);
     invoke_ready(to_invoke);
@@ -567,12 +851,18 @@ struct WinMediaCache {
       uint64_t end = cached_end_locked(cur);
       if (end > cur) {
         size_t take = (size_t)win_min_u64((uint64_t)(want - total_got), end - cur);
-        size_t got = read_store_locked(cur, dst + total_got, take);
+        DiskRead rest;
+        read_store_locked(cur, dst + total_got, take, rest);
         io_check = finish_wait_locked();
         LeaveCriticalSection(&mu);
         if (io_check) schedule_io_check();
-        total_got += (ULONG)got;
-        if (!fill_all || got == 0) break;
+        if (!rest.parts.empty() && on_ui) {
+          if (total_got > 0) break;
+          return E_PENDING;
+        }
+        if (!rest.run()) return E_FAIL;
+        total_got += (ULONG)take;
+        if (!fill_all) break;
         continue;
       }
       uint64_t hint = (uint64_t)(want - total_got);
@@ -754,6 +1044,7 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
 
     bool complete_now = false;
     bool notify = false;
+    WinMediaCache::DiskRead rest;
     EnterCriticalSection(&cache->mu);
     if (stream_closed || cache->closed) {
       op->cb_read = 0;
@@ -772,9 +1063,9 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
       uint64_t end = cache->cached_end_locked(cur);
       if (cache->whole_locked(cur, cb, end)) {
         size_t take = (size_t)win_min_u64((uint64_t)cb, end - cur);
-        size_t got = cache->read_store_locked(cur, pb, take);
-        pos = cur + got;
-        op->cb_read = (ULONG)got;
+        cache->read_store_locked(cur, pb, take, rest);
+        pos = cur + take;
+        op->cb_read = (ULONG)take;
         op->hr = S_OK;
         complete_now = true;
         if (allow_prefetch && cache->total > 0 &&
@@ -802,7 +1093,7 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
     if (notify) cache->schedule_notify();
     if (complete_now) {
       result->SetStatus(op->hr);
-      MFInvokeCallback(result.Get());
+      WinMediaCache::finish_read(result, std::move(rest));
     }
     return S_OK;
   }
@@ -1089,6 +1380,39 @@ inline bool WinMediaCache::prefetch_play_locked(WinByteStream *owner) {
   return notify;
 }
 
+inline bool WinMediaCache::ask_waiting_locked() {
+  bool notify = false;
+  for (auto &pa : pending_async) {
+    uint64_t from = cached_end_locked(pa.off);
+    uint64_t want = pa.off + pa.cb - from;
+    if (stream_prefetches(pa.owner) && want < kStreamChunk) want = kStreamChunk;
+    if (ensure_read_locked(from, want, pa.owner)) notify = true;
+  }
+  return notify;
+}
+
+inline void WinMediaCache::finish_read(ComPtr<IMFAsyncResult> result, DiskRead rest) {
+  if (rest.parts.empty()) {
+    MFInvokeCallback(result.Get());
+    return;
+  }
+  auto failed = [](const ComPtr<IMFAsyncResult> &res) {
+    ComPtr<IUnknown> op;
+    if (SUCCEEDED(res->GetObject(&op)) && op) {
+      static_cast<WinReadOp *>(op.Get())->cb_read = 0;
+      static_cast<WinReadOp *>(op.Get())->hr = E_FAIL;
+    }
+    res->SetStatus(E_FAIL);
+  };
+  auto read = [result, failed, rest = std::move(rest)]() mutable {
+    if (!rest.run()) failed(result);
+    MFInvokeCallback(result.Get());
+  };
+  if (win_player_disk.run(std::move(read), false, true)) return;
+  failed(result);
+  MFInvokeCallback(result.Get());
+}
+
 inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyncResult>> &ready_results) {
   std::vector<WinByteStream *> affected;
   auto note_owner = [&](WinByteStream *o) {
@@ -1126,12 +1450,14 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
     if (whole_locked(it->off, it->cb, end)) {
       note_owner(it->owner);
       size_t take = (size_t)win_min_u64((uint64_t)it->cb, end - it->off);
-      size_t got = read_store_locked(it->off, it->pb, take);
-      if (it->owner && it->owner->pos == it->off) it->owner->pos = it->off + got;
-      it->op->cb_read = (ULONG)got;
+      DiskRead rest;
+      read_store_locked(it->off, it->pb, take, rest);
+      if (it->owner && it->owner->pos == it->off) it->owner->pos = it->off + take;
+      it->op->cb_read = (ULONG)take;
       it->op->hr = S_OK;
       it->result->SetStatus(S_OK);
-      ready_results.push_back(it->result);
+      if (rest.parts.empty()) ready_results.push_back(it->result);
+      else finish_read(it->result, std::move(rest));
       it = pending_async.erase(it);
       continue;
     }
@@ -1755,6 +2081,7 @@ struct WinPlayer {
   ComPtr<IMFMediaEngine> engine;
   ComPtr<IMFMediaEngineEx> engine_ex;
   bool engine_started = false;
+  bool engine_ready = false;  // this engine was ready, so it may have been played; not before
   // When each stage of opening was reached (GetTickCount64), told with "player ready": a slow open names its stage.
   ULONGLONG t_init = 0, t_start = 0, t_mf = 0, t_engine = 0, t_audio = 0, t_source = 0;
   bool use_dxgi = false;
@@ -1822,6 +2149,8 @@ struct WinPlayer {
   bool video = false;
   bool frame_ready = false;  // first decode on this engine, even offscreen
   bool frame_current = false;  // reusable since the last accepted seek
+  bool last_in_time = false;   // sample_pts is the timeline's last picture, taken before the media's end
+  static constexpr double kEndAskMs = 250;
   bool presented = false;  // the current sample reached Present, so grab may copy it
   LONGLONG presented_pts = INT64_MIN;  // last successful delivery since opening or seeking
   LONGLONG sample_pts = INT64_MIN, seek_from_pts = INT64_MIN;
@@ -2171,6 +2500,21 @@ static bool win_player_layer_ok(View *v) {
   return false;
 }
 
+static double win_player_next_frame_ms(const WinFrameTiming &timing, double shown_ms);
+
+// A shown video's last picture was taken with some of the media still to play: the engine ends by itself, and there is no
+// other picture to ask for until a seek (which drops frame_current). Asking as it is about to end has kept the UI thread
+// 812 and 969 ms in OnVideoStreamTick. It is asked again once its clock is back well before that picture (an ended
+// engine told to play starts over) or kEndAskMs past the media's end with no end told. A hidden video, its pictures
+// asked for rarely, one taken past the end, or with no known timeline or duration, can end only when asked: it always is.
+template <class Engine>
+static bool win_player_ends_unasked(View *v, Engine *engine) {
+  WinPlayer *p = v->player;
+  if (!p->visible || !p->frame_current || !p->last_in_time || v->dur <= 0.0) return false;
+  double ms = engine->GetCurrentTime() * 1000.0;
+  return ms >= p->sample_pts / 20000.0 && ms < v->dur + WinPlayer::kEndAskMs;
+}
+
 // MF may need the old frame drained to finish seeking. Classify it before
 // ticking: consuming that frame can itself clear IsSeeking.
 template <class Engine>
@@ -2179,8 +2523,9 @@ static bool win_player_sample(View *v, Engine *engine, bool force, bool discard 
   bool landed = p->picture == WinPlayer::Picture::Landed;
   bool drain = discard || (!v->ready && p->has_pending_seek) ||
                (p->seeking && !landed && engine->IsSeeking());
+  if (!drain && !p->seeking && win_player_ends_unasked(v, engine)) return force;  // drawn again only when asked
   LONGLONG pts = 0;
-  HRESULT tick = engine->OnVideoStreamTick(&pts);
+  HRESULT tick = WIN_PLAYER_CALL(v, "OnVideoStreamTick", engine->OnVideoStreamTick(&pts));
   if (FAILED(tick) && !drain && (!p->seeking || landed) && v->ready && p->visible && p->pic &&
       !p->layer_waiting && !win_player_device_removed(p) && !engine->IsSeeking() && !engine->IsEnded() &&
       engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA)
@@ -2208,6 +2553,9 @@ static bool win_player_sample(View *v, Engine *engine, bool force, bool discard 
       }
     }
     p->sample_pts = pts;
+    p->last_in_time = (!p->timing.pts_ms.empty() || p->timing.max_gap_ms > 0.0) && pts >= 0 &&
+                      win_player_next_frame_ms(p->timing, pts / 10000.0) < 0.0 &&
+                      engine->GetCurrentTime() * 1000.0 < v->dur;
   }
 #ifdef MB_WIN_PLAYER_TEST
   win_player_test_tick(v, tick, pts, force, drain);
@@ -2235,7 +2583,7 @@ static HRESULT win_player_present(View *v, bool &decoder_error) {
       return E_FAIL;
     }
 #endif
-    hr = p->engine->TransferVideoFrame(back.Get(), &src, &dst, &border);
+    hr = WIN_PLAYER_CALL(v, "TransferVideoFrame", p->engine->TransferVideoFrame(back.Get(), &src, &dst, &border));
     if (FAILED(hr)) {
       decoder_error = true;
       return hr;
@@ -2261,7 +2609,7 @@ static HRESULT win_player_present(View *v, bool &decoder_error) {
   hr = win_player_test_before_present(v, back.Get());
   if (hr != S_OK) return hr;
 #endif
-  return p->chain->Present(0, 0);
+  return WIN_PLAYER_CALL(v, "Present", p->chain->Present(0, 0));
 }
 
 static void win_player_deliver(View *v) {
@@ -2871,8 +3219,10 @@ static uint64_t win_player_reader_need(uint64_t reader_off, uint64_t reader_end,
 // which is never the case while a read waits. Media Foundation's MP4 source reads ahead in 256 KB blocks and gives out no sample, cached or not, while one
 // of them waits: started with less, it stops again within a frame or two. Without a table: kIoResumeBytesFallback
 // after the byte it stopped at. Keeps read-ahead going while it says no.
+// `running` (asked before a stop): while no read waits, the demuxer is giving samples out, so the media after the clock
+// is enough. Its bytes ahead do not count: stopping for them would hold back pictures already on their way.
 static bool win_player_resume_ready_locked(View *v, double clock_ms, bool io_blocked, uint64_t blocked_off,
-                                           uint64_t blocked_end, ULONGLONG now, bool &notify) {
+                                           uint64_t blocked_end, ULONGLONG now, bool &notify, bool running = false) {
   WinPlayer *p = v->player;
   WinMediaCache *c = p->cache;
   WinByteStream *s = p->stream.Get();
@@ -2915,7 +3265,7 @@ static bool win_player_resume_ready_locked(View *v, double clock_ms, bool io_blo
     if (to_end)
       ready = !io_blocked || (total > 0 && c->cached_end_locked(blocked_off) >= win_min_u64((uint64_t)total, blocked_end));
     else if (pos >= v->dur - 50.0) ready = !io_blocked;  // the very end: no margin left to ask for
-    else ready = tracks_ready && reader_free;
+    else ready = tracks_ready && (reader_free || (running && !io_blocked));
     if (!ready && s->allow_prefetch) {
       if (c->prefetch_play_locked(s)) notify = true;
       if (io_blocked && blocked_off < (uint64_t)total && blocked_off != s->pos && c->prefetch_ahead_locked(s, blocked_off))
@@ -3028,17 +3378,20 @@ static void win_player_io_buffering_on(View *v, Engine *engine) {
     // Stopped for many short waits rather than one: no read to wait for, the demuxer's headroom decides.
     p->io_pause_need_end = !io_blocked ? p->io_pause_anchor : blocked_end > blocked_off ? blocked_end : blocked_off + 1;
     p->io_pause_given = p->cache->given;
-    bool would_resume = win_player_resume_ready_locked(v, clock_ms, io_blocked, blocked_off, blocked_end, now, notify_pf);
+    bool would_resume =
+        win_player_resume_ready_locked(v, clock_ms, io_blocked, blocked_off, blocked_end, now, notify_pf, true);
+    ULONGLONG waited_at = p->stream->last_io_blocked_ms;
     LeaveCriticalSection(&p->cache->mu);
     if (notify_pf) p->cache->schedule_notify();
     if (would_resume) return;
     p->io_paused = true;
     ++p->io_pause_count;
     p->observations = 0;
-    vlog("view %d: io pause #%d at %.0f ms, picture %.0f ms (blocked %llu ms at bytes %llu..%llu)", v->vid,
-         p->io_pause_count, clock_ms, p->presented_pts >= 0 ? p->presented_pts / 10000.0 : -1.0,
-         (unsigned long long)blocked_ms, (unsigned long long)p->io_pause_anchor,
-         (unsigned long long)p->io_pause_need_end);
+    vlog("view %d: io pause #%d at %.0f ms, picture %.0f ms (blocked %llu ms at bytes %llu..%llu, last wait %llu ms ago, "
+         "ahead %.0f ms)", v->vid, p->io_pause_count, clock_ms,
+         p->presented_pts >= 0 ? p->presented_pts / 10000.0 : -1.0, (unsigned long long)blocked_ms,
+         (unsigned long long)p->io_pause_anchor, (unsigned long long)p->io_pause_need_end,
+         (unsigned long long)(waited_at && now > waited_at ? now - waited_at : 0), win_player_buffered_at(v, clock_ms));
     if (!engine->IsPaused()) engine->Pause();
     win_player_refresh_state(v);
     win_player_update_timer();
@@ -3087,7 +3440,17 @@ inline void WinMediaCache::io_check_ui_cb(void *arg) {
   LeaveCriticalSection(&c->mu);
   if (alive) {
     View *v = find(vid);
-    if (v && !v->closed && !v->failed && v->kind == 1) win_player_check_io_buffering(v);
+    if (v && !v->closed && !v->failed && v->kind == 1) {
+      WinPlayer *p = v->player;
+      bool notify = false;
+      if (p && p->engine && v->ready && !p->recovering && !p->scrubbing && p->stream) {
+        EnterCriticalSection(&c->mu);
+        notify = c->prefetch_play_locked(p->stream.Get());  // held back while there was no room
+        LeaveCriticalSection(&c->mu);
+      }
+      if (notify) c->schedule_notify();
+      win_player_check_io_buffering(v);
+    }
   }
   c->release();
 }
@@ -3317,6 +3680,61 @@ static void win_player_seek_to(View *v, double ms, bool approximate);
 
 #include "win_scrub.h"
 
+static std::atomic<int> win_player_ends{0};  // engines being shut down away from the UI thread
+
+// An engine its player let go of: nothing else uses it.
+struct WinEngineEnd {
+  int vid = 0;
+  bool mf = false;  // Media Foundation stays started until this engine is gone, whatever its host does
+  ComPtr<WinByteStream> stream;
+  ComPtr<WinEngineNotify> notify;
+  ComPtr<IMFMediaEngine> engine;
+  ComPtr<IMFMediaEngineEx> engine_ex;
+
+  void finish() {
+#ifdef MB_WIN_PLAYER_TEST
+    win_player_test_before_end(engine.Get());
+#endif
+    ULONGLONG began = GetTickCount64();
+    engine->Shutdown();
+    ULONGLONG took = GetTickCount64() - began;
+    if (took >= 1000) vlog("view %d: its player's engine took %llu ms to shut down", vid, (unsigned long long)took);
+    bool started = mf;
+    delete this;
+    if (started) MFShutdown();
+    --win_player_ends;
+  }
+};
+
+// Shutdown can take seconds, or for ever: so many threads that a stuck one leaves others, so few that closing many
+// players in a row piles up no threads. Each ends once the queue is empty.
+static WinPlayerThreads &win_player_ending = *new WinPlayerThreads(3, 0);
+
+// Let go of the player's engine. Shutdown waits for what the engine is in the middle of (seconds, when it is still
+// opening), so it is never called here: with no thread to be had, the engine waits, silent, for the next one let go of.
+static void win_player_end_engine(View *v, WinPlayer *p) {
+  if (p->notify) p->notify->detach();
+  if (p->stream) p->stream->Close();  // wake a blocking Read: Shutdown waits for it
+  if (p->engine) {
+    // Its sound goes with its picture, however long the rest takes: paused or ended, some may still be on its way out.
+    // One that was never ready has made none, and may be busy opening, which this call would wait for.
+    if (p->engine_ready) WIN_PLAYER_CALL(v, "SetMuted", p->engine->SetMuted(TRUE));
+    WinEngineEnd *end = new WinEngineEnd;
+    end->vid = v->vid;
+    end->mf = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET));
+    end->stream.Swap(p->stream);
+    end->notify.Swap(p->notify);
+    end->engine.Swap(p->engine);
+    end->engine_ex.Swap(p->engine_ex);
+    ++win_player_ends;
+    win_player_ending.run([end] { end->finish(); }, true);
+  }
+  p->engine_ready = false;
+  p->engine_ex.Reset();
+  p->notify.Reset();
+  p->stream.Reset();
+}
+
 static void win_player_start_engine(View *v, bool force_muted = false) {
   WinPlayer *p = v->player;
   if (!p || v->closed || v->failed) return;
@@ -3340,13 +3758,7 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
     v->buf_since = 0;
     v->loaded = false;
     v->loading = true;
-    if (p->notify) p->notify->detach();
-    if (p->stream) p->stream->Close();  // wake a blocking Read before waiting for the old engine
-    p->engine->Shutdown();
-    p->engine.Reset();
-    p->engine_ex.Reset();
-    p->notify.Reset();
-    p->stream.Reset();
+    win_player_end_engine(v, p);
     win_player_update_timer();
     stood(v);
   }
@@ -3588,6 +4000,19 @@ static void win_player_enter_start_wait(View *v) {
   stood(v);
 }
 
+static void win_player_read_timing(View *v);
+
+static void win_player_take_timing(WinPlayer *p, WinFrameTiming &tmp) {
+  if (p->timing.chunks.empty() && !tmp.chunks.empty()) p->timing.chunks = std::move(tmp.chunks);
+  if (p->timing.audio_chunks.empty() && !tmp.audio_chunks.empty()) p->timing.audio_chunks = std::move(tmp.audio_chunks);
+  if (p->timing.max_gap_ms <= 0.0 && tmp.max_gap_ms > 0.0) {  // a uniform timeline has no pts_ms
+    p->timing.first_ms = tmp.first_ms;
+    p->timing.last_ms = tmp.last_ms;
+    p->timing.max_gap_ms = tmp.max_gap_ms;
+  }
+  if (p->timing.pts_ms.empty() && !tmp.pts_ms.empty()) p->timing.pts_ms = std::move(tmp.pts_ms);
+}
+
 static void win_player_on_mf_event_ui(void *arg) {
   WinMfEventMsg *m = (WinMfEventMsg *)arg;
   int vid = m->vid, gen = m->gen;
@@ -3631,6 +4056,7 @@ static void win_player_on_mf_event_ui(void *arg) {
       if (v->ready && !win_player_layer_ok(v)) return;
       if (!v->ready && (ev != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || !p->video || (v->vw > 0 && v->vh > 0))) {
         v->ready = 1;
+        p->engine_ready = true;
         if (!win_player_layer_ok(v)) return;
         v->loaded = true;
         v->loading = false;
@@ -3639,18 +4065,13 @@ static void win_player_on_mf_event_ui(void *arg) {
         if (!v->told) tell(v, 1);
         if (p->cache && ((p->timing.chunks.empty() && p->timing.audio_chunks.empty()) || p->timing.pts_ms.empty())) {
           // What frames() would find, from the moov already cached: the chunks and the frame timeline (for the
-          // progress limit and the starve period), before (or without) the app asking for frames().
+          // progress limit and the starve period), before (or without) the app asking for frames(). From memory; a moov
+          // only the file has is read by a worker.
           WinFrameTiming tmp;
+          p->cache->ui_missed = false;
           win_mp4_parse_frames(p->cache, &tmp, true);
-          if (p->timing.chunks.empty() && !tmp.chunks.empty()) p->timing.chunks = std::move(tmp.chunks);
-          if (p->timing.audio_chunks.empty() && !tmp.audio_chunks.empty())
-            p->timing.audio_chunks = std::move(tmp.audio_chunks);
-          if (p->timing.max_gap_ms <= 0.0 && tmp.max_gap_ms > 0.0) {  // a uniform timeline has no pts_ms
-            p->timing.first_ms = tmp.first_ms;
-            p->timing.last_ms = tmp.last_ms;
-            p->timing.max_gap_ms = tmp.max_gap_ms;
-          }
-          if (p->timing.pts_ms.empty() && !tmp.pts_ms.empty()) p->timing.pts_ms = std::move(tmp.pts_ms);
+          win_player_take_timing(p, tmp);
+          if (p->cache->ui_missed) win_player_read_timing(v);
         }
         win_player_do_seek(v);
         if (v->failed || p->recovering) return;
@@ -3788,18 +4209,26 @@ static void CALLBACK win_player_grab_worker(PTP_CALLBACK_INSTANCE, void *arg) {
 struct WinFramesJob {
   int vid;
   WinMediaCache *cache;
+  bool timing_only = false;  // from what is cached, for the player: frames() was not asked
 };
 
 struct WinFramesDone {
   int vid;
   std::wstring frames;
   WinFrameTiming timing;
+  bool timing_only = false;
 };
 
 static void win_player_frames_done_ui(void *arg) {
   WinFramesDone *d = (WinFramesDone *)arg;
   View *v = find(d->vid);
-  if (v && !v->closed && v->kind == 1 && v->player) {
+  if (v && !v->closed && v->kind == 1 && v->player && d->timing_only) {
+    win_player_take_timing(v->player, d->timing);
+    if (v->ready && !v->failed && !v->player->recovering) {
+      v->ahead = win_player_buffered_ms(v);
+      stood(v);
+    }
+  } else if (v && !v->closed && v->kind == 1 && v->player) {
     v->player->frames_running = false;
     std::vector<WinChunkSpan> prev_chunks = std::move(v->player->timing.chunks);
     std::vector<WinChunkSpan> prev_audio = std::move(v->player->timing.audio_chunks);
@@ -3825,11 +4254,20 @@ static void win_player_frames_done_ui(void *arg) {
 static void CALLBACK win_player_frames_worker(PTP_CALLBACK_INSTANCE, void *arg) {
   WinFramesJob *j = (WinFramesJob *)arg;
   WinFrameTiming timing;
-  std::wstring out = win_mp4_parse_frames(j->cache, &timing);
+  std::wstring out = win_mp4_parse_frames(j->cache, &timing, j->timing_only);
   j->cache->release();
-  WinFramesDone *done = new WinFramesDone{j->vid, std::move(out), std::move(timing)};
+  WinFramesDone *done = new WinFramesDone{j->vid, std::move(out), std::move(timing), j->timing_only};
   delete j;
   if (!mb_app_call(win_player_frames_done_ui, done)) delete done;
+}
+
+static void win_player_read_timing(View *v) {
+  WinMediaCache *cache = v->player->cache;
+  cache->add_ref();
+  WinFramesJob *job = new WinFramesJob{v->vid, cache, true};
+  if (TrySubmitThreadpoolCallback(win_player_frames_worker, job, NULL)) return;
+  cache->release();
+  delete job;
 }
 
 // ---------------------------------------------------------------------------
@@ -3867,18 +4305,8 @@ static void win_player_close(View *v) {
   v->player = NULL;
   win_scrub_reset(p);
   p->grab_gen++;
-  if (p->notify) p->notify->detach();
   if (p->cache) p->cache->close();
-  if (p->engine) {
-    p->engine->Shutdown();
-    p->engine.Reset();
-  }
-  p->engine_ex.Reset();
-  p->notify.Reset();
-  if (p->stream) {
-    p->stream->Close();
-    p->stream.Reset();
-  }
+  win_player_end_engine(v, p);
   if (p->pic) {
     p->pic->SetContent(NULL);
     if (v->content) v->content->RemoveVisual(p->pic.Get());
@@ -4275,13 +4703,7 @@ static void win_player_read_answer(View *v, int32_t req, const uint8_t *data, in
     }
     c->collect_ready_async_locked(to_invoke);
     if (!c->closed && !c->failed) {
-      for (auto &pa : c->pending_async) {
-        uint64_t from = c->cached_end_locked(pa.off);
-        uint64_t want = pa.off + pa.cb - from;
-        if (WinMediaCache::stream_prefetches(pa.owner) && want < WinMediaCache::kStreamChunk)
-          want = WinMediaCache::kStreamChunk;
-        if (c->ensure_read_locked(from, want, pa.owner)) need_notify = true;
-      }
+      if (c->ask_waiting_locked()) need_notify = true;
       if (p->engine && v->ready && !p->recovering && !p->scrubbing && p->stream) {
         if (c->prefetch_play_locked(p->stream.Get())) need_notify = true;
       }

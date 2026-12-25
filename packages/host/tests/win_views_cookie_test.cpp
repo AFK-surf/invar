@@ -12,6 +12,7 @@
 //           the main frame's or an iframe's, fail-closed where an iframe could not be watched).
 #include "../native/win_views.cpp"
 #include "../native/win_altgr.h"
+#include "media_tap_page.h"
 
 // (after win_views.cpp: its <windows.h> is WIN32_LEAN_AND_MEAN, no winsock.h in it to clash with)
 #include <winsock2.h>
@@ -1018,6 +1019,10 @@ static void test_live_downloads(View *v) {
     ULONGLONG t0 = GetTickCount64();
     CHECK(SUCCEEDED(v->web->Navigate(url.c_str())));
     ULONGLONG t_nav = GetTickCount64();
+    // The first of these pages is slow on a fresh machine: once over 12 s, 3-6 s in the runs looked at.
+    // In one traced run (3.67 s) the page's answer was held 2.24 s by the browser's SmartScreen check of the address
+    // (SmartScreenNavThrottle, smartscreen.CheckUrlRep), which asks a network service; 1.3 s are not explained. The
+    // proxy search is ruled out. Whether switching SmartScreen off for the tests would help is not known.
     bool asked = download_wait([&] { return v->downloads.count(id) != 0; }, 12000);
     ULONGLONG t_ask = GetTickCount64();
     CHECK(asked);
@@ -5896,6 +5901,111 @@ static void test_browser_focus_and_its_window(void) {
   g_side_under = NULL;
 }
 
+// A page's `media_needs_tap` (NativeView::page) in a real WebView2 in the environment an app has, which no option is
+// given to: run in a process of its own (`--page-needs-tap`), as this one's is given a policy that lets pages sound
+// (make_cookie_test_env_options). An <audio>, a <video> with sound and Web Audio are held back till the page is pressed,
+// with the setting and without it (WebView2's own default), and sound as its press's handler starts them.
+static int run_page_needs_tap_child(void) {
+  if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 2;
+  static wchar_t data[MAX_PATH * 2];
+  DWORD tn = GetTempPathW(MAX_PATH, data);
+  if (!tn || tn >= MAX_PATH) return 3;
+  wcscat_s(data, (L"invar-page-tap-" + std::to_wstring((unsigned)GetCurrentProcessId())).c_str());
+  CreateDirectoryW(data, NULL);
+  g_stub_data_said = data;
+  FakeDComp dcomp;
+  FakeVisual root;
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  HWND hw = win_cookie_create_hidden_hwnd();
+  g_stub_hwnds[0] = hw;
+  g_stub_wid = 0;
+  ShowWindow(hw, SW_SHOWNA);
+  mb_views_window_visible(0, 1);
+  const std::string page = MEDIA_TAP_PAGE;
+  const char *said[] = {"no settings", "media_needs_tap true"};
+  View *v[2];
+  for (int k = 0; k < 2; k++) {
+    int32_t vid = mb_host_view_open(k ? 7 : 2, U16Arg(k ? "{\"media_needs_tap\":true}\n" + page : page).ptr());
+    v[k] = find(vid);
+    CHECK(v[k] && v[k]->kind == 2 && v[k]->html == page);
+    if (!v[k]) return 4;
+    mb_host_view_place(vid, 0, 0, 160, 120, 0, 0, 160, 120, 0, 0, 0, 0, 1);
+  }
+  bool ok = false;
+  auto until = [&](View *of, int all, ULONGLONG ms) {
+    int n = 0;
+    for (ULONGLONG t0 = GetTickCount64(); (n & all) != all && GetTickCount64() - t0 < ms; pump_for(10)) {
+      double got = page_number(of, L"n", &ok);
+      if (ok) n = (int)got;
+    }
+    return n;
+  };
+  for (int k = 0; k < 2; k++) {
+    for (ULONGLONG t0 = GetTickCount64(); GetTickCount64() - t0 < 30000 && (!v[k]->web || v[k]->loading); Sleep(5))
+      drain_calls_and_messages();
+    CHECK(v[k]->web && !v[k]->loading);
+    if (!v[k]->web) return 5;
+    int n = until(v[k], TAP_REFUSED | TAP_MUTED_PLAYS, 10000);
+    printf("  page needs a tap: %s: %d before a press\n", said[k], n);
+    CHECK((n & TAP_REFUSED) == TAP_REFUSED && !(n & (TAP_SOUNDS | TAP_PRESSED)));
+    CHECK(page_number(v[k], L"c.state=='suspended'&&c.currentTime==0&&a.paused&&document.getElementById('v').paused?1:0",
+                      &ok) == 1);
+    // (a press as the system's mouse makes one, sent through the browser's own input: the page's handler starts them)
+    for (const wchar_t *type : {L"mousePressed", L"mouseReleased"})
+      v[k]->web->CallDevToolsProtocolMethod(
+          L"Input.dispatchMouseEvent",
+          (std::wstring(L"{\"type\":\"") + type + L"\",\"x\":40,\"y\":40,\"button\":\"left\",\"clickCount\":1}").c_str(), NULL);
+    n = until(v[k], TAP_PRESSED | TAP_SOUNDS, 15000);
+    printf("  page needs a tap: %s: %d after it\n", said[k], n);
+    CHECK((n & (TAP_PRESSED | TAP_SOUNDS)) == (TAP_PRESSED | TAP_SOUNDS) && !(n & TAP_EARLY));
+  }
+  // settings that are not one: no view
+  for (const char *bad : {"<p>no settings", "{\"media_needs_tap\":1}\n<p>", "{\"x\":true}\n<p>", "[true]\n<p>", "\n<p>"})
+    CHECK(mb_host_view_open(7, U16Arg(std::string(bad)).ptr()) == 0);
+  for (int k = 0; k < 2; k++) mb_host_view_close(v[k]->vid);
+  drain_calls_and_messages();
+  fflush(stdout);
+  fflush(stderr);
+  TerminateProcess(GetCurrentProcess(), g_failed ? 1 : 0);
+  return 1;
+}
+
+// (started before a part's live tests and waited for after them: it runs beside them)
+static HANDLE page_needs_tap_child;
+static void test_page_needs_tap_started(void) {
+  LPWSTR ver = NULL;
+  bool here = SUCCEEDED(GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver)) && ver && *ver;
+  CoTaskMemFree(ver);
+  wchar_t exe[MAX_PATH * 2];
+  DWORD n = here ? GetModuleFileNameW(NULL, exe, MAX_PATH * 2) : 0;
+  if (!n || n >= MAX_PATH * 2) return;
+  std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --page-needs-tap";
+  STARTUPINFOW si = {sizeof si};
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+  si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+  SetHandleInformation(si.hStdOutput, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+  SetHandleInformation(si.hStdError, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+  PROCESS_INFORMATION pi = {};
+  BOOL ok = CreateProcessW(exe, &cmd[0], NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+  CHECK(ok != FALSE);
+  if (!ok) return;
+  CloseHandle(pi.hThread);
+  page_needs_tap_child = pi.hProcess;
+}
+static void test_page_needs_tap_ended(void) {
+  HANDLE child = page_needs_tap_child;
+  page_needs_tap_child = NULL;
+  if (!child) return;
+  DWORD ec = 99;
+  if (WaitForSingleObject(child, 60000) == WAIT_OBJECT_0) GetExitCodeProcess(child, &ec);
+  else TerminateProcess(child, 99);
+  CloseHandle(child);
+  printf("  page needs a tap: child exit %lu\n", (unsigned long)ec);
+  CHECK(ec == 0);
+}
+
 static void test_browser_mute_order_and_parent_handoff(void) {
   struct MuteEventLog {
     std::vector<std::string> events;
@@ -6922,10 +7032,12 @@ static const struct {
     TEST(test_cookie_unsaid_doubles, '1'),
     TEST(test_native_view_backing, '1'),
     TEST(test_site_media, '1'),
+    TEST(test_page_needs_tap_started, '1'),
     TEST(test_cold_start_reentry, '2'),
     TEST(test_live_webview2_e2e, '1'),
     TEST(test_ephemeral_comp_ctrl_and_reverse_order, '1'),
     TEST(test_live_cookies_for_url, '1'),
+    TEST(test_page_needs_tap_ended, '1'),
     TEST(test_browser_focus_fullscreen_error_committed_url, '2'),
     TEST(test_browser_background_playback_mute, '2'),
     TEST(test_page_sound_out_of_sight, '2'),
@@ -6950,6 +7062,7 @@ int main(int argc, char **argv) {
   if (argc >= 2 && strncmp(argv[1], "--exit-shutdown=", 16) == 0) {
     return run_exit_shutdown_child(argv[1] + 16);
   }
+  if (argc >= 2 && strcmp(argv[1], "--page-needs-tap") == 0) return run_page_needs_tap_child();
   char part = 0;
   if (argc >= 2) {
     if (strcmp(argv[1], "--part=1") && strcmp(argv[1], "--part=2") && strcmp(argv[1], "--part=3")) {

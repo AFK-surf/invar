@@ -216,7 +216,7 @@ test "wave_a3b: negative ring gap without ring_inset preserves inset bounds, sca
       if inst[2] <= 0.0 || inst[3] <= 0.0 {
         saw_neg_size = true
       }
-      if (inst[6] - 4.0 / 3.0).abs() < 1.0e-5 && (inst[0] - 20.0).abs() < 1.0e-5 && (inst[1] - 16.0).abs() < 1.0e-5 && (inst[2] - 30.0).abs() < 1.0e-5 && (inst[3] - 30.0).abs() < 1.0e-5 && (inst[4] - 15.0).abs() < 1.0e-5 {
+      if (inst[6] - 1.5).abs() < 1.0e-5 && (inst[0] - 20.0).abs() < 1.0e-5 && (inst[1] - 16.0).abs() < 1.0e-5 && (inst[2] - 30.0).abs() < 1.0e-5 && (inst[3] - 30.0).abs() < 1.0e-5 && (inst[4] - 15.0).abs() < 1.0e-5 {
         found_zero_out = true
       }
       if (inst[6] - 2.0).abs() < 1.0e-5 && (inst[0] - 82.0).abs() < 1.0e-5 && (inst[1] - 18.0).abs() < 1.0e-5 && (inst[2] - 36.0).abs() < 1.0e-5 && (inst[3] - 26.0).abs() < 1.0e-5 && (inst[4] - 6.0).abs() < 1.0e-5 {
@@ -225,7 +225,7 @@ test "wave_a3b: negative ring gap without ring_inset preserves inset bounds, sca
     }
   }
   if !found_zero_out {
-    panic("expected (1.5, -1.5) ring at exact node bounds (20, 16, 30, 30) with r=15, 4 whole pixels wide (of its 4.5) at scale=3")
+    panic("expected (1.5, -1.5) ring at exact node bounds (20, 16, 30, 30) with r=15 at scale=3")
   }
   if !found_neg_out {
     panic("expected (2.0, -4.0) ring inset by 2pt at (82, 18, 36, 26) with r=6 at scale=3")

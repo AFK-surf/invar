@@ -5,6 +5,7 @@
 
 struct CallbackSlots {
   mut window_key : (Int, Int, Int) -> Int
+  mut key_physical : (Int, Int, Int, Int, Int, Int, Int, String) -> Unit
   mut pinch : (Int, Int, Double, Double, Double, Int) -> Bool
   mut window_close : () -> Bool
   mut before_quit : () -> Bool
@@ -20,6 +21,7 @@ struct CallbackSlots {
 
 let cb_slots : CallbackSlots = CallbackSlots::{
   window_key: fn(_wid : Int, _k : Int, _m : Int) -> Int { 0 },
+  key_physical: fn(_, _, _, _, _, _, _, _) { () },
   pinch: fn(_wid : Int, _ph : Int, _wx : Double, _wy : Double, _mag : Double, _m : Int) -> Bool { false },
   window_close: fn() -> Bool { true },
   before_quit: fn() -> Bool { true },
@@ -35,6 +37,12 @@ let cb_slots : CallbackSlots = CallbackSlots::{
 
 extern "C" fn pion_cb_window_key(wid : Int, k : Int, m : Int) -> Int = "pion_host_cb_window_key" {
   (cb_slots.window_key)(wid, k, m)
+}
+
+extern "C" fn pion_cb_key_physical(
+  wid : Int, flags : Int, scan : Int, native : Int, mods : Int, plain : Int, ch : Int,
+) -> Unit = "pion_host_cb_key_physical" {
+  (cb_slots.key_physical)(wid, flags, scan, native, mods, plain, ch, "")
 }
 
 extern "C" fn pion_cb_pinch(wid : Int, ph : Int, wx : Double, wy : Double, mag : Double, m : Int) -> Int = "pion_host_cb_pinch" {
@@ -126,6 +134,7 @@ extern "C" fn c_pump_main_loop(ms : Double) -> Unit = "pion_host_pump_main_loop"
 
 extern "C" fn c_set_window_zoom(zoom : Double) -> Unit = "mb_host_set_window_zoom"
 extern "C" fn c_set_window_key(f : Ptr) -> Unit = "mb_host_set_window_key"
+extern "C" fn c_set_key_physical(f : Ptr) -> Unit = "mb_host_set_key_physical"
 extern "C" fn c_set_pinch(f : Ptr) -> Unit = "mb_host_set_pinch"
 extern "C" fn c_run(
   title : Ptr,
@@ -713,6 +722,11 @@ fn set_window_zoom(zoom : Double) -> Unit { unsafe { c_set_window_zoom(zoom) } }
 fn set_window_key(f : (Int, Int, Int) -> Int) -> Unit {
   cb_slots.window_key = f
   unsafe { c_set_window_key(c_fn_ptr(pion_cb_window_key)) }
+}
+
+fn set_key_physical(f : (Int, Int, Int, Int, Int, Int, Int, String) -> Unit) -> Unit {
+  cb_slots.key_physical = f
+  unsafe { c_set_key_physical(c_fn_ptr(pion_cb_key_physical)) }
 }
 
 fn set_pinch(f : (Int, Int, Double, Double, Double, Int) -> Bool) -> Unit {
