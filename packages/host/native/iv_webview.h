@@ -2,8 +2,10 @@
 #define IV_WEBVIEW_H
 // A web browser view in a parent the embedder gives: WKWebView on macOS, WebView2 on Windows, one set of signatures.
 // Needs no Invar canvas, surface, tree or event loop. macOS: build apple_webview.m, of this folder, with it (`cc
-// -fobjc-arc -I../compat -I.`; frameworks Cocoa, WebKit, QuartzCore, ImageIO). Windows: not built yet; what is said of
-// it here is what it is to do.
+// -fobjc-arc -I../compat -I.`; frameworks Cocoa, WebKit, QuartzCore, ImageIO). Windows: build win_webview.cpp, of this
+// folder, with it (`/EHsc -I../compat -I. -Iwebview2/.../include`; link WebView2LoaderStatic.lib and Win32 libs —
+// d3d11/dxgi/dcomp/uiautomationcore are loaded lazily on first view). Visible picture of hardware-protected video on a
+// real machine is unverified in composition mode; fallback is a whole-partition windowed mode in its own data folder.
 //
 // Threads. Every call on the one UI thread that called iv_web_init (macOS: the main thread; Windows: a single-threaded
 // apartment that pumps messages, on which the embedder has called OleInitialize and will call OleUninitialize after
