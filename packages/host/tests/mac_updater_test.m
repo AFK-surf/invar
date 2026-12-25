@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -38,6 +39,16 @@ static BOOL updater_spawn_should_fail;
 static BOOL updater_accept_should_reject;
 static NSMutableArray<NSDictionary *> *updater_spawn_calls;
 static dispatch_semaphore_t updater_spawn_sem;
+
+// What the updater does in the moment before the host asks whether its lock is held (once, then cleared).
+static void (^before_lock_probe)(void);
+static int test_flock(int fd, int op) {
+  void (^step)(void) = before_lock_probe;
+  before_lock_probe = nil;
+  if (step) step();
+  return flock(fd, op);
+}
+#define flock(fd, op) test_flock(fd, op)
 
 static BOOL test_updater_spawn(NSString *exe, NSArray<NSString *> *args, BOOL detached, NSString **why) {
   @synchronized(updater_spawn_calls) {
@@ -767,6 +778,44 @@ int main(void) {
     // Second frame call must be a no-op.
     update_commit_health_once();
     CHECK(updater_spawn_calls.count == 1);
+
+    // Opened by its person between the updater's swap and its `trial`: the one frame there is reads `swapping`, and the
+    // health is told once the trial is written down. The updater lets its lock go right after it wrote that: `late` 0,
+    // between two looks of the host's; 1, between the host's read of the journal and its look at the lock. 2: the
+    // updater was cut off (its lock free): the journal is not read on and on, whatever it says later.
+    NSString *swappingJson = [activeTrialJson stringByReplacingOccurrencesOfString:@"\"trial\"" withString:@"\"swapping\""];
+    NSString *lockPath = [stateDir stringByAppendingPathComponent:@"updater.lock"];
+    for (int late = 0; late <= 2; late++) {
+      [updater_spawn_calls removeAllObjects];
+      CHECK([swappingJson writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+      CHECK([update_read_journal()[@"phase"] isEqualToString:@"swapping"]);
+      int swapLock = open(lockPath.fileSystemRepresentation, O_RDWR | O_CREAT, 0600);
+      CHECK(swapLock >= 0 && (late == 2 || flock(swapLock, LOCK_EX | LOCK_NB) == 0));
+      void (^trialWritten)(void) = ^{
+        CHECK([activeTrialJson writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+        close(swapLock);
+      };
+      update_health_sent = NO;
+      updater_spawn_sem = dispatch_semaphore_create(0);
+      if (late == 1) before_lock_probe = trialWritten;
+      update_commit_health_once();
+      if (late != 1) {
+        CHECK(updater_spawn_calls.count == 0);
+        trialWritten();
+      }
+      BOOL told = NO;
+      for (double end = mb_now_ms() + (late == 2 ? 300 : 2000); !told && mb_now_ms() < end;) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+        told = dispatch_semaphore_wait(updater_spawn_sem, DISPATCH_TIME_NOW) == 0;
+      }
+      updater_spawn_sem = nil;
+      if (late == 2) {
+        CHECK(!told && updater_spawn_calls.count == 0);
+      } else {
+        CHECK(told && updater_spawn_calls.count == 1 &&
+              [updater_spawn_calls[0][@"args"][0] isEqualToString:@"commit-health"]);
+      }
+    }
 
     // 4. Quarantined builds in `badBuilds` are skipped quietly before download (stays idle, never redownloads).
     [updater_spawn_calls removeAllObjects];
