@@ -5966,6 +5966,10 @@ int main(int argc, char **argv) {
     }
     if (!v->ready && !v->failed) win_player_tell_stages(v, "not ready after 45 s");
     CHECK(v->ready == 1 && !v->failed);
+    if (v->ready == 1 && !v->failed) {
+      printf("win_player_test: first media engine ready\n");
+      fflush(stdout);
+    }
     CHECK(v->dur >= 900.0 && v->dur <= 1100.0);
     CHECK(v->vw == 64 && v->vh == 48);
 
