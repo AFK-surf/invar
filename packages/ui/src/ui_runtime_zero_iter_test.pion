@@ -65,18 +65,20 @@ test "prewarm counts pending specs and releases only its own dots and cancelled 
   prewarm_shapes.clear()
 }
 
-test "shape outlines are owned and LRU eviction skips the holes left by hits" {
+test "shape outlines are owned and the one asked for longest ago is let go of" {
   shapes_forget_all()
+  let of = fn(x : Double) { shape_content_intern([([x, 0.0, 1.0, 0.0, 1.0, 1.0], true)], true, 0.0, false) }
   let points = [0.0, 0.0, 1.0, 0.0, 1.0, 1.0]
   let first = shape_content_intern([(points, true)], true, 0.0, false)
   points[0] = 9.0
   debug_assert(first.outlines[0].0[0] == 0.0 && first.outlines[0].1, "deep copy")
-  for i in 1..<2048 {
-    shape_content_intern([([i.to_double(), 0.0, 1.0, 0.0, 1.0, 1.0], true)], true, 0.0, false)
+  for i in 1..<shape_contents_max {
+    of(-i.to_double()) |> ignore
   }
-  shape_content_intern(first.outlines, true, 0.0, false)
-  shape_content_intern([([2048.0, 0.0, 1.0, 0.0, 1.0, 1.0], true)], true, 0.0, false)
-  debug_assert(shapes_cache.contents.length() == 2048 && shapes_cache.contents.contains(first.id) && !shapes_cache.contents.contains(first.id + 1), "oldest live content evicted")
+  debug_assert(shape_content_intern(first.outlines, true, 0.0, false).id == first.id, "kept while there is room")
+  let last = of(-shape_contents_max.to_double())
+  debug_assert(shapes_cache.contents.len() == shape_contents_max, "as many as there is room for")
+  debug_assert(of(0.0).id == first.id && of(-1.0).id == last.id + 1, "the oldest not asked for since is gone")
   shapes_forget_all()
 }
 

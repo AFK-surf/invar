@@ -72,22 +72,20 @@ pub fn shapes_ink_in(shapes : Array[paint::Shape], w : Double) -> (Double, Doubl
 /// Using `Int64` grid steps for `|v| < 1.0e12` (`|v * 4096.0| < 4.1e15 < 2^52`) preserves subpixel
 /// and 1 px edges on huge spans that exceed `Float`'s 24-bit mantissa while absorbing double-precision
 /// translation ULP jitter and collapsing `-0.0` to `0L`. `NaN` payloads collapse to a single quiet `NaN`,
-/// and `±Inf` or huge finite values fall back to exact `Double` bits under tag `false`.
-fn shape_rel_coord_key(v : Double) -> (Bool, Int64) {
+/// and `±Inf` or huge finite values fall back to exact `Double` bits, which no grid step reaches.
+fn shape_rel_coord_key(v : Double) -> Int64 {
   if v.is_nan() {
-    (false, 0x7FF8000000000000L)
+    0x7FF8000000000000L
   } else if v.abs() < 1.0e12 {
-    let q = (v * 4096.0).round().to_int64()
-    (true, q)
+    (v * 4096.0).round().to_int64()
   } else {
-    (false, v.to_bits())
+    v.to_bits()
   }
 }
 
+///|
 fn shape_rel_coord_eq(a : Double, b : Double) -> Bool {
-  let (at, ab) = shape_rel_coord_key(a)
-  let (bt, bb) = shape_rel_coord_key(b)
-  at == bt && ab == bb
+  a == b || shape_rel_coord_key(a) == shape_rel_coord_key(b)
 }
 
 ///|
@@ -105,7 +103,8 @@ fn shape_hw_bits(hw : Double) -> Int64 {
 ///|
 /// Translation-invariant content identity key for a single fill or stroke layer
 /// (points are compared and hashed relative to `(ox, oy)` on a 1/4096 px `Int64` grid,
-/// independent of world position, color, scale, and subpixel phase).
+/// independent of world position, color, scale, and subpixel phase). `hash` is `shape_layer_hash` of the rest: an
+/// outline is walked for it once, however often its key is asked for.
 struct ShapeContentKey {
   outlines : Array[(Array[Double], Bool)]
   ox : Double
@@ -113,11 +112,12 @@ struct ShapeContentKey {
   fill : Bool
   hw : Double
   even_odd : Bool
+  hash : Int
 }
 
 impl Eq for ShapeContentKey {
   fn equal(self : ShapeContentKey, other : ShapeContentKey) -> Bool {
-    if self.fill != other.fill || self.even_odd != other.even_odd || shape_hw_bits(self.hw) != shape_hw_bits(other.hw) {
+    if self.hash != other.hash || self.fill != other.fill || self.even_odd != other.even_odd || shape_hw_bits(self.hw) != shape_hw_bits(other.hw) {
       return false
     }
     let n = self.outlines.length()
@@ -152,43 +152,31 @@ impl Eq for ShapeContentKey {
   }
 }
 
-impl collections::Hash for ShapeContentKey {
-  fn hash_combine(self : ShapeContentKey, hasher : collections::Hasher) -> Unit {
-    hasher.combine_int(self.outlines.length())
-    for o in self.outlines {
-      let pts = o.0
-      let m = pts.length()
-      hasher.combine_int(m)
-      let mut k = 0
-      while k + 1 < m {
-        let (tx, bx) = shape_rel_coord_key(pts[k] - self.ox)
-        let (ty, by) = shape_rel_coord_key(pts[k + 1] - self.oy)
-        hasher.combine_bool(tx)
-        hasher.combine_int64(bx)
-        hasher.combine_bool(ty)
-        hasher.combine_int64(by)
-        k += 2
-      }
-      if k < m {
-        let (tx, bx) = shape_rel_coord_key(pts[k] - self.ox)
-        hasher.combine_bool(tx)
-        hasher.combine_int64(bx)
-      }
-      hasher.combine_bool(o.1)
+///|
+/// The hash of a layer by what `ShapeContentKey` compares.
+fn shape_layer_hash(
+  outlines : Array[(Array[Double], Bool)],
+  ox : Double,
+  oy : Double,
+  fill : Bool,
+  hw : Double,
+  even_odd : Bool,
+) -> Int {
+  let bit = fn(b : Bool) -> Int64 { if b { 1L } else { 0L } }
+  let mut h = hash_mix(shape_hw_bits(hw), 2L * bit(fill) + bit(even_odd))
+  for o in outlines {
+    let pts = o.0
+    h = hash_mix(h, 2L * pts.length().to_int64() + bit(o.1))
+    for k in 0..<pts.length() {
+      h = hash_mix(h, shape_rel_coord_key(pts[k] - (if k % 2 == 0 { ox } else { oy })))
     }
-    hasher.combine_bool(self.fill)
-    hasher.combine_int64(shape_hw_bits(self.hw))
-    hasher.combine_bool(self.even_odd)
   }
-}
-
-pub fn ShapeContentKey::hash(self : ShapeContentKey) -> Int {
-  collections::hash_value(self)
+  (h ^ (h >> 32)).to_int()
 }
 
 impl collections::MapKey for ShapeContentKey {
   fn key_hash(self : ShapeContentKey) -> Int {
-    collections::hash_value(self)
+    self.hash
   }
   fn key_eq(self : ShapeContentKey, other : ShapeContentKey) -> Bool {
     self == other
@@ -289,6 +277,18 @@ impl collections::MapKey for ShapeTileKey {
 }
 
 ///|
+/// The same key in the five numbers a builtin `Map` takes for one.
+fn ShapeTileKey::packed(self : ShapeTileKey) -> (Int, Int64, Int, Int64, Int64) {
+  (
+    self.content_id,
+    self.sc_bits,
+    self.px_q * 4 + self.py_q,
+    shape_uv_key(self.sx, self.sy),
+    shape_uv_key(self.sw, self.sh),
+  )
+}
+
+///|
 /// Lossless cross-run L1 raster cache key capturing every input consumed by `shape_rasterize_subtile_pure`
 /// (exact scale, phase, tile rect, local mode, fill/stroke/even_odd flags, half-width bits, and exact
 /// relative outline coordinates anchored to `content.origin_x`/`content.origin_y`).
@@ -335,12 +335,6 @@ impl collections::MapKey for ShapeExactRasterKey {
   fn key_eq(self : ShapeExactRasterKey, other : ShapeExactRasterKey) -> Bool {
     self == other
   }
-}
-
-///|
-struct ShapePersistRaster {
-  cover : FixedArray[Byte]
-  bytes : Int
 }
 
 ///|
@@ -521,20 +515,21 @@ fn shape_tile_snap_hash(
 
 ///|
 /// Global shape content + L1 A8 raster LRU (8 MB cap) + L2 glyph-key allocator (`<= -0x40000000`).
+/// A shape that moves puts a new entry in each of these tables and takes an old one out, frame after frame: they are
+/// tables an entry leaves without a trace (an OrderedMap keeps the holes, and is built again whole to be rid of them).
 struct ShapeCache {
-  content_ids : collections::OrderedMap[ShapeContentKey, Int]
-  contents : collections::OrderedMap[Int, ShapeContent]
+  contents : collections::LruCache[ShapeContentKey, ShapeContent]
   mut next_content_id : Int
-  rasters : collections::OrderedMap[ShapeRasterKey, ShapeRaster]
-  mut raster_bytes : Int
+  // (both weigh their entries in bytes)
+  rasters : collections::LruCache[ShapeRasterKey, ShapeRaster]
   mut persist_on : Bool
-  persist_rasters : collections::OrderedMap[ShapeExactRasterKey, ShapePersistRaster]
-  mut persist_raster_bytes : Int
+  persist_rasters : collections::LruCache[ShapeExactRasterKey, FixedArray[Byte]]
   mut next_glyph_key : Int
-  patches : collections::OrderedMap[ShapeTileKey, Array[ShapePatch]]
-  tile_to_glyph : collections::OrderedMap[ShapeTileKey, Int]
-  glyph_to_tile : collections::OrderedMap[Int, ShapeGlyphTile]
-  uv_to_glyph : collections::OrderedMap[Int64, Int]
+  patches : collections::LruCache[ShapeTileKey, Array[ShapePatch]]
+  // (by ShapeTileKey::packed)
+  tile_to_glyph : Map[(Int, Int64, Int, Int64, Int64), Int]
+  glyph_to_tile : Map[Int, ShapeGlyphTile]
+  uv_to_glyph : Map[Int64, Int]
   mut rasterized : Int
   mut lru_hits : Int
   mut put_count : Int
@@ -543,6 +538,9 @@ struct ShapeCache {
 
 let shape_glyph_key_base : Int = -0x40000000
 let shape_lru_bytes_max : Int = 8 * 1024 * 1024
+// Bounded so a long session does not keep every geometry it ever drew.
+let shape_contents_max : Int = 2048
+let shape_patches_max : Int = 4096
 let shape_gpu_area_threshold : Double = 16384.0
 // Ear clipping costs O(V²) to O(V³) and emits O(V) instances. Use atlas tiles
 // for dense curves whose short boundary edges lose AA at hard diagonals.
@@ -552,19 +550,16 @@ let shape_refused_most : Int = 3
 
 fn ShapeCache::new() -> ShapeCache {
   ShapeCache::{
-    content_ids: collections::ordered_map_new(),
-    contents: collections::ordered_map_new(),
+    contents: collections::LruCache::new(shape_contents_max),
     next_content_id: 1,
-    rasters: collections::ordered_map_new(),
-    raster_bytes: 0,
+    rasters: collections::LruCache::with_max_weight(shape_lru_bytes_max.to_int64()),
     persist_on: false,
-    persist_rasters: collections::ordered_map_new(),
-    persist_raster_bytes: 0,
+    persist_rasters: collections::LruCache::with_max_weight(shape_lru_bytes_max.to_int64()),
     next_glyph_key: shape_glyph_key_base,
-    patches: collections::ordered_map_new(),
-    tile_to_glyph: collections::ordered_map_new(),
-    glyph_to_tile: collections::ordered_map_new(),
-    uv_to_glyph: collections::ordered_map_new(),
+    patches: collections::LruCache::new(shape_patches_max),
+    tile_to_glyph: Map::new(),
+    glyph_to_tile: Map::new(),
+    uv_to_glyph: Map::new(),
     rasterized: 0,
     lru_hits: 0,
     put_count: 0,
@@ -590,8 +585,9 @@ fn shape_glyph_gone(k : Int) -> Unit {
           sw: tile.sw,
           sh: tile.sh,
         }
-        if shapes_cache.tile_to_glyph.get(tkey) == Some(k) {
-          shapes_cache.tile_to_glyph.remove(tkey)
+        let slot = tkey.packed()
+        if shapes_cache.tile_to_glyph.get(slot) == Some(k) {
+          shapes_cache.tile_to_glyph.remove(slot)
         }
         if shapes_cache.uv_to_glyph.get(tile.uv_key) == Some(k) {
           shapes_cache.uv_to_glyph.remove(tile.uv_key)
@@ -622,12 +618,10 @@ fn shapes_atlas_forget() -> Unit {
 /// Reset all per-run shape content, L1/L2 caches, patches, and telemetry counters between Tester runs
 /// while keeping the opt-in exact-key persistent A8 raster cache warm.
 fn shapes_reset_run() -> Unit {
-  shapes_cache.content_ids.clear()
   shapes_cache.contents.clear()
   shapes_cache.next_content_id = 1
   shapes_cache.rasters.clear()
   shapes_cache.patches.clear()
-  shapes_cache.raster_bytes = 0
   shapes_atlas_forget()
   shapes_cache.rasterized = 0
   shapes_cache.lru_hits = 0
@@ -647,15 +641,12 @@ fn shapes_persist_pause() -> Unit {
 ///|
 /// Full reset clearing both L1/L2 caches, the persistent A8 raster cache, and counters.
 fn shapes_forget_all() -> Unit {
-  shapes_cache.content_ids.clear()
   shapes_cache.contents.clear()
   shapes_cache.next_content_id = 1
   shapes_cache.rasters.clear()
   shapes_cache.patches.clear()
-  shapes_cache.raster_bytes = 0
   shapes_cache.persist_on = false
   shapes_cache.persist_rasters.clear()
-  shapes_cache.persist_raster_bytes = 0
   shapes_cache.next_glyph_key = shape_glyph_key_base
   shapes_cache.tile_to_glyph.clear()
   shapes_cache.glyph_to_tile.clear()
@@ -719,74 +710,37 @@ fn shape_outlines_bounds(outlines : Array[(Array[Double], Bool)], fill : Bool, h
 /// Register or look up a `ShapeContent` by translation-normalized geometry (outlines relative to bounds origin, fill/stroke, half-width, even-odd).
 fn shape_content_intern(outlines : Array[(Array[Double], Bool)], fill : Bool, hw : Double, even_odd : Bool) -> ShapeContent {
   let (has, bx0, by0, bx1, by1) = shape_outlines_bounds(outlines, fill, if fill { 0.0 } else { hw })
-  let key = ShapeContentKey::{ outlines: outlines, ox: bx0, oy: by0, fill: fill, hw: hw, even_odd: even_odd }
-  match shapes_cache.content_ids.get(key) {
-    Some(id) =>
-    match shapes_cache.contents.get(id) {
-      Some(c) => {
-        // Touch LRU order using the owned outline copy and its cached origin in `c`.
-        let owned_key = ShapeContentKey::{ outlines: c.outlines, ox: c.origin_x, oy: c.origin_y, fill: c.fill, hw: c.hw, even_odd: c.even_odd }
-        shapes_cache.content_ids.remove(owned_key)
-        shapes_cache.content_ids.set(owned_key, id)
-        if bx0 == c.bx0 && by0 == c.by0 {
-          return c
-        }
-        return ShapeContent::{
-          ..c,
-          bx0: bx0,
-          by0: by0,
-          bx1: bx0 + c.bw,
-          by1: by0 + c.bh,
-        }
-      }
-      Option::None => ()
-    }
+  let hash = shape_layer_hash(outlines, bx0, by0, fill, hw, even_odd)
+  let key = ShapeContentKey::{ outlines, ox: bx0, oy: by0, fill, hw, even_odd, hash }
+  match shapes_cache.contents.get(key) {
+    Some(c) if bx0 == c.bx0 && by0 == c.by0 => return c
+    Some(c) => return ShapeContent::{ ..c, bx0, by0, bx1: bx0 + c.bw, by1: by0 + c.bh }
     Option::None => ()
   }
   let id = shapes_cache.next_content_id
   shapes_cache.next_content_id = id + 1
-  let outlines_copy : Array[(Array[Double], Bool)] = Array::with_capacity(outlines.length())
+  let own : Array[(Array[Double], Bool)] = Array::with_capacity(outlines.length())
   for o in outlines {
-    outlines_copy.push((o.0.copy(), o.1))
+    own.push((o.0.copy(), o.1))
   }
-  let key_copy = ShapeContentKey::{ outlines: outlines_copy, ox: bx0, oy: by0, fill: fill, hw: hw, even_odd: even_odd }
   let c = ShapeContent::{
-    id: id,
-    outlines: outlines_copy,
-    fill: fill,
-    hw: hw,
-    even_odd: even_odd,
+    id,
+    outlines: own,
+    fill,
+    hw,
+    even_odd,
     origin_x: bx0,
     origin_y: by0,
-    bx0: bx0,
-    by0: by0,
-    bx1: bx1,
-    by1: by1,
+    bx0,
+    by0,
+    bx1,
+    by1,
     bw: bx1 - bx0,
     bh: by1 - by0,
-    geom_hash: key_copy.hash(),
+    geom_hash: hash,
     empty: !has,
   }
-  // Keep content table bounded (2048 unique geometries) to avoid unbounded growth in long sessions.
-  if shapes_cache.content_ids.length() >= 2048 {
-    let mut oldest_key : Option[ShapeContentKey] = Option::None
-    let mut oldest_id = -1
-    for slot_index in 0..<shapes_cache.content_ids.slot_len() {
-      guard shapes_cache.content_ids.slot_live(slot_index) else { continue }
-      oldest_key = Some(shapes_cache.content_ids.slot_key(slot_index))
-      oldest_id = shapes_cache.content_ids.slot_val(slot_index)
-      break
-    }
-    match oldest_key {
-      Some(ok) => {
-        shapes_cache.content_ids.remove(ok)
-        shapes_cache.contents.remove(oldest_id)
-      }
-      Option::None => ()
-    }
-  }
-  shapes_cache.content_ids.set(key_copy, id)
-  shapes_cache.contents.set(id, c)
+  shapes_cache.contents.put(ShapeContentKey::{ ..key, outlines: own }, c) |> ignore
   c
 }
 
@@ -1058,81 +1012,9 @@ pub fn shape_rasterize_pure(
 }
 
 ///|
-/// Insert a `ShapeRaster` into the 8 MB L1 A8 LRU, evicting oldest entries so `raster_bytes <= shape_lru_bytes_max`.
+/// Insert a `ShapeRaster` into the 8 MB L1 A8 LRU, letting go of those asked for longest ago to make room for it.
 fn shape_lru_insert(key : ShapeRasterKey, r : ShapeRaster) -> Unit {
-  if r.bytes > shape_lru_bytes_max {
-    return
-  }
-  while shapes_cache.raster_bytes + r.bytes > shape_lru_bytes_max && !shapes_cache.rasters.is_empty() {
-    let mut oldest : Option[(ShapeRasterKey, ShapeRaster)] = Option::None
-    for slot_index in 0..<shapes_cache.rasters.slot_len() {
-      guard shapes_cache.rasters.slot_live(slot_index) else { continue }
-      oldest = Some((shapes_cache.rasters.slot_key(slot_index), shapes_cache.rasters.slot_val(slot_index)))
-      break
-    }
-    match oldest {
-      Some((ok, ov)) => {
-        shapes_cache.rasters.remove(ok)
-        shapes_cache.raster_bytes -= ov.bytes
-        if shapes_cache.raster_bytes < 0 {
-          shapes_cache.raster_bytes = 0
-        }
-      }
-      Option::None => break
-    }
-  }
-  shapes_cache.rasters.set(key, r)
-  shapes_cache.raster_bytes += r.bytes
-}
-
-///|
-/// Insert an exact-key A8 raster into the opt-in cross-run LRU (8 MB cap).
-fn shape_persist_insert(key : ShapeExactRasterKey, cover : FixedArray[Byte], bytes : Int) -> Unit {
-  if bytes > shape_lru_bytes_max {
-    return
-  }
-  match shapes_cache.persist_rasters.get(key) {
-    Some(old) => {
-      shapes_cache.persist_rasters.remove(key)
-      shapes_cache.persist_raster_bytes -= old.bytes
-      if shapes_cache.persist_raster_bytes < 0 {
-        shapes_cache.persist_raster_bytes = 0
-      }
-    }
-    Option::None => ()
-  }
-  while shapes_cache.persist_raster_bytes + bytes > shape_lru_bytes_max && !shapes_cache.persist_rasters.is_empty() {
-    let mut oldest : Option[(ShapeExactRasterKey, ShapePersistRaster)] = Option::None
-    for slot_index in 0..<shapes_cache.persist_rasters.slot_len() {
-      guard shapes_cache.persist_rasters.slot_live(slot_index) else { continue }
-      oldest = Some((shapes_cache.persist_rasters.slot_key(slot_index), shapes_cache.persist_rasters.slot_val(slot_index)))
-      break
-    }
-    match oldest {
-      Some((ok, ov)) => {
-        shapes_cache.persist_rasters.remove(ok)
-        shapes_cache.persist_raster_bytes -= ov.bytes
-        if shapes_cache.persist_raster_bytes < 0 {
-          shapes_cache.persist_raster_bytes = 0
-        }
-      }
-      Option::None => break
-    }
-  }
-  shapes_cache.persist_rasters.set(key, ShapePersistRaster::{ cover, bytes })
-  shapes_cache.persist_raster_bytes += bytes
-}
-
-///|
-fn shape_persist_get(key : ShapeExactRasterKey) -> Option[ShapePersistRaster] {
-  match shapes_cache.persist_rasters.get(key) {
-    Some(pr) => {
-      shapes_cache.persist_rasters.remove(key)
-      shapes_cache.persist_rasters.set(key, pr)
-      Some(pr)
-    }
-    Option::None => Option::None
-  }
+  shapes_cache.rasters.put_weighted(key, r, r.bytes.to_int64()) |> ignore
 }
 
 ///|
@@ -1149,8 +1031,6 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
   }
   match shapes_cache.rasters.get(key) {
     Some(r) => {
-      shapes_cache.rasters.remove(key)
-      shapes_cache.rasters.set(key, r)
       shapes_cache.lru_hits += 1
       return Some(r)
     }
@@ -1172,15 +1052,15 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
     match shape_persist_entry_bytes(a8_bytes64, content) {
       Some((pbytes, geom_words)) => {
         let pkey = shape_exact_raster_key(content, sc, px_q, py_q, 0, 0, tw, th, false, geom_words)
-        match shape_persist_get(pkey) {
-          Some(pr) => {
+        match shapes_cache.persist_rasters.get(pkey) {
+          Some(kept) => {
             shapes_cache.lru_hits += 1
             let r = ShapeRaster::{
               key: key,
               geom_hash: content.geom_hash,
               tw: tw,
               th: th,
-              cover: shape_clone_bytes(pr.cover),
+              cover: shape_clone_bytes(kept),
               bytes: a8_bytes,
             }
             shape_lru_insert(key, r)
@@ -1214,7 +1094,8 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
   }
   shapes_cache.rasterized += 1
   match persist_entry {
-    Some((pkey, pbytes)) => shape_persist_insert(pkey, shape_clone_bytes(cover), pbytes)
+    Some((pkey, pbytes)) =>
+    shapes_cache.persist_rasters.put_weighted(pkey, shape_clone_bytes(cover), pbytes.to_int64()) |> ignore
     Option::None => ()
   }
   let r = ShapeRaster::{
@@ -1254,8 +1135,6 @@ fn shape_subtile_raster_get(
   }
   match shapes_cache.rasters.get(key) {
     Some(r) if r.tw == sw && r.th == sh => {
-      shapes_cache.rasters.remove(key)
-      shapes_cache.rasters.set(key, r)
       shapes_cache.lru_hits += 1
       return Some(r)
     }
@@ -1267,15 +1146,15 @@ fn shape_subtile_raster_get(
     match shape_persist_entry_bytes(a8_bytes64, content) {
       Some((pbytes, geom_words)) => {
         let pkey = shape_exact_raster_key(content, sc, px_q, py_q, sx, sy, sw, sh, local, geom_words)
-        match shape_persist_get(pkey) {
-          Some(pr) => {
+        match shapes_cache.persist_rasters.get(pkey) {
+          Some(kept) => {
             shapes_cache.lru_hits += 1
             let r = ShapeRaster::{
               key: key,
               geom_hash: content.geom_hash,
               tw: sw,
               th: sh,
-              cover: shape_clone_bytes(pr.cover),
+              cover: shape_clone_bytes(kept),
               bytes: a8_bytes,
             }
             shape_lru_insert(key, r)
@@ -1310,7 +1189,8 @@ fn shape_subtile_raster_get(
   }
   shapes_cache.rasterized += 1
   match persist_entry {
-    Some((pkey, pbytes)) => shape_persist_insert(pkey, shape_clone_bytes(cover), pbytes)
+    Some((pkey, pbytes)) =>
+    shapes_cache.persist_rasters.put_weighted(pkey, shape_clone_bytes(cover), pbytes.to_int64()) |> ignore
     Option::None => ()
   }
   let r = ShapeRaster::{
@@ -1355,7 +1235,8 @@ fn shape_sub_cover(src : FixedArray[Byte], tw : Int, sx : Int, sy : Int, sw : In
 ///|
 /// Look up an already-uploaded L2 atlas tile by `ShapeTileKey` without touching L1 `ShapeRaster`.
 fn shape_tile_hit(tkey : ShapeTileKey, sc : Double) -> Option[Glyph] {
-  match shapes_cache.tile_to_glyph.get(tkey) {
+  let slot = tkey.packed()
+  match shapes_cache.tile_to_glyph.get(slot) {
     Some(k) =>
     match text_cache.glyphs.get(k) {
       Some(g) if g.plot >= 0 && !glyph_other_scale(g, sc) => {
@@ -1364,11 +1245,11 @@ fn shape_tile_hit(tkey : ShapeTileKey, sc : Double) -> Option[Glyph] {
         Some(g)
       }
       Some(_) => {
-        shapes_cache.tile_to_glyph.remove(tkey)
+        shapes_cache.tile_to_glyph.remove(slot)
         Option::None
       }
       Option::None => {
-        shapes_cache.tile_to_glyph.remove(tkey)
+        shapes_cache.tile_to_glyph.remove(slot)
         match shapes_cache.glyph_to_tile.get(k) {
           Some(tile) => {
             if shapes_cache.uv_to_glyph.get(tile.uv_key) == Some(k) {
@@ -1442,7 +1323,7 @@ fn shape_tile_put(
       }
       let uv_key = shape_uv_key(x, y)
       text_cache.glyphs.set(key, g)
-      shapes_cache.tile_to_glyph.set(tkey, key)
+      shapes_cache.tile_to_glyph.set(tkey.packed(), key)
       shapes_cache.glyph_to_tile.set(
         key,
         ShapeGlyphTile::{
@@ -1764,17 +1645,7 @@ fn shape_resolve_tiles(
           }
           let p = shape_mask_patches(tile, r, compact)
           if compact || p.is_empty() {
-            if shapes_cache.patches.length() >= 4096 {
-              let mut first = 0
-              while first < shapes_cache.patches.slot_len() && !shapes_cache.patches.slot_live(first) {
-                first += 1
-              }
-              if first < shapes_cache.patches.slot_len() {
-                let old = shapes_cache.patches.slot_key(first)
-                shapes_cache.patches.remove(old)
-              }
-            }
-            shapes_cache.patches.set(tile, p)
+            shapes_cache.patches.put(tile, p) |> ignore
           }
           p
         }
