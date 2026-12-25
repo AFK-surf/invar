@@ -98,6 +98,8 @@ test "saturation_3x_gpu_offscreen_light_dark_and_nested" {
   if !is_supported() {
     return
   }
+  let own = film_words_chroma("🌈")
+  debug_assert(own > 60, "🌈 by itself is drawn without colour (chroma \{own}): no colour emoji font on this machine, or colour glyphs are not drawn in colour")
   let out_dir = hostapi::process_env("INVAR_SATURATION_SHOT_DIR")
   let png = sat_film_png_quad()
   let img_key = "mem:sat-film-quad"

@@ -469,7 +469,7 @@ test "film: Display P3 film() MP4 + last PNG ICC and Color Emoji empirical linea
       }
     }
   }
-  p3_film_assert(best_chroma > 80, "expected chromatic red Emoji pixel, got chroma=\{best_chroma}")
+  p3_film_assert(best_chroma > 80, "🍎 is drawn without its red (red over green \{best_chroma}): no colour emoji font on this machine, or colour glyphs are not drawn in colour")
   let (er0, eg0, eb0, _) = pixel_at(px_e_off, 64, best_x, best_y)
   let (er1, eg1, eb1, _) = pixel_at(px_e_on, 64, best_x, best_y)
   let (cr1, cg1, cb1) = p3_8_to_srgb_8(er1, eg1, eb1)
