@@ -31,6 +31,7 @@
 struct PendingAppCall {
   void (*fn)(void *);
   void *arg;
+  DWORD from;  // the thread that posted it
 };
 static std::mutex calls_mutex;
 static std::deque<PendingAppCall> g_calls;
@@ -103,7 +104,7 @@ const wchar_t *mb_win_program_tag(void) {
 }
 int mb_app_call(void (*fn)(void *), void *arg) {
   std::lock_guard<std::mutex> lock(calls_mutex);
-  g_calls.push_back(PendingAppCall{fn, arg});
+  g_calls.push_back(PendingAppCall{fn, arg, GetCurrentThreadId()});
   return 1;
 }
 static HWND g_stub_hwnds[2] = {NULL, NULL};
@@ -4280,6 +4281,7 @@ class FakeShutdownCtrl : public ICoreWebView2Controller {
  public:
   LONG refs_ = 1;
   int close_calls = 0;
+  std::function<void()> on_close;
 
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override {
     if (!ppv) return E_POINTER;
@@ -4325,6 +4327,7 @@ class FakeShutdownCtrl : public ICoreWebView2Controller {
   HRESULT STDMETHODCALLTYPE NotifyParentWindowPositionChanged(void) override { return S_OK; }
   HRESULT STDMETHODCALLTYPE Close(void) override {
     close_calls++;
+    if (on_close) on_close();
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE get_CoreWebView2(ICoreWebView2 **) override { return E_NOTIMPL; }
@@ -4691,8 +4694,58 @@ static void test_exit_shutdown_subprocesses(void) {
   }
 }
 
+// A thread of a kept partition's held as it is about to tell the main thread what it did.
+struct HeldTell {
+  std::string hex;
+  HANDLE at = CreateEventW(NULL, TRUE, FALSE, NULL);  // about to tell
+  HANDLE go = CreateEventW(NULL, TRUE, FALSE, NULL);  // let on
+  HANDLE past = CreateEventW(NULL, TRUE, FALSE, NULL);  // told, or not (`told`)
+  std::atomic<int> told{-1};
+};
+static std::vector<HeldTell *> &g_held_tells = *new std::vector<HeldTell *>();  // (not changed once a thread may look)
+static void hold_tell(void (*fn)(void *), void *arg, int told) {
+  thread_local HeldTell *mine;
+  if (told < 0) {
+    mine = NULL;
+    std::string hex = fn == kept_rm_done     ? ((KeptRm *)arg)->hex
+                      : fn == kept_left_done ? (*(std::shared_ptr<KeptLeft> *)arg)->hex
+                                             : std::string();
+    for (HeldTell *h : g_held_tells)
+      if (h->hex == hex) mine = h;
+    if (!mine) return;
+    SetEvent(mine->at);
+    WaitForSingleObject(mine->go, 30000);
+  } else if (mine) {
+    mine->told = told;
+    SetEvent(mine->past);
+  }
+}
+
 static void test_shutdown_temp_ctrl(void) {
   drain_calls_and_messages();
+  // Threads that end late: a store's deletion and a wait for its cookies as the views are being let go of, a deletion
+  // after that; and a deletion that told its end before, not heard yet.
+  std::string tag = std::to_string((unsigned)GetCurrentProcessId());
+  auto there = [](const std::wstring &p) { return !path_none(p); };
+  HeldTell *rm_during = new HeldTell(), *left_during = new HeldTell(), *rm_after = new HeldTell(), *rm_told = new HeldTell();
+  rm_during->hex = kept_hex("shutdown-rm-during-" + tag);
+  left_during->hex = kept_hex("shutdown-left-during-" + tag);
+  rm_after->hex = kept_hex("shutdown-rm-after-" + tag);
+  rm_told->hex = kept_hex("shutdown-rm-told-" + tag);
+  g_held_tells = {rm_during, left_during, rm_after, rm_told};
+  win_test_on_tell = hold_tell;
+  HeldTell *const rms[] = {rm_during, rm_after, rm_told};
+  for (const char *p : {"shutdown-rm-during-", "shutdown-rm-after-", "shutdown-rm-told-"}) {
+    std::string part_rm = p + tag;
+    int made = SHCreateDirectoryExW(NULL, kept_dir(part_rm).c_str(), NULL);
+    CHECK(made == ERROR_SUCCESS || made == ERROR_ALREADY_EXISTS);
+    U16Arg u(part_rm);
+    mb_host_browser_drop_partition(u.ptr());
+  }
+  kept_left_begin(left_during->hex, kept_procs[left_during->hex]);
+  for (HeldTell *h : g_held_tells) CHECK(WaitForSingleObject(h->at, 30000) == WAIT_OBJECT_0);
+  SetEvent(rm_told->go);
+  CHECK(WaitForSingleObject(rm_told->past, 30000) == WAIT_OBJECT_0 && rm_told->told == 1);
   // Keep a fake persistent env registered so a job's web view closed late would find one.
   std::string part = "shutdown-temp-ctrl";
   std::string hex = kept_hex(part);
@@ -4734,21 +4787,37 @@ static void test_shutdown_temp_ctrl(void) {
   d->next_qkey = "p:never-pump";
   win_cookie_post_deferred_close(d);
 
-  g_posted_system.clear();
-  size_t calls_before = 0;
-  {
+  // (this thread's: what an earlier test left running may tell its end at any time before the views are let go of)
+  auto calls_here = [] {
     std::lock_guard<std::mutex> lock(calls_mutex);
-    calls_before = g_calls.size();
-  }
+    size_t n = 0;
+    for (const PendingAppCall &c : g_calls) n += c.from == GetCurrentThreadId();
+    return n;
+  };
+  auto kept_calls = [] {
+    std::lock_guard<std::mutex> lock(calls_mutex);
+    size_t n = 0;
+    for (const PendingAppCall &c : g_calls) n += c.fn == kept_rm_done || c.fn == kept_left_done;
+    return n;
+  };
+  g_posted_system.clear();
+  size_t calls_before = calls_here(), kept_during = 0;
   CHECK(calls_before == 1);
+  job_ctrl->on_close = [&] {
+    kept_during = kept_calls();
+    for (HeldTell *h : {rm_during, left_during}) {
+      SetEvent(h->go);
+      CHECK(WaitForSingleObject(h->past, 30000) == WAIT_OBJECT_0);
+    }
+  };
 
   mb_views_shutdown();
 
-  size_t calls_after = 0;
-  {
-    std::lock_guard<std::mutex> lock(calls_mutex);
-    calls_after = g_calls.size();
-  }
+  size_t calls_after = calls_here();
+  SetEvent(rm_after->go);
+  CHECK(WaitForSingleObject(rm_after->past, 30000) == WAIT_OBJECT_0);
+  CHECK(rm_during->told == 0 && left_during->told == 0 && rm_after->told == 0);
+  CHECK(kept_during >= 1 && kept_calls() == kept_during);
   CHECK(job_ctrl->close_calls == 1);
   CHECK(def_ctrl->close_calls == 1);
   CHECK(!IsWindow(job_hw));
@@ -4780,6 +4849,13 @@ static void test_shutdown_temp_ctrl(void) {
   CHECK(win_cookie_queues.empty());
   CHECK(kept_cookie_ops_active.empty());
   CHECK(win_cookie_pending_closes.empty());
+  // (each store gone, and being deleted still: the next run's sweep takes its tombstone)
+  for (HeldTell *h : rms) {
+    CHECK(kept_deleting.count(h->hex) && kept_deleting_now.count(h->hex));
+    CHECK(!there(kept_dir_hex(h->hex)) && there(kept_tomb(h->hex)));
+    DeleteFileW(kept_tomb(h->hex).c_str());
+  }
+  CHECK(kept_procs.empty());
   printf("  shutdown_temp_ctrl: job_close=%d def_close=%d calls=%zu->%zu saw_shutdown=%d\n",
          job_ctrl->close_calls, def_ctrl->close_calls, calls_before, calls_after, saw_shutdown ? 1 : 0);
 }

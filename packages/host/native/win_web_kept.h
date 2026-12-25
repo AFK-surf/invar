@@ -286,6 +286,30 @@ struct KeptFreed {
 };
 static std::map<std::string, KeptFreed> &kept_freed = *new std::map<std::string, KeptFreed>();
 
+// What a thread of a partition's has to tell the main thread (mb_app_call), till the web views are let go of (kept_end):
+// whether it was told, `arg` its own still where it was not. No thread is waited for, so one may end during that or after
+// it. It is told under a lock, so that none is once kept_end returned.
+static SRWLOCK kept_tell_lock = SRWLOCK_INIT;
+static bool kept_over;
+// (a test's: before it, `told` -1, and after, `arg` maybe gone by then)
+static std::atomic<void (*)(void (*fn)(void *), void *arg, int told)> win_test_on_tell{nullptr};
+static bool kept_tell(void (*fn)(void *), void *arg) {
+  auto on = win_test_on_tell.load();
+  if (on) on(fn, arg, -1);
+  AcquireSRWLockExclusive(&kept_tell_lock);
+  bool told = !kept_over && mb_app_call(fn, arg);
+  ReleaseSRWLockExclusive(&kept_tell_lock);
+  if (on) on(fn, arg, told);
+  return told;
+}
+// From now on nothing is told. What was being deleted is so till the process ends, its tombstone left: the next run's
+// sweep ends it (kept_sweep).
+static void kept_end(void) {
+  AcquireSRWLockExclusive(&kept_tell_lock);
+  kept_over = true;
+  ReleaseSRWLockExclusive(&kept_tell_lock);
+}
+
 static void win_cookie_schedule_pump(const std::string &qkey);
 static void kept_open_waiting(const std::string &hex);
 
@@ -353,7 +377,7 @@ static void kept_left_wait(std::shared_ptr<KeptLeft> l) {
     if (WaitForMultipleObjects(2, on, FALSE, l->exit_ms) == WAIT_OBJECT_0) return;
   }
   auto *p = new std::shared_ptr<KeptLeft>(l);
-  if (!mb_app_call(kept_left_done, p)) delete p;
+  if (!kept_tell(kept_left_done, p)) delete p;
 }
 
 static bool kept_waits(View *v, const std::string &hex);
@@ -523,7 +547,7 @@ static void win_kept_anchor_close(const std::string &hex, const std::string &nex
 
 static void kept_delete_hex(const std::string &hex);
 
-// A deletion's end, told on the main thread (mb_app_call): which, its drops as it began, whether all of it is gone.
+// A deletion's end, told on the main thread (kept_tell): which, its drops as it began, whether all of it is gone.
 struct KeptRm {
   std::string hex;
   unsigned drops;
@@ -570,6 +594,10 @@ static void kept_watch(const std::string &hex, ComPtr<ICoreWebView2Environment> 
 // else by the next run's sweep), said.
 static void kept_rm_done(void *p) {
   KeptRm *r = (KeptRm *)p;
+  if (kept_over) {  // (told before kept_end, come after it)
+    delete r;
+    return;
+  }
   std::string hex = r->hex;
   kept_deleting_now.erase(hex);
   auto d = kept_dying.find(hex);
@@ -613,7 +641,7 @@ static void kept_delete_hex(const std::string &hex) {
   }
   std::thread([r, dir]() {
     r->ok = rm_tree(dir);
-    if (!mb_app_call(kept_rm_done, r)) delete r;
+    if (!kept_tell(kept_rm_done, r)) delete r;
   }).detach();
 }
 
