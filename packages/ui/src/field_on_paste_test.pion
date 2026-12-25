@@ -1,0 +1,378 @@
+import "hostapi"
+import "signals"
+import "utf16"
+import "view"
+
+fn fop_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_on_paste_test: " + msg)
+  }
+}
+
+fn fop_sel_str(p : (Int, Int)) -> String {
+  "(\{p.0}, \{p.1})"
+}
+
+fn fop_strip_newlines(s : String) -> String {
+  let n = utf16::len(s)
+  let mut out = ""
+  let mut run_start = 0
+  let mut i = 0
+  while i < n {
+    let ch = utf16::code_unit_at(s, i)
+    if ch == 0x0A || ch == 0x0D || ch == 0x2028 || ch == 0x2029 {
+      if i > run_start {
+        out = out + sub(s, run_start, i)
+      }
+      run_start = i + 1
+    }
+    i += 1
+  }
+  if n > run_start {
+    out = out + sub(s, run_start, n)
+  }
+  out
+}
+
+fn fop_has_str(hay : String, needle : String) -> Bool {
+  let hn = utf16::len(hay)
+  let nn = utf16::len(needle)
+  if nn == 0 {
+    return true
+  }
+  if nn > hn {
+    return false
+  }
+  let mut i = 0
+  while i + nn <= hn {
+    let mut ok = true
+    let mut j = 0
+    while j < nn {
+      if utf16::code_unit_at(hay, i + j) != utf16::code_unit_at(needle, j) {
+        ok = false
+        break
+      }
+      j += 1
+    }
+    if ok {
+      return true
+    }
+    i += 1
+  }
+  false
+}
+
+test "field_on_paste: wrapped URL joins seamlessly while normal text collapses, seeing pre-paste state" {
+  let fld = Field::new(text="https://old.example/")
+  let saw_text : signals::Ref[String] = signals::ref_new("")
+  let saw_sel : signals::Ref[(Int, Int)] = signals::ref_new((-1, -1))
+  let calls : signals::Ref[Int] = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.as_col().size(400.0, 44.0).padding((8.0, 8.0, 8.0, 8.0))
+      let _ = field(
+        root,
+        fld,
+        placeholder="Address",
+        max_lines=1,
+        label="Address",
+        on_paste=fn(raw : String) -> String {
+          calls.v += 1
+          let cur = fld.text()
+          let sel = fld.selection()
+          saw_text.v = cur
+          saw_sel.v = sel
+          let all_selected = sel.0 == 0 && sel.1 == utf16::len(cur)
+          if all_selected && fop_has_str(raw, "https://") {
+            fop_strip_newlines(raw)
+          } else {
+            raw
+          }
+        },
+      ).width(360.0)
+    },
+    w=400.0,
+    h=44.0,
+    scale=2.0,
+  )
+  fld.focus()
+  t.draw()
+
+  // Select all, then paste a wrapped URL: hook sees pre-paste text and selection and joins without space.
+  fld.pick(0, utf16::len(fld.text()))
+  t.paste("https://example.com/\nrandom-play/")
+  fop_check(calls.v == 1, "on_paste should be called once: got \{calls.v}")
+  fop_check(saw_text.v == "https://old.example/", "on_paste must see pre-paste text: got '\{saw_text.v}'")
+  fop_check(saw_sel.v == (0, 20), "on_paste must see pre-paste selection: got \{fop_sel_str(saw_sel.v)}")
+  fop_check(
+    fld.text() == "https://example.com/random-play/",
+    "wrapped URL must join without space: got '\{fld.text()}'",
+  )
+
+  // Normal multiline text returned unchanged still collapses newline to space in single-line mode.
+  fld.set("prefix ")
+  fld.pick(7, 7)
+  t.paste("hello\nworld")
+  fop_check(calls.v == 2, "on_paste should be called twice: got \{calls.v}")
+  fop_check(saw_text.v == "prefix ", "second paste must see updated pre-paste text: got '\{saw_text.v}'")
+  fop_check(saw_sel.v == (7, 7), "second paste must see caret selection: got \{fop_sel_str(saw_sel.v)}")
+  fop_check(
+    fld.text() == "prefix hello world",
+    "normal multiline text must collapse to space: got '\{fld.text()}'",
+  )
+
+  // Single-step Undo restores pre-paste text and selection.
+  t.key(key_of_char('z'), mods=mod_cmd)
+  fop_check(fld.text() == "prefix ", "undo must restore pre-paste text: got '\{fld.text()}'")
+  fop_check(fld.selection() == (7, 7), "undo must restore pre-paste selection: got \{fop_sel_str(fld.selection())}")
+  t.dispose()
+}
+
+test "field_on_paste: empty return cancels paste without touching selection, undo, or edit callbacks" {
+  let fld = Field::new(text="hello world")
+  let changes : signals::Ref[Int] = signals::ref_new(0)
+  let edits : signals::Ref[Int] = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(
+        root,
+        fld,
+        max_lines=1,
+        label="Input",
+        edited=fn(_) { changes.v += 1 },
+        edit=fn(_) { edits.v += 1 },
+        on_paste=fn(raw : String) -> String {
+          if raw == "drop-me" { "" } else { raw }
+        },
+      ).width(300.0)
+    },
+  )
+  fld.focus()
+  t.draw()
+
+  // Seed one real undo entry.
+  on_text(0, "!", 0, 0)
+  fop_check(fld.text() == "hello world!", "seed edit failed: got '\{fld.text()}'")
+  let undo_before = fld.st.undos.length()
+  let changes_before = changes.v
+  let edits_before = edits.v
+
+  fld.pick(0, 5)
+  fld.st.marked = "x"
+  fld.st.marked_caret = 1
+  fld.st.marked_ins_ranges = [(0, 1)]
+  fld.st.retell = false
+
+  on_text(text_paste, "drop-me", 0, 0)
+  fop_check(fld.text() == "hello world!", "empty return must preserve text: got '\{fld.text()}'")
+  fop_check(fld.selection() == (0, 5), "empty return must preserve selection: got \{fop_sel_str(fld.selection())}")
+  fop_check(fld.st.undos.length() == undo_before, "empty return must not touch undo stack")
+  fop_check(changes.v == changes_before, "empty return must not trigger on_change")
+  fop_check(edits.v == edits_before, "empty return must not trigger on_edit")
+  fop_check(fld.st.retell, "empty return must set retell=true")
+  fop_check(fld.st.marked == "", "empty return must clear marked text")
+  fop_check(fld.st.marked_caret == 0, "empty return must clear marked_caret")
+  fop_check(fld.st.marked_ins_ranges.is_empty(), "empty return must clear marked_ins_ranges")
+  t.dispose()
+}
+
+test "field_on_paste: single-line fallback still sanitizes newlines returned by hook" {
+  let fld = Field::new(text="")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(
+        root,
+        fld,
+        max_lines=1,
+        label="Input",
+        on_paste=fn(_) -> String { "line1\nline2\r\n" },
+      ).width(300.0)
+    },
+  )
+  fld.focus()
+  t.draw()
+
+  t.paste("ignored")
+  fop_check(fld.text() == "line1 line2", "single-line sanitizer must run after on_paste: got '\{fld.text()}'")
+  t.dispose()
+}
+
+test "field_on_paste: ui::field on_paste overrides Field::on_paste, and Ctx::editor on_paste works" {
+  // ui::field precedence over Field::on_paste.
+  let fld = Field::new(text="")
+  fld.on_paste(fn(s : String) -> String { "FIELD:" + s })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(
+        root,
+        fld,
+        max_lines=1,
+        label="Precedence",
+        on_paste=fn(s : String) -> String { "NODE:" + s },
+      ).width(300.0)
+    },
+  )
+  fld.focus()
+  t.draw()
+  t.paste("abc")
+  fop_check(fld.text() == "NODE:abc", "ui::field on_paste must override Field::on_paste: got '\{fld.text()}'")
+  t.dispose()
+
+  // Field::on_paste alone works when ui::field does not pass on_paste.
+  let fld2 = Field::new(text="")
+  fld2.on_paste(fn(s : String) -> String { "FIELD:" + s })
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, fld2, max_lines=1, label="Fallback").width(300.0)
+    },
+  )
+  fld2.focus()
+  t2.draw()
+  t2.paste("xyz")
+  fop_check(fld2.text() == "FIELD:xyz", "Field::on_paste must apply when node omits on_paste: got '\{fld2.text()}'")
+  t2.dispose()
+
+  // Ctx::editor on_paste works.
+  let ef = Field::new(text="")
+  let t3 = Tester::new(
+    fn(c : Ctx) {
+      c.editor(
+        "ed",
+        field=ef,
+        max_lines=1,
+        on_paste=fn(s : String) -> String { "CTX:" + fop_strip_newlines(s) },
+      ) |> ignore
+    },
+    w=300.0,
+    h=60.0,
+  )
+  ef.focus()
+  t3.draw()
+  t3.paste("a\nb")
+  fop_check(ef.text() == "CTX:ab", "Ctx::editor on_paste must transform pasted text: got '\{ef.text()}'")
+  t3.dispose()
+}
+
+test "field_on_paste: Cmd+V, text_menu_paste, and Tester::paste all route through on_paste with single-step undo" {
+  let fld = Field::new(text="")
+  let calls : signals::Ref[Int] = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(
+        root,
+        fld,
+        max_lines=1,
+        label="Entries",
+        on_paste=fn(s : String) -> String {
+          calls.v += 1
+          fop_strip_newlines(s)
+        },
+      ).width(300.0)
+    },
+  )
+  fld.focus()
+  t.draw()
+
+  // Cmd+V
+  t.clipboard_gives("https://a.example/\n1")
+  t.key(key_of_char('v'), mods=mod_cmd)
+  t.draw()
+  fop_check(fld.text() == "https://a.example/1", "Cmd+V must route through on_paste: got '\{fld.text()}'")
+  fop_check(calls.v == 1, "Cmd+V must invoke on_paste once: got \{calls.v}")
+
+  // Undo Cmd+V
+  t.key(key_of_char('z'), mods=mod_cmd)
+  fop_check(fld.text() == "", "undo after Cmd+V must restore empty: got '\{fld.text()}'")
+
+  // Context menu paste (field_edit_now)
+  let said_id = tree_said_id(collections::opt_unwrap(fld.st.tree_node))
+  t.clipboard_gives("https://b.example/\n2")
+  field_edit_now(said_id, hostapi::text_menu_paste)
+  t.draw()
+  fop_check(fld.text() == "https://b.example/2", "field_edit_now(text_menu_paste) must route through on_paste: got '\{fld.text()}'")
+  fop_check(calls.v == 2, "text_menu_paste must invoke on_paste once: got \{calls.v}")
+
+  // Undo menu paste
+  t.key(key_of_char('z'), mods=mod_cmd)
+  fop_check(fld.text() == "", "undo after text_menu_paste must restore empty: got '\{fld.text()}'")
+
+  // Explicit Ctx::field_edit(..., text_menu_paste, paste=...)
+  g().field_edit(said_id, hostapi::text_menu_paste, paste="https://c.example/\n3")
+  fop_check(fld.text() == "https://c.example/3", "field_edit(text_menu_paste, paste=) must route through on_paste: got '\{fld.text()}'")
+  fop_check(calls.v == 3, "field_edit(text_menu_paste, paste=) must invoke on_paste once: got \{calls.v}")
+
+  // Tester::paste
+  fld.set("")
+  t.paste("https://d.example/\n4")
+  fop_check(fld.text() == "https://d.example/4", "Tester::paste must route through on_paste: got '\{fld.text()}'")
+  fop_check(calls.v == 4, "Tester::paste must invoke on_paste once: got \{calls.v}")
+  t.dispose()
+}
+
+test "field_on_paste: skipped for kind 0 typing, paste_limit hits, and read_only fields" {
+  let calls : signals::Ref[Int] = signals::ref_new(0)
+  let pasted_over : signals::Ref[String] = signals::ref_new("")
+  let fld = Field::new(text="")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(
+        root,
+        fld,
+        max_lines=1,
+        paste_limit=5,
+        label="Guards",
+        pasted=fn(s) { pasted_over.v = s },
+        on_paste=fn(s : String) -> String {
+          calls.v += 1
+          "HOOK:" + s
+        },
+      ).width(300.0)
+    },
+  )
+  fld.focus()
+  t.draw()
+
+  // kind == 0 normal typing / IME commit never invokes on_paste.
+  on_text(0, "hi", 0, 0)
+  fop_check(calls.v == 0, "kind 0 must not invoke on_paste: got \{calls.v}")
+  fop_check(fld.text() == "hi", "kind 0 text mismatch: got '\{fld.text()}'")
+
+  // paste_limit hit takes precedence over on_paste.
+  t.paste("12345")
+  t.draw()
+  fop_check(calls.v == 0, "paste_limit hit must not invoke on_paste: got \{calls.v}")
+  fop_check(pasted_over.v == "12345", "paste_limit hit must route raw text to pasted callback: got '\{pasted_over.v}'")
+  fop_check(fld.text() == "hi", "paste_limit hit must not insert into field: got '\{fld.text()}'")
+
+  // Control: shorter paste invokes on_paste.
+  t.paste("ok")
+  fop_check(calls.v == 1, "short paste must invoke on_paste: got \{calls.v}")
+  fop_check(fld.text() == "hiHOOK:ok", "short paste mismatch: got '\{fld.text()}'")
+  t.dispose()
+
+  // read_only field never invokes on_paste (via on_text or direct put_text).
+  let ro_calls : signals::Ref[Int] = signals::ref_new(0)
+  let ro_fld = Field::new(text="locked")
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(
+        root,
+        ro_fld,
+        max_lines=1,
+        read_only=true,
+        label="ReadOnly",
+        on_paste=fn(s : String) -> String {
+          ro_calls.v += 1
+          s
+        },
+      ).width(300.0)
+    },
+  )
+  ro_fld.focus()
+  t2.draw()
+  on_text(text_paste, "try", 0, 0)
+  ro_fld.st.put_text(text_paste, "direct", 0, 0, 0.0)
+  fop_check(ro_calls.v == 0, "read_only must not invoke on_paste: got \{ro_calls.v}")
+  fop_check(ro_fld.text() == "locked", "read_only must keep text unchanged: got '\{ro_fld.text()}'")
+  t2.dispose()
+}

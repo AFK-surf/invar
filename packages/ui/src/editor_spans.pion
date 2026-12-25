@@ -242,6 +242,16 @@ fn EditorState::resolve_on_copy(self : EditorState) -> Option[(String, Array[Ato
 }
 
 ///|
+/// Resolves the active paste preprocessing hook (`Ctx::editor`/`ui::field` `on_paste` takes precedence over
+/// `Field::on_paste`).
+fn EditorState::resolve_on_paste(self : EditorState) -> Option[(String) -> String] {
+  match self.on_paste {
+    Some(f) => Some(f)
+    Option::None => self.field_on_paste
+  }
+}
+
+///|
 /// Unified low-level text + atomic span replacement on `self.text`.
 /// Replaces `[from, to)` (expanded to whole atomic spans when `expand_atomic` is true) with `ins` and inserts
 /// `new_spans` (whose offsets are relative to `ins`). Returns `(eff_from, eff_to, removed_spans)`.

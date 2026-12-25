@@ -1140,7 +1140,8 @@ function bubble(type, el, init = {}) {
     told.length = keys.length = id = 0;
     const e = ta.dispatch("paste", { clipboardData: data(clip, files) });
     assert.ok(e.defaultPrevented, "a paste is the app's");
-    return { told: told.filter((t) => t[0] === 0).map((t) => t[1]), keys: keys.filter((k) => k[0] === V[0]) };
+    assert.equal(told.filter((t) => t[0] === 0).length, 0, "a paste must never emit kind 0");
+    return { told: told.filter((t) => t[0] === 8).map((t) => t[1]), keys: keys.filter((k) => k[0] === V[0]) };
   };
   const got = async () => {
     for (let i = 0; i < 20 && H.clipState(id) !== 1; i++) await new Promise((r) => setImmediate(r));
@@ -1151,8 +1152,18 @@ function bubble(type, el, init = {}) {
   H.imeAction(0);
   H.setIme(true, 10, 10, 2, 20, "", 0, 0);
   ta.focus();
-  // an ordinary field: its words at once, as ever; nothing for HTML alone
-  assert.deepEqual(paste(both), { told: ["w"], keys: [] }, "an ordinary field's words at once");
+  // ordinary typing and IME commit still emit kind 0
+  told.length = 0;
+  ta.value = "k";
+  ta.selectionStart = 1;
+  ta.dispatch("input", { isComposing: false });
+  assert.deepEqual(told.filter((t) => t[0] === 0).map((t) => t[1]), ["k"], "typing emits kind 0");
+  told.length = 0;
+  ta.dispatch("compositionstart", {});
+  ta.dispatch("compositionend", { data: "z" });
+  assert.deepEqual(told.filter((t) => t[0] === 0).map((t) => t[1]), ["z"], "IME commit emits kind 0");
+  // an ordinary field: its words at once as text_paste (kind 8); nothing for HTML alone
+  assert.deepEqual(paste(both), { told: ["w"], keys: [] }, "an ordinary field's words at once (kind 8)");
   assert.deepEqual(paste({ "text/html": "<b>w</b>" }), { told: [], keys: [] }, "nothing of HTML alone in an ordinary field");
 
   // a document: the same keyboard (nothing let go or focused again, no attribute of the field's changed)
