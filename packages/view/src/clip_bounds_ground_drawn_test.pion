@@ -1,0 +1,377 @@
+import "paint"
+import "signals"
+
+fn cbgd_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() <= 0.001
+}
+
+fn cbgd_box_eq(got : (Double, Double, Double, Double), x0 : Double, y0 : Double, x1 : Double, y1 : Double, msg : String) -> Unit {
+  if !(cbgd_near(got.0, x0) && cbgd_near(got.1, y0) && cbgd_near(got.2, x1) && cbgd_near(got.3, y1)) {
+    panic("\{msg}: got=(\{got.0}, \{got.1}, \{got.2}, \{got.3}) want=(\{x0}, \{y0}, \{x1}, \{y1})")
+  }
+}
+
+test "clip_at and draw_clip_bounds follow reshaped ground_drawn on way 0 only, respect content_lens and settled" {
+  let clip_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let child_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let gd = signals::signal(ground_as_laid)
+  let lens = signals::signal(paint::ContentLens::none())
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0) |> ignore
+    root.box(fn(c : View) {
+      clip_id.v = c.id()
+      c.over_at((Some(20.0), Some(10.0), None, None))
+      .width(240.0)
+      .height(100.0)
+      .clips(true)
+      .clips_past(10.0)
+      .cut_across(Some((10.0, 230.0)))
+      .ground_drawn(gd)
+      .content_lens(lens)
+      |> ignore
+      c.box(fn(k : View) {
+        child_id.v = k.id()
+        k.width(240.0).height(100.0) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frame(400.0, 300.0, now=0.0)
+
+  // Resting: laid-out box + clips_past (10) intersected with cut_across (10..230).
+  cbgd_box_eq(t.draw_clip_bounds(child_id.v), 30.0, 10.0, 250.0, 120.0, "resting clip")
+
+  // Shrink + translate ground_drawn (240->52 with dx=4, dy=6, dw=-188, dh=-20).
+  gd.set(GroundShape::{ dx: 4.0, dy: 6.0, dw: -188.0, dh: -20.0, corners: None })
+  t.frame(400.0, 300.0, now=16.0)
+  // Ground clip: (24, 16, 76, 106) intersected with cut_across (30, 250) => (30, 16, 76, 106).
+  cbgd_box_eq(t.draw_clip_bounds(child_id.v), 30.0, 16.0, 76.0, 106.0, "shrunk+translated ground_drawn clip")
+
+  // Settled (reveal_place): must ignore transient ground_drawn and use laid-out box.
+  cbgd_box_eq(
+    t.clip_at(clip_id.v.at, (-1.0e9, -1.0e9, 1.0e9, 1.0e9), false, settled=true),
+    30.0,
+    10.0,
+    250.0,
+    120.0,
+    "settled clip ignores ground_drawn",
+  )
+
+  // Grow ground_drawn: dw=+40, dh=+20 -> (20, 10, 300, 140), intersected with cut_across (30, 250).
+  gd.set(GroundShape::{ dx: 0.0, dy: 0.0, dw: 40.0, dh: 20.0, corners: None })
+  t.frame(400.0, 300.0, now=32.0)
+  cbgd_box_eq(t.draw_clip_bounds(child_id.v), 30.0, 10.0, 250.0, 140.0, "grown ground_drawn clip")
+
+  // Active content_lens (blur > 0.05) disables ground_drawn clipping.
+  lens.set(paint::ContentLens::{ blur: 1.0, refraction: 0.0, bezel: 0.0, alpha: 1.0 })
+  t.frame(400.0, 300.0, now=48.0)
+  cbgd_box_eq(t.draw_clip_bounds(child_id.v), 30.0, 10.0, 250.0, 120.0, "active blur lens ignores ground_drawn")
+
+  // Active content_lens (refraction > 0.05) also disables ground_drawn clipping.
+  lens.set(paint::ContentLens::{ blur: 0.0, refraction: 0.2, bezel: 4.0, alpha: 1.0 })
+  t.frame(400.0, 300.0, now=64.0)
+  cbgd_box_eq(t.draw_clip_bounds(child_id.v), 30.0, 10.0, 250.0, 120.0, "active refraction lens ignores ground_drawn")
+
+  // Sub-threshold lens (<= 0.05) keeps ground_drawn clipping active.
+  lens.set(paint::ContentLens::{ blur: 0.05, refraction: 0.05, bezel: 0.0, alpha: 1.0 })
+  t.frame(400.0, 300.0, now=80.0)
+  cbgd_box_eq(t.draw_clip_bounds(child_id.v), 30.0, 10.0, 250.0, 140.0, "inactive lens keeps ground_drawn")
+
+  t.dispose()
+}
+
+test "clip_at handles clips_way 0, 1, 2, 3 and clips_self accurately" {
+  let clip_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let child_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0) |> ignore
+    root.box(fn(c : View) {
+      clip_id.v = c.id()
+      c.over_at((Some(20.0), Some(10.0), None, None))
+      .width(200.0)
+      .height(100.0)
+      .clips(true, down=true)
+      .clips_past(10.0)
+      .ground_drawn(GroundShape::{ dx: 5.0, dy: 5.0, dw: -100.0, dh: -50.0, corners: None })
+      |> ignore
+      c.box(fn(k : View) {
+        child_id.v = k.id()
+        k.width(200.0).height(100.0) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frame(400.0, 300.0, now=0.0)
+
+  let n = t.nodes[clip_id.v.at]
+  // way 1 (clips down): left/right unbounded, top=10, bottom=120, ground_drawn ignored.
+  cbgd_box_eq(t.draw_clip_bounds(child_id.v), -1.0e9, 10.0, 1.0e9, 120.0, "way 1 clips_down")
+
+  // way 2 (across only): left=20, right=220, top/bottom unbounded.
+  let m = n.motion_mut()
+  m.clips_said = false
+  m.come_open_top = false
+  n.flex.style_mut().come_mut().come_across = true
+  n.set_coming(true)
+  cbgd_box_eq(t.draw_clip_bounds(child_id.v), 20.0, -1.0e9, 220.0, 1.0e9, "way 2 come_across")
+
+  // way 3 (open top, foot only): left/right/top unbounded, bottom=120.
+  n.flex.style_mut().come_mut().come_across = false
+  n.set_coming(false)
+  m.come_open_top = true
+  cbgd_box_eq(t.draw_clip_bounds(child_id.v), -1.0e9, -1.0e9, 1.0e9, 120.0, "way 3 come_open_top")
+
+  // clips_self (coming without come_uncut): own=false, ignores clips_past, ground_drawn, cut_across.
+  m.clips_said = true
+  m.clips_down = false
+  n.set_coming(true)
+  m.come_uncut = false
+  cuts_across.set(side_key(t, clip_id.v), (50.0, 80.0))
+  t.paint_map_set(clip_id.v.at, paint_map_cut_across)
+  cbgd_box_eq(t.draw_clip_bounds(child_id.v), 20.0, 10.0, 220.0, 110.0, "clips_self ignores past/gd/cut_across")
+
+  t.dispose()
+}
+
+test "bounds_input links with four-sided clips and ground_drawn across all hit paths" {
+  let outer_hits = signals::signal(0)
+  let inner_hits = signals::signal(0)
+  let outer_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let inner_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let gd = signals::signal(GroundShape::{ dx: 0.0, dy: 0.0, dw: -188.0, dh: 0.0, corners: None })
+  let lens = signals::signal(paint::ContentLens::none())
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(200.0) |> ignore
+    root.box(fn(rail : View) {
+      outer_id.v = rail.id()
+      rail.over_at((Some(0.0), Some(0.0), None, None))
+      .width(240.0)
+      .height(80.0)
+      .bounds_input(true)
+      .clips(true)
+      .ground_drawn(gd)
+      .content_lens(lens)
+      .on_press(fn() { outer_hits.set(outer_hits.get() + 1) })
+      |> ignore
+      rail.box(fn(btn : View) {
+        inner_id.v = btn.id()
+        btn.over_at((Some(0.0), Some(0.0), None, None))
+        .width(240.0)
+        .height(80.0)
+        .on_press(fn() { inner_hits.set(inner_hits.get() + 1) })
+        |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frame(400.0, 200.0, now=0.0)
+
+  // 1) Collapsed 240 -> 52pt (dw=-188): child hits inside 0..52, never inside 52..240.
+  cbgd_box_eq(t.input_bounds(inner_id.v), 0.0, 0.0, 52.0, 80.0, "collapsed input_bounds")
+  debug_assert(t.point_in_input_bounds(inner_id.v, 20.0, 40.0), "20pt inside collapsed bounds")
+  debug_assert(!t.point_in_input_bounds(inner_id.v, 100.0, 40.0), "100pt outside collapsed bounds")
+  let rn = t.nodes[outer_id.v.at]
+  debug_assert(!t.point_outside_bounds(outer_id.v.at, rn, 20.0, 40.0), "point_outside_bounds false at 20pt")
+  debug_assert(t.point_outside_bounds(outer_id.v.at, rn, 100.0, 40.0), "point_outside_bounds true at 100pt")
+  debug_assert(t.finger_on_at(inner_id.v, 240.0, 80.0, 0.0, 0.0, 1.0, 20.0, 40.0, 0.0, tracked=false), "finger_on_at true at 20pt")
+  debug_assert(!t.finger_on_at(inner_id.v, 240.0, 80.0, 0.0, 0.0, 1.0, 100.0, 40.0, 0.0, tracked=false), "finger_on_at false at 100pt")
+  debug_assert(t.target_at(20.0, 40.0) == Target::Pressed(inner_id.v), "target_at hits inner inside 52pt")
+  // 4) Container itself still hits at its laid-out position (100pt) when child is clipped away.
+  debug_assert(t.target_at(100.0, 40.0) == Target::Pressed(outer_id.v), "target_at hits container itself at laid-out 100pt")
+
+  // Active content_lens restores laid-out input bounds.
+  lens.set(paint::ContentLens::{ blur: 2.0, refraction: 0.0, bezel: 0.0, alpha: 1.0 })
+  t.frame(400.0, 200.0, now=16.0)
+  cbgd_box_eq(t.input_bounds(inner_id.v), 0.0, 0.0, 240.0, 80.0, "active lens restores laid-out input_bounds")
+  debug_assert(t.target_at(100.0, 40.0) == Target::Pressed(inner_id.v), "target_at hits inner when lens disables gd")
+
+  t.dispose()
+}
+
+test "bounds_input expands with positive ground_drawn dw=+188 and stays clamped at 240pt" {
+  let inner_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let outer_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(200.0) |> ignore
+    root.box(fn(rail : View) {
+      outer_id.v = rail.id()
+      rail.over_at((Some(0.0), Some(0.0), None, None))
+      .width(52.0)
+      .height(80.0)
+      .bounds_input(true)
+      .clips(true)
+      .ground_drawn(GroundShape::{ dx: 0.0, dy: 0.0, dw: 188.0, dh: 0.0, corners: None })
+      |> ignore
+      rail.box(fn(btn : View) {
+        inner_id.v = btn.id()
+        btn.over_at((Some(0.0), Some(0.0), None, None))
+        .width(260.0)
+        .height(80.0)
+        .on_press(fn() { () })
+        |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frame(400.0, 200.0, now=0.0)
+
+  cbgd_box_eq(t.input_bounds(inner_id.v), 0.0, 0.0, 240.0, 80.0, "expanded input_bounds")
+  debug_assert(t.point_in_input_bounds(inner_id.v, 200.0, 40.0), "200pt inside expanded bounds")
+  debug_assert(!t.point_in_input_bounds(inner_id.v, 250.0, 40.0), "250pt outside expanded bounds")
+  let rn = t.nodes[outer_id.v.at]
+  debug_assert(!t.point_outside_bounds(outer_id.v.at, rn, 200.0, 40.0), "point_outside_bounds false at 200pt")
+  debug_assert(t.point_outside_bounds(outer_id.v.at, rn, 250.0, 40.0), "point_outside_bounds true at 250pt")
+  debug_assert(t.finger_on_at(inner_id.v, 260.0, 80.0, 0.0, 0.0, 1.0, 200.0, 40.0, 0.0, tracked=false), "finger_on_at true at 200pt")
+  debug_assert(!t.finger_on_at(inner_id.v, 260.0, 80.0, 0.0, 0.0, 1.0, 250.0, 40.0, 0.0, tracked=false), "finger_on_at false at 250pt")
+  debug_assert(t.target_at(200.0, 40.0) == Target::Pressed(inner_id.v), "target_at hits expanded visible zone")
+  debug_assert(t.target_at(250.0, 40.0) == Target::Nothing, "target_at misses past 240pt")
+
+  t.dispose()
+}
+
+test "bounds_input without four-sided clips stays at laid-out size" {
+  let no_clip_child : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let down_clip_child : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(200.0) |> ignore
+    root.box(fn(a : View) {
+      a.over_at((Some(0.0), Some(0.0), None, None))
+      .width(240.0)
+      .height(60.0)
+      .bounds_input(true)
+      .ground_drawn(GroundShape::{ dx: 0.0, dy: 0.0, dw: -188.0, dh: 0.0, corners: None })
+      |> ignore
+      a.box(fn(k : View) {
+        no_clip_child.v = k.id()
+        k.width(240.0).height(60.0).on_press(fn() { () }) |> ignore
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(b : View) {
+      b.over_at((Some(0.0), Some(80.0), None, None))
+      .width(240.0)
+      .height(60.0)
+      .bounds_input(true)
+      .clips(true, down=true)
+      .ground_drawn(GroundShape::{ dx: 0.0, dy: 0.0, dw: -188.0, dh: 0.0, corners: None })
+      |> ignore
+      b.box(fn(k : View) {
+        down_clip_child.v = k.id()
+        k.width(240.0).height(60.0).on_press(fn() { () }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frame(400.0, 200.0, now=0.0)
+
+  cbgd_box_eq(t.input_bounds(no_clip_child.v), 0.0, 0.0, 240.0, 60.0, "no clips keeps laid-out bounds")
+  cbgd_box_eq(t.input_bounds(down_clip_child.v), 0.0, 80.0, 240.0, 140.0, "clips(down=true) keeps laid-out bounds")
+  debug_assert(t.target_at(150.0, 30.0) == Target::Pressed(no_clip_child.v), "no clips hits at 150pt")
+  debug_assert(t.target_at(150.0, 110.0) == Target::Pressed(down_clip_child.v), "clips down hits at 150pt")
+
+  t.dispose()
+}
+
+test "ground_drawn_fn receives unscaled w/h under non-1 ancestor scale in clip_at and input_bounds" {
+  let half_clip_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let half_child_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let cap_clip_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let cap_child_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let seen_half_w = signals::ref_new(-1.0)
+  let seen_cap_w = signals::ref_new(-1.0)
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0) |> ignore
+    root.box(fn(scaled : View) {
+      scaled.over_at((Some(0.0), Some(0.0), None, None)).width(400.0).height(300.0).scale(0.5, about=Pivot::At(0.0, 0.0)) |> ignore
+      // Case 1: dw = -w / 2.0 (at w=200, scale=0.5 => gd.dw = -100, effective width = (200 - 100) * 0.5 = 50pt)
+      scaled.box(fn(c1 : View) {
+        half_clip_id.v = c1.id()
+        c1.over_at((Some(0.0), Some(0.0), None, None)).width(200.0).height(80.0).clips(true).bounds_input(true) |> ignore
+        let _ = c1.morph_overlay(ground_drawn_fn=fn(_px, _py, w, _h) {
+          seen_half_w.v = w
+          GroundShape::{ ..ground_as_laid, dw: -w / 2.0 }
+        })
+        c1.box(fn(k : View) {
+          half_child_id.v = k.id()
+          k.over_at((Some(0.0), Some(0.0), None, None)).width(200.0).height(80.0).on_press(fn() { () }) |> ignore
+        }) |> ignore
+      }) |> ignore
+      // Case 2: dw = 200.0 - w (at w=200, scale=0.5 => gd.dw = 0, effective width = 200 * 0.5 = 100pt, NOT 150pt)
+      scaled.box(fn(c2 : View) {
+        cap_clip_id.v = c2.id()
+        c2.over_at((Some(0.0), Some(120.0), None, None)).width(200.0).height(80.0).clips(true).bounds_input(true) |> ignore
+        let _ = c2.morph_overlay(ground_drawn_fn=fn(_px, _py, w, _h) {
+          seen_cap_w.v = w
+          GroundShape::{ ..ground_as_laid, dw: 200.0 - w }
+        })
+        c2.box(fn(k : View) {
+          cap_child_id.v = k.id()
+          k.over_at((Some(0.0), Some(0.0), None, None)).width(200.0).height(80.0).on_press(fn() { () }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frame(400.0, 300.0, now=0.0)
+
+  let gd_half = t.ground_drawn_of(half_clip_id.v)
+  debug_assert(cbgd_near(gd_half.dw, -100.0), "ground_drawn_of half dw=-100: got \{gd_half.dw}")
+  cbgd_box_eq(t.draw_clip_bounds(half_child_id.v), 0.0, 0.0, 50.0, 40.0, "half scaled draw_clip_bounds")
+  cbgd_box_eq(t.input_bounds(half_child_id.v), 0.0, 0.0, 50.0, 40.0, "half scaled input_bounds")
+  debug_assert(cbgd_near(seen_half_w.v, 200.0), "half ground_drawn_fn saw unscaled w=200: got \{seen_half_w.v}")
+  debug_assert(t.point_in_input_bounds(half_child_id.v, 40.0, 20.0), "40pt inside half scaled bounds")
+  debug_assert(!t.point_in_input_bounds(half_child_id.v, 60.0, 20.0), "60pt outside half scaled bounds")
+  let half_n = t.nodes[half_clip_id.v.at]
+  debug_assert(t.point_outside_bounds(half_clip_id.v.at, half_n, 60.0, 20.0), "point_outside_bounds true at 60pt")
+  debug_assert(t.target_at(40.0, 20.0) == Target::Pressed(half_child_id.v), "target_at hits half child at 40pt")
+  debug_assert(t.target_at(60.0, 20.0) == Target::Nothing, "target_at misses half child at 60pt")
+
+  let gd_cap = t.ground_drawn_of(cap_clip_id.v)
+  debug_assert(cbgd_near(gd_cap.dw, 0.0), "ground_drawn_of cap dw=0: got \{gd_cap.dw}")
+  cbgd_box_eq(t.draw_clip_bounds(cap_child_id.v), 0.0, 60.0, 100.0, 100.0, "cap scaled draw_clip_bounds")
+  cbgd_box_eq(t.input_bounds(cap_child_id.v), 0.0, 60.0, 100.0, 100.0, "cap scaled input_bounds")
+  debug_assert(cbgd_near(seen_cap_w.v, 200.0), "cap ground_drawn_fn saw unscaled w=200: got \{seen_cap_w.v}")
+  debug_assert(t.point_in_input_bounds(cap_child_id.v, 80.0, 80.0), "80pt inside cap scaled bounds")
+  debug_assert(!t.point_in_input_bounds(cap_child_id.v, 120.0, 80.0), "120pt outside cap scaled bounds")
+  let cap_n = t.nodes[cap_clip_id.v.at]
+  debug_assert(t.point_outside_bounds(cap_clip_id.v.at, cap_n, 120.0, 80.0), "point_outside_bounds true at 120pt")
+  debug_assert(t.target_at(80.0, 80.0) == Target::Pressed(cap_child_id.v), "target_at hits cap child at 80pt")
+  debug_assert(t.target_at(120.0, 80.0) == Target::Nothing, "target_at misses cap child at 120pt")
+
+  t.dispose()
+}
+
+test "ground_drawn_fn excludes ancestor drawn_off from px/py in clip_at and input_bounds" {
+  let clip_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let child_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let seen_px = signals::ref_new(-1.0)
+  let seen_py = signals::ref_new(-1.0)
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0) |> ignore
+    root.box(fn(anc : View) {
+      anc.over_at((Some(10.0), Some(20.0), None, None)).width(300.0).height(200.0).drawn_off((50.0, 30.0)) |> ignore
+      anc.box(fn(c : View) {
+        clip_id.v = c.id()
+        c.over_at((Some(5.0), Some(10.0), None, None)).width(200.0).height(80.0).clips(true).bounds_input(true) |> ignore
+        // Laid-out window position without drawn_off is (15, 30). With drawn_off it would be (65, 60).
+        let _ = c.morph_overlay(ground_drawn_fn=fn(px, py, _w, _h) {
+          seen_px.v = px
+          seen_py.v = py
+          let dw = if (px - 15.0).abs() <= 0.001 && (py - 30.0).abs() <= 0.001 { -100.0 } else { 0.0 }
+          GroundShape::{ ..ground_as_laid, dw: dw }
+        })
+        c.box(fn(k : View) {
+          child_id.v = k.id()
+          k.over_at((Some(0.0), Some(0.0), None, None)).width(200.0).height(80.0).on_press(fn() { () }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.frame(400.0, 300.0, now=0.0)
+
+  let gd = t.ground_drawn_of(clip_id.v)
+  debug_assert(cbgd_near(gd.dw, -100.0), "ground_drawn_of excluded drawn_off: dw=-100 got \{gd.dw}")
+  // Drawn position includes ancestor drawn_off: (65, 60), clipped width 100 => (65, 60, 165, 140).
+  cbgd_box_eq(t.draw_clip_bounds(child_id.v), 65.0, 60.0, 165.0, 140.0, "draw_clip_bounds excludes drawn_off in fn arg")
+  cbgd_box_eq(t.input_bounds(child_id.v), 65.0, 60.0, 165.0, 140.0, "input_bounds excludes drawn_off in fn arg")
+  debug_assert(cbgd_near(seen_px.v, 15.0) && cbgd_near(seen_py.v, 30.0), "ground_drawn_fn saw raw (15, 30): got (\{seen_px.v}, \{seen_py.v})")
+  debug_assert(t.point_in_input_bounds(child_id.v, 100.0, 100.0), "100pt inside clipped drawn box")
+  debug_assert(!t.point_in_input_bounds(child_id.v, 200.0, 100.0), "200pt outside clipped drawn box")
+  debug_assert(t.target_at(100.0, 100.0) == Target::Pressed(child_id.v), "target_at hits visible zone")
+  debug_assert(t.target_at(200.0, 100.0) == Target::Nothing, "target_at misses clipped zone")
+
+  t.dispose()
+}
