@@ -19,10 +19,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libproc.h>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/event.h>
 #include <sys/mount.h>
 #include <sys/param.h>
 #include <sys/stat.h>
@@ -342,6 +346,164 @@ int32_t up_mac_verify_bundle(
   }
 }
 
+// macOS gives its processes no higher ids.
+#define MAC_PID_MOST 99999
+
+// The first process that starts from a bundle while LaunchServices is asked to open it, and how it ends. Nothing else
+// tells a process the system did not let run (Gatekeeper, code signing: the kernel ends it with SIGKILL) from one that
+// crashed as it started: LaunchServices answers "no error, no process" to both.
+typedef struct {
+  char bundle[PATH_MAX];  // resolved, with no slash at its end
+  size_t bundle_len;
+  uint8_t *known;  // by pid: there before the app was asked for, or already looked at to the end
+  int kq;
+  pid_t pid;    // the process seen, 0 for none
+  int64_t end;  // its wait status, -1 for none seen to end
+  _Atomic int64_t until;  // when to stop looking (up_mono_ms)
+  pthread_t thread;
+  int running;
+} MacOpenWatch;
+
+static int mac_list_pids(pid_t **out) {
+  int want = proc_listallpids(NULL, 0);
+  if (want <= 0) return 0;
+  want += 256;
+  pid_t *pids = (pid_t *)malloc((size_t)want * sizeof(pid_t));
+  if (!pids) return 0;
+  int n = proc_listallpids(pids, want * (int)sizeof(pid_t));
+  if (n <= 0) {
+    free(pids);
+    return 0;
+  }
+  *out = pids;
+  return n;
+}
+
+static void mac_open_watch_look(MacOpenWatch *w) {
+  pid_t *pids = NULL;
+  int n = mac_list_pids(&pids);
+  for (int i = 0; i < n && !w->pid; i++) {
+    pid_t p = pids[i];
+    if (p <= 0 || p > MAC_PID_MOST || w->known[p]) continue;
+    // launchd's own program is in it first and becomes the app's: one not the app's yet is looked at again
+    char path[PROC_PIDPATHINFO_MAXSIZE];
+    if (proc_pidpath(p, path, sizeof path) <= (int)w->bundle_len) continue;
+    if (strncmp(path, w->bundle, w->bundle_len) != 0 || path[w->bundle_len] != '/') continue;
+    w->known[p] = 1;
+    struct kevent e;
+    EV_SET(&e, p, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT | NOTE_EXITSTATUS, 0, NULL);
+    if (kevent(w->kq, &e, 1, NULL, 0, NULL) == 0) w->pid = p;
+  }
+  free(pids);
+}
+
+static void *mac_open_watch_run(void *arg) {
+  MacOpenWatch *w = (MacOpenWatch *)arg;
+  while (up_mono_ms() < atomic_load(&w->until)) {
+    if (!w->pid) {
+      mac_open_watch_look(w);
+      // A program that fails at once lives a few milliseconds. (A wait in `kevent` for that long, with nothing to wait
+      // for yet, was seen to last 4 to 6 ms and at times over 100.)
+      if (!w->pid) usleep(200);
+      continue;
+    }
+    struct timespec wait = {0, 20 * 1000 * 1000};
+    struct kevent e;
+    if (kevent(w->kq, NULL, 0, &e, 1, &wait) == 1) {
+      w->end = (int64_t)e.data;
+      break;
+    }
+  }
+  return NULL;
+}
+
+static void mac_open_watch_start(MacOpenWatch *w, const char *app_path, int64_t most_ms) {
+  memset(w, 0, sizeof *w);
+  w->kq = -1;
+  w->end = -1;
+  if (!realpath(app_path, w->bundle)) return;
+  w->bundle_len = strlen(w->bundle);
+  while (w->bundle_len > 1 && w->bundle[w->bundle_len - 1] == '/') w->bundle[--w->bundle_len] = '\0';
+  w->known = (uint8_t *)calloc(MAC_PID_MOST + 1, 1);
+  w->kq = kqueue();
+  if (!w->known || w->kq < 0) return;
+  pid_t *pids = NULL;
+  int n = mac_list_pids(&pids);
+  for (int i = 0; i < n; i++) {
+    if (pids[i] > 0 && pids[i] <= MAC_PID_MOST) w->known[pids[i]] = 1;
+  }
+  free(pids);
+  atomic_store(&w->until, up_mono_ms() + most_ms);
+  // (at a lower class the system puts its short sleeps off together with others')
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
+  w->running = pthread_create(&w->thread, &attr, mac_open_watch_run, w) == 0;
+  pthread_attr_destroy(&attr);
+}
+
+// Looks for `more_ms` yet (the process that ended may be told of after LaunchServices' answer), then stops.
+static void mac_open_watch_stop(MacOpenWatch *w, int64_t more_ms) {
+  if (w->running) {
+    atomic_store(&w->until, up_mono_ms() + more_ms);
+    pthread_join(w->thread, NULL);
+    w->running = 0;
+  }
+  if (w->kq >= 0) close(w->kq);
+  w->kq = -1;
+  free(w->known);
+  w->known = NULL;
+}
+
+// Every error's domain and code, the outermost first: the same words in every language, and no path in them.
+static NSString *mac_error_chain(NSError *error) {
+  NSMutableArray<NSString *> *said = [NSMutableArray array];
+  for (NSError *e = error; e && said.count < 5; e = e.userInfo[NSUnderlyingErrorKey]) {
+    [said addObject:[NSString stringWithFormat:@"%@ %ld", e.domain, (long)e.code]];
+  }
+  return said.count ? [said componentsJoinedByString:@"; "] : @"no error, no process";
+}
+
+// One ask of LaunchServices: as `up_mac_open_app` answers.
+static int64_t mac_open_once(
+    NSURL *url, NSWorkspaceOpenConfiguration *cfg, const char *app_path, int64_t wait_ms,
+    int64_t *out_end, char *err_buf, int64_t err_cap) {
+  *out_end = -1;
+  MacOpenWatch watch;
+  mac_open_watch_start(&watch, app_path, wait_ms + 1000);
+  dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+  __block int64_t pid = -EIO;
+  __block NSString *why = nil;
+  [NSWorkspace.sharedWorkspace openApplicationAtURL:url
+                                      configuration:cfg
+                                  completionHandler:^(NSRunningApplication *app, NSError *error) {
+    if (error || !app || app.processIdentifier <= 0) {
+      why = mac_error_chain(error);
+    } else {
+      pid = (int64_t)app.processIdentifier;
+    }
+    dispatch_semaphore_signal(sem);
+  }];
+  if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, wait_ms * NSEC_PER_MSEC)) != 0) {
+    // LaunchServices accepted the launch request, but the app has not checked in yet
+    // (e.g. Gatekeeper scan or pre-check-in work). Return 0 (launch pending) so the caller
+    // continues waiting for the health receipt by nonce and terminates the bundle if needed.
+    mac_open_watch_stop(&watch, 0);
+    if (watch.end < 0) return 0;
+    // (it ran and ended already: a busy LaunchServices tells of that late)
+    *out_end = watch.end;
+    mac_set_err(err_buf, err_cap, "no answer, process ended");
+    return -EIO;
+  }
+  mac_open_watch_stop(&watch, pid > 0 ? 0 : 200);
+  if (pid > 0) return pid;
+  // (no answer from LaunchServices for it, yet it runs: it is the app's one run)
+  if (watch.pid > 0 && watch.end < 0 && up_mac_pid_image_in_bundle(watch.pid, app_path)) return watch.pid;
+  *out_end = watch.end;
+  mac_set_err(err_buf, err_cap, why.UTF8String);
+  return -EIO;
+}
+
 int64_t up_mac_open_app(
     const char *app_path,
     const char *nonce,
@@ -349,8 +511,12 @@ int64_t up_mac_open_app(
     const char *state_dir,
     const char *env_prefix,
     int64_t timeout_ms,
+    int64_t *out_end,
     char *err_buf,
     int64_t err_cap) {
+  int64_t end = -1;
+  if (!out_end) out_end = &end;
+  *out_end = -1;
   if (!app_path || !*app_path) {
     mac_set_err(err_buf, err_cap, "empty app path");
     return -EINVAL;
@@ -386,58 +552,16 @@ int64_t up_mac_open_app(
     }
     cfg.environment = env;
 
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    __block int64_t launchedPid = -EIO;
-    __block NSString *errMsg = nil;
-    [NSWorkspace.sharedWorkspace openApplicationAtURL:appURL
-                                        configuration:cfg
-                                    completionHandler:^(NSRunningApplication *app, NSError *error) {
-      if (error || !app || app.processIdentifier <= 0) {
-        errMsg = error ? error.localizedDescription : @"NSWorkspace returned no running application PID";
-        launchedPid = -EIO;
-      } else {
-        launchedPid = (int64_t)app.processIdentifier;
-      }
-      dispatch_semaphore_signal(sem);
-    }];
     int64_t wait_ms = timeout_ms > 0 ? timeout_ms : 8000;
-    dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, wait_ms * NSEC_PER_MSEC);
-    if (dispatch_semaphore_wait(sem, timeout) != 0) {
-      // LaunchServices accepted the launch request, but the app has not checked in yet
-      // (e.g. Gatekeeper scan or pre-check-in work). Return 0 (launch pending) so the caller
-      // continues waiting for the health receipt by nonce and terminates the bundle if needed.
-      return 0;
-    }
-    if (launchedPid <= 0) {
-      mac_set_err(err_buf, err_cap, errMsg ? errMsg.UTF8String : "NSWorkspace launch failed");
-      return launchedPid < 0 ? launchedPid : -EIO;
-    }
+    int64_t pid = mac_open_once(appURL, cfg, app_path, wait_ms, out_end, err_buf, err_cap);
     // The instance activated is another copy of the app (same bundle identifier, another path) or a quitting process of
     // the build replaced (its executable image moved to backup during swap): this one is not running from `app_path`,
     // so starting it is no second run of it.
-    if (!up_mac_pid_image_in_bundle(launchedPid, app_path)) {
+    if (pid > 0 && !up_mac_pid_image_in_bundle(pid, app_path)) {
       cfg.createsNewApplicationInstance = YES;
-      dispatch_semaphore_t again = dispatch_semaphore_create(0);
-      __block int64_t againPid = -EIO;
-      __block NSString *againErr = nil;
-      [NSWorkspace.sharedWorkspace openApplicationAtURL:appURL
-                                          configuration:cfg
-                                      completionHandler:^(NSRunningApplication *app, NSError *error) {
-        if (error || !app || app.processIdentifier <= 0) {
-          againErr = error ? error.localizedDescription : @"NSWorkspace returned no running application PID";
-        } else {
-          againPid = (int64_t)app.processIdentifier;
-        }
-        dispatch_semaphore_signal(again);
-      }];
-      if (dispatch_semaphore_wait(again, dispatch_time(DISPATCH_TIME_NOW, wait_ms * NSEC_PER_MSEC)) != 0) return 0;
-      if (againPid <= 0) {
-        mac_set_err(err_buf, err_cap, againErr ? againErr.UTF8String : "NSWorkspace launch failed");
-        return -EIO;
-      }
-      return againPid;
+      pid = mac_open_once(appURL, cfg, app_path, wait_ms, out_end, err_buf, err_cap);
     }
-    return launchedPid;
+    return pid;
   }
 }
 
