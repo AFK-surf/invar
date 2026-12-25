@@ -91,13 +91,13 @@ let wheel_old_target : signals::Ref[Int] = signals::ref_new(0)
 let app_state : signals::Ref[Int] = signals::ref_new(3)
 
 // invar-process-global: process-wide app/message/event/fiber state
-let app_shown_said : signals::Signal[Bool] = signals::signal(true)
+let app_shown_said : signals::Signal[Bool] = told_widely(signals::signal(true))
 
 // invar-process-global: process-wide app/message/event/fiber state
-let app_front_said : signals::Signal[Bool] = signals::signal(true)
+let app_front_said : signals::Signal[Bool] = told_widely(signals::signal(true))
 
 // invar-process-global: process-wide app/message/event/fiber state
-let app_on_said : signals::Signal[Bool] = signals::signal(true)
+let app_on_said : signals::Signal[Bool] = told_widely(signals::signal(true))
 
 // invar-process-global: process-wide shared runtime state
 let permission_rev : signals::Signal[Int] = signals::signal(0)
@@ -266,21 +266,21 @@ let icon_groups : collections::OrderedMap[Int, collections::OrderedSet[view::Nod
 
 let icon_most : Double = 48.0
 
-let tree_window_corner : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal_by(0.0, same=kept_same_double))
+let tree_window_corner : signals::Ref[signals::Signal[Double]] = signals::ref_new(told_widely(signals::signal_by(0.0, same=kept_same_double)))
 
-let tree_window_zoom : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal_by(1.0, same=kept_same_double))
+let tree_window_zoom : signals::Ref[signals::Signal[Double]] = signals::ref_new(told_widely(signals::signal_by(1.0, same=kept_same_double)))
 
-let tree_theme_said : signals::Ref[signals::Signal[Option[Theme]]] = signals::ref_new(signals::signal_by(None, same=fn(a, b) {
+let tree_theme_said : signals::Ref[signals::Signal[Option[Theme]]] = signals::ref_new(told_widely(signals::signal_by(None, same=fn(a, b) {
   match (a, b) {
     (Some(x), Some(y)) => physical_equal(x, y) || x == y
     (None, None) => true
     _ => false
   }
-}))
+})))
 
-let tree_theme_of : signals::Ref[signals::Signal[Option[TreeThemeProvider]]] = signals::ref_new(signals::signal_ref(None))
+let tree_theme_of : signals::Ref[signals::Signal[Option[TreeThemeProvider]]] = signals::ref_new(told_widely(signals::signal_ref(None)))
 
-let tree_inset_said : signals::Ref[signals::Signal[Option[Bool]]] = signals::ref_new(signals::signal(None))
+let tree_inset_said : signals::Ref[signals::Signal[Option[Bool]]] = signals::ref_new(told_widely(signals::signal(None)))
 
 let tree_links : ByNode[() -> Option[FixedArray[paint::CornerOf]]] = ByNode::new()
 
@@ -1366,13 +1366,13 @@ let glass_paint : GlassPaint = GlassPaint::{
   ink_line: false,
 }
 
-let glass_forced_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(signals::signal(-1))
+let glass_forced_said : signals::Ref[signals::Signal[Int]] = signals::ref_new(told_widely(signals::signal(-1)))
 
 let glass_light_angle_said : signals::Ref[signals::Signal[Double]] = signals::ref_new(signals::signal_by(0.0, same=kept_same_double))
 
-let glass_material_said : signals::Ref[signals::Signal[GlassMaterial]] = signals::ref_new(signals::signal(Liquid),)
+let glass_material_said : signals::Ref[signals::Signal[GlassMaterial]] = signals::ref_new(told_widely(signals::signal(Liquid)),)
 
-let glass_edge_blurs_said : signals::Ref[signals::Signal[Bool]] = signals::ref_new(signals::signal(false))
+let glass_edge_blurs_said : signals::Ref[signals::Signal[Bool]] = signals::ref_new(told_widely(signals::signal(false)))
 
 let frosted_frost : Double = 0.22
 
@@ -1443,16 +1443,16 @@ let snap_said : signals::Ref[HostSaid[Int]] = signals::ref_new(snap_said_new())
 
 let dark_said : HostSaid[Bool] = host_said(false, fn() { hostapi::system_dark() }, broadcast=true)
 
-let reads_out_said : HostSaid[Bool] = host_said(false, h_a11y_on)
+let reads_out_said : HostSaid[Bool] = host_said(false, h_a11y_on, broadcast=true)
 
-let screen_reader_said : HostSaid[Bool] = host_said(false, h_screen_reader_on)
+let screen_reader_said : HostSaid[Bool] = host_said(false, h_screen_reader_on, broadcast=true)
 
 let motion_reduced_said : HostSaid[Bool] = host_said(false, motion_reduced_asked, broadcast=true)
 
 let glass_solid_said : HostSaid[Bool] = host_said(false, h_glass_solid, broadcast=true)
 
 let contrast_said : HostSaid[Bool] = host_said(false, h_increase_contrast, broadcast=true)
-let pointers_host_said : HostSaid[Pointers] = host_said(pointers_of(-1, -1, 0), fn() { pointers_said() })
+let pointers_host_said : HostSaid[Pointers] = host_said(pointers_of(-1, -1, 0), fn() { pointers_said() }, broadcast=true)
 
 let h264_said : HostSaid[Bool] = host_said(false, fn() { hostapi::h264_here() })
 
@@ -3050,18 +3050,18 @@ let stream_tickets : signals::Ref[Int] = signals::ref_new(0)
 let pointers_told : collections::OrderedMap[Int, PointerTold] = collections::ordered_map_new()
 
 // invar-process-global: process-wide shared runtime state
-let system_bars_now : signals::Signal[SystemBars] = signals::signal_by(SystemBars::{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 }, same=ui_same_bars)
+let system_bars_now : signals::Signal[SystemBars] = told_widely(signals::signal_by(SystemBars::{ top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 }, same=ui_same_bars))
 
 // invar-process-global: process-wide shared runtime state
-let system_nav_action_now : signals::Signal[Option[(Double, Double, Double, Double)]] = signals::signal(Option::None, same=fn(a, b) {
+let system_nav_action_now : signals::Signal[Option[(Double, Double, Double, Double)]] = told_widely(signals::signal(Option::None, same=fn(a, b) {
   a == b
-})
+}))
 
 // invar-process-global: process-wide shared runtime state
-let system_size_class_now : signals::Signal[Option[SystemSizeClass]] = signals::signal(Option::None)
+let system_size_class_now : signals::Signal[Option[SystemSizeClass]] = told_widely(signals::signal(Option::None))
 
 // invar-process-global: process-wide shared runtime state
-let system_fold_now : signals::Signal[SystemFold] = signals::signal_by(SystemFold::{ hinge: .NoHinge, divisions: [] }, same=ui_same_fold)
+let system_fold_now : signals::Signal[SystemFold] = told_widely(signals::signal_by(SystemFold::{ hinge: .NoHinge, divisions: [] }, same=ui_same_fold))
 
 // invar-process-global: shared immutable empty paint result
 let empty_old_drawn : Array[(view::Content, Double, Double, Double, Double, Double, Double, Int)] = []
