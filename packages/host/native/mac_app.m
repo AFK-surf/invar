@@ -13023,6 +13023,7 @@ void mb_host_install_package_end(int32_t handle) { (void)handle; }
 static NSString *update_phase = @"idle";  // idle | downloading | retrying | ready | installing | failed
 static int update_percent = -1;
 static NSString *update_error = @"";
+static int update_code;  // the status the updater helper ended with where it refused the build (`failed`), else 0
 static BOOL update_working;
 static BOOL update_applying_now;
 static BOOL update_app_ready;
@@ -13031,6 +13032,19 @@ static BOOL update_health_sent;
 static NSString *update_file = @"";
 static NSURL *update_staged;
 static long long update_staged_build;
+// The helper's status for a build whose quarantine mark could not be taken off (updater_cli's `EXIT_QUARANTINE_LEFT`):
+// nothing is wrong with the build. Its package is kept, named by `pending-apply.json` (`markLeftAt`), neither
+// downloaded nor tried again by itself for a day, however often the app is opened; a person's press tries it at once.
+#define MB_MAC_UPDATER_QUARANTINE_LEFT 3
+#define MB_MAC_UPDATER_LEFT_WAIT_S (24.0 * 60 * 60)
+static int update_helper_status;   // of the last helper asked: what it ended with instead of accepting, else 0
+static double update_left_at;      // when the build in `update_staged` was left out so (seconds since 1970), else 0
+
+// (a clock set back since is no reason to wait longer)
+static BOOL update_left_waits(double at) {
+  double now = NSDate.date.timeIntervalSince1970;
+  return at > 0 && now >= at && now - at < MB_MAC_UPDATER_LEFT_WAIT_S;
+}
 
 void mb_host_update_mark_ready(void) {
   update_app_ready = YES;
@@ -13263,6 +13277,7 @@ __attribute__((unused)) static BOOL mac_default_spawn_accept(NSString *exe, NSAr
                                                              NSString **why) {
   NSFileManager *fm = NSFileManager.defaultManager;
   [fm removeItemAtPath:acceptPath error:NULL];
+  update_helper_status = 0;
   pid_t child = 0;
   if (!mac_default_spawn_helper_pid(exe, args, YES, &child, why)) return NO;
   // Wait up to MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS (default 8s) for the helper to pass all preflight checks and write `acceptPath`,
@@ -13282,6 +13297,7 @@ __attribute__((unused)) static BOOL mac_default_spawn_accept(NSString *exe, NSAr
         return YES;
       }
       int code = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+      update_helper_status = code;
       if (why) *why = [NSString stringWithFormat:@"updater helper rejected handoff (status %d)", code];
       return NO;
     }
@@ -13369,7 +13385,7 @@ static NSString *update_prepare_helper(NSString **why) {
 #ifndef UPDATE_SAID
 #define UPDATE_SAID(phase)
 #endif
-static void update_say(NSString *phase, int percent, NSString *error) {
+static void update_say_code(NSString *phase, int percent, NSString *error, int code) {
   UPDATE_SAID(phase);
   dispatch_async(dispatch_get_main_queue(), ^{
     int next_percent = percent == -2 ? update_percent : percent;
@@ -13377,6 +13393,7 @@ static void update_say(NSString *phase, int percent, NSString *error) {
     update_phase = phase;
     update_percent = next_percent;
     update_error = error ?: @"";
+    update_code = code;
     if ([phase isEqualToString:@"failed"] || [phase isEqualToString:@"ready"]) update_working = NO;
     if (changed) {
       mb_host_outside(MB_OUTSIDE_UPDATE, 1, [phase isEqualToString:@"failed"] ? -1 : [phase isEqualToString:@"ready"] ? 1 : 0);
@@ -13384,6 +13401,8 @@ static void update_say(NSString *phase, int percent, NSString *error) {
     }
   });
 }
+
+static void update_say(NSString *phase, int percent, NSString *error) { update_say_code(phase, percent, error, 0); }
 
 // Durable host update log in Application Support beside `updater.log` (never in Caches).
 static NSString *update_log_path(void) {
@@ -13424,6 +13443,24 @@ static NSDictionary *update_read_pending_apply(void) {
   if (!data.length) return nil;
   id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
   return [obj isKindOfClass:NSDictionary.class] ? (NSDictionary *)obj : nil;
+}
+
+// Names the build unpacked at `staged` for the next start to put in place of `target`: as soon as it opens, or where its
+// quarantine mark was left at `leftAt` (0: it was not), a day after that.
+static BOOL update_write_pending_apply(NSString *staged, NSString *target, long long build, NSString *file, double leftAt) {
+  NSMutableDictionary *pa = [@{
+    @"stagedPath" : staged ?: @"",
+    @"targetPath" : target ?: @"",
+    @"build" : @(build),
+    @"prevBuild" : @(mb_host_app_version()),
+    @"file" : file ?: @"",
+  } mutableCopy];
+  if (leftAt > 0) pa[@"markLeftAt"] = @(leftAt);
+  NSData *json = [NSJSONSerialization dataWithJSONObject:pa options:0 error:NULL];
+  NSString *path = update_pending_apply_path();
+  [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                          withIntermediateDirectories:YES attributes:nil error:NULL];
+  return json && [json writeToFile:path atomically:YES];
 }
 
 static BOOL update_is_bad_build(long long build) {
@@ -13797,6 +13834,18 @@ static void update_quit_after_handoff(void) {
   }
 }
 
+// A build left out for its quarantine mark, as this run begins: its package here, its failure said.
+static void update_keep_left(NSString *staged, long long build, NSString *file, double leftAt) {
+  update_staged = [NSURL fileURLWithPath:staged];
+  update_staged_build = build;
+  update_file = [file copy] ?: @"";
+  update_left_at = leftAt;
+  update_phase = @"failed";
+  update_percent = -1;
+  update_error = @"updater helper left this build out: its quarantine mark stays";
+  update_code = MB_MAC_UPDATER_QUARANTINE_LEFT;
+}
+
 // Startup recovery & deferred next-launch update handoff (called before creating any window).
 // Returns YES when the external updater helper accepted handoff and this process is terminating.
 // Zero helper spawns on normal `idle`/`committed`/absent journal with no pending quit-time update.
@@ -13862,11 +13911,16 @@ static BOOL update_startup_check(void) {
       NSString *stagedPath = [pa[@"stagedPath"] isKindOfClass:NSString.class] ? pa[@"stagedPath"] : nil;
       NSString *targetPath = [pa[@"targetPath"] isKindOfClass:NSString.class] ? pa[@"targetPath"] : nil;
       long long newBuild = [pa[@"build"] isKindOfClass:NSNumber.class] ? [pa[@"build"] longLongValue] : 0;
+      NSString *file = [pa[@"file"] isKindOfClass:NSString.class] ? pa[@"file"] : @"";
+      double leftAt = [pa[@"markLeftAt"] isKindOfClass:NSNumber.class] ? [pa[@"markLeftAt"] doubleValue] : 0;
       NSURL *here = update_home();
       if (!targetPath.length || update_paths_equal(targetPath, here.path)) {
         if (!stagedPath.length || newBuild <= (long long)cur || update_is_bad_build(newBuild) ||
             ![fm fileExistsAtPath:stagedPath]) {
           [fm removeItemAtPath:update_pending_apply_path() error:NULL];
+        } else if (update_left_waits(leftAt)) {
+          update_keep_left(stagedPath, newBuild, file, leftAt);
+          update_log([NSString stringWithFormat:@"build %lld was left out for its quarantine mark: kept, not tried again yet", newBuild]);
         } else if ([fm isWritableFileAtPath:here.URLByDeletingLastPathComponent.path]) {
           NSString *why = nil;
           NSString *helper = update_prepare_helper(&why);
@@ -13894,8 +13948,14 @@ static BOOL update_startup_check(void) {
               return YES;
             }
             [fm removeItemAtPath:acceptPath error:NULL];
-            // Preserve pending-apply.json on slow-disk preflight timeout; remove on explicit helper rejection.
-            if (!why || ![why containsString:@"in time"]) {
+            // Preserve pending-apply.json on slow-disk preflight timeout; remove on explicit helper rejection, but one for
+            // a quarantine mark left: without its package kept, the app would download it again at each start.
+            if (update_helper_status == MB_MAC_UPDATER_QUARANTINE_LEFT) {
+              leftAt = NSDate.date.timeIntervalSince1970;
+              update_write_pending_apply(stagedPath, here.path, newBuild, file, leftAt);
+              update_keep_left(stagedPath, newBuild, file, leftAt);
+              update_error = why ?: @"";
+            } else if (!why || ![why containsString:@"in time"]) {
               [fm removeItemAtPath:update_pending_apply_path() error:NULL];
             }
             update_log([NSString stringWithFormat:@"deferred next-launch handoff rejected (%@); continuing in build %d",
@@ -14471,17 +14531,7 @@ static void update_apply_at_quit(void) {
     update_log(@"quit-time update skipped: updater helper missing from app bundle");
     return;
   }
-  NSDictionary *pa = @{
-    @"stagedPath" : app.path,
-    @"targetPath" : here.path,
-    @"build" : @(newBuild),
-    @"prevBuild" : @(mb_host_app_version()),
-  };
-  NSData *json = [NSJSONSerialization dataWithJSONObject:pa options:0 error:NULL];
-  NSString *path = update_pending_apply_path();
-  [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent
-      withIntermediateDirectories:YES attributes:nil error:NULL];
-  if (json && [json writeToFile:path atomically:YES])
+  if (update_write_pending_apply(app.path, here.path, newBuild, update_file, 0))
     update_log([NSString stringWithFormat:@"recorded deferred next-launch update for build %lld", newBuild]);
   else
     update_log([NSString stringWithFormat:@"failed to write deferred next-launch update for build %lld", newBuild]);
@@ -14509,6 +14559,30 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
   if ([update_phase isEqualToString:@"installing"] ||
       ([name isEqualToString:update_file] && [update_phase isEqualToString:@"ready"]))
     return;
+  // (one whose record names no file is known by its build)
+  if (update_left_at > 0 && update_staged && !update_file.length && update_staged_build > 0 &&
+      update_build_from_filename(name) == update_staged_build) {
+    update_file = name;
+    mb_host_outside(MB_OUTSIDE_UPDATE, 1, -1);
+    [the_view requestFrame];
+  }
+  // Left out for its quarantine mark: the package is here, not to be downloaded again.
+  if (update_left_at > 0 && update_staged && [name isEqualToString:update_file] &&
+      [NSFileManager.defaultManager fileExistsAtPath:update_staged.path]) {
+    if (!now && update_left_waits(update_left_at)) return;
+    update_left_at = 0;
+    // (its record goes too: a try that ends another way, or a run killed first, is not to be told at the next start as
+    // the mark that stayed then)
+    if (update_paths_equal(update_read_pending_apply()[@"stagedPath"], update_staged.path))
+      [NSFileManager.defaultManager removeItemAtPath:update_pending_apply_path() error:NULL];
+    update_phase = @"ready";
+    update_percent = -1;
+    update_error = @"";
+    update_code = 0;
+    mb_host_outside(MB_OUTSIDE_UPDATE, 1, 1);
+    [the_view requestFrame];
+    return;
+  }
   long long hintedBuild = update_build_from_filename(name);
   if (hintedBuild > 0 && update_is_bad_build(hintedBuild)) {
     update_log([NSString stringWithFormat:@"skipping fetch of %@: build %lld was quarantined after a previous failed update",
@@ -14520,6 +14594,7 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
       update_phase = @"failed";
       update_percent = -1;
       update_error = @"quarantined";
+      update_code = 0;
       mb_host_outside(MB_OUTSIDE_UPDATE, 1, -1);
       [the_view requestFrame];
     }
@@ -14528,6 +14603,7 @@ void mb_host_update_fetch(moonbit_string_t url_s, moonbit_string_t sha256_s, dou
   NSURL *old_staged = update_staged;
   update_staged = nil;
   update_staged_build = 0;
+  update_left_at = 0;
   NSString *dl_dir = [update_state_dir() stringByAppendingPathComponent:@"downloads"];
   update_working = YES;
   update_file = name;
@@ -14679,14 +14755,19 @@ void mb_host_update_apply(moonbit_string_t said) {
     if (!MB_MAC_UPDATER_SPAWN_ACCEPT(helper, args, acceptPath, &why)) {
       [NSFileManager.defaultManager removeItemAtPath:acceptPath error:NULL];
       update_log([NSString stringWithFormat:@"updater helper rejected apply: %@", why ?: @"unknown"]);
+      int code = update_helper_status;
+      double leftAt = code == MB_MAC_UPDATER_QUARANTINE_LEFT ? NSDate.date.timeIntervalSince1970 : 0;
+      // (named for the next start, which would otherwise clear the package away and download it again)
+      if (leftAt > 0) update_write_pending_apply(app.path, here.path, newBuild, applied_file, leftAt);
       dispatch_async(dispatch_get_main_queue(), ^{
         update_applying_now = NO;
         if (!update_is_bad_build(newBuild)) {
           update_staged = app;
           update_staged_build = newBuild;
+          update_left_at = leftAt;
         }
       });
-      update_say(@"failed", -1, why ?: @"updater rejected update");
+      update_say_code(@"failed", -1, why ?: @"updater rejected update", code);
       return;
     }
     update_log([NSString stringWithFormat:@"updater helper accepted build %lld; terminating app", newBuild]);
@@ -14698,8 +14779,13 @@ void mb_host_update_apply(moonbit_string_t said) {
 
 moonbit_string_t mb_host_update_state(void) {
   if (mb_host_app_version() <= 0) return moonbit_make_string_raw(0);
-  NSDictionary *st =
-      @{@"phase" : update_phase, @"percent" : @(update_percent), @"error" : update_error, @"file" : update_file};
+  NSDictionary *st = @{
+    @"phase" : update_phase,
+    @"percent" : @(update_percent),
+    @"error" : update_error,
+    @"file" : update_file,
+    @"code" : @([update_phase isEqualToString:@"failed"] ? update_code : 0),
+  };
   NSData *json = [NSJSONSerialization dataWithJSONObject:st options:0 error:NULL];
   return mb_string_from_ns([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] ?: @"");
 }

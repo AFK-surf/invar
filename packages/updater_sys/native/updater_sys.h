@@ -181,7 +181,9 @@ int32_t up_same_volume(const char *path_a, const char *path_b);
 // Returns 0 on success, negative errno on failure (e.g. -EXDEV if cross-volume).
 int32_t up_atomic_swap(const char *path_a, const char *path_b, char *err_buf, int64_t err_cap);
 
-// Recursively remove com.apple.quarantine xattr on macOS (no-op returning 0 elsewhere).
+// Recursively remove com.apple.quarantine xattr on macOS (no-op returning 0 elsewhere). 0 only where every file was seen
+// without the mark afterwards; else the first failure (-errno). macOS asks the person before it opens a marked app and
+// tells the caller nothing, so an app this fails for must not be put in place.
 int32_t up_strip_quarantine(const char *path);
 
 // Resolve macOS AppTranslocation original path (returns copy of input path if not translocated / non-macOS).

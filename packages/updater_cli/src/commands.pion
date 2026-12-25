@@ -845,6 +845,11 @@ fn undo_trial(
   Some(build)
 }
 
+/// `apply-mac`'s exit status where the staged bundle keeps its quarantine mark, before the app is told to end: nothing is
+/// wrong with the build, and another download of it would be refused the same. Every other refusal is `1`, wrong
+/// arguments `2`. The host (`mac_app.m`, `MB_MAC_UPDATER_QUARANTINE_LEFT`) reads it: never change it.
+pub let EXIT_QUARANTINE_LEFT : Int = 3
+
 pub fn cmd_apply_mac(args : Array[String]) -> Int {
   let target_raw = match parse_flag(args, "--target") {
     Some(p) => p
@@ -938,7 +943,16 @@ pub fn cmd_apply_mac(args : Array[String]) -> Int {
     write_build_id_marker(target, effective_prev)
     write_build_id_marker(staged, build)
   }
-  let _ = updater_sys::strip_quarantine(staged)
+  match updater_sys::strip_quarantine(staged) {
+    Ok(_) => ()
+    Err(why) => {
+      // (before the app is told to end: it stays open, and the build is not called bad)
+      log_msg(state_dir, "apply-mac: quarantine mark left on the staged bundle (" + why + "); not swapped")
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("apply-mac: quarantine mark left on the staged bundle\n")
+      return EXIT_QUARANTINE_LEFT
+    }
+  }
   if !updater_sys::same_volume(target, staged) {
     let _ = updater_sys::lock_release(lock_h)
     updater_sys::write_stderr("apply-mac: cross-volume swap refused\n")
