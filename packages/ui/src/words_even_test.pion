@@ -217,7 +217,7 @@ test "words even: words in pieces said pretty keep what hangs, and what is kept 
   }
   debug_assert(moved > 0, "some of them moved")
   // (a label on a ground of its own comes down whole)
-  let g = ev_rich([text::plain("look at what is in "), text::span("the big file", bg=0x224488FFL, ground=Some(text::Ground::{ room: 0.3, height: 1.2, corner: 0.3, after: 0.0 })), text::plain(" a")], pretty=true)
+  let g = ev_rich([text::plain("look at what is in "), text::span("the big file", bg=0x224488FFL, ground=Some(text::ground(room=0.3, height=1.2, corner=0.3, after=0.0))), text::plain(" a")], pretty=true)
   let mut w = 60.0
   while w < 200.0 {
     let lines = ev_rich_lines(layout_rich(g, w))
@@ -282,14 +282,14 @@ test "words even: balancing words cuts none of them" {
   both("supercalifragilistic\u{FF0C} is", 105.0, "with a full-width comma")
   both("supercalifragilisticexpialidocious\ncounterrevolutionary is", 105.0, "beside one cut already")
   // (a label on a ground of its own, whole, beside a word longer than any line)
-  let chip = ev_rich([text::plain("supercalifragilisticexpialidocious\n"), text::span("the very big file", bg=0x224488FFL, ground=Some(text::Ground::{ room: 0.3, height: 1.2, corner: 0.3, after: 0.0 })), text::plain(" is")])
+  let chip = ev_rich([text::plain("supercalifragilisticexpialidocious\n"), text::span("the very big file", bg=0x224488FFL, ground=Some(text::ground(room=0.3, height=1.2, corner=0.3, after=0.0))), text::plain(" is")])
   debug_assert(ev_rich_lines(layout_rich(chip, 105.0)).join("|").contains("the very big file"), "a label, as full lines")
   debug_assert(ev_rich_lines(layout_rich(Rich::{ ..chip, balance: true }, 105.0)).join("|").contains("the very big file"), "a label, balanced")
 }
 
 test "words even: balancing cuts no capsule's title nor parts it over two lines" {
   opt_spaced_here()
-  let chip = Some(text::Ground::{ room: 0.3, height: 1.5, corner: 0.4, after: 0.1 })
+  let chip = Some(text::ground(room=0.3, height=1.5, corner=0.4, after=0.1))
   let piece = fn(s : String) { text::span(s, link="https://example.test/c/1", bg=0xFFFFFF33L, ground=chip) }
   let r = ev_rich([text::plain("see "), piece("@"), piece("a rather long title"), text::plain(" and then what it is about")])
   let mut even = 0
@@ -336,7 +336,7 @@ test "words even: what is held to a link's lone `@` is not parted from it" {
 test "words even: balanced words in pieces hang after what leads their line as they did" {
   opt_spaced_here()
   let mark = text::span("Label 123456: ", ground=Some(text::leads))
-  let chip = text::span("the very big file", bg=0x224488FFL, ground=Some(text::Ground::{ room: 0.3, height: 1.2, corner: 0.3, after: 0.0 }))
+  let chip = text::span("the very big file", bg=0x224488FFL, ground=Some(text::ground(room=0.3, height=1.2, corner=0.3, after=0.0)))
   let mut hung = 0
   let mut mark_alone = 0
   for words in [

@@ -11446,6 +11446,7 @@ fn runs_keep_size(old : Array[text::Run], next : Array[text::Run]) -> Bool {
       let joined = a.link != "" && old[i - 1].link == a.link
       if joined != (b.link != "" && next[i - 1].link == b.link) { return false }
       if joined && a.ground is Some(_) && (a.bg != b.bg || old[i - 1].bg != next[i - 1].bg) { return false }
+      if joined && (a.ground == old[i - 1].ground) != (b.ground == next[i - 1].ground) { return false }
     }
     if (a.bg == 0L) != (b.bg == 0L) || !a.lays_alike(b) { return false }
     if a.link != b.link && a.drawing is Some(_) { return false }

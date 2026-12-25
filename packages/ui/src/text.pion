@@ -6142,7 +6142,11 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
             parts.put(shape(run.text, rsize, rw, style=st | run_style(run), spacing=spacing), 0, it.from, first, run.color)
           }
         }
-        if run.bg != 0L {
+        let run_has_edge = match run.ground {
+          Some(g) => g.has_edge()
+          Option::None => false
+        }
+        if run.bg != 0L || run_has_edge {
           if j + 1 < it.runs.length() && it.runs[j + 1].bg == run.bg && it.runs[j + 1].ground == run.ground {
             continue
           }

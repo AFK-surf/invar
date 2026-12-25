@@ -86,7 +86,7 @@ fn rk_grounds(t : Tester, color : Int64) -> Array[(Double, Double, Double, Doubl
 
 ///|
 fn rk_pill() -> Option[text::Ground] {
-  Some(text::Ground::{ room: 0.5, height: 1.6, corner: 0.8, after: 0.0 })
+  Some(text::ground(room=0.5, height=1.6, corner=0.8, after=0.0))
 }
 
 ///|
@@ -121,7 +121,7 @@ fn rk_ellipsis_key() -> Int {
 
 ///|
 test "consecutive pill runs sharing link, bg, and ground draw one unified capsule without splitting across lines" {
-  let pill = Some(text::Ground::{ room: 0.5, height: 1.6, corner: 0.8, after: 0.0 })
+  let pill = Some(text::ground(room=0.5, height=1.6, corner=0.8, after=0.0))
   let icon = text::InlineDrawing::{ width: 1.0, height: 0.9, baseline: 0.75, paths: [], words: [] }
   let href = rk_service_href()
   let t = rk_view(
@@ -235,7 +235,7 @@ test "right to left words ending in a link with a trailing mark: laid out, the m
 
 ///|
 test "an RTL title inside a multi-run capsule keeps its padding on the visual outer edges" {
-  let g = Some(text::Ground::{ height: 1.5, corner: 0.75, room: 1.0, after: 0.0 })
+  let g = Some(text::ground(height=1.5, corner=0.75, room=1.0, after=0.0))
   let href = "https://app.example.com/o/w/s/c?service=j1"
   let t = rk_view(
     [
@@ -325,7 +325,7 @@ test "bidi selection rects include trailing external arrow with the link and exc
 
 ///|
 test "RTL capsule leading globe stays non-trailing after bidi padding shift so caret and selection include it" {
-  let g = Some(text::Ground::{ height: 1.5, corner: 0.75, room: 1.0, after: 0.0 })
+  let g = Some(text::ground(height=1.5, corner=0.75, room=1.0, after=0.0))
   let href = "https://app.example.com/o/w/s/c?service=j1"
   // Full RTL paragraph: "مرحبا " (0..6) + [globe] (starts=6, lens=0) + "שלום" (6..10)
   let t = rk_view(
@@ -354,7 +354,7 @@ test "RTL capsule leading globe stays non-trailing after bidi padding shift so c
 
 ///|
 test "cut_rich drops dangling zero-length drawings at the cut offset before ellipsis" {
-  let g = Some(text::Ground::{ height: 1.5, corner: 0.75, room: 0.5, after: 0.0 })
+  let g = Some(text::ground(height=1.5, corner=0.75, room=0.5, after=0.0))
   let href = "https://app.example.com/o/w/s/c?service=j1"
   let runs = [
     text::span("", drawing=Some(rk_mark()), link=href, bg=0x224488FFL, ground=g),

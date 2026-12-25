@@ -390,7 +390,7 @@ test "rich_compact: a capsule cut where no cluster had an inset gets insets of i
   t.draw()
   let href = "https://app.example.com/o/ws/st/c-1?service=job_1"
   // (a ground with no room round its words: no cluster of it has an inset)
-  let g = Some(text::Ground::{ room: 0.0, height: 1.6, corner: 0.8, after: 0.0 })
+  let g = Some(text::ground(room=0.0, height=1.6, corner=0.8, after=0.0))
   let runs = [
     text::span("averyveryverylongtitle", link=href, bg=0x224488FFL, ground=g),
     text::span(" running", scale=0.8, link=href, bg=0x224488FFL, ground=g),
@@ -531,7 +531,7 @@ test "rich_compact: one run with room only after its ground (none before it) kee
   let t = rc_view([text::plain("x")], 280.0)
   t.draw()
   // (no room before its words, room after its ground: 0.25 em; and room so small it comes to none on the half pixel)
-  for g in [text::Ground::{ room: 0.0, height: 1.6, corner: 0.8, after: 0.25 }, text::Ground::{ room: 0.01, height: 1.6, corner: 0.8, after: 0.25 }] {
+  for g in [text::ground(room=0.0, height=1.6, corner=0.8, after=0.25), text::ground(room=0.01, height=1.6, corner=0.8, after=0.25)] {
     for words in ["x", "hello world"] {
       let r = Rich::{ ..rc_rich([text::span(words, bg=0x224488FFL, ground=Some(g))]), size: 16.0 }
       let (room, after) = r.run_room(r.runs[0], 16.0)

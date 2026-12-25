@@ -164,7 +164,17 @@ let u_dotted : Int = 16
 
 let u_zwj_end : Int = 32
 
-pub let leads : Ground = Ground::{ room: 0.0, height: 0.0, corner: 0.0, after: 0.0 }
+pub let leads : Ground = Ground::{
+  room: 0.0,
+  height: 0.0,
+  corner: 0.0,
+  after: 0.0,
+  edge_w: 0.0,
+  edge_color: 0L,
+  breaks: GroundBreak::Torn,
+  align: GroundAlign::Ink,
+  wrap: false,
+}
 
 pub let unicode_version : String = "18.0.0"
 

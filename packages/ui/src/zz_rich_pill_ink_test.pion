@@ -84,7 +84,7 @@ fn rpi_href() -> String {
 }
 
 fn rpi_pill() -> Option[text::Ground] {
-  Some(text::Ground::{ room: 0.5, height: 1.6, corner: 0.8, after: 0.0 })
+  Some(text::ground(room=0.5, height=1.6, corner=0.8, after=0.0))
 }
 
 // (a run of a capsule: one link on one ground)
@@ -413,7 +413,7 @@ test "ink_middle_y_each: a glyph made larger beside one that is not, each by its
 }
 
 test "a capsule in a node's words moved to its line's middle (words_optical): its ground moved with its glyphs" {
-  let ground = Some(text::Ground::{ room: 0.5, height: 1.2, corner: 0.6, after: 0.0 })
+  let ground = Some(text::ground(room=0.5, height=1.2, corner=0.6, after=0.0))
   let mids : Array[(Double, Double)] = []
   for optical in [false, true] {
     let t = Tester::tree(

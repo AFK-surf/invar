@@ -106,7 +106,7 @@ fn doc_runs_alike(a : Array[Double], b : Array[Double]) -> Bool {
 }
 
 fn doc_code(s : String) -> text::Run {
-  text::Run::{ ..text::plain(s), mono: true, bg: 0xEEEEEEFFL, scale: 0.9, ground: Some(text::Ground::{ room: 4.0 / 12.6, height: 1.35, corner: 4.0 / 12.6, after: 0.0 }) }
+  text::Run::{ ..text::plain(s), mono: true, bg: 0xEEEEEEFFL, scale: 0.9, ground: Some(text::ground(room=4.0 / 12.6, height=1.35, corner=4.0 / 12.6, after=0.0)) }
 }
 
 fn doc_drawing(s : String) -> text::Run {
@@ -128,7 +128,7 @@ test "doc_block draws a code run at its scale, with its ground's room" {
 }
 
 test "doc_block draws its runs as a node's words in pieces" {
-  let pill = Some(text::Ground::{ room: 0.4, height: 1.3, corner: 0.6, after: 0.3 })
+  let pill = Some(text::ground(room=0.4, height=1.3, corner=0.6, after=0.3))
   let cases : Array[(String, Double, Array[text::Run])] = [
     ("plain", 420.0, [text::plain("only words here")]),
     ("one code run", 420.0, [doc_code("let x = 1")]),
@@ -288,7 +288,7 @@ test "doc_block's code run stays one ground round what is composed in it" {
 test "doc_block is laid out again as only a run's scale, room or link changes" {
   let run = text::plain("word")
   let k = doc_runs_case([text::plain("a "), run, text::plain(" b")])
-  let ground = fn(room : Double) { Some(text::Ground::{ room, height: 1.2, corner: 0.2, after: 0.0 }) }
+  let ground = fn(room : Double) { Some(text::ground(room=room, height=1.2, corner=0.2, after=0.0)) }
   let end_x = fn() {
     k.t.draw()
     k.sel.set(Some(DocSelection::caret("b0", 8)))

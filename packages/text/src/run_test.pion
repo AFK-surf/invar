@@ -9,3 +9,33 @@ test "a run keeps its layout when only its ink, link or copy style changes" {
   debug_assert(r.lays_alike(span("x")), "paint, grouping and copying are separate")
   debug_assert(!r.lays_alike(span("x", italic=true)), "a slanted font changes the measure")
 }
+
+test "ground constructor defaults, overrides, equality, has_edge, and Run::lays_alike sensitivity" {
+  let d = ground()
+  debug_assert(d.room == 0.0 && d.height == 0.0 && d.corner == 0.0 && d.after == 0.0, "geometry defaults")
+  debug_assert(d.edge_w == 0.0 && d.edge_color == 0L, "border defaults")
+  debug_assert(d.breaks == GroundBreak::Torn, "breaks defaults to Torn")
+  debug_assert(d.align == GroundAlign::Ink, "align defaults to Ink")
+  debug_assert(!d.wrap, "wrap defaults to false")
+  debug_assert(!d.has_edge(), "default has no edge")
+  debug_assert(d == leads, "default ground matches leads")
+
+  let b = ground(room=0.3, height=1.2, corner=0.25, after=0.1, edge_w=1.0, edge_color=0xFF0000FFL, breaks=GroundBreak::Slice, align=GroundAlign::LineBox, wrap=true)
+  debug_assert(b.has_edge(), "positive width and opaque color has edge")
+  debug_assert(!ground(edge_w=0.0, edge_color=0xFF0000FFL).has_edge(), "zero width has no edge")
+  debug_assert(!ground(edge_w=1.0, edge_color=0xFF000000L).has_edge(), "zero alpha has no edge")
+  debug_assert(!ground(edge_w=-0.5, edge_color=0xFF0000FFL).has_edge(), "negative width has no edge")
+
+  let base = span("tag", bg=0xEEEEEEFFL, ground=Some(ground(room=0.3, height=1.2, corner=0.2)))
+  debug_assert(base.lays_alike(span("tag", bg=0xEEEEEEFFL, ground=Some(ground(room=0.3, height=1.2, corner=0.2)))), "identical ground lays alike")
+  debug_assert(base.lays_alike(span("tag", bg=0xEEEEEEFFL, ground=Some(ground(room=0.3, height=1.2, corner=0.2, edge_w=1.0)))), "edge_w without opaque edge_color is paint-only/no edge")
+  debug_assert(!base.lays_alike(span("tag", bg=0xEEEEEEFFL, ground=Some(ground(room=0.3, height=1.2, corner=0.2, edge_w=1.0, edge_color=0x112233FFL)))), "active edge invalidates layout")
+  let edged = span("tag", bg=0xEEEEEEFFL, ground=Some(ground(room=0.3, height=1.2, corner=0.2, edge_w=1.0, edge_color=0x112233FFL)))
+  debug_assert(edged.lays_alike(span("tag", bg=0xEEEEEEFFL, ground=Some(ground(room=0.3, height=1.2, corner=0.2, edge_w=1.0, edge_color=0x445566FFL)))), "edge_color alone does not invalidate layout")
+  debug_assert(base.lays_alike(span("tag", bg=0xEEEEEEFFL, ground=Some(ground(room=0.3, height=1.2, corner=0.2, breaks=GroundBreak::Slice)))), "breaks=Slice is paint-only")
+  debug_assert(base.lays_alike(span("tag", bg=0xEEEEEEFFL, ground=Some(ground(room=0.3, height=1.2, corner=0.2, breaks=GroundBreak::Clone)))), "breaks=Clone is paint-only")
+  debug_assert(!base.lays_alike(span("tag", bg=0xEEEEEEFFL, ground=Some(ground(room=0.3, height=1.2, corner=0.2, align=GroundAlign::LineBox)))), "align invalidates layout")
+  debug_assert(!base.lays_alike(span("tag", bg=0xEEEEEEFFL, ground=Some(ground(room=0.3, height=1.2, corner=0.2, wrap=true)))), "wrap invalidates layout")
+  debug_assert(span("•", ground=Some(leads)).leads(), "leads ground is a lead mark")
+  debug_assert(!span("•", ground=Some(ground(edge_w=1.0, edge_color=0xFF0000FFL))).leads(), "border-only ground is not a lead mark")
+}

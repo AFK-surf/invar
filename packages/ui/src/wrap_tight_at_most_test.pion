@@ -71,7 +71,7 @@ test "balanced, cut after their last line, ending in blanks or broken in a long 
 ///|
 test "words in pieces with a capsule kept whole are as wide as their widest line, and break where they did in it" {
   Tester::new(fn(_c : Ctx) { () }, w=600.0, h=600.0)
-  let ground = Some(text::Ground::{ room: 0.5, height: 1.6, corner: 0.8, after: 0.0 })
+  let ground = Some(text::ground(room=0.5, height=1.6, corner=0.8, after=0.0))
   let mark = text::InlineDrawing::{ width: 1.0, height: 0.9, baseline: 0.75, paths: [], words: [] }
   let runs = [
     text::plain("第一行中文内容比较长需要折行，"),
