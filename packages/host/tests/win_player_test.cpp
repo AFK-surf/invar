@@ -24,9 +24,12 @@
 #include <objbase.h>
 #include <dcomp.h>
 #include <d3d11.h>
+#include <mfapi.h>
+#include <mfmediaengine.h>
 #pragma comment(lib, "dcomp.lib")
 #include <wincodec.h>
 #include <wrl.h>
+#include <tlhelp32.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -34,6 +37,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <map>
 #include <string>
@@ -178,6 +182,13 @@ struct WinPlayerTestCall {
   WinPlayerTestCall(View *view, const char *what) : v(view), name(what), t0(GetTickCount64()) {}
   ~WinPlayerTestCall();
 };
+// While g_hold_ends is not signalled, no engine let go of gets to its Shutdown: one that would take for ever.
+static HANDLE g_hold_ends;
+static std::atomic<int> g_ended_loud{0};  // ends whose engine was not muted
+static void win_player_test_before_end(IMFMediaEngine *engine) {
+  g_ended_loud += !engine->GetMuted();
+  if (g_hold_ends) WaitForSingleObject(g_hold_ends, INFINITE);
+}
 #include "win_player.h"
 
 WinPlayerTestCall::~WinPlayerTestCall() {
@@ -4396,10 +4407,200 @@ static void check_variable_frames(WinMediaCache *cache, const std::vector<uint8_
   CHECK(!p.video_stalled(200) && !p.video_stalled(700) && !p.video_stalled(1349) && p.video_stalled(1350));
 }
 
-int main(void) {
+static View *open_view(int vid) {
+  View *v = new View;
+  v->vid = vid;
+  v->kind = 1;
+  CHECK(win_player_init(v, L"video/mp4"));
+  views[vid] = v;
+  win_player_placed(v, 64, 36);
+  win_player_set_visible(v, true);
+  v->player->cache->start_probe();
+  return v;
+}
+
+static void close_view(View *v) {
+  views.erase(v->vid);
+  v->closed = true;
+  win_player_close(v);
+  delete v;
+}
+
+static bool ends_over(int left = 0) {
+  ULONGLONG t0 = GetTickCount64();
+  while (win_player_ends > left && GetTickCount64() - t0 < 20000) {
+    pump_ui(NULL, NULL, 0, 0);
+    Sleep(2);
+  }
+  return win_player_ends == left;
+}
+
+static void process_cost(int *threads, DWORD *handles) {
+  *threads = 0;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  THREADENTRY32 e = {sizeof e};
+  for (BOOL more = Thread32First(snap, &e); more; more = Thread32Next(snap, &e))
+    *threads += e.th32OwnerProcessID == GetCurrentProcessId();
+  CloseHandle(snap);
+  GetProcessHandleCount(GetCurrentProcess(), handles);
+}
+
+// A closed player's engine that never gets to shut down holds nothing up: not the close, nor another player's pictures
+// drawn and presented on the UI thread, a lost device, or a player whose own engine is made again.
+static void check_close_held(const std::vector<uint8_t> &bytes) {
+  CHECK(ends_over());
+  View *other = open_view(70), *v = open_view(71);
+  auto shown = [](View *w) { return w->ready && w->player->presented && w->drawn; };
+  bool ok = await_player(v, bytes, "close held: shown", [&] { return shown(v); }) &&
+            await_player(other, bytes, "close held: the other shown", [&] { return shown(other); });
+  g_hold_ends = CreateEventW(NULL, TRUE, FALSE, NULL);
+  close_view(v);
+  CHECK(win_player_ends == 1);
+  if (ok) {
+    int drawn = other->probe.successes;
+    win_player_control(other, 1, 0);
+    await_player(other, bytes, "close held: the other plays on", [&] { return other->probe.successes >= drawn + 5; });
+    win_player_device_lost(other);
+    win_player_device_restored(other);
+    CHECK(shown(other));
+    int gen = other->player->gen;
+    win_player_start_engine(other);  // made again: its old engine is held too
+    CHECK(win_player_ends == 2 && other->player->gen != gen && !other->ready);
+    await_player(other, bytes, "close held: made again", [&] { return shown(other) && !other->player->seeking; });
+    v = open_view(71);  // the same view id: nothing of the closed one comes to it
+    await_player(v, bytes, "close held: opened again", [&] { return shown(v); });
+    CHECK(!v->ended && v->pos < 100);
+    close_view(v);
+  }
+  close_view(other);
+  CHECK(win_player_ends == (ok ? 4 : 2));
+  SetEvent(g_hold_ends);
+  CHECK(ends_over());
+  CloseHandle(g_hold_ends);
+  g_hold_ends = NULL;
+}
+
+// Twenty players opened and closed one right after another, at every stage of opening, leave no thread and no handle.
+// Media Foundation keeps threads of its own a while: the first twenty make them, and what comes after
+// counts.
+static void check_close_quickly(const std::vector<uint8_t> &bytes) {
+  int threads = 0, now_threads = 0;
+  DWORD handles = 0, now_handles = 0;
+  for (int batch = 0; batch < 3; ++batch) {
+    for (int i = 0; i < 20; ++i) {
+      View *v = open_view(72);
+      if (i % 4 == 1) pump_ui(v, &bytes, (double)bytes.size(), 0);  // its engine made and its source set
+      if (i % 4 >= 2) {
+        await_player(v, bytes, "close quickly: ready", [&] { return v->ready != 0; });
+        if (i % 4 == 3) win_player_control(v, 1, 0);
+      }
+      close_view(v);
+    }
+    CHECK(ends_over());
+    if (!batch) {
+      process_cost(&threads, &handles);
+      continue;
+    }
+    ULONGLONG t0 = GetTickCount64();
+    do {
+      pump_ui(NULL, NULL, 0, 0);
+      Sleep(20);
+      process_cost(&now_threads, &now_handles);
+    } while ((now_threads >= threads + 10 || now_handles >= handles + 20) && GetTickCount64() - t0 < 10000);
+    vlog("close quickly: batch %d, threads %d -> %d, handles %lu -> %lu", batch, threads, now_threads, handles,
+         now_handles);
+    CHECK(now_threads < threads + 10 && now_handles < handles + 20);
+  }
+}
+
+// A clip with sound closed as it opens: with no sound output its Shutdown waits seconds. The close does not, and the
+// process quits meanwhile, ended as the app ends itself or by returning from main (a host this is embedded in).
+static void check_close_opening(const std::vector<uint8_t> &bytes) {
+  View *v = open_view(73);
+  ULONGLONG t0 = GetTickCount64();
+  while (GetTickCount64() - t0 < 300) {
+    pump_ui(v, &bytes, (double)bytes.size(), 0);
+    Sleep(5);
+  }
+  int ready = v->ready;
+  t0 = GetTickCount64();
+  close_view(v);
+  ULONGLONG closed = GetTickCount64() - t0;
+  CHECK(ends_over());
+  vlog("close opening: ready %d, close %llu ms, shut down after %llu ms", ready, closed, GetTickCount64() - t0);
+  CHECK(closed < 500);
+}
+
+// A clip with sound closed, and its engine made again, as it plays: the old engine is muted before anyone shuts it down.
+static void check_close_playing(const std::vector<uint8_t> &bytes) {
+  ULONGLONG longest_close = 0, longest_end = 0;
+  for (int i = 0; i < 2; ++i) {
+    View *v = open_view(75);
+    bool ready = await_player(v, bytes, "close playing: ready", [&] { return v->ready != 0; });
+    if (ready) {
+      win_player_control(v, 1, 0);
+      await_player(v, bytes, "close playing: playing", [&] { return v->player->presented_pts >= 3000000; });
+      CHECK(SUCCEEDED(v->player->engine->SetMuted(FALSE)));  // with no sound output it is muted from the start
+    }
+    int loud = g_ended_loud;
+    ULONGLONG t0 = GetTickCount64();
+    if (i % 2) win_player_end_engine(v, v->player);
+    else close_view(v);
+    ULONGLONG closed = GetTickCount64() - t0;
+    CHECK(ends_over());
+    ULONGLONG over = GetTickCount64() - t0;
+    CHECK(g_ended_loud == loud);
+    if (i % 2) close_view(v);
+    longest_close = (std::max)(longest_close, closed);
+    longest_end = (std::max)(longest_end, over);
+  }
+  vlog("close playing: with sound, the close %llu ms at most, its engine shut down after %llu ms at most",
+       longest_close, longest_end);
+  CHECK(longest_close < 500);
+}
+
+static int quit_closing(bool terminate) {
+  std::vector<uint8_t> bytes;
+  if (!load_file("packages/host/tests/fixtures/playcheck-audio.mp4", bytes) || !start_warp()) return 3;
+  View *v = open_view(74);
+  ULONGLONG t0 = GetTickCount64();
+  while (GetTickCount64() - t0 < 300) {
+    pump_ui(v, &bytes, (double)bytes.size(), 0);
+    Sleep(5);
+  }
+  bool made = v->player->engine != NULL;
+  close_view(v);
+  vlog("quit closing: engine made %d, still shutting down %d", made, (int)win_player_ends);
+  if (terminate) TerminateProcess(GetCurrentProcess(), made ? 7 : 4);
+  return made ? 7 : 4;
+}
+
+static void check_quit_closing() {
+  for (const wchar_t *how : {L"--quit-closing=terminate", L"--quit-closing=return"}) {
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    std::wstring line = std::wstring(L"\"") + exe + L"\" " + how;
+    STARTUPINFOW si = {sizeof si};
+    PROCESS_INFORMATION pi = {};
+    ULONGLONG t0 = GetTickCount64();
+    CHECK(CreateProcessW(NULL, &line[0], NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi));
+    if (!pi.hProcess) continue;
+    DWORD code = 0;
+    bool over = WaitForSingleObject(pi.hProcess, 20000) == WAIT_OBJECT_0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    if (!over) TerminateProcess(pi.hProcess, 1);
+    vlog("quit closing: %ls over %d after %llu ms, code %lu", how, (int)over, GetTickCount64() - t0, code);
+    CHECK(over && code == 7);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+}
+
+int main(int argc, char **argv) {
   InitializeCriticalSection(&g_call_mu);
   HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CHECK(SUCCEEDED(co));
+  if (argc > 1 && !strncmp(argv[1], "--quit-closing=", 15)) return quit_closing(!strcmp(argv[1] + 15, "terminate"));
   UiHangWatch hang_watch;
   hang_watch.start();
 
@@ -4708,11 +4909,21 @@ int main(void) {
     check_stream_windows();
     if (!bframes_mp4.empty()) check_two_track_parse(bframes_mp4);
     if (!bframes_mp4.empty() && g_dc) check_throttled_playback(bframes_mp4);
+    std::vector<uint8_t> audio_mp4;
+    CHECK(load_file("packages/host/tests/fixtures/playcheck-audio.mp4", audio_mp4));
+    if (!bframes_mp4.empty() && g_dc) {
+      check_close_held(bframes_mp4);
+      check_close_quickly(bframes_mp4);
+      check_close_opening(audio_mp4);
+      check_close_playing(audio_mp4);
+      check_quit_closing();
+    }
   }
   pump_ui(NULL, NULL, 0, 0);
   g_dc.Reset();
   g_ctx.Reset();
   g_dev.Reset();
+  CHECK(ends_over());
   if (win_player_mf_started) MFShutdown();
   if (SUCCEEDED(co)) CoUninitialize();
   DeleteCriticalSection(&g_call_mu);
