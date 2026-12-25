@@ -2150,6 +2150,7 @@ static void gpu_schedule_retry_for(MBRenderWin *win, uint64_t delay_ms, uint64_t
   if (wid < 0 || wid >= MB_WINS) return;
   uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
   uint64_t target_us = now_us + delay_ms * 1000ULL;
+  fprintf(stderr, "T ask wid=%d delay=%llu t=%.3f\n", (int)wid, delay_ms, now_us / 1e3);
   if (backoff_us > 0 && backoff_us + 1000ULL > target_us) target_us = backoff_us + 1000ULL;
   os_unfair_lock_lock(&gpu_retry_mu);
   if (atomic_load(&win_forget_epoch[wid]) != fep ||
@@ -2284,6 +2285,7 @@ static void glass_free_out_of_memory(const MBRenderWin *failed) {
 // on subsequent partial redraws, optionally frees transient caches on OOM, returns the held `inflight` permit when
 // `release_permit` is set, and schedules a host redraw so even an idle app recovers automatically.
 static int drop_frame(MBRenderWin *w, int release_permit, int oom, int why) {
+  fprintf(stderr, "T drop wid=%d oom=%d why=%d\n", (int)(w - render_wins), oom, why);
   if (oom) {
     glass_free_out_of_memory(w);
     glass_idle_frames = 0;
@@ -2622,6 +2624,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     }
     if (drawable && !direct && w->cv) copy_to_drawable(pcb, w->cv, drawable.texture);
   }
+  if (frame_degraded || !drawable) fprintf(stderr, "T wid=%d degraded=%d drawable=%d wait=%.1f\n", (int)(w - render_wins), frame_degraded, drawable != nil, (p3 - p2) * 1e3);
   if (frame_degraded) {
     w->cv_ok = 0;
     slots_invalidate();
@@ -2668,6 +2671,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
                       atomic_load_explicit(&win_forget_epoch[cb_wid], memory_order_relaxed) == cb_fep);
     int cb_failed = done.status != MTLCommandBufferStatusCompleted ||
                     (ccb && ccb.status != MTLCommandBufferStatusCompleted);
+    if (cb_failed) fprintf(stderr, "T REAL wid=%d pcb=%d ccb=%d err=%s / %s\n", cb_wid, (int)done.status, ccb ? (int)ccb.status : -1, done.error.description.UTF8String, ccb.error.description.UTF8String);
+    if (cb_failed && ccb && ccb.status < MTLCommandBufferStatusCompleted) {
+      double t = CACurrentMediaTime();
+      while (ccb.status < MTLCommandBufferStatusCompleted && CACurrentMediaTime() - t < 0.2) usleep(20);
+      fprintf(stderr, "T LAG wid=%d ccb=%d after %.3f ms\n", cb_wid, (int)ccb.status, (CACurrentMediaTime() - t) * 1e3);
+    }
 #ifdef MB_RENDER_TEST_HOOKS
     if (!cb_failed && atomic_load(&mb_test_cb_fail) > 0) cb_failed = atomic_fetch_sub(&mb_test_cb_fail, 1) > 0;
 #endif

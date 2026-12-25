@@ -153,6 +153,7 @@ static void test_failed_window_alone(void) {
       else present(wid, &s);
       pump_until(5, ^BOOL { return asked[wid] > 0 || asked_all > 0; });
       pump(0.1);
+      fprintf(stderr, "T case k=%d wid=%d asked %d other %d all %d\n", k, wid, asked[wid], asked[1 - wid], asked_all);
       if (asked_all || asked[1 - wid])
         fprintf(stderr, "%s in window %d: every window asked %d times, the other alone %d\n", what[k], wid, asked_all,
                 asked[1 - wid]);
@@ -345,7 +346,9 @@ int main(void) {
     mb_render_init(layers[0]);
     inflight_wait_frame_ms = inflight_wait_tx_ms = inflight_wait_drain_ms = inflight_wait_atlas_ms = 10000;
     mb_render_set_retry_hook(ask_window);
-    test_failed_window_alone();
+    int loops = getenv("LOOPS") ? atoi(getenv("LOOPS")) : 1;
+    for (int i = 0; i < loops; i++) test_failed_window_alone();
+    if (loops > 1) return failed != 0;
     test_easing_glass_ends();
     test_failed_blur_not_shared();
     test_atlas_started_over();
