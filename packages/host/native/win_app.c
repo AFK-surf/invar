@@ -3413,7 +3413,9 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_GETOBJECT: {
       intptr_t r;
-      if ((h == hwnd || embed_mode) && !(ws && ws->is_overlay) && mb_a11y_object(h, wp, lp, &r)) return (LRESULT)r;
+      if (mb_win_allow_uia_getobject(win_active, ws != NULL, ws ? ws->is_overlay : 0, ws ? ws->closing : 0) &&
+          mb_a11y_object(h, wp, lp, &r))
+        return (LRESULT)r;
       break;
     }
     case WM_POINTERDOWN:
@@ -3553,6 +3555,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSEWHEEL: wheel(wp, lp, 0); return 0;
     case WM_MOUSEHWHEEL: wheel(wp, lp, 1); return 0;
+    case WM_SYSCOMMAND:
+      if (!(GetWindowLongPtrW(h, GWL_STYLE) & WS_CHILD) &&
+          mb_win_suppress_bare_keymenu(wp, lp, GetMenu(h) != NULL))
+        return 0;
+      break;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
       if (win_dispatch_vk_down(h, wp, lp, msg == WM_SYSKEYDOWN)) return 0;

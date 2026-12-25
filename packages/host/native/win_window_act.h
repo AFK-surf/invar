@@ -125,4 +125,18 @@ static inline int mb_win_size_sync_draws(const MbWinSizeSync *s) {
   return s->trimmed || s->pw != s->drawn_pw || s->ph != s->drawn_ph;
 }
 
+// (1 when WM_GETOBJECT should be answered by UIA for this window slot: any live,
+// non-overlay, non-closing window slot, including non-embedded secondary windows.)
+static inline int mb_win_allow_uia_getobject(int win_active, int has_ws, int is_overlay, int closing) {
+  return win_active >= 0 && has_ws && !is_overlay && !closing;
+}
+
+// (1 when WM_SYSCOMMAND is a bare Alt/F10 menu-bar activation with no menu attached:
+// suppressing it prevents DefWindowProcW from entering a modal menu loop / WM_ENTERMENULOOP
+// and stealing focus while leaving Alt+Space (lp == ' '), Alt+F4 (SC_CLOSE), and windows
+// with a real HMENU untouched.)
+static inline int mb_win_suppress_bare_keymenu(WPARAM sc, LPARAM lp, int has_menu) {
+  return (sc & 0xFFF0) == SC_KEYMENU && lp == 0 && !has_menu;
+}
+
 #endif

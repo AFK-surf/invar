@@ -165,7 +165,7 @@ static bool pull_window_active(const A11ySlot &slot, uint64_t now_ms) {
   return slot.has_query_ms && now_ms >= slot.last_query_ms && (now_ms - slot.last_query_ms) < kA11yPullIdleMs;
 }
 
-static void touch_a11y_query(A11ySlot &slot) {
+static void touch_a11y_query(int wid, A11ySlot &slot) {
   uint64_t now_ms = MB_A11Y_NOW_MS();
   bool was_pull_active = pull_window_active(slot, now_ms);
   // Wake when the app last observed a11y_on()==0 (including when a listener
@@ -178,6 +178,7 @@ static void touch_a11y_query(A11ySlot &slot) {
   slot.last_query_ms = now_ms;
   if (needs_wake) {
     slot.wake_pending = true;
+    mb_host_request_frame_win(wid);
     mb_app_wake();
   }
 }
@@ -186,7 +187,7 @@ static void note_a11y_query(int wid) {
   if (wid < 0 || wid >= MB_WINS) return;
   A11ySlot &slot = g_a11y[wid];
   if (!slot.asked || slot.forgetting) return;
-  touch_a11y_query(slot);
+  touch_a11y_query(wid, slot);
 }
 
 A11ySlot &slot_of(int wid) {
@@ -1592,7 +1593,7 @@ int mb_a11y_object(void *hwnd, uintptr_t wp, intptr_t lp, intptr_t *r) {
   slot.win = (HWND)hwnd;
   if (!slot.root) slot.root = new Root(wid, slot.generation);
   slot.asked = true;
-  touch_a11y_query(slot);
+  touch_a11y_query(wid, slot);
   *r = (intptr_t)MB_A11Y_RETURN_RAW_PROVIDER(slot.win, (WPARAM)wp, (LPARAM)lp, slot.root);
   return 1;
 }
