@@ -630,6 +630,7 @@ extern "C" fn mb_web_gpu_ms() -> Double = "mb_web_gpu_ms"
 extern "C" fn mb_web_mem_bytes() -> Double = "mb_web_mem_bytes"
 extern "C" fn mb_web_frames_dropped() -> Int = "mb_web_frames_dropped"
 extern "C" fn mb_web_cpu_ms() -> Double = "mb_web_cpu_ms"
+extern "C" fn mb_web_gpu_waits(out : Ptr) -> Int = "mb_web_gpu_waits"
 extern "C" fn mb_web_perf_state() -> Int = "mb_web_perf_state"
 extern "C" fn mb_web_set_perf(on : Int) -> Unit = "mb_web_set_perf"
 extern "C" fn mb_web_perf_line(line : Ptr, line_len : Int64) -> Unit = "mb_web_perf_line"
@@ -1289,6 +1290,9 @@ pub fn web_host() -> hostapi::Host {
   h.frames_dropped = fn() -> Int { unsafe { mb_web_frames_dropped() } }
   h.cpu_ms = fn() -> Double { unsafe { mb_web_cpu_ms() } }
   h.thread_cpu_ms = fn() -> Double { unsafe { mb_web_cpu_ms() } }
+  h.gpu_waits = fn(out : FixedArray[Double]) -> Bool {
+    out.length() >= 5 && unsafe { mb_web_gpu_waits(array_data_ptr(out)) } != 0
+  }
   h.perf_state = fn() -> Int { unsafe { mb_web_perf_state() } }
   h.set_perf = fn(on : Bool) -> Unit { unsafe { mb_web_set_perf(if on { 1 } else { 0 }) } }
   h.perf_line = fn(line : String) -> Unit {

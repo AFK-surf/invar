@@ -3751,6 +3751,81 @@ test "p4 journal: the worst frame's runqueue wait, read as the frame began and a
 }
 
 ///|
+test "p4 journal: the worst frame keeps what it waited for the GPU process where the host says it, and nothing where not" {
+  let summaries : Array[HangSummary] = []
+  let words = signals::signal("one")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(fn() { words.get() }) |> ignore }) |> ignore
+  })
+  t.draw()
+  let h = hostapi::host()
+  let keys = ["worst_gpu_backend", "worst_gpu_sync_calls", "worst_gpu_sync_ms", "worst_gpu_compiling"]
+  // a host that says nothing (every native one): no keys
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  words.set("two")
+  t.frame()
+  journal_said_shown(work_now())
+  p4_assert(summaries[0].worst_frame_gpu() == None, "unsaid: none")
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      for k in keys {
+        p4_assert(o.get(k) == None, "unsaid: no \{k}")
+      }
+    }
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  // a page's: 3 calls and 250.5 ms over the frame, two compiling as it began and one more started in it
+  let reads = signals::ref_new(0)
+  h.gpu_waits = fn(out) {
+    reads.v = reads.v + 1
+    let say = if reads.v % 2 == 1 { [1.0, 40.0, 100.0, 2.0, 9.0] } else { [1.0, 43.0, 350.5, 0.0, 10.0] }
+    for i in 0..<5 {
+      out[i] = say[i]
+    }
+    true
+  }
+  words.set("three")
+  t.frame()
+  p4_assert(reads.v == 2, "read as the frame began and as its own work ended, got \{reads.v} reads")
+  journal_said_shown(work_now())
+  p4_assert(summaries[1].worst_frame_gpu() == Some(WorstFrameGpu::{ backend: "webgl2", sync_calls: 3, sync_ms: 250.5, compiling: 3 }), "what it waited for")
+  match summaries[1].json() {
+    codec::Json::Object(o) => {
+      p4_assert(o.get("worst_gpu_backend") == Some(codec::Json::string("webgl2")), "json backend")
+      p4_assert(o.get("worst_gpu_sync_calls") == Some(codec::Json::number(3.0)), "json calls")
+      p4_assert(o.get("worst_gpu_sync_ms") == Some(codec::Json::number(250.5)), "json ms")
+      p4_assert(o.get("worst_gpu_compiling") == Some(codec::Json::number(3.0)), "json compiling")
+    }
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  p4_assert(journal_worst_gpu.v == None, "summary rolled: none again")
+  // a frame lighter than the worst: not asked as its work ends, the worst's kept
+  reads.v = 0
+  let kept = WorstFrameGpu::{ backend: "webgpu", sync_calls: 0, sync_ms: 0.0, compiling: 1 }
+  journal_worst_frame.v = Some(WorstFrame::{ total_ms: 59000.0, tree_ms: 0.0, msgs_ms: 0.0, paint_ms: 0.0 })
+  journal_worst_gpu.v = Some(kept)
+  words.set("four")
+  t.frame()
+  p4_assert(reads.v == 1, "a lighter frame is asked as it begins only, got \{reads.v} reads")
+  p4_assert(journal_worst_gpu.v == Some(kept), "the worst's kept")
+  journal_reset()
+  p4_assert(journal_worst_gpu.v == None, "journal_reset: none")
+  // said as it began, not as it ended: none, never made of a stale read
+  reads.v = 0
+  h.gpu_waits = fn(_) {
+    reads.v = reads.v + 1
+    reads.v == 1
+  }
+  words.set("five")
+  t.frame()
+  p4_assert(reads.v == 2 && journal_worst_gpu.v == None, "unsaid at the end: none")
+  h.gpu_waits = fn(_) { false }
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
 test "p4 journal: the worst frame's runqueue wait is the foreground worst's, a hidden frame's never, cleared as it rolls" {
   let summaries : Array[HangSummary] = []
   let t = Tester::tree(fn(root : view::View) {

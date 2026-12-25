@@ -5528,10 +5528,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   function isPendReady(pend) {
     if (!pend || pend.done) return true;
-    if (hasParallelExt()) {
-      return !!gl.getProgramParameter(pend.p, extParallel.COMPLETION_STATUS_KHR);
-    }
-    return fenceReady(pend.fence);
+    // (kept: one compiled and never drawn with is not one compiling, H.gpuWaits)
+    pend.ready = hasParallelExt() ? !!gl.getProgramParameter(pend.p, extParallel.COMPLETION_STATUS_KHR) : fenceReady(pend.fence);
+    return pend.ready;
   }
 
   // Adopt all ready pending programs for the upcoming frame BEFORE the first draw/blit call,
@@ -6215,6 +6214,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (!gl) {
       throw new Error('WebGL2 is required to run this application.');
     }
+    watchGl(gl);
     resetPendingState();
     extParallel = gl.getExtension('KHR_parallel_shader_compile');
     prewarmPlan = { items: PREWARM_PLAN, cursor: 0, checked: false, wheelUntil: 0 };
@@ -7402,6 +7402,85 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let y = 0; y < h; y++) out.set(px.subarray((h - 1 - y) * row, (h - y) * row), y * row);
     return { w, h, px: out };
   }
+  // What the drawing has waited for the GPU process (H.gpuWaits), so the journal can say of its worst frame whether it
+  // was held by it. Each of WebGL2's calls that gives an answer waits in Chrome until the GPU process has done all it
+  // was handed before (what the browser answers by itself takes next to nothing, and adds as much): counted and timed on
+  // the context itself, wherever it is made. Not the two polls made so as not to wait: a program's
+  // COMPLETION_STATUS_KHR and a fence's SYNC_STATUS.
+  const GL_ANSWERS = ['getError', 'checkFramebufferStatus', 'getProgramParameter', 'getShaderParameter',
+    'getProgramInfoLog', 'getShaderInfoLog', 'getUniformLocation', 'getAttribLocation', 'getActiveUniform',
+    'getUniformBlockIndex', 'getParameter', 'getExtension', 'readPixels', 'getBufferSubData', 'clientWaitSync', 'finish'];
+  const waits = { calls: 0, ms: 0, open: 0, started: 0 };
+  const waitsTold = new Float64Array(5);
+  const waitsWatched = new WeakSet();
+  function watchCall(o, name, wrap) {
+    const f = o[name];
+    if (typeof f !== 'function') return;
+    try { o[name] = wrap(f); } catch (e) { /* its call left as it is: not counted */ }
+  }
+  const timedCall = (f) => function (...a) {
+    const t = performance.now();
+    try { return f.apply(this, a); } finally {
+      waits.calls++;
+      waits.ms += performance.now() - t;
+    }
+  };
+  function watchGl(g) {
+    if (waitsWatched.has(g)) return;
+    waitsWatched.add(g);
+    for (const name of GL_ANSWERS) {
+      watchCall(g, name, (f) => {
+        const timed = timedCall(f);
+        if (name === 'getProgramParameter') return function (p, k) { return k === 0x91B1 ? f.call(this, p, k) : timed.call(this, p, k); };
+        // (into a pixel buffer: read later, not waited for)
+        if (name === 'readPixels') return function (...a) { return (typeof a[6] === 'number' ? f : timed).apply(this, a); };
+        return timed;
+      });
+    }
+    watchCall(g, 'linkProgram', (f) => function (p) { waits.started++; return f.call(this, p); });
+  }
+  // WebGPU answers nothing as it is asked: only a pipeline made on the spot is counted and timed.
+  function watchDevice(d) {
+    if (!d || waitsWatched.has(d)) return;
+    waitsWatched.add(d);
+    watchCall(d, 'createRenderPipeline', (f) => {
+      const timed = timedCall(f);
+      return function (desc) { waits.started++; return timed.call(this, desc); };
+    });
+    for (const name of ['createRenderPipelineAsync', 'createComputePipelineAsync']) {
+      watchCall(d, name, (f) => function (desc) {
+        const made = f.call(this, desc);
+        waits.started++;
+        waits.open++;
+        const over = () => { waits.open--; };
+        Promise.resolve(made).then(over, over);
+        return made;
+      });
+    }
+  }
+  // (asked whether it is compiled, not waited for, until it is: the two setupGL starts are asked by nothing else)
+  const linking = (p) => {
+    if (!p || p.done || p.prepared || p.ready) return 0;
+    try { return isPendReady(p) ? 0 : 1; } catch (e) { return 0; }
+  };
+  // hostapi's gpu_waits: what draws (1 WebGL2, 2 WebGPU), the calls waited for and their ms so far, the shaders being
+  // compiled now and those started so far; null before either draws.
+  H.gpuWaits = () => {
+    const kind = activeBackendKind === 'webgl2' ? 1 : activeBackendKind === 'webgpu' ? 2 : 0;
+    if (!kind) return null;
+    let open = waits.open;
+    if (kind === 1) {
+      open = linking(pendingFlat) + linking(pendingRect) + linking(pendingAd) + linking(pendingAdPeak) + linking(veil && veil.pending);
+      for (let i = 0; i < pendingProgs.length; i++) open += linking(pendingProgs[i]);
+      for (let i = 0; i < pendingPostProgs.length; i++) open += linking(pendingPostProgs[i]);
+    }
+    waitsTold[0] = kind;
+    waitsTold[1] = waits.calls;
+    waitsTold[2] = waits.ms;
+    waitsTold[3] = open;
+    waitsTold[4] = waits.started;
+    return waitsTold;
+  };
   // What draws each window's context, by its own words: asked once, as the context is made (setupGL).
   const glNames = new WeakMap();
   function askRendererName() {
@@ -22579,6 +22658,7 @@ void main() {
             return;
           }
           token.device = device;
+          watchDevice(device);
           if (device.limits && !wgpuCheckLimits(device.limits)) {
             token.settle({ ok: false, reason: 'wgpu-device-limits-insufficient' });
             return;

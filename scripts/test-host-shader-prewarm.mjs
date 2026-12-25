@@ -764,6 +764,44 @@ test('non-blocking async shader compile defers Frame 1 via COMPLETION_STATUS_KHR
   assert.equal(bSlow.H.isShaderWaiting(), false, '20s stall safety deadline forces draw instead of hanging forever');
 });
 
+test('gpuWaits counts and times the calls that wait for the GPU process, not the polls that do not, and what is compiling', () => {
+  let complete = false;
+  const nowRef = { now: 100 };
+  // (each link's status taken 30 ms late: what the GPU process was behind)
+  const b = makeBrowser({ parallel: true, completionStatus: () => complete, failLink: () => { nowRef.now += 15; return false; }, nowRef });
+  const said = () => Array.from(b.H.gpuWaits());
+  const made = said();
+  assert.equal(made[0], 1, 'WebGL2');
+  assert.equal(made[3], 2, 'rect and flat compiling');
+  assert.equal(made[4], 2, 'rect and flat started');
+  b.H.present(frameOf(makeInst(1)), 1, 1, 1, 1);
+  const asked = said();
+  assert.deepEqual(b.gl.oneKinds(), [1]);
+  assert.equal(asked[4], 3, 'the frame started one');
+  assert.equal(asked[3], 3, 'none of them compiled yet');
+  const links = () => b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x8b82).length;
+  const polls = () => b.gl.ops.filter((op) => op[0] === 'getProgramParameter' && op[2] === 0x91b1).length;
+  const polled = polls();
+  nowRef.now = 116;
+  b.runNextRaf();
+  assert.ok(polls() > polled, 'polled');
+  assert.deepEqual(said().slice(1, 3), asked.slice(1, 3), 'a poll is no wait');
+  complete = true;
+  b.runNextRaf();
+  const drawn = said();
+  assert.ok(links() >= 1);
+  assert.ok(drawn[1] - asked[1] >= links(), `each link status counted, got ${drawn[1] - asked[1]} for ${links()}`);
+  assert.equal(drawn[2] - asked[2], links() * 30, 'and its time');
+  assert.equal(drawn[3], 0, 'none compiling: those not drawn with are compiled too');
+  // what it counts is counted wherever it is called, and what it answers is unchanged
+  const before = said();
+  assert.equal(b.gl.gl.getError(), 0);
+  assert.equal(b.gl.gl.checkFramebufferStatus(1), 0x8cd5);
+  b.gl.gl.readPixels(0, 0, 1, 1, 0, 0, new Uint8Array(4));
+  b.gl.gl.readPixels(0, 0, 1, 1, 0, 0, 0);
+  assert.equal(said()[1] - before[1], 3, 'a read into a pixel buffer is no wait');
+});
+
 function softwareBrowser(options = {}) {
   const b = makeBrowser({ parallel: false, fenceSync: true, ...options });
   b.H.renderInfo = () => 'ANGLE (Google, Vulkan SwiftShader Device (Subzero))';

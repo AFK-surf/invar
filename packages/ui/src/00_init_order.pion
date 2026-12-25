@@ -1736,6 +1736,10 @@ let journal_worst_run_delay_ms : signals::Ref[Double] = signals::ref_new(-1.0)
 // (hostapi::thread_rusage slot 3 `ru_minflt` rise over its own work; -1: not said), put back with journal_worst_stages
 let journal_worst_minor_faults : signals::Ref[Int] = signals::ref_new(-1)
 
+// invar-process-global: process-wide performance/telemetry/journal state: what the worst frame waited for the GPU
+// process (hostapi::gpu_waits over its own work; none where the host does not say), put back with journal_worst_stages
+let journal_worst_gpu : signals::Ref[Option[WorstFrameGpu]] = signals::ref_new(Option::None)
+
 // a window's (window_kept.pion, beside journal_tree_work): blocks made (its view_paint_work.made) as its last frame
 // was kept
 let journal_blocks_made : signals::Ref[Int] = signals::ref_new(0)
@@ -2441,6 +2445,12 @@ let frame_rusage_began : FixedArray[Double] = FixedArray::make(4, 0.0)
 
 // invar-process-global: process-wide shared runtime state
 let frame_rusage_ended : FixedArray[Double] = FixedArray::make(4, 0.0)
+
+// invar-process-global: process-wide shared runtime state
+let frame_gpu_waits_began : FixedArray[Double] = FixedArray::make(5, 0.0)
+
+// invar-process-global: process-wide shared runtime state
+let frame_gpu_waits_ended : FixedArray[Double] = FixedArray::make(5, 0.0)
 
 // invar-process-global: process-wide performance/telemetry/journal state
 let perf_touch_at : signals::Ref[Double] = signals::ref_new(-1.0)
