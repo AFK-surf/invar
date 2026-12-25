@@ -150,8 +150,9 @@ static void vlog(NSString *fmt, ...) {
 @property(nonatomic) int32_t mediaAskSeq;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, void (^)(BOOL)> *mediaAsks;
 // a page's and a site's: when a person's own input last reached it (CACurrentMediaTime, ms: a real mouse button or key
-// pressed down on it on macOS, mb_views_note_input; a finger touching down on it on iOS, MBInputNote), never a page
-// script's; told with each `said` as its age (`input_age_ms`, -1 where none came yet)
+// pressed down on it on macOS, mb_views_note_input; a finger touching down on it on iOS, MBInputNote; VoiceOver's press
+// on a page that needs one to sound, MBPagePress), never a page script's; told with each `said` as its age
+// (`input_age_ms`, -1 where none came yet)
 @property(nonatomic) double lastInputMs;
 @property(nonatomic) BOOL hasInput;
 // a page's and a site's: the scripts the app sent (view_tell 1), waiting for the page there (loaded, or said something

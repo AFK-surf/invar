@@ -2495,7 +2495,7 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
             balance: false,
             max_lines: 0,
             tabular: None,
-            diagonal_fractions: false,
+            diagonal_fractions: false, pretty: false,
           }
           // Single-line reference box (wide) vs tight box (`prefix_w - 3.0pt`, 2 lines with trim vs 3 lines without).
           let _ = col.box(fn(wide : view::View) -> Unit {

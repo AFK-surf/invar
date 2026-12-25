@@ -378,7 +378,6 @@ test "viewport cull: glyphs wholly past a clip across left out, each one shown a
     line: 0.0,
     trim: false,
     wrap: true,
-    balance: false,
     link_color: 0x0A84FFFFL,
     pressed_bg: 0L,
     code_color: 0L,
@@ -393,6 +392,8 @@ test "viewport cull: glyphs wholly past a clip across left out, each one shown a
     cjk_override: Option::None,
     code_cjk_override: Option::None,
     rtl: false,
+    balance: false,
+    pretty: false,
   }
   let lay = layout_rich(r, 1000.0)
   for each in [false, true] {

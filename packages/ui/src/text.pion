@@ -6354,27 +6354,6 @@ fn break_text_lines(
 }
 
 ///|
-/// How narrow shaped words may be laid out with none of them cut: the widest of what lies between two places their lines
-/// may break (UAX #14, as break_text_lines breaks them), the blanks a piece ends in left out, and the room a line's end
-/// leaves out of its last cluster (Shaped's trail): a browser's min-content (words in pieces: rich_least_w).
-fn words_least_w(s : Shaped, text : String) -> Double {
-  let brk = s.breaks(text)
-  let mut widest = 0.0
-  let mut x = 0.0
-  for i in 0..<s.count() {
-    if brk[i] != 0 {
-      x = 0.0
-    }
-    x = x + s.adv[i]
-    let c = s.cu_at(i)
-    if c != 32 && !is_nl(c) {
-      widest = dmax(widest, x - s.trail_at(i))
-    }
-  }
-  widest
-}
-
-///|
 /// Both measurement and balancing use the same break decisions. A width probe only counts lines.
 /// A cluster fits on its line where it would without the room a line's end leaves out of it (Shaped's trail: CSS Text
 /// 4's allow-end); a wrapped line starting with an opening mark leaves out its empty first half (space-first); a line
@@ -6653,26 +6632,26 @@ val struct WordsMeasured {
 /// bit for bit, and their glyphs handed ahead as it hands them (laid_ahead_layout): where no layout of them is kept and
 /// they stand on one line from its start, left to right (x_one_line), with no layout made or kept (none in TextCache's
 /// lay0 columns: a list's rows measured and never drawn make none); else read off the one layout_words lays out.
-fn words_measured(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, spacing~ : Double, style~ : Int, max_lines~ : Int = 0, capped~ : Bool = false) -> WordsMeasured {
+fn words_measured(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, pretty~ : Bool = false, line~ : Double, spacing~ : Double, style~ : Int, max_lines~ : Int = 0, capped~ : Bool = false) -> WordsMeasured {
   // Do not let the phase-less fallback queue the hidden suffix either.
   let prev = text_cache.defer_glyphs
   text_cache.defer_glyphs = prev || (!wrap && w >= 0.0 && w < 1.0e8)
   let s = shape(text, size, weight, style=style, spacing=spacing, probe_width=if capped && !wrap { w } else { -1.0 })
   text_cache.defer_glyphs = prev
-  let m = measured_shape(s, s.text, size, weight, w, wrap, balance, line, spacing, style, max_lines)
+  let m = measured_shape(s, s.text, size, weight, w, wrap, balance, pretty, line, spacing, style, max_lines)
   if capped && s.text.length() < text.length() {
     if m.w > w {
       flex::note_measure_width_capped()
     } else {
       // The estimate alone cannot establish overflow on a condensed face.
-      return words_measured(text, size, weight, w, wrap, balance=balance, line=line, spacing=spacing, style=style, max_lines=max_lines)
+      return words_measured(text, size, weight, w, wrap, balance=balance, pretty=pretty, line=line, spacing=spacing, style=style, max_lines=max_lines)
     }
   }
   m
 }
 
 ///|
-fn measured_shape(s : Shaped, text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance : Bool, line : Double, spacing : Double, style : Int, max_lines : Int) -> WordsMeasured {
+fn measured_shape(s : Shaped, text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance : Bool, pretty : Bool, line : Double, spacing : Double, style : Int, max_lines : Int) -> WordsMeasured {
   // (none of its advances below 0: a layout kept in one width serves a narrower one only where its words would fit it,
   // layout_text's, as they do here)
   if s.lay0_id() < 0 && s.one_line_w() >= 0.0 {
@@ -6706,12 +6685,26 @@ fn measured_shape(s : Shaped, text : String, size : Double, weight : Int, w : Do
   } else {
     layout_text_made(s, text, size, weight, w, wrap, 0.0, line, false, style, Option::None, empty_words_set)
   }
-  let tl = if wrap && (max_lines > 0 || balance) {
-    layout_words_cut(tl, text, size, weight, w, wrap, balance, line, false, spacing, style, max_lines, false)
+  let tl = if wrap && (max_lines > 0 || balance || pretty) {
+    layout_words_cut(tl, text, size, weight, w, wrap, balance, pretty, line, false, spacing, style, max_lines, false)
   } else {
     tl
   }
   WordsMeasured::{ w: tl.w, h: tl.h, ascent: tl.ascent, line_h: tl.line_h, lines: tl.line_count() }
+}
+
+///|
+/// The clusters [start, end) of `s`, a line of it read as `b` says, put in their visual order from `x0` (bidi_line).
+fn bidi_text_line(s : Shaped, b : text::Bidi, starts : Array[Int], lens : Array[Int], xs : Array[Double], lv : Array[Int], start : Int, end : Int, x0 : Double) -> Unit {
+  let mut e = end
+  while e > start && (s.cu_at(e - 1) == 32 || is_nl(s.cu_at(e - 1))) {
+    e = e - 1
+  }
+  bidi_line(b, starts, lens, s.adv, xs, lv, start, e, x0)
+  // the spaces it ends in stay after it, read left to right
+  for c in e..<end {
+    lv[c] = 0
+  }
 }
 
 ///|
@@ -6784,16 +6777,7 @@ fn layout_text_made(
       let starts = s.starts_all()
       let lens = s.lens_all()
       for l in 0..<lines {
-        let a = line_start[l]
-        let mut e = line_end[l]
-        while e > a && (s.cu_at(e - 1) == 32 || is_nl(s.cu_at(e - 1))) {
-          e = e - 1
-        }
-        bidi_line(b, starts, lens, s.adv, xs, lv, a, e, if l == 0 { indent } else { 0.0 })
-        // the spaces it ends in stay after it, read left to right
-        for c in e..<line_end[l] {
-          lv[c] = 0
-        }
+        bidi_text_line(s, b, starts, lens, xs, lv, line_start[l], line_end[l], if l == 0 { indent } else { 0.0 })
       }
       lv
     }

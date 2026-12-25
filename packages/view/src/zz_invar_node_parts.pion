@@ -1427,7 +1427,7 @@ let look_shared_bits : Int64 = (look_owned | look_words_inset).lnot()
 /// the very same one; one made by hand is read field by field).
 fn words_look_eq(a : WordsLook, b : WordsLook) -> Bool {
   physical_equal(a, b) ||
-  words_look_same(a, b.size, b.weight, b.line, b.wrap, b.tracking, b.balance, b.max_lines, b.tabular, b.diagonal_fractions)
+  words_look_same(a, b.size, b.weight, b.line, b.wrap, b.tracking, b.balance, b.max_lines, b.tabular, b.diagonal_fractions, b.pretty)
 }
 
 ///|

@@ -366,7 +366,7 @@ let pointer_passes_most : Int = 256
 
 pub let letters_own : Spacing = Spacing::Ems(0.0)
 
-pub let words_plain : WordsLook = WordsLook::{ size: 15.0, weight: 400, line: 22.0, wrap: true, tracking: letters_own, balance: false, max_lines: 0, tabular: None, diagonal_fractions: false }
+pub let words_plain : WordsLook = WordsLook::{ size: 15.0, weight: 400, line: 22.0, wrap: true, tracking: letters_own, balance: false, max_lines: 0, tabular: None, diagonal_fractions: false, pretty: false }
 
 // Bounded 2-way set-associative intern table for WordsLook (words.pion: words_look_intern): 128 sets of 2 ways, 256
 // fixed slots, never grows.

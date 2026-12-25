@@ -176,7 +176,7 @@ pub fn code_field_node(parent : view::View, input : Field, typed : (String) -> U
                 .words_runs(view::Live::By(fn() { [text::span(utf16::scalars(shown())[i].to_string(), mono=mono)] }))
                 .words_look(
                   view::Live::By(fn() {
-                    { let base_1 : view::WordsLook = view::words_plain; view::WordsLook::{ size: font_size * scale(), weight: weight, line: font_size * scale(), wrap: false, tracking: base_1.tracking, balance: base_1.balance, max_lines: base_1.max_lines, tabular: base_1.tabular, diagonal_fractions: base_1.diagonal_fractions } }
+                    { let base_1 : view::WordsLook = view::words_plain; view::WordsLook::{ size: font_size * scale(), weight: weight, line: font_size * scale(), wrap: false, tracking: base_1.tracking, balance: base_1.balance, max_lines: base_1.max_lines, tabular: base_1.tabular, diagonal_fractions: base_1.diagonal_fractions, pretty: base_1.pretty } }
                   }),
                 )
                 .ink(view::Live::By(fn() { if enabled() { inks().digits } else { inks().off } }))

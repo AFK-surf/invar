@@ -964,6 +964,41 @@ static NSString *frame_origin(WKSecurityOrigin *o) {
 }
 @end
 
+// A press WebKit itself vouches for (`isTrusted`), in a page that needs one to sound: VoiceOver's among them, which goes
+// from the system straight to the page's own process and is no event of the app's (mb_views_note_input, MBInputNote never
+// see it). WebKit runs it as a mouse press, its `mousedown` trusted; none a script makes is: an event it dispatches, in the
+// page or run by the app, nor does its click() make one. (The `click` is not asked: an older WebKit, macOS 15's, trusts
+// the one a label passes on, whoever clicked the label.) Heard in a world of the host's own, which the page's scripts neither see nor
+// reach (its handler is there alone), before the page's own listeners, so that what the page says of the press is told
+// with its age. (A page that writes itself anew, document.open, loses every listener on its window: WebKit runs the
+// script in it again.)
+@interface MBPagePress : NSObject <WKScriptMessageHandler>
+@property(nonatomic, weak) MBNative *view;
+@end
+@implementation MBPagePress
+- (void)userContentController:(WKUserContentController *)uc didReceiveScriptMessage:(WKScriptMessage *)m {
+  MBNative *v = self.view;
+  if (!v || v.closed) return;
+  v.lastInputMs = CACurrentMediaTime() * 1000.0;
+  v.hasInput = YES;
+}
+@end
+static NSString *const kPressScript =
+    @"(function(h){function f(e){if(e.isTrusted)h.postMessage('')}"
+     "window.addEventListener('mousedown',f,true)})(window.webkit.messageHandlers.press);";
+static void hear_presses(MBNative *v, WKWebViewConfiguration *c) {
+  if (@available(macOS 11.0, iOS 14.0, *)) {
+    WKContentWorld *world = [WKContentWorld worldWithName:@"invar-press"];
+    MBPagePress *h = [MBPagePress new];
+    h.view = v;
+    [c.userContentController addScriptMessageHandler:h contentWorld:world name:@"press"];
+    [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kPressScript
+                                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                               forMainFrameOnly:NO
+                                                                 inContentWorld:world]];
+  }
+}
+
 // The page's way to the app, first in every frame of it.
 static NSString *const kHostScript =
     @"window.invarHost={post:function(t){window.webkit.messageHandlers.invar.postMessage(String(t))}};";
@@ -1006,7 +1041,10 @@ static MBNative *open_web(int32_t vid, NSString *html, BOOL needsTap) {
   MBNative *v = [MBNative new];
   WKWebViewConfiguration *c = page_config(v);
   v.needsTap = needsTap;
-  if (needsTap) c.mediaTypesRequiringUserActionForPlayback |= WKAudiovisualMediaTypeAudio;
+  if (needsTap) {
+    c.mediaTypesRequiringUserActionForPlayback |= WKAudiovisualMediaTypeAudio;
+    hear_presses(v, c);
+  }
   c.websiteDataStore = page_store();
   c.defaultWebpagePreferences.allowsContentJavaScript = YES;
 #if TARGET_OS_IOS

@@ -704,7 +704,7 @@ pub fn liquid_segmented_node(parent : view::View, labels : () -> Array[String], 
                     wrap: false,
                     tracking: view::letters_own,
                     balance: false,
-                    max_lines: 0, diagonal_fractions: false, tabular: Option::None
+                    max_lines: 0, pretty: false, diagonal_fractions: false, tabular: Option::None
                   }
                 }
               }), loc="ui/src/glass/liquid_segmented.pion:672:15-690:74")

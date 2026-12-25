@@ -1,0 +1,230 @@
+import "signals"
+import "view"
+
+// A column in the middle as wide as `min(most, room - kept clear)`, its holder's room given it a frame at a time: where it
+// goes from one of the two to the other its edge or its size stops dead, and that is the layout's own (centred_room.pion).
+// Each of what may not pass with it said.
+
+///|
+/// A page in the corner of the window as long as `rooms` says in each frame, `pad` in from each side, and in its middle a
+/// column as long as `longs` says: what the check says of it and what it holds, along the way they run.
+fn side_run(rooms : Array[Double], longs : Array[Double], across : Bool, pad : Double) -> Array[String] {
+  let frames : Array[Double] = []
+  for i in 0..<rooms.length() { frames.push(i.to_double()) }
+  let (faults, _) = room_run(frames, across, fn(root, frame) {
+    let room = fn() { Some(rooms[frame.get().to_int()]) }
+    let long = fn() { Some(longs[frame.get().to_int()]) }
+    root.box(fn(page) {
+      if across { page.width(room).height(400.0) } else { page.as_row().height(room).width(400.0) }
+      page.rigid().pad(pad).lines_up(Some(view::Along::Middle))
+      page.box(fn(col) {
+        if across { col.width(long).height(300.0) } else { col.as_row().height(long).width(300.0) }
+        col.rigid().ground(room_ink)
+        // (from its near edge, all along it, and in its middle)
+        col.box(fn(near) { near.size(20.0, 20.0).ground(0x112233FFL) })
+        col.box(fn(all) {
+          if across { all.height(20.0) } else { all.width(20.0) }
+          all.fills_across(true).ground(0x223344FFL)
+        })
+        col.box(fn(mid) { mid.size(24.0, 24.0).lined_up(Some(view::Along::Middle)).ground(0x334455FFL) })
+      })
+    })
+  })
+  let out : Array[String] = []
+  for f in faults {
+    if f.0 == across { out.push(f.1) }
+  }
+  out
+}
+
+///|
+/// As long as `most`, `clear` of the room left at the least.
+fn side_long(rooms : Array[Double], most : Double, clear : Double) -> Array[Double] {
+  let out : Array[Double] = []
+  for r in rooms { out.push(dmin(most, r - clear)) }
+  out
+}
+
+///|
+/// The room each frame of a panel pushing in beside a page.
+let side_pushed : Array[Double] = [1184.0, 1184.0, 1184.0, 1184.0, 1184.0, 1132.8, 1054.4, 983.3, 933.1, 902.3, 884.0, 874.0, 869.0, 866.0, 865.0, 864.0, 864.0, 864.0]
+
+///|
+/// `step` a frame from 1184 down, `n` frames, then still.
+fn side_steps(step : Double, n : Int) -> Array[Double] {
+  let out : Array[Double] = [1184.0, 1184.0, 1184.0, 1184.0]
+  // (gathering speed: from rest at once is no steady way)
+  let mut r = 1184.0
+  for i in 0..<n {
+    r = r - dmin(step, step * (i + 1).to_double() / 3.0)
+    out.push(r)
+  }
+  for _ in 0..<6 { out.push(r) }
+  out
+}
+
+///|
+fn side_text(faults : Array[String]) -> String {
+  "\{faults.length()}: " + faults.join("\n")
+}
+
+test "centred side: a column coming to be as long as its room lets it, or no longer, says none" {
+  if test_at_a_rate() {
+    return
+  }
+  for across in [true, false] {
+    // (kept clear by the page's padding, no room left round it then; or by its own sum, 33 each side)
+    for form in [(32.0, 64.0), (0.0, 66.0)] {
+      let (pad, clear) = form
+      let quiet = fn(what : String, rooms : Array[Double]) {
+        let said = side_run(rooms, side_long(rooms, 976.0, clear), across, pad)
+        debug_assert(said.is_empty(), "across=\{across} pad=\{pad} \{what}: \{side_text(said)}")
+      }
+      quiet("a panel pushed in", side_pushed)
+      for omega in [12.0, 20.0, 30.0] {
+        for phase in [0.1, 0.5, 0.9] {
+          quiet("in, \{omega} \{phase}", room_spring(1184.0, 864.0, omega, phase, 40))
+          quiet("out, \{omega} \{phase}", room_spring(864.0, 1184.0, omega, phase, 40))
+        }
+      }
+    }
+  }
+}
+
+test "centred side: in a holder standing still, a size cut off is said" {
+  if test_at_a_rate() {
+    return
+  }
+  // (a dialog growing from its middle: both its edges and its size stop at once, its middle where it was)
+  let longs : Array[Double] = [400.0, 400.0, 400.0, 400.0, 410.0, 430.0, 460.0, 490.0, 520.0, 550.0, 550.0, 550.0, 550.0, 550.0]
+  let rooms : Array[Double] = []
+  for _ in longs { rooms.push(1184.0) }
+  for across in [true, false] {
+    let said = side_run(rooms, longs, across, 32.0)
+    debug_assert(said.join("\n").contains("stopped dead"), "across=\{across}: \{side_text(said)}")
+  }
+}
+
+///|
+/// Whether one of `faults` is of the column's own (no words in it), `what` of it.
+fn side_says(faults : Array[String], what : String) -> Bool {
+  for f in faults {
+    if f.contains(what) { return true }
+  }
+  false
+}
+
+test "centred side: a holder itself stopping dead is said" {
+  if test_at_a_rate() {
+    return
+  }
+  // (one frame after the column came to be as long as its room lets it, at 1040; and later)
+  for n in [8, 9, 10, 14] {
+    let rooms = side_steps(24.0, n)
+    for across in [true, false] {
+      let said = side_run(rooms, side_long(rooms, 976.0, 64.0), across, 32.0)
+      let what = if across { "its width " } else { "its height " }
+      debug_assert(side_says(said, what), "n=\{n} across=\{across}: \{side_text(said)}")
+    }
+  }
+}
+
+test "centred side: a column's own stop or jump in a holder going steadily is said" {
+  if test_at_a_rate() {
+    return
+  }
+  let rooms = side_steps(12.0, 20)
+  // (going by itself at a speed of its own, then as long as it was)
+  let stops : Array[Double] = []
+  // (as long as it was, then not at once: 120 shorter in one frame, and no more)
+  let jumps : Array[Double] = []
+  for i in 0..<rooms.length() {
+    stops.push(if i < 4 { 700.0 } else if i < 12 { 700.0 - 30.0 * (i - 3).to_double() } else { 460.0 })
+    jumps.push(if i < 12 { 900.0 } else { 780.0 })
+  }
+  for across in [true, false] {
+    let said = side_run(rooms, stops, across, 32.0)
+    debug_assert(side_says(said, if across { "its width stopped dead" } else { "its height stopped dead" }), "across=\{across} stops: \{side_text(said)}")
+    let said = side_run(rooms, jumps, across, 32.0)
+    debug_assert(side_says(said, if across { "its width " } else { "its height " }), "across=\{across} jumps: \{side_text(said)}")
+  }
+}
+
+test "centred side: what is kept clear not as it was, in the change or past it, is said" {
+  if test_at_a_rate() {
+    return
+  }
+  // (going to the end: no stop but the column's)
+  let rooms = side_steps(24.0, 20)
+  for _ in 0..<6 { rooms.pop() |> ignore }
+  let kept = side_long(rooms, 976.0, 64.0)
+  let mut at = 0
+  while kept[at] == 976.0 { at += 1 }
+  // (the frame it changes over: 3 shorter than its room lets it, and so on)
+  let more = kept.copy()
+  for i in at..<more.length() { more[i] = more[i] - 3.0 }
+  // (the frame after: 3 shorter from there)
+  let later = kept.copy()
+  for i in (at + 1)..<later.length() { later[i] = later[i] - 3.0 }
+  // (not as its room lets it: a little less a frame than the room goes)
+  let slower = side_long(rooms, 976.0, 66.0)
+  for i in at..<slower.length() { slower[i] = slower[i] + 0.4 * (i - at + 1).to_double() }
+  for across in [true, false] {
+    debug_assert(side_run(rooms, kept, across, 32.0).is_empty(), "across=\{across}: as it was")
+    for c in [("in the change", more, 32.0), ("after it", later, 32.0), ("slower than its room", slower, 0.0)] {
+      let said = side_run(rooms, c.1, across, c.2)
+      debug_assert(side_says(said, if across { "its left edge" } else { "its place" }), "\{c.0} across=\{across}: \{side_text(said)}")
+    }
+  }
+}
+
+test "centred side: not in its holder's middle, past its end, it is said" {
+  if test_at_a_rate() {
+    return
+  }
+  // (margins taking the room on both sides: with none left it goes on past the far side; 100 longer than its room,
+  // 500 at the most)
+  let frames : Array[Double] = []
+  for i in 0..<20 { frames.push(i.to_double()) }
+  // (room round it in the first frame alone)
+  let room = fn(i : Double) { if i == 0.0 { 700.0 } else { 300.0 + 10.0 * dmax(0.0, i - 3.0) } }
+  let (faults, _) = room_run(frames, true, fn(root, frame) {
+    root.box(fn(page) {
+      page.width(fn() { Some(room(frame.get())) }).height(400.0).rigid()
+      page.box(fn(col) {
+        col.width(fn() { Some(dmin(500.0, room(frame.get()) + 100.0)) }).height(300.0).rigid().ground(room_ink)
+        col.margin_auto((true, false, true, false))
+      })
+    })
+  })
+  debug_assert(room_said(faults, true, "its width stopped dead") > 0, room_all(faults))
+}
+
+test "centred side: what goes a way of its own in the column, stopping as it changes over, is said" {
+  if test_at_a_rate() {
+    return
+  }
+  let rooms = side_steps(24.0, 20)
+  let longs = side_long(rooms, 976.0, 64.0)
+  let frames : Array[Double] = []
+  for i in 0..<rooms.length() { frames.push(i.to_double()) }
+  let mut at = 0
+  while longs[at] == 976.0 { at += 1 }
+  // (`own`: 10 a frame to the near side in the column till the frame before, still from there; else held still in it)
+  for own in [true, false] {
+    let (faults, _) = room_run(frames, true, fn(root, frame) {
+      root.box(fn(page) {
+        page.width(fn() { Some(rooms[frame.get().to_int()]) }).height(400.0).rigid().pad(32.0).lines_up(Some(view::Along::Middle))
+        page.box(fn(col) {
+          col.width(fn() { Some(longs[frame.get().to_int()]) }).height(300.0).rigid()
+          col.box(fn(line) {
+            line.size(20.0, 20.0).ground(room_ink).margin(fn() {
+              (if own { 400.0 - 10.0 * dmin(frame.get(), at.to_double() - 1.0) } else { 0.0 }, 0.0, 0.0, 0.0)
+            })
+          })
+        })
+      })
+    })
+    debug_assert((room_said(faults, true, "its left edge") > 0) == own, "own=\{own}: \{room_all(faults)}")
+  }
+}

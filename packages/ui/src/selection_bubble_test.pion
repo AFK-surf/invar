@@ -56,7 +56,7 @@ fn multi_line_pick_tester(platform : Int) -> (Tester, Array[Option[view::NodeId]
             balance: false,
             max_lines: 0,
             tabular: Option::None,
-            diagonal_fractions: false,
+            diagonal_fractions: false, pretty: false,
           },
         )
       })
@@ -220,7 +220,7 @@ test "selection bubble: picked_box_piece uses per-paragraph stays_bounds when se
     balance: false,
     max_lines: 0,
     tabular: Option::None,
-    diagonal_fractions: false,
+    diagonal_fractions: false, pretty: false,
   }
   set_view_app(fn(root) {
     let _ = root.box(fn(page) {

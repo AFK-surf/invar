@@ -3741,6 +3741,128 @@ static void run_page_needs_tap(void) {
   mb_views_use(0);
 }
 
+// VoiceOver's press on a page that needs a tap: by the accessibility client's calls (AXUIElement) to the page's own
+// process, where the system sends it, with no event of the app's; and a script's presses (its click(), a label's passed
+// on, events it makes). The first is a person's: the page's word after it is told with its age, and the page, put away and
+// shown again, sounds on; heard too, before the page hears it, in one that has written itself anew. The second are not.
+@interface NSObject (MBRemoteElement)
+- (AXUIElementRef)AXUIElement;
+@end
+typedef struct {
+  AXUIElementRef page;
+  _Atomic int done;  // 0 not yet, 1 pressed, -1 not to be had
+  AXError err;
+} ReaderPress;
+static int reader_press_in(ReaderPress *r, AXUIElementRef e, int deep) {
+  CFTypeRef role = NULL, kids = NULL;
+  AXError err = AXUIElementCopyAttributeValue(e, kAXRoleAttribute, &role);
+  if (err) r->err = err;
+  int done = 0;
+  if (role && CFEqual(role, kAXButtonRole)) {
+    r->err = AXUIElementPerformAction(e, kAXPressAction);
+    done = r->err == kAXErrorSuccess;
+  } else if (deep < 8 && !AXUIElementCopyAttributeValue(e, kAXChildrenAttribute, &kids)) {
+    for (id k in (__bridge NSArray *)kids)
+      if ((done = reader_press_in(r, (__bridge AXUIElementRef)k, deep + 1))) break;
+  }
+  if (role) CFRelease(role);
+  if (kids) CFRelease(kids);
+  return done;
+}
+// (a thread's, as another program's: the page's process may ask this one's main loop meanwhile)
+static void *reader_press_thread(void *data) {
+  ReaderPress *r = data;
+  int done = 0;
+  for (double t0 = CFAbsoluteTimeGetCurrent(); !done && CFAbsoluteTimeGetCurrent() - t0 < 15; usleep(20000))
+    done = reader_press_in(r, r->page, 0);
+  r->done = done ? 1 : -1;
+  return NULL;
+}
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static AXError reader_press(MBNative *v) {
+  ReaderPress r = {.err = kAXErrorNoValue};
+  // (asked of what is at a point, the web view has its page's process give its tree)
+  for (double t0 = CFAbsoluteTimeGetCurrent(); !r.page && CFAbsoluteTimeGetCurrent() - t0 < 15; pump_for(0.02)) {
+    [v.web accessibilityHitTest:NSMakePoint(80, 100)];
+    id page = [[v.web accessibilityAttributeValue:NSAccessibilityChildrenAttribute] firstObject];
+    if ([page respondsToSelector:@selector(AXUIElement)]) r.page = (AXUIElementRef)CFRetain([page AXUIElement]);
+  }
+  if (!r.page) return r.err;
+  pthread_t t;
+  pthread_create(&t, NULL, reader_press_thread, &r);
+  while (!r.done) pump_for(0.02);
+  pthread_join(t, NULL);
+  CFRelease(r.page);
+  return r.done > 0 ? kAXErrorSuccess : r.err;
+}
+#pragma clang diagnostic pop
+static void run_page_reader_press(void) {
+  mb_views_forget(9);
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 160, 200)
+                                            styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  w.releasedWhenClosed = NO;
+  [w.contentView addSubview:mb_views_root_of(9, NSMakeRect(0, 0, 160, 200))];
+  mb_views_use(9);
+  [w orderFront:nil];
+  enum { SCRIPTS, READER, WRITTEN_ANEW, CASES };
+  const char *said[] = {"scripts", "a reader", "a reader, written anew"};
+  NSString *const tap_page = [NSString stringWithFormat:@"%s<label id=l for=b>l</label>", MEDIA_TAP_PAGE];
+  NSString *const anew = @"<!doctype html><script>onload=()=>setTimeout(()=>{document.open();"
+                          "document.write('<button onmousedown=invarHost.post(\"after\")>new</button>');"
+                          "document.close();invarHost.post('tap 256')})</script>";
+  for (int k = 0; k < CASES; k++) {
+    NSString *page = k == WRITTEN_ANEW ? anew : tap_page;
+    int32_t vid = mb_host_view_open(7, u16([@"{\"media_needs_tap\":true}\n" stringByAppendingString:page]));
+    MBNative *v = views[@(vid)];
+    CHECK(v != nil);
+    mb_host_view_place(vid, 0, 0, 160, 200, 0, 0, 160, 200, 0, 0, 0, 0, 1);
+    int first = k == WRITTEN_ANEW ? 256 : TAP_REFUSED, n = tap_until(v, 0, first);
+    CHECK((n & first) == first && !v.hasInput);
+    if (k == SCRIPTS) {
+      // (its last word after whatever its presses sent)
+      page_number(v, @"for(const t of ['mousedown','mouseup','click'])b.dispatchEvent(new MouseEvent(t,{bubbles:true}));"
+                      "b.click();l.click();setTimeout(()=>{b.click();l.click();on(256)});1");
+      n = tap_until(v, n, 256);
+      CHECK(n & 256);
+    } else {
+      AXError err = reader_press(v);
+      if (err) fprintf(stderr, "page pressed by %s: not pressed (%d), trusted %d\n", said[k], err, AXIsProcessTrusted());
+      CHECK(err == kAXErrorSuccess);
+    }
+    if (k == READER) {
+      n = tap_until(v, n, TAP_SOUNDS);
+      CHECK((n & TAP_SOUNDS) == TAP_SOUNDS);
+    }
+    // (the page written anew says it itself, as it hears the press)
+    if (k != WRITTEN_ANEW) page_number(v, @"invarHost.post('after');1");
+    double age = NAN;
+    for (double t0 = CFAbsoluteTimeGetCurrent(); isnan(age) && CFAbsoluteTimeGetCurrent() - t0 < 8; pump_for(0.02))
+      for (NSString *e in v.said) {
+        NSDictionary *d = [NSJSONSerialization JSONObjectWithData:[e dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        if ([d[@"said"] isEqual:@"after"]) age = [d[@"input_age_ms"] doubleValue];
+      }
+    fprintf(stderr, "page pressed by %s: %d, a person's %d, its word %.0f ms after\n", said[k], n, v.hasInput, age);
+    CHECK(v.hasInput == (k != SCRIPTS) && (k == SCRIPTS ? age == -1 : age >= 0 && age < 30000));
+    if (k == READER) {
+      mb_host_view_place(vid, 0, 0, 160, 200, 0, 0, 160, 200, 0, 0, 0, 0, 0);
+      CHECK(v.mediaSuspended && page_clock_rests(v) == 0);
+      mb_host_view_place(vid, 0, 0, 160, 200, 0, 0, 160, 200, 0, 0, 0, 0, 1);
+      CHECK(!v.mediaSuspended);
+      double on = page_clock_goes(v);
+      int paused = page_number(v, @"a.paused?1:0");
+      fprintf(stderr, "page pressed by %s: shown again: clock %.2f s on, <audio> paused %d\n", said[k], on, paused);
+      CHECK(on >= 0.2 && !paused);
+    }
+    mb_host_view_close(vid);
+  }
+  [w close];
+  mb_views_forget(9);
+  mb_views_use(0);
+}
+
 static void run_browser_background_playback_mute(void) {
   mb_views_forget(9);
   int32_t caps = mb_host_browser_caps();
@@ -3872,45 +3994,79 @@ static void run_browser_background_playback_mute(void) {
   mb_views_use(0);
 }
 
-int main(void) {
+static void run_browser_address_anywhere(void) { run_browser_address(NO); }
+static void run_browser_address_public(void) { run_browser_address(YES); }
+
+// Every check, once, in order, and the part (--part 1 or 2) that runs it: the two run at the same time as two programs,
+// each about half of the waiting. (One not in here does not compile: a static function unused.) A part goes by a name of
+// its own, so what the app and WebKit keep on the device under the program's is the other's no more than another app's:
+// the first browser a program opens deletes every partition it finds left to delete. The checks that count or make
+// files in the one temporary folder (run_browser_downloads, run_keep_save_path) stay together.
+enum { PARTS = 2 };
+static const struct {
+  const char *name;
+  void (*run)(void);
+  int part;
+} checks[] = {
+#define C(part, name) {#name, name, part}
+    C(1, run),
+    C(1, run_canvas_hover_sync),
+    C(1, run_browser),
+    C(1, run_browser_partitions),
+    C(1, run_browser_more),
+    C(1, run_browser_downloads),
+    C(1, run_browser_bridge),
+    C(1, run_browser_set_cookies),
+    C(2, run_browser_delete_cookies),
+    C(2, run_browser_focus_fullscreen_error),
+    C(2, run_browser_address_anywhere),
+    C(2, run_browser_address_public),
+    C(2, run_browser_fullscreen_windows),
+    C(2, run_browser_background_playback_mute),
+    C(2, run_page_sound_out_of_sight),
+    C(2, run_browser_reload_past_cache),
+    C(2, run_page_needs_tap),
+    C(2, run_page_reader_press),
+    C(1, run_native_view_backing),
+    C(1, run_browser_dialogs),
+    C(1, run_site_media_and_input),
+    C(1, run_page_site_leave),
+    C(1, run_unbridged_site_frames),
+    C(1, run_unbridged_site_offline),
+    C(1, run_keep_save_path),
+    C(1, run_camera_luma),
+    C(1, run_camera),
+    C(1, run_camera_races),
+#undef C
+};
+
+// apple_views_test [--part 1|2]: every check without it
+int main(int argc, char **argv) {
+  int part = argc == 3 && !strcmp(argv[1], "--part") ? atoi(argv[2]) : 0;
+  if (argc != 1 && (part < 1 || part > PARTS)) {
+    fprintf(stderr, "usage: apple_views_test [--part 1..%d]\n", PARTS);
+    return 2;
+  }
+  if (part) NSProcessInfo.processInfo.processName = [NSString stringWithFormat:@"apple_views_test_%d", part];
+  int ran = 0;
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
     fflush(stdout);
     int out = dup(1), null = open("/dev/null", O_WRONLY);
     dup2(null, 1);
     close(null);
-    run();
-    run_canvas_hover_sync();
-    run_browser();
-    run_browser_partitions();
-    run_browser_more();
-    run_browser_downloads();
-    run_browser_bridge();
-    run_browser_set_cookies();
-    run_browser_delete_cookies();
-    run_browser_focus_fullscreen_error();
-    run_browser_address(NO);
-    run_browser_address(YES);
-    run_browser_fullscreen_windows();
-    run_browser_background_playback_mute();
-    run_page_sound_out_of_sight();
-    run_browser_reload_past_cache();
-    run_page_needs_tap();
-    run_native_view_backing();
-    run_browser_dialogs();
-    run_site_media_and_input();
-    run_page_site_leave();
-    run_unbridged_site_frames();
-    run_unbridged_site_offline();
-    run_keep_save_path();
-    run_camera_luma();
-    run_camera();
-    run_camera_races();
+    for (size_t i = 0; i < sizeof checks / sizeof *checks; i++) {
+      if (part && checks[i].part != part) continue;
+      double t0 = CFAbsoluteTimeGetCurrent();
+      checks[i].run();
+      ran++;
+      fprintf(stderr, "apple_views_test: %s %.1f s\n", checks[i].name, CFAbsoluteTimeGetCurrent() - t0);
+    }
     fflush(stdout);
     dup2(out, 1);
     close(out);
   }
   if (failed) return 1;
-  printf("apple_views_test: ok\n");
+  printf("apple_views_test: ok (%d of %d checks)\n", ran, (int)(sizeof checks / sizeof *checks));
   return 0;
 }
