@@ -1494,6 +1494,32 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
 }
 @end
 
+static void defer_embed_link_recovery(MBView *v, CFTimeInterval asked, BOOL rebind_link, BOOL retry_delayed) {
+  if (!v || !embed_mode || v.wid <= 0) return;
+  __weak MBView *wv = v;
+  void (^run)(void) = ^{
+    MBView *sv = wv;
+    if (!sv || !sv.wantFrame || sv.linkAskedAt != asked || !sv.window || win_slot_of(sv.wid).view != sv) return;
+    if (rebind_link && (!view_window_shown(sv) || sleep_holds_links())) return;
+    if (in_app_frame || present_now_depth > 0 || cur_key_down_active) {
+      defer_embed_link_recovery(sv, asked, rebind_link, YES);
+      return;
+    }
+    if (rebind_link) {
+      rebind_all_links_for(sv);
+      frame_late = 0;
+      sv.lastTick = -1.0;
+    }
+    [sv drawFrame];
+  };
+  if (retry_delayed) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(16 * NSEC_PER_MSEC)),
+                   dispatch_get_main_queue(), run);
+  } else {
+    dispatch_async(dispatch_get_main_queue(), run);
+  }
+}
+
 static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
   if (embed_mode || settle || !v || v.standaloneWatchdogArmed) return;
   if (!v.wantFrame || !view_window_shown(v) || sleep_holds_links() || !(v.linkAskedAt > 0)) return;
@@ -1513,7 +1539,7 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
                        !view_window_shown(sv)) {
                      return;
                    }
-                   if (in_app_frame || present_now_depth > 0) {
+                   if (in_app_frame || present_now_depth > 0 || cur_key_down_active) {
                      arm_standalone_link_watchdog(sv, (double)MB_MAC_STANDALONE_LINK_WATCHDOG_MS);
                      return;
                    }
@@ -1918,13 +1944,20 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   // all links in the process (so their shared CA::Display::DisplayLink drops to zero) and draw the waiting frame now.
   // Only arm/check the 0.25s watchdog while THIS window is shown: macOS legitimately stops ticking occluded windows, so
   // leaving linkAskedAt armed across occlusion would either thrash rebind_all_links() every 250ms or fire on uncover.
-  // (never inside a present (mb_embed_present_now_ex): its own frame, drawn right after, is the one drawn)
+  // (never inside a present (mb_embed_present_now_ex): its own frame, drawn right after, is the one drawn; never
+  // synchronously inside keyDown: defer recovery until the key event unwinds so AppKit IME/key callbacks cannot
+  // trigger an unrequested frame.)
   if (shown && self.linkAskedAt > 0 && now - self.linkAskedAt > 0.25 && !in_app_frame && present_now_depth <= 0) {
-    rebind_all_links_for(self);
-    frame_late = 0;
-    self.lastTick = -1.0;
-    [self drawFrame];
-    return;
+    if (!cur_key_down_active) {
+      rebind_all_links_for(self);
+      frame_late = 0;
+      self.lastTick = -1.0;
+      [self drawFrame];
+      return;
+    }
+    if (embed_mode && self.wid > 0) {
+      defer_embed_link_recovery(self, self.linkAskedAt, YES, NO);
+    }
   }
   BOOL newlyAsked = (self.linkAskedAt <= 0);
   if (shown) {
@@ -1940,10 +1973,15 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(100 * NSEC_PER_MSEC)),
                    dispatch_get_main_queue(), ^{
                      MBView *sv = wv;
-                     if (sv && sv.wantFrame && sv.linkAskedAt == asked && !in_app_frame &&
-                         sv.window && win_slot_of(sv.wid).view == sv) {
-                       [sv drawFrame];
+                     if (!sv || !sv.wantFrame || sv.linkAskedAt != asked || !sv.window ||
+                         win_slot_of(sv.wid).view != sv) {
+                       return;
                      }
+                     if (in_app_frame || present_now_depth > 0 || cur_key_down_active) {
+                       defer_embed_link_recovery(sv, asked, NO, NO);
+                       return;
+                     }
+                     [sv drawFrame];
                    });
   } else if (shown && !embed_mode) {
     arm_standalone_link_watchdog(self, 0);
@@ -10632,7 +10670,8 @@ static void wake_view_link(MBView *v) {
   if (!v.link && v.window && !settle) rebind_all_links();
   BOOL shown = view_window_shown(v);
   CFTimeInterval now = MB_HOST_MEDIA_TIME();
-  if (shown && v.linkAskedAt > 0 && now - v.linkAskedAt > 0.25 && !in_app_frame) {
+  if (shown && v.linkAskedAt > 0 && now - v.linkAskedAt > 0.25 && !in_app_frame && present_now_depth <= 0 &&
+      !cur_key_down_active) {
     // (every window's wake let go of with it: each window draws its frame for it, and says its own again)
     wake_met();
     if (win_slots.count < 2) [v requestFrame];
