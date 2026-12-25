@@ -79,6 +79,7 @@ typedef struct WinSlot {
   GtkIMContext *im;
   GtkEventController *keys;
   int want_frame;
+  int oom_retry;  // its last frame ran out of GPU memory: asked again by linux_oom_retry_cb
   int ad_stepping;
   guint tick_id;
   int in_snapshot;
@@ -658,7 +659,16 @@ static gboolean linux_solid_expiry_cb(gpointer data) {
 static gboolean linux_oom_retry_cb(gpointer data) {
   (void)data;
   linux_oom_retry_timer_id = 0;
-  schedule_all();
+  int back = win_active;
+  for (int k = 0; k < MB_WINS; k++) {
+    if (!win_slots[k].oom_retry) continue;
+    win_slots[k].oom_retry = 0;
+    // (closed since, its slot cleared; one not on the screen draws its own as it is shown)
+    if (!win_slots[k].win || (k > 0 && (win_slots[k].defer_hide || !gtk_widget_get_visible(win_slots[k].win)))) continue;
+    win_use(k);
+    schedule();
+  }
+  win_put_back(back);
   return G_SOURCE_REMOVE;
 }
 
@@ -678,6 +688,9 @@ static void after_first_frame(void) {
   g_idle_add(after_first_frame_idle, NULL);
 }
 
+// What went wrong drawing the frame of the window in place: that window alone draws again. What the others show is
+// theirs still (canvas_draw's picture of each); each draws its glass solid at its next frame, and all of them draw as
+// the solid ground ends (linux_solid_expiry_cb).
 static void linux_gpu_errors(void) {
   int flags = mb_render_take_gpu_error();
   if (!flags) return;
@@ -688,10 +701,11 @@ static void linux_gpu_errors(void) {
   if (!already_solid) {
     if (linux_solid_timer_id) g_source_remove(linux_solid_timer_id);
     linux_solid_timer_id = g_timeout_add(15050, linux_solid_expiry_cb, NULL);
-    schedule_all();
-  } else if ((flags & 1) && !linux_oom_retry_timer_id) {
+    schedule();
+  } else if (flags & 1) {
     // Back off on persistent OOM. Repeated glass failures need no additional frames.
-    linux_oom_retry_timer_id = g_timeout_add(250, linux_oom_retry_cb, NULL);
+    ws->oom_retry = 1;
+    if (!linux_oom_retry_timer_id) linux_oom_retry_timer_id = g_timeout_add(250, linux_oom_retry_cb, NULL);
   }
 }
 

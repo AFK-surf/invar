@@ -15,6 +15,8 @@
 //   6. Watchdog defers while in_app_frame or present_now_depth is active and heals once cleared.
 //   7. Embedded surfaces in windows just shown: the window server's word that they are seen, however late, draws one
 //      frame of each and never tells the app it was hidden; no word in time, or a word that they are covered, does.
+//   8. A window's failed frame, as the renderer asks it again: that window's alone, the others drawing none; none of a
+//      window closed since, nor of the one given its place; one hidden meanwhile draws it once, as it is seen.
 //
 //   cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc \
 //     -Ipackages/host/compat -Ipackages/host/native packages/host/tests/mac_link_watchdog_test.m \
@@ -716,6 +718,72 @@ static void test_embed_window_servers_word(void) {
   end_embeds();
 }
 
+static void tick_wanting(MBView *v) {
+  if (v.wantFrame) fire_fake_tick(v);
+}
+
+static void test_retry_asks_its_window_alone(void) {
+  // Two windows of an app
+  reset_host_state();
+  MBView *v0 = nil, *v1 = nil;
+  MBWatchdogFakeWindow *win[2] = {make_window_view(0, YES, &v0), make_window_view(1, YES, &v1)};
+  MBView *v[2] = {v0, v1};
+  the_view = v0;
+  for (int i = 0; i < 2; i++) attach_slot(i, win[i], v[i]);
+  for (int i = 0; i < 2; i++) {
+    clear_counters();
+    retry_window(i);
+    for (int k = 0; k < 2; k++) tick_wanting(v[k]);
+    drain_watchdog_window();
+    if (g_frame_count_by_wid[1 - i])
+      fprintf(stderr, "window %d's failed frame drew %d of window %d\n", i, g_frame_count_by_wid[1 - i], 1 - i);
+    CHECK(g_frame_count_by_wid[i] == 1 && g_frame_count_by_wid[1 - i] == 0);
+  }
+  // (glass back as the GPU is healthy again: every window's)
+  clear_counters();
+  mb_host_gpu_failed();
+  for (int k = 0; k < 2; k++) tick_wanting(v[k]);
+  drain_watchdog_window();
+  CHECK(g_frame_count_by_wid[0] == 1 && g_frame_count_by_wid[1] == 1);
+  // Hidden as it comes due: nothing drawn, of it or the other; drawn once as it is seen
+  clear_counters();
+  win[1].fakeOcc = 0;
+  retry_window(1);
+  drain_watchdog_window();
+  CHECK(g_frame_calls == 0);
+  win[1].fakeOcc = NSWindowOcclusionStateVisible;
+  [v[1] requestFrame];
+  tick_wanting(v[1]);
+  drain_watchdog_window();
+  CHECK(g_frame_count_by_wid[1] == 1 && g_frame_count_by_wid[0] == 0);
+  // Closed: nobody's
+  clear_counters();
+  win_slot_set(1, nil);
+  retry_window(1);
+  drain_watchdog_window();
+  CHECK(g_frame_calls == 0 && !v[0].wantFrame);
+  reset_host_state();
+
+  // Two surfaces of an embedding app, neither waiting for a receipt
+  MBWatchdogFakeWindow *ewin[2];
+  begin_embeds(ewin);
+  for (int i = 0; i < 2; i++) server_says(ewin[i], YES);
+  for (int i = 0; i < 3; i++) {
+    tick_embeds();
+    drain_main();
+  }
+  CHECK(mb_stub_retry_hook != NULL);
+  for (int i = 1; i <= 2 && mb_stub_retry_hook; i++) {
+    clear_counters();
+    mb_stub_retry_hook(i);
+    tick_embeds();
+    drain_main();
+    tick_embeds();
+    CHECK(g_frame_count_by_wid[i] == 1 && g_frame_count_by_wid[3 - i] == 0);
+  }
+  end_embeds();
+}
+
 int main(void) {
   @autoreleasepool {
     [NSApplication sharedApplication];
@@ -733,6 +801,7 @@ int main(void) {
     test_closed_and_replaced_view_safe();
     test_frame_and_present_guards();
     test_embed_window_servers_word();
+    test_retry_asks_its_window_alone();
   }
   if (g_failed) {
     fprintf(stderr, "mac_link_watchdog_test: FAILED\n");
