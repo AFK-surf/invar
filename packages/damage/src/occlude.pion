@@ -10,7 +10,7 @@ let cover_least : Double = 0.125
 /// How far past the window's edge, in points, a glyph must lie wholly before it is left out (Damage::occlude).
 let glyph_off_pad : Double = 2.0
 
-// kept across runs: non-reentrant scratch rects cleared at entry of Damage::occlude / Damage::occlude_moved
+// kept across runs: non-reentrant scratch rects cleared at entry of Damage::occlude
 let occ_all : Rect = Rect::none()
 let occ_r : Rect = Rect::none()
 
@@ -31,7 +31,9 @@ let occ_walk : LayerWalk = LayerWalk::{ depth: 0, lens_end: 0, floor: 0, crossed
 let cover_frag_min_side : Double = 4.0
 let cover_frag_min_area : Double = 64.0
 
-/// The frame `inst` (`count` instances, a window `w` x `h` points) without what of it cannot be seen.
+/// The frame `inst` (`count` instances, a window `w` x `h` points) without what of it cannot be seen. Of a frame given to
+/// Damage::next just before, where nothing that decides how another instance is differs from the frame before it, those
+/// alone are asked that do.
 pub fn Damage::occlude(
   self : Damage,
   inst : FixedArray[Float],
@@ -42,24 +44,28 @@ pub fn Damage::occlude(
   guard frame_fits(count, inst.length()) else {
     halt::saying("damage: an instance past its frame", loc="occlude.pion:occlude")
   }
+  let due = self.occ_due
+  self.occ_due = false
+  if due && self.occ_ok && count == self.occ_count && w == self.occ_w && h == self.occ_h && self.occlude_changed(inst) {
+    return if self.occ_left { (self.shown, self.occ_shown) } else { (inst, count) }
+  }
+  self.looked += count
   if self.unit_at.length() < count {
     self.unit_at = make_ints(count * 2, 0)
     self.hidden = make_bools(count * 2, false)
     self.layered = make_bools(count * 2, false)
-    self.head_said = make_floats(count * 6, f0)
     self.shown_at = make_ints(count * 2, -1)
   }
   // (held in locals: a field read per instance is a count taken and given back on each)
   let unit_at = self.unit_at
   let hidden = self.hidden
   let layered_at = self.layered
-  let head_said = self.head_said
   self.occ_ok = false
+  self.occ_left = false
   self.occ_count = count
   self.occ_w = w
   self.occ_h = h
-  self.occ_hid = 0
-  self.occ_last = -1
+  self.occ_glass_at = -1
   self.occ_clipped = 0
   if !self.occ_clip_u.is_empty() {
     self.occ_clip_u.clear()
@@ -120,23 +126,14 @@ pub fn Damage::occlude(
         last = at
       } else if kind == 1 && !open && glyphs_off && !glass_met {
         // (where it is asked first: most glyphs are in the window)
-        let x = Float::from_bits(unsafe { ptr_read_i32(ip, bytes) })
-        let y = Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 4L) })
-        let gw = Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 8L) })
-        let gh = Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 12L) })
-        if x > off_x || y > off_y || x + gw < off_lo || y + gh < off_lo {
-          // (drawn within its rect alone: not turned (32), tagged or adaptive (20..23: reading or read by what is
-          // under it), its size not negative nor not a number; on every renderer kind 1 has no grow (apple_render.m,
-          // gles_render.h, win_render.cpp, web/host.js), its clip (16..19) and fades (52..59) only taking from it)
-          let marks = unsafe { ptr_read_i64(ip, bytes + 80L) } | unsafe { ptr_read_i64(ip, bytes + 88L) }
-          if marks == 0L && (unsafe { ptr_read_i32(ip, bytes + 128L) }) == 0 && gw >= f0 && gh >= f0 {
-            hidden[at] = true
-            off += 1
-          }
+        if unsafe { glyph_off(ip, bytes, off_x, off_y, off_lo) } {
+          hidden[at] = true
+          off += 1
         }
-      } else if kind >= 5 && kind <= 7 {
+      } else if kind >= 5 && kind <= 7 && !glass_met {
         // (is_glass)
         glass_met = true
+        self.occ_glass_at = at
       }
       k += 1
       o += inst_size
@@ -146,30 +143,19 @@ pub fn Damage::occlude(
       walk.floor = walk.depth
       if kind == 13 {
         let gid = inst[o + 12].to_int()
-        let reads = self.reads_under(gid, 0)
-        if !glass_met && reads {
+        if !glass_met && self.reads_under(gid, 0) {
           glass_met = true
+          self.occ_glass_at = at
         }
-        let ho = at * 3
-        head_said[ho] = inst[o + 12]
-        head_said[ho + 1] = inst[o + 13]
-        head_said[ho + 2] = inst[o + 14]
         let _ = self.layers_walk(walk, gid, inst[o + 13].to_int(), span_of(inst, k), k, count - k, 0)
         let step = dmax(inst[o + 14].to_double(), 1.0).to_int()
         let is_layered = open || walk.crossed || walk.depth != walk.floor || walk.lens_end > k
         layered_at[at] = is_layered
-        if !is_layered && glyphs_off && !glass_met && !reads && self.hideable(inst, k, 13) &&
-        !self.group_has(gid, 0, group_shape | group_ink) {
-          let rr = occ_r
-          rr.clear()
-          self.reach_of(inst, k, rr)
-          rr.clip_window(w, h)
-          if rr.empty() {
-            hidden[at] = true
-            off += step
-          }
+        if !is_layered && glyphs_off && !glass_met && self.head_off(inst, k, w, h) {
+          hidden[at] = true
+          off += step
         }
-        if !hidden[at] && !is_layered && Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 44L) }) == f0 && !reads && self.group_has_large_cover(gid, least, 0) {
+        if !hidden[at] && !is_layered && Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 44L) }) == f0 && self.group_has_large_cover(gid, least, 0) && !self.reads_under(gid, 0) {
           last = at
         }
         k += step
@@ -179,6 +165,7 @@ pub fn Damage::occlude(
         let more = dmax(inst[o + 12].to_double(), 0.0).to_int()
         if !glass_met && self.lens_reads_under(inst, k, count) {
           glass_met = true
+          self.occ_glass_at = at
         }
         let end = k + 1 + more
         let mut c = k + 1
@@ -209,22 +196,20 @@ pub fn Damage::occlude(
   let pieces = if k < count { k } else { count }
   self.occ_units = units
   self.occ_pieces = pieces
-  if last <= 0 {
-    self.occ_ok = true
-    if off == 0 || (count >= 256 && off * 16 < count) {
-      return (inst, count)
-    }
-    self.occ_hid = off
-    return self.shown_put(inst)
+  if !glass_met {
+    self.occ_glass_at = units
   }
-  self.occ_last = last
+  self.occ_ok = true
+  // (few glyphs past the window alone: they stay hidden to what is asked later, and are drawn)
+  let few_off = off == 0 || (count >= 256 && off * 16 < count)
+  if last <= 0 {
+    return if few_off { (inst, count) } else { self.shown_put(inst) }
+  }
   let mut covers = 0
   let mut hid = off
   let mut inked_above = false
   let all = occ_all
   all.clear()
-  let r = occ_r
-  r.clear()
   let mut u = last
   while u >= 0 {
     // (a glyph past the window: hidden already, and no cover nor glass)
@@ -244,48 +229,20 @@ pub fn Damage::occlude(
     self.cover_unit = u
     // (one in a layer is blurred past its own reach: never left out of it)
     if covers > 0 && !layered {
-      let in_bounds = if kind == 13 {
-        true
-      } else {
-        let ix = Float::from_bits(unsafe { ptr_read_i32(ip, bytes) }).to_double()
-        let iy = Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 4L) }).to_double()
-        ix >= all.x0 && iy >= all.y0 && ix + Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 8L) }).to_double() <= all.x1 && iy + Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 12L) }).to_double() <= all.y1
+      let how = self.under(inst, k, kind, self.covers, covers, all, inked_above, w, h)
+      if how == under_covered {
+        hidden[u] = true
+        hid += 1
+        u -= 1
+        continue
       }
-      if in_bounds && (kind == 0 || kind == 1 || (self.hideable(inst, k, kind) && !(is_glass(kind) && inked_above))) {
-        r.clear()
-        if is_glass(kind) {
-          glass_write_reach(inst, k, r)
-        } else {
-          self.reach_kind(inst, k, kind, r, false)
-        }
-        r.clip_window(w, h)
-        if !r.empty() && covered_in(self.covers, covers, r) {
-          hidden[u] = true
-          hid += 1
-          u -= 1
-          continue
-        }
-        if kind == 13 && !r.empty() && !inked_above {
-          let gid = inst[o + 12].to_int()
-          if !self.group_has(gid, 0, group_backdrop | group_shape | group_rotation) {
-            let exposed = occ_glass
-            exposed_bounds(inst, o, self.covers, covers, w, h, exposed)
-            if exposed.x1 <= exposed.x0 || exposed.y1 <= exposed.y0 {
-              hidden[u] = true
-              hid += 1
-              u -= 1
-              continue
-            }
-            if (exposed.x0 > r.x0 || exposed.y0 > r.y0 || exposed.x1 < r.x1 || exposed.y1 < r.y1) && span_of(inst, k) >= 8 {
-              self.occ_clip_u.push(u)
-              self.occ_clip_r.push(exposed.x0.to_float())
-              self.occ_clip_r.push(exposed.y0.to_float())
-              self.occ_clip_r.push(exposed.x1.to_float())
-              self.occ_clip_r.push(exposed.y1.to_float())
-              self.occ_clipped += 1
-            }
-          }
-        }
+      if how == under_cut {
+        self.occ_clip_u.push(u)
+        self.occ_clip_r.push(occ_exposed.x0.to_float())
+        self.occ_clip_r.push(occ_exposed.y0.to_float())
+        self.occ_clip_r.push(occ_exposed.x1.to_float())
+        self.occ_clip_r.push(occ_exposed.y1.to_float())
+        self.occ_clipped += 1
       }
     }
     if (kind == 5 || kind == 6) && Float::from_bits(unsafe { ptr_read_i32(ip, bytes + 80L) }) < f0 {
@@ -368,160 +325,245 @@ pub fn Damage::occlude(
     }
     u -= 1
   }
-  if hid == 0 && self.occ_clipped == 0 {
-    self.occ_hid = 0
-    self.occ_ok = true
+  if self.occ_clipped == 0 && hid == off && few_off {
     return (inst, count)
   }
-  if self.occ_clipped == 0 && hid == off && count >= 256 && off * 16 < count {
-    for j in 0..<units {
-      hidden[j] = false
-    }
-    self.occ_hid = 0
-    self.occ_ok = true
-    return (inst, count)
-  }
-  self.occ_hid = hid
-  self.occ_ok = true
   self.shown_put(inst)
 }
 
-/// Fast path when only headers at `moved` changed since last `occlude`.
-pub fn Damage::occlude_moved(
-  self : Damage,
-  inst : FixedArray[Float],
-  count : Int,
-  w : Double,
-  h : Double,
-  moved : Array[Int],
-) -> Option[(FixedArray[Float], Int)] {
-  guard self.occ_ok && self.occ_clipped == 0 && count == self.occ_count && w == self.occ_w && h == self.occ_h else {
-    return None
+/// What of the frame given is hidden, where that was found of the frame before it, which differs from it in
+/// `scratch_diff` alone, none of them deciding how another is (`occ_ok`): true where each of those is left out, drawn or
+/// cut as it was, what is drawn of them put over what was handed out. False: to be found of the whole frame.
+fn Damage::occlude_changed(self : Damage, inst : FixedArray[Float]) -> Bool {
+  let w = self.occ_w
+  let h = self.occ_h
+  let diffs = self.scratch_diff
+  let log = self.cover_log
+  let covers = self.replay
+  let all = occ_all
+  all.clear()
+  self.looked += diffs.length()
+  // (from the last drawn down, as the covers over each were met)
+  let mut n = 0
+  let mut e = 0
+  let mut cut = 0
+  for i in 0..<diffs.length() {
+    let u = diffs[diffs.length() - 1 - i]
+    if u >= self.seg_now {
+      continue
+    }
+    let k = self.raw_for_unit(u)
+    let v = self.occ_unit(k)
+    let mut how = under_none
+    // (what a lens draws through it is drawn with it, and none is left out)
+    if self.unit_at[v] == k {
+      let met = e
+      while e < log.length() && log[e].to_int() > v {
+        n = cover_replay(log, e, covers, n)
+        e += 6
+      }
+      if e != met {
+        refresh_cover_bounds(all, covers, n)
+      }
+      while cut < self.occ_clipped && self.occ_clip_u[cut] > v {
+        cut += 1
+      }
+      let kind = kind_at(inst, k)
+      if !self.layered[v] {
+        how = if self.off_window(inst, k, kind, v) {
+          under_covered
+        } else if n > 0 {
+          // (nothing inked over it: where something is, it may be found cut here and was not, and is asked again whole)
+          self.under(inst, k, kind, covers, n, all, false, w, h)
+        } else {
+          under_none
+        }
+      }
+      if self.hidden[v] != (how == under_covered) ||
+      (cut < self.occ_clipped && self.occ_clip_u[cut] == v) != (how == under_cut) {
+        return false
+      }
+      if how == under_cut {
+        self.occ_clip_r[cut * 4] = occ_exposed.x0.to_float()
+        self.occ_clip_r[cut * 4 + 1] = occ_exposed.y0.to_float()
+        self.occ_clip_r[cut * 4 + 2] = occ_exposed.x1.to_float()
+        self.occ_clip_r[cut * 4 + 3] = occ_exposed.y1.to_float()
+      }
+    }
+    if self.occ_left && how != under_covered {
+      let at = self.shown_at[v] + k - self.unit_at[v]
+      blit_floats(inst, k * inst_size, self.shown, at * inst_size, inst_size)
+      if how == under_cut {
+        self.shown_cut(at, cut)
+      }
+    }
   }
-  let mut flipped = false
-  let hidden = self.hidden
-  let head_said = self.head_said
-  let r = occ_r
-  r.clear()
-  for k in moved {
-    guard k >= 0 && k < count else { return None }
-    let kind = kind_at(inst, k)
-    if kind == 13 {
-      let u = match self.unit_at_k(k) {
-        Some(v) => v
-        None => return None
-      }
-      // (another group, part of it or room than was asked: all of it asked again)
-      for j in 0..<3 {
-        guard head_said[u * 3 + j] == inst[k * inst_size + 12 + j] else { return None }
-      }
-      let gid = inst[k * inst_size + 12].to_int()
-      if inst[k * inst_size + 11] == f0 && self.group_has_large_cover(gid, w * h * cover_least, 0) {
-        return None
-      }
-      if self.logged_cover(u) { return None }
-      let mut hide = false
-      if !self.layered[u] && self.hideable(inst, k, 13) {
-        r.clear()
-        self.reach_of(inst, k, r)
-        r.clip_window(w, h)
-        if r.empty() && !self.group_has(gid, 0, group_backdrop | group_shape | group_ink) {
-          return None
-        }
-        if u <= self.occ_last {
-          let n = self.covers_at(u)
-          if n > 0 && !r.empty() {
-            if covered_in(self.replay, n, r) {
-              hide = true
-            } else if !self.group_has(gid, 0, group_backdrop | group_shape | group_rotation) {
-              let exposed = occ_glass
-              exposed_bounds(inst, k * inst_size, self.replay, n, w, h, exposed)
-              if exposed.x1 <= exposed.x0 || exposed.y1 <= exposed.y0 || ((exposed.x0 > r.x0 || exposed.y0 > r.y0 || exposed.x1 < r.x1 || exposed.y1 < r.y1) && span_of(inst, k) >= 8) {
-                return None
-              }
-            }
-          }
-        }
-      }
-      if hide != hidden[u] {
-        let gid = inst[k * inst_size + 12].to_int()
-        if self.group_has(gid, 0, group_backdrop | group_ink) {
-          return None
-        }
-        hidden[u] = hide
-        self.occ_hid += if hide { 1 } else { -1 }
-        flipped = true
-      }
-    } else if self.occ_hid == 0 && (
-      (kind == 2 && inst[k * inst_size + 23] >= f0) ||
-      (kind == 0 && (
-        inst[k * inst_size + 11] < 1.0f ||
-        inst[k * inst_size + 32] != f0 ||
-        inst[k * inst_size + 2].to_double() * inst[k * inst_size + 3].to_double() < w * h * cover_least
-      ))
-    ) {
-      let u = match self.unit_at_k(k) {
-        Some(v) => v
-        None => return None
-      }
-      if self.logged_cover(u) { return None }
-      let mut hide = false
-      if u <= self.occ_last && !self.layered[u] && self.hideable(inst, k, kind) {
-        let n = self.covers_at(u)
-        if n > 0 {
-          r.clear()
-          self.reach_of(inst, k, r)
-          r.clip_window(w, h)
-          if !r.empty() && covered_in(self.replay, n, r) {
-            hide = true
-          }
-        }
-      }
-      if hide != hidden[u] {
-        return None
-      }
+  if self.occ_left {
+    // (the pieces after the shapes: which of them differ is known where all were compared)
+    let from = self.occ_pieces
+    let to = self.occ_shown - (self.occ_count - from)
+    if !self.diff_whole {
+      blit_floats(inst, from * inst_size, self.shown, to * inst_size, (self.occ_count - from) * inst_size)
     } else {
-      return None
-    }
-  }
-  if self.occ_hid == 0 {
-    self.occlude_moved_hits += 1
-    return Some((inst, count))
-  }
-  if flipped {
-    self.occlude_moved_hits += 1
-    return Some(self.shown_put(inst))
-  }
-  for k in moved {
-    match self.unit_at_k(k) {
-      Some(u) => {
-        if !hidden[u] {
-          blit_floats(inst, k * inst_size, self.shown, self.shown_at[u] * inst_size, inst_size)
+      for u in diffs {
+        if u >= self.seg_now {
+          let k = self.raw_for_unit(u)
+          blit_floats(inst, k * inst_size, self.shown, (to + k - from) * inst_size, inst_size)
         }
       }
-      None => ()
     }
   }
-  self.occlude_moved_hits += 1
-  Some((self.shown, self.occ_shown))
+  true
 }
 
-fn Damage::unit_at_k(self : Damage, k : Int) -> Option[Int] {
+/// The unit (`unit_at`) instance `k` is, or is drawn with.
+fn Damage::occ_unit(self : Damage, k : Int) -> Int {
   let unit_at = self.unit_at
   let mut lo = 0
   let mut hi = self.occ_units
   while lo < hi {
     let mid = (lo + hi) / 2
-    let at = unit_at[mid]
-    if at == k {
-      return Some(mid)
-    } else if at < k {
+    if unit_at[mid] <= k {
       lo = mid + 1
     } else {
       hi = mid
     }
   }
-  None
+  lo - 1
+}
+
+/// Whether unit `v` (instance `k`, of `kind`), in no layer, is wholly past the window with no glass met before it.
+fn Damage::off_window(self : Damage, inst : FixedArray[Float], k : Int, kind : Int, v : Int) -> Bool {
+  let w = self.occ_w
+  let h = self.occ_h
+  guard (kind == 1 || kind == 13) && v < self.occ_glass_at && w > 0.0 && h > 0.0 else {
+    return false
+  }
+  if kind == 13 {
+    return self.head_off(inst, k, w, h)
+  }
+  unsafe {
+    glyph_off(
+      fixed_array_data_ptr(inst),
+      k.to_int64() * 256L,
+      (w + glyph_off_pad).to_float(),
+      (h + glyph_off_pad).to_float(),
+      (-glyph_off_pad).to_float(),
+    )
+  }
+}
+
+/// Whether the glyph `off` bytes after `p` lies wholly past `x1`, `y1` or before `lo`, and is drawn within its rect
+/// alone: not turned (32), tagged or adaptive (20..23: reading or read by what is under it), its size not negative nor
+/// not a number; on every renderer kind 1 has no grow (apple_render.m, gles_render.h, win_render.cpp, web/host.js), its
+/// clip (16..19) and fades (52..59) only taking from it.
+unsafe fn glyph_off(p : Ptr, off : Int64, x1 : Float, y1 : Float, lo : Float) -> Bool {
+  let x = Float::from_bits(ptr_read_i32(p, off))
+  let y = Float::from_bits(ptr_read_i32(p, off + 4L))
+  let gw = Float::from_bits(ptr_read_i32(p, off + 8L))
+  let gh = Float::from_bits(ptr_read_i32(p, off + 12L))
+  (x > x1 || y > y1 || x + gw < lo || y + gh < lo) &&
+  (ptr_read_i64(p, off + 80L) | ptr_read_i64(p, off + 88L)) == 0L &&
+  ptr_read_i32(p, off + 128L) == 0 &&
+  gw >= f0 &&
+  gh >= f0
+}
+
+/// Whether nothing header `k` draws reaches the window, nor reads what is under it, is inked by it, or draws shapes.
+fn Damage::head_off(self : Damage, inst : FixedArray[Float], k : Int, w : Double, h : Double) -> Bool {
+  if !self.hideable(inst, k, 13) || self.group_has(inst[k * inst_size + 12].to_int(), 0, group_backdrop | group_shape | group_ink) {
+    return false
+  }
+  let r = occ_r
+  r.clear()
+  self.reach_of(inst, k, r)
+  r.clip_window(w, h)
+  r.empty()
+}
+
+/// How a unit is under what covers it: not at all or in part, wholly, or a header of which a cut (`occ_exposed`) is left.
+let under_none : Int = 0
+let under_covered : Int = 1
+let under_cut : Int = 2
+
+// kept across runs: non-reentrant scratch rect, written as Damage::under says under_cut
+let occ_exposed : Rect = Rect::none()
+
+/// How instance `k` (of `kind`, in no layer) is under the first `n` of `covers`, which lie within `all`; `inked`:
+/// something over it takes its ink from the glass under it.
+fn Damage::under(
+  self : Damage,
+  inst : FixedArray[Float],
+  k : Int,
+  kind : Int,
+  covers : FixedArray[Double],
+  n : Int,
+  all : Rect,
+  inked : Bool,
+  w : Double,
+  h : Double,
+) -> Int {
+  let o = k * inst_size
+  if kind != 13 {
+    let x = inst[o].to_double()
+    let y = inst[o + 1].to_double()
+    if !(x >= all.x0 && y >= all.y0 && x + inst[o + 2].to_double() <= all.x1 && y + inst[o + 3].to_double() <= all.y1) {
+      return under_none
+    }
+  }
+  if kind != 0 && kind != 1 && (!self.hideable(inst, k, kind) || (is_glass(kind) && inked)) {
+    return under_none
+  }
+  let r = occ_r
+  r.clear()
+  if is_glass(kind) {
+    glass_write_reach(inst, k, r)
+  } else {
+    self.reach_kind(inst, k, kind, r, false)
+  }
+  r.clip_window(w, h)
+  if r.empty() {
+    return under_none
+  }
+  if covered_in(covers, n, r) {
+    return under_covered
+  }
+  if kind != 13 || inked || self.group_has(inst[o + 12].to_int(), 0, group_backdrop | group_shape | group_rotation) {
+    return under_none
+  }
+  let left = occ_exposed
+  exposed_bounds(inst, o, covers, n, w, h, left)
+  if left.x1 <= left.x0 || left.y1 <= left.y0 {
+    under_covered
+  } else if (left.x0 > r.x0 || left.y0 > r.y0 || left.x1 < r.x1 || left.y1 < r.y1) && span_of(inst, k) >= 8 {
+    under_cut
+  } else {
+    under_none
+  }
+}
+
+/// Whether how instance `k` of `a` is, or that it is there, decides how another is hidden (Damage::occlude): glass and
+/// what reads what is under it or is inked by it, and an opaque fill of at least `least` square points, a header's too.
+fn Damage::sways(self : Damage, a : FixedArray[Float], k : Int, least : Double) -> Bool {
+  let o = k * inst_size
+  let kind = kind_at(a, k)
+  if is_glass(kind) || inst_inked(a, o, kind) {
+    return true
+  }
+  if kind == 0 {
+    return a[o + 11] == f1 && !(a[o + 2].to_double() * a[o + 3].to_double() < least)
+  }
+  kind == 13 && a[o + 11] == f0 && self.group_has_large_cover(a[o + 12].to_int(), least, 0)
+}
+
+/// Whether unit `k` is of another kind in `b` than in `a`, or stands for others: another group or part of it, or a lens
+/// over more or fewer.
+fn stands_else(a : FixedArray[Float], b : FixedArray[Float], k : Int) -> Bool {
+  let o = k * inst_size
+  let kind = b[o + 5]
+  a[o + 5] != kind ||
+  (kind == f13 && (a[o + 12] != b[o + 12] || a[o + 13] != b[o + 13] || a[o + 14] != b[o + 14])) ||
+  (kind_at(b, k) == 8 && a[o + 12] != b[o + 12])
 }
 
 fn Damage::cover_logged_raw(self : Damage, j : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
@@ -537,38 +579,16 @@ fn Damage::cover_logged_clear(self : Damage) -> Unit {
   self.cover_logged_raw(-1, 1.0e18, 1.0e18, -1.0e18, -1.0e18)
 }
 
-fn Damage::covers_at(self : Damage, u : Int) -> Int {
-  let log = self.cover_log
-  let replay = self.replay
-  let mut n = 0
-  let mut e = 0
-  while e < log.length() && log[e].to_int() > u {
-    let j = log[e + 1].to_int()
-    if j < 0 {
-      n = 0
-    } else {
-      for q in 0..<4 {
-        replay[j * 4 + q] = log[e + 2 + q]
-      }
-      if j + 1 > n {
-        n = j + 1
-      }
-    }
-    e += 6
+/// What `log` says at `e` done to the first `n` of `covers`: how many there are after it.
+fn cover_replay(log : Array[Double], e : Int, covers : FixedArray[Double], n : Int) -> Int {
+  let j = log[e + 1].to_int()
+  if j < 0 {
+    return 0
   }
-  n
-}
-
-fn Damage::logged_cover(self : Damage, u : Int) -> Bool {
-  let log = self.cover_log
-  let mut e = 0
-  while e + 5 < log.length() {
-    if log[e].to_int() == u && log[e + 1].to_int() >= 0 {
-      return true
-    }
-    e += 6
+  for q in 0..<4 {
+    covers[j * 4 + q] = log[e + 2 + q]
   }
-  false
+  if j + 1 > n { j + 1 } else { n }
 }
 
 fn covered_in(c : FixedArray[Double], n : Int, r : Rect) -> Bool {
@@ -592,6 +612,8 @@ fn Damage::shown_put(self : Damage, inst : FixedArray[Float]) -> (FixedArray[Flo
   let hidden = self.hidden
   let unit_at = self.unit_at
   let shown_at = self.shown_at
+  self.occ_left = true
+  self.looked += units
   // (the units shown one after another are one run of `inst` from `run` and copied at once, as the hidden ones end it)
   let mut n = 0
   let mut run = -1
@@ -618,18 +640,17 @@ fn Damage::shown_put(self : Damage, inst : FixedArray[Float]) -> (FixedArray[Flo
   }
   blit_floats(inst, pieces * inst_size, shown, n * inst_size, (count - pieces) * inst_size)
   for c in 0..<self.occ_clipped {
-    let u = self.occ_clip_u[c]
-    if !hidden[u] {
-      let dst = shown_at[u] * inst_size
-      let ro = c * 4
-      shown[dst + 16] = self.occ_clip_r[ro]
-      shown[dst + 17] = self.occ_clip_r[ro + 1]
-      shown[dst + 18] = self.occ_clip_r[ro + 2]
-      shown[dst + 19] = self.occ_clip_r[ro + 3]
-    }
+    self.shown_cut(shown_at[self.occ_clip_u[c]], c)
   }
   self.occ_shown = n + count - pieces
   (shown, self.occ_shown)
+}
+
+/// The header drawn at instance `at` cut to what of it is not covered (`occ_clip_r`, its `c`th).
+fn Damage::shown_cut(self : Damage, at : Int, c : Int) -> Unit {
+  for q in 0..<4 {
+    self.shown[at * inst_size + 16 + q] = self.occ_clip_r[c * 4 + q]
+  }
 }
 
 fn Damage::hideable(self : Damage, a : FixedArray[Float], k : Int, kind : Int) -> Bool {
@@ -1144,7 +1165,7 @@ fn Rect::clip_window(self : Rect, w : Double, h : Double) -> Unit {
   self.y1 = dmin(self.y1, h)
 }
 
-// Trim the header clip in the same cover order for live and replayed occlusion.
+/// What of header `o` is left of its cut, or the window, once each cover that spans it one way is taken from it.
 fn exposed_bounds(inst : FixedArray[Float], o : Int, c : FixedArray[Double], covers : Int, w : Double, h : Double, into : Rect) -> Unit {
   let has_cut = !(inst[o + 16] == f0 && inst[o + 17] == f0 && inst[o + 18] == f0 && inst[o + 19] == f0)
   let mut ex0 = if has_cut { dmax(inst[o + 16].to_double(), 0.0) } else { 0.0 }

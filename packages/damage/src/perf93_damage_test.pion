@@ -132,9 +132,8 @@ fn d93_page(rows : Int, heads : Int) -> FixedArray[Float] {
   a
 }
 
-/// Where Damage::next kept the frame (it told of a change), the kept frame is the frame to the bit; where it told of none
-/// it keeps what it had, alike in number.
-fn d93_kept_is(d : Damage, frame : FixedArray[Float], count : Int, grouped : Bool, kept : Bool, msg : String) -> Unit {
+/// The kept frame is the frame given, to the bit, whether anything of it was drawn again or not.
+fn d93_kept_is(d : Damage, frame : FixedArray[Float], count : Int, grouped : Bool, msg : String) -> Unit {
   // (the kept frame is the frame's units: the frame itself where no header is in it)
   let (u, n) = if grouped {
     let e = Damage::new()
@@ -143,13 +142,7 @@ fn d93_kept_is(d : Damage, frame : FixedArray[Float], count : Int, grouped : Boo
     (frame, count)
   }
   d93_check(d.n == n, msg + ": kept count")
-  if kept {
-    d93_check(d93_bits_same(d.prev, 0, u, 0, n * 64), msg + ": kept frame the same to the bit")
-  } else {
-    for k in 0..<n {
-      d93_check(same_pair(d.prev, k, u, k), msg + ": kept frame alike in number")
-    }
-  }
+  d93_check(d93_bits_same(d.prev, 0, u, 0, n * 64), msg + ": kept frame the same to the bit")
 }
 
 test "perf93: Damage::keep copying only what differs keeps the frame to the bit, -0.0 included" {
@@ -161,7 +154,7 @@ test "perf93: Damage::keep copying only what differs keeps the frame to the bit,
     let g = d93_page(3, 0)
     d.group_set(7, g, 3)
     let _ = d.next(a, count, 400.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=grouped)
-    d93_kept_is(d, a, count, grouped, true, "first")
+    d93_kept_is(d, a, count, grouped, "first")
     let r = D93Rng::{ s: if grouped { 11L } else { 12L } }
     let mut told = 0
     for step in 0..<320 {
@@ -188,15 +181,14 @@ test "perf93: Damage::keep copying only what differs keeps the frame to the bit,
         }
       }
       let parts = d.next(a, count, 400.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=grouped)
-      let kept = parts.length() > 0
-      if kept {
+      if parts.length() > 0 {
         told += 1
       }
-      d93_kept_is(d, a, count, grouped, kept, "step " + step.to_string() + " grouped " + grouped.to_string())
+      d93_kept_is(d, a, count, grouped, "step " + step.to_string() + " grouped " + grouped.to_string())
       match d.last_frame() {
         Some((lf, ln, _, _, _, _, _, _)) => {
           d93_check(ln == count, "last_frame count")
-          if !grouped && kept {
+          if !grouped {
             d93_check(d93_bits_same(lf, 0, a, 0, count * 64), "last_frame to the bit")
           }
         }
@@ -261,7 +253,7 @@ test "perf93: shown_put copying runs of shown units matches copying them one by 
       let (want, wn) = d93_shown_ref(d, a)
       d93_check(n == wn, "shown count rows " + rows.to_string() + " heads " + heads.to_string())
       d93_check(d93_bits_same(shown, 0, want, 0, n * 64), "shown the same rows " + rows.to_string())
-      if d.occ_hid > 0 {
+      if d.occ_left {
         for v in 0..<d.occ_units {
           if !d.hidden[v] {
             let at = d.unit_at[v]
@@ -305,9 +297,9 @@ test "perf93: a grouped frame kept whole takes its units' buffer, and the next f
     let parts = d.next(f, count, 400.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true)
     d93_check(parts.length() > 0, "a page switched is told, step " + step.to_string())
     d93_check(!physical_equal(d.prev, d.units), "the kept frame and the units are two buffers")
-    d93_kept_is(d, f, count, true, true, "switch step " + step.to_string())
+    d93_kept_is(d, f, count, true, "switch step " + step.to_string())
     // (the same page again: nothing, and what is kept is still that page)
     d93_check(d.next(f, count, 400.0, 800.0, 2.0, 1.0, 1.0, 1.0, groups=true).length() == 0, "again: nothing")
-    d93_kept_is(d, f, count, true, false, "again step " + step.to_string())
+    d93_kept_is(d, f, count, true, "again step " + step.to_string())
   }
 }

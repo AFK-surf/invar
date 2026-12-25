@@ -18,8 +18,7 @@ fn ssl_layer(g : FixedArray[Float], k : Int, x : Double, y : Double, w : Double,
   g[(k + 2) * inst_size + 6] = 1.0
 }
 
-/// Group `g` drawn at 0 then moved by `dy`: the parts said and whether as a shift; Damage::moved, asked first, as
-/// Damage::next has it.
+/// Group `g` drawn at 0 then moved by `dy`: the parts said and whether as a shift, told of its header alone or not.
 fn ssl_moved(g : FixedArray[Float], n : Int, dy : Double, from~ : Int = 0, drawn~ : Int = -1, still~ : Int = -1) -> (Array[(Double, Double, Double, Double)], Bool) {
   let a = Damage::new()
   let b = Damage::new()
@@ -38,15 +37,7 @@ fn ssl_moved(g : FixedArray[Float], n : Int, dy : Double, from~ : Int = 0, drawn
   }
   let f = ssg_frame(300, many, dy)
   f[inst_size + 13] = Float::from_int(from)
-  let pa = match a.moved(f, 1 + many, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true) {
-    Some(p) => p
-    None => a.next(f, 1 + many, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  }
-  let pb = b.next(f, 1 + many, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  debug_assert(msx_same_shift(a.shift(), b.shift()), "moved and next say the same shift")
-  if a.shift() is Some(_) {
-    debug_assert(msx_same_parts(pa, pb), "moved " + msx_show(pa) + " and next " + msx_show(pb) + " say the same parts")
-  }
+  let pa = td_same(a, b, f, [1], "moved by \{dy}", h=600.0, shift_ok=true)
   (pa, a.shift() is Some(_))
 }
 
@@ -132,10 +123,7 @@ test "scroll_shift: a row cut where it is on the window is drawn again with its 
       let _ = d.next(frame(0.0), 7, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
     }
     let f = frame(-20.0)
-    let pa = match a.moved(f, 7, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [0], shift_ok=true) {
-      Some(p) => p
-      None => panic("moved says nothing")
-    }
+    let pa = a.next(f, 7, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true, told=[0])
     let pb = b.next(f, 7, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
     let (x, y) = [(121.5, 171.0), (121.5, 229.0), (91.0, 201.5), (229.0, 201.5)][side]
     for one in [(a, pa), (b, pb)] {

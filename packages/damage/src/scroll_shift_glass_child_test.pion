@@ -92,15 +92,10 @@ test "scroll_shift: nested glass child group keeps ScrollShift and repaints old-
   debug_assert(ss_covers(parts_next, 0.0, 580.0, 400.0, 600.0), "exposed strip must be marked dirty")
   debug_assert(list_scratch.glass.is_empty(), "list_scratch.glass must stay clean after shift")
 
-  // Bit-for-bit parity between Damage::moved fast path and Damage::next.
-  let fast = d_moved.moved(f1_arr, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true)
-  match fast {
-    Some(parts_moved) => {
-      debug_assert(msx_same_shift(d_moved.shift(), d_next.shift()), "moved and next must emit identical ScrollShift")
-      debug_assert(msx_same_parts(parts_moved, parts_next), "moved and next must emit identical dirty parts")
-    }
-    None => debug_assert(false, "Damage::moved must take fast path with nested glass child")
-  }
+  // Bit-for-bit parity told of the header alone.
+  let parts_moved = d_moved.next(f1_arr, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true, told=[1])
+  debug_assert(msx_same_shift(d_moved.shift(), d_next.shift()), "told and whole must emit identical ScrollShift")
+  debug_assert(msx_same_parts(parts_moved, parts_next), "told and whole must emit identical dirty parts")
   debug_assert(list_scratch.glass.is_empty(), "list_scratch.glass must stay clean after moved")
 }
 
@@ -287,12 +282,9 @@ test "scroll_shift: nested and external glass sharing a capture repaint together
     let _ = d.next(before, 6, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   }
   let parts = full.next(after, 6, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
-  let other = fast.moved(after, 6, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true)
+  let other = fast.next(after, 6, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true, told=[1])
   debug_assert(full.shift() is Some(_), "fixture must shift")
-  match other {
-    Some(p) => debug_assert(msx_same_parts(parts, p) && msx_same_shift(full.shift(), fast.shift()), "shared capture parity")
-    None => debug_assert(false, "fixture must exercise moved")
-  }
+  debug_assert(msx_same_parts(parts, other) && msx_same_shift(full.shift(), fast.shift()), "shared capture parity")
   debug_assert(ss_covers(parts, 330.0, 135.0, 340.0, 155.0), "remote capture member must repaint: " + msx_show(parts))
 }
 
@@ -347,8 +339,6 @@ test "scroll_shift: glass straddling an excluded strip under a clipped ancestor"
     None => debug_assert(false, "must shift the clean region")
   }
   debug_assert(ss_covers(parts, 0.0, 0.0, 400.0, 50.0) && ss_covers(parts, 60.0, 50.0, 80.0, 65.0), "excluded and shifted glass pixels")
-  match fast.moved(after, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true) {
-    Some(p) => debug_assert(msx_same_parts(p, parts) && msx_same_shift(full.shift(), fast.shift()), "clipped glass parity")
-    None => debug_assert(false, "must exercise moved")
-  }
+  let p = fast.next(after, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true, told=[1])
+  debug_assert(msx_same_parts(p, parts) && msx_same_shift(full.shift(), fast.shift()), "clipped glass parity")
 }

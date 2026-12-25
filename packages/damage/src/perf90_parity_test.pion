@@ -210,8 +210,17 @@ test "perf90: zero-alloc occlude with outer rounded clip, glass reset, and neste
       d90_eq_f64(shown[out_i * inst_size + f].to_double(), inst[src_i * inst_size + f].to_double(), "shown slot mismatch")
     }
   }
-  d90_check(d.covers_at(2) > 0, "covers_at(2) must be > 0")
-  d90_check(d.covers_at(0) > 0, "covers_at(0) must retain subtracted covers outside glass capture box")
+  let covers_over = fn(v : Int) -> Int {
+    let mut n = 0
+    let mut e = 0
+    while e < d.cover_log.length() && d.cover_log[e].to_int() > v {
+      n = cover_replay(d.cover_log, e, d.replay, n)
+      e += 6
+    }
+    n
+  }
+  d90_check(covers_over(2) > 0, "covers over unit 2 must be > 0")
+  d90_check(covers_over(0) > 0, "covers over unit 0 must retain subtracted covers outside glass capture box")
   let log_len_1 = d.cover_log.length()
   d90_check(log_len_1 >= 6, "cover_log must record cover entries")
 

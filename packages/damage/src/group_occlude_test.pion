@@ -153,7 +153,7 @@ test "group_occlude: semi-transparent, faded, rounded, and glass kind-13 tops ne
   debug_assert(sn_fd == n_fd && sh_fd[18].to_double() == 393.0, "fading Top must not hide or clip Under")
 }
 
-test "group_occlude: wholly off-screen kind-13 group is hidden and occlude_moved falls back when it moves" {
+test "group_occlude: a wholly off-screen group is hidden, and covers what is under it once it moves into view" {
   let d = Damage::new()
   let (under_buf, un) = go_build_page(1.0, 0.0)
   let (top_buf, tn) = go_build_page(1.0, 0.0)
@@ -165,15 +165,20 @@ test "group_occlude: wholly off-screen kind-13 group is hidden and occlude_moved
     go_head(1, un, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
     go_head(2, tn, 400.0, 0.0, 0.0, 0.0, 393.0, 560.0), tn,
   )
-  let (sh_off, sn_off) = d.occlude(fr_off, n_off, 393.0, 560.0)
-  debug_assert(sn_off == un && sh_off[12].to_int() == 1, "off-screen Top must be hidden: got \{sn_off}, want \{un}")
-
-  // Moving Top into view via occlude_moved returns None (falls back to full occlude)
-  fr_off[un * inst_size] = (200.0).to_float()
-  match d.occlude_moved(fr_off, n_off, 393.0, 560.0, [un]) {
-    None => ()
-    Some(_) => debug_assert(false, "moving a cover group into view must fall back from occlude_moved")
+  let whole = Damage::new()
+  whole.group_set(1, under_buf, un, moves=FixedArray::make(un, 0), frozen=true)
+  whole.group_set(2, top_buf, tn, moves=FixedArray::make(tn, 0), frozen=true)
+  for e in [d, whole] {
+    let _ = e.next(fr_off, n_off, 393.0, 560.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    let (sh_off, sn_off) = e.occlude(fr_off, n_off, 393.0, 560.0)
+    debug_assert(sn_off == un && sh_off[12].to_int() == 1, "off-screen Top must be hidden: got \{sn_off}, want \{un}")
   }
+  fr_off[un * inst_size] = (200.0).to_float()
+  let _ = td_same(d, whole, fr_off, [un], "into view", w=393.0, h=560.0)
+  debug_assert(!d.hidden[1] && d.occ_clipped == 1, "Top seen, Under cut to what is left of it")
+  fr_off[un * inst_size] = (0.0).to_float()
+  let _ = td_same(d, whole, fr_off, [un], "over it all", w=393.0, h=560.0)
+  debug_assert(d.hidden[0], "Under hidden")
 }
 
 test "group_occlude: nested parent cover past logical slot budget does not hide Under" {
@@ -256,9 +261,9 @@ test "group_occlude: local-clip rotated child disables screen strip clipping on 
   debug_assert(sn == n && sh[18].to_double() == 400.0, "local-clip rotated child must disable strip clipping on Under, got x1=\{sh[18]}")
 }
 
-test "group_occlude: window_take and window_put preserve occ_clipped across window switches" {
+test "group_occlude: what is cut of a header stays with its window" {
   let d = Damage::new()
-  // Glyph-only Under group (no large cover of its own, so occlude_moved can only fall back via occ_clipped).
+  // Glyph-only Under group (no large cover of its own, so that moved it decides nothing of another's).
   let g_items : Array[Array[Float]] = []
   for row in 0..<10 {
     let y = 44.0 + row.to_double() * 44.0
@@ -281,8 +286,14 @@ test "group_occlude: window_take and window_put preserve occ_clipped across wind
     go_head(1, un, -50.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
     go_head(2, tn, 100.0, 0.0, 0.0, 0.0, 393.0, 560.0), tn,
   )
-  let (sh_a, _) = d.occlude(fr_a, n_a, 393.0, 560.0)
-  debug_assert(sh_a[18].to_double() < 110.0 && d.occ_clipped == 1, "Window A must strip-clip Under (occ_clipped=1)")
+  let whole = Damage::new()
+  whole.group_set(1, under_buf, un, moves=FixedArray::make(un, 0), frozen=true)
+  whole.group_set(2, top_buf, tn, moves=FixedArray::make(tn, 0), frozen=true)
+  for e in [d, whole] {
+    let _ = e.next(fr_a, n_a, 393.0, 560.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    let (sh_a, _) = e.occlude(fr_a, n_a, 393.0, 560.0)
+    debug_assert(sh_a[18].to_double() < 110.0 && e.occ_clipped == 1, "Window A must strip-clip Under (occ_clipped=1)")
+  }
   let restore_a = d.window_take()
 
   // Window B: no strip clip (occ_clipped = 0)
@@ -294,12 +305,10 @@ test "group_occlude: window_take and window_put preserve occ_clipped across wind
   let _ = d.occlude(fr_b, n_b, 393.0, 560.0)
   debug_assert(d.occ_clipped == 0, "Window B has no strip clips")
 
-  // Switch back to Window A: occ_clipped must be restored so occlude_moved falls back to None
+  // Switch back to Window A: Under moved, told of alone, is cut as it was
   restore_a()
   debug_assert(d.occ_clipped == 1, "window_put must restore occ_clipped == 1")
   fr_a[0] = (-60.0).to_float()
-  match d.occlude_moved(fr_a, n_a, 393.0, 560.0, [0]) {
-    None => ()
-    Some(_) => debug_assert(false, "window_put must restore occ_clipped so occlude_moved does not bypass strip-clip fallback")
-  }
+  let _ = td_same(d, whole, fr_a, [0], "Window A again", w=393.0, h=560.0)
+  debug_assert(d.occ_clipped == 1 && d.shown[18].to_double() < 110.0, "cut still")
 }

@@ -136,10 +136,10 @@ test "offscreen glyphs: with a cover, those before and after it, counted once" {
   ])
   let d = Damage::new()
   og_assert(og_same(og_shown_xs(d, a), [0.0, 3.0, 0.0, 6.0]), "past and covered left out")
-  og_assert(d.occ_hid == 3, "three hidden, got \{d.occ_hid}")
+  og_assert(td_hidden(d) == 3, "three hidden, got \{td_hidden(d)}")
 }
 
-test "offscreen glyphs: occlude_moved keeps them out as headers move" {
+test "offscreen glyphs: kept out as headers move, told of" {
   let mk_at = fn(y : Double) -> FixedArray[Float] {
     let a = mk_frame([
       (0.0, 0.0, 400.0, 300.0, 0),
@@ -161,18 +161,23 @@ test "offscreen glyphs: occlude_moved keeps them out as headers move" {
     d
   }
   let d = mk_d()
-  og_assert(og_shown_xs(d, mk_at(20.0)).length() == 4, "first frame: the glyph past the window out")
+  let whole = mk_d()
+  for e in [d, whole] {
+    let _ = gd_next(e, mk_at(20.0))
+    og_assert(og_shown_xs(e, mk_at(20.0)).length() == 4, "first frame: the glyph past the window out")
+  }
   for y in [60.0, 120.0, -30.0] {
-    let a = mk_at(y)
-    let (_, n0) = mk_d().occlude(a, 5, 400.0, 300.0)
-    match d.occlude_moved(a, 5, 400.0, 300.0, [1]) {
-      Some((shown, n1)) => {
-        og_assert(n1 == n0 && n1 == 4, "moved count \{n1} vs fresh \{n0}")
-        og_assert(shown[64 + 1].to_double() == y, "the header moved in what is shown")
-        og_assert(shown[3 * 64].to_double() == 8.0, "the glyph in the window after it")
-      }
-      None => og_assert(false, "expected the fast path")
-    }
+    let _ = td_same(d, whole, mk_at(y), [1], "at \{y}")
+    og_assert(d.occ_shown == 4, "the glyph past the window out")
+    og_assert(d.shown[64 + 1].to_double() == y, "the header moved in what is shown")
+    og_assert(d.shown[3 * 64].to_double() == 8.0, "the glyph in the window after it")
+  }
+  // (one come into the window, and gone from it)
+  for x in [600.0, 100.0, 600.0] {
+    let a = mk_at(-30.0)
+    a[3 * 64 + 1] = x.to_float()
+    let _ = td_same(d, whole, a, [3], "a glyph at \{x}")
+    og_assert(td_hidden(d) == (if x > 300.0 { 1 } else { 0 }), "a glyph at \{x}")
   }
 }
 
@@ -259,20 +264,17 @@ test "offscreen glyphs: large frame below copy threshold skips copy when last <=
   let (out, out_n) = d.occlude(a, count, 400.0, 300.0)
   og_assert(physical_equal(out, a), "expected zero-copy return when last <= 0 and off * 16 < count")
   og_assert(out_n == count, "expected full count \{count}, got \{out_n}")
-  og_assert(d.occ_hid == 0, "expected occ_hid == 0, got \{d.occ_hid}")
-  og_assert(d.occ_last == -1, "expected occ_last == -1, got \{d.occ_last}")
+  // (told of the header, and of one of the glyphs past the window)
+  let _ = gd_next(d, a)
+  let _ = d.occlude(a, count, 400.0, 300.0)
   a[64 + 1] = 80.0
-  match d.occlude_moved(a, count, 400.0, 300.0, [1]) {
-    Some((out2, out_n2)) => {
-      og_assert(physical_equal(out2, a), "expected occlude_moved zero-copy return")
-      og_assert(out_n2 == count, "expected occlude_moved full count \{count}, got \{out_n2}")
-      og_assert(d.occ_hid == 0, "expected occlude_moved occ_hid == 0, got \{d.occ_hid}")
-    }
-    None => og_assert(false, "expected occlude_moved fast path")
-  }
+  a[(count - 1) * 64] = 7.5
+  let _ = gd_moved(d, a, [1, count - 1])
+  let (out2, out_n2) = d.occlude(a, count, 400.0, 300.0)
+  og_assert(physical_equal(out2, a) && out_n2 == count, "expected zero-copy return of a frame told of")
 }
 
-test "offscreen glyphs: large frame below copy threshold clears hidden when last > 0" {
+test "offscreen glyphs: large frame below copy threshold skips copy when last > 0, till one is covered" {
   let rects : Array[(Double, Double, Double, Double, Int)] = [
     (0.0, 0.0, 400.0, 300.0, 0),
     (0.0, 20.0, 0.0, 0.0, 13),
@@ -297,18 +299,19 @@ test "offscreen glyphs: large frame below copy threshold clears hidden when last
   let (out, out_n) = d.occlude(a, count, 400.0, 300.0)
   og_assert(physical_equal(out, a), "expected zero-copy return when last > 0 and hid == off below threshold")
   og_assert(out_n == count, "expected full count \{count}, got \{out_n}")
-  og_assert(d.occ_hid == 0, "expected occ_hid == 0, got \{d.occ_hid}")
-  og_assert(d.occ_last > 0, "expected occ_last > 0, got \{d.occ_last}")
-  // Move the kind=13 group behind the opaque card (y=[150, 190] inside [100, 300]): only this 1 unit should be hidden
-  a[64 + 1] = 150.0
-  match d.occlude_moved(a, count, 400.0, 300.0, [1]) {
-    Some((out2, out_n2)) => {
-      og_assert(!physical_equal(out2, a), "expected compacted buffer once moved group is covered")
-      og_assert(d.occ_hid == 1, "expected occ_hid == 1, got \{d.occ_hid}")
-      og_assert(out_n2 == count - 1, "expected out_n == \{count - 1}, got \{out_n2}")
-    }
-    None => og_assert(false, "expected occlude_moved fast path")
+  let whole = Damage::new()
+  whole.group_set(7, mk_frame([(0.0, 0.0, 100.0, 40.0, 0)]), 1)
+  for e in [d, whole] {
+    let _ = gd_next(e, a)
+    let _ = e.occlude(a, count, 400.0, 300.0)
   }
+  // Move the kind=13 group behind the opaque card (y=[150, 190] inside [100, 300]): hidden, and the glyphs past the window
+  // left out with it
+  a[64 + 1] = 150.0
+  let _ = td_same(d, whole, a, [1], "behind the card")
+  og_assert(td_hidden(d) == 11 && d.occ_shown == count - 11, "expected 11 left out, got \{td_hidden(d)}")
+  a[64 + 1] = 20.0
+  let _ = td_same(d, whole, a, [1], "over it again")
 }
 
 test "offscreen glyphs: large frame at or above copy threshold still culls all offscreen glyphs" {
@@ -326,6 +329,6 @@ test "offscreen glyphs: large frame at or above copy threshold still culls all o
   let d = Damage::new()
   let (out, out_n) = d.occlude(a, count, 400.0, 300.0)
   og_assert(!physical_equal(out, a), "expected compacted copy when off * 16 >= count")
-  og_assert(d.occ_hid == 32, "expected occ_hid == 32, got \{d.occ_hid}")
+  og_assert(td_hidden(d) == 32, "expected 32 hidden, got \{td_hidden(d)}")
   og_assert(out_n == count - 32, "expected out_n == \{count - 32}, got \{out_n}")
 }

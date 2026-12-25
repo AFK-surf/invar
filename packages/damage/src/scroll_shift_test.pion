@@ -219,7 +219,7 @@ test "scroll_shift: huge scroll exceeding whole_share falls back to whole and cl
   debug_assert(d.shift() is None, "shift cleared on whole fallback")
 }
 
-test "scroll_shift: Damage::moved with shift_ok defers to Damage::next" {
+test "scroll_shift: a frame of a header alone, told of" {
   let d = Damage::new()
   d.group_set(1, ss_rows(), 2, moves=ss_moves_all(2))
   let f0 = FixedArray::make(64, Float::from_int(0))
@@ -228,12 +228,10 @@ test "scroll_shift: Damage::moved with shift_ok defers to Damage::next" {
 
   let f1 = FixedArray::make(64, Float::from_int(0))
   ss_head(f1, 0, 1, 2, 0.0, -24.0, 0.0, 0.0, 400.0, 600.0)
-  let m = d.moved(f1, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [0], shift_ok=true)
-  debug_assert(m is None, "moved returns None so caller calls next with shift_ok")
-  let _ = d.next(f1, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let _ = d.next(f1, 1, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true, told=[0])
   match d.shift() {
     Some(s) => debug_assert(s.dy_px == -48, "dy_px == -48")
-    None => debug_assert(false, "expected ScrollShift after moved deferral")
+    None => debug_assert(false, "expected ScrollShift")
   }
 }
 

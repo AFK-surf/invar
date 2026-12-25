@@ -70,14 +70,6 @@ fn mg_holder(inner : Int, n : Int, dy : Double) -> FixedArray[Float] {
   a
 }
 
-fn mg_moved_eq(a : Option[Array[(Double, Double, Double, Double)]], b : Option[Array[(Double, Double, Double, Double)]]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => rects_eq(x, y)
-    (None, None) => true
-    _ => false
-  }
-}
-
 test "moved glass fast: counts of glass and layers held as groups are set, set again, let go and kept aside" {
   let d = Damage::new()
   debug_assert(d.groups_glass_n == 0 && d.groups_layers_n == 0 && d.stale_glass_n == 0 && d.stale_layers_n == 0, "none")
@@ -115,7 +107,7 @@ test "moved glass fast: counts of glass and layers held as groups are set, set a
   d.group_drop(3)
   debug_assert(mg_counts_ok(d) && d.groups_glass_n == 0 && d.stale_glass_n == 1, "dropped")
   let got = gd_moved(d, gd_frame([(1, 0, 1, 0.0, 4.0), (3, 0, 1, 0.0, 0.0)]), [1, 2])
-  debug_assert(got is Some(_) && mg_counts_ok(d) && d.stale_glass_n == 0 && d.stale_layers_n == 0, "moved clears")
+  debug_assert(!got.is_empty() && mg_counts_ok(d) && d.stale_glass_n == 0 && d.stale_layers_n == 0, "told clears")
 }
 
 test "moved glass fast: counts and what is kept for moved stay with their window" {
@@ -140,7 +132,7 @@ test "moved glass fast: counts and what is kept for moved stay with their window
   want.group_set(1, mg_glass(10.0, 10.0, 50.0, 20.0), 1)
   want.group_set(5, mg_dot(30.0, 120.0), 1)
   let _ = gd_next(want, fa(0.0))
-  debug_assert(mg_moved_eq(gd_moved(d, fa(6.0), [2]), gd_moved(want, fa(6.0), [2])), "a moved as before")
+  let _ = td_same(d, want, fa(6.0), [2], "a moved as before")
   let _ = d.window_take()
   back_b()
   debug_assert(mg_counts_ok(d) && d.groups_glass_n == 0 && d.groups_layers_n == 1, "b again")
@@ -198,9 +190,7 @@ test "moved glass fast: nested glass and layers under a plain group, next, moved
       debug_assert(mg_counts_ok(d), say + label + ": counts")
     }
     let moved = fn(label : String, a : FixedArray[Float], at : Array[Int]) {
-      let got = gd_moved(d, a, at)
-      let ref_ = gd_moved(want, a, at)
-      debug_assert(mg_moved_eq(got, ref_), say + label + ": moved as before")
+      let _ = td_same(d, want, a, at, say + label)
       debug_assert(mg_counts_ok(d), say + label + ": counts")
     }
     step("first", mg_list_frame(12, 0.0, 0.0))
@@ -244,7 +234,7 @@ test "moved glass fast: plain lists said as before, without glass or layers anyw
     let a = mg_list_frame(20, i.to_double() * 3.0, 0.0, extra=i % 5 == 4)
     debug_assert(rects_eq(gd_next(d, a), gd_next(want, a)) && d.why == want.why, "next " + i.to_string())
     let b = mg_list_frame(20, i.to_double() * 3.0 + 1.0, 0.0, extra=i % 5 == 4)
-    debug_assert(mg_moved_eq(gd_moved(d, b, [4]), gd_moved(want, b, [4])), "moved " + i.to_string())
+    let _ = td_same(d, want, b, [if i % 5 == 4 { 5 } else { 4 }], "moved " + i.to_string())
   }
 }
 
@@ -271,31 +261,19 @@ test "moved glass fast: moved again and again keeps nothing of the frame before"
   for e in [d, want] {
     let _ = gd_next(e, make(0.0, 0.0))
   }
-  let moved = fn(e : Damage, a : FixedArray[Float], at : Array[Int], skip : Array[Int]) {
-    e.moved(a, a.length() / 64, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, at, step_skip=skip)
+  let moved = fn(a : FixedArray[Float], at : Array[Int], skip : Array[Int], label : String) {
+    td_same(d, want, a, at, label, skip~)
   }
-  let first = moved(d, make(0.0, 0.5), [3], [3])
-  let first_copy : Array[(Double, Double, Double, Double)] = match first {
-    Some(p) => p.copy()
-    None => []
-  }
-  debug_assert(first is Some(_) && first_copy.length() > 0, "the spinner drawn")
-  debug_assert(mg_moved_eq(first, moved(want, make(0.0, 0.5), [3], [3])), "spinner as before")
+  let first = moved(make(0.0, 0.5), [3], [3], "the spinner")
+  let first_copy = first.copy()
+  debug_assert(first_copy.length() > 0, "the spinner drawn")
   for i in 1..<8 {
-    let a = make(i.to_double(), 0.5 + i.to_double())
-    // (the same header twice, the spinner skipped by its step)
-    let got = moved(d, a, [1, 1, 3], [3])
-    debug_assert(mg_moved_eq(got, moved(want, a, [1, 1, 3], [3])), "frame " + i.to_string())
-    debug_assert(d.why == want.why, "why " + i.to_string())
+    // (the same header twice, the spinner left out of the step)
+    let _ = moved(make(i.to_double(), 0.5 + i.to_double()), [1, 1, 3], [3], "frame " + i.to_string())
   }
-  match first {
-    Some(p) => debug_assert(rects_eq(p, first_copy), "what was said before kept as it was")
-    None => ()
-  }
+  debug_assert(rects_eq(first, first_copy), "what was said before kept as it was")
   // (nothing changed: none)
-  let still = make(7.0, 7.5)
-  debug_assert(mg_moved_eq(moved(d, still, [1, 3], [3]), Some([])), "still none")
-  let _ = moved(want, still, [1, 3], [3])
+  debug_assert(moved(make(7.0, 7.5), [1, 3], [3], "still").is_empty(), "still none")
   // (more than half the window: whole)
   let big = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (0.0, 0.0, 0.0, 0.0, 13), (0.0, 0.0, 0.0, 0.0, 0), (40.0, 250.0, 12.0, 12.0, 2), (0.0, 0.0, 0.0, 0.0, 13)])
   gd_head(big, 1, 7, 2, 0.0, 7.0)
@@ -305,21 +283,15 @@ test "moved glass fast: moved again and again keeps nothing of the frame before"
   big[3 * 64 + 2] = 390.0
   big[3 * 64 + 3] = 240.0
   big[3 * 64 + 8] = 7.5
-  let whole = moved(d, big, [3], [])
-  debug_assert(mg_moved_eq(whole, moved(want, big, [3], [])), "whole as before")
-  debug_assert(d.why == 5 && mg_moved_eq(whole, Some([(0.0, 0.0, -1.0, -1.0)])), "whole")
+  let whole = moved(big, [3], [], "whole")
+  debug_assert(d.why == 5 && rects_eq(whole, [(0.0, 0.0, -1.0, -1.0)]), "whole")
   // (after it, a small one alone)
-  let after = moved(d, make(7.0, 9.0), [3], [3])
-  debug_assert(mg_moved_eq(after, moved(want, make(7.0, 9.0), [3], [3])), "after whole")
-  let small = moved(d, make(7.0, 10.0), [3], [3])
-  debug_assert(mg_moved_eq(small, moved(want, make(7.0, 10.0), [3], [3])), "small after whole")
-  match small {
-    Some(p) => debug_assert(d.why == 0 && p.length() == 1 && p[0].2 > 0.0 && p[0].2 < 40.0, "the spinner alone")
-    None => debug_assert(false, "small is Some")
-  }
+  let _ = moved(make(7.0, 9.0), [3], [3], "after whole")
+  let small = moved(make(7.0, 10.0), [3], [3], "small after whole")
+  debug_assert(d.why == 0 && small.length() == 1 && small[0].2 > 0.0 && small[0].2 < 40.0, "the spinner alone")
 }
 
-test "moved glass fast: units_of_with_skip says each skipped instance's unit, nothing of the call before" {
+test "moved glass fast: the instances left out of the step are known by their units, nothing of the call before" {
   let d = Damage::new()
   // ground 0, header 1 standing for 3 (1..3), shape 4, header 5 standing for 2 (5..6), shape 7
   let a = make_floats(8 * 64, f0)
@@ -328,27 +300,16 @@ test "moved glass fast: units_of_with_skip says each skipped instance's unit, no
   blit_floats(mk_frame([(5.0, 5.0, 5.0, 5.0, 0)]), 0, a, 4 * 64, 64)
   gd_head(a, 5, 8, 2, 0.0, 0.0)
   blit_floats(mk_frame([(9.0, 9.0, 5.0, 5.0, 2)]), 0, a, 7 * 64, 64)
-  let (_, n, m) = d.units_of_with_skip(a, 8, Some([7, 4, 1, 2, 0]))
+  let (u, n) = d.units_of(a, 8)
   debug_assert(n == 5, "five units")
-  match m {
-    Some(x) => debug_assert(x == [4, 2, 1, -1, 0], "mapped " + x.length().to_string())
-    None => debug_assert(false, "mapped")
+  let left_out = fn(skip : Option[Array[Int]]) -> Array[Int] {
+    d.skips_put(skip, u, n)
+    let out : Array[Int] = []
+    for k in 0..<n { if d.skipped(k) { out.push(k) } }
+    out
   }
-  d.heads_at.clear()
-  let (_, _, m2) = d.units_of_with_skip(a, 8, Some([5]))
-  match m2 {
-    Some(x) => debug_assert(x == [3], "again, one")
-    None => debug_assert(false, "mapped again")
-  }
-  d.heads_at.clear()
-  let (_, _, m3) = d.units_of_with_skip(a, 8, None)
-  debug_assert(m3 is None, "none asked")
-  // (no header: what was given)
-  let plain = mk_frame([(0.0, 0.0, 10.0, 10.0, 0)])
-  let given = [0]
-  let (_, _, m4) = d.units_of_with_skip(plain, 1, Some(given))
-  match m4 {
-    Some(x) => debug_assert(physical_equal(x, given), "given back")
-    None => debug_assert(false, "given back")
-  }
+  debug_assert(left_out(Some([7, 4, 1, 2, 0])) == [0, 1, 2, 4], "each by its unit, a header's room none")
+  debug_assert(left_out(Some([5])) == [3], "again, one")
+  debug_assert(left_out(None) == [], "none asked")
+  debug_assert(left_out(Some([2, 9, -1])) == [], "none that is a unit")
 }

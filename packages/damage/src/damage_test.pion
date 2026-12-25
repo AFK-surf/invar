@@ -230,7 +230,7 @@ test "damage: nearby edits merge while five distant parts stay separate" {
   debug_assert(rects_eq(dk.next(copy_frame(kb), 2, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, known=[(0.0, 0.0, 400.0, 200.0)]), [(0.0, 0.0, -1.0, -1.0)]), "known whole")
 }
 
-test "damage: headers and moved fast path" {
+test "damage: headers, told of or not" {
   let whole = Damage::new()
   let alone = Damage::new()
   whole.group_set(7, mk_frame([(100.0, 50.0, 20.0, 10.0, 0), (100.0, 70.0, 20.0, 10.0, 0)]), 2)
@@ -240,18 +240,15 @@ test "damage: headers and moved fast path" {
   let dys = [40.0, 41.0, 41.0, 0.0]
   for dy in dys {
     let a = headed(7, 2, dy, 3.0)
-    let by_whole = whole.next(a, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-    match alone.moved(a, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [1]) {
-      Some(got) => debug_assert(rects_eq(got, by_whole), "moved matches whole")
-      None => debug_assert(false, "expected Some")
-    }
+    let _ = td_same(alone, whole, a, [1], "at \{dy}")
   }
-  debug_assert(alone.moved(headed(7, 3, 0.0, 3.0), 4, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [1]) is None, "count mismatch")
-  debug_assert(alone.moved(headed(7, 2, 0.0, 3.0), 3, 500.0, 300.0, 2.0, 1.0, 1.0, 1.0, [1]) is None, "width mismatch")
-  debug_assert(alone.moved(headed(7, 2, 0.0, 3.0), 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [2]) is None, "inside collapsed header span")
-  let glyph_frame = headed(7, 2, 0.0, 3.0)
+  let _ = td_same(alone, whole, headed(7, 2, 0.0, 5.0), [2], "in a header's room")
+  // (compared whole, whatever is told: another number of them, another window, one of another kind)
+  let _ = td_same(alone, whole, headed(7, 3, 0.0, 3.0), [1], "one more")
+  let _ = td_same(alone, whole, headed(7, 3, 0.0, 3.0), [1], "another window", w=500.0)
+  let glyph_frame = headed(7, 3, 0.0, 3.0)
   glyph_frame[5] = 1.0
-  debug_assert(alone.moved(glyph_frame, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [0]) is None, "non-header kind 1")
+  let _ = td_same(alone, whole, glyph_frame, [0], "another kind", w=500.0)
 }
 
 fn kept_count(d : Damage, a : FixedArray[Float]) -> Int {
@@ -336,21 +333,20 @@ test "occlude: headers and occlude_moved fast path" {
     a[5 * 64 + 19] = 0.0
     a
   }
-  let _ = d.occlude(mk_at(20.0, 120.0), 7, 400.0, 300.0)
+  let whole = Damage::new()
+  whole.group_set(7, mk_frame([(0.0, 0.0, 400.0, 40.0, 0), (16.0, 10.0, 100.0, 10.0, 1)]), 2)
+  whole.group_set(8, mk_frame([(0.0, 0.0, 400.0, 20.0, 0)]), 1)
+  let first = mk_at(20.0, 120.0)
+  for e in [d, whole] {
+    let _ = e.next(first, 7, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
+    let _ = e.occlude(first, 7, 400.0, 300.0)
+  }
   let pts = [(150.0, 120.0), (160.0, 130.0), (60.0, 150.0), (40.0, 40.0), (200.0, 10.0)]
   for p in pts {
-    let a = mk_at(p.0, p.1)
-    let fresh = Damage::new()
-    fresh.group_set(7, mk_frame([(0.0, 0.0, 400.0, 40.0, 0), (16.0, 10.0, 100.0, 10.0, 1)]), 2)
-    fresh.group_set(8, mk_frame([(0.0, 0.0, 400.0, 20.0, 0)]), 1)
-    let (_, n0) = fresh.occlude(a, 7, 400.0, 300.0)
-    match d.occlude_moved(a, 7, 400.0, 300.0, [1, 5]) {
-      Some((_, n1)) => debug_assert(n1 == n0, "occlude_moved count matches")
-      None => debug_assert(false, "expected Some")
-    }
+    let _ = td_same(d, whole, mk_at(p.0, p.1), [1, 5], "headers at \{p.0}, \{p.1}")
   }
-  d.group_set(7, mk_frame([(0.0, 0.0, 400.0, 40.0, 0)]), 1)
-  debug_assert(d.occlude_moved(mk_at(20.0, 120.0), 7, 400.0, 300.0, [1, 5]) is None, "invalidated after group_set")
+  for e in [d, whole] { e.group_set(7, mk_frame([(0.0, 0.0, 400.0, 40.0, 0)]), 1) }
+  let _ = td_same(d, whole, mk_at(120.0, 10.0), [1], "a group set again")
 }
 
 test "damage + occlude: blur_layer (kind 14/15) expands reach by 3*sigma+2, dirties full layer, and never occludes behind" {
@@ -580,14 +576,13 @@ test "damage: last_frame re-expands compacted kind==13 ride groups across next, 
     None => panic("expected Some from last_frame after grouped next")
   }
 
-  // Fast-path Damage::moved updates header 7's dx/dy in place and last_frame still returns expanded 8 slots.
+  // Told of header 7 alone, it is put over the kept frame, and last_frame still returns expanded 8 slots.
   frame[1 * 64 + 0] = 25.0
   frame[1 * 64 + 1] = 30.0
-  let moved_parts = d.moved(frame, 8, 400.0, 300.0, 2.0, 0.1, 0.2, 0.3, [1])
-  check(moved_parts is Some(_), "moved fast path must succeed")
+  let _ = d.next(frame, 8, 400.0, 300.0, 2.0, 0.1, 0.2, 0.3, groups=true, told=[1])
   match d.last_frame() {
     Some((out, n, _, _, _, _, _, _)) => {
-      check(n == 8, "moved fast path must preserve expanded count 8, got \{n}")
+      check(n == 8, "a frame told of must preserve expanded count 8, got \{n}")
       check(out[1 * 64 + 0] == 25.0 && out[1 * 64 + 1] == 30.0 && out[1 * 64 + 12] == 7.0, "moved header dx/dy updated")
       check(out[7 * 64 + 1] == 150.0 && out[7 * 64 + 10] == 1.0, "post rect still at slot 7 after moved")
     }
@@ -677,10 +672,8 @@ test "Damage::mark_tex_dirty scopes dirty rects to matching layer instances inst
   // Frame 3: mark tid_a dirty (dedup twice) -> ONLY tid_a's scoped rect (around 100,100,80,60), NOT full window.
   d.mark_tex_dirty(tid_a)
   d.mark_tex_dirty(tid_a)
-  // Damage::moved must bail out to None without consuming dirty_tids.
-  let mv = d.moved(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, [])
-  check(mv is None, "Damage::moved must return None when dirty_tids is non-empty")
-  let p2 = d.next(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, track_step=true)
+  // (told that nothing was written: what shows a picture drawn apart is looked at all the same)
+  let p2 = d.next(frame, 4, 800.0, 600.0, 1.0, 0.0, 0.0, 0.0, track_step=true, told=[])
   check(d.step() is None, "dirty_tids frame must not report a valid step")
   check(p2.length() == 1, "expected exactly 1 scoped dirty rect for tid_a, got \{p2.length()}")
   check(p2[0].2 > 0.0 && p2[0].2 < 120.0 && p2[0].3 > 0.0 && p2[0].3 < 100.0, "dirty rect must be scoped to tid_a card")
@@ -827,7 +820,7 @@ test "damage: moved resized and removed captures keep the previous shared extent
   debug_assert(gd_holds(removed, 36.0, 46.0, 204.0, 74.0), "former shared capture")
 }
 
-test "moved skips an unchanged glass header below a moving overlay" {
+test "damage: an unchanged glass header below a moving overlay is not drawn again, told of or not" {
   let d = Damage::new()
   let full = Damage::new()
   let glass = mk_frame([(15.0, 80.0, 200.0, 50.0, 5)])
@@ -846,10 +839,7 @@ test "moved skips an unchanged glass header below a moving overlay" {
   scene[2 * 64 + 1] = 1.0f
   let want = full.next(scene, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
   debug_assert(want.length() == 1 && want[0].2 == 6.0 && want[0].3 == 15.0, "only the overlay moved")
-  match d.moved(scene, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [1, 2]) {
-    Some(got) => debug_assert(got == want, "all moved damage coordinates match next")
-    None => panic("unexpected fallback")
-  }
+  debug_assert(d.next(scene, 3, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true, told=[1, 2]) == want, "told, the same")
 }
 
 test "damage: group header with rotated local-clip instances keeps protruding corners" {
@@ -1059,7 +1049,7 @@ test "damage: group header with rotated local-clip instances keeps protruding co
   debug_assert(got_band_fix[0].0 <= 20.80 && got_band_fix[0].0 + got_band_fix[0].2 >= 239.20, "fixed-pivot band must cover full rotated extent around fixed pivot")
 }
 
-test "damage + occlude: moved and occlude_moved fast path for single-rect kind 0 around collapsed headers" {
+test "damage + occlude: single-rect kind 0 around collapsed headers, told of" {
   // Layout:
   // raw 0: kind 0 rect BEFORE header (translucent knob)
   // raw 1: kind 13 header (group 20, span 3 -> covers raw 1, 2, 3)
@@ -1095,52 +1085,29 @@ test "damage + occlude: moved and occlude_moved fast path for single-rect kind 0
 
   // 1) Mutate both pre-header (raw 0) and post-collapsed-header (raw 4) translucent kind 0 rects, plus duplicate index.
   let f1_scene = mk_scene(30.0, 0.4, 0.25, 70.0)
-  let want_parts = whole.next(f1_scene, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  match fast.moved(f1_scene, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [0, 4, 4]) {
-    Some(got_parts) => debug_assert(rects_eq(got_parts, want_parts), "kind 0 moved fast path must match Damage::next")
-    None => debug_assert(false, "expected Some from Damage::moved for single-rect kind 0")
-  }
-  let (want_occ, want_n) = whole.occlude(f1_scene, 5, 400.0, 300.0)
-  match fast.occlude_moved(f1_scene, 5, 400.0, 300.0, [0, 4]) {
-    Some((got_occ, got_n)) => {
-      debug_assert(got_n == want_n, "occlude_moved count must match occlude")
-      for i in 0..<(got_n * 64) {
-        debug_assert(got_occ[i] == want_occ[i], "occlude_moved instance data must match occlude")
-      }
-    }
-    None => debug_assert(false, "expected Some from occlude_moved for translucent kind 0 with occ_hid == 0")
-  }
+  let _ = td_same(fast, whole, f1_scene, [0, 4, 4], "both sides of the header")
 
-  // 2) Small opaque kind 0 (area < w * h * cover_least) succeeds in occlude_moved.
-  let f2_small_opaque = mk_scene(30.0, 0.4, 1.0, 70.0)
-  let _ = whole.next(f2_small_opaque, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, groups=true)
-  let _ = fast.moved(f2_small_opaque, 5, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [4])
-  let (want_s_occ, want_s_n) = whole.occlude(f2_small_opaque, 5, 400.0, 300.0)
-  match fast.occlude_moved(f2_small_opaque, 5, 400.0, 300.0, [4]) {
-    Some((got_occ, got_n)) => {
-      debug_assert(got_n == want_s_n, "small opaque kind 0 occlude_moved count must match occlude")
-      for i in 0..<(got_n * 64) {
-        debug_assert(got_occ[i] == want_s_occ[i], "small opaque kind 0 occlude_moved must match occlude")
-      }
-    }
-    None => debug_assert(false, "expected Some from occlude_moved for small opaque kind 0")
-  }
+  // 2) Small opaque kind 0 (area < w * h * cover_least).
+  let _ = td_same(fast, whole, mk_scene(30.0, 0.4, 1.0, 70.0), [4], "small and opaque")
 
-  // 3) When occ_hid > 0, kind 0 must safely return None from occlude_moved.
+  // 3) One drawn as another is hidden, told of.
   let f_occ = mk_frame([
     (10.0, 10.0, 100.0, 100.0, 0),
     (0.0, 0.0, 400.0, 300.0, 0),
     (380.0, 20.0, 6.0, 60.0, 0),
   ])
   f_occ[2 * 64 + 11] = 0.5
-  let d_hid = Damage::new()
-  let (_, hid_n) = d_hid.occlude(f_occ, 3, 400.0, 300.0)
-  debug_assert(hid_n == 2, "expected 1 hidden unit so occ_hid > 0")
+  let d_hid = seen_frame(f_occ)
+  let whole = seen_frame(f_occ)
+  for d in [d_hid, whole] {
+    let (_, hid_n) = d.occlude(f_occ, 3, 400.0, 300.0)
+    debug_assert(hid_n == 2, "one hidden")
+  }
   f_occ[2 * 64 + 11] = 0.25
-  debug_assert(d_hid.occlude_moved(f_occ, 3, 400.0, 300.0, [2]) is None, "occ_hid > 0 must fall back to full occlude for kind 0")
+  let _ = td_same(d_hid, whole, f_occ, [2], "one hidden, another faded")
 }
 
-test "damage + occlude: moved and occlude_moved cover kind 2 shadow, rotated kind 0, small opaque kind 0, and reject large opaque kind 0" {
+test "damage + occlude: a shadow, a turned rect, a small opaque one and a large one that covers, told of" {
   // Scene:
   // 0: kind 2 shadow (switch knob drop shadow)
   // 1: kind 0 small opaque knob (24x24 = 576 < 400*300*0.125 = 15000)
@@ -1159,8 +1126,7 @@ test "damage + occlude: moved and occlude_moved cover kind 2 shadow, rotated kin
     f[2 * 64 + 32] = rot.to_float()
     f[2 * 64 + 33] = 200.0f
     f[2 * 64 + 34] = 130.0f
-    // make index 3 translucent on frame 0 so it's not initially in cover_log when we test it,
-    // wait: test large opaque on a fresh Damage too!
+    // (let through at first, so that it covers nothing)
     f[3 * 64 + 11] = 0.5f
     f
   }
@@ -1174,27 +1140,20 @@ test "damage + occlude: moved and occlude_moved cover kind 2 shadow, rotated kin
 
   // Move shadow (0), small opaque knob (1), and rotate large rect (2).
   let s1 = mk(22.0, 22.0, 1.25, 20.0)
-  let want_parts = whole.next(s1, 4, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0)
-  match fast.moved(s1, 4, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, [0, 1, 2]) {
-    Some(got_parts) => debug_assert(rects_eq(got_parts, want_parts), "kind 2 + small/rotated kind 0 moved must match Damage::next")
-    None => debug_assert(false, "expected Some from Damage::moved for kind 2 + kind 0")
-  }
-  let (want_occ, want_n) = whole.occlude(s1, 4, 400.0, 300.0)
-  match fast.occlude_moved(s1, 4, 400.0, 300.0, [0, 1, 2]) {
-    Some((got_occ, got_n)) => {
-      debug_assert(got_n == want_n, "occlude_moved count must match occlude")
-      for i in 0..<(got_n * 64) {
-        debug_assert(got_occ[i] == want_occ[i], "occlude_moved data must match occlude")
-      }
-    }
-    None => debug_assert(false, "expected Some from occlude_moved for kind 2 + small opaque + rotated kind 0")
-  }
+  let _ = td_same(fast, whole, s1, [0, 1, 2], "three moved and turned")
 
-  // Large unrotated opaque kind 0 (>= 12.5% window area) must return None from occlude_moved.
+  // One of at least an eighth of the window made opaque: it covers what lies under it from now on, and when it goes no more.
   let s2 = copy_frame(s1)
   s2[3 * 64 + 11] = 1.0f
   s2[3 * 64] = 30.0f
-  debug_assert(fast.occlude_moved(s2, 4, 400.0, 300.0, [3]) is None, "large unrotated opaque kind 0 must fall back to full occlude")
+  s2[1] = 200.0f
+  s2[0] = 60.0f
+  let _ = td_same(fast, whole, s2, [0, 3], "one that covers")
+  debug_assert(fast.hidden[0], "the shadow under it is hidden")
+  let s3 = copy_frame(s2)
+  s3[3 * 64] = 199.0f
+  let _ = td_same(fast, whole, s3, [3], "the cover moved off")
+  debug_assert(!fast.hidden[0], "the shadow is seen again")
 }
 
 fn q18_check(cond : Bool, msg : String) -> Unit {

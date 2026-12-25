@@ -85,22 +85,25 @@ fn Damage::note_rebind(self : Damage, prev : FixedArray[Float], k_old : Int, ins
   }
 }
 
-/// The glass of the first `seg` units of `a`, its headers' groups' with its own, in the order drawn, each as bound.
-fn Damage::binds_of(self : Damage, a : FixedArray[Float], seg : Int, old : Bool) -> Array[CaptureBind] {
+/// The glass of the frame `a` (its `marks`, `seg` units), its headers' groups' with its own, in the order drawn, each as
+/// bound.
+fn Damage::binds_of(self : Damage, a : FixedArray[Float], seg : Int, marks : Array[Int], old : Bool) -> Array[CaptureBind] {
   let out : Array[CaptureBind] = []
   let mut bound = 0.0
-  let mut k = 0
-  while k < seg {
+  // (the first unit past the content of the lens met last)
+  let mut past = 0
+  for k in marks {
+    if k < past {
+      continue
+    }
     let o = k * inst_size
     let kind = kind_at(a, k)
     if kind == 8 {
       // (its content drawn through it, not bound to the frame's captures)
       let more = dmax(a[o + 12].to_double(), 0.0).to_int()
       bound = 0.0
-      k += 1 + (if more > seg - k - 1 { seg - k - 1 } else { more })
-      continue
-    }
-    if kind == 14 || kind == 15 {
+      past = k + 1 + (if more > seg - k - 1 { seg - k - 1 } else { more })
+    } else if kind == 14 || kind == 15 {
       bound = 0.0
     } else if kind == 13 {
       bound = self.binds_in(group_at(a, k), k, old, group_path, out, bound)
@@ -112,7 +115,6 @@ fn Damage::binds_of(self : Damage, a : FixedArray[Float], seg : Int, old : Bool)
       out.push(CaptureBind::{ id, fresh: id != bound, box: Rect::{ x0: box.x0 - m, y0: box.y0 - m, x1: box.x1 + m, y1: box.y1 + m }, order: k })
       bound = id
     }
-    k += 1
   }
   out
 }

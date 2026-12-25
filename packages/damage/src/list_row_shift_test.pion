@@ -225,20 +225,18 @@ test "list rows: the last row taken out draws only where it was" {
   debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 480.0), "the rest left")
 }
 
-test "list rows: Damage::moved leaves a list whose group changed to Damage::next" {
+test "list rows: a list told of whose group changed, or that only moved" {
   let d = lr_eight()
   // (its header kept as the one it was, then a row as another group: the list's group another, as many)
   lr_rows(d, [23])
   let n = lr_list(d, 101, lr_at([10, 11, 12, 23, 14, 15, 16, 17]))
   let a = lr_frame([(101, n, 0.0, 0.0, 0.0, 400.0)])
-  debug_assert(d.moved(a, a.length() / 64, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true) is None, "left to next")
-  let parts = lr_next(d, a)
+  let parts = d.next(a, a.length() / 64, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true, told=[1])
   debug_assert(!lr_whole(parts) && lr_holds(parts, 16.0, 210.0, 384.0, 270.0), "by its rows")
   debug_assert(lr_clear(parts, 0.0, 0.0, 400.0, 205.0), "the rest left")
-  // (only moved, where nothing is shifted: Damage::moved's still)
-  let e = lr_eight()
+  // (only moved, where nothing is shifted)
   let b = lr_frame([(100, 8, 0.0, 10.0, 0.0, 400.0)])
-  debug_assert(e.moved(b, b.length() / 64, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1]) is Some(_), "moved whole")
+  let _ = td_same(lr_eight(), lr_eight(), b, [1], "moved whole", h=600.0)
 }
 
 test "list rows: a row gone whose glass shares a capture restores the capture's old union" {

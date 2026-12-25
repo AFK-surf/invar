@@ -50,14 +50,11 @@ fn Damage::ref_next(
   } else {
     [(0.0, 0.0, -1.0, -1.0)]
   }
-  let had_stale = self.stale.length() > 0
   self.stale_clear()
   if !self.dirty_tids.is_empty() {
     self.dirty_tids.clear()
   }
-  if !(same_frame && !light_changed && out.length() == 0 && count == self.n && self.prev_grouped == groups && !had_stale) {
-    self.ref_keep(inst, count, w, h, scale, r, g, b, light_angle, grouped=groups)
-  }
+  self.ref_keep(inst, count, w, h, scale, r, g, b, light_angle, grouped=groups)
   out
 }
 
@@ -93,7 +90,8 @@ fn Damage::ref_keep(
     blit_floats(inst, 0, self.prev, 0, len)
   }
   self.diff_whole = false
-  self.kept_read = false
+  self.units_kept = false
+  self.marks_known = false
   self.kept_seg = self.seg_now
   self.n = count
   self.prev_grouped = grouped
@@ -396,8 +394,8 @@ fn Damage::ref_changed(
   }
   if !whole[0] && light_changed {
     // (the light turned: all glass drawn again, of this frame and of the last)
-    let lit = self.glass_groups(inst, seg, false)
-    for gr in self.glass_groups(prev, seg_old, true) {
+    let lit = glass_rects(self.glass_drawn(inst, td_marks(inst, seg), false))
+    for gr in glass_rects(self.glass_drawn(prev, td_marks(prev, seg_old), true)) {
       lit.push(gr)
     }
     for gr in lit {

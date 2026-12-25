@@ -311,11 +311,11 @@ fn d94_expand_ref(
     let (rx, ry, rw, rh) = r
     parts.push(Rect::{ x0: rx, y0: ry, x1: rx + rw, y1: ry + rh })
   }
-  let groups = d.glass_groups(inst, seg, false)
-  for br in blur_layers(inst, seg) {
+  let groups = glass_rects(d.glass_drawn(inst, td_marks(inst, seg), false))
+  for br in blur_layers(inst, seg, td_marks(inst, seg)) {
     groups.push(br.0)
   }
-  for br in blur_layers(prev, seg_old) {
+  for br in blur_layers(prev, seg_old, td_marks(prev, seg_old)) {
     groups.push(br.0)
   }
   for k in 0..<seg {

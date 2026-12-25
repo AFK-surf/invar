@@ -1054,9 +1054,6 @@ fn ShiftKeep::take(self : ShiftKeep, o : ShiftKeep) -> Unit {
   self.clean.y1 = dmin(self.clean.y1, o.clean.y1)
 }
 
-/// No units of the frame compared stand in for those of the kept frame (Damage::shift_try): read alone, never written.
-let shift_no_swaps : Array[Int] = []
-
 /// Whether group `g`, drawn where `at` has it (its `shift_from` where it was), moved `dx`, `dy` points (`dx_px`, `dy_px`
 /// of the window's pixels), is carried by a pixel shift of `clip`: nothing of it reading what is under it, drawn from a
 /// picture that changes or turned, nor left where it is across the way it moves, and each of its places and moving
@@ -1456,32 +1453,6 @@ fn add_excluded_strips(clip : Rect, clean : Rect, more : Array[Rect], more_at : 
   }
 }
 
-/// What a shift of `clip` (its whole pixels `px_box`) by `dx`, `dy` points (`dx_px`, `dy_px` pixels) moving header unit
-/// `k`'s rows cannot carry, put in `more` (each cut to the clip, in the order of what draws it, `more_at`): the strips it
-/// bares, a band as deep as the roundest corner its rows are cut by, its fades left where they are, and what is drawn
-/// over it in its clip where it is and where its pixels were moved to. False (nothing of it to be used) where what is
-/// over it reaches where it cannot be told.
-fn Damage::shift_parts(
-  self : Damage,
-  prev : FixedArray[Float],
-  seg_old : Int,
-  inst : FixedArray[Float],
-  seg : Int,
-  k : Int,
-  clip : Rect,
-  px_box : (Double, Double, Double, Double),
-  dx : Double,
-  dy : Double,
-  dx_px : Double,
-  dy_px : Double,
-  scale : Double,
-  keep : ShiftKeep,
-  more : Array[Rect],
-  more_at : Array[Int],
-) -> Bool {
-  self.shift_parts_from(prev, seg_old, inst, seg, k, inst, shift_no_swaps, shift_no_swaps, clip, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at)
-}
-
 // shift_reach clears this before every read. Only clipped copies escape.
 let overlay_reach : Rect = Rect::none()
 
@@ -1538,19 +1509,18 @@ fn put_shift_overlay(a : FixedArray[Float], j : Int, r : Rect, scale : Double, c
   put_shift_part(clip, more, more_at, inner.x1 + dx, inner.y0 + dy, r.x1 + dx, inner.y1 + dy, at)
 }
 
-/// As Damage::shift_parts, where unit `swap_u[m]` of this frame is instance `swap_k[m]` of `raw` and each other unit is
-/// that of `inst` (Damage::moved: `inst` the kept frame, `raw` the frame given, its headers moved at `swap_k`); what is
-/// over it in the kept frame after its unit `k_old` where given (`k` else).
-fn Damage::shift_parts_from(
+/// What a shift of `clip` (its whole pixels `px_box`) by `dx`, `dy` points (`dx_px`, `dy_px` pixels) moving header unit
+/// `k`'s rows cannot carry, put in `more` (each cut to the clip, in the order of what draws it, `more_at`): the strips it
+/// bares, a band as deep as the roundest corner its rows are cut by, its fades left where they are, and what is drawn
+/// over it in its clip where it is and where its pixels were moved to (over it in the kept frame: after its unit `k_old`
+/// where given, `k` else). False (nothing of it to be used) where what is over it reaches where it cannot be told.
+fn Damage::shift_parts(
   self : Damage,
   prev : FixedArray[Float],
   seg_old : Int,
   inst : FixedArray[Float],
   seg : Int,
   k : Int,
-  raw : FixedArray[Float],
-  swap_u : Array[Int],
-  swap_k : Array[Int],
   clip : Rect,
   px_box : (Double, Double, Double, Double),
   dx : Double,
@@ -1605,35 +1575,15 @@ fn Damage::shift_parts_from(
   }
   // what is drawn over it in its clip: where it is, and where its pixels were moved to
   let r = overlay_reach
-  if swap_u.length() == 0 {
-    for j in (k + 1)..<seg {
-      if kind_at(inst, j) != 12 {
-        if !self.shift_reach(inst, j, r, scale) { return false }
-        put_shift_overlay(inst, j, r, scale, clip, 0.0, 0.0, more, more_at, j)
-      }
-    }
-  } else {
-    for j in (k + 1)..<seg {
-      // (the unit given in its place where one is: few, looked for one by one)
-      let mut m = -1
-      for q in 0..<swap_u.length() {
-        if swap_u[q] == j {
-          m = q
-          break
-        }
-      }
-      if m < 0 {
-        if kind_at(inst, j) != 12 {
-          if !self.shift_reach(inst, j, r, scale) { return false }
-          put_shift_overlay(inst, j, r, scale, clip, 0.0, 0.0, more, more_at, j)
-        }
-      } else if kind_at(raw, swap_k[m]) != 12 {
-        if !self.shift_reach(raw, swap_k[m], r, scale) { return false }
-        put_shift_overlay(raw, swap_k[m], r, scale, clip, 0.0, 0.0, more, more_at, j)
-      }
+  let from_old = if k_old < 0 { k } else { k_old }
+  self.looked += seg - k + seg_old - from_old
+  for j in (k + 1)..<seg {
+    if kind_at(inst, j) != 12 {
+      if !self.shift_reach(inst, j, r, scale) { return false }
+      put_shift_overlay(inst, j, r, scale, clip, 0.0, 0.0, more, more_at, j)
     }
   }
-  for j in ((if k_old < 0 { k } else { k_old }) + 1)..<seg_old {
+  for j in (from_old + 1)..<seg_old {
     if kind_at(prev, j) != 12 {
       if !self.shift_reach(prev, j, r, scale, old=true) { return false }
       // Old indices need not correspond to the current glass draw order.
@@ -1664,94 +1614,38 @@ fn Damage::shift_try(
   more.clear()
   let more_at = self.scratch_shift_more_at
   more_at.clear()
-  match self.shift_find(prev, seg_old, inst, seg, k, inst, k, shift_no_swaps, shift_no_swaps, scale, window, more, more_at, old_changed) {
-    Some(sh) => {
-      add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
-      self.shift_now = Some(sh)
-      true
-    }
-    None => false
-  }
-}
-
-/// As Damage::shift_try for Damage::moved, where the frame given (`inst`, raw) differs from the kept one (`prev`, its
-/// `seg_old` shapes) only in the units `changed_u` (its instances `changed_k`), none of them under header unit `u`
-/// (instance `k`): the shift found, the parts it cannot carry put in `more` (`more_at`); None where there is none.
-/// Nothing of the Damage is written (not `prev`, nor the shift said: Damage::moved says it once all else is).
-fn Damage::shift_try_moved(
-  self : Damage,
-  prev : FixedArray[Float],
-  seg_old : Int,
-  inst : FixedArray[Float],
-  k : Int,
-  u : Int,
-  changed_u : Array[Int],
-  changed_k : Array[Int],
-  scale : Double,
-  window : Rect,
-  more : Array[Rect],
-  more_at : Array[Int],
-  old_changed : Array[GlassBox],
-) -> Option[ScrollShift] {
-  more.clear()
-  more_at.clear()
-  self.shift_find(prev, seg_old, prev, seg_old, u, inst, k, changed_u, changed_k, scale, window, more, more_at, old_changed)
-}
-
-/// What Damage::shift_try and Damage::shift_try_moved ask: header unit `k` of this frame, instance `raw_k` of `raw`,
-/// only moved from where unit `k` of the kept frame `prev` drew its group; this frame's units those of `inst` (shapes up
-/// to `seg`) but where `swap_u` has one (Damage::shift_parts_from), all those under `k` the same as `inst`'s. The shift
-/// found, the parts it cannot carry put in `more` (`more_at`); None where there is none.
-fn Damage::shift_find(
-  self : Damage,
-  prev : FixedArray[Float],
-  seg_old : Int,
-  inst : FixedArray[Float],
-  seg : Int,
-  k : Int,
-  raw : FixedArray[Float],
-  raw_k : Int,
-  swap_u : Array[Int],
-  swap_k : Array[Int],
-  scale : Double,
-  window : Rect,
-  more : Array[Rect],
-  more_at : Array[Int],
-  old_changed : Array[GlassBox],
-) -> Option[ScrollShift] {
   let o = k * inst_size
-  let on = raw_k * inst_size
   if scale <= 0.0 {
-    return None
+    return false
   }
-  let head = group_at(raw, raw_k)
+  let head = group_at(inst, k)
   if !head.cut {
-    return None
+    return false
   }
   let clip = head.clip_within(shift_canvas_bounds(window, scale))
   if clip.empty() {
-    return None
+    return false
   }
   // (by whole pixels of the window, along one way or both, less than the clip)
-  let dx = raw[on].to_double() - prev[o].to_double()
-  let dy = raw[on + 1].to_double() - prev[o + 1].to_double()
+  let dx = inst[o].to_double() - prev[o].to_double()
+  let dy = inst[o + 1].to_double() - prev[o + 1].to_double()
   let dx_px = (dx * scale).round()
   let dy_px = (dy * scale).round()
   let exact_scale = (1.0 / scale).to_float().to_double() * scale == 1.0
   if (dx_px == 0.0 && dy_px == 0.0) ||
-  !shift_delta_fits(prev[o], raw[on], dx, dx_px, scale, exact_scale) ||
-  !shift_delta_fits(prev[o + 1], raw[on + 1], dy, dy_px, scale, exact_scale) {
-    return None
+  !shift_delta_fits(prev[o], inst[o], dx, dx_px, scale, exact_scale) ||
+  !shift_delta_fits(prev[o + 1], inst[o + 1], dy, dy_px, scale, exact_scale) {
+    return false
   }
   // (under it in its clip: one colour in both the kept frame and this one, the clip trimmed clear of what is drawn
   // under it where that can be told)
   let clean = match self.shift_ground_clean(prev, inst, k, clip, scale) {
     Some(c) => c
-    None => return None
+    None => return false
   }
   let px_box = match shift_pixels(clean, scale, dx_px, dy_px) {
     Some(b) => b
-    None => return None
+    None => return false
   }
   // (nothing of what it draws set or let go since, nor reading what is under it, nor left where it is across the way
   // it moves; nested glass/adaptive-ink child groups are repainted instead of vetoing the whole shift)
@@ -1759,18 +1653,18 @@ fn Damage::shift_find(
   keep.reset()
   let glass = list_scratch.glass
   glass.clear()
-  if !head.clip_holds(clean) || !self.shift_find_walk(head.id, head.first, head.n, raw[on], raw[on + 1], prev[o], prev[o + 1], clip, clean, window, dx, dy, dx_px, dy_px, scale, exact_scale, keep, k, more, more_at, glass, 0) {
+  if !head.clip_holds(clean) || !self.shift_find_walk(head.id, head.first, head.n, inst[o], inst[o + 1], prev[o], prev[o + 1], clip, clean, window, dx, dy, dx_px, dy_px, scale, exact_scale, keep, k, more, more_at, glass, 0) {
     glass.clear()
     more.clear()
     more_at.clear()
     keep.fit = false
-    return None
+    return false
   }
-  if !self.shift_parts_from(prev, seg_old, inst, seg, k, raw, swap_u, swap_k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
+  if !self.shift_parts(prev, seg_old, inst, seg, k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
     glass.clear()
     more.clear()
     more_at.clear()
-    return None
+    return false
   }
   if !glass.is_empty() {
     for g in glass {
@@ -1779,7 +1673,8 @@ fn Damage::shift_find(
     glass.clear()
   }
   add_excluded_strips(clip, clean, more, more_at)
-  Some(ScrollShift::{
+  add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
+  self.shift_now = Some(ScrollShift::{
     clip_x: clean.x0,
     clip_y: clean.y0,
     clip_w: clean.x1 - clean.x0,
@@ -1787,6 +1682,7 @@ fn Damage::shift_find(
     dx_px: dx_px.to_int(),
     dy_px: dy_px.to_int(),
   })
+  true
 }
 
 /// How many instances group `g` draws, those of its headers in their place.

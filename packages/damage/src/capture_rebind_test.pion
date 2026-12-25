@@ -171,15 +171,13 @@ test "capture rebind: headers, the far groups set again as a blur layer or not, 
     cr_far_set(d, !dir)
     let got = gd_next(d, cr_headed())
     debug_assert(!cr_whole(got) && gd_holds(got, 40.0, 76.0, 340.0, 136.0), "next: " + cr_say(got))
-    // (the same by the fast path of moved headers)
+    // (and told of the headers alone)
     let e = Damage::new()
     cr_headed_groups(e, dir)
     let _ = gd_next(e, cr_headed())
     cr_far_set(e, !dir)
-    match gd_moved(e, cr_headed(), [2, 3]) {
-      Some(p) => debug_assert(!cr_whole(p) && gd_holds(p, 40.0, 76.0, 340.0, 136.0), "moved: " + cr_say(p))
-      None => debug_assert(false, "moved is Some")
-    }
+    let p = gd_moved(e, cr_headed(), [2, 3])
+    debug_assert(!cr_whole(p) && gd_holds(p, 40.0, 76.0, 340.0, 136.0), "told: " + cr_say(p))
   }
 }
 

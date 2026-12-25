@@ -19,7 +19,6 @@ test "whole reason follows the last result and survives a window snapshot" {
   a[2] = 370.0
   a[3] = 270.0
   check_whole_reason(d, d.next(a, 1, 400.0, 300.0, 1.0, 1.0, 1.0, 1.0), 4)
-  debug_assert(d.moved(a, 1, 400.0, 300.0, 2.0, 1.0, 1.0, 1.0, []) is None && d.whole_reason() == 0, "declined move")
   check_whole_reason(d, next_frame(d, a), 2)
   d.forget()
   debug_assert(d.whole_reason() == 0, "forgotten")
@@ -59,17 +58,17 @@ test "whole reason on a moved header before and after capture expansion" {
       a[9 * inst_size + 20] = -5.0
     }
     check_whole_reason(d, d.next(a, 10, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, groups=true), 1)
-    let parts = d.moved(a, 10, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, [1], known=[(0.0, 0.0, msx_w, msx_h)])
-    check_whole_reason(d, parts.unwrap_or([]), 3)
-    let tiny = d.moved(a, 10, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, [1], known=[(10.0, 10.0, 15.0, 15.0)])
+    let parts = d.next(a, 10, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, groups=true, told=[1], known=[(0.0, 0.0, msx_w, msx_h)])
+    check_whole_reason(d, parts, 3)
+    let tiny = d.next(a, 10, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, groups=true, told=[1], known=[(10.0, 10.0, 15.0, 15.0)])
     if glass {
-      check_whole_reason(d, tiny.unwrap_or([]), 8)
+      check_whole_reason(d, tiny, 8)
     } else {
-      debug_assert(!tiny.unwrap_or([]).is_empty() && d.whole_reason() == 0, "small move")
+      debug_assert(!tiny.is_empty() && d.whole_reason() == 0, "small move")
     }
     a[inst_size + 1] = -10.0
-    let moved = d.moved(a, 10, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, [1])
-    check_whole_reason(d, moved.unwrap_or([]), 4)
+    let moved = d.next(a, 10, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, groups=true, told=[1])
+    check_whole_reason(d, moved, 4)
   }
 }
 
@@ -79,8 +78,8 @@ test "whole reason on a moved header when the shift exposes more than half the w
   let a = msx_list_frame(0.0, 0.0)
   check_whole_reason(d, d.next(a, 9, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true), 1)
   let b = msx_list_frame(0.0, -320.0)
-  let parts = d.moved(b, 9, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, [1], shift_ok=true)
-  check_whole_reason(d, parts.unwrap_or([]), 5)
+  let parts = d.next(b, 9, msx_w, msx_h, msx_scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true, told=[1])
+  check_whole_reason(d, parts, 5)
 }
 
 test "whole reason on a moved header when a distant layer rebinds a large glass bar" {
@@ -90,5 +89,5 @@ test "whole reason on a moved header when a distant layer rebinds a large glass 
   check_whole_reason(d, gd_next(d, cr_headed()), 1)
   cr_far_set(d, true)
   let parts = gd_moved(d, cr_headed(), [2, 3])
-  check_whole_reason(d, parts.unwrap_or([]), 6)
+  check_whole_reason(d, parts, 6)
 }

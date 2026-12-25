@@ -263,7 +263,7 @@ fn ofz_keep(d : Damage, got : (FixedArray[Float], Int)) -> OfzOut {
     layered.push(d.layered[u])
     hidden.push(d.hidden[u])
   }
-  OfzOut::{ inst, n, hid: d.occ_hid, units: d.occ_units, layered, hidden, log: d.cover_log.copy() }
+  OfzOut::{ inst, n, hid: td_hidden(d), units: d.occ_units, layered, hidden, log: d.cover_log.copy() }
 }
 
 fn ofz_occlude(d : Damage, scene : (FixedArray[Float], Int)) -> OfzOut {
@@ -479,12 +479,16 @@ test "occlude fast: headers of groups not known are never hidden nor walked into
   }
 }
 
-test "occlude fast: occlude_moved after it the same as walked and as occluded anew" {
+test "occlude fast: a frame told of after it the same as walked and as occluded anew" {
   for layers in [false, true] {
     let (d, walked) = ofz_pair(layers~)
     let (a0, n) = ofz_scene_list(0.0)
-    let _ = ofz_occlude(d, (a0, n))
-    let _ = ofz_occlude(walked, (a0, n))
+    let given = fn(e : Damage, a : FixedArray[Float], told : Option[Array[Int]]) -> OfzOut {
+      let _ = e.next(a, n, ofz_w, ofz_h, 2.0, 1.0, 1.0, 1.0, groups=true, told?=told)
+      ofz_occlude(e, (a, n))
+    }
+    let _ = given(d, a0, None)
+    let _ = given(walked, a0, None)
     // (two rows drawn alone moved, under the panel and above it)
     let (a1, _) = ofz_scene_list(0.0)
     let moved = [21, 4]
@@ -503,23 +507,11 @@ test "occlude fast: occlude_moved after it the same as walked and as occluded an
         k += 1
       }
     }
-    let got = d.occlude_moved(a1, n, ofz_w, ofz_h, ks)
-    let want = walked.occlude_moved(a1, n, ofz_w, ofz_h, ks)
-    match (got, want) {
-      (Some(g), Some(w)) => {
-        let go = ofz_keep(d, g)
-        ofz_same(go, ofz_keep(walked, w), "occlude_moved \{layers}")
-        let fresh = Damage::new()
-        ofz_groups(fresh, layers~)
-        let anew = ofz_occlude(fresh, (a1, n))
-        debug_assert(go.n == anew.n && go.hid == anew.hid, "as occluded anew")
-        for i in 0..<(go.n * inst_size) {
-          debug_assert(go.inst[i].reinterpret_as_int() == anew.inst[i].reinterpret_as_int(), "as occluded anew, bit by bit")
-        }
-      }
-      (None, None) => ()
-      _ => panic("occlude_moved \{layers}: one asked again, one not")
-    }
+    let got = given(d, a1, Some(ks))
+    ofz_same(got, given(walked, a1, Some(ks)), "told \{layers}")
+    let fresh = Damage::new()
+    ofz_groups(fresh, layers~)
+    ofz_same(got, ofz_occlude(fresh, (a1, n)), "anew \{layers}")
   }
 }
 

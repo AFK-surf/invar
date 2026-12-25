@@ -10,6 +10,59 @@ fn td_check(cond : Bool, msg : String) -> Unit {
   }
 }
 
+/// The marks of the first `seg` units of `a` (Damage::marks).
+fn td_marks(a : FixedArray[Float], seg : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  marks_put(a, seg, out)
+  out
+}
+
+/// How many units Damage::occlude found hidden last.
+fn td_hidden(d : Damage) -> Int {
+  let mut n = 0
+  for v in 0..<d.occ_units { if d.hidden[v] { n += 1 } }
+  n
+}
+
+/// The frame `f` given to `a`, told that `told` alone was written since the frame before, and to `b`, told nothing: each
+/// says, keeps and shows the same, to the bit, `b` as found of the whole frame. The parts drawn again. `seen` false: what is
+/// left out of it is asked of neither.
+fn td_same(
+  a : Damage,
+  b : Damage,
+  f : FixedArray[Float],
+  told : Array[Int],
+  label : String,
+  w~ : Double = 400.0,
+  h~ : Double = 300.0,
+  scale~ : Double = 2.0,
+  shift_ok~ : Bool = false,
+  known~ : Array[(Double, Double, Double, Double)] = [],
+  light~ : Double = 0.0,
+  skip? : Array[Int],
+  seen~ : Bool = true,
+) -> Array[(Double, Double, Double, Double)] {
+  let n = f.length() / inst_size
+  let given = fn(d : Damage, told : Option[Array[Int]]) {
+    d.next(f, n, w, h, scale, 1.0, 1.0, 1.0, groups=true, known=known, light_angle=light, shift_ok=shift_ok, step_skip?=skip, told?=told)
+  }
+  let pa = given(a, Some(told))
+  let pb = given(b, None)
+  td_check(msx_same_parts(pa, pb), "\{label}: parts \{msx_show(pa)} told, \{msx_show(pb)} whole")
+  td_check(msx_same_shift(a.shift(), b.shift()), label + ": shift")
+  td_check(a.why() == b.why() && a.whole_reason() == b.whole_reason(), "\{label}: why \{a.why()} told, \{b.why()} whole")
+  td_check(a.step_known == b.step_known && a.step_far == b.step_far && a.step_ink == b.step_ink, label + ": step")
+  td_check(a.n == b.n && msx_same_floats(a.prev, b.prev, b.n * inst_size), label + ": the frame kept")
+  if !seen {
+    return pa
+  }
+  let (sa, na) = a.occlude(f, n, w, h)
+  b.occ_ok = false
+  let (sb, nb) = b.occlude(f, n, w, h)
+  td_check(na == nb && msx_same_floats(sa, sb, nb * inst_size), "\{label}: \{na} shown told, \{nb} whole")
+  pa
+}
+
 struct TdRng {
   mut s : Int64
 }
@@ -521,30 +574,51 @@ fn td_list(r : TdRng) -> Array[FixedArray[Float]] {
   out
 }
 
-/// What a world drawn is made of: units anywhere, a list of them in one cut, or that list as a group under a header.
+/// What a world drawn is made of: units anywhere, a list of them in one cut, that list as a group under a header, or
+/// units and such a group under sheets, glass, a layer and a lens, with pieces of shapes after them all.
 enum TdKind {
   Loose
   List
   Group
+  Sheets
 }
 
-/// `rows` set in `d` and `world` as group `id`, the cuts of most moving with them, and header `h` drawing it.
-fn td_group(r : TdRng, d : Damage, world : TdWorld, id : Int, rows : Array[FixedArray[Float]], h : FixedArray[Float]) -> Unit {
+/// A sheet that covers what is under it, over an eighth of the window or somewhat less.
+fn td_sheet(r : TdRng) -> FixedArray[Float] {
+  let u = FixedArray::make(inst_size, f0)
+  td_look(r, u)
+  td_put(u, 0, td_place(r, 80))
+  td_put(u, 1, td_place(r, 60))
+  td_put(u, 2, (60 + r.below(150)).to_double())
+  td_put(u, 3, (50 + r.below(90)).to_double())
+  td_put(u, 11, 1.0)
+  td_put(u, 18, td_w.to_double())
+  td_put(u, 19, td_h.to_double())
+  if r.one_in(4) { td_put(u, 4, 6.0) }
+  u
+}
+
+/// `rows` set in each of `ds` and `world` as group `id`, the cuts of most moving with them, and header `h` drawing it.
+fn td_group(r : TdRng, ds : Array[Damage], world : TdWorld, id : Int, rows : Array[FixedArray[Float]], h : FixedArray[Float]) -> Unit {
   let (inst, n) = td_flat(rows)
   let moves = FixedArray::make(n, 0x3FFFF)
   for i in 0..<n { if r.one_in(4) { moves[i] = r.below(0x40000) } }
-  d.group_set(id, inst, n, moves~, frozen=true)
+  for d in ds { d.group_set(id, inst, n, moves~, frozen=true) }
   world.groups.set(id, TdGroup::{ inst, moves, n })
   td_put(h, 12, id.to_double())
   td_put(h, 14, n.to_double())
 }
 
-/// `frames` frames from `seed`, each `edits` of the ways `ways` from the last, played at `scale`: the pixels a host that
-/// keeps its picture shows are those of the frame whole. How many frames were told whole, in parts, and by a shift.
-fn td_play(seed : Int, scale : Int, frames : Int, ways : Array[Int], edits~ : Int = 1, kind~ : TdKind = Loose) -> (Int, Int, Int) {
-  let r = TdRng::{ s: seed.to_int64() * 7919L + 13L }
+/// A world that changes from frame to frame: its units, those its group holds, and what they are drawn with.
+struct TdScene {
+  world : TdWorld
+  now : Array[FixedArray[Float]]
+  rows : Array[FixedArray[Float]]
+}
+
+/// A scene of `kind`, its group set in each of `ds`.
+fn TdScene::new(r : TdRng, kind : TdKind, ds : Array[Damage]) -> TdScene {
   let world = TdWorld::{ groups: Map::new(), drawn: Map::new() }
-  let d = Damage::new()
   let now : Array[FixedArray[Float]] = []
   let rows : Array[FixedArray[Float]] = []
   match kind {
@@ -560,8 +634,36 @@ fn td_play(seed : Int, scale : Int, frames : Int, ways : Array[Int], edits~ : In
       td_put(h, 17, 6.0)
       td_put(h, 18, 74.0)
       td_put(h, 19, 100.0)
-      td_group(r, d, world, 1, rows, h)
+      td_group(r, ds, world, 1, rows, h)
       now.push(h)
+    }
+    Sheets => {
+      now.push(td_sheet(r))
+      for _ in 0..<12 { now.push(td_unit(r)) }
+      for u in td_list(r) { rows.push(u) }
+      let _ = rows.remove(0)
+      for id in 1..<3 {
+        let h = FixedArray::make(inst_size, f0)
+        td_put(h, 5, 13.0)
+        td_put(h, 0, id.to_double() * 60.0 - 50.0)
+        for j, v in [0.0, 6.0, 200.0, 110.0] { td_put(h, 16 + j, v) }
+        td_group(r, ds, world, id * 10, rows, h)
+        now.push(h)
+      }
+      for part in 0..<3 {
+        for _ in 0..<8 { now.push(td_unit(r)) }
+        now.push(td_sheet(r))
+        for kind in [[8, 1, 1], [14, 0, 15], [5, 2, 6]][part] {
+          let u = td_unit(r)
+          td_put(u, 5, kind.to_double())
+          td_put(u, 32, 0.0)
+          if kind == 8 { td_put(u, 12, 2.0) }
+          if kind == 14 || kind == 15 { td_put(u, 7, 2.0) }
+          if is_glass(kind) { td_put(u, 20, -1.0 - part.to_double()) }
+          now.push(u)
+        }
+      }
+      for _ in 0..<6 { now.push(td_unit(r)) }
     }
   }
   // (a picture drawn apart, on the window)
@@ -573,6 +675,72 @@ fn td_play(seed : Int, scale : Int, frames : Int, ways : Array[Int], edits~ : In
   td_put(picture, 5, 4.0)
   td_put(picture, 20, 12582912.0)
   now.push(picture)
+  if kind is Sheets {
+    for _ in 0..<3 {
+      let u = td_unit(r)
+      td_put(u, 5, 12.0)
+      now.push(u)
+    }
+  }
+  TdScene::{ world, now, rows }
+}
+
+/// `edits` edits of it, of the ways `ways`, what they set anew set in each of `ds`: which they were.
+fn TdScene::edit(self : TdScene, r : TdRng, ways : Array[Int], edits : Int, ds : Array[Damage]) -> String {
+  let now = self.now
+  let mut said = ""
+  for _ in 0..<edits {
+    let way = ways[r.below(ways.length())]
+    said += " \{way}"
+    if way == 11 {
+      // (a picture drawn anew apart, nothing of the units changed)
+      let tid = 12582912 + r.below(3)
+      self.world.drawn.set(tid, self.world.drawn.get(tid).unwrap_or(0) + 1)
+      for d in ds { d.mark_tex_dirty(tid) }
+    } else if way == 16 {
+      // (a small thing moved: neither a sheet nor what reads what is under it)
+      let k = r.below(now.length() - 3)
+      if now[k][5] < f4_5 && now[k][2].to_double() < 30.0 {
+        now[k] = now[k].copy()
+        td_move(now[k], td_place(r, 40), td_place(r, 40), r.one_in(2))
+      }
+    } else if way == 17 {
+      // (a piece of a shape)
+      let k = now.length() - 1 - r.below(3)
+      now[k] = now[k].copy()
+      td_put(now[k], r.below(4), td_place(r, 40))
+    } else if way < 12 || way == 14 {
+      td_edit(r, now, way)
+    } else {
+      // (the group moved by its header, 12, what it holds edited and set again, as itself or as another, 13, or the
+      // header's cut made longer or shorter, or none, 15)
+      for k in 0..<now.length() {
+        if now[k][5] == f13 {
+          now[k] = now[k].copy()
+          if way == 12 {
+            td_put(now[k], 1, now[k][1].to_double() + (r.below(13) - 6).to_double())
+          } else if way == 13 {
+            td_edit(r, self.rows, if r.one_in(3) { 14 } else { r.below(9) })
+            let id = now[k][12].to_int()
+            td_group(r, ds, self.world, if r.one_in(2) { id } else { id + 1 }, self.rows, now[k])
+          } else {
+            let none = r.one_in(6)
+            let cut = [6.0, 6.0, 74.0, 60.0 + r.below(100).to_double()]
+            for j in 0..<4 { td_put(now[k], 16 + j, if none { 0.0 } else { cut[j] }) }
+          }
+        }
+      }
+    }
+  }
+  said
+}
+
+/// `frames` frames from `seed`, each `edits` of the ways `ways` from the last, played at `scale`: the pixels a host that
+/// keeps its picture shows are those of the frame whole. How many frames were told whole, in parts, and by a shift.
+fn td_play(seed : Int, scale : Int, frames : Int, ways : Array[Int], edits~ : Int = 1, kind~ : TdKind = Loose) -> (Int, Int, Int) {
+  let r = TdRng::{ s: seed.to_int64() * 7919L + 13L }
+  let d = Damage::new()
+  let scene = TdScene::new(r, kind, [d])
   let kept = TdPic::new(scale)
   let whole = TdPic::new(scale)
   let all = FixedArray::make(kept.w * kept.h, true)
@@ -580,41 +748,8 @@ fn td_play(seed : Int, scale : Int, frames : Int, ways : Array[Int], edits~ : In
   let mut parted = 0
   let mut shifts = 0
   for f in 0..<frames {
-    let mut said = ""
-    if f > 0 {
-      for _ in 0..<edits {
-        let way = ways[r.below(ways.length())]
-        said += " \{way}"
-        if way == 11 {
-          // (a picture drawn anew apart, nothing of the units changed)
-          let tid = 12582912 + r.below(3)
-          world.drawn.set(tid, world.drawn.get(tid).unwrap_or(0) + 1)
-          d.mark_tex_dirty(tid)
-        } else if way < 12 || way == 14 {
-          td_edit(r, now, way)
-        } else {
-          // (the group moved by its header, 12, what it holds edited and set again, as itself or as another, 13, or the
-          // header's cut made longer or shorter, or none, 15)
-          for k in 0..<now.length() {
-            if now[k][5] == f13 {
-              now[k] = now[k].copy()
-              if way == 12 {
-                td_put(now[k], 1, now[k][1].to_double() + (r.below(13) - 6).to_double())
-              } else if way == 13 {
-                td_edit(r, rows, if r.one_in(3) { 14 } else { r.below(9) })
-                let id = now[k][12].to_int()
-                td_group(r, d, world, if r.one_in(2) { id } else { id + 1 }, rows, now[k])
-              } else {
-                let none = r.one_in(6)
-                let cut = [6.0, 6.0, 74.0, 60.0 + r.below(100).to_double()]
-                for j in 0..<4 { td_put(now[k], 16 + j, if none { 0.0 } else { cut[j] }) }
-              }
-            }
-          }
-        }
-      }
-    }
-    let (a, n) = td_flat(now)
+    let said = if f > 0 { scene.edit(r, ways, edits, [d]) } else { "" }
+    let (a, n) = td_flat(scene.now)
     let parts = d.next(a, n, td_w.to_double(), td_h.to_double(), scale.to_double(), 1.0, 1.0, 1.0, groups=kind is Group, shift_ok=true)
     if f == 0 || (parts.length() == 1 && parts[0].2 < 0.0) { wholes += 1 } else if !parts.is_empty() { parted += 1 }
     match d.shift() {
@@ -625,8 +760,8 @@ fn td_play(seed : Int, scale : Int, frames : Int, ways : Array[Int], edits~ : In
       None => ()
     }
     let (shown, m) = d.occlude(a, n, td_w.to_double(), td_h.to_double())
-    kept.frame(world, shown, m, kept.mask(parts))
-    whole.frame(world, a, n, all)
+    kept.frame(scene.world, shown, m, kept.mask(parts))
+    whole.frame(scene.world, a, n, all)
     let mut wrong = 0
     let mut at = -1
     for i in 0..<whole.px.length() {
@@ -663,4 +798,156 @@ test "told: units put in, taken out, moved, put elsewhere, cut, faded and drawn 
     count(td_play(2000 + scale, scale, 60, [12, 13, 13, 13], kind=Group))
   }
   td_check(parted > 500 && shifts > 60, "frames told in parts (\{parted}) and by a shift (\{shifts})")
+}
+
+/// The instances of `a` (`n` of them) that are others than `was` had there, and some that are not, in no order, some twice.
+fn td_written(r : TdRng, was : FixedArray[Float], a : FixedArray[Float], n : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for k in 0..<n {
+    let other = !msx_same_floats(td_one(was, k), td_one(a, k), inst_size)
+    if other || r.one_in(12) {
+      out.insert(r.below(out.length() + 1), k)
+      if r.one_in(6) { out.push(k) }
+    }
+  }
+  out
+}
+
+fn td_one(a : FixedArray[Float], k : Int) -> FixedArray[Float] {
+  let u = FixedArray::make(inst_size, f0)
+  if (k + 1) * inst_size <= a.length() { blit_floats(a, k * inst_size, u, 0, inst_size) }
+  u
+}
+
+/// Frames as td_play's, given to one told which instances were written since the frame before and to one told nothing: the
+/// same said, kept and shown of each (td_same). Now and then the window is of another scale, an atlas's page turned (all
+/// forgotten), or another window drawn between. How many frames were compared by what was told alone.
+fn td_told(seed : Int, frames : Int, ways : Array[Int], edits~ : Int = 1, kind~ : TdKind = Loose) -> Int {
+  let r = TdRng::{ s: seed.to_int64() * 104729L + 7L }
+  let a = Damage::new()
+  let b = Damage::new()
+  let scene = TdScene::new(r, kind, [a, b])
+  let mut was = FixedArray::make(0, f0)
+  let mut scale = 2.0
+  let mut light = 0.0
+  let mut few = 0
+  for f in 0..<frames {
+    let said = if f > 0 { scene.edit(r, ways, edits, [a, b]) } else { "" }
+    let turn = if f > 0 { r.below(40) } else { -1 }
+    if turn == 0 {
+      scale = if scale == 2.0 { 1.0 } else { 2.0 }
+    } else if turn == 1 {
+      a.forget()
+      b.forget()
+    } else if turn == 2 {
+      light += 0.25
+    } else if turn == 3 {
+      let back = a.window_take()
+      a.window_fresh()
+      let (other, m) = td_flat([td_unit(r), td_unit(r), td_unit(r)])
+      for _ in 0..<2 {
+        let _ = a.next(other, m, td_w.to_double(), td_h.to_double(), scale, 1.0, 1.0, 1.0, groups=true, told=[0])
+        let _ = a.occlude(other, m, td_w.to_double(), td_h.to_double())
+      }
+      back()
+    }
+    let (flat, n) = td_flat(scene.now)
+    let inst = FixedArray::make(n * inst_size, f0)
+    blit_floats(flat, 0, inst, 0, n * inst_size)
+    let told = td_written(r, was, inst, n)
+    // (now and then not shown, so that what is left out is asked of the frame after it alone)
+    let _ = td_same(
+      a,
+      b,
+      inst,
+      told,
+      "seed \{seed} frame \{f} (\{said} ), turn \{turn}",
+      w=td_w.to_double(),
+      h=td_h.to_double(),
+      scale~,
+      light~,
+      shift_ok=true,
+      seen=!r.one_in(12),
+    )
+    if a.scratch_asked.length() < b.seg_now && a.looked() < b.looked() { few += 1 }
+    was = inst
+  }
+  few
+}
+
+test "told: a frame said to differ in what was written alone is said, kept and shown as the frame whole" {
+  let mut few = 0
+  for way in 0..<16 {
+    few += td_told(way, 40, [way], kind=if way < 10 || way == 14 { Loose } else if way < 12 { List } else { Group })
+  }
+  let ways = [2, 4, 5, 6, 7, 8, 8, 11, 14, 0, 1, 3]
+  for seed in 0..<6 {
+    few += td_told(100 + seed, 120, ways, edits=1 + seed % 3)
+    few += td_told(200 + seed, 120, [2, 8, 8, 10, 10, 11, 14], edits=1 + seed % 3, kind=List)
+    few += td_told(300 + seed, 120, [2, 8, 11, 12, 12, 13, 13, 15], edits=1 + seed % 3, kind=Group)
+  }
+  for seed in 0..<12 {
+    few += td_told(400 + seed, 160, [2, 8, 11, 12, 12, 13, 15, 16, 16, 16, 16, 17], edits=1 + seed % 3, kind=Sheets)
+  }
+  td_check(few > 1000, "frames compared by what was told of them alone: \{few}")
+}
+
+/// A window of `rows` rows of a card and three words on an opaque ground, a list of ten more by its header, a card over
+/// the first rows and a line of glass over the last: how many instances are looked at for a frame that recolours the words
+/// of `k` rows, told of them.
+fn td_looked(rows : Int, k : Int) -> Int {
+  let w = 400.0
+  let h = 300.0
+  let step = 280.0 / rows.to_double()
+  let units : Array[FixedArray[Float]] = []
+  let put = fn(kind : Int, x : Double, y : Double, w : Double, h : Double) {
+    let u = FixedArray::make(inst_size, f0)
+    for j, v in [x, y, w, h, 0.0, kind.to_double(), 0.0, 0.0, 0.5, 0.5, 0.5, 1.0] { td_put(u, j, v) }
+    td_put(u, 18, 400.0)
+    td_put(u, 19, 300.0)
+    units.push(u)
+  }
+  put(0, 0.0, 0.0, w, h)
+  for i in 0..<rows {
+    put(0, 10.0, i.to_double() * step, 300.0, step)
+    for x in 0..<3 { put(1, 20.0 + x.to_double() * 40.0, i.to_double() * step, 30.0, step) }
+  }
+  put(13, 0.0, 0.0, 0.0, 0.0)
+  td_put(units[units.length() - 1], 12, 1.0)
+  td_put(units[units.length() - 1], 14, 10.0)
+  put(0, 0.0, 0.0, w, 100.0)
+  put(6, 0.0, 285.0, w, 10.0)
+  td_put(units[units.length() - 1], 20, -1.0)
+  let d = Damage::new()
+  d.group_set(1, msx_rows(10, 320.0, 60.0), 10, moves=msx_moves(10))
+  let (a, n) = td_flat(units)
+  let frame = fn(told : Option[Array[Int]]) {
+    let _ = d.next(a, n, w, h, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true, told?=told)
+    let _ = d.occlude(a, n, w, h)
+  }
+  frame(None)
+  let mut looked = 0
+  // (the units put by at the first frame told of)
+  for f in 0..<3 {
+    let told : Array[Int] = []
+    for i in 0..<k {
+      for x in 0..<3 {
+        let at = 1 + (i * (rows / k)) * 4 + 1 + x
+        a[at * inst_size + 8] = (0.1 * (f + 1).to_double()).to_float()
+        told.push(at)
+      }
+    }
+    frame(Some(told))
+    looked = d.looked()
+    td_check(d.why() == 0 && d.occ_left, "in parts, some of it hidden")
+  }
+  looked
+}
+
+test "told: what is looked at grows with what was written, not with what there is" {
+  let few = td_looked(100, 2)
+  let many = td_looked(4000, 2)
+  td_check(few == many && few < 60, "of 400 instances \{few} looked at, of 16,000 \{many}")
+  let more = td_looked(4000, 40)
+  td_check(more <= few * 20, "\{few} looked at for 6 written, \{more} for 120")
 }

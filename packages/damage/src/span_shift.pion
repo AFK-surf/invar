@@ -583,7 +583,6 @@ fn Damage::span_find(
   scale : Double,
   window : Rect,
   most_area : Double,
-  step_skip : Option[Array[Int]],
 ) -> Bool {
   if head < 0 {
     return false
@@ -616,9 +615,9 @@ fn Damage::span_find(
   // (the bounds of cuts each moving with its own units taken first; where they cannot be said so, the one cut that holds
   // most)
   let end_old = end + seg_old - seg
-  match self.span_find_cut(prev, seg_old, n_old, inst, seg, count, head, end_old, end, win_x, win_y, scale, exact, window, most_area, step_skip, true) {
+  match self.span_find_cut(prev, seg_old, n_old, inst, seg, count, head, end_old, end, win_x, win_y, scale, exact, window, most_area, true) {
     1 => true
-    2 => self.span_find_cut(prev, seg_old, n_old, inst, seg, count, head, end_old, end, win_x, win_y, scale, exact, window, most_area, step_skip, false) == 1
+    2 => self.span_find_cut(prev, seg_old, n_old, inst, seg, count, head, end_old, end, win_x, win_y, scale, exact, window, most_area, false) == 1
     _ => false
   }
 }
@@ -655,7 +654,6 @@ fn Damage::span_find_cut(
   exact : Bool,
   window : Rect,
   most_area : Double,
-  step_skip : Option[Array[Int]],
   bounds : Bool,
 ) -> Int {
   let dirty_tids = self.dirty_tids
@@ -972,7 +970,7 @@ fn Damage::span_find_cut(
     }
   }
   // (the strips the move bares, the bands its corners and fades ask, and what is drawn over it, as over a list's header)
-  if !self.shift_parts_from(prev, seg_old, inst, seg, hi_new - 1, inst, shift_no_swaps, shift_no_swaps, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at, k_old=hi_old - 1) {
+  if !self.shift_parts(prev, seg_old, inst, seg, hi_new - 1, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at, k_old=hi_old - 1) {
     return miss
   }
   add_excluded_strips(clip, clean, more, more_at)
@@ -1018,9 +1016,9 @@ fn Damage::span_find_cut(
     }
     if same_n {
       self.note_rebind(prev, chg_old[c], inst, chg_new[c])
-      self.next_changed(inst, count, seg_old, head, most_area, step_skip, chg_old[c], chg_new[c], chg_diff[c])
+      self.next_changed(inst, count, seg_old, head, most_area, chg_old[c], chg_new[c], chg_diff[c])
     } else {
-      self.next_changed_far(inst, count, seg_old, head, most_area, step_skip, chg_old[c], chg_new[c], chg_diff[c])
+      self.next_changed_far(inst, count, seg_old, head, most_area, chg_old[c], chg_new[c], chg_diff[c])
     }
   }
   self.runs_end(most_area)

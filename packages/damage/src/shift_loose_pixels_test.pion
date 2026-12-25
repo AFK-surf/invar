@@ -338,12 +338,9 @@ fn lp_run(seed : Int, scale : Double) -> (Int, Int) {
     px += [-7, -31, 12, -1, -58][step]
     let f = frame(px)
     let now = show(px)
-    let pa = match a.moved(f, n, lp_w, lp_h, scale, 0.95, 0.95, 0.95, [0], shift_ok=true) {
-      Some(p) => p
-      None => a.next(f, n, lp_w, lp_h, scale, 0.95, 0.95, 0.95, groups=true, shift_ok=true)
-    }
+    let pa = a.next(f, n, lp_w, lp_h, scale, 0.95, 0.95, 0.95, groups=true, shift_ok=true, told=[0])
     let pb = b.next(f, n, lp_w, lp_h, scale, 0.95, 0.95, 0.95, groups=true, shift_ok=true)
-    for one in [(a, pa, "moved"), (b, pb, "next")] {
+    for one in [(a, pa, "told"), (b, pb, "whole")] {
       let (d, parts, name) = one
       if sp_whole(parts) { continue }
       let wrong = lp_wrong(was, now, parts, d.shift(), fn(to, mask) {

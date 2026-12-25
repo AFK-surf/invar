@@ -73,10 +73,8 @@ test "capture order: moving a late header past cached and grouped layers" {
   gd_head(a, 4, 2, 1, 0.0, 0.0)
   gd_next(d, a)
   a[4 * 64 + 1] = 3.0
-  match gd_moved(d, a, [4]) {
-    None => panic("expected moved")
-    Some(parts) => debug_assert(parts.length() == 1 && parts[0].1 >= 108.0, cr_say(parts))
-  }
+  let parts = gd_moved(d, a, [4])
+  debug_assert(parts.length() == 1 && parts[0].1 >= 108.0, cr_say(parts))
 }
 
 test "capture order: earlier paint still dirties lenses and glass" {
@@ -164,7 +162,7 @@ test "capture order: old intervals before, across and after the edit" {
 test "capture order: clipped and unmatched blur endpoints remain conservative" {
   let a = mk_frame([(10.0, 10.0, 20.0, 20.0, 15), (10.0, 10.0, 20.0, 20.0, 14), (10.0, 10.0, 20.0, 20.0, 14), (10.0, 10.0, 20.0, 20.0, 15), (10.0, 10.0, 20.0, 20.0, 0)])
   a[2 * 64 + 18] = 0.0
-  let layers = blur_layers(a, 5)
+  let layers = blur_layers(a, 5, td_marks(a, 5))
   debug_assert(layers.length() == 3, "clipped push")
   debug_assert(layers[0].1 == 0 && layers[0].2 == 0, "unmatched pop")
   debug_assert(layers[1].1 == 1 && layers[1].2 == 4, "unmatched push")
@@ -176,7 +174,7 @@ test "capture order: lens child counts are bounded before conversion" {
   for pair in [(0.0 / 0.0, 1), (-5.0, 1), (1.75, 2), (2.0, 3), (1.0e20, 3), (1.0 / 0.0, 3)] {
     let (raw, last) = pair
     a[64 + 12] = raw.to_float()
-    let layers = blur_layers(a, 4)
+    let layers = blur_layers(a, 4, td_marks(a, 4))
     debug_assert(layers.length() == 1 && layers[0].1 == 1 && layers[0].2 == last, "lens child count \{raw}")
   }
 }
@@ -197,7 +195,7 @@ test "capture order: equal-length scroll preserves only the prefix before the sp
   debug_assert(b.length() == a.length(), "same frame length")
   sp_next(d, a, 2.0)
   let parts = sp_next(d, b, 2.0)
-  debug_assert(d.shift() is Some(_) && !d.diff_shapes && !sp_whole(parts), "span shift")
+  debug_assert(d.shift() is Some(_) && !sp_whole(parts), "span shift")
   let prefix = capture_prefix(n, n, true, 4, 0)
   debug_assert(old_span(1, 2, prefix, n) == (1, 2), "unchanged blur")
   debug_assert(old_span(4, 4, prefix, n) == (4, n), "first moving row")

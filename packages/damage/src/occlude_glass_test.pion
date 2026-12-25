@@ -78,7 +78,7 @@ test "occlude glass: opaque drawer hides covered frosted/liquid glass and 100+ u
   let d = Damage::new()
   let (shown, shown_n) = d.occlude(inst, total, win_w, win_h)
   og_glass_check(shown_n == 1, "expected only opaque drawer to remain, got " + shown_n.to_string())
-  og_glass_check(d.occ_hid == total - 1, "expected occ_hid == total - 1, got " + d.occ_hid.to_string())
+  og_glass_check(td_hidden(d) == total - 1, "expected all hidden but one, got " + td_hidden(d).to_string())
   og_glass_check(d.hidden[g5], "covered frosted glass must be hidden")
   og_glass_check(d.hidden[g6], "covered non-merged liquid glass must be hidden")
   og_glass_check(d.hidden[g6_tail], "covered bubble-tail liquid glass must be hidden")
@@ -248,7 +248,7 @@ test "occlude glass: visible kind 13 group with adaptive kind 1 glyph (s23 = -1)
   og_glass_check(shown_n == 3, "expected 3 shown, got " + shown_n.to_string())
 }
 
-test "occlude glass: occlude_moved matches full occlude byte-for-byte with covered and cover-subtracting glass" {
+test "occlude glass: headers told of over covered and cover-subtracting glass are shown as the frame whole" {
   let win_w = 400.0
   let win_h = 600.0
   let grp = make_floats(inst_size, f0)
@@ -282,8 +282,12 @@ test "occlude glass: occlude_moved matches full occlude byte-for-byte with cover
   }
 
   let fast = Damage::new()
-  fast.group_set(7, grp, 1)
-  let _ = fast.occlude(mk_scene(85.0, 300.0), 5, win_w, win_h)
+  let whole = Damage::new()
+  for d in [fast, whole] {
+    d.group_set(7, grp, 1)
+    let _ = d.next(mk_scene(85.0, 300.0), 5, win_w, win_h, 2.0, 1.0, 1.0, 1.0, groups=true)
+    let _ = d.occlude(mk_scene(85.0, 300.0), 5, win_w, win_h)
+  }
 
   // Move headers across: inside glass capture box G (85), inside subtracted cover (250, 350), above drawer (10), straddling G boundary (110)
   let steps = [
@@ -294,21 +298,6 @@ test "occlude glass: occlude_moved matches full occlude byte-for-byte with cover
     (150.0, 400.0),
   ]
   for st in steps {
-    let scene = mk_scene(st.0, st.1)
-    let fresh = Damage::new()
-    fresh.group_set(7, grp, 1)
-    let (want, want_n) = fresh.occlude(scene, 5, win_w, win_h)
-    match fast.occlude_moved(scene, 5, win_w, win_h, [0, 1]) {
-      Some((got, got_n)) => {
-        og_glass_check(got_n == want_n, "occlude_moved count mismatch: got " + got_n.to_string() + " want " + want_n.to_string())
-        for i in 0..<(want_n * inst_size) {
-          og_glass_check(
-            got[i].reinterpret_as_int() == want[i].reinterpret_as_int(),
-            "occlude_moved float bits mismatch at index " + i.to_string(),
-          )
-        }
-      }
-      None => og_glass_check(false, "expected Some from occlude_moved")
-    }
+    let _ = td_same(fast, whole, mk_scene(st.0, st.1), [0, 1], "at \{st.0}, \{st.1}", w=win_w, h=win_h)
   }
 }
