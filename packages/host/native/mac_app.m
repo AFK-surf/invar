@@ -3137,12 +3137,20 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
 
 static void mac_handle_key_up_event(NSEvent *e, NSWindow *fallbackWin);
 
+// Ask the app's window-key handler and pair any accepted key-down with mac_held_record so MB_OUTSIDE_KEY_UP fires once.
+static int32_t mac_ask_window_key(int wid, unsigned short kc, int32_t code, int32_t mods) {
+  if (!window_key) return 0;
+  int32_t taken = window_key(wid, code, mods);
+  if (taken && code != 0) mac_held_record(win_slot_of(wid), kc, code);
+  return taken;
+}
+
 // A key the canvas does not hand the app (a function key, one the text system does nothing with), nothing having taken
 // it: said as the last of them alone, so what the app's own views are told of stays as it was.
 static void mac_canvas_key_left(MBView *v, NSEvent *e, int32_t mods) {
   int code = mac_named_key_code(e.keyCode);
   if (!code || !window_key || v.markedLen > 0) return;
-  IN_EXPLICIT_WINDOW(view_wid(v), window_key(wid_, code, mods | MB_KEY_LEFT_OVER));
+  IN_EXPLICIT_WINDOW(view_wid(v), (void)mac_ask_window_key(wid_, e.keyCode, code, mods | MB_KEY_LEFT_OVER));
 }
 
 - (void)keyUp:(NSEvent *)e {

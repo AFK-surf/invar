@@ -1446,8 +1446,24 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             COREWEBVIEW2_KEY_EVENT_KIND kind;
             UINT key = 0;
             if (!view || view->closed || !is_web(view) ||
-                FAILED(a->get_KeyEventKind(&kind)) || FAILED(a->get_VirtualKey(&key)) ||
-                (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN))
+                FAILED(a->get_KeyEventKind(&kind)) || FAILED(a->get_VirtualKey(&key)))
+              return S_OK;
+            if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP ||
+                kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP) {
+              int32_t mods = 0;
+              if (mb_win_key_types(key, &mods)) mods &= ~(2 | 4);
+              // WebView2 stops firing AcceleratorKeyPressed for a letter once Ctrl/Alt is released first:
+              // drain all page-taken held keys on modifier release without swallowing the modifier key-up.
+              if (key == VK_CONTROL || key == VK_LCONTROL || key == VK_RCONTROL ||
+                  key == VK_MENU || key == VK_LMENU || key == VK_RMENU) {
+                mb_host_window_key_up(view->wid, 0, mods);
+                return S_OK;
+              }
+              if (mb_host_window_key_up(view->wid, (uint16_t)key, mods)) a->put_Handled(TRUE);
+              return S_OK;
+            }
+            if (kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN &&
+                kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN)
               return S_OK;
             // (a person's own key on its page: WebView2's from the system's keyboard, none a script makes; plain
             // character keys are the page's alone and never offered here)
@@ -1459,8 +1475,15 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             int32_t code = mb_win_page_key(key, mods, MapVirtualKeyW(key, MAPVK_VK_TO_CHAR));
             // (WebView2 never says a page left a key: what is asked of a key left over is asked here too, before the page)
             int wid = view->wid;
-            if (code && (mb_host_window_key(wid, code, mods) || mb_host_window_key(wid, code, mods | MB_KEY_LEFT_OVER)))
+            COREWEBVIEW2_PHYSICAL_KEY_STATUS pks = {};
+            BOOL was_down = SUCCEEDED(a->get_PhysicalKeyStatus(&pks)) && pks.WasKeyDown;
+            // On a fresh physical press (not auto-repeat), drain any stale held entry first so an untaken
+            // new press cannot leave a phantom entry behind, while auto-repeat never releases an active hold.
+            if (!was_down) mb_host_window_key_up(wid, (uint16_t)key, mods);
+            if (code && (mb_host_window_key(wid, code, mods) || mb_host_window_key(wid, code, mods | MB_KEY_LEFT_OVER))) {
+              mb_host_window_key_record(wid, (uint16_t)key, code);
               a->put_Handled(TRUE);
+            }
             return S_OK;
           }).Get(),
       &tok);
@@ -1623,6 +1646,29 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                                    }).Get(),
                                &tok);
   }
+  if (SUCCEEDED(v->ctl->add_LostFocus(
+          Callback<ICoreWebView2FocusChangedEventHandler>(
+              [vid](ICoreWebView2Controller *, IUnknown *) -> HRESULT {
+                View *v = find(vid);
+                if (!v || v->closed) return S_OK;
+                int wid = v->wid;
+                bool release_keys = is_web(v);
+                if (v->kind == 5 && v->browser_focused) {
+                  v->browser_focused = false;
+                  if (window_out_of_use(wid)) v->focus_back = true;
+                  said_push(v, L"{\"focus\":false}");
+                  mb_host_request_frame();
+                }
+                if (release_keys) {
+                  HWND own = wid >= 0 ? (HWND)mb_app_hwnd_of(wid) : (HWND)mb_app_hwnd();
+                  if (!own || GetFocus() != own) mb_host_window_key_up(wid, 0, 0);
+                }
+                return S_OK;
+              })
+              .Get(),
+          &v->lost_focus_tok))) {
+    v->lost_focus_watched = true;
+  }
   if (v->kind == 5) {
     // (a document's own change of its address: pushState, a hash. A new document's comes here before it is known to be
     // an error page: ContentLoading's to say)
@@ -1659,23 +1705,6 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 .Get(),
             &v->got_focus_tok))) {
       v->got_focus_watched = true;
-    }
-    if (SUCCEEDED(v->ctl->add_LostFocus(
-            Callback<ICoreWebView2FocusChangedEventHandler>(
-                [vid](ICoreWebView2Controller *, IUnknown *) -> HRESULT {
-                  View *v = find(vid);
-                  if (!v || v->closed) return S_OK;
-                  if (v->browser_focused) {
-                    v->browser_focused = false;
-                    if (window_out_of_use(v->wid)) v->focus_back = true;
-                    said_push(v, L"{\"focus\":false}");
-                    mb_host_request_frame();
-                  }
-                  return S_OK;
-                })
-                .Get(),
-            &v->lost_focus_tok))) {
-      v->lost_focus_watched = true;
     }
     // HTML element fullscreen transitions stay in-place; the app resizes the view.
     if (SUCCEEDED(v->web->add_ContainsFullScreenElementChanged(

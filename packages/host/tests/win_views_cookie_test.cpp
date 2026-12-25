@@ -49,12 +49,50 @@ void mb_host_request_frame(void) {}
 void mb_app_sync_canvas_hover(int) {}
 // (what the app was asked of a page's keys, `wid:code/mods` each, and whether it takes them)
 static std::string g_keys_asked;
+static std::string g_keys_up;
+static std::vector<std::pair<std::pair<int32_t, uint16_t>, int32_t>> g_keys_held;
 static int g_keys_take;  // (1: the app takes a key asked about, 2: only as one left over, "+" in what was asked)
+static void (*g_key_up_hook)(int32_t wid, uint16_t vk, void *ctx);
+static void *g_key_up_hook_ctx;
 int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods) {
   bool left = (mods & MB_KEY_LEFT_OVER) != 0;
   g_keys_asked += std::to_string(wid) + ":" + std::to_string(code) + "/" + std::to_string(mods & ~MB_KEY_LEFT_OVER) +
                   (left ? "+ " : " ");
   return g_keys_take == (left ? 2 : 1);
+}
+void mb_host_window_key_record(int32_t wid, uint16_t vk, int32_t code) {
+  if (!vk || !code) return;
+  for (auto &e : g_keys_held) {
+    if (e.first.first == wid && e.first.second == vk) {
+      e.second = code;
+      return;
+    }
+  }
+  g_keys_held.push_back({{wid, vk}, code});
+}
+int32_t mb_host_window_key_up(int32_t wid, uint16_t vk, int32_t mods) {
+  if (!vk) {
+    for (size_t i = 0; i < g_keys_held.size();) {
+      if (g_keys_held[i].first.first == wid) {
+        int32_t code = g_keys_held[i].second;
+        g_keys_held.erase(g_keys_held.begin() + (ptrdiff_t)i);
+        g_keys_up += std::to_string(wid) + ":" + std::to_string(code) + "/" + std::to_string(mods) + " ";
+      } else {
+        i++;
+      }
+    }
+    if (g_key_up_hook) g_key_up_hook(wid, vk, g_key_up_hook_ctx);
+    return 0;
+  }
+  for (size_t i = 0; i < g_keys_held.size(); i++) {
+    if (g_keys_held[i].first.first == wid && g_keys_held[i].first.second == vk) {
+      int32_t code = g_keys_held[i].second;
+      g_keys_held.erase(g_keys_held.begin() + (ptrdiff_t)i);
+      g_keys_up += std::to_string(wid) + ":" + std::to_string(code) + "/" + std::to_string(mods) + " ";
+      return 1;
+    }
+  }
+  return 0;
 }
 int32_t mb_host_mods_held(void) { return 0; }
 // (the app's answer to a window a browser's page asks for: none, but as a test has it)
@@ -6349,9 +6387,17 @@ static void test_browser_mute_order_and_parent_handoff(void) {
     HRESULT STDMETHODCALLTYPE remove_MoveFocusRequested(EventRegistrationToken) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE add_GotFocus(ICoreWebView2FocusChangedEventHandler *, EventRegistrationToken *) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE remove_GotFocus(EventRegistrationToken) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE add_LostFocus(ICoreWebView2FocusChangedEventHandler *, EventRegistrationToken *) override { return S_OK; }
+    ComPtr<ICoreWebView2FocusChangedEventHandler> lost_focus_cb;
+    HRESULT STDMETHODCALLTYPE add_LostFocus(ICoreWebView2FocusChangedEventHandler *cb, EventRegistrationToken *) override {
+      lost_focus_cb = cb;
+      return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE remove_LostFocus(EventRegistrationToken) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE add_AcceleratorKeyPressed(ICoreWebView2AcceleratorKeyPressedEventHandler *, EventRegistrationToken *) override { return S_OK; }
+    ComPtr<ICoreWebView2AcceleratorKeyPressedEventHandler> accel_cb;
+    HRESULT STDMETHODCALLTYPE add_AcceleratorKeyPressed(ICoreWebView2AcceleratorKeyPressedEventHandler *cb, EventRegistrationToken *) override {
+      accel_cb = cb;
+      return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE remove_AcceleratorKeyPressed(EventRegistrationToken) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE get_ParentWindow(HWND *p) override {
       if (!p) return E_POINTER;
@@ -6451,6 +6497,262 @@ static void test_browser_mute_order_and_parent_handoff(void) {
       v->shown = true;
       made(v, &comp);
       CHECK(log.has_before("mute:1", "nav"));
+      // Accelerator key-down/key-up pairing (taken, left-over system key, untaken, cross-focus single release).
+      {
+        struct FakeAccelArgs : public ICoreWebView2AcceleratorKeyPressedEventArgs {
+          LONG refs = 1;
+          COREWEBVIEW2_KEY_EVENT_KIND kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+          UINT vk = 0;
+          BOOL was_down = FALSE;
+          BOOL handled = FALSE;
+          HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **out) override {
+            if (!out) return E_POINTER;
+            if (riid == IID_IUnknown || riid == IID_ICoreWebView2AcceleratorKeyPressedEventArgs) {
+              *out = static_cast<ICoreWebView2AcceleratorKeyPressedEventArgs *>(this);
+              AddRef();
+              return S_OK;
+            }
+            *out = nullptr;
+            return E_NOINTERFACE;
+          }
+          ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
+          ULONG STDMETHODCALLTYPE Release() override { return (ULONG)InterlockedDecrement(&refs); }
+          HRESULT STDMETHODCALLTYPE get_KeyEventKind(COREWEBVIEW2_KEY_EVENT_KIND *p) override { *p = kind; return S_OK; }
+          HRESULT STDMETHODCALLTYPE get_VirtualKey(UINT *p) override { *p = vk; return S_OK; }
+          HRESULT STDMETHODCALLTYPE get_KeyEventLParam(INT *p) override { *p = 0; return S_OK; }
+          HRESULT STDMETHODCALLTYPE get_PhysicalKeyStatus(COREWEBVIEW2_PHYSICAL_KEY_STATUS *p) override { ZeroMemory(p, sizeof(*p)); p->WasKeyDown = was_down; return S_OK; }
+          HRESULT STDMETHODCALLTYPE get_Handled(BOOL *p) override { *p = handled; return S_OK; }
+          HRESULT STDMETHODCALLTYPE put_Handled(BOOL h) override { handled = h; return S_OK; }
+        };
+        CHECK(ctl.accel_cb != nullptr);
+        if (ctl.accel_cb) {
+          int saved_take = g_keys_take;
+          std::string saved_asked = g_keys_asked;
+          std::string saved_up = g_keys_up;
+          auto saved_held = g_keys_held;
+          g_keys_asked.clear();
+          g_keys_up.clear();
+          g_keys_held.clear();
+
+          auto fire = [&](COREWEBVIEW2_KEY_EVENT_KIND kind, UINT vk, BOOL was_down = FALSE) -> BOOL {
+            FakeAccelArgs args;
+            args.kind = kind;
+            args.vk = vk;
+            args.was_down = was_down;
+            ctl.accel_cb->Invoke(&ctl, &args);
+            return args.handled;
+          };
+
+          // Taken KEY_DOWN -> paired KEY_UP sets Handled=TRUE, emits once, does not mark has_input.
+          g_keys_take = 1;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+          v->has_input = false;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == TRUE);
+          CHECK(!v->has_input);
+          CHECK(g_keys_up == "1:17/0 ");
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+
+          // Left-over SYSTEM_KEY_DOWN -> paired SYSTEM_KEY_UP emits once.
+          g_keys_up.clear();
+          g_keys_take = 2;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, VK_F6) == TRUE);
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP, VK_F6) == TRUE);
+          CHECK(g_keys_up == "1:47/0 ");
+
+          // Untaken KEY_DOWN -> KEY_UP stays Handled=FALSE and emits nothing.
+          g_keys_up.clear();
+          g_keys_take = 0;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == FALSE);
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+          CHECK(g_keys_up.empty());
+
+          // Cross-focus drain: canvas win_dispatch_vk_up takes entry first -> accelerator KEY_UP returns FALSE.
+          g_keys_up.clear();
+          g_keys_take = 1;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+          CHECK(mb_host_window_key_up(1, VK_ESCAPE, 0) == 1);
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+
+          // Modifier released before the key: Ctrl/Alt KEY_UP drains held keys with Handled=FALSE.
+          g_keys_up.clear();
+          g_keys_take = 1;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_CONTROL) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+
+          g_keys_up.clear();
+          g_keys_take = 2;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, VK_F6) == TRUE);
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP, VK_MENU) == FALSE);
+          CHECK(g_keys_up == "1:47/0 ");
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP, VK_F6) == FALSE);
+          CHECK(g_keys_up == "1:47/0 ");
+
+          // LostFocus to another window/app drains held keys immediately; returning to own canvas does not.
+          CHECK(ctl.lost_focus_cb != nullptr);
+          if (ctl.lost_focus_cb) {
+            g_keys_up.clear();
+            g_keys_take = 1;
+            CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+            SetFocus(NULL);
+            ctl.lost_focus_cb->Invoke(&ctl, nullptr);
+            CHECK(g_keys_up == "1:17/0 ");
+            CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+
+            g_keys_up.clear();
+            CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+            SetFocus(hw1);
+            if (GetFocus() == hw1) {
+              ctl.lost_focus_cb->Invoke(&ctl, nullptr);
+              CHECK(g_keys_up.empty());
+              CHECK(mb_host_window_key_up(1, VK_ESCAPE, 0) == 1);
+              CHECK(g_keys_up == "1:17/0 ");
+            } else {
+              // Non-interactive window station may refuse SetFocus; clean up without false failure.
+              ctl.lost_focus_cb->Invoke(&ctl, nullptr);
+              CHECK(g_keys_up == "1:17/0 ");
+            }
+          }
+
+          // Stale held record is cleared when a fresh physical key-down (WasKeyDown=FALSE) is not taken.
+          g_keys_up.clear();
+          g_keys_take = 1;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+          g_keys_take = 0;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE, FALSE) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == FALSE);
+          CHECK(g_keys_up == "1:17/0 ");
+
+          // Auto-repeat key-down (WasKeyDown=TRUE) that is not taken must not release the active hold early.
+          g_keys_up.clear();
+          g_keys_take = 1;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE) == TRUE);
+          g_keys_take = 0;
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, VK_ESCAPE, TRUE) == FALSE);
+          CHECK(g_keys_up.empty());
+          CHECK(fire(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, VK_ESCAPE) == TRUE);
+          CHECK(g_keys_up == "1:17/0 ");
+
+          // Kind 2 (non-browser) page view also registers LostFocus and drains held keys when leaving its window.
+          {
+            MuteEventLog log2;
+            FakeWeb8 web2; web2.log = &log2;
+            FakeCtrl ctl2; ctl2.log = &log2; ctl2.web = &web2; ctl2.hw0 = hw0; ctl2.hw1 = hw1;
+            FakeCompCtrl comp2; comp2.ctl = &ctl2; ctl2.comp = &comp2;
+            env_state = 1;
+            int32_t vid2 = mb_host_view_open(2, U16Arg(std::string("https://example.invalid/page")).ptr());
+            env_state = saved_env_state;
+            CHECK(vid2 > 0);
+            View *v2 = find(vid2);
+            CHECK(v2 != NULL);
+            if (v2) {
+              v2->wid = 1;
+              v2->placed = true;
+              v2->shown = true;
+              made(v2, &comp2);
+              CHECK(ctl2.lost_focus_cb != nullptr && v2->lost_focus_watched);
+              if (ctl2.lost_focus_cb) {
+                g_keys_up.clear();
+                g_keys_take = 1;
+                FakeAccelArgs a2;
+                a2.kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+                a2.vk = VK_ESCAPE;
+                ctl2.accel_cb->Invoke(&ctl2, &a2);
+                CHECK(a2.handled == TRUE);
+                SetFocus(NULL);
+                ctl2.lost_focus_cb->Invoke(&ctl2, nullptr);
+                CHECK(g_keys_up == "1:17/0 ");
+
+                g_keys_up.clear();
+                FakeAccelArgs a2b;
+                a2b.kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+                a2b.vk = VK_ESCAPE;
+                ctl2.accel_cb->Invoke(&ctl2, &a2b);
+                CHECK(a2b.handled == TRUE);
+                SetFocus(hw1);
+                if (GetFocus() == hw1) {
+                  ctl2.lost_focus_cb->Invoke(&ctl2, nullptr);
+                  CHECK(g_keys_up.empty());
+                  CHECK(mb_host_window_key_up(1, VK_ESCAPE, 0) == 1);
+                  CHECK(g_keys_up == "1:17/0 ");
+                } else {
+                  ctl2.lost_focus_cb->Invoke(&ctl2, nullptr);
+                  CHECK(g_keys_up == "1:17/0 ");
+                }
+              }
+              mb_host_view_close(vid2);
+            }
+          }
+
+          // Re-entrant view close inside LostFocus -> mb_host_window_key_up must report focus:false first and avoid UAF.
+          {
+            MuteEventLog log3;
+            FakeWeb8 web3; web3.log = &log3;
+            FakeCtrl ctl3; ctl3.log = &log3; ctl3.web = &web3; ctl3.hw0 = hw0; ctl3.hw1 = hw1;
+            FakeCompCtrl comp3; comp3.ctl = &ctl3; ctl3.comp = &comp3;
+            env_state = 1;
+            int32_t vid3 = mb_host_view_open(5, U16Arg(std::string("https://example.invalid/reentrant")).ptr());
+            env_state = saved_env_state;
+            CHECK(vid3 > 0);
+            View *v3 = find(vid3);
+            CHECK(v3 != NULL);
+            if (v3) {
+              v3->wid = 1;
+              v3->placed = true;
+              v3->shown = true;
+              made(v3, &comp3);
+              v3->browser_focused = true;
+              v3->said.clear();
+              g_keys_up.clear();
+              g_keys_take = 1;
+              FakeAccelArgs a3;
+              a3.kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+              a3.vk = VK_ESCAPE;
+              ctl3.accel_cb->Invoke(&ctl3, &a3);
+              CHECK(a3.handled == TRUE);
+
+              struct CloseCtx {
+                int32_t vid;
+                bool fired;
+                bool saw_focus_false;
+              } ctx = {vid3, false, false};
+              auto prev_hook = g_key_up_hook;
+              auto prev_ctx = g_key_up_hook_ctx;
+              g_key_up_hook_ctx = &ctx;
+              g_key_up_hook = [](int32_t, uint16_t, void *raw) {
+                CloseCtx *c = static_cast<CloseCtx *>(raw);
+                c->fired = true;
+                View *cur = find(c->vid);
+                if (cur) {
+                  for (const auto &line : cur->said) {
+                    if (line == L"{\"focus\":false}") c->saw_focus_false = true;
+                  }
+                }
+                mb_host_view_close(c->vid);
+              };
+              SetFocus(NULL);
+              ctl3.lost_focus_cb->Invoke(&ctl3, nullptr);
+              g_key_up_hook = prev_hook;
+              g_key_up_hook_ctx = prev_ctx;
+
+              CHECK(ctx.fired);
+              CHECK(ctx.saw_focus_false);
+              CHECK(g_keys_up == "1:17/0 ");
+              CHECK(find(vid3) == NULL);
+            }
+          }
+
+          g_keys_take = saved_take;
+          g_keys_asked = saved_asked;
+          g_keys_up = saved_up;
+          g_keys_held = saved_held;
+        }
+      }
       // The app's mute leaves the page's own audio running; hiding stops it.
       auto logged = [&log](const char *e) { return std::find(log.events.begin(), log.events.end(), e) != log.events.end(); };
       v->there = true;

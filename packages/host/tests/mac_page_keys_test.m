@@ -640,6 +640,42 @@ static void embed_page_keys(KeysHeard *heard, NSString *html) {
     if (!page_is_dead(ep1) && !page_is_dead(bare)) CHECK_SAID(@"app1:17/0 page-up:Escape");
   }
 
+  // (5c) embed_mode: keyUp swallowed by mac_page_key_first still emits MB_OUTSIDE_KEY_UP once.
+  if (!page_is_dead(ep1)) {
+    mb_host_set_outside(outside_said);
+    app_takes = YES;
+    [hostWin makeFirstResponder:ep1];
+    page_run(ep1, @"eat=1");
+  }
+  if (!page_is_dead(ep1)) {
+    [said removeAllObjects];
+    NSEvent *dn = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                   location:NSZeroPoint
+                              modifierFlags:CMD
+                                  timestamp:NSProcessInfo.processInfo.systemUptime
+                               windowNumber:hostWin.windowNumber
+                                    context:nil
+                                 characters:@"k"
+                charactersIgnoringModifiers:@"k"
+                                  isARepeat:NO
+                                    keyCode:40];
+    NSEvent *up = [NSEvent keyEventWithType:NSEventTypeKeyUp
+                                   location:NSZeroPoint
+                              modifierFlags:CMD
+                                  timestamp:NSProcessInfo.processInfo.systemUptime
+                               windowNumber:hostWin.windowNumber
+                                    context:nil
+                                 characters:@"k"
+                charactersIgnoringModifiers:@"k"
+                                  isARepeat:NO
+                                    keyCode:40];
+    CHECK(mac_page_key_first(hostWin, dn, YES));
+    CHECK(mac_page_key_first(hostWin, up, YES));
+    mac_handle_key_up_event(up, hostWin);
+    CHECK_SAID(@"app1:1107/8 up:1107/8");
+    mb_host_set_outside(NULL);
+  }
+
   // (6) Detaching wid=1 keeps wid=2 active; detaching wid=2 tears down monitor cleanly.
   mb_embed_detach(wid1);
   CHECK(mac_page_embed_key_monitor != nil);
@@ -665,6 +701,153 @@ static void embed_page_keys(KeysHeard *heard, NSString *html) {
 
   if (stand_in == hostWin) stand_in = nil;
   [hostWin close];
+}
+
+static void window_key_up_pairs(NSWindow *w, MBView *canvas, WKWebView *page, NSMenu *bar) {
+  mac_install_key_up_monitor();
+  mb_host_set_outside(outside_said);
+  win_use(0);
+  MBWinSlot *s0 = win_slot_of(0);
+  [s0.heldKeys removeAllObjects];
+  [mac_page_taken removeAllIndexes];
+  mac_page_refused = NO;
+  app_takes = NO;
+  app_wants_left = NO;
+  app_focuses = nil;
+  const unsigned short KC_K = 40;
+  const unsigned short KC_W = 13;
+  const unsigned short KC_F11 = 103;
+  NSEvent * (^mk)(NSEventType, unsigned short, NSString *, NSEventModifierFlags) =
+      ^NSEvent *(NSEventType t, unsigned short kc, NSString *ch, NSEventModifierFlags fl) {
+    return [NSEvent keyEventWithType:t
+                            location:NSZeroPoint
+                       modifierFlags:fl
+                           timestamp:NSProcessInfo.processInfo.systemUptime
+                        windowNumber:w.windowNumber
+                             context:nil
+                          characters:ch
+         charactersIgnoringModifiers:ch
+                           isARepeat:NO
+                             keyCode:kc];
+  };
+
+  // (a) WKWebView takes Cmd+K: keyUp in WKWebView emits MB_OUTSIDE_KEY_UP once (no double fire).
+  if (!page_is_dead(page)) {
+    [w makeFirstResponder:page];
+    page_run(page, @"eat=1");
+  }
+  if (!page_is_dead(page)) {
+    app_takes = YES;
+    [said removeAllObjects];
+    NSEvent *dn = mk(NSEventTypeKeyDown, KC_K, @"k", CMD);
+    NSEvent *up = mk(NSEventTypeKeyUp, KC_K, @"k", CMD);
+    CHECK(mac_page_key_first(w, dn, YES));
+    CHECK(mac_page_key_first(w, up, YES));
+    // Re-entering mac_handle_key_up_event with the same event must not double-fire.
+    mac_handle_key_up_event(up, w);
+    CHECK_SAID(@"app0:1107/8 up:1107/8");
+  }
+
+  // (b) WKWebView takes Cmd+K, focus moves to canvas before keyUp: still emits MB_OUTSIDE_KEY_UP once.
+  if (!page_is_dead(page)) {
+    app_takes = YES;
+    [w makeFirstResponder:page];
+    [said removeAllObjects];
+    NSEvent *dn = mk(NSEventTypeKeyDown, KC_K, @"k", CMD);
+    NSEvent *up = mk(NSEventTypeKeyUp, KC_K, @"k", CMD);
+    CHECK(mac_page_key_first(w, dn, YES));
+    [w makeFirstResponder:canvas];
+    mac_handle_key_up_event(up, w);
+    CHECK_SAID(@"app0:1107/8 up:1107/8");
+  }
+
+  // (c) Untaken WKWebView key emits no MB_OUTSIDE_KEY_UP.
+  if (!page_is_dead(page)) {
+    app_takes = NO;
+    app_wants_left = NO;
+    [w makeFirstResponder:page];
+    [said removeAllObjects];
+    NSEvent *dn = mk(NSEventTypeKeyDown, KC_K, @"k", CMD);
+    NSEvent *up = mk(NSEventTypeKeyUp, KC_K, @"k", CMD);
+    CHECK(!mac_page_key_first(w, dn, YES));
+    mac_handle_key_up_event(up, w);
+    CHECK_SAID(@"app0:1107/8");
+  }
+
+  // (d) mac_page_key_left takes a key left over by the page: records held key without swallowing page keyUp.
+  if (!page_is_dead(page)) {
+    app_takes = NO;
+    app_wants_left = YES;
+    [w makeFirstResponder:page];
+    [said removeAllObjects];
+    NSEvent *dn = mk(NSEventTypeKeyDown, KC_K, @"k", CMD);
+    NSEvent *up = mk(NSEventTypeKeyUp, KC_K, @"k", CMD);
+    mac_key_offer(dn);
+    mac_page_key_left(page, 0, dn);
+    CHECK(![mac_page_taken containsIndex:KC_K]);
+    CHECK(!mac_page_key_first(w, up, YES));
+    mac_handle_key_up_event(up, w);
+    CHECK_SAID(@"left0:1107/8 up:1107/8");
+    app_wants_left = NO;
+  }
+
+  // (e) mac_canvas_key_left taken -> paired MB_OUTSIDE_KEY_UP once.
+  {
+    [w makeFirstResponder:canvas];
+    canvas.markedLen = 0;
+    app_wants_left = YES;
+    [said removeAllObjects];
+    NSEvent *dn = mk(NSEventTypeKeyDown, KC_F11, @"\uF70E", FN);
+    NSEvent *up = mk(NSEventTypeKeyUp, KC_F11, @"\uF70E", FN);
+    mac_canvas_key_left(canvas, dn, 0);
+    mac_handle_key_up_event(up, w);
+    CHECK_SAID(@"left0:52/0 up:52/0");
+    app_wants_left = NO;
+  }
+
+  // (f) MBShownKeysMenu Cmd+W taken (direct & left-over with Close item) -> paired MB_OUTSIDE_KEY_UP once.
+  {
+    NSMenu *saved = NSApp.mainMenu;
+    NSMenu *m = [[MBShownKeysMenu alloc] initWithTitle:@"App"];
+    NSMenu *window_menu = [[NSMenu alloc] initWithTitle:@"Window"];
+    NSMenuItem *window_top = [NSMenuItem new];
+    NSMenuItem *close = [[NSMenuItem alloc] initWithTitle:@"Close"
+                                                   action:@selector(performClose:)
+                                            keyEquivalent:@"w"];
+    [window_menu addItem:close];
+    window_top.submenu = window_menu;
+    [bar addItem:window_top];
+    NSApp.mainMenu = bar;
+    [w makeFirstResponder:canvas];
+
+    app_takes = YES;
+    app_wants_left = NO;
+    [said removeAllObjects];
+    NSEvent *dn1 = mk(NSEventTypeKeyDown, KC_W, @"w", CMD);
+    NSEvent *up1 = mk(NSEventTypeKeyUp, KC_W, @"w", CMD);
+    CHECK([m performKeyEquivalent:dn1]);
+    mac_handle_key_up_event(up1, w);
+    CHECK_SAID(@"app0:1119/8 up:1119/8");
+
+    app_takes = NO;
+    app_wants_left = YES;
+    [said removeAllObjects];
+    NSEvent *dn2 = mk(NSEventTypeKeyDown, KC_W, @"w", CMD);
+    NSEvent *up2 = mk(NSEventTypeKeyUp, KC_W, @"w", CMD);
+    CHECK([m performKeyEquivalent:dn2]);
+    mac_handle_key_up_event(up2, w);
+    CHECK_SAID(@"app0:1119/8 left0:1119/8 up:1119/8");
+
+    [bar removeItem:window_top];
+    NSApp.mainMenu = saved;
+    app_takes = NO;
+    app_wants_left = NO;
+  }
+
+  [s0.heldKeys removeAllObjects];
+  [mac_page_taken removeAllIndexes];
+  mac_page_refused = NO;
+  mb_host_set_outside(NULL);
 }
 
 int main(void) {
@@ -964,6 +1147,7 @@ int main(void) {
     app_takes = NO;
     make_key(w);
     physical_keys(w, canvas, page);
+    window_key_up_pairs(w, canvas, page, bar);
     embed_page_keys(heard, html);
 
     if (!g_failed) puts("mac_page_keys_test: OK");

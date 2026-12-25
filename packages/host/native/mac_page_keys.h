@@ -145,11 +145,13 @@ static BOOL mac_page_met(NSEvent *e, BOOL by_window) {
 }
 
 // The key a page gave back after its command was refused: the app is asked, last of all.
+// Do not add it to mac_page_taken: the page already received keyDown and must receive the matching keyUp;
+// mac_key_up_monitor / mb_window_send_event_pre still invoke mac_handle_key_up_event to emit MB_OUTSIDE_KEY_UP once.
 static void mac_page_key_left(NSView *page, int wid, NSEvent *e) {
   NSEventModifierFlags m = mac_key_flags(e);
   int code = mac_page_key_code(e, m);
   if (!code || !mac_key_offered(e) || mac_page_composing(page)) return;
-  IN_EXPLICIT_WINDOW(wid, window_key(wid_, code, mac_key_mods(m) | MB_KEY_LEFT_OVER));
+  IN_EXPLICIT_WINDOW(wid, (void)mac_ask_window_key(wid_, e.keyCode, code, mac_key_mods(m) | MB_KEY_LEFT_OVER));
 }
 
 // A key pressed or let go in window `w`, before anything else in it: whether it goes no further.
@@ -157,7 +159,13 @@ static BOOL mac_page_key_first(NSWindow *w, NSEvent *e, BOOL by_window) {
   if (e.type == NSEventTypeKeyUp) {
     if (![mac_page_taken containsIndex:e.keyCode]) return NO;
     [mac_page_taken removeIndex:e.keyCode];
-    return mac_page_wid(w, mac_page_with_keys(w)) >= 0;
+    if (mac_page_wid(w, mac_page_with_keys(w)) >= 0) {
+      // Emit MB_OUTSIDE_KEY_UP before swallowing (embed_mode's local monitor may run before mac_key_up_monitor).
+      // mac_handle_key_up_event deduplicates via mac_last_handled_keyup so standalone mode never double-fires.
+      mac_handle_key_up_event(e, w);
+      return YES;
+    }
+    return NO;
   }
   if (e.type != NSEventTypeKeyDown || !window_key || !w.isKeyWindow) return NO;
   NSView *page = mac_page_with_keys(w);
@@ -181,7 +189,7 @@ static BOOL mac_page_key_first(NSWindow *w, NSEvent *e, BOOL by_window) {
   mac_key_offer(e);
   int mods = mac_key_mods(m);
   BOOL taken = NO;
-  IN_EXPLICIT_WINDOW(wid, taken = window_key(wid_, code, mods) != 0);
+  IN_EXPLICIT_WINDOW(wid, taken = mac_ask_window_key(wid_, e.keyCode, code, mods) != 0);
   if (!taken) return NO;
   if (!mac_page_taken) mac_page_taken = [NSMutableIndexSet new];
   [mac_page_taken addIndex:e.keyCode];

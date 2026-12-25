@@ -1968,6 +1968,38 @@ static int32_t win_held_take(uint16_t vk) {
   return 0;
 }
 
+void mb_host_window_key_record(int32_t wid, uint16_t vk, int32_t code) {
+  if (wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slot_live(&win_slots[wid]))) return;
+  if (!vk || !code) return;
+  int back = win_active;
+  win_use(wid);
+  win_held_record(vk, code);
+  win_put_back(back);
+}
+
+int32_t mb_host_window_key_up(int32_t wid, uint16_t vk, int32_t mods) {
+  if (wid < 0 || wid >= MB_WINS || (wid > 0 && !win_slot_live(&win_slots[wid]))) return 0;
+  int back = win_active;
+  win_use(wid);
+  if (!vk) {
+    int32_t codes[32];
+    int n = ws->held_key_count;
+    for (int i = 0; i < n; i++) codes[i] = ws->held_keys[i].code;
+    ws->held_key_count = 0;
+    if (outside_cb) {
+      for (int i = 0; i < n; i++) {
+        if (codes[i]) outside_cb(MB_OUTSIDE_KEY_UP, codes[i], mods);
+      }
+    }
+    win_put_back(back);
+    return 0;
+  }
+  int32_t code = win_held_take(vk);
+  if (code && outside_cb) outside_cb(MB_OUTSIDE_KEY_UP, code, mods);
+  win_put_back(back);
+  return code != 0;
+}
+
 static uint32_t win_non_mod_key_down_seq;
 
 static int win_key_event_is_modifier(HWND h, WPARAM wp, LPARAM lp) {
@@ -2183,11 +2215,19 @@ static int win_dispatch_vk_up(WPARAM wp, LPARAM lp, int is_sys) {
     mb_cb.key(win_active, 0, mods_told());
     return !is_sys;
   }
+  int mods = 0;
+  if (mb_win_key_types((uint32_t)wp, &mods)) mods &= ~(2 | 4);
   int32_t code = win_held_take((uint16_t)wp);
   if (code && outside_cb) {
-    int mods;
-    if (mb_win_key_types((uint32_t)wp, &mods)) mods &= ~(2 | 4);
     outside_cb(MB_OUTSIDE_KEY_UP, code, mods);
+  }
+  for (int k = 0; k < MB_WINS; k++) {
+    if (k == win_active || (k > 0 && !win_slot_live(&win_slots[k]))) continue;
+    int back = win_active;
+    win_use(k);
+    int32_t other = win_held_take((uint16_t)wp);
+    if (other && outside_cb) outside_cb(MB_OUTSIDE_KEY_UP, other, mods);
+    win_put_back(back);
   }
   return 0;
 }
@@ -2873,11 +2913,13 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             mb_non_mod_keys_clear(&win_slots[k].phys_non_mod_keys);
             if (k == win_active) {
               win_reconcile_right_down(0);
+              win_held_release_all();
             } else {
               int back = win_active;
               win_use(k);
               win_reconcile_right_down(0);
-              win_use(back);
+              win_held_release_all();
+              win_put_back(back);
             }
           }
           if (k > 0 && k < MB_WINS) {
@@ -2911,6 +2953,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
   } else if (life_message(msg, wp, lp, &taken)) {
     return taken;
+  }
+  if (msg == WM_ACTIVATE && LOWORD(wp) == WA_INACTIVE && h == hwnd) {
+    int back = win_active;
+    win_use(0);
+    win_held_release_all();
+    win_put_back(back);
   }
   // the taskbar's button made anew (the window shown again from its tray): its number put on it again
   if (taskbar_button_made && msg == taskbar_button_made) {
