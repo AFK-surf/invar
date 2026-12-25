@@ -440,6 +440,10 @@ pub fn system_glass_here() -> Bool {
 ///|
 /// A native system glass piece laid under the canvas and over the window's system backdrop (`hostapi::view_kind_glass`);
 /// mount it in the tree with `ui::native(parent, piece, corners=…)`.
+/// It sits behind the canvas and shows through a hole (`destination-out`): it blurs what is behind the window, and
+/// erases whatever the canvas drew earlier under it, which it cannot refract. Use it only where nothing drawn earlier
+/// has to show through; where canvas content passes underneath (a scrolling list, a floating card), use `packages/lg`.
+/// Overlapping pieces are sibling `NSGlassEffectView`s, each on its own, not grouped in an `NSGlassEffectContainerView`.
 /// `dark`: `None` follows system appearance, `Some(true)` forces dark, `Some(false)` forces light.
 /// `tint`: packed `0xRRGGBBAA` colour; `0` applies no tint.
 pub fn NativeView::system_glass(style~ : GlassStyle = GlassStyle::Regular, dark? : Bool, tint? : Int64) -> NativeView {
