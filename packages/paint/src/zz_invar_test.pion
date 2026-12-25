@@ -272,3 +272,21 @@ test "paint: frame_dashes gives dashed_outlines' dashes, each on a side, on a co
     }
   }
 }
+
+test "paint: a dash as it is drawn, its round ends too, is three of the line's widths, and the gap after it two" {
+  // (sides only, so that how far along the frame is how far across: the first two dashes of the top)
+  for line in [1.0, 1.5, 2.0, 4.0] {
+    for r in [0.0, 8.0, 21.5] {
+      let runs = dashed_outlines(240.0, 90.0, r, line)
+      let (a, b) = (runs[0].0, runs[1].0)
+      let dash = a[a.length() - 2] - a[0] + line
+      let gap = b[0] - a[a.length() - 2] - line
+      debug_assert(a[1] == 0.0 && b[b.length() - 1] == 0.0, "both on the top")
+      debug_assert((dash / line - 3.0).abs() < 0.05 && (gap / line - 2.0).abs() < 0.05, "\{line} wide, r\{r}: a dash of \{dash / line} widths, a gap of \{gap / line}")
+      match frame_dashes(240.0, 90.0, r, line)[0] {
+        Dash::Side(x0, _, x1, _) => debug_assert(x0 == a[0] && x1 == a[a.length() - 2], "drawn as long")
+        _ => debug_assert(false, "on a side")
+      }
+    }
+  }
+}
