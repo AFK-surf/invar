@@ -229,7 +229,7 @@ static void pt_run(int port) {
     PT_CHECK(!pt_there(a.child));
 #ifdef __OBJC__
     // (which address its data was not sent to; Windows does not say a window is a form's)
-    if (i == 2) PT_CHECK([json_of(mb_host_view_site_state(v))[@"error_url"] isEqual:@(pt_url(port, "127.0.0.1", "/none"))]);
+    if (i == 2) PT_CHECK([views[@(v)].pageErrorURL isEqual:@(pt_url(port, "127.0.0.1", "/none"))]);
 #endif
   }
   // (as a browser that is not asked: here, in its own view)

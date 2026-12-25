@@ -66,7 +66,7 @@ pub enum PopupClosed {
   WithOpener
   /// It could not be made: why, as the host says it.
   Failed(String)
-  /// This host has no popups (`browser_popup_supported`).
+  /// This host has no popups, or no window for one (`browser_popup_supported`).
   Unsupported
 }
 
@@ -76,6 +76,7 @@ pub struct PopupSpec {
   title : String
   w : Double
   h : Double
+  window : Bool
   opened : Option[(NativeView) -> Unit]
   closed : Option[(PopupClosed) -> Unit]
 }
@@ -84,15 +85,21 @@ pub struct PopupSpec {
 /// A popup: `opened` is given its browser before its window opens, as the frame after it was let open begins: what it
 /// sets there holds, and one it closes there opens no window. One closed or failed before that is told to `closed` alone.
 /// `closed` is told why it closed, once, after whatever closed it is over; `title` and `w` × `h` (points) are its window's, "" and 0 its address's host and what its page asked for.
-pub fn PopupSpec::new(title? : String, w? : Double, h? : Double, opened? : (NativeView) -> Unit, closed? : (PopupClosed) -> Unit) -> PopupSpec {
-  PopupSpec::{ title: title.unwrap_or(""), w: w.unwrap_or(0.0), h: h.unwrap_or(0.0), opened: opened, closed: closed }
+///
+/// `window=false` opens no window for it: the app shows the browser `opened` gives it in its own interface (`native`),
+/// as any other browser, and says itself whose page it is (`page_at()`); a person must see it before they type a
+/// password there. Its page runs from the start, shown or not. The node it is shown in closes it as it goes, unless
+/// `kept`; closed by its page or with its opener, it draws nothing more, and `closed` is where the app takes it away.
+pub fn PopupSpec::new(title? : String, w? : Double, h? : Double, window? : Bool, opened? : (NativeView) -> Unit, closed? : (PopupClosed) -> Unit) -> PopupSpec {
+  PopupSpec::{ title: title.unwrap_or(""), w: w.unwrap_or(0.0), h: h.unwrap_or(0.0), window: window.unwrap_or(true), opened: opened, closed: closed }
 }
 
 ///|
 /// Whether the host opens a browser's popups (`WindowAnswer::Popup`). Where it does not, `window_open` is still asked of
-/// a new window's http(s) address, and a `Popup` opens nothing and is told `PopupClosed::Unsupported`.
-pub fn browser_popup_supported() -> Bool {
-  hostapi::browser_popup_supported() && hostapi::windows_in_process()
+/// a new window's http(s) address, and a `Popup` opens nothing and is told `PopupClosed::Unsupported`. `window=false`
+/// asks of one the app shows itself (`PopupSpec::new(window=false)`): on iOS too, which has no window to open for one.
+pub fn browser_popup_supported(window? : Bool) -> Bool {
+  hostapi::browser_popup_supported() && (window == Some(false) || hostapi::windows_in_process())
 }
 
 // What the host does as it is answered.
@@ -181,7 +188,7 @@ fn popup_answered(v : NativeView, child : Int, asked : WindowRequest, form~ : Bo
   }
   match answer {
     Popup(spec) => {
-      if child <= 0 || !browser_popup_supported() {
+      if child <= 0 || !browser_popup_supported(window=spec.window) {
         h_log("browser: view \{v.id}'s popup not opened: this host has none")
         popup_tell([(spec, PopupClosed::Unsupported)])
         return popup_none
@@ -234,7 +241,8 @@ fn popup_view(opener : NativeView, child : Int, spec : PopupSpec, asked : Window
 }
 
 ///|
-/// Popup `v`'s host has its view: the app given it, then its window opened, where nothing closed it.
+/// Popup `v`'s host has its view: the app given it, then its window opened, unless the app shows it itself, where
+/// nothing closed it.
 fn popup_made(v : NativeView) -> Unit {
   guard v.popup is Some(of) else { return }
   after_frame_app(fn() {
@@ -245,7 +253,9 @@ fn popup_made(v : NativeView) -> Unit {
       Some(g) => g(v)
       None => ()
     }
-    popup_window(v, of.asked)
+    if of.spec.window {
+      popup_window(v, of.asked)
+    }
   })
 }
 

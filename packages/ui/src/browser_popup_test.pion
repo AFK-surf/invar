@@ -404,3 +404,92 @@ test "browser popup: closed before its window opened, none opens" {
   debug_assert(t.windows_framework().is_empty() && t.windows_beside().is_empty() && told == ["https://a.example/ app"], "none: \{told.join(" ")}")
   t.dispose()
 }
+
+///|
+/// An app that shows each popup itself, under its browser; `tell` is told of each opened and closed.
+fn popup_shown(tell : (String) -> Unit, opener? : Array[NativeView]) -> Tester {
+  let views : collections::OrderedMap[Int, NativeView] = collections::ordered_map_new()
+  let shown : signals::Signal[Array[Int]] = signals::signal([])
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://app.example/", window_open=fn(r) {
+      Popup(PopupSpec::new(window=false, opened=fn(p) {
+        views.set(p.id(), p)
+        let now = shown.get().copy()
+        now.push(p.id())
+        shown.set(now)
+        tell("opened")
+      }, closed=fn(why) {
+        shown.set(collections::arr_filter(shown.get(), fn(id) { views.get(id) is Some(p) && !p.closed }))
+        tell("\{r.url} \{popup_why(why)}")
+      }))
+    })
+    match opener { Some(o) => o.push(v), None => () }
+    native(root, v).width(200.0).height(120.0)
+    root.each(fn() { shown.get() }, fn(id) { id }, fn(b, id) {
+      match views.get(id.untracked()) {
+        Some(p) => { native(b, p).width(180.0).height(90.0) }
+        None => ()
+      }
+    })
+  })
+  t.set_windows_in_process(false)
+  t.frame()
+  t
+}
+
+test "browser popup: one the app shows itself needs no window, on a host with none too" {
+  let told : Array[String] = []
+  let opener : Array[NativeView] = []
+  let t = popup_shown(fn(s) { told.push(s) }, opener=opener)
+  let v = opener[0]
+  debug_assert(!browser_popup_supported() && browser_popup_supported(window=false), "no window for one, but popups")
+  guard t.browser_opens_window(v.id(), "", gesture=true) is Some(p) else { debug_assert(false, "p"); return }
+  t.frame()
+  t.frame()
+  debug_assert(told == ["opened"] && t.windows_framework().is_empty(), "given, no window: \{told.join(" | ")}")
+  let places = collections::arr_filter(t.views(), fn(l) { l.starts_with("place \{p} ") })
+  debug_assert(!places.is_empty(), "shown where the app puts it: \{t.views().join(" | ")}")
+  t.browser_follows(p, "https://idp.example/authorize")
+  t.frame()
+  t.browser_window_closes(p)
+  t.frame()
+  t.frame()
+  debug_assert(told == ["opened", "about:blank page"] && t.browser_popups(v.id()).is_empty() && !v.closed, "closed by its page: \{told.join(" | ")}")
+  // with its opener
+  guard t.browser_opens_window(v.id(), "https://a.example/") is Some(_) else { debug_assert(false, "a"); return }
+  t.frame()
+  t.frame()
+  v.close()
+  t.frame()
+  t.frame()
+  debug_assert(told == ["opened", "about:blank page", "opened", "https://a.example/ opener"], "with its opener: \{told.join(" | ")}")
+  t.dispose()
+}
+
+test "browser popup: one the app shows itself goes with the node it is in, unless kept" {
+  let told : Array[String] = []
+  let on = signals::signal(true)
+  let popup : Array[NativeView] = []
+  let given = signals::signal(false)
+  let made : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::browser("https://app.example/", window_open=fn(_) {
+      Popup(PopupSpec::new(window=false, opened=fn(p) {
+        popup.push(p)
+        given.set(true)
+      }, closed=fn(why) { told.push(popup_why(why)) }))
+    })
+    made.push(v)
+    native(root, v).width(200.0).height(120.0)
+    root.show(fn() { on.get() && given.get() }, fn(b) { native(b, popup[0]).width(180.0).height(90.0) })
+  })
+  t.frame()
+  guard t.browser_opens_window(made[0].id(), "https://a.example/") is Some(p) else { debug_assert(false, "p"); return }
+  t.frame()
+  t.frame()
+  on.set(false)
+  t.frame()
+  t.frame()
+  debug_assert(told == ["app"] && t.browser_partition(p) is None && !made[0].closed, "closed with its node, once: \{told.join(" | ")}")
+  t.dispose()
+}
