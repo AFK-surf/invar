@@ -2540,6 +2540,9 @@ jobs:
           if ($proc.ExitCode -ne 0) {
             throw "backdrop_probe.exe exited with code $($proc.ExitCode)"
           }
+          # The same program as an app that is opened while it is being updated.
+          & .\scripts\ci-win-updater.ps1 -App $probeExe
+          if ($LASTEXITCODE -ne 0) { throw "app opened during its update: exit $LASTEXITCODE" }
 
       - name: Trim Windows Pion CAS
         id: trim-cas

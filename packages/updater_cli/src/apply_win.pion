@@ -105,7 +105,7 @@ fn has_updater_helper(dir : String) -> Bool {
   false
 }
 
-/// Clean up orphaned stage directories (`stage-<build>-<pid>` or `.invar-stage-<build>-<pid>`)
+/// Clean up orphaned directories (`stage-<build>-<pid>`, `.invar-stage-<build>-<pid>` or `backup-<build>-<pid>`)
 /// whose owning PID is no longer alive.
 fn cleanup_dead_stage_dirs(parent : String, prefix : String) -> Unit {
   if !updater_sys::is_dir(parent) {
@@ -238,44 +238,62 @@ pub fn restore_win_dir_idempotent(
             }
           }
         }
-        // Remove newly placed managed files ONLY when safe:
-        // - `rel` is purely new (not in `backed_map`), OR
-        // - `rel` is in `backed_map` AND its old copy actually exists in `backup/files/<orig_b_rel>`.
-        // If `rel` is in `backed_map` but absent from `backup/files/`, either backup failed/crashed before
-        // moving it or an earlier interrupted restore already moved it back — preserve `target/<rel>` untouched!
-        for i in 0..<new_files.length() {
-          let rel = new_files[i]
-          let safe_to_remove = match backed_map.get(updater_pkg::ascii_lower(rel)) {
-            None => true
-            Some(orig_b_rel) => updater_sys::exists(join_path(backup_files_root, orig_b_rel))
-          }
-          if safe_to_remove {
-            let p = join_path(target, rel)
-            if updater_sys::exists(p) {
-              let _ = updater_sys::rm_rf(p)
-              prune_empty_parents(p, target)
-            }
-          }
+        // Put every backed-up file back in its place: what stands there now is moved aside first, never deleted (Windows
+        // deletes no program or DLL that runs, but renames one), and moved back should the old one not come. A file
+        // named in `B:` but not in `backup/files/` was never moved there, or an earlier restore already moved it back:
+        // `target/<rel>` is left as it is.
+        let aside_root = join_path(backup, "aside")
+        let _ = updater_sys::mkdir_p(aside_root)
+        let aside_of = fn(i : Int) -> String {
+          join_path(aside_root, updater_sys::pid().to_string() + "-" + i.to_string())
         }
-        // Restore every backed-up file from backup/files/<rel> -> target/<rel>
+        let put_back : Array[Int] = []
         let mut restore_err = ""
         for i in 0..<backed_up.length() {
           let rel = backed_up[i]
           let src = join_path(backup_files_root, rel)
           let dst = join_path(target, rel)
-          if updater_sys::exists(src) {
-            let _ = updater_sys::mkdir_p(parent_dir(dst))
-            if updater_sys::exists(dst) {
-              let _ = updater_sys::rm_rf(dst)
-            }
-            if !updater_sys::rename_retry(src, dst, 5000L) {
-              restore_err = "failed to restore backed-up file: " + rel
-              break
-            }
+          if !updater_sys::exists(src) {
+            continue
           }
+          let _ = updater_sys::mkdir_p(parent_dir(dst))
+          let had = updater_sys::exists(dst)
+          if had && !updater_sys::rename_retry(dst, aside_of(i), 5000L) {
+            restore_err = "failed to move aside: " + rel
+            break
+          }
+          if !updater_sys::rename_retry(src, dst, 5000L) {
+            restore_err = "failed to restore backed-up file: " + rel
+            if had {
+              let _ = updater_sys::rename_retry(aside_of(i), dst, 5000L)
+            }
+            break
+          }
+          put_back.push(i)
         }
         if restore_err.length() > 0 {
+          // All or nothing: what stood there before again, never old and new files side by side, so that it can start and
+          // try once more.
+          for k in 0..<put_back.length() {
+            let i = put_back[put_back.length() - 1 - k]
+            let src = join_path(backup_files_root, backed_up[i])
+            let dst = join_path(target, backed_up[i])
+            if updater_sys::exists(aside_of(i)) && updater_sys::rename_retry(dst, src, 5000L) {
+              let _ = updater_sys::rename_retry(aside_of(i), dst, 5000L)
+            }
+          }
           return Err(restore_err)
+        }
+        // Then the files only the new build has go (those of the old one's too stand restored by now).
+        for i in 0..<new_files.length() {
+          let rel = new_files[i]
+          let p = join_path(target, rel)
+          if backed_map.get(updater_pkg::ascii_lower(rel)).is_none() && updater_sys::exists(p) {
+            if !updater_sys::rm_rf(p) {
+              let _ = updater_sys::rename_retry(p, aside_of(backed_up.length() + i), 1000L)
+            }
+            prune_empty_parents(p, target)
+          }
         }
         // Restore previous .invar-installed-files manifest if backed up
         let bak_manifest = join_path(backup, INSTALLED_FILES_MANIFEST)
@@ -494,6 +512,9 @@ pub fn cmd_apply_win(args : Array[String]) -> Int {
     updater_sys::write_stderr("apply-win: install-dir not writable\n")
     return 1
   }
+
+  // No update is under way: what earlier ones left behind can go (a program moved aside while it ran, above all).
+  cleanup_dead_stage_dirs(join_path(state_dir, "backups"), "backup-")
 
   // 3. Verify archive SHA-256 strictly, then extract safely to same-volume stage directory
   if heartbeat_path.length() > 0 {

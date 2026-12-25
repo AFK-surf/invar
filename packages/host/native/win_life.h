@@ -994,6 +994,22 @@ static int put_away(void) {
 static HANDLE single, window_up;
 static int life_single_checked;
 
+// the app's own name for the event set while its one run has its window there
+static void window_up_name(WCHAR out[300]) {
+  _snwprintf(out, 300, L"Local\\mbui %ls window", app_id());
+  out[299] = 0;
+}
+
+// Whether a run of the app's has its window there, to hand to: asked without becoming that run.
+static int life_window_there(void) {
+  WCHAR up[300];
+  window_up_name(up);
+  HANDLE h = OpenEventW(SYNCHRONIZE, FALSE, up);
+  int there = h && WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+  if (h) CloseHandle(h);
+  return there;
+}
+
 // 1: this is the app's one run; else it handed what it was started with to the one that runs (which comes to the
 // front), and ends
 static int life_single(void) {
@@ -1004,8 +1020,7 @@ static int life_single(void) {
   WCHAR name[300], up[300];
   _snwprintf(name, 300, L"Local\\mbui %ls", id);
   name[299] = 0;
-  _snwprintf(up, 300, L"Local\\mbui %ls window", id);
-  up[299] = 0;
+  window_up_name(up);
   // (set by the one that runs once its window is there: what this one waits on, not a time)
   window_up = CreateEventW(NULL, TRUE, FALSE, up);
   single = CreateMutexW(NULL, FALSE, name);
@@ -1163,9 +1178,16 @@ static void relaunch_wait(void) {
   fflush(stdout);
 }
 
+static int update_start_wait(void);  // win_update.h
+
 static void life_ensure_started(void) {
   if (life_started) return;
   life_started = 1;
+  // (before the one run is taken: an update being put in place starts its own, which must have it)
+  if (update_start_wait()) {
+    fflush(stdout);
+    ExitProcess(0);
+  }
   if (!life_single()) {
     fflush(stdout);
     ExitProcess(0);
