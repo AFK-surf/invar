@@ -4359,6 +4359,89 @@ static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
   CHECK(!win_player_pacer_thread);
 }
 
+// Diagnostic only: three short clips played to their end again and again beside one long video, the hold off and on in
+// turns, every engine call timed.
+static void diag_looped_endings(const std::vector<uint8_t> &bframes) {
+  struct Clip { View *v; std::vector<uint8_t> bytes; int ends, wrong_last; ULONGLONG end_wait, max_end_wait, last_seen; bool waiting; };
+  Clip clips[4];
+  for (int i = 0; i < 4; ++i) {
+    Clip &c = clips[i];
+    size_t first = 0, moov = 0;
+    c.bytes = make_long_mp4(bframes, i ? 2 : 58, i ? 64 * 1024 : 40 * 1024, true, first, moov);
+    REQUIRE(!c.bytes.empty());
+    c.ends = c.wrong_last = 0;
+    c.end_wait = c.max_end_wait = c.last_seen = 0;
+    c.waiting = false;
+    View *v = new View;
+    v->vid = 60 + i;
+    v->kind = 1;
+    c.v = v;
+    CHECK(win_player_init(v, L"video/mp4"));
+    views[v->vid] = v;
+    win_player_placed(v, 64, 36);
+    win_player_set_visible(v, true);
+    win_player_control(v, 1, 0.0);
+    ULONGLONG until = GetTickCount64() + 650;  // the clips end apart from each other
+    while (GetTickCount64() < until) {
+      for (int k = 0; k <= i; ++k) pump_ui(clips[k].v, &clips[k].bytes, (double)clips[k].bytes.size(), 0);
+      Sleep(2);
+    }
+  }
+  for (int block = 0; block < 4; ++block) {
+    win_diag_hold = (block & 1) != 0;
+    win_diag_n = 0;
+    ULONGLONG t0 = GetTickCount64(), pass = t0, worst_pass = 0;
+    int slow_passes = 0, shown0 = clips[0].v->probe.successes;
+    clips[0].v->probe.max_play_gap_ms = 0;
+    clips[0].v->probe.last_ok_ms = 0;
+    for (auto &c : clips) {
+      c.ends = c.wrong_last = 0;
+      c.max_end_wait = 0;
+    }
+    while (GetTickCount64() - t0 < 12000) {
+      for (auto &c : clips) pump_ui(c.v, &c.bytes, (double)c.bytes.size(), 0);
+      ULONGLONG now = GetTickCount64();
+      if (now - pass > worst_pass) worst_pass = now - pass;
+      if (now - pass >= 100) ++slow_passes;
+      pass = now;
+      for (int i = 1; i < 4; ++i) {
+        Clip &c = clips[i];
+        WinPlayer *p = c.v->player;
+        bool at_last = p->presented_pts >= 18900000 && !c.v->ended;
+        if (at_last && !c.waiting) c.last_seen = now;
+        c.waiting = at_last || (c.waiting && !c.v->ended);
+        if (!c.v->ended) continue;
+        if (c.waiting && now - c.last_seen > c.max_end_wait) c.max_end_wait = now - c.last_seen;
+        c.waiting = false;
+        ++c.ends;
+        if (p->presented_pts < 18900000) ++c.wrong_last;
+        win_player_control(c.v, 1, 0.0);
+      }
+      Sleep(2);
+    }
+    vlog("diag block %d hold %d: endings %d %d %d, ended without the last picture %d %d %d, longest from the last "
+         "picture to ended %llu %llu %llu ms; long video: %d pictures, longest gap %llu ms; longest pass %llu ms, "
+         "passes of 100 ms or more %d", block, (int)win_diag_hold, clips[1].ends, clips[2].ends, clips[3].ends,
+         clips[1].wrong_last, clips[2].wrong_last, clips[3].wrong_last, (unsigned long long)clips[1].max_end_wait,
+         (unsigned long long)clips[2].max_end_wait, (unsigned long long)clips[3].max_end_wait,
+         clips[0].v->probe.successes - shown0, (unsigned long long)clips[0].v->probe.max_play_gap_ms,
+         (unsigned long long)worst_pass, slow_passes);
+    for (int i = 0; i < win_diag_n; ++i)
+      vlog("diag block %d hold %d call %s: %d calls, %.0f ms in all, longest %.0f ms, %d of 50 ms or more", block,
+           (int)win_diag_hold, win_diag_calls[i].name, win_diag_calls[i].n, win_diag_calls[i].total,
+           win_diag_calls[i].max, win_diag_calls[i].slow);
+  }
+  win_diag_hold = false;
+  for (auto &c : clips) {
+    CHECK(!c.v->failed);
+    views.erase(c.v->vid);
+    c.v->closed = true;
+    win_player_close(c.v);
+    delete c.v;
+  }
+  pump_ui(NULL, NULL, 0, 0);
+}
+
 // Shift just the B-frame fixture's 300 ms presentation to 350 ms. The
 // second ctts run covers one sample, with a timescale of 10240 ticks/s.
 static void check_variable_frames(WinMediaCache *cache, const std::vector<uint8_t> &bytes) {
@@ -4691,7 +4774,10 @@ int main(void) {
     check_play_windows();
     check_stream_windows();
     if (!bframes_mp4.empty()) check_two_track_parse(bframes_mp4);
+    win_diag_ui = GetCurrentThreadId();
     if (!bframes_mp4.empty() && g_dc) check_throttled_playback(bframes_mp4);
+    if (!bframes_mp4.empty() && g_dc) diag_looped_endings(bframes_mp4);
+    win_diag_ui = 0;
   }
   pump_ui(NULL, NULL, 0, 0);
   g_dc.Reset();

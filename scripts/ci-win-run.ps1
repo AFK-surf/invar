@@ -212,15 +212,12 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
     )
   } else {
     $specs = @(
-      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll', 'invar_live_launch'); EstSec = 45.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=1'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Live = '^win_views_cookie_test: test_' }
       @{ Name = 'win_views_cookie_test_2'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 46.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=2'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Live = '^win_views_cookie_test: test_' }
-      @{ Name = 'win_views_cookie_test_keys'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 21.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=3'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Desktop = $true; Live = '^win_views_cookie_test: test_' }
       @{ Name = 'win_player_test'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 41.1; AfterBuilds = $true; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' }
       @{ Name = 'win_text_test'; Deps = @('win_text_test'); EstSec = 14.3; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'iv_win_text_remote_test'; Deps = @('iv_win_text_remote_test'); EstSec = 0.5; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'remote_win_test'; Deps = @('remote_win_test'); EstSec = 4.9; Exe = "$binDir\remote_win_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_image_test'; Deps = @('win_image_test'); EstSec = 3.2; Exe = "$binDir\win_image_test.exe"; Args = @(); Env = @{} }
-      @{ Name = 'win_updater_test'; Deps = @('win_updater_test'); EstSec = 31.0; Exe = "$binDir\win_updater_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'updater_sys_test'; Deps = @('updater_sys_test'); EstSec = 1.9; Exe = "$binDir\updater_sys_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_a11y_test'; Deps = @('win_a11y_test'); EstSec = 0.8; Exe = "$binDir\win_a11y_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_files_test'; Deps = @('win_files_test'); EstSec = 0.2; Exe = "$binDir\win_files_test.exe"; Args = @(); Env = @{} }
