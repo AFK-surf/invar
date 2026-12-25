@@ -1,0 +1,211 @@
+import "collections"
+import "signals"
+import "view"
+
+// Tester::leaves_cut (tester_leave_cuts.pion): a leaving said over a time and gone at once outside a transition, kept
+// with what told it.
+
+///|
+fn lc_check(ok : Bool, what : String) -> Unit {
+  debug_assert(ok, what)
+}
+
+///|
+/// A button `Close` running `press`, and what `held` makes beside it.
+fn lc_tester(press : () -> Unit, held : (view::View) -> Unit) -> Tester {
+  Tester::tree(fn(root) {
+    root.width(400.0).height(400.0)
+    root.box(fn(b) { b.width(120.0).height(44.0).words("Close").on_press(press).says(Some(view::said(view::Role::Button, label="Close"))) }) |> ignore
+    held(root)
+  }, w=400.0, h=400.0)
+}
+
+///|
+fn lc_panel(root : view::View, open : signals::Signal[Bool], words? : String) -> Unit {
+  let words = words.unwrap_or("Panel")
+  root.show(fn() { open.get() }, leave=80.0, fn(p) {
+    p.width(200.0).height(60.0).words(words)
+    p.alpha(fn() { 1.0 - p.going() })
+  }, loc="app/panel.pion:12:3")
+}
+
+///|
+fn lc_shows(t : Tester, words : String) -> Bool {
+  collections::arr_iter(t.drawn_words_found()).any(fn(w) { w.0.words.contains(words) })
+}
+
+test "leave cut: a press closing outside a transition is kept as a person's, in one line" {
+  let open = signals::signal(true)
+  let t = lc_tester(fn() { open.set(false) }, fn(root) { lc_panel(root, open) })
+  lc_check(lc_shows(t, "Panel"), "shown at first")
+  t.tap_text("Close")
+  lc_check(!lc_shows(t, "Panel"), "gone at once")
+  let all = t.leaves_cut()
+  lc_check(all.length() == 1, "one kept: \{all.length()}")
+  let c = all[0]
+  lc_check(c.by_person && c.name == "Panel" && c.ms == 80.0 && c.count == 1, "who, how long, by whom")
+  lc_check(c.made == "app/panel.pion:12", "where it was made: \{c.made}")
+  lc_check(c.by.contains("「Close」"), "what the person acted on: \{c.by}")
+  let said = t.leave_cut_faults()
+  lc_check(said.length() == 1 && said[0].contains("「Panel」") && said[0].contains("80") && said[0].contains("view::transition"), said.join("\n"))
+  t.dispose()
+}
+
+test "leave cut: the same press in a transition leaves none, and the panel leaves over its time" {
+  let open = signals::signal(true)
+  let t = lc_tester(fn() { view::transition(fn() { open.set(false) }) }, fn(root) { lc_panel(root, open) })
+  t.tap_text("Close")
+  lc_check(lc_shows(t, "Panel"), "still there, leaving")
+  t.run_for(200.0)
+  lc_check(!lc_shows(t, "Panel"), "gone once its time is over")
+  lc_check(t.leaves_cut().is_empty(), "none kept")
+  t.assert_leaves_play()
+  t.dispose()
+}
+
+test "leave cut: a key closing it is a person's too" {
+  let open = signals::signal(true)
+  let t = Tester::tree(fn(root) {
+    root.width(400.0).height(400.0)
+    root.on_key(fn(k) {
+      if k.code == key_escape && open.get() {
+        open.set(false)
+        true
+      } else {
+        false
+      }
+    }) |> ignore
+    lc_panel(root, open)
+  }, w=400.0, h=400.0)
+  t.key(key_escape)
+  lc_check(!lc_shows(t, "Panel"), "gone at once")
+  lc_check(t.leave_cut_faults().length() == 1, "one fault")
+  t.dispose()
+}
+
+test "leave cut: data and a moment come due are kept apart, no fault" {
+  let open = signals::signal(true)
+  let later = signals::signal(true)
+  let t = lc_tester(fn() { () }, fn(root) {
+    lc_panel(root, open)
+    lc_panel(root, later, words="Toast")
+    root.at_moment(root.cause_at() + 500.0, fn() { later.set(false) }) |> ignore
+  })
+  open.set(false)
+  t.frame()
+  t.run_for(800.0)
+  lc_check(!lc_shows(t, "Panel") && !lc_shows(t, "Toast"), "both gone")
+  let all = t.leaves_cut()
+  lc_check(all.length() == 2 && !all[0].by_person && !all[1].by_person, "two, neither a person's: \{all.length()}")
+  lc_check(all[1].by == "a moment come due", "the second by its moment: \{all[1].by}")
+  lc_check(t.leave_cut_faults().is_empty(), "no fault")
+  t.assert_leaves_play()
+  t.dispose()
+}
+
+test "leave cut: none with motion reduced, by an answer, of no time, or of what is not seen" {
+  let reduced = signals::signal(true)
+  let answer = signals::signal(true)
+  let bare = signals::signal(true)
+  let nowhere = signals::signal(true)
+  let clear = signals::signal(true)
+  let outside = signals::signal(true)
+  let mut_which = signals::ref_new(0)
+  let t = lc_tester(fn() {
+    match mut_which.v {
+      0 => reduced.set(false)
+      1 => view::answering(fn() { answer.set(false) })
+      2 => bare.set(false)
+      3 => nowhere.set(false)
+      4 => clear.set(false)
+      _ => outside.set(false)
+    }
+  }, fn(root) {
+    lc_panel(root, reduced, words="Reduced")
+    lc_panel(root, answer, words="Answer")
+    root.show(fn() { bare.get() }, fn(p) { p.width(200.0).height(20.0).words("Bare") |> ignore })
+    root.box(fn(b) {
+      b.laid_nowhere(true)
+      lc_panel(b, nowhere, words="Nowhere")
+    }) |> ignore
+    root.box(fn(b) {
+      b.alpha(0.0)
+      lc_panel(b, clear, words="Clear")
+    }) |> ignore
+    root.box(fn(b) {
+      b.over(true, edges=(Some(500.0), Some(0.0), Some(-300.0), Some(0.0)))
+      lc_panel(b, outside, words="Outside")
+    }) |> ignore
+  })
+  t.set_reduce_motion(true)
+  t.tap_text("Close")
+  t.set_reduce_motion(false)
+  for k in 1..<6 {
+    mut_which.v = k
+    t.tap_text("Close")
+  }
+  lc_check(!reduced.get() && !answer.get() && !bare.get() && !nowhere.get() && !clear.get() && !outside.get(), "each told")
+  let all = t.leaves_cut()
+  lc_check(all.is_empty(), if all.is_empty() { "" } else { leave_cut_said(all[0]) })
+  t.dispose()
+}
+
+test "leave cut: what goes with what holds it is said once, whichever was told first" {
+  // (the inner's own signal read by it alone, the outer's by the outer: both told by one press)
+  for inner_first in [true, false] {
+    let outer = signals::signal(true)
+    let inner = signals::signal(true)
+    let t = lc_tester(fn() {
+      if inner_first {
+        inner.set(false)
+        outer.set(false)
+      } else {
+        outer.set(false)
+        inner.set(false)
+      }
+    }, fn(root) {
+      root.show(fn() { outer.get() }, leave=120.0, fn(p) {
+        p.width(200.0).height(200.0)
+        p.box(fn(h) { h.width(200.0).height(20.0).words("Outer") |> ignore }) |> ignore
+        lc_panel(p, inner, words="Inner")
+      })
+    })
+    t.tap_text("Close")
+    let all = t.leaves_cut()
+    lc_check(all.length() == 1 && all[0].name == "Outer", "the outer alone (inner first \{inner_first}): \{all.length()}")
+    t.dispose()
+  }
+}
+
+test "leave cut: rows gone together from one each are one, counted" {
+  let rows = signals::signal([1, 2, 3, 4])
+  let t = lc_tester(fn() { rows.set([1]) }, fn(root) {
+    root.each(fn() { rows.get() }, fn(r) { r }, leave=80.0, fn(v, r) {
+      v.width(200.0).height(30.0).words(fn() { "Row \{r.get()}" }) |> ignore
+    })
+  })
+  t.tap_text("Close")
+  let all = t.leaves_cut()
+  lc_check(all.length() == 1 && all[0].count == 3, "one of three: \{all.length()}")
+  t.dispose()
+}
+
+test "leave cut: a pick's leave, leave_of and pop_leave, and an each's go_way" {
+  let k = signals::signal(0)
+  let t = lc_tester(fn() { k.set(1) }, fn(root) {
+    root.pick(fn() { k.get() }, leave=60.0, fn(v, n) { v.width(200.0).height(30.0).words("Leave \{n}") |> ignore })
+    root.pick(fn() { k.get() }, leave_of=fn(_a, _b) { 70.0 }, fn(v, n) { v.width(200.0).height(30.0).words("Of \{n}") |> ignore })
+    root.show(fn() { k.get() == 0 }, leave=90.0, pop_leave=true, fn(v) { v.width(200.0).height(30.0).words("Pop") |> ignore })
+    root.each(fn() { if k.get() == 0 { [7] } else { [] } }, fn(r) { r }, go_way=(110.0, fn(x) { x }), fn(v, _r) {
+      v.width(200.0).height(30.0).words("Way") |> ignore
+    })
+  })
+  t.tap_text("Close")
+  let said : Array[String] = []
+  for c in t.leaves_cut() {
+    said.push("\{c.name}:\{c.ms.round().to_int()}")
+  }
+  said.sort()
+  lc_check(said == ["Leave 0:60", "Of 0:70", "Pop:90", "Way:110"], said.join(" "))
+  t.dispose()
+}

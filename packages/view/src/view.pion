@@ -937,6 +937,8 @@ pub struct Tree {
   priv props_answered_at : Array[Int]
   priv props_answered_time : Array[Double]
   priv props_answered_gen : Array[Int]
+  // (each leaving gone at once outside a transition, where kept: leave_cut.pion)
+  priv mut leaves_cut : Option[Array[LeaveCut]]
   priv mut boxes_kept : Bool
   priv boxes_changed : Array[BoxChange]
   priv mut boxes_prev_taken : Bool
@@ -1667,6 +1669,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     props_answered_at: [],
     props_answered_time: [],
     props_answered_gen: [],
+    leaves_cut: Option::None,
     boxes_kept: false,
     boxes_changed: [],
     boxes_prev_taken: false,
@@ -2397,8 +2400,9 @@ fn Tree::resident_slow_read(self : Tree) -> Bool {
 /// Whether node `at` is attached (or lifted), awake (not inside a covered/deep sleep scope), not laid out nowhere, and
 /// intersects the window and its ancestors' clip bounds at the moment's layout/offsets. When `allow_self_alpha_zero` is
 /// true, `at`'s own zero opacity does not hide it (a `View::cycle` fade-from-0 starts at alpha 0 at `t == 0`), while
-/// any zero-alpha ancestor still hides it.
-fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layout_bounds~ : Bool = true) -> Bool {
+/// any zero-alpha ancestor still hides it. `pad`: how far past its box (points, at its own scale) it is still taken to
+/// draw.
+fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layout_bounds~ : Bool = true, pad~ : Double = 32.0) -> Bool {
   let chain = []
   let mut i = at
   let mut top = -1
@@ -2523,7 +2527,7 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layo
   let n = self.nodes[at]
   if layout_bounds && n.placed() && (n.lw > 0.0 || n.lh > 0.0) {
     // Generous pad keeps scaled/shadowed/overhanging marks animating right up to the clip edge.
-    let pad = 32.0 * s
+    let pad = pad * s
     let nx0 = x - pad
     let ny0 = y - pad
     let nx1 = x + n.lw * s + pad
@@ -15092,6 +15096,9 @@ fn Tree::box_taken_out(self : Tree, h : Int, b : flex::Node) -> Bool {
 ///|
 /// Node `v` let go and taken out of what it holds.
 fn View::drop(self : View, v : View) -> Unit {
+  if self.tree.leaves_cut is Some(_) {
+    self.tree.leaves_cut_with(v)
+  }
   // (one of an id in it, in a change: kept till the change is committed whole, flying from there or let go of then)
   if self.tree.departs(self, v) {
     return
@@ -15734,7 +15741,14 @@ fn View::take_in(self : View, v : View) -> Unit {
 /// `at_once`, or where it is said to go over a time (`leave`: its coming and going its own; but under a page's list, where
 /// what goes and comes goes as a key does, `leave` or not: pick_leave.pion's head); along a
 /// row the same across where `along_row` is said (Tree::along_row_at; with `at_once`, or where no row lays it out, a
-/// fault). `contents`: make the branch in a node of no box (View::contents) instead of a box of its own, so what it
+/// fault). Where only a cause moves things (View::transitions_only: an app's root, by default), `leave` plays only for a
+/// change told in `transition`; any other lets it go at once (a Tester keeps which: ui's Tester::leaves_cut):
+/// ```
+/// close.on_press(fn() {
+///   view::transition(fn() { open.set(false) })
+/// })
+/// ```
+/// `contents`: make the branch in a node of no box (View::contents) instead of a box of its own, so what it
 /// makes is laid out by the box holding this show; comes and goes at once (any way in or out is a fault).
 
 // optional lives_with? forwarding to show_scoped
@@ -15821,6 +15835,10 @@ pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? 
           slot.pop_leaves(v, leave)
           gone.v = Option::None
           return
+        }
+        // (held by its list's way in place of its own time: asked of that time here, View::goes given none)
+        if held && slot.tree.leaves_cut is Some(_) {
+          slot.tree.leave_cut(v, leave)
         }
         // (gone at once, no way closed: View::goes marks it outside a transition where only one moves it, not where an
         // answer told it)
@@ -16015,6 +16033,8 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
       Option::None => ()
     }
     match (had.v, leave_of) {
+      (Some((was, v)), Some(of)) if slot.tree.leaves_cut is Some(_) && !keeps && was != k && !at_once && v.alive() && !slot.tree.transition_gate(v.at) =>
+      slot.tree.leave_cut(v, of(was, k))
       (Some((was, v)), Some(of)) if !keeps && was != k && !at_once && v.alive() && slot.tree.transition_gate(v.at) => {
         let ms = if signals::untracked(slot.tree.by_host.motion_reduced) { 0.0 } else { of(was, k) }
         if ms > 0.0 {
@@ -17833,6 +17853,14 @@ fn View::goes(self : View, v : View, ms : Double, at_once : Bool, swaps? : Bool,
   // gone at once, no way closed, nothing left fading or holding an unmount timer)
   let quiet = !self.tree.transition_gate(v.at)
   if self.tree.nowhere_at(self.at) || quiet || signals::untracked(self.tree.by_host.motion_reduced) {
+    if self.tree.leaves_cut is Some(_) {
+      // (`go_way`'s time too, where it would have closed its way over it)
+      let way = match spec {
+        Some((over, _)) if !at_once && self.tree.makes_way(v.at) => over
+        _ => 0.0
+      }
+      self.tree.leave_cut(v, dmax(ms, way))
+    }
     self.leave(v, 0.0)
     return false
   }

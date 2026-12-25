@@ -1,0 +1,176 @@
+import "signals"
+import "utf16"
+
+// A leaving said over a time that was gone at once, for one reason alone: the change that told it was outside a
+// transition, where only one moves what changes there (View::transitions_only: an app's root by default,
+// transition.pion). That is as it should be for what data tells (a list told anew plays nothing), and nearly always an
+// oversight where a person did it: a panel said `leave=80` closed by a press whose handler sets a signal and no more is
+// there one frame and gone the next, with nothing said of it. So a tree a test looks at keeps each one (ui's
+// Tester::leaves_cut), with what told it: a person's input, or anything else.
+//
+// Not kept, since a transition would have played nothing either, or the page said it wants none: a leaving of no time,
+// with motion reduced, told by an answer (answering.pion), or of what was not seen (laid out nowhere, never placed,
+// wholly transparent, outside the window or what cuts it). What goes with something holding it that goes at once in the
+// same change is not kept beside it: one thing closed is said once.
+//
+// Kept only where the tree is made to (Tree::keep_leaves_cut). Elsewhere a leaving gone at once asks one field whether
+// there is anywhere to keep it, and nothing is made or walked.
+
+///|
+/// One leaving said over a time and gone at once, told outside a transition (this file's head).
+pub struct LeaveCut {
+  /// Its first words, or what it says it is called; "" where it has neither.
+  pub name : String
+  /// Where it was made (the show, each or pick it was of), and where the part it was in was asked for; "" where the
+  /// tree keeps no sources, or it was in no part.
+  pub made : String
+  pub made_for : String
+  /// How long it was said to leave over, and when it was gone.
+  pub ms : Double
+  pub at : Double
+  /// Whether a person's input told it (a press, a key, words typed), and what did, in words.
+  pub by_person : Bool
+  pub by : String
+  /// How many the same show, each or pick lost so in that one change.
+  pub mut count : Int
+  priv slot : NodeId
+  priv cause : Int
+}
+
+///|
+/// What input is being told now, in words, and whether it is a person's; "" outside one. Set by what hands a tree its
+/// inputs, only while a tree keeps leavings cut, and put back as each ends.
+// kept across runs: set and put back around each input
+pub let input_told : signals::Ref[(String, Bool)] = signals::ref_new(("", false))
+
+///|
+/// Whether the tree keeps each leaving gone at once outside a transition (this file's head): off by default; a Tester
+/// turns it on.
+pub fn Tree::keep_leaves_cut(self : Tree, on : Bool) -> Unit {
+  self.leaves_cut = if on { Some([]) } else { Option::None }
+}
+
+///|
+/// Each leaving said over a time and gone at once, told outside a transition, since the tree was made to keep them, in
+/// the order they were told (the first 4096); none where it keeps none.
+pub fn Tree::leaves_cut(self : Tree) -> Array[LeaveCut] {
+  match self.leaves_cut {
+    Some(all) => all.copy()
+    Option::None => []
+  }
+}
+
+///|
+/// Node `v`, said to leave over `ms`, about to be let go at once or not: kept where only a transition not being told
+/// keeps it from leaving over that time. Asked while it is still held where it was.
+fn Tree::leave_cut(self : Tree, v : View, ms : Double) -> Unit {
+  guard self.leaves_cut is Some(all) && ms > 0.0 && all.length() < 4096 && v.live() is Some(n) else { return }
+  if self.transition_gate(v.at) ||
+  answered.v ||
+  answering_now() ||
+  self.answer_holds(v.at) ||
+  signals::untracked(self.by_host.motion_reduced) ||
+  self.nowhere_at(v.at) ||
+  !signals::untracked(fn() { self.seen_in(v.at) }) {
+    return
+  }
+  let slot = NodeId::{ at: n.parent(), gen: if n.parent() >= 0 { self.nodes[n.parent()].gen() } else { -1 } }
+  let at = self.cause_now()
+  let cause = signals::current_cause()
+  for c in all {
+    if c.at == at && c.cause == cause && c.slot == slot && c.ms == ms {
+      c.count = c.count + 1
+      return
+    }
+  }
+  let (made, made_for) = self.source_of(v.id())
+  let (by, by_person) = self.leave_told_by()
+  all.push(LeaveCut::{ name: self.named_in(v.at), made, made_for, ms, at, by_person, by, count: 1, slot, cause })
+}
+
+///|
+/// Node `v` gone at once: what it held that was kept as cut by this same change went with it (this file's head).
+fn Tree::leaves_cut_with(self : Tree, v : View) -> Unit {
+  guard self.leaves_cut is Some(all) && !all.is_empty() else { return }
+  let at = self.cause_now()
+  let cause = signals::current_cause()
+  let mut kept = 0
+  for i in 0..<all.length() {
+    let c = all[i]
+    if !(c.at == at && c.cause == cause && self.alive_id(c.slot) && self.holds_at(v.at, c.slot.at)) {
+      all[kept] = c
+      kept += 1
+    }
+  }
+  all.truncate(kept)
+}
+
+///|
+/// What tells the change being made now, in words, and whether a person did: what they acted on where that is known
+/// (acted_on.pion), else the input being told; a moment come due inside an input is that moment's.
+fn Tree::leave_told_by(self : Tree) -> (String, Bool) {
+  let (what, person) = input_told.v
+  match self.acted_on_now() {
+    Some(id) => {
+      let name = self.named_in(id.at)
+      let (made, made_for) = self.source_of(id)
+      let place = if made_for != "" { made_for } else { made }
+      return ((if person { what } else { "an act" }) +
+        " on " +
+        (if name != "" { "「\{name}」" } else { "node \{id.at}" }) +
+        (if place != "" { " (\{place})" } else { "" }), true)
+    }
+    Option::None => ()
+  }
+  if self.once_at >= 0.0 {
+    ("a moment come due", false)
+  } else if what != "" {
+    (what, person)
+  } else {
+    ("a change told outside any input", false)
+  }
+}
+
+///|
+/// Whether node `at` was seen as the tree was last placed: some of it, or of what it holds where it has no size of its
+/// own (what lies over a box of none), in the window and in what cuts it, and not wholly transparent.
+fn Tree::seen_in(self : Tree, at : Int) -> Bool {
+  let n = self.nodes[at]
+  if !n.is_live() {
+    return false
+  }
+  if !n.slot() && n.placed() && n.lw > 0.0 && n.lh > 0.0 {
+    return self.node_visible(at, allow_self_alpha_zero=false, pad=0.0)
+  }
+  for i in 0..<self.kid_count(at) {
+    if self.seen_in(self.kid_at(at, i)) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// What node `at` is known by: what it says it is called, else its words, else the first of what it holds that has
+/// either (cut to 40 characters); "" where nothing has.
+fn Tree::named_in(self : Tree, at : Int) -> String {
+  let n = self.nodes[at]
+  if !n.is_live() {
+    return ""
+  }
+  let label = match signals::untracked(fn() { self.said_of(NodeId::{ at, gen: n.gen() }) }) {
+    Some(s) => s.label
+    Option::None => ""
+  }
+  let own = if label != "" { label } else { n.words }
+  if own != "" {
+    return if utf16::len(own) > 40 { utf16::slice(own, 0, 40) + "…" } else { own }
+  }
+  for i in 0..<self.kid_count(at) {
+    let held = self.named_in(self.kid_at(at, i))
+    if held != "" {
+      return held
+    }
+  }
+  ""
+}
