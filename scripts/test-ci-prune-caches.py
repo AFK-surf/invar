@@ -209,6 +209,7 @@ class Retention(unittest.TestCase):
         for key in ("mesa-shader-v2-" + TAIL, "mesa-shader-v3-" + TAIL, "mesa-shader-v3-" + TAIL + "-x64",
                     "win-shaders-bin-v4-" + ENV + "-" + DIGEST,
                     "linux-apt-debs-v3-" + apt, "linux-apt-debs-v4-" + apt + "-ccache",
+                    "linux-apt-debs-webkit-v1-ubuntu26-webkit6-xvfb",
                     "native-host-v4-" + linux + DIGEST, "native-host-v3-" + mac + "ios18.5--mac15.5--" + DIGEST,
                     "pion-v6-linux-x86_64-" + HEAD, "pion-v6-macos-arm64-" + HEAD,
                     "pion-v5-linux-x86_64-" + HEAD, "pion-v5-macos-arm64-" + HEAD,
