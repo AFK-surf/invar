@@ -465,10 +465,91 @@ pub fn Words::clamp_end(self : Words, start : Int, at : Int) -> Option[Int] {
   Some(first_e)
 }
 
+fn word_win_is_break(c : Int) -> Bool {
+  c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0x3000
+}
+
+fn word_at_window(text : String, n : Int, i : Int, gen : Int) -> (Int, Int, String) {
+  let word_win_core = 4094
+  let word_win_half = 2048
+  let word_win_margin = 256
+  let word_win_keep_ctx = 384
+  let (wt, ws0, we0, wslice, wgen) = word_at_win_kept.v
+  let same_prev = wgen == gen && physical_equal(text, wt) && ws0 >= 0 && we0 > ws0 && we0 <= n
+  if same_prev &&
+  (ws0 == 0 || i >= ws0 + word_win_margin) &&
+  (we0 == n || i < we0 - word_win_margin) {
+    return (ws0, we0, wslice)
+  }
+  let mut raw_s = 0
+  let mut raw_e = 0
+  if same_prev && i >= we0 - word_win_margin && i <= we0 + 512 {
+    raw_s = imax(0, i - word_win_keep_ctx)
+    raw_e = imin(n, raw_s + word_win_core)
+    if raw_e == n {
+      raw_s = imax(0, n - word_win_core)
+    }
+  } else if same_prev && i < ws0 + word_win_margin && i + 512 >= ws0 {
+    raw_e = imin(n, i + word_win_keep_ctx)
+    raw_s = imax(0, raw_e - word_win_core)
+  } else {
+    raw_s = imax(0, i - (word_win_half - 1))
+    raw_e = imin(n, raw_s + word_win_core)
+    if raw_e == n {
+      raw_s = imax(0, n - word_win_core)
+    }
+  }
+  let mut ws = raw_s
+  if ws > 0 {
+    let hi = i - word_win_margin - 1
+    let mut k = raw_s
+    let mut found = false
+    while k <= hi && !found {
+      if word_win_is_break(utf16::code_unit_at(text, k).to_int()) {
+        ws = k + 1
+        found = true
+      } else {
+        k += 1
+      }
+    }
+  }
+  let mut we = raw_e
+  if we < n {
+    let lo = i + word_win_margin + 1
+    let mut k = raw_e - 1
+    let mut found = false
+    while k >= lo && !found {
+      if word_win_is_break(utf16::code_unit_at(text, k).to_int()) {
+        we = k
+        found = true
+      } else {
+        k -= 1
+      }
+    }
+  }
+  if ws > 0 {
+    let c = utf16::code_unit_at(text, ws).to_int()
+    if c >= 0xDC00 && c <= 0xDFFF {
+      ws -= 1
+    }
+  }
+  if we < n {
+    let c = utf16::code_unit_at(text, we - 1).to_int()
+    if c >= 0xD800 && c <= 0xDBFF {
+      we += 1
+    }
+  }
+  let slice = utf16::slice(text, ws, we)
+  word_at_win_kept.v = (text, ws, we, slice, gen)
+  (ws, we, slice)
+}
+
 ///|
 /// The word of `text` at `off` (UTF-16): the host's word boundaries (Android's BreakIterator, Apple's
 /// CFStringTokenizer, the browser's Intl.Segmenter), else this one's own: letters and digits together, a Han, kana or
 /// Hangul character alone, anything else (a space, a mark) alone.
+/// Texts longer than 4096 UTF-16 code units are sliced into a cached bounded window (<= 4096 units, never splitting
+/// surrogate pairs) before crossing FFI so sequential scans stay O(N).
 pub fn word_at(text : String, off : Int) -> (Int, Int) {
   let n = utf16::len(text)
   if n == 0 {
@@ -476,25 +557,33 @@ pub fn word_at(text : String, off : Int) -> (Int, Int) {
   }
   let i = imax(0, imin(off, n - 1))
   let rec = text_recording()
+  let bypass_win = rec || text_table.v is Some(_)
+  let gen = text_cache.generation
   if !rec {
     let (ct, cs, ce, cgen) = word_at_kept.v
-    if cgen == text_cache.generation && physical_equal(text, ct) && i >= cs && i < ce {
+    if cgen == gen && physical_equal(text, ct) && i >= cs && i < ce {
       return (cs, ce)
     }
   }
-  let (s, e) = h_word_at(text, i)
-  let res = if s >= 0 && e > s && s <= i && i < e {
-    let w = utf16::clamped_view(text, start=s, end=e)
+  let (ws, _we, target) = if !bypass_win && n > 4096 {
+    word_at_window(text, n, i, gen)
+  } else {
+    (0, n, text)
+  }
+  let local_i = i - ws
+  let (ls, le) = h_word_at(target, local_i)
+  let res = if ls >= 0 && le > ls && ls <= local_i && local_i < le {
+    let w = utf16::clamped_view(target, start=ls, end=le)
     if utf16::len(utf16::trim(w, chars=" \t\n")) > 0 {
-      (s, e)
+      (ws + ls, ws + le)
     } else {
       (i, i + 1)
     }
   } else {
     own_word_at(text, i)
   }
-  if !rec && n <= 65536 && res.0 >= 0 && res.1 > res.0 && i >= res.0 && i < res.1 {
-    word_at_kept.v = (text, res.0, res.1, text_cache.generation)
+  if !rec && res.0 >= 0 && res.1 > res.0 && i >= res.0 && i < res.1 {
+    word_at_kept.v = (text, res.0, res.1, gen)
   }
   res
 }
