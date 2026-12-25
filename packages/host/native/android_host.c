@@ -2406,7 +2406,14 @@ int mb_render_snapshot(const char *path) { return target_fb ? gl_png(path, targe
 JNIEXPORT void JNICALL Java_dev_invar_Native_start(JNIEnv *env, jclass c) {
   // invar_main returns after starting worker threads whose PionWorld keeps argv.
   static char *argv[] = {"invar", NULL};
-  if (invar_main) invar_main(1, argv);
+  if (invar_main) {
+    invar_main(1, argv);
+  } else {
+    __android_log_print(
+        ANDROID_LOG_ERROR, "invar",
+        "invar_main symbol not exported from app library; UI will not start "
+        "(build with pionc --entry-symbol invar_main)");
+  }
 }
 
 // how late the frame before reached the screen, as MBView said with this one (mb_host_frame_late)
