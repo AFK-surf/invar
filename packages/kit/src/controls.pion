@@ -386,7 +386,8 @@ pub fn toggle_group(
   )
 }
 
-/// Pure-tree text input field backed by `headless::TextField` and `ui::field`.
+/// Pure-tree text input field backed by `headless::TextField` and `ui::field`. `tracking` and `tracking_by`: its letter
+/// spacing in points, as `ui::field` says it.
 pub fn text_field(
   parent : view::View,
   f : Field,
@@ -399,6 +400,8 @@ pub fn text_field(
   invalid~ : () -> Bool = fn() -> Bool { false },
   disabled~ : () -> Bool = fn() -> Bool { false },
   read_only~ : () -> Bool = fn() -> Bool { false },
+  tracking? : Double,
+  tracking_by? : () -> Double,
 ) -> view::View {
   let tf = headless::TextField::new(
     fn() -> String { if label != "" { label } else { placeholder } },
@@ -439,6 +442,8 @@ pub fn text_field(
         f.inner,
         placeholder=placeholder,
         submitted?=submit_cb,
+        tracking?=tracking,
+        tracking_by?=tracking_by,
         label=if label != "" { label } else { placeholder },
       )
       let _ = tf.control(

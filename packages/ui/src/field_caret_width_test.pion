@@ -222,10 +222,10 @@ test "caret_width: whole-pixel alignment at 1x, 2x, 3x and caret_box end clamp" 
     debug_assert(fcw_near(start_px, start_px.round(), eps=1.0e-3), "line-start caret x must snap to whole px at \{sc}x: \{start_px}")
     match f.st.tl {
       Some(tl) => {
-        let fb = FieldBox::{ id: 0, x: 20.3, y: 20.0, w: 160.0, h: 36.0, pad_l: 0.0, pad_t: 0.0, pad_r: 0.0, pad_b: 0.0, font_size: 15.0, weight: weight_regular, line_h: 20.0, wrap: false, trim: false, mono: false, centered: false, rtl: false, halo: (0.0, 0L), hint: "", shorter: no_words }
+        let fb = FieldBox::{ id: 0, x: 20.3, y: 20.0, w: 160.0, h: 36.0, pad_l: 0.0, pad_t: 0.0, pad_r: 0.0, pad_b: 0.0, font_size: 15.0, weight: weight_regular, spacing: 0.0, line_h: 20.0, wrap: false, trim: false, mono: false, centered: false, rtl: false, halo: (0.0, 0L), hint: "", shorter: no_words }
         let (bx0, _, bw0, _) = f.st.caret_box(tl, fb, 0)
         debug_assert(fcw_near(bx0, 20.3) && fcw_near(bw0, 1.0), "caret_box at start must clamp to fb.x=20.3 with w=1.0, got x=\{bx0}, w=\{bw0}")
-        let fb_tight = FieldBox::{ id: 0, x: f.st.ox, y: 20.0, w: tl.w, h: 36.0, pad_l: 0.0, pad_t: 0.0, pad_r: 0.0, pad_b: 0.0, font_size: 15.0, weight: weight_regular, line_h: 20.0, wrap: false, trim: false, mono: false, centered: false, rtl: false, halo: (0.0, 0L), hint: "", shorter: no_words }
+        let fb_tight = FieldBox::{ id: 0, x: f.st.ox, y: 20.0, w: tl.w, h: 36.0, pad_l: 0.0, pad_t: 0.0, pad_r: 0.0, pad_b: 0.0, font_size: 15.0, weight: weight_regular, spacing: 0.0, line_h: 20.0, wrap: false, trim: false, mono: false, centered: false, rtl: false, halo: (0.0, 0L), hint: "", shorter: no_words }
         let end_off = utf16::len("Hello world")
         let (bx1, _, bw1, _) = f.st.caret_box(tl, fb_tight, end_off)
         debug_assert(fcw_near(bx1 + bw1, fb_tight.x + fb_tight.w) && fcw_near(bw1, 1.0), "caret_box at end must clamp flush to right edge with w=1.0, got x=\{bx1}, w=\{bw1}")
