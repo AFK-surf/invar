@@ -419,6 +419,10 @@ test "on a host drawing ahead nothing is asked while words slide, and blocks wai
   fake_ahead.v = Some(asked)
   paint_ahead_clear()
   let t = Tester::new(fn(_c) { () }, w=600.0, h=1400.0, scale=1.5, platform=3)
+  // (another scale's glyphs in the atlas first: this window's keyed there with its slot in bit 28 and up, which a host
+  // is never handed)
+  glyphs_forget()
+  let _ = glyph_scale_slot_try(3.0)
   let w = signals::signal(300.0)
   let texts : Array[String] = []
   for i in 0..<50 {
@@ -427,6 +431,7 @@ test "on a host drawing ahead nothing is asked while words slide, and blocks wai
   let mv = signals::signal(true)
   slide_app(w, texts, moving=mv)
   t.draw()
+  debug_assert(glyph_scale_slot_peek(1.5) == 1, "expected the window's scale in slot 1, got \{glyph_scale_slot_peek(1.5)}")
   t.check_looks(false)
   t.frame(ms=16.0)
   // (sliding, the column laid out again each frame: no glyph of a phase it passes through asked ahead)
@@ -441,6 +446,7 @@ test "on a host drawing ahead nothing is asked while words slide, and blocks wai
   // (at rest: those past the frame's share ask for their glyphs in one batch as the paint ends)
   let mut frames = 0
   let mut waited = 0
+  let told = asked.length()
   while slide_pending() > 0 && frames < 100 {
     let b0 = view_slide_ahead_batches.v
     t.frame(ms=16.0)
@@ -451,6 +457,10 @@ test "on a host drawing ahead nothing is asked while words slide, and blocks wai
   }
   debug_assert(slide_pending() == 0, "expected every block settled")
   debug_assert(waited >= 1, "expected the blocks waiting their turn asked ahead")
+  debug_assert(asked.length() > told, "expected their glyphs asked")
+  for k in asked {
+    debug_assert((k & paint_ahead_prio_bit.lnot()) >> 28 == 0, "glyph asked by its place in the atlas, its scale's slot in it: \{k}")
+  }
   t.dispose()
   fake_ahead.v = prev_ahead
   paint_ahead_clear()

@@ -2661,15 +2661,21 @@ static void ahead_let_go(MBAhead *a) {
   [ahead_order removeObject:a];
 }
 
-// The oldest asked, let go with what of it is not begun, unless a phase of it is being drawn now; false when not.
+// The oldest asked no phase of which is being drawn now, let go with what of it is not begun; false where there is none
+// (the oldest of all is most often the one ahead_rest_q is at: passed over, or a glyph a frame is about to need would
+// not be asked at all while the phases of those before it are caught up with, as on a phone's few cores).
 // What of it was drawn and never taken, or never drawn, may be asked again.
 static BOOL drop_oldest_drawn(void) {
-  MBAhead *a = ahead_order.firstObject;
-  if (!a) return NO;
+  MBAhead *a = nil;
   pthread_mutex_lock(&ahead_lock);
-  BOOL idle = a.drawing == 0;
+  for (MBAhead *o in ahead_order) {
+    if (o.drawing == 0) {
+      a = o;
+      break;
+    }
+  }
   uint8_t left = (uint8_t)(a.have | a.want);
-  if (idle) {
+  if (a) {
     a.gone = YES;
     a.drawn = nil;
     a.have = 0;
@@ -2678,7 +2684,7 @@ static BOOL drop_oldest_drawn(void) {
     a.skip = 0;
   }
   pthread_mutex_unlock(&ahead_lock);
-  if (!idle) return NO;
+  if (!a) return NO;
   if (a.key >= 0 && a.key < entries_n()) entry_at(a.key)->subs_queued &= (uint8_t)~left;
   ahead_let_go(a);
   return YES;
@@ -2832,7 +2838,22 @@ static NSMutableArray<MBAhead *> *ahead_rests(NSArray<MBAhead *> *asked) {
   return rests;
 }
 
-// What was asked handed to the queues, a phase an item: each glyph's first phases over the cores there are (a page's
+// The most threads that draw ahead at once, on either queue. Core Text draws what it has not drawn before no faster on
+// more than about six at once (each only takes longer: a glyph 50 us alone, 140 on six, 500 on eighteen), and
+// the frames' thread waits its turn among them for each glyph it draws itself.
+static int ahead_width = 6;
+
+// `draw` called once for each of 0..n-1, taken in order, on no more than ahead_width threads at once.
+static void ahead_each(size_t n, void (^draw)(size_t i)) {
+  _Atomic size_t next = 0;
+  _Atomic size_t *at = &next;  // (dispatch_apply is over before `next` is)
+  dispatch_apply(MIN(n, (size_t)ahead_width), DISPATCH_APPLY_AUTO, ^(size_t worker) {
+    (void)worker;
+    for (size_t i; (i = atomic_fetch_add_explicit(at, 1, memory_order_relaxed)) < n;) draw(i);
+  });
+}
+
+// What was asked handed to the queues, a phase an item: each glyph's first phases over a few cores (ahead_each: a page's
 // few hundred drawn in the time a frame or two takes, not one after another), each batch after the one before; the
 // rest of their phases on the queue of less weight (ahead_rests). `firsts`: more first phases of glyphs asked before.
 static void ahead_go(NSMutableArray<MBAhead *> *asked, NSMutableArray<MBAhead *> *firsts) {
@@ -2843,12 +2864,12 @@ static void ahead_go(NSMutableArray<MBAhead *> *asked, NSMutableArray<MBAhead *>
   NSMutableArray<MBAhead *> *rests = ahead_rests(asked);
   if (firsts.count) {
     dispatch_async(ahead_q, ^{
-      dispatch_apply(firsts.count, DISPATCH_APPLY_AUTO, ^(size_t i) { draw_ahead(firsts[i], YES); });
+      ahead_each(firsts.count, ^(size_t i) { draw_ahead(firsts[i], YES); });
     });
   }
   if (rests.count) {
     dispatch_async(ahead_rest_q, ^{
-      dispatch_apply(rests.count, DISPATCH_APPLY_AUTO, ^(size_t i) { draw_ahead(rests[i], NO); });
+      ahead_each(rests.count, ^(size_t i) { draw_ahead(rests[i], NO); });
     });
   }
 }
