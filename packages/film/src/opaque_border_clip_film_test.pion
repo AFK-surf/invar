@@ -259,8 +259,10 @@ test "opaque_border_clip_inset_matrix_black_white_ground_gpu_offscreen" {
   let mut faults = ""
   for tier in tiers {
     let (sc, bw) = tier
-    // (as wide as it is drawn: as many whole pixels as it has, one at least, ui's edge_set.pion)
-    let w_px = obc_dmax((bw * sc + 1.0e-6).floor(), 1.0)
+    // (as wide as it is drawn: as many whole pixels as it has, one at least; round a circle as wide as said, a pixel at
+    // least, ui's edge_set.pion)
+    let line_px = obc_dmax((bw * sc + 1.0e-6).floor(), 1.0)
+    let round_px = obc_dmax(bw * sc, 1.0)
     for ring in rings {
       let (ring_name, ring_c) = ring
       let render = fn(path : String, ground : Int64) -> Bool {
@@ -307,6 +309,7 @@ test "opaque_border_clip_inset_matrix_black_white_ground_gpu_offscreen" {
       let _ = remove_file(p_black)
       for shape in shapes {
         let (name, x_pt, w_pt, r_pt) = shape
+        let w_px = if name == "card" { line_px } else { round_px }
         // (the ring's inner edge at sd = -W and 2.5px further in)
         let (see, see_max, bleed, bleed_min) = obc_ground_stats(px_w, px_b, pw, ph, x_pt * sc, 32.0 * sc, w_pt * sc, 48.0 * sc, r_pt * sc, -w_px - 2.5, -w_px, name == "card")
         let inset_on = w_px >= 1.0

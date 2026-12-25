@@ -1008,12 +1008,22 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       saturating.push((c.id, self.ninst, csat))
     }
     // (its box's edges on whole pixels, as the window's tree draws it at rest: edge_set.pion)
-    let set = if edges_show(view::PaintNode::of_content(c)) { self.edges_at_rest(ux, uy, c.w, c.h) } else { edge_set_none }
-    self.edges_now(set)
+    let ground_drawn = tree.ground_drawn_of(c.id)
+    let pn = view::PaintNode::of_content(c)
+    let set = if !edges_show(pn) {
+      edge_set_none
+    } else {
+      let of = if c.image is Some(_) { view::ground_as_laid } else { ground_drawn }
+      let gw = dmax(0.0, c.w + of.dw)
+      let gh = dmax(0.0, c.h + of.dh)
+      // (nothing it is drawn in fades it: none of what fades is in a picture)
+      self.edges_at_rest(ux + of.dx, uy + of.dy, gw, gh, edges_how(tree, c.id, pn, ground_drawn, gw, gh, x, y, x, y, []))
+    }
+    self.edges_now(set, s)
     self.set_ox = 0.0
     self.set_oy = 0.0
-    let bx = x + set.dx * s
-    let by = y + set.dy * s
+    let bx = x + self.set_dx * s
+    let by = y + self.set_dy * s
     if c.blur > 0.0 || ga < 0.9999 {
       let need_fallback = gpu_layers.v >= max_gpu_layers || (c.blur <= 0.0 && tree.subtree_has_backdrop(c.id))
       if need_fallback {
@@ -1023,35 +1033,34 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       } else {
         let sigma = if c.blur > 0.0 { c.blur * s } else { -1.0 }
         let pop_alpha = dclamp(a_eff * ga, 0.0, 1.0)
-        emit_shot_blur(14.0, bx, by, (c.w + set.dw) * s, (c.h + set.dh) * s, sigma, 1.0)
+        emit_shot_blur(14.0, bx, by, (c.w + self.set_dw) * s, (c.h + self.set_dh) * s, sigma, 1.0)
         let push_idx = self.ninst - 1
         gpu_layers.v += 1
-        blurring.push((c.id, bx, by, (c.w + set.dw) * s, (c.h + set.dh) * s, sigma, pop_alpha, push_idx, a, 1.0))
+        blurring.push((c.id, bx, by, (c.w + self.set_dw) * s, (c.h + self.set_dh) * s, sigma, pop_alpha, push_idx, a, 1.0))
         a_eff = 1.0
       }
     }
     if a_eff <= 0.002 {
       return
     }
-    let ground_drawn = tree.ground_drawn_of(c.id)
     let prev_round = self.corners_round
     self.corners_round = round
     let turn = tree.turn_angle_of(c.id)
     // (the seam of an opaque ring flush with it sealed under it, as the window's tree does:
     // Ctx::emit_flush_outer_ring_seal)
-    self.emit_flush_outer_ring_seal(tree, c, bx, by, a_eff, s, ground_drawn, turn, dw=set.dw, dh=set.dh)
+    self.emit_flush_outer_ring_seal(tree, c, bx, by, a_eff, s, ground_drawn, turn, dw=self.set_dw, dh=self.set_dh)
     let block_at = self.ninst
     let rings_drawn = self.view_drawn(tree, c, x, y, a_eff, s, ux, uy, turn, ground_drawn)
     let ring_at = view_ring_at(rings_drawn)
     let ring_count = view_ring_count(rings_drawn)
-    let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, bx, by, a_eff, s, dw=set.dw, dh=set.dh)
+    let (outer_ring_at, outer_ring_count) = self.emit_outer_ring(tree, c, bx, by, a_eff, s, dw=self.set_dw, dh=self.set_dh)
     self.corners_round = prev_round
     // (as the window's tree cuts it (Ctx::view_paint): past its foot as it says, to its ground as it is drawn)
     let mut clip_simple = false
     if c.clips && !c.clips_self {
       let clips_past = tree.clips_past_of(c.id)
       let edge_w = opaque_border_clip_w(self.inst, ring_at, ring_count, c.clips_way, clips_past)
-      let ch = push_node_clip(c, ground_drawn, bx, by, dmax(0.0, c.h + set.dh + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale, dw=set.dw * s)
+      let ch = push_node_clip(c, ground_drawn, bx, by, dmax(0.0, c.h + self.set_dh + clips_past) * s, s, circular=round, edge_w=edge_w, edge_scale=self.scale, dw=self.set_dw * s)
       clipping.push(c.id)
       clip_simple = c.clips_way == 0 && clips_past == 0.0 && !ground_drawn.reshaped()
       match tree.cut_across_of(c.id) {

@@ -1,4 +1,5 @@
 import "collections"
+import "paint"
 import "signals"
 import "view"
 
@@ -821,4 +822,479 @@ test "edge_set: the thin room between a windowed list's rows, and between a wrap
     }
   }
   t.dispose()
+}
+
+///|
+/// A track 63 by 28 at (`x`, `y`) with a knob 37 by 24 in it, 2 from its ends, its top and its foot, laid out at the
+/// track's corner and drawn where `at` says (0 to 1) by its ground alone; under it a bar as long as `full` says of 200,
+/// laid out with no width.
+fn edge_knob_app(sc : Double, x : Double, y : Double, at : signals::Signal[Double], full : signals::Signal[Double], moving : signals::Signal[Bool]) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.over_xy(x, y).size(63.0, 28.0).bg(0xD9D9D9FFL) |> ignore
+      b.box(fn(k : view::View) {
+        k.over_xy(0.0, 0.0).size(37.0, 24.0).bg(0x3A78E8FFL).ground_drawn(view::Live::By(fn() {
+          if moving.get() { k.tree.clock.get() |> ignore }
+          view::GroundShape::{ dx: 2.0 + 22.0 * at.get(), dy: 2.0, dw: 0.0, dh: 0.0, corners: None }
+        })) |> ignore
+      })
+    })
+    root.box(fn(b : view::View) {
+      b.over_xy(x, y + 40.2).size(0.0, 20.2).bg(0x20A060FFL).ground_drawn(view::Live::By(fn() {
+        view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 200.0 * full.get(), dh: 0.0, corners: None }
+      })) |> ignore
+    })
+  }, w=613.0, h=520.0, scale=sc)
+  t.check_looks(true)
+  t.frame()
+  t
+}
+
+test "edge_set: a knob drawn off where it is laid out rests on whole pixels, as far from its track on every side, at either end" {
+  for sc in edge_scales {
+    for spot in [(20.0, 30.0), (241.135, 30.66), (17.37, 44.41), (100.25, 12.75)] {
+      let at = signals::signal(0.0)
+      let t = edge_knob_app(sc, spot.0, spot.1, at, signals::signal(0.5), signals::signal(false))
+      let mut wide = -1.0
+      for end in [0.0, 1.0, 0.0] {
+        at.set(end)
+        t.frame(ms=16.0)
+        t.run_for(200.0)
+        let track = edge_boxes(t, 0xD9D9D9FFL)[0]
+        let knob = edge_boxes(t, 0x3A78E8FFL)[0]
+        let what = "\{sc}x at \{spot.0}, \{spot.1}, end \{end}"
+        edge_on_pixels(knob, sc, "knob, \{what}")
+        edge_on_pixels(track, sc, "track, \{what}")
+        // (as many whole pixels as nearest 2pt from each side it lies by, and as wide at either end)
+        let side = if end == 0.0 { knob.0 - track.0 } else { track.0 + track.2 - knob.0 - knob.2 }
+        for g in [side, knob.1 - track.1, track.1 + track.3 - knob.1 - knob.3] {
+          debug_assert((g - snap_px(2.0, sc)).abs() * sc < 2.0e-3, "\{what}: a gap of \{g * sc} px, laid out \{2.0 * sc}")
+        }
+        debug_assert(wide < 0.0 || (knob.2 - wide).abs() * sc < 2.0e-3, "\{what}: \{knob.2 * sc} px wide, \{wide * sc} at the other end")
+        wide = knob.2
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "edge_set: a bar laid out with no width and drawn as long as it is filled is on whole pixels, at every scale" {
+  for sc in edge_scales {
+    let full = signals::signal(0.5)
+    let t = edge_knob_app(sc, 17.37, 44.41, signals::signal(0.0), full, signals::signal(false))
+    for f in [0.5, 0.123, 1.0, 0.333] {
+      full.set(f)
+      t.frame(ms=16.0)
+      t.run_for(200.0)
+      let bar = edge_boxes(t, 0x20A060FFL)[0]
+      edge_on_pixels(bar, sc, "bar \{f} full")
+      debug_assert((bar.2 - 200.0 * f).abs() * sc < 1.001 && (bar.3 - 20.2).abs() * sc < 1.001, "\{sc}x: \{bar.2} by \{bar.3}, asked \{200.0 * f} by 20.2")
+    }
+    t.dispose()
+  }
+}
+
+test "edge_set: a knob on its way goes just as far each frame as it is asked, set once where it rests, by less than a pixel" {
+  for sc in edge_scales {
+    let at = signals::signal(0.0)
+    let moving = signals::signal(false)
+    let t = edge_knob_app(sc, 241.135, 30.66, at, signals::signal(0.5), moving)
+    let mut was = edge_boxes(t, 0x3A78E8FFL)[0]
+    let mut e0 = 0.0
+    moving.set(true)
+    for i in 1..=60 {
+      let e = edge_spring(i.to_double() * 16.0)
+      at.set(e)
+      t.frame(ms=16.0)
+      let now = edge_boxes(t, 0x3A78E8FFL)[0]
+      debug_assert(edge_near(now.0 - was.0, 22.0 * (e - e0)) && edge_near(now.1, was.1) && edge_near(now.2, was.2), "\{sc}x frame \{i}: went \{now.0 - was.0}, asked \{22.0 * (e - e0)}")
+      was = now
+      e0 = e
+    }
+    moving.set(false)
+    t.frame(ms=16.0)
+    let rest = edge_boxes(t, 0x3A78E8FFL)[0]
+    edge_on_pixels(rest, sc, "knob at rest")
+    debug_assert((rest.0 - was.0).abs() * sc < 1.001 && (rest.2 - was.2).abs() * sc < 1.001, "\{sc}x: set \{(rest.0 - was.0) * sc} px from where it stopped")
+    t.frame(ms=16.0)
+    debug_assert(edge_boxes(t, 0x3A78E8FFL)[0] == rest, "\{sc}x: set once")
+    t.dispose()
+  }
+}
+
+///|
+/// The boxes drawn as far from where they are laid out as they were before (EdgeSet's `moving`): each owes a frame, and
+/// with one owed no list is moved by the host.
+fn edge_on_way() -> Int {
+  let mut n = 0
+  for id in edge_sets.keys() {
+    match edge_sets.get(id) {
+      Some(e) if e.moving => n += 1
+      _ => ()
+    }
+  }
+  n
+}
+
+test "edge_set: rows a scrolled list brings in, cutting what they hold and drawing nothing, are set as they come, no frame owed for them" {
+  for sc in edge_scales {
+    let s = view::Scroll::list()
+    let on = signals::signal(false)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over_xy(200.0, 0.0).size(10.0, 10.0).alpha(fn() { if on.get() { 0.5 + 0.25 * (b.tree.clock.get() / 300.0).sin() } else { 1.0 } }).bg(0x55AA55FFL) |> ignore
+      })
+      root.box(fn(col : view::View) {
+        col.over_xy(7.3, 9.81).size(120.0, 200.0)
+        col.scrolls_window(s, fn() { collections::arr_makei(200, fn(k) { k }) }, est=21.3, follows=fn() { false }, fn(row, i) {
+          row.height(21.3).clips(true)
+          row.box(fn(b : view::View) { b.size(60.0, 12.0).bg(if i % 2 == 0 { 0x3A78E8FFL } else { 0xE8783AFFL }) |> ignore }) |> ignore
+        })
+      })
+    }, w=300.0, h=300.0, scale=sc)
+    t.check_looks(true)
+    t.frame()
+    on.set(true)
+    t.frame(ms=16.0)
+    for i in 0..<30 {
+      t.wheel(60.0, 100.0, 12.0)
+      t.frame(ms=16.0)
+      debug_assert(view_slide_moving.v, "\{sc}x frame \{i}: something moves on")
+      debug_assert(edge_on_way() == 0, "\{sc}x frame \{i}: \{edge_on_way()} boxes on their way")
+    }
+    t.dispose()
+  }
+}
+
+test "edge_set: a box moved by part of a pixel as its list scrolls is set a tenth of a second after, the list scrolling on" {
+  for sc in edge_scales {
+    let s = view::Scroll::list()
+    let on = signals::signal(false)
+    let off = signals::signal(0.0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over_xy(200.0, 0.0).size(10.0, 10.0).alpha(fn() { if on.get() { 0.5 + 0.25 * (b.tree.clock.get() / 300.0).sin() } else { 1.0 } }).bg(0x55AA55FFL) |> ignore
+      })
+      root.box(fn(col : view::View) {
+        col.over_xy(7.3, 9.81).size(120.0, 200.0)
+        col.scrolls_window(s, fn() { collections::arr_makei(200, fn(k) { k }) }, est=21.3, follows=fn() { false }, fn(row, _i) {
+          row.height(21.3)
+          row.box(fn(b : view::View) { b.over_xy(0.0, 2.0).offset(fn() { (off.get(), 0.0) }).size(60.0, 12.0).bg(0x3A78E8FFL) |> ignore }) |> ignore
+        })
+      })
+    }, w=300.0, h=300.0, scale=sc)
+    t.check_looks(true)
+    t.frame()
+    on.set(true)
+    t.frame(ms=16.0)
+    off.set(0.37)
+    t.frame(ms=16.0)
+    debug_assert(edge_on_way() > 0, "\{sc}x: moved on its way")
+    for i in 0..<14 {
+      t.wheel(60.0, 100.0, 4.0)
+      t.frame(ms=16.0)
+      debug_assert(i < 7 || edge_on_way() == 0, "\{sc}x frame \{i}: \{edge_on_way()} boxes still on their way")
+    }
+    t.dispose()
+  }
+}
+
+test "edge_set: rows moved by part of a pixel as one above them is measured, their list scrolled, are set in the same frame" {
+  for sc in edge_scales {
+    let s = view::Scroll::list()
+    let on = signals::signal(false)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over_xy(200.0, 0.0).size(10.0, 10.0).alpha(fn() { if on.get() { 0.5 + 0.25 * (b.tree.clock.get() / 300.0).sin() } else { 1.0 } }).bg(0x55AA55FFL) |> ignore
+      })
+      root.box(fn(col : view::View) {
+        col.over_xy(7.3, 9.81).size(120.0, 200.0)
+        col.scrolls_window(s, fn() { collections::arr_makei(400, fn(k) { k }) }, est=21.3, follows=fn() { false }, fn(row, i) {
+          row.height(23.0 + 0.37 * (i % 5).to_double())
+          row.box(fn(b : view::View) { b.over_xy(0.0, 2.0).size(60.0, 12.0).bg(0x3A78E8FFL) |> ignore }) |> ignore
+        })
+      })
+    }, w=300.0, h=300.0, scale=sc)
+    t.check_looks(true)
+    t.frame()
+    s.put(4000.0)
+    t.frame(ms=16.0)
+    t.run_for(200.0)
+    on.set(true)
+    t.frame(ms=16.0)
+    for i in 0..<40 {
+      t.wheel(60.0, 100.0, -17.0)
+      t.frame(ms=16.0)
+      debug_assert(edge_on_way() == 0, "\{sc}x frame \{i}: \{edge_on_way()} boxes on their way")
+    }
+    t.dispose()
+  }
+}
+
+test "edge_set: the words and icons of rows moved by part of a pixel as their list scrolls stay on the pixels, as their boxes do" {
+  for sc in edge_scales {
+    for boxed in [false, true] {
+      let icon = paint::shape_of([([2.0, 2.0, 12.0, 2.0, 7.0, 12.0], true)], fill=0x228844FFL)
+      let s = view::Scroll::list()
+      let on = signals::signal(false)
+      let t = Tester::tree(fn(root : view::View) {
+        root.box(fn(b : view::View) {
+          b.over_xy(200.0, 0.0).size(10.0, 10.0).alpha(fn() { if on.get() { 0.5 + 0.25 * (b.tree.clock.get() / 300.0).sin() } else { 1.0 } }).bg(0x55AA55FFL) |> ignore
+        })
+        root.box(fn(col : view::View) {
+          col.over_xy(7.3, 9.81).size(120.0, 200.0)
+          col.scrolls_window(s, fn() { collections::arr_makei(400, fn(k) { k }) }, est=21.3, follows=fn() { false }, fn(row, i) {
+            row.height(23.0 + 0.37 * (i % 5).to_double())
+            row.box(fn(b : view::View) {
+              b.over_xy(0.0, 2.0).size(60.0, 18.0).bg(if boxed { 0x3A78E8FFL } else { 0L })
+              b.box(fn(w : view::View) { w.words("Row", look=view::words_plain) |> ignore }) |> ignore
+              b.box(fn(k : view::View) { k.over_xy(40.0, 2.0).size(14.0, 14.0).shapes([icon]) |> ignore }) |> ignore
+            }) |> ignore
+          })
+        })
+      }, w=300.0, h=300.0, scale=sc)
+      t.check_looks(true)
+      t.frame()
+      s.put(4000.0)
+      t.frame(ms=16.0)
+      t.run_for(200.0)
+      on.set(true)
+      t.frame(ms=16.0)
+      for i in 0..<40 {
+        t.wheel(60.0, 100.0, -17.0)
+        t.frame(ms=16.0)
+        let mut apart = 0
+        for gl in t.drawn_glyphs() { if !edge_whole(gl.1, sc) { apart += 1 } }
+        for d in t.drawn_instances() { if d[5] == 11.0 && !edge_whole(d[1], sc) { apart += 1 } }
+        debug_assert(apart == 0, "\{sc}x boxed=\{boxed} frame \{i}: \{apart} letters and icons off the pixels")
+      }
+      t.dispose()
+    }
+  }
+}
+
+test "edge_set: a box moved by part of a pixel, then by whole ones as its list scrolls, is set as it first does, not a tenth of a second after it stopped" {
+  for sc in edge_scales {
+    let t = Tester::tree(fn(root : view::View) { root.box(fn(b : view::View) { b.size(10.0, 10.0).bg(0x3A78E8FFL) |> ignore }) }, w=300.0, h=300.0, scale=sc)
+    t.frame()
+    let c = g()
+    let was = view_slide_moving.v
+    let on = c.edges_at_rest(7.3, 9.81, 60.3, 21.3, 0)
+    view_slide_moving.v = true
+    let part = c.edges_from(on, 7.3, 9.81 + 0.37 / sc, 60.3, 21.3, 0, false)
+    debug_assert(part.moving, "\{sc}x: on its way")
+    let whole = c.edges_from(part, 7.3, 9.81 + 5.37 / sc, 60.3, 21.3, 0, false)
+    let want = c.edges_at_rest(7.3, 9.81 + 5.37 / sc, 60.3, 21.3, 0)
+    debug_assert(!whole.moving && whole.dy == want.dy && whole.dh == want.dh, "\{sc}x: set as its list scrolls on")
+    view_slide_moving.v = was
+    t.dispose()
+  }
+}
+
+///|
+/// Page 0 left for page 1 and taken back (put by meanwhile where `kept`, else made anew), coming in from the side by the
+/// clock as it does: the boxes of its cards then, some of the way in, and at rest.
+fn edge_page_back(sc : Double, kept : Bool, whole : Bool) -> (Array[(Double, Double, Double, Double, Double)], Array[(Double, Double, Double, Double, Double)]) {
+  let page = signals::signal(0)
+  let from = signals::signal(-1.0e9)
+  let going = signals::signal(true)
+  let x = if whole { 20.0 } else { 7.37 }
+  let t = Tester::tree(fn(root : view::View) {
+    root.switch_by(fn() { page.get() }, fn(v : view::View, k : Int) {
+      v.box(fn(b : view::View) {
+        b.over_xy(0.0, 0.0).offset(fn() {
+          let at = from.get()
+          if at < 0.0 || !going.get() { return (x, 9.81) }
+          let gone = (b.tree.clock.get() - at) / 300.0
+          (x + 40.0 * (1.0 - dmax(0.0, dmin(1.0, gone))), 9.81)
+        }).size(60.3, 21.3).clips(true).bg(if k == 0 { 0x3A78E8FFL } else { 0xE8783AFFL }) |> ignore
+      })
+    }, keeps=kept)
+  }, w=300.0, h=300.0, scale=sc)
+  t.check_looks(true)
+  t.frame()
+  t.run_for(200.0)
+  page.set(1)
+  t.run_for(200.0)
+  from.set(t.time())
+  page.set(0)
+  t.run_for(70.0)
+  let early = edge_boxes(t, 0x3A78E8FFL)
+  t.run_for(330.0)
+  going.set(false)
+  t.run_for(200.0)
+  let late = edge_boxes(t, 0x3A78E8FFL)
+  t.dispose()
+  (early, late)
+}
+
+test "edge_set: a page put by and taken back on its way in is drawn as one made anew there, and at rest" {
+  for sc in edge_scales_all {
+    for whole in [true, false] {
+      let (a, a1) = edge_page_back(sc, true, whole)
+      let (b, b1) = edge_page_back(sc, false, whole)
+      debug_assert(a.length() == 1 && a == b, "\{sc}x whole=\{whole}: on its way in at \{a[0].0}, one made anew at \{b[0].0}")
+      debug_assert(a1.length() == 1 && a1 == b1, "\{sc}x whole=\{whole}: at rest at \{a1[0].0}, one made anew at \{b1[0].0}")
+      edge_on_pixels(a1[0], sc, "\{sc}x taken back, at rest")
+    }
+  }
+}
+
+test "edge_set: a circle stays one, as big as it is laid out, by less than a pixel from there; as big wherever it falls" {
+  for sc in edge_scales_all {
+    let t = Tester::tree(fn(root : view::View) {
+      for i in 0..<12 {
+        root.box(fn(b : view::View) {
+          b.over_xy(7.3 + 21.37 * i.to_double(), 9.81 + 0.17 * i.to_double()).size(9.6, 9.6).radius(4.8).bg(0x3A78E8FFL) |> ignore
+        })
+      }
+    }, w=300.0, h=300.0, scale=sc)
+    t.check_looks(true)
+    t.frame()
+    let dots = edge_boxes(t, 0x3A78E8FFL)
+    debug_assert(dots.length() == 12, "\{sc}x: \{dots.length()} dots")
+    for i, d in dots {
+      debug_assert(edge_near(d.2, 9.6) && edge_near(d.3, 9.6), "\{sc}x dot \{i}: \{d.2} by \{d.3}")
+      let (x, y) = (7.3 + 21.37 * i.to_double(), 9.81 + 0.17 * i.to_double())
+      debug_assert((d.0 - x).abs() * sc < 1.001 && (d.1 - y).abs() * sc < 1.001, "\{sc}x dot \{i}: at \{d.0}, \{d.1}, laid out at \{x}, \{y}")
+    }
+    t.dispose()
+  }
+}
+
+test "edge_set: a box faded to nothing at an edge ends there where it is laid out, its other edges on whole pixels" {
+  for sc in edge_scales_all {
+    let soft = signals::signal(true)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(s : view::View) {
+        s.over_xy(7.3, 9.81).size(100.37, 40.23).fades(fn() { (0.0, 0.0, 0.0, if soft.get() { 12.0 } else { 0.0 }) })
+        s.box(fn(b : view::View) { b.fill().bg(0x3A78E8FFL) |> ignore }) |> ignore
+      })
+    }, w=300.0, h=300.0, scale=sc)
+    t.check_looks(true)
+    t.frame()
+    let b = edge_boxes(t, 0x3A78E8FFL)[0]
+    debug_assert(edge_near(b.1 + b.3, 9.81 + 40.23), "\{sc}x: ends at \{b.1 + b.3}, faded out at \{9.81 + 40.23}")
+    debug_assert(edge_whole(b.0, sc) && edge_whole(b.1, sc) && edge_whole(b.0 + b.2, sc), "\{sc}x: \{b.0}, \{b.1}, \{b.2} wide")
+    // (no more faded there: an edge like any other)
+    soft.set(false)
+    t.frame()
+    t.run_for(200.0)
+    edge_on_pixels(edge_boxes(t, 0x3A78E8FFL)[0], sc, "\{sc}x: faded no more")
+    t.dispose()
+  }
+}
+
+test "edge_set: the edge of a circle is as thick as said, a pixel at least, that of any other box whole pixels" {
+  for sc in edge_scales_all {
+    for r in [3.2, 1.0] {
+      let t = Tester::tree(fn(root : view::View) {
+        root.box(fn(b : view::View) { b.over_xy(7.3, 9.81).size(6.4, 6.4).radius(r).edge((1.28, 0x3A78E8FFL)) |> ignore })
+      }, w=300.0, h=300.0, scale=sc)
+      t.check_looks(true)
+      t.frame()
+      let d = edge_boxes(t, 0x3A78E8FFL)[0]
+      debug_assert(edge_near(d.4, if r == 3.2 { dmax(1.28, 1.0 / sc) } else { view::line_len(1.28, sc) }), "\{sc}x, corners of \{r}: an edge \{d.4} thick")
+      t.dispose()
+    }
+  }
+}
+
+test "edge_set: a circle and the ring round it are as big together as said, at every scale" {
+  for sc in edge_scales_all {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over_xy(7.3, 9.81).size(6.4, 6.4).radius(3.2).bg(0x3A78E8FFL).ring((1.6, 0.0, 0xFFFFFFFFL)) |> ignore
+      })
+    }, w=300.0, h=300.0, scale=sc)
+    t.check_looks(true)
+    t.frame()
+    let ring = dmax(1.6, 1.0 / sc)
+    let d = edge_boxes(t, 0x3A78E8FFL)[0]
+    debug_assert(edge_near(d.2, 6.4 + 2.0 * ring) && edge_near(d.3, d.2), "\{sc}x: \{d.2} by \{d.3}, said \{6.4 + 2.0 * ring}")
+    t.dispose()
+  }
+}
+
+test "edge_set: a box a look draws bigger is moved by less than a pixel all the same, its edges still its neighbour's" {
+  for sc in edge_scales {
+    let big = signals::signal(1.0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card.over_xy(0.0, 0.0).size(100.3, 60.0).scale(fn() { big.get() }, about=view::Pivot::At(0.0, 0.0))
+        card.box(fn(b : view::View) { b.over_xy(0.0, 0.0).size(100.3, 20.0 + 0.45 / sc).bg(0x3A78E8FFL) |> ignore }) |> ignore
+        card.box(fn(b : view::View) { b.over_xy(0.0, 20.0 + 0.45 / sc).size(100.3, 20.0).bg(0xE85D5AFFL) |> ignore }) |> ignore
+      })
+    }, w=600.0, h=400.0, scale=sc)
+    t.check_looks(true)
+    t.frame()
+    for s in [1.0, 1.5, 4.0] {
+      big.set(s)
+      t.frame()
+      let a = edge_boxes(t, 0x3A78E8FFL)[0]
+      let b = edge_boxes(t, 0xE85D5AFFL)[0]
+      let want = (20.0 + 0.45 / sc) * s
+      debug_assert((a.1 + a.3 - want).abs() * sc < 0.51, "\{sc}x, \{s} times as big: ends at \{a.1 + a.3}, laid out to \{want}")
+      debug_assert(edge_near(a.1 + a.3, b.1), "\{sc}x, \{s} times as big: ends at \{a.1 + a.3}, the next at \{b.1}")
+    }
+    t.dispose()
+  }
+}
+
+test "edge_set: what scrolls of its own in a row moved by part of a pixel as its list scrolls is set in the same frame, box and words" {
+  for sc in edge_scales {
+    let s = view::Scroll::list()
+    let on = signals::signal(false)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over_xy(200.0, 0.0).size(10.0, 10.0).alpha(fn() { if on.get() { 0.5 + 0.25 * (b.tree.clock.get() / 300.0).sin() } else { 1.0 } }).bg(0x55AA55FFL) |> ignore
+      })
+      root.box(fn(col : view::View) {
+        col.over_xy(7.3, 9.81).size(120.0, 200.0)
+        col.scrolls_window(s, fn() { collections::arr_makei(400, fn(k) { k }) }, est=21.3, follows=fn() { false }, fn(row, i) {
+          row.height(23.0 + 0.37 * (i % 5).to_double())
+          row.box(fn(wide : view::View) {
+            wide.over_xy(0.0, 1.0).size(80.0, 20.0)
+            scroll_row(wide, fn(b : view::View) {
+              b.size(160.0, 18.0).shrink(0.0).bg(0x3A78E8FFL).words("Row", look=view::words_plain) |> ignore
+            }, bar=false) |> ignore
+          }) |> ignore
+        })
+      })
+    }, w=300.0, h=300.0, scale=sc)
+    t.check_looks(true)
+    t.frame()
+    s.put(4000.0)
+    t.frame(ms=16.0)
+    t.run_for(200.0)
+    on.set(true)
+    t.frame(ms=16.0)
+    for i in 0..<40 {
+      t.wheel(60.0, 100.0, -17.0)
+      t.frame(ms=16.0)
+      debug_assert(edge_on_way() == 0, "\{sc}x frame \{i}: \{edge_on_way()} boxes on their way")
+      let mut apart = 0
+      for gl in t.drawn_glyphs() { if !edge_whole(gl.1, sc) { apart += 1 } }
+      debug_assert(apart == 0, "\{sc}x frame \{i}: \{apart} letters off the pixels")
+    }
+    t.dispose()
+  }
+}
+
+test "edge_set: a picture is decoded for as big as it is laid out, not again for its edges set on the pixels" {
+  let src = "photo/edge-set.jpg"
+  for sc in [1.0, 2.0, 3.0] {
+    let alpha = signals::signal(0.0)
+    // (laid out a fifth of a pixel past what a decode of 512 is for, drawn 512 across)
+    let t = Tester::new(fn(_c) { () }, tree=fn(root : view::View) {
+      root.box(fn(b : view::View) { b.over_xy(4.0, 4.0).size(512.2 / sc, 300.0 / sc).alpha(alpha).image(Some((src, "", 8192))).image_fades(false) |> ignore }) |> ignore
+    }, w=600.0, h=400.0, scale=sc, images=[(src, 4000, 3000)])
+    t.run_for(100.0)
+    alpha.set(1.0)
+    t.run_for(100.0)
+    let mut asked = 0
+    for l in t.image_loads() { if l.0 == src { asked += 1 } }
+    debug_assert(asked == 1, "\{sc}x: asked for \{asked} times")
+    t.dispose()
+  }
 }
