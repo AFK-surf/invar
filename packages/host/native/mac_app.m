@@ -145,6 +145,7 @@ static int go_back(int wid);
 // an embedded surface's: its window's `visible` is observed (viewWillMoveToWindow:)
 @property(nonatomic) BOOL watchesWindow;
 @property(nonatomic) BOOL embedSeenDue;  // (embedSeenSoon's telling to come)
+@property(nonatomic) BOOL embedSeenFrame;  // (and a frame asked with it, the window shown: hostWindowTold:)
 // what the app's input method is to be told of this window waits for the window's next frame (window ops 12, 13:
 // @hostapi.ime_owed): imeActive may be out of date till then (frameBeforeKey)
 @property(nonatomic) BOOL imeOwed;
@@ -270,6 +271,10 @@ static NSView *the_box;
 // (brought out (shown, to the front) by the app or the run till then, MB_HOST_MEDIA_TIME's: before the window server
 // says it is uncovered, the window is not taken for hidden and what it draws is not given back (tell_state); 0 none)
 @property(nonatomic) CFTimeInterval revealUntil;
+// an embedded surface's window just put on the screen, or the surface just put in it: till when the window server's
+// first word of it (occlusion) is waited for, the surface taken as seen meanwhile (window_uncovered); 0: said, or
+// waited for long enough
+@property(nonatomic) CFTimeInterval occWordBy;
 @property(nonatomic) BOOL clearWindow;
 @property(nonatomic) BOOL embedded;
 // an embedded surface's flags (embed_flags.h: MB_EMBED_NON_ACTIVATING, MB_EMBED_CLICK_THROUGH), known ones only; 0 for
@@ -1677,6 +1682,9 @@ static void arm_standalone_link_watchdog(MBView *v, double min_delay_ms) {
 // host only with the frame the first input asked for, that input lost to it. The window's `visible` is watched while
 // the surface is in it, and a frame asked for as the window is shown (as a window of ours is, uncovered).
 static void *const window_visible_watched = (void *)&window_visible_watched;
+// How long the window server's first word of a window just shown is waited for (s): 30 ms on an idle machine, over
+// half a second on one with every core busy.
+#define MB_EMBED_OCC_WORD 1.0
 
 - (void)viewWillMoveToWindow:(NSWindow *)w {
   if (!w) mac_pinch_cancel_view(self, view_wid(self));
@@ -1711,12 +1719,40 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
     NSWindow *w = v.window;
     mb_views_set_window_visible(v.wid, w.isVisible && !w.isMiniaturized && !v.isHiddenOrHasHiddenAncestor ? 1 : 0);
     tell_state();
+    // (its frame as the window is shown asked here, in the turn that tells the app: asked before, a tick between the
+    // two drew one frame for the window and one more for what the app was told of it)
+    BOOL frame = v.embedSeenFrame;
+    v.embedSeenFrame = NO;
+    if (frame && win_slot_of(v.wid) == slot) [v requestFrame];
   });
+}
+
+// The surface's window is on the screen and the window server has not said yet whether it is seen: its word waited
+// for (window_uncovered), and what the app is told looked at again should none come (a screen locked, a window that
+// opens behind another: nothing is told of it).
+- (void)embedAwaitOcclusion {
+  MBWinSlot *slot = embed_mode && self.wid > 0 ? win_slot_of(self.wid) : nil;
+  NSWindow *w = self.window;
+  if (!slot || !slot.embedded || slot.view != self) return;
+  slot.occWordBy = 0;
+  if (!w.isVisible || (w.occlusionState & NSWindowOcclusionStateVisible)) return;
+  CFTimeInterval by = MB_HOST_MEDIA_TIME() + MB_EMBED_OCC_WORD;
+  slot.occWordBy = by;
+  __weak MBView *weak = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((MB_EMBED_OCC_WORD + 0.02) * NSEC_PER_SEC)),
+                 dispatch_get_main_queue(), ^{
+                   MBView *v = weak;
+                   MBWinSlot *now = v ? win_slot_of(v.wid) : nil;
+                   if (!now || now.view != v || now.occWordBy != by) return;
+                   now.occWordBy = 0;
+                   [v embedSeenSoon];
+                 });
 }
 
 - (void)hostWindowTold:(NSNotification *)n {
   if (n.object != self.window) return;
-  if (self.window.occlusionState & NSWindowOcclusionStateVisible) [self requestFrame];
+  if ([n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification]) win_slot_of(self.wid).occWordBy = 0;
+  if (self.window.occlusionState & NSWindowOcclusionStateVisible) self.embedSeenFrame = YES;
   [self embedSeenSoon];
 }
 
@@ -1726,7 +1762,8 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
     return;
   }
   if (o != self.window) return;
-  if (self.window.visible) [self requestFrame];
+  [self embedAwaitOcclusion];
+  if (self.window.visible) self.embedSeenFrame = YES;
   [self embedSeenSoon];
 }
 
@@ -1759,6 +1796,7 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   if (embed_mode && self.wid > 0) {
     MBWinSlot *slot = win_slot_of(self.wid);
     if (slot) slot.win = self.window;
+    [self embedAwaitOcclusion];
     [self embedSeenSoon];
   }
   if (!self.window) {
@@ -7248,20 +7286,30 @@ static int active_window_hidden(void) {
   return (!w.isVisible || w.isMiniaturized || !mac_window_occ_visible(w, slot)) ? 1 : 0;
 }
 
+// Whether window `w`, on the screen, is seen as the window server has it (occlusion). Of a window just shown it has said
+// nothing yet, which reads as covered: an embedded surface (`slot`) is seen till it says so, as its frames are drawn
+// (view_window_shown_slot). Else the app was told it is hidden as each surface began and shown again a moment later,
+// a frame of every surface drawn for each.
+static BOOL window_uncovered(NSWindow *w, MBWinSlot *slot) {
+  if (w.occlusionState & NSWindowOcclusionStateVisible) return YES;
+  return slot && slot.embedded && slot.win == w && slot.occWordBy > MB_HOST_MEDIA_TIME();
+}
+
 // What the app is told of window `w` (op 8, tell_state): 1 while it is shown (not hidden, minimized or covered, the
 // displays awake), | 2 while it is also the key window of the app in front.
-static int window_state_bits(NSWindow *w) {
+static int window_state_bits_of(NSWindow *w, MBWinSlot *of) {
   if (!w || displays_off()) return 0;
-  if (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0) return 0;
+  if (!w.isVisible || w.isMiniaturized || !window_uncovered(w, of)) return 0;
   MBWinSlot *slot = slot_of_window(w);
   BOOL focused = (slot && slot.panel) ? w.isKeyWindow : (MB_APP_IS_ACTIVE() && w.isKeyWindow);
   return 1 | (focused ? 2 : 0);
 }
+static int window_state_bits(NSWindow *w) { return window_state_bits_of(w, nil); }
 // The same of slot `slot`'s: an embedded surface the host has hidden in its window (itself or a view it is in) is not
 // shown.
 static int slot_state_bits(MBWinSlot *slot) {
   if (slot.embedded && slot.view.isHiddenOrHasHiddenAncestor) return 0;
-  return window_state_bits(slot.win);
+  return window_state_bits_of(slot.win, slot);
 }
 
 static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
@@ -11599,7 +11647,7 @@ static void tell_state_with_rebind(BOOL already_rebound) {
       MBWinSlot *slot = win_slots[k];
       if (slot.overlay) continue;
       NSWindow *w = slot.win;
-      if (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0) continue;
+      if (!w.isVisible || w.isMiniaturized || !window_uncovered(w, slot)) continue;
       shown = 1;
       if (w.isKeyWindow) key = 1;
     }
