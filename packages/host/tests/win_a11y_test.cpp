@@ -20,8 +20,11 @@ struct TestDeferredCall {
   void *arg;
 };
 static int g_test_listening = 0;
+static int g_use_real_raw_provider = 0;
+static int g_use_real_now_ms = 0;
 static uint64_t g_test_now_ms = 0;
 static int g_test_wakes = 0;
+static int g_test_frame_reqs[32];
 static int g_defer_flush = 0;
 static int g_struct_events = 0;
 static int g_uia_events = 0;
@@ -29,8 +32,9 @@ static std::vector<TestPropEvent> g_prop_events;
 static std::vector<TestDeferredCall> g_deferred_calls;
 
 #define MB_A11Y_CLIENTS_LISTENING() (g_test_listening)
-#define MB_A11Y_NOW_MS() (g_test_now_ms)
-#define MB_A11Y_RETURN_RAW_PROVIDER(hwnd, wp, lp, root) ((void)(hwnd), (void)(wp), (void)(lp), (void)(root), (LRESULT)1)
+#define MB_A11Y_NOW_MS() (g_use_real_now_ms ? (uint64_t)GetTickCount64() : g_test_now_ms)
+#define MB_A11Y_RETURN_RAW_PROVIDER(hwnd, wp, lp, root)                                                    \
+  (g_use_real_raw_provider ? UiaReturnRawElementProvider((hwnd), (wp), (lp), (root)) : (LRESULT)1)
 #define MB_A11Y_RAISE_PROP(prov, prop, was, now)                                                           \
   do {                                                                                                     \
     g_prop_events.push_back(TestPropEvent{                                                                 \
@@ -80,9 +84,13 @@ static void flush_deferred(void) {
   }
 }
 void mb_app_wake(void) { g_test_wakes++; }
+void mb_host_request_frame_win(int wid) {
+  if (wid >= 0 && wid < 32) g_test_frame_reqs[wid]++;
+}
 }
 
 #include "win_a11y.cpp"
+#include "win_window_act.h"
 
 static void send_tree(const std::wstring &wire) {
   g_test_str_len = wire.size();
@@ -1591,6 +1599,490 @@ int main() {
     g_test_wid = 0;
   }
 
-  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale + paint-order z-index + ScrollArea clip + IsOffscreen viewport clipping + headless embed a11y export + tree/grid roles, roledescription, current, haspopup + pull-only UIA TTL)\n");
+  // 16a. Non-embed secondary window wake + WM_GETOBJECT predicate + bare Alt SC_KEYMENU guard checks.
+  {
+    if (!mb_win_allow_uia_getobject(0, 1, 0, 0))
+      return fail("test 16a: primary live window must allow WM_GETOBJECT");
+    if (!mb_win_allow_uia_getobject(1, 1, 0, 0))
+      return fail("test 16a: non-embed secondary live window must allow WM_GETOBJECT");
+    if (mb_win_allow_uia_getobject(-1, 1, 0, 0))
+      return fail("test 16a: inactive window slot must not allow WM_GETOBJECT");
+    if (mb_win_allow_uia_getobject(1, 0, 0, 0))
+      return fail("test 16a: missing window slot struct must not allow WM_GETOBJECT");
+    if (mb_win_allow_uia_getobject(1, 1, 1, 0))
+      return fail("test 16a: overlay window must not allow WM_GETOBJECT");
+    if (mb_win_allow_uia_getobject(1, 1, 0, 1))
+      return fail("test 16a: closing window must not allow WM_GETOBJECT");
+
+    if (!mb_win_suppress_bare_keymenu(SC_KEYMENU, 0, 0))
+      return fail("test 16a: bare Alt SC_KEYMENU (lp=0, no menu) must be suppressed");
+    if (mb_win_suppress_bare_keymenu(SC_KEYMENU, (LPARAM)' ', 0))
+      return fail("test 16a: Alt+Space (lp=' ') must not be suppressed");
+    if (mb_win_suppress_bare_keymenu(SC_KEYMENU, (LPARAM)'f', 0))
+      return fail("test 16a: Alt+letter (lp='f') must not be suppressed");
+    if (mb_win_suppress_bare_keymenu(SC_CLOSE, 0, 0))
+      return fail("test 16a: Alt+F4 (SC_CLOSE) must not be suppressed");
+    if (mb_win_suppress_bare_keymenu(SC_KEYMENU, 0, 1))
+      return fail("test 16a: window with real HMENU must not be suppressed");
+
+    g_test_wid = 1;
+    g_test_wakes = 0;
+    g_test_frame_reqs[0] = 0;
+    g_test_frame_reqs[1] = 0;
+    intptr_t raw_res = 0;
+    if (mb_a11y_object(NULL, 0, (intptr_t)UiaRootObjectId, &raw_res) != 1)
+      return fail("test 16a: mb_a11y_object(wid=1) must return 1");
+    if (g_test_frame_reqs[1] != 1)
+      return fail("test 16a: mb_a11y_object(wid=1) must call mb_host_request_frame_win(1)", g_test_frame_reqs[1]);
+    if (g_test_wakes != 1)
+      return fail("test 16a: mb_a11y_object(wid=1) must also wake the UI loop", g_test_wakes);
+    // Repeated query before frame coalesces.
+    if (mb_a11y_object(NULL, 0, (intptr_t)UiaRootObjectId, &raw_res) != 1)
+      return fail("test 16a: repeat mb_a11y_object(wid=1) must return 1");
+    if (g_test_frame_reqs[1] != 1 || g_test_wakes != 1)
+      return fail("test 16a: repeat query before frame must coalesce", g_test_frame_reqs[1]);
+    mb_a11y_forget(1);
+    g_test_wid = 0;
+  }
+
+  // 16b. Real Win32 HWND + real IUIAutomation probe:
+  //   - Verifies non-embed secondary window (wid=1) responds to WM_GETOBJECT and exposes SecondaryBtn.
+  //   - Verifies primary window (wid=0) retains PrimaryBtn and PrimaryInput on every poll (fresh + cached)
+  //     after SetForegroundWindow + Alt tap (WM_SYSKEYDOWN/WM_SYSKEYUP VK_MENU) -> UIA SetFocus() ->
+  //     IValueProvider::SetValue() + CreateCaret + >1s polling, without triggering SC_KEYMENU / WM_ENTERMENULOOP.
+  {
+    struct ProbeState {
+      volatile LONG refs = 1;
+      HWND h0 = NULL;
+      HWND h1 = NULL;
+      volatile LONG done = 0;
+      volatile LONG failed = 0;
+      volatile LONG sc_keymenu = 0;
+      volatile LONG enter_menu = 0;
+      volatile LONG exit_menu = 0;
+      volatile LONG kill_focus = 0;
+      volatile LONG getobj_h0 = 0;
+      volatile LONG getobj_h1 = 0;
+      volatile LONG caret_created = 0;
+      volatile LONG focus_action_seen = 0;
+      volatile LONG settext_action_seen = 0;
+      int h0_focused_id = 0;
+      std::wstring h0_input_val = L"init";
+      std::string fail_msg;
+    };
+    static ProbeState *g_probe = NULL;
+    auto probe_release = [](ProbeState *p) {
+      if (InterlockedDecrement(&p->refs) == 0) delete p;
+    };
+    ProbeState *ps = new ProbeState();
+    g_probe = ps;
+
+    auto send_h0_tree = [&](bool full) {
+      int prev_wid = g_test_wid;
+      g_test_wid = 0;
+      std::wstring w =
+          L"T" + sep + (full ? L"1" : L"0") + sep + std::to_wstring(ps->h0_focused_id) + L"\n" +
+          (full ? (L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"400" + sep + L"300" +
+                   sep + sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"10,11\n" +
+                   L"N" + sep + L"10" + sep + L"Button" + sep + L"f" + sep + L"10" + sep + L"10" + sep + L"100" +
+                   sep + L"30" + sep + L"PrimaryBtn" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"1001" +
+                   sep + L"\n")
+                : L"") +
+          L"N" + sep + L"11" + sep + L"TextField" + sep + L"f" + sep + L"10" + sep + L"50" + sep + L"200" + sep +
+          L"30" + sep + L"PrimaryInput" + sep + ps->h0_input_val + sep + sep + sep + sep + sep + L"ft" + sep +
+          L"1002" + sep + L"\n";
+      send_tree(w);
+      g_test_wid = prev_wid;
+    };
+    auto send_h1_tree = [&]() {
+      int prev_wid = g_test_wid;
+      g_test_wid = 1;
+      std::wstring w =
+          L"T" + sep + L"1" + sep + L"0\n" +
+          L"N" + sep + L"0" + sep + L"Group" + sep + sep + L"0" + sep + L"0" + sep + L"300" + sep + L"200" + sep +
+          sep + sep + sep + sep + sep + sep + sep + L"0" + sep + L"20\n" +
+          L"N" + sep + L"20" + sep + L"Button" + sep + L"f" + sep + L"10" + sep + L"10" + sep + L"120" + sep +
+          L"30" + sep + L"SecondaryBtn" + sep + sep + sep + sep + sep + sep + L"af" + sep + L"2001" + sep + L"\n";
+      send_tree(w);
+      g_test_wid = prev_wid;
+    };
+
+    auto probe_wndproc = [](HWND h, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+      if (g_probe) {
+        int wid = (h == g_probe->h1) ? 1 : (h == g_probe->h0) ? 0 : -1;
+        switch (msg) {
+          case WM_GETOBJECT: {
+            if (mb_win_allow_uia_getobject(wid, 1, 0, 0)) {
+              int prev_wid = g_test_wid;
+              g_test_wid = wid;
+              intptr_t r = 0;
+              int handled = mb_a11y_object(h, (uintptr_t)wp, (intptr_t)lp, &r);
+              g_test_wid = prev_wid;
+              if (handled) {
+                if (wid == 0) InterlockedIncrement(&g_probe->getobj_h0);
+                else InterlockedIncrement(&g_probe->getobj_h1);
+                return (LRESULT)r;
+              }
+            }
+            break;
+          }
+          case WM_SYSCOMMAND:
+            if (!(GetWindowLongPtrW(h, GWL_STYLE) & WS_CHILD) &&
+                mb_win_suppress_bare_keymenu(wp, lp, GetMenu(h) != NULL))
+              return 0;
+            if ((wp & 0xFFF0) == SC_KEYMENU) {
+              InterlockedIncrement(&g_probe->sc_keymenu);
+              fprintf(stderr, "probe: WM_SYSCOMMAND SC_KEYMENU wid=%d lp=0x%Ix\n", wid, lp);
+            }
+            break;
+          case WM_ENTERMENULOOP:
+            InterlockedIncrement(&g_probe->enter_menu);
+            fprintf(stderr, "probe: WM_ENTERMENULOOP wid=%d wp=%Iu\n", wid, wp);
+            break;
+          case WM_EXITMENULOOP:
+            InterlockedIncrement(&g_probe->exit_menu);
+            fprintf(stderr, "probe: WM_EXITMENULOOP wid=%d wp=%Iu\n", wid, wp);
+            break;
+          case WM_KILLFOCUS:
+            if (wid == 0) {
+              InterlockedIncrement(&g_probe->kill_focus);
+              DestroyCaret();
+            }
+            break;
+        }
+      }
+      return DefWindowProcW(h, msg, wp, lp);
+    };
+
+    HRESULT hr_co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    bool co_uninit = SUCCEEDED(hr_co);
+    g_use_real_raw_provider = 1;
+    g_use_real_now_ms = 1;
+    g_test_listening = 0;
+
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = probe_wndproc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"InvarWinA11yProbeClass";
+    RegisterClassExW(&wc);
+
+    ps->h0 = CreateWindowExW(0, wc.lpszClassName, L"ProbePrimary", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 420,
+                             340, NULL, NULL, wc.hInstance, NULL);
+    ps->h1 = CreateWindowExW(0, wc.lpszClassName, L"ProbeSecondary", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 560, 100, 320,
+                             240, NULL, NULL, wc.hInstance, NULL);
+    if (!ps->h0 || !ps->h1) {
+      g_use_real_raw_provider = 0;
+      g_use_real_now_ms = 0;
+      if (ps->h0) DestroyWindow(ps->h0);
+      if (ps->h1) DestroyWindow(ps->h1);
+      g_probe = NULL;
+      probe_release(ps);
+      if (co_uninit) CoUninitialize();
+      return fail("test 16b: CreateWindowExW failed");
+    }
+
+    // Explicitly bring h0 to foreground/active before launching the UIA worker.
+    SetForegroundWindow(ps->h0);
+    SetActiveWindow(ps->h0);
+    SetFocus(ps->h0);
+    send_h0_tree(true);
+    send_h1_tree();
+
+    auto worker_proc = [](LPVOID param) -> DWORD {
+      ProbeState *p = static_cast<ProbeState *>(param);
+      HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+      bool uninit = SUCCEEDED(hr);
+      IUIAutomation *uia = NULL;
+      IUIAutomationCondition *true_cond = NULL;
+      auto fail_w = [&](const char *m) {
+        p->fail_msg = m;
+        InterlockedExchange(&p->failed, 1);
+      };
+      auto find_by_name = [&](IUIAutomationElement *root, const wchar_t *name) -> IUIAutomationElement * {
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_BSTR;
+        v.bstrVal = SysAllocString(name);
+        IUIAutomationCondition *cond = NULL;
+        IUIAutomationElement *found = NULL;
+        if (SUCCEEDED(uia->CreatePropertyCondition(UIA_NamePropertyId, v, &cond)) && cond) {
+          root->FindFirst(TreeScope_Descendants, cond, &found);
+          cond->Release();
+        }
+        VariantClear(&v);
+        return found;
+      };
+      auto has_named = [&](HWND hw, IUIAutomationElement *cached_root, const wchar_t *name) -> bool {
+        IUIAutomationElement *el = cached_root;
+        bool own = false;
+        if (!el) {
+          if (FAILED(uia->ElementFromHandle(hw, &el)) || !el) return false;
+          own = true;
+        }
+        IUIAutomationElement *f = find_by_name(el, name);
+        bool ok = (f != NULL);
+        if (f) f->Release();
+        if (own) el->Release();
+        return ok;
+      };
+      auto count_desc = [&](HWND hw, IUIAutomationElement *cached_root) -> int {
+        IUIAutomationElement *el = cached_root;
+        bool own = false;
+        if (!el) {
+          if (FAILED(uia->ElementFromHandle(hw, &el)) || !el) return -1;
+          own = true;
+        }
+        IUIAutomationElementArray *arr = NULL;
+        int cnt = -1;
+        if (SUCCEEDED(el->FindAll(TreeScope_Descendants, true_cond, &arr)) && arr) {
+          arr->get_Length(&cnt);
+          arr->Release();
+        }
+        if (own) el->Release();
+        return cnt;
+      };
+
+      if (FAILED(CoCreateInstance(CLSID_CUIAutomation, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) || !uia) {
+        fail_w("test 16b: CoCreateInstance(CUIAutomation) failed");
+        goto out;
+      }
+      if (FAILED(uia->CreateTrueCondition(&true_cond)) || !true_cond) {
+        fail_w("test 16b: CreateTrueCondition failed");
+        goto out;
+      }
+
+      {
+        // Step A: verify secondary window h1 (wid=1) answers WM_GETOBJECT and exposes SecondaryBtn.
+        IUIAutomationElement *root1 = NULL;
+        if (FAILED(uia->ElementFromHandle(p->h1, &root1)) || !root1) {
+          fail_w("test 16b: ElementFromHandle(h1) failed");
+          goto out;
+        }
+        bool h1_btn_ok = has_named(p->h1, root1, L"SecondaryBtn");
+        int c1 = count_desc(p->h1, root1);
+        root1->Release();
+        fprintf(stderr, "probe: step A h1 (wid=1) descendants=%d SecondaryBtn=%d getobj_h1=%ld\n", c1, h1_btn_ok ? 1 : 0,
+                p->getobj_h1);
+        if (!h1_btn_ok || p->getobj_h1 <= 0) {
+          fail_w("test 16b: secondary window h1 did not expose SecondaryBtn via WM_GETOBJECT");
+          goto out;
+        }
+
+        // Step B0: baseline h0 (wid=0) must expose PrimaryBtn and PrimaryInput.
+        IUIAutomationElement *root0 = NULL;
+        if (FAILED(uia->ElementFromHandle(p->h0, &root0)) || !root0) {
+          fail_w("test 16b: ElementFromHandle(h0) failed");
+          goto out;
+        }
+        bool b0_btn = has_named(p->h0, root0, L"PrimaryBtn");
+        bool b0_inp = has_named(p->h0, root0, L"PrimaryInput");
+        int c0 = count_desc(p->h0, root0);
+        fprintf(stderr, "probe: step B0 h0 baseline descendants=%d PrimaryBtn=%d PrimaryInput=%d getobj_h0=%ld\n", c0,
+                b0_btn ? 1 : 0, b0_inp ? 1 : 0, p->getobj_h0);
+        if (!b0_btn || !b0_inp) {
+          root0->Release();
+          fail_w("test 16b: primary window h0 baseline missing PrimaryBtn or PrimaryInput");
+          goto out;
+        }
+
+        // Step B1: foreground h0, then exact Alt tap (same sequence as Windows automation).
+        SetForegroundWindow(p->h0);
+        Sleep(40);
+        bool fg_ok = (GetForegroundWindow() == p->h0);
+        PostMessageW(p->h0, WM_SYSKEYDOWN, VK_MENU, 0x20380001);
+        PostMessageW(p->h0, WM_SYSKEYUP, VK_MENU, 0xE0380001);
+        Sleep(120);
+        int c_alt_fresh = count_desc(p->h0, NULL);
+        int c_alt_cached = count_desc(p->h0, root0);
+        fprintf(stderr,
+                "probe: step B1 after Alt+SetFg: fg_ok=%d fresh=%d cached=%d sc_keymenu=%ld enter_menu=%ld "
+                "exit_menu=%ld kill_focus=%ld\n",
+                fg_ok ? 1 : 0, c_alt_fresh, c_alt_cached, p->sc_keymenu, p->enter_menu, p->exit_menu, p->kill_focus);
+        if (!fg_ok) {
+          root0->Release();
+          fail_w("test 16b: h0 failed to become foreground window");
+          goto out;
+        }
+
+        // Step B2: find TextField PrimaryInput by Name and call SetFocus().
+        IUIAutomationElement *edit_el = find_by_name(root0, L"PrimaryInput");
+        if (!edit_el) {
+          root0->Release();
+          fail_w("test 16b: PrimaryInput not found after Alt+SetFg");
+          goto out;
+        }
+        HRESULT hr_sf = edit_el->SetFocus();
+        Sleep(60);
+        fprintf(stderr, "probe: step B2 after SetFocus hr=0x%08lx sc_keymenu=%ld enter_menu=%ld\n",
+                (unsigned long)hr_sf, p->sc_keymenu, p->enter_menu);
+        if (FAILED(hr_sf)) {
+          edit_el->Release();
+          root0->Release();
+          fail_w("test 16b: PrimaryInput::SetFocus failed");
+          goto out;
+        }
+
+        // Step B3: call ValuePattern.SetValue("hello").
+        IUIAutomationValuePattern *vp = NULL;
+        HRESULT hr_vp = edit_el->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&vp));
+        if (FAILED(hr_vp) || !vp) {
+          edit_el->Release();
+          root0->Release();
+          fail_w("test 16b: GetCurrentPatternAs(ValuePattern) failed");
+          goto out;
+        }
+        BSTR val = SysAllocString(L"hello");
+        HRESULT hr_sv = vp->SetValue(val);
+        SysFreeString(val);
+        vp->Release();
+        edit_el->Release();
+        fprintf(stderr, "probe: step B3 after ValuePattern.SetValue hr=0x%08lx\n", (unsigned long)hr_sv);
+        if (FAILED(hr_sv)) {
+          root0->Release();
+          fail_w("test 16b: ValuePattern::SetValue failed");
+          goto out;
+        }
+
+        // Step B4: poll across 1000ms (covers 530ms caret blink & reported 0.5s drop).
+        // Verify both PrimaryBtn and PrimaryInput remain discoverable on BOTH fresh and cached roots.
+        ULONGLONG t0 = GetTickCount64();
+        const int delays[] = {0, 100, 200, 200, 150, 200, 150};
+        for (int i = 0; i < (int)(sizeof(delays) / sizeof(delays[0])); i++) {
+          if (delays[i] > 0) Sleep((DWORD)delays[i]);
+          int cf = count_desc(p->h0, NULL);
+          int cc = count_desc(p->h0, root0);
+          bool f_btn = has_named(p->h0, NULL, L"PrimaryBtn");
+          bool f_inp = has_named(p->h0, NULL, L"PrimaryInput");
+          bool c_btn = has_named(p->h0, root0, L"PrimaryBtn");
+          bool c_inp = has_named(p->h0, root0, L"PrimaryInput");
+          fprintf(stderr,
+                  "probe: step B4 t=+%llums fresh=%d(btn=%d,inp=%d) cached=%d(btn=%d,inp=%d) sc_keymenu=%ld "
+                  "enter_menu=%ld exit_menu=%ld kill_focus=%ld caret=%ld\n",
+                  (unsigned long long)(GetTickCount64() - t0), cf, f_btn ? 1 : 0, f_inp ? 1 : 0, cc, c_btn ? 1 : 0,
+                  c_inp ? 1 : 0, p->sc_keymenu, p->enter_menu, p->exit_menu, p->kill_focus, p->caret_created);
+          if (!f_btn || !f_inp || !c_btn || !c_inp) {
+            root0->Release();
+            fail_w("test 16b: PrimaryBtn or PrimaryInput disappeared during post-Alt+SetValue polling");
+            goto out;
+          }
+        }
+        root0->Release();
+      }
+
+      // Cancel any modal menu loop DefWindowProcW may have entered so UI thread exits cleanly.
+      PostMessageW(p->h0, WM_CANCELMODE, 0, 0);
+      PostMessageW(p->h0, WM_KEYDOWN, VK_ESCAPE, 0);
+      PostMessageW(p->h0, WM_KEYUP, VK_ESCAPE, 0);
+    out:
+      if (true_cond) true_cond->Release();
+      if (uia) uia->Release();
+      if (uninit) CoUninitialize();
+      InterlockedExchange(&p->done, 1);
+      PostMessageW(p->h0, WM_NULL, 0, 0);
+      if (InterlockedDecrement(&p->refs) == 0) delete p;
+      return 0;
+    };
+
+    InterlockedIncrement(&ps->refs);
+    DWORD tid = 0;
+    HANDLE th = CreateThread(NULL, 0, worker_proc, ps, 0, &tid);
+    if (!th) {
+      InterlockedDecrement(&ps->refs);
+      g_use_real_raw_provider = 0;
+      g_use_real_now_ms = 0;
+      DestroyWindow(ps->h0);
+      DestroyWindow(ps->h1);
+      g_probe = NULL;
+      probe_release(ps);
+      if (co_uninit) CoUninitialize();
+      return fail("test 16b: CreateThread failed");
+    }
+
+    auto drain_ui_and_actions = [&]() {
+      MSG m;
+      while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+      }
+      if (!g_posted.empty()) {
+        std::vector<std::string> batch = std::move(g_posted);
+        g_posted.clear();
+        for (const std::string &act : batch) {
+          if (act.find("\"action\":\"focus\"") != std::string::npos) {
+            InterlockedIncrement(&ps->focus_action_seen);
+            ps->h0_focused_id = 11;
+            if (GetFocus() == ps->h0) {
+              if (CreateCaret(ps->h0, NULL, 1, 20)) {
+                InterlockedExchange(&ps->caret_created, 1);
+                SetCaretPos(12, 54);
+              }
+            }
+            send_h0_tree(false);
+          } else if (act.find("\"action\":\"set_text\"") != std::string::npos) {
+            InterlockedIncrement(&ps->settext_action_seen);
+            ps->h0_input_val = L"hello";
+            send_h0_tree(false);
+          }
+        }
+      }
+    };
+
+    // Pump UI thread messages + drain posted a11y actions (mirroring win_app.c).
+    g_posted.clear();
+    ULONGLONG pump_start = GetTickCount64();
+    while (!ps->done && (GetTickCount64() - pump_start) < 5000ULL) {
+      drain_ui_and_actions();
+      MsgWaitForMultipleObjects(0, NULL, FALSE, 15, QS_ALLINPUT);
+    }
+    bool timed_out = !ps->done;
+    if (timed_out) {
+      PostMessageW(ps->h0, WM_CANCELMODE, 0, 0);
+      PostMessageW(ps->h0, WM_KEYDOWN, VK_ESCAPE, 0);
+      PostMessageW(ps->h0, WM_KEYUP, VK_ESCAPE, 0);
+    }
+    // Keep pumping messages while waiting for worker exit so cross-thread UIA calls can never deadlock.
+    ULONGLONG wait_start = GetTickCount64();
+    DWORD wr = WAIT_TIMEOUT;
+    while ((GetTickCount64() - wait_start) < 3000ULL) {
+      drain_ui_and_actions();
+      wr = MsgWaitForMultipleObjects(1, &th, FALSE, 15, QS_ALLINPUT);
+      if (wr == WAIT_OBJECT_0) break;
+    }
+    if (wr != WAIT_OBJECT_0) wr = WaitForSingleObject(th, 0);
+    CloseHandle(th);
+
+    bool failed = ps->failed != 0;
+    std::string fail_msg = ps->fail_msg;
+    LONG sc_km = ps->sc_keymenu;
+    LONG enter_m = ps->enter_menu;
+    LONG focus_seen = ps->focus_action_seen;
+    LONG settext_seen = ps->settext_action_seen;
+    LONG caret_ok = ps->caret_created;
+
+    DestroyCaret();
+    DestroyWindow(ps->h0);
+    DestroyWindow(ps->h1);
+    mb_a11y_forget(0);
+    mb_a11y_forget(1);
+    g_use_real_raw_provider = 0;
+    g_use_real_now_ms = 0;
+    g_probe = NULL;
+    probe_release(ps);
+    if (co_uninit) CoUninitialize();
+
+    if (timed_out || wr != WAIT_OBJECT_0) return fail("test 16b: UIA probe worker timed out");
+    if (failed) return fail(fail_msg.c_str());
+    if (focus_seen <= 0 || settext_seen <= 0)
+      return fail("test 16b: expected focus and set_text actions to reach UI thread", focus_seen * 100 + settext_seen);
+    if (sc_km > 0 || enter_m > 0) {
+      return fail("test 16b: bare Alt triggered SC_KEYMENU / modal menu loop on WS_OVERLAPPEDWINDOW",
+                  (long)(sc_km * 1000 + enter_m));
+    }
+    fprintf(stderr, "probe: done caret_created=%ld focus_seen=%ld settext_seen=%ld\n", caret_ok, focus_seen,
+            settext_seen);
+  }
+
+  printf("win_a11y_test: PASS (meter Value+RangeValue, slider SetValue, disabled SetValue, combobox ControllerFor + Root::GetFocus + single focus + embedded multi-wid UIA + stale slot-reuse invalidation + multi-DPI scale + paint-order z-index + ScrollArea clip + IsOffscreen viewport clipping + headless embed a11y export + tree/grid roles, roledescription, current, haspopup + pull-only UIA TTL + secondary window wake & real HWND UIA probe)\n");
   return 0;
 }
