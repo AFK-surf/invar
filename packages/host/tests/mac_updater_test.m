@@ -37,6 +37,8 @@ static NSString *updater_reopen_app_path;
 static dispatch_semaphore_t updater_reopen_sem;
 static BOOL updater_spawn_should_fail;
 static BOOL updater_accept_should_reject;
+static int updater_accept_status;  // what the played helper ends with as it refuses
+static int update_helper_status;   // (mac_app.m's)
 static NSMutableArray<NSDictionary *> *updater_spawn_calls;
 static dispatch_semaphore_t updater_spawn_sem;
 
@@ -78,6 +80,7 @@ static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, 
     }];
   }
   if (updater_spawn_sem) dispatch_semaphore_signal(updater_spawn_sem);
+  update_helper_status = updater_accept_should_reject ? updater_accept_status : 0;
   if (updater_spawn_should_fail || updater_accept_should_reject) {
     if (why) *why = updater_accept_should_reject ? @"simulated preflight rejection" : @"simulated spawn error";
     return NO;
@@ -929,6 +932,129 @@ int main(void) {
     update_quit_after_handoff();
     CHECK(updater_terminate_calls == 1);  // Already terminated.
 
+    // 6b. Refused for a quarantine mark that stays (the helper's status 3): the app is told that status, and the package
+    //     is kept, so that neither an open app's checks nor one opened again and again downloads or tries it for a day.
+    {
+      NSDictionary * (^said)(void) = ^NSDictionary * {
+        return [NSJSONSerialization
+            JSONObjectWithData:[mb_ns_from_string(mb_host_update_state()) dataUsingEncoding:NSUTF8StringEncoding]
+                       options:0
+                         error:NULL];
+      };
+      NSString *leftName = @"app-0.1.1209-arm64-mac.zip";
+      void (^fetch)(int32_t) = ^(int32_t now) {
+        mb_host_update_fetch(mb_string_from_ns(@"file:///nonexistent/app.zip"), mb_string_from_ns(@"00"), 1,
+                             mb_string_from_ns(leftName), now, mb_string_from_ns(@""));
+      };
+      NSString *leftStage = [stageRoot stringByAppendingPathComponent:@"stage-2147483647-209"];
+      NSString *leftApp = [leftStage stringByAppendingPathComponent:MB_MAC_UPDATER_STAGED_NAME];
+      void (^unpack)(void) = ^{
+        CHECK([fm createDirectoryAtPath:[leftApp stringByAppendingPathComponent:@"Contents"]
+            withIntermediateDirectories:YES
+                             attributes:nil
+                                  error:NULL]);
+        CHECK(([@{@"CFBundleIdentifier" : (MB_MAC_UPDATER_BUNDLE_ID()), @"CFBundleVersion" : @"1209"}
+            writeToFile:[leftApp stringByAppendingPathComponent:@"Contents/Info.plist"]
+             atomically:YES]));
+      };
+      unpack();
+      CHECK([@"{\"phase\":\"committed\",\"currentBuild\":1200,\"trialBuild\":0,\"trialPid\":0}"
+          writeToFile:journalPath
+           atomically:YES
+             encoding:NSUTF8StringEncoding
+                error:NULL]);
+      updater_accept_should_reject = YES;
+      updater_accept_status = 3;
+
+      // the person's press
+      [updater_spawn_calls removeAllObjects];
+      reset_termination();
+      update_applying_now = NO;
+      update_phase = @"ready";
+      update_file = leftName;
+      update_staged = [NSURL fileURLWithPath:leftApp];
+      update_staged_build = 1209;
+      mb_host_update_apply(mb_string_from_ns(@""));
+      for (int i = 0; i < 100 && ![update_phase isEqualToString:@"failed"]; i++)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      CHECK(updater_spawn_calls.count == 1 && updater_terminate_calls == 0);
+      CHECK([said()[@"phase"] isEqualToString:@"failed"] && [said()[@"code"] intValue] == 3);
+
+      // (opened again as a run that knows nothing yet; what it made up of the last is let go)
+      void (^open_again)(void) = ^{
+        update_phase = @"idle";
+        update_file = @"";
+        update_error = @"";
+        update_staged = nil;
+        update_staged_build = 0;
+        update_left_at = 0;
+        update_applying_now = NO;
+        [updater_spawn_calls removeAllObjects];
+        CHECK(!update_startup_check());
+      };
+      for (int run = 0; run < 3; run++) {
+        for (int i = 0; i < 48; i++) fetch(0);
+        CHECK([update_phase isEqualToString:@"failed"] && !update_working);
+        CHECK([fm fileExistsAtPath:leftApp]);
+        [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification
+                                                                    object:nil]];
+        open_again();
+        CHECK(updater_spawn_calls.count == 0);
+        CHECK([said()[@"phase"] isEqualToString:@"failed"] && [said()[@"code"] intValue] == 3);
+        CHECK([said()[@"file"] isEqualToString:leftName]);
+      }
+
+      // the person asks for it: ready at once from the package kept; put off to the next start, it is refused there
+      // too, and kept again
+      fetch(1);
+      CHECK([said()[@"phase"] isEqualToString:@"ready"] && [said()[@"code"] intValue] == 0 && !update_working);
+      [del applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification
+                                                                  object:nil]];
+      open_again();
+      CHECK(updater_spawn_calls.count == 1 && updater_terminate_calls == 0);
+      CHECK([said()[@"phase"] isEqualToString:@"failed"] && [said()[@"code"] intValue] == 3);
+      CHECK([fm fileExistsAtPath:leftApp]);
+      for (int i = 0; i < 48; i++) fetch(0);
+      CHECK([update_phase isEqualToString:@"failed"] && !update_working);
+      open_again();
+      CHECK(updater_spawn_calls.count == 0);
+
+      // a record that names no file: known by its build, and kept as well
+      update_write_pending_apply(leftApp, targetPath, 1209, @"", NSDate.date.timeIntervalSince1970 - 10);
+      open_again();
+      CHECK([said()[@"file"] isEqualToString:@""]);
+      fetch(0);
+      CHECK([update_phase isEqualToString:@"failed"] && !update_working && [said()[@"file"] isEqualToString:leftName]);
+
+      // the person asks for it, and it ends another way: that is said, and nothing of the mark at the next start
+      fetch(1);
+      CHECK([update_phase isEqualToString:@"ready"] && !update_working);
+      CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
+      updater_accept_status = 1;
+      mb_host_update_apply(mb_string_from_ns(@""));
+      for (int i = 0; i < 100 && ![update_phase isEqualToString:@"failed"]; i++)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      CHECK([said()[@"phase"] isEqualToString:@"failed"] && [said()[@"code"] intValue] == 1);
+      open_again();
+      CHECK(updater_spawn_calls.count == 0 && [said()[@"code"] intValue] != 3 && ![update_phase isEqualToString:@"failed"]);
+      updater_accept_status = 3;
+      unpack();
+
+      // a day later it is tried once more; refused for another reason, it is let go as any other build
+      update_write_pending_apply(leftApp, targetPath, 1209, leftName, NSDate.date.timeIntervalSince1970 - 90000);
+      open_again();
+      CHECK(updater_spawn_calls.count == 1 && [fm fileExistsAtPath:leftApp]);
+      updater_accept_status = 1;
+      update_write_pending_apply(leftApp, targetPath, 1209, leftName, NSDate.date.timeIntervalSince1970 - 90000);
+      open_again();
+      CHECK(updater_spawn_calls.count == 1 && ![fm fileExistsAtPath:update_pending_apply_path()]);
+      CHECK(![fm fileExistsAtPath:leftStage]);
+      updater_accept_should_reject = NO;
+      updater_accept_status = 0;
+      [updater_spawn_calls removeAllObjects];
+      reset_termination();
+    }
+
     // 7. OS minimum version check & release filename build parser.
     CHECK(update_os_satisfies(@"12.0"));
     CHECK(!update_os_satisfies(@"99.0"));
@@ -1091,6 +1217,12 @@ int main(void) {
     CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
     CHECK(![fm fileExistsAtPath:missStageDir]);
 
+    // 11b. A real helper's own status reaches the app.
+    NSString *refusedWhy = nil;
+    CHECK(!mac_default_spawn_accept(@"/bin/sh", @[ @"-c", @"exit 3" ], [tmpRoot stringByAppendingPathComponent:@"refused"],
+                                    &refusedWhy));
+    CHECK(update_helper_status == 3 && [refusedWhy containsString:@"(status 3)"]);
+
     // 12. Real subprocess `mac_default_spawn_accept` timeout MUST terminate and reap the hung child (no zombie/late swap).
     NSString *pidFile = [tmpRoot stringByAppendingPathComponent:@"hung-helper.pid"];
     NSString *neverAccept = [tmpRoot stringByAppendingPathComponent:@"never-accept"];
@@ -1099,8 +1231,8 @@ int main(void) {
                                              @[ @"-c", @"echo $$ > \"$1\"; exec /bin/sleep 60", @"sh", pidFile ],
                                              neverAccept, &timeoutWhy);
     CHECK(!accepted);
-    CHECK(timeoutWhy && [timeoutWhy containsString:@"in time"]);
-    // Deterministic reap proof: scenario 12 is the only real child process spawned in this binary, so
+    CHECK(timeoutWhy && [timeoutWhy containsString:@"in time"] && update_helper_status == 0);
+    // Deterministic reap proof: scenarios 11b and 12 are the only real child processes spawned in this binary, so
     // no live or zombie child may remain regardless of whether the helper wrote its PID before the timeout.
     errno = 0;
     CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);

@@ -17,6 +17,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <sys/xattr.h>
 #endif
 #include <sys/stat.h>
 #include <unistd.h>
@@ -192,8 +193,9 @@ static void mac_open_case(const char *root, const char *name, const char *source
 }
 
 // LaunchServices as `up_mac_open_app` meets it, played: it lists one process of the app until it was asked for that
-// process `g_ls_left` times, and answers an open with "no error, no process".
+// process `g_ls_left` times, and answers an open with "no error, no process", the first `g_ls_answers` with that process.
 static int g_ls_pid, g_ls_left, g_ls_looks, g_ls_opens, g_ls_open_while_listed, g_ls_prompts, g_ls_new_instance;
+static int g_ls_asked_for, g_ls_answers;
 static id g_ls_app;
 
 static int ls_app_pid(id self, SEL sel) {
@@ -202,7 +204,9 @@ static int ls_app_pid(id self, SEL sel) {
 }
 
 static id ls_apps_of(id self, SEL sel, id bundle_id) {
-  (void)self, (void)sel, (void)bundle_id;
+  (void)self, (void)sel;
+  g_ls_asked_for++;
+  check(CFEqual((CFStringRef)bundle_id, CFSTR("dev.invar.opencase.ended")), "played open: asked by the app's own bundle id");
   const void *all[] = {(const void *)g_ls_app};
   CFArrayRef list = CFArrayCreate(NULL, all, g_ls_left > 0 ? 1 : 0, NULL);
   return ((id(*)(id, SEL))objc_msgSend)((id)list, sel_registerName("autorelease"));
@@ -222,18 +226,19 @@ static void ls_open(id self, SEL sel, id url, id cfg, void (^done)(id, id)) {
   g_ls_open_while_listed = g_ls_left > 0;
   g_ls_prompts = ((BOOL(*)(id, SEL))objc_msgSend)(cfg, sel_registerName("promptsUserIfNeeded"));
   g_ls_new_instance = ((BOOL(*)(id, SEL))objc_msgSend)(cfg, sel_registerName("createsNewApplicationInstance"));
-  done(NULL, NULL);
+  done(g_ls_answers-- > 0 ? g_ls_app : NULL, NULL);
 }
 
-static void ls_ask(const char *app, int pid, int left) {
+static void ls_ask(const char *app, int pid, int left, int answers, int64_t timeout_ms) {
   g_ls_pid = pid;
   g_ls_left = left;
-  g_ls_looks = g_ls_opens = 0;
+  g_ls_answers = answers;
+  g_ls_looks = g_ls_opens = g_ls_asked_for = 0;
   g_ls_open_while_listed = g_ls_prompts = g_ls_new_instance = -1;
   char err[256] = "";
   int64_t end = -2;
-  check(up_mac_open_app(app, "", 0, "", NULL, 20000, &end, err, sizeof err) < 0, "played open: told as failed");
-  check(g_ls_opens == 1, "played open: asked for once");
+  check(up_mac_open_app(app, "", 0, "", NULL, timeout_ms, &end, err, sizeof err) < 0, "played open: told as failed");
+  check(g_ls_opens == 1 + answers, "played open: asked for once, and once more after another copy's answer");
 }
 
 static void mac_open_after_end_case(const char *root) {
@@ -261,20 +266,101 @@ static void mac_open_after_end_case(const char *root) {
   pid_t ended = fork();
   if (ended == 0) _exit(0);
   check(ended > 0 && up_wait_pid_gone(ended, 20000) == 1, "played open: a process that ended");
-  ls_ask(app, (int)ended, 3);
+  ls_ask(app, (int)ended, 3, 0, 20000);
   check(g_ls_open_while_listed == 0, "an app is not asked for while LaunchServices lists its process that ended");
   check(g_ls_prompts == 0, "an open that fails shows the person no dialog");
   check(g_ls_new_instance == 0, "an app is asked for as its one run");
 
-  ls_ask(app, (int)getpid(), 3);
+  ls_ask(app, (int)getpid(), 3, 0, 20000);
   check(g_ls_open_while_listed == 1 && g_ls_looks == 0, "an app that runs is asked for at once");
 
-  ls_ask(app, (int)ended, 1 << 30);
+  int64_t began = up_mono_ms();
+  ls_ask(app, (int)ended, 1 << 30, 0, 400);
+  check(g_ls_looks > 1, "a record LaunchServices keeps is looked at again");
   check(g_ls_open_while_listed == 1, "a record LaunchServices never drops does not keep the app from being asked for");
+  int64_t took = up_mono_ms() - began;
+  check(took >= 200 && took < 2000, "the wait for it is at most half of the caller's time");
+
+  ls_ask(app, (int)ended, 1 << 30, 1, 400);
+  check(g_ls_asked_for == 1 && g_ls_new_instance == 1, "a new instance is started with no second wait");
+
+  char bare[1024];
+  snprintf(bare, sizeof bare, "%s/Bare.app", root);
+  check(up_mkdir_p(bare) == 0, "played open: an app with no Info.plist");
+  ls_ask(bare, (int)ended, 3, 0, 20000);
+  check(g_ls_asked_for == 0 && g_ls_looks == 0, "an app whose bundle id cannot be read is asked for at once");
 
   method_setImplementation(of_bundle, was_bundle);
   method_setImplementation(of_pid, was_pid);
   method_setImplementation(open, was_open);
+}
+#endif
+
+#ifdef __APPLE__
+static int marked(const char *path) { return getxattr(path, "com.apple.quarantine", NULL, 0, 0, XATTR_NOFOLLOW) >= 0; }
+
+// An update's archive that some other program marked, unpacked as the host does (`ditto -x -k` marks each file it
+// makes), with a file and a folder its owner may not write.
+static void mac_strip_quarantine_case(const char *root) {
+  char dir[900], cmd[6000], path[1100];
+  snprintf(dir, sizeof dir, "%s/quarantine case", root);
+  snprintf(cmd, sizeof cmd,
+           "set -e; mkdir -p '%s/in/New.app/Contents/ro' '%s/out'; cd '%s'; echo x > in/New.app/Contents/f; "
+           "echo x > in/New.app/Contents/ro/f; ln -s f in/New.app/Contents/ro/l; chmod 444 in/New.app/Contents/ro/f; "
+           "chmod 555 in/New.app/Contents/ro; ditto -c -k --keepParent in/New.app a.zip; "
+           "xattr -w com.apple.quarantine '0081;00000000;Test;' a.zip; ditto -x -k a.zip out",
+           dir, dir, dir);
+  check(system(cmd) == 0, "quarantine: a marked archive unpacked");
+  static const char *const items[] = {"", "/Contents", "/Contents/f", "/Contents/ro", "/Contents/ro/f"};
+  static const mode_t modes[] = {0, 0, 0, 0555, 0444};
+  char app[1000];
+  snprintf(app, sizeof app, "%s/out/New.app", dir);
+  for (int i = 0; i < 5; i++) {
+    snprintf(path, sizeof path, "%s%s", app, items[i]);
+    check(marked(path), "quarantine: the archive's mark is on each file unpacked from it");
+  }
+  check(up_strip_quarantine(app) == 0, "quarantine: taken off, files their owner may not write too");
+  for (int i = 0; i < 5; i++) {
+    snprintf(path, sizeof path, "%s%s", app, items[i]);
+    check(!marked(path), "quarantine: no file keeps the mark");
+    struct stat st;
+    check(modes[i] == 0 || (lstat(path, &st) == 0 && (st.st_mode & 07777) == modes[i]), "quarantine: a file's mode is put back");
+  }
+
+  // a file locked in the Finder keeps its mark: said, and the others are cleared all the same
+  snprintf(cmd, sizeof cmd, "cd '%s' && rm -rf out/New.app 2>/dev/null; chmod -R u+w out && rm -rf out && mkdir out && "
+           "ditto -x -k a.zip out && chflags uchg out/New.app/Contents/f", dir);
+  check(system(cmd) == 0, "quarantine: unpacked again, one file locked");
+  check(up_strip_quarantine(app) == -EPERM, "quarantine: a mark that stays is told");
+  snprintf(path, sizeof path, "%s/Contents/f", app);
+  check(marked(path), "quarantine: the locked file is the one that keeps it");
+  snprintf(path, sizeof path, "%s/Contents/ro/f", app);
+  check(!marked(path), "quarantine: the others are cleared all the same");
+  snprintf(cmd, sizeof cmd, "cd '%s' && chflags nouchg out/New.app/Contents/f && chmod 0 out/New.app/Contents/ro", dir);
+  check(system(cmd) == 0, "quarantine: unlocked, a folder nobody may look into");
+  check(up_strip_quarantine(app) == -EACCES, "quarantine: a file that cannot be looked at is not taken for a clean one");
+  // a file its owner may write but not read, marked or not: told right, and its mode put back
+  snprintf(cmd, sizeof cmd, "cd '%s/out/New.app/Contents' && chmod 755 ro && xattr -w com.apple.quarantine '0081;00000000;Test;' f "
+           "&& chmod 200 f ro/f && ! xattr ro/f 2>/dev/null", dir);
+  check(system(cmd) == 0, "quarantine: files that may be written and not read, one marked");
+  check(up_strip_quarantine(app) == 0, "quarantine: taken off a file that cannot be read, a clean one not refused");
+  static const char *const unread[] = {"f", "ro/f"};
+  for (int i = 0; i < 2; i++) {
+    struct stat st;
+    snprintf(path, sizeof path, "%s/Contents/%s", app, unread[i]);
+    check(lstat(path, &st) == 0 && (st.st_mode & 07777) == 0200, "quarantine: its mode is put back too");
+    check(chmod(path, 0600) == 0 && !marked(path), "quarantine: and it has no mark");
+  }
+  // one that can be neither read nor opened for it (locked): why is what the file says, never that there is no mark
+  snprintf(cmd, sizeof cmd, "chmod 200 '%s/Contents/f' && chflags uchg '%s/Contents/f'", app, app);
+  check(system(cmd) == 0, "quarantine: a file that can be neither looked at nor opened for it");
+  int32_t shut = up_strip_quarantine(app);
+  check(shut == -EPERM || shut == -EACCES, "quarantine: it is not taken for a clean one, nor said to have no mark");
+  snprintf(cmd, sizeof cmd, "chflags nouchg '%s/Contents/f'", app);
+  check(system(cmd) == 0, "quarantine: unlocked again");
+  snprintf(cmd, sizeof cmd, "chmod -R u+rwx '%s'", dir);
+  check(system(cmd) == 0, "quarantine: left so that it can be removed");
+  check(up_strip_quarantine(app) == 0 && up_strip_quarantine(app) == 0, "quarantine: none left, none to take off");
 }
 #endif
 
@@ -1035,6 +1121,7 @@ int main(int argc, char **argv) {
   check(up_mac_verify_bundle(appNew, appOld, 101, 100, 0, err, sizeof err) == 0,
         "valid staged bundle passes verification");
   check(up_strip_quarantine(appNew) == 0, "strip_quarantine succeeds");
+  mac_strip_quarantine_case(root);
 
   // Real Security.framework codesign tests (require_signed=1) — never silently skipped!
   char sign_cmd[1600];
