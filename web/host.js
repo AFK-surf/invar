@@ -9,6 +9,28 @@
   const SERIF = '"Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", SimSun, serif';
   const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, "JetBrains Mono", monospace, "PingFang SC", "Noto Sans CJK SC"';
   const ATLAS = 4096;
+  const ATLAS_SIDE_MIN = 256;
+  function atlasFloorPow2(v) {
+    if (v <= 0) return 0;
+    let p = 1;
+    while (p <= v / 2) p <<= 1;
+    return p;
+  }
+  function atlasSideInitial(desired, max2d) {
+    if (desired <= 0) return 0;
+    if (max2d <= 0 || max2d >= desired) return desired;
+    const p = atlasFloorPow2(max2d);
+    return p >= ATLAS_SIDE_MIN ? p : ATLAS_SIDE_MIN;
+  }
+  function atlasSideFallback(failedSide, max3d) {
+    if (failedSide <= ATLAS_SIDE_MIN) return 0;
+    let next = Math.floor(failedSide / 2);
+    if (max3d > 0 && max3d < failedSide) {
+      const p3d = atlasFloorPow2(max3d);
+      if (p3d > 0 && p3d < next) next = p3d;
+    }
+    return next >= ATLAS_SIDE_MIN ? next : 0;
+  }
   const hostScriptSrc = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) ? String(document.currentScript.src) : '';
   const params = new URLSearchParams(location.search);
   const H = {};
@@ -66,6 +88,7 @@
   let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, urBlur, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, quadBuf, instTex, instTexRows = 0, blCompTex, glBound = null, atlasTex, standTex, ta, pw;
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
+  let atlasSide = ATLAS, atlasSizeRead = false;
   let extParallel = null, pvs = null, progsAll = false;
   let pendingFlat = null, pendingRect = null, pendingPostProgs = new Array(POST_MODES + 1).fill(null), pendingAd = null, pendingAdPeak = null;
   // (the programs linking in the background, pendingProgs/pendingPostProgs, adopted as a frame first asks for one;
@@ -635,6 +658,7 @@
     bootStageCb = null;
     if (typeof cancelWgpuPreprobe === 'function') cancelWgpuPreprobe();
     stopPrewarmAndPending();
+    if (atlasAgainTimer) { clearTimeout(atlasAgainTimer); atlasAgainTimer = 0; }
     // Teardown contract: H.stop() must NEVER re-enter WASM/JS outside callbacks
     // (clearLayerReadReqs(false)), unlike live-instance recovery in fallbackToWebGL2 /
     // contextLost which notifies waiters with -1 via clearLayerReadReqs(true).
@@ -2620,9 +2644,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       bool local_glyph = u_blur_layer && axis_aligned && (kind == 1 || kind == 3);
       vec2 tex = exact ? floor((local_glyph ? screen_px : p * u_scale) - r0i) + 0.5
           : (local_glyph ? local_px / size_px : (p - v_rect.xy) / v_rect.zw) * v_c2.zw;
-      float layer = max(floor(v_c2.y / ${ATLAS}.0), 0.0);
-      vec2 at = vec2(v_c2.x, v_c2.y - layer * ${ATLAS}.0);
-      vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5) / ${ATLAS}.0;
+      vec2 atlas_sz = vec2(textureSize(u_atlas, 0).xy);
+      float layer = max(floor(v_c2.y / atlas_sz.y), 0.0);
+      vec2 at = vec2(v_c2.x, v_c2.y - layer * atlas_sz.y);
+      vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5) / atlas_sz;
       vec4 t = texture(u_atlas, vec3(uv, layer));
       // Only true kind-1 glyphs support horizontal text gradients; kind-11 icons sharing ONE_KIND=1 may carry a
       // non-zero offset in v_p.w and must not be mistaken for gradient text.
@@ -6195,18 +6220,19 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // (atlasAgain): no put may come, and a popup opened with none would show none of the glyphs the page already has.
   let atlasAgainTimer = 0;
   function atlasWatch() {
-    if (atlasAgainTimer || typeof setTimeout !== 'function') return;
+    if (stopped || atlasAgainTimer || typeof setTimeout !== 'function') return;
     atlasAgainTimer = setTimeout(() => {
       atlasAgainTimer = 0;
+      if (stopped) return;
       atlasAgain();
     }, ATLAS_AGAIN_MS);
   }
-  function atlasMake(g, pages) {
+  function atlasMake(g, pages, side = atlasSide, watch = true) {
     glDrainError(g);  // (another's error before it not taken for its own)
     const t = g.createTexture();
     if (!t) return null;
     g.bindTexture(g.TEXTURE_2D_ARRAY, t);
-    g.texStorage3D(g.TEXTURE_2D_ARRAY, 1, g.RGBA8, ATLAS, ATLAS, Math.max(1, pages));
+    g.texStorage3D(g.TEXTURE_2D_ARRAY, 1, g.RGBA8, side, side, Math.max(1, pages));
     let bad = g.isContextLost() === true;
     for (let i = 0; i < 8 && !bad; i++) {
       const e = g.getError();
@@ -6216,7 +6242,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (bad) {
       g.deleteTexture(t);
       glDrainError(g);
-      atlasWatch();
+      if (watch) atlasWatch();
       return null;
     }
     g.texParameteri(g.TEXTURE_2D_ARRAY, g.TEXTURE_MIN_FILTER, g.LINEAR);
@@ -6224,6 +6250,26 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     g.texParameteri(g.TEXTURE_2D_ARRAY, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
     g.texParameteri(g.TEXTURE_2D_ARRAY, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
     return t;
+  }
+
+  function atlasMakeInit(g, pages, rawMax2d, rawMax3d) {
+    const desired = atlasSizeRead ? atlasSide : ATLAS;
+    const initial = atlasSideInitial(desired, rawMax2d);
+    let side = initial;
+    while (side > 0) {
+      const t = atlasMake(g, pages, side, false);
+      if (t) {
+        if (side !== atlasSide) {
+          atlasSide = side;
+          H.log('invar webgl2 atlas side=' + side + ' (desired=' + desired + ' initial=' + initial + ' max2d=' + rawMax2d + ' max3d=' + rawMax3d + ')');
+        }
+        return t;
+      }
+      if (g.isContextLost() === true) break;
+      side = atlasSideFallback(side, rawMax3d);
+    }
+    atlasWatch();
+    return null;
   }
 
   function setupGL() {
@@ -6238,6 +6284,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     prewarmPlan = { items: PREWARM_PLAN, cursor: 0, checked: false, wheelUntil: 0 };
     // (as many layers as the context's arrays take, asked once before any shader compile queues behind it)
     atlasLayersMost = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) | 0 || 256;
+    const rawMax2d = gl.getParameter(gl.MAX_TEXTURE_SIZE) | 0;
+    const rawMax3d = gl.MAX_3D_TEXTURE_SIZE ? (gl.getParameter(gl.MAX_3D_TEXTURE_SIZE) | 0) : 0;
+    maxTex2d = rawMax2d || 2048;
     // (what draws it likewise: asked after the first draws, it waits for the GPU process to make all their pipelines.
     // A context given back may be another GPU's)
     glNames.delete(gl);
@@ -6245,6 +6294,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const name = askRendererName();
       if (name) glNames.set(gl, name);
     } catch (e) { /* asked as it is wanted, webglRenderInfo */ }
+    gl.activeTexture(gl.TEXTURE0);
+    atlasTex = (winActive === 0 && atlasPagesN === 1)
+      ? atlasMakeInit(gl, atlasPagesN, rawMax2d, rawMax3d)
+      : atlasMake(gl, atlasPagesN, atlasSide);
     cv = null;
     cv2 = null;
     cvOk = false;
@@ -6277,7 +6330,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     progNow = null;
     glassLost();
     glBound = null;
-    maxTex2d = gl.getParameter(gl.MAX_TEXTURE_SIZE) | 0 || 2048;
     vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
     // the quad's six vertices, the two triangles each instance is drawn as: corner x, y and the vertex's number
@@ -6294,8 +6346,6 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     instTex = null;
     instTexRows = 0;
     blCompTex = instTexMake(16, 1);
-    gl.activeTexture(gl.TEXTURE0);
-    atlasTex = atlasMake(gl, atlasPagesN);
     // (what stands in a sampler2D unit nothing is bound to: an instance with no picture, 1 texel, clear as WebGL
     // makes a texture's storage)
     standTex = gl.createTexture();
@@ -19581,7 +19631,11 @@ void main() {
     return generation;
   };
   // (one atlas: colour glyphs in it with the others)
-  H.atlasSize = (colour) => colour ? 0 : ATLAS;
+  H.atlasSize = (colour) => {
+    if (colour) return 0;
+    atlasSizeRead = true;
+    return atlasSide;
+  };
 
   // A glyph key's horizontal quarter-pixel phase (bits 26..27: ui's text.pion glyph_col_sub), in pixels: how far right of
   // the whole pixel column its quad is put on a glyph at it is drawn (win_text.cpp's sub_dx, the same).
@@ -20242,7 +20296,7 @@ void main() {
   const atlasWrite = (g, tex, x, y, w, h, src, premul) => {
     if (!tex || g.isContextLost() === true) return false;
     if (layerJobs.size) atlasLeaves(x, y, w, h);
-    const page = Math.floor(y / ATLAS);
+    const page = Math.floor(y / atlasSide);
     g.bindTexture(g.TEXTURE_2D_ARRAY, tex);
     // Monochrome text glyphs are rasterized in pure black (#000) and sampled only by alpha, so premultiply is a no-op.
     // Only color glyphs (emoji) need UNPACK_PREMULTIPLY_ALPHA_WEBGL enabled during upload.
@@ -20256,7 +20310,7 @@ void main() {
     if (premul) g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     let ok = true;
     try {
-      g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * ATLAS, page, w, h, 1, g.RGBA, g.UNSIGNED_BYTE, src);
+      g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, x, y - page * atlasSide, page, w, h, 1, g.RGBA, g.UNSIGNED_BYTE, src);
     } catch (e) {
       ok = false;
     } finally {
@@ -20306,30 +20360,58 @@ void main() {
     H.requestFrame();
   };
   const atlasAgain = () => {
-    if (!atlasMissing()) return;
+    if (stopped || !atlasMissing()) return;
     const now = performance.now();
     if (now - atlasTriedAt < ATLAS_AGAIN_MS) {
       atlasWatch();
       return;
     }
     atlasTriedAt = now;
-    let made = false;
-    for (const [g, s] of atlasContexts()) {
-      if (!g || g.isContextLost() || (s ? s.atlasTex : atlasTex)) continue;
-      const t = atlasMake(g, atlasPagesN);
-      if (!t) continue;
-      if (s) s.atlasTex = t;
-      else atlasTex = t;
-      made = true;
-    }
-    if (made) atlasRemade();
+    const run = () => {
+      let made = false;
+      let sideChanged = false;
+      for (const [g, s] of atlasContexts()) {
+        if (!g || g.isContextLost()) continue;
+        if (!s) {
+          if (atlasTex) continue;
+          const prevSide = atlasSide;
+          const rawMax2d = g.getParameter(g.MAX_TEXTURE_SIZE) | 0;
+          const rawMax3d = g.MAX_3D_TEXTURE_SIZE ? (g.getParameter(g.MAX_3D_TEXTURE_SIZE) | 0) : 0;
+          const t = atlasMakeInit(g, atlasPagesN, rawMax2d, rawMax3d);
+          if (!t) break;
+          atlasTex = t;
+          made = true;
+          if (atlasSide !== prevSide) {
+            sideChanged = true;
+            atlasUsed = Array.from({ length: atlasPagesN }, () => [0, 0]);
+          }
+          continue;
+        }
+        if (sideChanged && s.atlasTex) {
+          g.deleteTexture(s.atlasTex);
+          s.atlasTex = null;
+          s.cvOk = false;
+          s.blPyCache = null;
+        }
+        if (s.atlasTex) continue;
+        const t = atlasMake(g, atlasPagesN, atlasSide);
+        if (!t) continue;
+        s.atlasTex = t;
+        s.cvOk = false;
+        s.blPyCache = null;
+        made = true;
+      }
+      if (made) atlasRemade();
+    };
+    if (winActive === 0) run();
+    else inWin(0, run);
   };
   // (false where it is not in every window's texture: refused, putRefused)
   H.glyphPut = (key, x, y) => {
     if (!held || held.key !== key) return false;
     atlasAgain();
-    const page = Math.floor(y / ATLAS);
-    if (page < 0 || page >= atlasPagesN || x + held.pw > ATLAS || y - page * ATLAS + held.ph > ATLAS) {
+    const page = Math.floor(y / atlasSide);
+    if (page < 0 || page >= atlasPagesN || x + held.pw > atlasSide || y - page * atlasSide + held.ph > atlasSide) {
       held = null;
       return false;
     }
@@ -20339,8 +20421,8 @@ void main() {
       held = null;
       if (!ok) { putRefused(); return false; }
       const used = atlasUsed[page];
-      used[0] = Math.min(ATLAS, Math.max(used[0], x + pw));
-      used[1] = Math.min(ATLAS, Math.max(used[1], y - page * ATLAS + ph));
+      used[0] = Math.min(atlasSide, Math.max(used[0], x + pw));
+      used[1] = Math.min(atlasSide, Math.max(used[1], y - page * atlasSide + ph));
       return true;
     }
     // (every window put in, one refused or not: the rest hold it as the main one does, and all are put again)
@@ -20361,8 +20443,8 @@ void main() {
       return false;
     }
     const used = atlasUsed[page];
-    used[0] = Math.min(ATLAS, Math.max(used[0], x + pw));
-    used[1] = Math.min(ATLAS, Math.max(used[1], y - page * ATLAS + ph));
+    used[0] = Math.min(atlasSide, Math.max(used[0], x + pw));
+    used[1] = Math.min(atlasSide, Math.max(used[1], y - page * atlasSide + ph));
     return true;
   };
 
@@ -20400,14 +20482,15 @@ void main() {
   let atlasPutU8 = null;
   let atlasPutU32 = null;
   H.atlasPut = (x, y, w, h, px) => {
-    const page = Math.floor(y / ATLAS);
-    if (w <= 0 || h <= 0 || x < 0 || page < 0 || page >= atlasPagesN || x + w > ATLAS || y - page * ATLAS + h > ATLAS) {
+    if (activeBackendKind !== 'webgpu') atlasAgain();
+    const page = Math.floor(y / atlasSide);
+    if (w <= 0 || h <= 0 || x < 0 || page < 0 || page >= atlasPagesN || x + w > atlasSide || y - page * atlasSide + h > atlasSide) {
       return false;
     }
     const n = w * h;
     if (px.length < n) return false;
     if (!atlasPutU32 || n > atlasPutU32.length) {
-      const maxCap = ATLAS * ATLAS;
+      const maxCap = atlasSide * atlasSide;
       let cap = atlasPutU32 ? atlasPutU32.length : 1024;
       while (cap < n) cap *= 2;
       if (cap > maxCap) cap = maxCap;
@@ -20422,11 +20505,10 @@ void main() {
     if (activeBackendKind === 'webgpu') {
       if (!isWgpuActive() || !wgpuAtlasPut(x, y, w, h, rgba)) return false;
       const used = atlasUsed[page];
-      used[0] = Math.min(ATLAS, Math.max(used[0], x + w));
-      used[1] = Math.min(ATLAS, Math.max(used[1], y - page * ATLAS + h));
+      used[0] = Math.min(atlasSide, Math.max(used[0], x + w));
+      used[1] = Math.min(atlasSide, Math.max(used[1], y - page * atlasSide + h));
       return true;
     }
-    atlasAgain();
     let ok = atlasWrite(gl, atlasTex, x, y, w, h, rgba, false);
     if (winsOpen) {
       for (let i = 0; i < MB_WINS; i++) {
@@ -20436,8 +20518,8 @@ void main() {
     }
     if (!ok) return false;
     const used = atlasUsed[page];
-    used[0] = Math.min(ATLAS, Math.max(used[0], x + w));
-    used[1] = Math.min(ATLAS, Math.max(used[1], y - page * ATLAS + h));
+    used[0] = Math.min(atlasSide, Math.max(used[0], x + w));
+    used[1] = Math.min(atlasSide, Math.max(used[1], y - page * atlasSide + h));
     return true;
   };
 
@@ -20457,7 +20539,7 @@ void main() {
   };
   H.atlasPagesMost = (colour) => {
     if (colour) return 1;
-    const fit = Math.floor(128 * 1024 * 1024 / (ATLAS * ATLAS * 4));
+    const fit = Math.floor(128 * 1024 * 1024 / (atlasSide * atlasSide * 4));
     return Math.min(Math.max(2, Math.min(32, fit)), atlasLayersMost);
   };
   H.atlasPagesNow = (colour) => colour ? 1 : atlasPagesN;
@@ -20465,6 +20547,7 @@ void main() {
     if (colour) return n === 1;
     if (n === atlasPagesN) return true;
     if (n < 1 || n > H.atlasPagesMost(false)) return false;
+    if (activeBackendKind === 'pending') return false;
     if (activeBackendKind === 'webgpu') {
       if (!isWgpuActive() || !wgpuAtlasResizePages(n)) return false;
       atlasPagesN = n;
@@ -20472,7 +20555,7 @@ void main() {
       while (atlasUsed.length < n) atlasUsed.push([0, 0]);
       return true;
     }
-    if (n < atlasPagesN && layerJobs.size) atlasLeaves(0, n * ATLAS, ATLAS, (atlasPagesN - n) * ATLAS);
+    if (n < atlasPagesN && layerJobs.size) atlasLeaves(0, n * atlasSide, atlasSide, (atlasPagesN - n) * atlasSide);
     const keep = Math.min(n, atlasPagesN);
     const made = [];
     let ok = true;
@@ -20491,7 +20574,7 @@ void main() {
         g.bindTexture(g.TEXTURE_2D_ARRAY, t);
         for (let i = 0; i < keep; i++) {
           g.framebufferTextureLayer(g.READ_FRAMEBUFFER, g.COLOR_ATTACHMENT0, old, 0, i);
-          g.copyTexSubImage3D(g.TEXTURE_2D_ARRAY, 0, 0, 0, i, 0, 0, ATLAS, ATLAS);
+          g.copyTexSubImage3D(g.TEXTURE_2D_ARRAY, 0, 0, 0, i, 0, 0, atlasSide, atlasSide);
         }
         g.bindFramebuffer(g.READ_FRAMEBUFFER, was);
         g.deleteFramebuffer(fb);
@@ -22166,17 +22249,17 @@ void main() {
     // (the page's atlas made anew, one page, as every window's: what was in them is drawn again, textChanged)
     atlasPagesN = 1;
     atlasUsed = [[0, 0]];
+    setupGL();
     if (winsOpen) {
       for (let i = 0; i < MB_WINS; i++) {
         const s = wins[i];
         if (i === winActive || !s || s.closed || !s.gl || s.gl.isContextLost()) continue;
         if (s.atlasTex) s.gl.deleteTexture(s.atlasTex);
-        s.atlasTex = atlasMake(s.gl, 1);
+        s.atlasTex = atlasMake(s.gl, 1, atlasSide);
         s.cvOk = false;
         s.blPyCache = null;
       }
     }
-    setupGL();
     glassLost();
     glGpu3dResetStateOnly();
     layersForget();
@@ -22896,8 +22979,9 @@ void main() {
   // ---- WebGPU lazy companion loader, unified preprobe & bridge ----
   const WGPU_TEX_COPY_SRC = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
   const WGPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+  const WGPU_TEX_BINDING = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
   const WGPU_TEX_RENDER = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
-  const WGPU_MODULE_ABI = 3;
+  const WGPU_MODULE_ABI = 4;
   function destroyWgpuTex(tex) {
     if (!tex) return;
     if (wgpuState && wgpuState.cancelPendingMipmap) wgpuState.cancelPendingMipmap(tex);
@@ -23369,6 +23453,10 @@ void main() {
       AD_MAX,
       AD_PEAK_W,
       ATLAS,
+      get atlasSide() { return atlasSide; },
+      atlasSideInitial,
+      atlasSideFallback,
+      setAtlasSide(v) { atlasSide = v; },
       BLUR_LAYERS,
       FRAME_SNAP_ID_MAX,
       FRAME_SNAP_ID_MIN,
@@ -23740,6 +23828,7 @@ void main() {
       atlasPagesN = 1;
       atlasUsed = [[0, 0]];
     }
+    if (!atlasSizeRead) atlasSide = ATLAS;
 
     try {
       setupGL();
@@ -24050,11 +24139,121 @@ void main() {
       }
 
       const gen = myGen;
+      const atlasPages = Math.max(1, atlasPagesN);
+      const devLim = device.limits || {};
+      const desiredAtlasSide = atlasSizeRead ? atlasSide : ATLAS;
+      const initialAtlasSide = atlasSideInitial(desiredAtlasSide, devLim.maxTextureDimension2D | 0);
+      const max3d = devLim.maxTextureDimension3D | 0;
+      const rawAtlasScopeTo = Number(H.env('INVAR_WEBGPU_TIMEOUT_MS'));
+      const atlasScopeTimeoutMs = Number.isFinite(rawAtlasScopeTo) && rawAtlasScopeTo > 0 ? rawAtlasScopeTo : 3000;
+      let chosenAtlasTex = null;
+      let chosenAtlasSide = 0;
+      let atlasScopeAbort = null;
+      let probeSide = initialAtlasSide;
+      while (probeSide > 0) {
+        let tex = null;
+        let sideFailed = false;
+        let sideScopesPushed = false;
+        try {
+          if (hasScopes) {
+            device.pushErrorScope('validation');
+            device.pushErrorScope('out-of-memory');
+            device.pushErrorScope('internal');
+            sideScopesPushed = true;
+          }
+          tex = device.createTexture({
+            size: [probeSide, probeSide, atlasPages],
+            format: 'rgba8unorm',
+            usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_COPY_SRC,
+          });
+          if (sideScopesPushed) {
+            sideScopesPushed = false;
+            let myCancel = null;
+            const cancelRace = new Promise((resolve) => { myCancel = resolve; activeInitCancel = resolve; });
+            let scopeTimer = 0;
+            const timeoutRace = new Promise((resolve) => {
+              scopeTimer = setTimeout(() => { scopeTimer = 0; resolve({ timedOut: true }); }, atlasScopeTimeoutMs);
+            });
+            const scopeAll = Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);
+            scopeAll.catch(() => {});
+            let res;
+            try {
+              res = await Promise.race([
+                scopeAll.then((errs) => ({ errs }), () => ({ scopeRejected: true })),
+                lostRace,
+                cancelRace,
+                timeoutRace,
+              ]);
+            } finally {
+              if (scopeTimer) { clearTimeout(scopeTimer); scopeTimer = 0; }
+              if (activeInitCancel === myCancel) activeInitCancel = null;
+            }
+            if (res && res.cancelled) {
+              destroyWgpuTex(tex); tex = null;
+              break;
+            } else if (res && res.timedOut) {
+              destroyWgpuTex(tex); tex = null;
+              atlasScopeAbort = 'wgpu-init-scope-timeout';
+              break;
+            } else if (res && res.lost) {
+              destroyWgpuTex(tex); tex = null;
+              atlasScopeAbort = 'wgpu-lost-before-frame:' + ((res.info && res.info.reason) || 'unknown');
+              break;
+            } else if (res && res.scopeRejected) {
+              destroyWgpuTex(tex); tex = null;
+              atlasScopeAbort = 'wgpu-scope-rejected';
+              break;
+            } else if (res && res.errs && res.errs.find(Boolean)) {
+              sideFailed = true;
+            }
+          }
+        } catch {
+          if (sideScopesPushed) {
+            sideScopesPushed = false;
+            Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]).catch(() => {});
+          }
+          sideFailed = true;
+        }
+        if (stopped || fallbackLocked || deviceGen !== myGen) {
+          destroyWgpuTex(tex); tex = null;
+          break;
+        }
+        if (!sideFailed && tex) {
+          chosenAtlasTex = tex;
+          chosenAtlasSide = probeSide;
+          break;
+        }
+        destroyWgpuTex(tex);
+        tex = null;
+        probeSide = atlasSideFallback(probeSide, max3d);
+      }
+      if (stopped) {
+        destroyWgpuTex(chosenAtlasTex);
+        destroyDeviceOnce(device);
+        return { backend: 'none', fallbackReason: 'stopped' };
+      }
+      if (fallbackLocked || deviceGen !== myGen) {
+        destroyWgpuTex(chosenAtlasTex);
+        destroyDeviceOnce(device);
+        return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+      }
+      if (atlasScopeAbort || !chosenAtlasTex) {
+        destroyWgpuTex(chosenAtlasTex);
+        destroyDeviceOnce(device);
+        const ok = fallbackToWebGL2(atlasScopeAbort || 'wgpu-setup-error', true);
+        if (!ok) throw new Error('Neither WebGPU nor WebGL2 is available.');
+        return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
+      }
+      if (chosenAtlasSide !== initialAtlasSide) {
+        H.log('invar webgpu atlas fallback side=' + chosenAtlasSide + ' (initial=' + initialAtlasSide + ' max3d=' + max3d + ')');
+      }
+
       let backend = null;
       try {
-        atlasLayersMost = Math.min(256, (device.limits && device.limits.maxTextureArrayLayers) | 0 || 256);
-        backend = wgpuMod.createWebGPUBackend(probe);
+        atlasLayersMost = Math.min(256, (devLim.maxTextureArrayLayers) | 0 || 256);
+        backend = wgpuMod.createWebGPUBackend({ ...probe, atlasTex: chosenAtlasTex, atlasSide: chosenAtlasSide, atlasPages });
       } catch (e) {
+        destroyWgpuTex(chosenAtlasTex);
         destroyDeviceOnce(device);
         const ok = fallbackToWebGL2('wgpu-setup-error', true);
         if (!ok) throw new Error('Neither WebGPU nor WebGL2 is available.');
@@ -24919,6 +25118,11 @@ void main() {
     canvas.style.width = w + 'px';
     canvas.style.height = h + 'px';
     fallbackLocked = true;
+    atlasPagesN = 1;
+    atlasUsed = [[0, 0]];
+    atlasSide = ATLAS;
+    atlasSizeRead = false;
+    atlasTriedAt = -Infinity;
     renderBackend = webglBackend;
     try {
       setupGL();

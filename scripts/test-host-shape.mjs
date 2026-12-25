@@ -720,6 +720,8 @@ async function atlasHost({ popup = false, onFrame = () => {}, storageOom = 0, po
   const clock = { t: 0 };
   // (the page's timers held for the test to run: fireTimers)
   const timers = [];
+  const timerIds = [];
+  let nextTimerId = 1;
   const ctx2d = {
     font: '', fillStyle: '', textBaseline: '',
     measureText: () => ({ width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 }),
@@ -747,7 +749,8 @@ async function atlasHost({ popup = false, onFrame = () => {}, storageOom = 0, po
   const win = {
     ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
     Intl, queueMicrotask, devicePixelRatio: 1, performance: { now: () => clock.t },
-    setTimeout: (f) => { timers.push(f); return timers.length; }, clearTimeout() {},
+    setTimeout: (f) => { const id = nextTimerId++; timerIds.push(id); timers.push(f); return id; },
+    clearTimeout: (id) => { const i = timerIds.indexOf(id); if (i >= 0) { timerIds.splice(i, 1); timers.splice(i, 1); } },
     requestAnimationFrame(fn) { rafs.push(fn); return rafs.length; },
     cancelAnimationFrame() {},
     getComputedStyle: () => ({ backgroundColor: '#fff' }),
@@ -945,7 +948,8 @@ async function atlasOomRecovers(host, gl, label) {
 }
 
 test('the page\'s atlas GL ran out of memory for as its context was first made: puts refused, made again later (#990)', async () => {
-  const host = await atlasHost({ storageOom: 2 });
+  // 5 initial fallback sides (4096..256) + 5 descending retry sides in atlasAgain before recovery
+  const host = await atlasHost({ storageOom: 10 });
   await atlasOomRecovers(host, host.mainGl, 'first made');
 });
 
@@ -957,7 +961,8 @@ test('a popup\'s atlas GL ran out of memory for as it opened: puts refused for e
 test('the page\'s atlas GL ran out of memory for as its lost context was given back: puts refused, made again later (#990)', async () => {
   const host = await atlasHost();
   assert.notEqual(host.put('A', 0, 0), false);
-  host.mainGl.st.storageOomNext = 2;
+  // 5 initial fallback sides (4096..256) + 5 descending retry sides in atlasAgain before recovery
+  host.mainGl.st.storageOomNext = 10;
   host.restore();
   host.frame();  // (the frame asked for as it is given back)
   await atlasOomRecovers(host, host.mainGl, 'given back');
@@ -1223,5 +1228,246 @@ test('glyph ink bridge returns baseline-relative boxes and rejects incomplete ou
     assert.equal(bridge.invar_hostapi_call_native_glyph_ink_bbox(), -1);
   } finally {
     globalThis.__mbhost = saved;
+  }
+});
+
+async function atlasFallbackHost({ max2d = 0, max3d = 0, maxLayers = 256, failSides = {}, onFrame = null } = {}) {
+  let curMax2d = max2d;
+  let curMax3d = max3d;
+  let curFailSides = { ...failSides };
+  let curNow = 1000;
+  const texStorageCalls = [];
+  const shaderSources = [];
+  const uploads = [];
+  const copies = [];
+  const errors = [];
+  const timers = [];
+  const timerIds = [];
+  let nextTimerId = 1;
+  const rafs = [];
+  const canvasHeard = new Map();
+  let lost = false;
+  let nextId = 1;
+  const GL_MAX_TEXTURE_SIZE = 0x0d33;
+  const GL_MAX_3D_TEXTURE_SIZE = 0x8073;
+  const GL_MAX_ARRAY_TEXTURE_LAYERS = 0x88ff;
+  const gl = new Proxy({}, { get(_, name) {
+    if (name === 'NO_ERROR') return 0;
+    if (name === 'INVALID_OPERATION') return GL_INVALID_OPERATION;
+    if (name === 'OUT_OF_MEMORY') return GL_OUT_OF_MEMORY;
+    if (name === 'MAX_TEXTURE_SIZE') return GL_MAX_TEXTURE_SIZE;
+    if (name === 'MAX_3D_TEXTURE_SIZE') return GL_MAX_3D_TEXTURE_SIZE;
+    if (name === 'MAX_ARRAY_TEXTURE_LAYERS') return GL_MAX_ARRAY_TEXTURE_LAYERS;
+    if (name === 'TEXTURE_2D_ARRAY') return 0x8c1a;
+    if (name === 'getParameter') return (p) => {
+      if (p === GL_MAX_TEXTURE_SIZE) return curMax2d || null;
+      if (p === GL_MAX_3D_TEXTURE_SIZE) return curMax3d || null;
+      if (p === GL_MAX_ARRAY_TEXTURE_LAYERS) return maxLayers;
+      return null;
+    };
+    if (name === 'getError') return () => errors.length ? errors.shift() : 0;
+    if (name === 'isContextLost') return () => lost;
+    if (name === 'createTexture') return () => ({ id: nextId++ });
+    if (name === 'createBuffer' || name === 'createFramebuffer' || name === 'createVertexArray' ||
+        name === 'createShader' || name === 'createProgram') return () => ({ id: nextId++ });
+    if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
+    if (name === 'checkFramebufferStatus') return () => 1;
+    if (name === 'getShaderInfoLog' || name === 'getProgramInfoLog') return () => '';
+    if (name === 'getUniformLocation') return () => ({});
+    if (name === 'getAttribLocation') return () => 0;
+    if (name === 'getUniformBlockIndex') return () => 0;
+    if (name === 'getExtension') return () => null;
+    if (name === 'shaderSource') return (_sh, src) => { shaderSources.push(String(src)); };
+    if (name === 'texStorage3D') return (_t, _l, _fmt, w, h, d) => {
+      texStorageCalls.push([w, h, d]);
+      if (curFailSides[w]) errors.push(curFailSides[w]);
+    };
+    if (name === 'texSubImage3D') return (_t, _l, x, y, z, w, h) => { uploads.push([x, y, z, w, h]); };
+    if (name === 'copyTexSubImage3D') return (_t, _l, x, y, z, sx, sy, w, h) => { copies.push([x, y, z, sx, sy, w, h]); };
+    if (typeof name === 'string' && /^[A-Z0-9_]+$/.test(name)) return 1;
+    return () => {};
+  } });
+  const element = () => ({
+    style: {}, attributes: [],
+    addEventListener() {}, removeEventListener() {}, setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {},
+    getBoundingClientRect: () => ({ width: 256, height: 256, left: 0, top: 0 }),
+  });
+  const ctx2d = {
+    font: '', fillStyle: '', textBaseline: '',
+    measureText: () => ({ width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 }),
+    clearRect() {}, fillText() {},
+    getImageData: (_x, _y, w, h) => { const data = new Uint8ClampedArray(w * h * 4); data[3] = 255; return { data, width: w, height: h }; },
+  };
+  const canvas = { ...element(), width: 256, height: 256, getContext: () => gl,
+    addEventListener(name, f) { canvasHeard.set(name, [...(canvasHeard.get(name) || []), f]); } };
+  const document = {
+    ...element(), fonts: new Set(), body: element(), head: element(), documentElement: element(), title: '',
+    createElement: () => ({ ...element(), width: 0, height: 0, getContext: () => ctx2d }),
+    getElementById: (id) => id === 'c' ? canvas : element(),
+  };
+  const win = {
+    ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams, ImageData: TestImageData,
+    Intl, queueMicrotask, devicePixelRatio: 1, performance: { now: () => curNow },
+    setTimeout: (f) => { const id = nextTimerId++; timerIds.push(id); timers.push(f); return id; },
+    clearTimeout: (id) => { const i = timerIds.indexOf(id); if (i >= 0) { timerIds.splice(i, 1); timers.splice(i, 1); } },
+    requestAnimationFrame(fn) { rafs.push(fn); return rafs.length; },
+    cancelAnimationFrame() {},
+    getComputedStyle: () => ({ backgroundColor: '#fff' }),
+  };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  const out = new Float64Array(8);
+  const put = (ch, x, y) => {
+    const k = H.textKey(ch, 16, 400, 0);
+    H.glyph(k, out);
+    return H.glyphPut(k, x, y);
+  };
+  H.run('test', onFrame || (() => {}), () => {}, () => {}, () => {}, () => {});
+  await new Promise((r) => setTimeout(r, 0));
+  const restore = () => { for (const f of canvasHeard.get('webglcontextrestored') || []) f({}); };
+  return {
+    H, texStorageCalls, shaderSources, uploads, copies, timers, rafs, put, restore,
+    setLost: (v) => { lost = v; },
+    setLimits: ({ max2d: m2, max3d: m3 }) => { if (m2 !== undefined) curMax2d = m2; if (m3 !== undefined) curMax3d = m3; },
+    setFailSides: (f) => { curFailSides = { ...f }; },
+    setNow: (v) => { curNow = v; },
+  };
+}
+
+test('WebGL2 atlas falls back by MAX_TEXTURE_SIZE, MAX_3D_TEXTURE_SIZE, and OOM before shaders compile', async () => {
+  // 1. max2d=2048 clamps straight to 2048 without trying 4096; fragment shader reads textureSize(u_atlas, 0)
+  //    dynamically (no MB_ATLAS_SIDE macro) while leaving unrelated 4096.0 bit-packing literals intact.
+  {
+    const host = await atlasFallbackHost({ max2d: 2048, max3d: 2048 });
+    const inst = new Float64Array(64);
+    inst[0] = 0; inst[1] = 0; inst[2] = 16; inst[3] = 16; inst[5] = 1;
+    inst[8] = 1; inst[9] = 1; inst[10] = 1; inst[11] = 1;
+    inst[12] = 10; inst[13] = 0; inst[14] = 12; inst[15] = 12;
+    inst[16] = -1e9; inst[17] = -1e9; inst[18] = 1e9; inst[19] = 1e9;
+    host.H.present(inst, 1, 256, 256, 1);
+    assert.deepEqual(host.texStorageCalls, [[2048, 2048, 1]]);
+    assert.equal(host.H.atlasSize(false), 2048);
+    assert.equal(host.H.atlasPagesMost(false), 8);
+    const atlasFs = host.shaderSources.filter((s) => /textureSize\(\s*u_atlas\s*,\s*0\s*\)/.test(s));
+    assert.ok(atlasFs.length > 0, 'glyph fragment shader reads dynamic textureSize(u_atlas, 0)');
+    assert.ok(atlasFs.every((s) => !s.includes('MB_ATLAS_SIDE')), 'MB_ATLAS_SIDE removed in favor of textureSize');
+    assert.ok(atlasFs.some((s) => s.includes('4096.0')), 'unrelated 4096.0 bit-packing literals preserved');
+    for (const s of atlasFs) {
+      const start = s.search(/textureSize\(\s*u_atlas\s*,\s*0\s*\)/);
+      const endRel = start >= 0 ? s.slice(start).search(/texture\(\s*u_atlas\s*,\s*vec3\(\s*uv\s*,\s*layer\s*\)\s*\)/) : -1;
+      assert.ok(start >= 0 && endRel > 0, 'GLSL atlas sampling block present');
+      const compact = s.slice(start, start + endRel).replace(/\s+/g, '');
+      assert.ok(compact.includes('floor(v_c2.y/atlas_sz.y)'), 'GLSL layer divisor uses atlas_sz.y');
+      assert.ok(compact.includes('v_c2.y-layer*atlas_sz.y'), 'GLSL layer wrap uses atlas_sz.y');
+      assert.ok(compact.includes(')/atlas_sz;'), 'GLSL uv divisor uses atlas_sz');
+      assert.ok(!compact.includes('4096'), 'GLSL atlas sampling block has no hardcoded 4096');
+    }
+    const allAtlasSamples = host.shaderSources.reduce((n, s) => n + (s.match(/texture\(\s*u_atlas\b/g) || []).length, 0);
+    assert.equal(allAtlasSamples, atlasFs.length, 'every GLSL u_atlas sample uses dynamic textureSize');
+    assert.equal(host.H.atlasPages(false, 2), true);
+    assert.equal(host.H.atlasPagesNow(false), 2);
+    assert.deepEqual(host.copies, [[0, 0, 0, 0, 0, 2048, 2048]]);
+    assert.equal(host.put('A', 2048, 0), false, 'rejects glyph past 2048 page width');
+    assert.equal(host.put('A', 10, 2048), true, 'accepts glyph on page 1 at y=2048');
+    assert.deepEqual(host.uploads[0].slice(0, 3), [10, 0, 1]);
+    assert.equal(host.H.atlasPut(2040, 0, 16, 4, new Uint8Array(64)), false);
+    assert.equal(host.H.atlasPut(12, 2060, 4, 4, new Uint8Array(16)), true);
+    assert.deepEqual(host.uploads[1], [12, 12, 1, 4, 4]);
+    // Raising MAX_TEXTURE_SIZE to 4096 after atlasSize(false) was read must NOT jump back to 4096 on contextRestored.
+    host.setLimits({ max2d: 4096, max3d: 4096 });
+    host.texStorageCalls.length = 0;
+    host.restore();
+    assert.deepEqual(host.texStorageCalls, [[2048, 2048, 1]]);
+    assert.equal(host.H.atlasSize(false), 2048);
+    assert.equal(host.H.atlasPagesNow(false), 1);
+    // Grow to 2 pages at 2048, then call renderInit directly from multi-page state:
+    // renderInit must reset BOTH atlasPagesN (1) and atlasSizeRead/atlasSide (re-probing 4096).
+    assert.equal(host.H.atlasPages(false, 2), true);
+    assert.equal(host.H.atlasPagesNow(false), 2);
+    host.texStorageCalls.length = 0;
+    host.H.renderInit(256, 256, 1);
+    assert.equal(host.H.atlasPagesNow(false), 1);
+    assert.deepEqual(host.texStorageCalls, [[4096, 4096, 1]]);
+    assert.equal(host.H.atlasSize(false), 4096);
+  }
+  // 2. max2d=4096, max3d=2048 where texStorage3D(4096) fails INVALID_OPERATION jumps straight to 2048
+  {
+    const host = await atlasFallbackHost({
+      max2d: 4096,
+      max3d: 2048,
+      failSides: { 4096: GL_INVALID_OPERATION },
+    });
+    assert.deepEqual(host.texStorageCalls, [[4096, 4096, 1], [2048, 2048, 1]]);
+    assert.equal(host.H.atlasSize(false), 2048);
+    assert.equal(host.timers.length, 0, 'intermediate failure must not arm atlasWatch');
+  }
+  // 3. OOM at 4096 and 2048 settles at 1024 with 32 max pages
+  {
+    const host = await atlasFallbackHost({
+      max2d: 4096,
+      max3d: 4096,
+      failSides: { 4096: GL_OUT_OF_MEMORY, 2048: GL_OUT_OF_MEMORY },
+    });
+    assert.deepEqual(host.texStorageCalls, [[4096, 4096, 1], [2048, 2048, 1], [1024, 1024, 1]]);
+    assert.equal(host.H.atlasSize(false), 1024);
+    assert.equal(host.H.atlasPagesMost(false), 32);
+    assert.equal(host.timers.length, 0);
+  }
+  // 4. Failing all sides down to 256 returns null, arms atlasWatch, and later recovers descending to 2048
+  {
+    const host = await atlasFallbackHost({
+      max2d: 4096,
+      max3d: 4096,
+      failSides: { 4096: GL_OUT_OF_MEMORY, 2048: GL_OUT_OF_MEMORY, 1024: GL_OUT_OF_MEMORY, 512: GL_OUT_OF_MEMORY, 256: GL_OUT_OF_MEMORY },
+    });
+    assert.deepEqual(host.texStorageCalls.map((c) => c[0]), [4096, 2048, 1024, 512, 256]);
+    assert.equal(host.timers.length, 1, 'atlasWatch armed once all sides fail');
+    // Relax 2048 while keeping 4096 failing -> atlasAgain must probe 4096 -> 2048 and succeed at 2048
+    host.texStorageCalls.length = 0;
+    host.setFailSides({ 4096: GL_OUT_OF_MEMORY });
+    host.setNow(2000);
+    host.timers.shift()();
+    assert.deepEqual(host.texStorageCalls, [[4096, 4096, 1], [2048, 2048, 1]]);
+    assert.equal(host.H.atlasSize(false), 2048);
+    assert.equal(host.put('A', 10, 0), true, 'glyph upload succeeds after descending atlasAgain recovery');
+    assert.deepEqual(host.uploads[0].slice(0, 3), [10, 0, 0]);
+  }
+  // 5. renderInit resets pages even when max2d stays 2048 (no 2048x2 -> 4096x2 jump)
+  {
+    const host = await atlasFallbackHost({ max2d: 2048, max3d: 2048 });
+    assert.equal(host.H.atlasPages(false, 2), true);
+    assert.equal(host.H.atlasPagesNow(false), 2);
+    host.texStorageCalls.length = 0;
+    host.H.renderInit(256, 256, 1);
+    assert.equal(host.H.atlasPagesNow(false), 1);
+    assert.deepEqual(host.texStorageCalls, [[2048, 2048, 1]]);
+  }
+  // 6. Unreported max2d (0 / null) keeps 4096
+  {
+    const host = await atlasFallbackHost({ max2d: 0, max3d: 0 });
+    assert.deepEqual(host.texStorageCalls, [[4096, 4096, 1]]);
+    assert.equal(host.H.atlasSize(false), 4096);
+  }
+  // 7. H.stop() cancels atlasWatch timer and prevents further allocation even if stale callback fires
+  {
+    const host = await atlasFallbackHost({
+      max2d: 4096,
+      max3d: 4096,
+      failSides: { 4096: GL_OUT_OF_MEMORY, 2048: GL_OUT_OF_MEMORY, 1024: GL_OUT_OF_MEMORY, 512: GL_OUT_OF_MEMORY, 256: GL_OUT_OF_MEMORY },
+    });
+    assert.equal(host.timers.length, 1, 'atlasWatch armed after all sides fail');
+    const staleTimer = host.timers[0];
+    host.H.stop();
+    assert.equal(host.timers.length, 0, 'H.stop() must clear pending atlasWatch timer');
+    host.texStorageCalls.length = 0;
+    for (let t = 1; t <= 3; t++) {
+      host.setNow(t * 1000);
+      staleTimer();
+      host.put('A', 10, 0);
+      host.H.atlasPut(10, 0, 4, 4, new Uint8Array(16));
+    }
+    assert.equal(host.texStorageCalls.length, 0, 'stopped host must never re-allocate atlas');
+    assert.equal(host.timers.length, 0, 'stopped host must never re-arm atlasWatch');
   }
 });

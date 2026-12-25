@@ -3,7 +3,7 @@
 // skipped on mobile/tablet and Safari/WebKit auto-fallback and when ?INVAR_WEB_BACKEND=webgl2 is set.
 (() => {
   'use strict';
-  const WGPU_MODULE_ABI = 3;
+  const WGPU_MODULE_ABI = 4;
 
   function createWebGPUModule(B) {
     const {
@@ -2063,9 +2063,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let local_glyph = u.opt_f.y > 0.0 && axis_aligned && (kind == 1 || kind == 3);
     let tex = select(select((p - in.v_rect.xy) / in.v_rect.zw, local_px / size_px, local_glyph) * in.v_c2.zw,
         floor(select(p * u.scale, screen_px, local_glyph) - r0i) + vec2<f32>(0.5), exact);
-    let layer = max(floor(in.v_c2.y / ${ATLAS}.0), 0.0);
-    let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * ${ATLAS}.0);
-    let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / ${ATLAS}.0;
+    let atlas_sz = vec2<f32>(textureDimensions(u_atlas));
+    let layer = max(floor(in.v_c2.y / atlas_sz.y), 0.0);
+    let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * atlas_sz.y);
+    let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / atlas_sz;
     let t = textureSampleLevel(u_atlas, s_atlas, uv, i32(layer), 0.0);
     if (kind == 1 && i32(floor(v_p.y + 0.5)) == 1 && v_p.w > 0.5) {
       let gt = clamp(select((p.x - in.v_rect.x) / max(in.v_rect.z, 1e-6), local_px.x / max(size_px.x, 1e-6), local_glyph), 0.0, 1.0);
@@ -3507,9 +3508,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let local_glyph = u.opt_f.y > 0.0 && axis_aligned && (kind == 1 || kind == 3);
     let tex = select(select((p - in.v_rect.xy) / in.v_rect.zw, local_px / size_px, local_glyph) * in.v_c2.zw,
         floor(select(p * u.scale, screen_px, local_glyph) - r0i) + vec2<f32>(0.5), exact);
-    let layer = max(floor(in.v_c2.y / ${ATLAS}.0), 0.0);
-    let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * ${ATLAS}.0);
-    let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / ${ATLAS}.0;
+    let atlas_sz = vec2<f32>(textureDimensions(u_atlas));
+    let layer = max(floor(in.v_c2.y / atlas_sz.y), 0.0);
+    let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * atlas_sz.y);
+    let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / atlas_sz;
     let t = textureSampleLevel(u_atlas, s_atlas, uv, i32(layer), 0.0);
     if (kind == 1 && i32(floor(v_p.y + 0.5)) == 1 && v_p.w > 0.5) {
       let gt = clamp(select((p.x - in.v_rect.x) / max(in.v_rect.z, 1e-6), local_px.x / max(size_px.x, 1e-6), local_glyph), 0.0, 1.0);
@@ -4927,9 +4929,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
   let px = in.pos.xy + u.origin * u.scale;
   let tex = select(select((p - in.v_rect.xy) / in.v_rect.zw, (px - in.rect_px.xy) / in.rect_px.zw, u.opt_f.y > 0.0) * in.v_c2.zw,
       floor(select(p * u.scale, px, u.opt_f.y > 0.0) - r0i) + vec2<f32>(0.5), exact);
-  let layer = max(floor(in.v_c2.y / ${ATLAS}.0), 0.0);
-  let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * ${ATLAS}.0);
-  let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / ${ATLAS}.0;
+  let atlas_sz = vec2<f32>(textureDimensions(u_atlas));
+  let layer = max(floor(in.v_c2.y / atlas_sz.y), 0.0);
+  let at = vec2<f32>(in.v_c2.x, in.v_c2.y - layer * atlas_sz.y);
+  let uv = clamp(at + tex, at + vec2<f32>(0.5), at + in.v_c2.zw - vec2<f32>(0.5)) / atlas_sz;
   let t = textureSampleLevel(u_atlas, s_atlas, uv, i32(layer), 0.0);
   return vec4<f32>(in.v_color.rgb, 1.0) * (t.a * in.v_color.a);
 }
@@ -5066,6 +5069,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
     if (!st) return;
     st.lost = true;
+    if (st.pendingAtlasTexes) {
+      for (const t of st.pendingAtlasTexes) { try { t.destroy(); } catch {} }
+      st.pendingAtlasTexes.clear();
+    }
     try { if (st.atlasTex) st.atlasTex.destroy(); } catch {}
     try { if (st.standTex) st.standTex.destroy(); } catch {}
     try { if (st.instBuf) st.instBuf.destroy(); } catch {}
@@ -5370,7 +5377,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
   function wgpuPutGlyph(x, y, img) {
     const st = B.wgpuState;
     if (!st || st.lost || !st.atlasTex || !img) return false;
-    const page = Math.floor(y / ATLAS);
+    const side = st.atlasSide || B.atlasSide || ATLAS;
+    const page = Math.floor(y / side);
     const pw = img.width | 0, ph = img.height | 0;
     if (page < 0 || page >= B.atlasPagesN || !(pw > 0 && ph > 0)) return false;
     const src = img.data;
@@ -5388,7 +5396,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
     try {
       st.queue.writeTexture(
-        { texture: st.atlasTex, origin: [x, y - page * ATLAS, page] },
+        { texture: st.atlasTex, origin: [x, y - page * side, page] },
         buf,
         { bytesPerRow: pw * 4, rowsPerImage: ph },
         [pw, ph, 1]
@@ -5402,10 +5410,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
   function wgpuAtlasPut(x, y, w, h, rgba) {
     const st = B.wgpuState;
     if (!st || st.lost || !st.atlasTex) return false;
-    const page = Math.floor(y / ATLAS);
+    const side = st.atlasSide || B.atlasSide || ATLAS;
+    const page = Math.floor(y / side);
     try {
       st.queue.writeTexture(
-        { texture: st.atlasTex, origin: [x, y - page * ATLAS, page] },
+        { texture: st.atlasTex, origin: [x, y - page * side, page] },
         rgba,
         { bytesPerRow: w * 4, rowsPerImage: h },
         [w, h, 1]
@@ -5419,30 +5428,106 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
   function wgpuAtlasResizePages(n) {
     const st = B.wgpuState;
     if (!st || st.lost) return false;
+    const side = st.atlasSide || B.atlasSide || ATLAS;
     const keep = Math.min(n, B.atlasPagesN);
+    const oldTex = st.atlasTex;
+    const dev = st.device;
+    const hasScopes = typeof dev.pushErrorScope === 'function' && typeof dev.popErrorScope === 'function';
+    let scopesPushed = false;
+    let next = null;
     try {
-      const next = st.device.createTexture({
-        size: [ATLAS, ATLAS, Math.max(1, n)],
+      if (hasScopes) {
+        dev.pushErrorScope('validation');
+        dev.pushErrorScope('out-of-memory');
+        dev.pushErrorScope('internal');
+        scopesPushed = true;
+      }
+      next = dev.createTexture({
+        size: [side, side, Math.max(1, n)],
         format: 'rgba8unorm',
         usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_COPY_SRC,
       });
-      if (st.atlasTex && keep > 0) {
-        const enc = st.device.createCommandEncoder();
+      if (oldTex && keep > 0) {
+        const enc = dev.createCommandEncoder();
         for (let i = 0; i < keep; i++) {
           enc.copyTextureToTexture(
-            { texture: st.atlasTex, origin: [0, 0, i] },
+            { texture: oldTex, origin: [0, 0, i] },
             { texture: next, origin: [0, 0, i] },
-            [ATLAS, ATLAS, 1]
+            [side, side, 1]
           );
         }
         st.queue.submit([enc.finish()]);
       }
-      if (st.atlasTex) { try { st.atlasTex.destroy(); } catch {} }
+      const nextView = next.createView({ dimension: '2d-array', arrayLayerCount: Math.max(1, n) });
+      if (scopesPushed) {
+        scopesPushed = false;
+        const gen = st.gen;
+        const scopePromise = Promise.all([dev.popErrorScope(), dev.popErrorScope(), dev.popErrorScope()]);
+        if (oldTex) {
+          if (!st.pendingAtlasTexes) st.pendingAtlasTexes = new Set();
+          st.pendingAtlasTexes.add(oldTex);
+        }
+        st.atlasTex = next;
+        st.atlasView = nextView;
+        st.frameBg = null;
+        let scopeSettled = false;
+        const rawTo = Number(H.env('INVAR_WEBGPU_TIMEOUT_MS'));
+        const scopeTimeoutMs = Number.isFinite(rawTo) && rawTo > 0 ? rawTo : 5000;
+        const onScopeFail = (reason) => {
+          if (B.stopped || st.lost || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') return;
+          inWin(0, () => fallbackToWebGL2(reason, true));
+        };
+        let scopeTimer = setTimeout(() => {
+          if (st.frameScopeTimers) st.frameScopeTimers.delete(scopeTimer);
+          scopeTimer = 0;
+          if (scopeSettled) return;
+          scopeSettled = true;
+          H.log('invar webgpu atlas resize scope timed out');
+          onScopeFail('wgpu-atlas-resize-timeout');
+        }, scopeTimeoutMs);
+        if (st.frameScopeTimers) st.frameScopeTimers.add(scopeTimer);
+        const clearScopeTimer = () => {
+          if (scopeTimer) {
+            const tid = scopeTimer;
+            scopeTimer = 0;
+            if (st.frameScopeTimers) st.frameScopeTimers.delete(tid);
+            clearTimeout(tid);
+          }
+        };
+        scopePromise.then((errs) => {
+          if (scopeSettled) return;
+          scopeSettled = true;
+          clearScopeTimer();
+          if (B.stopped || st.lost || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') return;
+          const hit = errs.find(Boolean);
+          if (hit) {
+            H.log('invar webgpu atlas resize scope error: ' + (hit.message || hit));
+            onScopeFail('wgpu-atlas-resize-error');
+            return;
+          }
+          if (oldTex) {
+            if (st.pendingAtlasTexes) st.pendingAtlasTexes.delete(oldTex);
+            try { oldTex.destroy(); } catch {}
+          }
+        }, (err) => {
+          if (scopeSettled) return;
+          scopeSettled = true;
+          clearScopeTimer();
+          H.log('invar webgpu atlas resize scope rejected: ' + err);
+          onScopeFail('wgpu-scope-rejected');
+        });
+        return true;
+      }
+      if (oldTex) { try { oldTex.destroy(); } catch {} }
       st.atlasTex = next;
-      st.atlasView = next.createView({ dimension: '2d-array', arrayLayerCount: Math.max(1, n) });
+      st.atlasView = nextView;
       st.frameBg = null;
       return true;
     } catch {
+      if (scopesPushed) {
+        Promise.all([dev.popErrorScope(), dev.popErrorScope(), dev.popErrorScope()]).catch(() => {});
+      }
+      if (next) { try { next.destroy(); } catch {} }
       return false;
     }
   }
@@ -5691,12 +5776,40 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       ],
     });
 
-    const atlasTex = device.createTexture({
-      size: [ATLAS, ATLAS, Math.max(1, B.atlasPagesN)],
-      format: 'rgba8unorm',
-      usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_COPY_SRC,
-    });
-    const atlasView = atlasTex.createView({ dimension: '2d-array', arrayLayerCount: Math.max(1, B.atlasPagesN) });
+    const atlasPages = Math.max(1, B.atlasPagesN);
+    const max3d = lim.maxTextureDimension3D | 0;
+    let chosenAtlasSide = 0;
+    let atlasTex = null;
+    if (probe.atlasTex && probe.atlasPages === atlasPages && probe.atlasSide > 0) {
+      atlasTex = probe.atlasTex;
+      chosenAtlasSide = probe.atlasSide;
+    } else {
+      if (probe.atlasTex) { try { probe.atlasTex.destroy(); } catch {} }
+      const initialAtlasSide = probe.atlasSide || B.atlasSideInitial(ATLAS, lim.maxTextureDimension2D | 0);
+      chosenAtlasSide = initialAtlasSide;
+      let lastAtlasErr = null;
+      while (chosenAtlasSide > 0) {
+        try {
+          atlasTex = device.createTexture({
+            size: [chosenAtlasSide, chosenAtlasSide, atlasPages],
+            format: 'rgba8unorm',
+            usage: WGPU_TEX_BINDING | WGPU_TEX_COPY_DST | WGPU_TEX_COPY_SRC,
+          });
+          break;
+        } catch (err) {
+          lastAtlasErr = err;
+          chosenAtlasSide = B.atlasSideFallback(chosenAtlasSide, max3d);
+        }
+      }
+      if (!atlasTex) {
+        throw lastAtlasErr || new Error('WebGPU atlas allocation failed');
+      }
+      if (chosenAtlasSide !== initialAtlasSide) {
+        H.log('invar webgpu atlas fallback side=' + chosenAtlasSide + ' (initial=' + initialAtlasSide + ' max3d=' + max3d + ')');
+      }
+    }
+    B.setAtlasSide(chosenAtlasSide);
+    const atlasView = atlasTex.createView({ dimension: '2d-array', arrayLayerCount: atlasPages });
 
     let instBufBytes = 4096 * INST * 4;
     if (instBufBytes > maxStorageBytes) instBufBytes = Math.floor(maxStorageBytes / (INST * 4)) * (INST * 4);
@@ -5728,7 +5841,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     const imgBgCache = new WeakMap();
 
     const st = {
-      adapter, device, queue, surfFmt, coreMod,
+      adapter, device, queue, surfFmt, coreMod, atlasSide: chosenAtlasSide,
       linearClamp, bglFrame, bglImg, bglOpt, pipelineLayout,
       bglPost, postLayout, bglAd, adLayout, bglMesh, meshLayout,
       mipBgl, mipPipelines, getMipPipeline: null,

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import vm from 'node:vm';
-import { makeGl, inst, shiftGroup } from './test-host-present-lib.mjs';
+import { makeGl, inst, liquid, shiftGroup } from './test-host-present-lib.mjs';
 import { attachHostBridge } from '../web/pion_host_bridge.mjs';
 
 const hostPath = new URL('../web/host.js', import.meta.url);
@@ -40,6 +40,9 @@ function makeMockGpu({
   scopeValidationError = null,
   loseBeforeFrame = false,
   delayDevicePromise = null,
+  onCreateTexture = null,
+  onPopErrorScope = null,
+  onCreateShaderModule = null,
 } = {}) {
   let requestAdapterCalls = 0;
   let createShaderModuleCalls = 0;
@@ -81,13 +84,18 @@ function makeMockGpu({
       async popErrorScope() {
         const filter = scopes.pop();
         if (hangPopErrorScope) return new Promise(() => {});
+        if (onPopErrorScope) {
+          const r = await onPopErrorScope(filter);
+          if (r !== undefined) return r;
+        }
         if (filter === 'validation' && scopeValidationError) {
           return { message: scopeValidationError };
         }
         return null;
       },
-      createShaderModule() {
+      createShaderModule(desc) {
         createShaderModuleCalls++;
+        if (onCreateShaderModule) onCreateShaderModule(desc);
         return {
           getCompilationInfo() {
             if (hangCompilationInfo) return new Promise(() => {});
@@ -105,10 +113,14 @@ function makeMockGpu({
       async createRenderPipelineAsync() { return {}; },
       createComputePipeline: () => ({}),
       async createComputePipelineAsync() { return {}; },
-      createTexture: () => ({
-        createView: () => ({}),
-        destroy() {},
-      }),
+      createTexture: (desc) => {
+        const custom = onCreateTexture ? onCreateTexture(desc) : undefined;
+        if (custom && typeof custom === 'object') return custom;
+        return {
+          createView: () => ({}),
+          destroy() {},
+        };
+      },
       createBuffer: (a) => ({
         size: a?.size,
         destroy() {},
@@ -238,6 +250,7 @@ function createEnv({
   wgpuConfigureLog = null,
   wgpuConfigureRejectP3 = false,
   glColorSpaceMode = 'none',
+  rich2d = false,
 } = {}) {
   const scanCounts = { prescan: 0, scanRun: 0 };
   let activeWgpuSource = probeScan
@@ -394,6 +407,18 @@ function createEnv({
         return g;
       }
       if (kind === '2d') {
+        if (rich2d) {
+          return {
+            font: '', fillStyle: '', textBaseline: '',
+            measureText: () => ({ width: 8, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 7, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 }),
+            clearRect() {}, fillText() {}, drawImage() {},
+            getImageData: (_x, _y, w, h) => {
+              const data = new Uint8ClampedArray(w * h * 4);
+              data[3] = 255;
+              return { data, width: w, height: h };
+            },
+          };
+        }
         return {
           measureText: () => ({ width: 8 }),
           drawImage() {},
@@ -437,12 +462,12 @@ function createEnv({
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'factory-throws') {
           if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
-            vmCtx.__mbhost._registerWebGPUFactory(3, () => { throw new Error('factory boom'); });
+            vmCtx.__mbhost._registerWebGPUFactory(4, () => { throw new Error('factory boom'); });
           }
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'incomplete-factory') {
           if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
-            vmCtx.__mbhost._registerWebGPUFactory(3, () => ({}));
+            vmCtx.__mbhost._registerWebGPUFactory(4, () => ({}));
           }
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'hang') {
@@ -1162,7 +1187,7 @@ test('R2 P1-B/P1-C/P2-1/P2-2: single-flight init, hanging requestDevice preempti
     const origPop = dev.popErrorScope.bind(dev);
     dev.popErrorScope = async () => {
       pops++;
-      if (pops > 3) throw new Error('scope-rejected');
+      if (pops > 6) throw new Error('scope-rejected');
       return origPop();
     };
     env.H.run('scope-rej', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
@@ -2286,7 +2311,7 @@ test('PR6 eager compile timeout, fail-fast vs hanging adapter, and late registra
     assert.equal(ready.backend, 'webgl2');
     assert.equal(ready.fallbackReason, wantReason, `mode=${mode} must fail-fast with ${wantReason}, not timeout`);
     // Late registration after settle/fallback must be completely ignored
-    env.H._registerWebGPUFactory(3, () => { throw new Error('late factory must never be called'); });
+    env.H._registerWebGPUFactory(4, () => { throw new Error('late factory must never be called'); });
     assert.equal(env.H.backendKind(), 'webgl2');
     env.H.stop();
   }
@@ -8231,17 +8256,17 @@ test('WebGPU sync 5c0d6eee: top-level plain blur layer reuses blPyCache and inva
   env.H.stop();
 });
 
-test('WebGPU ABI 3 bidirectional mismatch: ABI 3 host + ABI 2 module and ABI 2 host + ABI 3 module both fall back cleanly', async () => {
-  // 1. ABI 3 host + ABI 2 module
+test('WebGPU ABI 4 bidirectional mismatch: ABI 4 host + ABI 3 module and ABI 3 host + ABI 4 module both fall back cleanly', async () => {
+  // 1. ABI 4 host + ABI 3 module
   {
     const mock = makeMockGpu();
     const env = createEnv({
       search: '?INVAR_WEB_BACKEND=webgpu',
       mockGpu: mock,
-      wgpuInstrument: (src) => src.replace('const WGPU_MODULE_ABI = 3;', 'const WGPU_MODULE_ABI = 2;'),
+      wgpuInstrument: (src) => src.replace('const WGPU_MODULE_ABI = 4;', 'const WGPU_MODULE_ABI = 3;'),
     });
     let frames = 0;
-    env.H.run('abi-3-host-2-mod', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    env.H.run('abi-4-host-3-mod', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
     const ready = await env.H.ready;
     await flushMicrotasks(12);
     assert.equal(ready.backend, 'webgl2');
@@ -8251,16 +8276,16 @@ test('WebGPU ABI 3 bidirectional mismatch: ABI 3 host + ABI 2 module and ABI 2 h
     assert.equal(frames, 1);
     env.H.stop();
   }
-  // 2. ABI 2 host + ABI 3 module
+  // 2. ABI 3 host + ABI 4 module
   {
     const mock = makeMockGpu();
     const env = createEnv({
       search: '?INVAR_WEB_BACKEND=webgpu',
       mockGpu: mock,
-      hostInstrument: (src) => src.replace('const WGPU_MODULE_ABI = 3;', 'const WGPU_MODULE_ABI = 2;'),
+      hostInstrument: (src) => src.replace('const WGPU_MODULE_ABI = 4;', 'const WGPU_MODULE_ABI = 3;'),
     });
     let frames = 0;
-    env.H.run('abi-2-host-3-mod', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    env.H.run('abi-3-host-4-mod', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
     const ready = await env.H.ready;
     await flushMicrotasks(12);
     assert.equal(ready.backend, 'webgl2');
@@ -10603,5 +10628,492 @@ test('invalidatePopupImage: main-only image decode preserves unrelated popup cvO
   assert.equal(env.H._debugPopupState(affectedWid).blPyCache, null, 'glass-referencing popup blPyCache must be cleared');
   assert.equal(env.H._debugPopupState(unrelatedWid).cvOk, true, 'unrelated popup cvOk still true');
   assert.equal(env.H._debugPopupState(unrelatedWid).blPyCache, blSentinel, 'unrelated popup blPyCache still intact');
+  env.H.stop();
+});
+
+test('WebGPU atlas falls back on sync throw and async error-scope OOM, uses textureDimensions, and guards timeout/cancel/lost', async () => {
+  const mkImageDataWindow = () => ({
+    ImageData: class {
+      constructor(a, b, c) {
+        if (typeof a === 'number') {
+          this.width = a; this.height = b; this.data = new Uint8ClampedArray(a * b * 4);
+        } else {
+          this.data = a; this.width = b; this.height = c;
+        }
+      }
+    },
+  });
+  // 1. 4096x4096 2d-array sync throw -> shrinks to 2048 without recompiling invar-basic; all shaders use textureDimensions(u_atlas).
+  {
+    const texSizes = [];
+    const destroyedSides = [];
+    const shaderCodes = [];
+    const writeOrigins = [];
+    const copyExtents = [];
+    const gpu = makeMockGpu({
+      adapterLimits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 2048 },
+      deviceLimits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 2048 },
+      onCreateShaderModule: (desc) => { if (desc) shaderCodes.push({ label: desc.label, code: String(desc.code || '') }); },
+      onCreateTexture: (desc) => {
+        if (desc && Array.isArray(desc.size) && desc.size.length === 3 && desc.format === 'rgba8unorm' && desc.size[0] >= 256) {
+          const side = desc.size[0];
+          texSizes.push(Array.from(desc.size));
+          if (side >= 4096) throw new Error('atlas size unsupported');
+          return { createView: () => ({}), destroy() { destroyedSides.push(side); } };
+        }
+      },
+    });
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgpu',
+      mockGpu: gpu,
+      rich2d: true,
+      windowExtra: mkImageDataWindow(),
+    });
+    env.H.run('wgpu-atlas-fb', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgpu');
+    assert.deepEqual(texSizes, [[4096, 4096, 1], [2048, 2048, 1]]);
+    assert.equal(env.H.atlasSize(false), 2048);
+    assert.equal(env.H.atlasPagesMost(false), 8);
+    const assertDynamicWgslAtlas = (mod, label) => {
+      const code = mod.code;
+      const samples = (code.match(/textureSampleLevel\(\s*u_atlas\s*,/g) || []).length;
+      const dims = [...code.matchAll(/textureDimensions\(\s*u_atlas\s*\)/g)];
+      assert.ok(samples > 0 && dims.length === samples, `${label}: every u_atlas sample pairs with textureDimensions`);
+      assert.ok(!code.includes('MB_ATLAS_SIDE'), `${label}: MB_ATLAS_SIDE removed`);
+      for (const m of dims) {
+        const endRel = code.slice(m.index).search(/textureSampleLevel\(\s*u_atlas\s*,\s*s_atlas\s*,\s*uv\s*,\s*i32\(\s*layer\s*\)\s*,\s*0\.0\s*\)/);
+        assert.ok(endRel > 0, `${label}: WGSL atlas sampling block present`);
+        const compact = code.slice(m.index, m.index + endRel).replace(/\s+/g, '');
+        assert.ok(compact.includes('floor(in.v_c2.y/atlas_sz.y)'), `${label}: layer divisor uses atlas_sz.y`);
+        assert.ok(compact.includes('in.v_c2.y-layer*atlas_sz.y'), `${label}: layer wrap uses atlas_sz.y`);
+        assert.ok(compact.includes(')/atlas_sz;'), `${label}: uv divisor uses atlas_sz`);
+        assert.ok(!compact.includes('4096'), `${label}: atlas sampling block has no hardcoded 4096`);
+      }
+    };
+    const basicMods = shaderCodes.filter((s) => s.label === 'invar-basic');
+    assert.equal(basicMods.length, 1, 'invar-basic must NOT need recompile when atlas shrinks');
+    assertDynamicWgslAtlas(basicMods[0], 'invar-basic');
+
+    const dev = gpu.createdDevices[0];
+    const origWriteTex = dev.queue.writeTexture;
+    dev.queue.writeTexture = (dst, ...rest) => {
+      if (dst && dst.origin) writeOrigins.push(Array.from(dst.origin));
+      return origWriteTex.call(dev.queue, dst, ...rest);
+    };
+    const origEnc = dev.createCommandEncoder;
+    dev.createCommandEncoder = () => {
+      const enc = origEnc.call(dev);
+      const origCopy = enc.copyTextureToTexture;
+      enc.copyTextureToTexture = (src, dst, ext) => {
+        if (Array.isArray(ext)) copyExtents.push(Array.from(ext));
+        return origCopy.call(enc, src, dst, ext);
+      };
+      return enc;
+    };
+
+    // Grow to 2 pages -> creates [2048, 2048, 2] and copies [2048, 2048, 1]; old 1-page atlas destroyed only after scope confirms
+    assert.equal(env.H.atlasPages(false, 2), true);
+    assert.deepEqual(texSizes[2], [2048, 2048, 2]);
+    assert.deepEqual(copyExtents, [[2048, 2048, 1]]);
+    assert.deepEqual(destroyedSides, [], 'old 1-page atlas kept alive until async error scope resolves');
+    await flushMicrotasks(8);
+    assert.deepEqual(destroyedSides, [2048], 'old 1-page atlas destroyed after scope confirms grow');
+
+    // Glyph & cover put on page 1 (y = 2048+) use origin [x, y - 2048, 1]
+    const out = new Float64Array(8);
+    const k = env.H.textKey('A', 16, 400, 0);
+    env.H.glyph(k, out);
+    assert.equal(env.H.glyphPut(k, 2048, 0), false);
+    env.H.glyph(k, out);
+    assert.equal(env.H.glyphPut(k, 10, 2052), true);
+    assert.deepEqual(writeOrigins[0], [10, 4, 1]);
+    assert.equal(env.H.atlasPut(2040, 0, 16, 4, new Uint8Array(64)), false);
+    assert.equal(env.H.atlasPut(12, 2060, 4, 4, new Uint8Array(16)), true);
+    assert.deepEqual(writeOrigins[1], [12, 12, 1]);
+
+    // Present a backdrop rect (kind=0), complete glyph (kind=1) with page-1 UV, and liquid glass island (kind=6, tid=-1)
+    const bgInst = inst(0, 0, 256, 256, 0);
+    const glyphInst = inst(0, 0, 12, 12, 1);
+    glyphInst[12] = 10; glyphInst[13] = 2052; glyphInst[14] = 12; glyphInst[15] = 12;
+    const glassInst = liquid(20, 20, 48, 48, -1);
+    const frame = new Float64Array(bgInst.length + glyphInst.length + glassInst.length);
+    frame.set(bgInst, 0);
+    frame.set(glyphInst, bgInst.length);
+    frame.set(glassInst, bgInst.length + glyphInst.length);
+    env.H.present(frame, 3, 256, 256, 1);
+    await flushMicrotasks(12);
+    const glyphMods = shaderCodes.filter((s) => s.label === 'invar-glyph');
+    const coreMods = shaderCodes.filter((s) => s.label === 'invar-core-full');
+    assert.ok(glyphMods.length > 0, 'invar-glyph shader compiled');
+    assertDynamicWgslAtlas(glyphMods[0], 'invar-glyph');
+    assert.ok(coreMods.length > 0, 'invar-core-full shader compiled');
+    assertDynamicWgslAtlas(coreMods[0], 'invar-core-full');
+    assert.ok(coreMods[0].code.includes('4096.0'), 'unrelated 4096.0 bit-packing literals preserved in core WGSL');
+    env.H.stop();
+  }
+  // 2. Non-throwing async error-scope OOM at 4096 -> destroys invalid 4096 tex, retries and settles at 2048
+  {
+    const texSizes = [];
+    const destroyedSides = [];
+    let pendingAtlasSide = 0;
+    const gpu = makeMockGpu({
+      adapterLimits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 8192 },
+      deviceLimits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 8192 },
+      onCreateTexture: (desc) => {
+        if (desc && Array.isArray(desc.size) && desc.size.length === 3 && desc.format === 'rgba8unorm' && desc.size[0] >= 256) {
+          const side = desc.size[0];
+          texSizes.push(Array.from(desc.size));
+          pendingAtlasSide = side;
+          return { createView: () => ({}), destroy() { destroyedSides.push(side); } };
+        }
+      },
+      onPopErrorScope: (filter) => {
+        if (filter === 'out-of-memory' && pendingAtlasSide >= 4096) {
+          return { message: 'out of memory allocating 4096 atlas' };
+        }
+        return null;
+      },
+    });
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('wgpu-atlas-async-oom', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgpu');
+    assert.deepEqual(texSizes, [[4096, 4096, 1], [2048, 2048, 1]]);
+    assert.deepEqual(destroyedSides, [4096], 'OOM-invalidated 4096 texture must be destroyed');
+    assert.equal(env.H.atlasSize(false), 2048);
+    env.H.stop();
+  }
+  // 3. Non-throwing async error-scope OOM on all 5 sides -> destroys all 5 and falls back to WebGL2
+  {
+    const texSizes = [];
+    const destroyedSides = [];
+    let pendingAtlasSide = 0;
+    const gpu = makeMockGpu({
+      adapterLimits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 8192 },
+      deviceLimits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 8192 },
+      onCreateTexture: (desc) => {
+        if (desc && Array.isArray(desc.size) && desc.size.length === 3 && desc.format === 'rgba8unorm' && desc.size[0] >= 256) {
+          const side = desc.size[0];
+          texSizes.push(side);
+          pendingAtlasSide = side;
+          return { createView: () => ({}), destroy() { destroyedSides.push(side); } };
+        }
+      },
+      onPopErrorScope: (filter) => (filter === 'out-of-memory' && pendingAtlasSide > 0 ? { message: 'oom' } : null),
+    });
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('wgpu-atlas-async-oom-all', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.deepEqual(texSizes, [4096, 2048, 1024, 512, 256]);
+    assert.deepEqual(destroyedSides, [4096, 2048, 1024, 512, 256]);
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-setup-error');
+    assert.equal(env.H.atlasSize(false), 4096);
+    env.H.stop();
+  }
+  // 4. All atlas sides throw -> WebGPU setup fails cleanly and falls back to WebGL2
+  {
+    const texSizes = [];
+    const gpu = makeMockGpu({
+      adapterLimits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 8192 },
+      deviceLimits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 8192 },
+      onCreateTexture: (desc) => {
+        if (desc && Array.isArray(desc.size) && desc.size.length === 3 && desc.format === 'rgba8unorm' && desc.size[0] >= 256) {
+          texSizes.push(desc.size[0]);
+          throw new Error('atlas allocation failed');
+        }
+      },
+    });
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('wgpu-atlas-all-fail', () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.deepEqual(texSizes, [4096, 2048, 1024, 512, 256]);
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-setup-error');
+    assert.equal(env.H.atlasSize(false), 4096);
+    env.H.stop();
+  }
+  // 5. Timeout, H.stop(), and device.lost during pending async atlas scope destroy texture & unwind cleanly
+  for (const mode of ['timeout', 'stop', 'lost']) {
+    const texSizes = [];
+    const destroyedSides = [];
+    let atlasScopePending = false;
+    let resolveScopeGate;
+    const scopeGate = new Promise((r) => { resolveScopeGate = r; });
+    const gpu = makeMockGpu({
+      onCreateTexture: (desc) => {
+        if (desc && Array.isArray(desc.size) && desc.size.length === 3 && desc.format === 'rgba8unorm' && desc.size[0] >= 256) {
+          const side = desc.size[0];
+          texSizes.push(side);
+          atlasScopePending = true;
+          return { createView: () => ({}), destroy() { destroyedSides.push(side); } };
+        }
+      },
+      onPopErrorScope: () => (atlasScopePending ? scopeGate : null),
+    });
+    const env = createEnv({
+      search: mode === 'timeout' ? '?INVAR_WEB_BACKEND=webgpu&INVAR_WEBGPU_TIMEOUT_MS=40' : '?INVAR_WEB_BACKEND=webgpu',
+      mockGpu: gpu,
+    });
+    env.H.run('wgpu-atlas-unwind-' + mode, () => {}, () => {}, () => {}, () => {}, () => {});
+    for (let i = 0; i < 40 && !atlasScopePending; i++) {
+      await flushMicrotasks(4);
+      await new Promise((r) => setImmediate(r));
+    }
+    assert.equal(atlasScopePending, true, `${mode}: reached atlas scope probe`);
+    if (mode === 'stop') env.H.stop();
+    if (mode === 'lost') gpu.triggerLost('unknown');
+    const ready = await env.H.ready;
+    assert.deepEqual(texSizes, [4096], `${mode}: must not retry past aborted side`);
+    assert.deepEqual(destroyedSides, [4096], `${mode}: pending atlas texture must be destroyed`);
+    if (mode === 'stop') {
+      assert.equal(ready.backend, 'none');
+      assert.equal(ready.fallbackReason, 'stopped');
+    } else if (mode === 'lost') {
+      assert.equal(ready.backend, 'webgl2');
+      assert.equal(ready.fallbackReason, 'wgpu-lost-before-frame:unknown');
+    } else {
+      assert.equal(ready.backend, 'webgl2');
+      assert.equal(ready.fallbackReason, 'wgpu-init-scope-timeout');
+    }
+    resolveScopeGate(null);
+    if (mode !== 'stop') env.H.stop();
+  }
+  // 6. Post-first-frame same-size WebGPU atlas resize async OOM (2048: 1 -> 2 -> 4 pages = 64 MiB)
+  //    keeps old 2-page texture alive until scope settles, then cleanly falls back to WebGL2 with zero leaked textures.
+  for (const mode of ['oom', 'timeout', 'stop']) {
+    const texLog = [];
+    const destroyed = [];
+    let pendingTex = null;
+    let resolveResizeGate = null;
+    const resizeGate = new Promise((r) => { resolveResizeGate = r; });
+    const gpu = makeMockGpu({
+      adapterLimits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 8192 },
+      deviceLimits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 8192 },
+      onCreateTexture: (desc) => {
+        if (desc && Array.isArray(desc.size) && desc.size.length === 3 && desc.format === 'rgba8unorm' && desc.size[0] >= 256) {
+          const [w, , d] = desc.size;
+          const tag = `${w}x${d}`;
+          texLog.push(tag);
+          pendingTex = tag;
+          return { createView: () => ({}), destroy() { destroyed.push(tag); } };
+        }
+      },
+      onPopErrorScope: (filter) => {
+        if (pendingTex === '4096x1' && filter === 'out-of-memory') return { message: 'oom 4096x1' };
+        if (pendingTex === '2048x4') {
+          if (mode === 'oom') return filter === 'out-of-memory' ? { message: 'oom 2048x4' } : null;
+          return resizeGate;
+        }
+        return null;
+      },
+    });
+    const env = createEnv({
+      search: mode === 'timeout' ? '?INVAR_WEB_BACKEND=webgpu&INVAR_WEBGPU_TIMEOUT_MS=40' : '?INVAR_WEB_BACKEND=webgpu',
+      mockGpu: gpu,
+    });
+    const events = [];
+    env.H.setOutside((ev) => events.push(ev));
+    env.H.run('wgpu-atlas-resize-' + mode, () => {}, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgpu');
+    assert.equal(env.H.atlasSize(false), 2048);
+    // Validate first frame at 256x256
+    env.H.present(inst(0, 0, 16, 16, 0), 1, 256, 256, 1);
+    await flushMicrotasks(12);
+    // Grow 1 -> 2 pages succeeds and retires 2048x1 only after scope settles
+    assert.equal(env.H.atlasPages(false, 2), true);
+    assert.deepEqual(destroyed, ['4096x1'], `${mode}: 2048x1 must not be destroyed before 2048x2 scope settles`);
+    await flushMicrotasks(12);
+    assert.deepEqual(destroyed, ['4096x1', '2048x1']);
+    // Grow 2 -> 4 pages (64 MiB) triggers async scope failure / timeout / stop
+    assert.equal(env.H.atlasPages(false, 4), true);
+    assert.deepEqual(destroyed, ['4096x1', '2048x1'], `${mode}: old 2048x2 must stay alive while 2048x4 scope is pending`);
+    if (mode === 'stop') {
+      env.H.stop();
+      resolveResizeGate(null);
+      await flushMicrotasks(12);
+      assert.ok(destroyed.includes('2048x2') && destroyed.includes('2048x4'), 'stop destroys both old and pending atlas textures');
+      assert.equal(env.H.stopped(), true);
+      assert.equal(env.H.backendInfo().fallbackReason, null, 'stop must not trigger WebGL2 fallback');
+      continue;
+    }
+    if (mode === 'timeout') {
+      await new Promise((r) => setTimeout(r, 80));
+    } else {
+      await flushMicrotasks(16);
+    }
+    assert.deepEqual(texLog, ['4096x1', '2048x1', '2048x2', '2048x4']);
+    assert.ok(destroyed.includes('2048x2') && destroyed.includes('2048x4'), `${mode}: both old 2048x2 and failed 2048x4 destroyed`);
+    assert.equal(env.H.backendInfo().backend, 'webgl2', `${mode}: falls back to WebGL2`);
+    assert.equal(env.H.backendInfo().fallbackReason, mode === 'timeout' ? 'wgpu-atlas-resize-timeout' : 'wgpu-atlas-resize-error');
+    assert.equal(env.H.atlasPagesNow(false), 1, `${mode}: atlas pages reset to 1 on fallback`);
+    assert.ok(events.includes(22), `${mode}: OUTSIDE_GPU_RESET fired to rebuild glyphs`);
+    resolveResizeGate(null);
+    env.H.stop();
+  }
+  // 7. Changing atlas page count while initial WebGPU atlas scope is pending is refused (no unvalidated 2-page alloc or leak)
+  {
+    const texSizes = [];
+    const destroyedSides = [];
+    let atlasScopePending = false;
+    let resolveScopeGate;
+    const scopeGate = new Promise((r) => { resolveScopeGate = r; });
+    const gpu = makeMockGpu({
+      onCreateTexture: (desc) => {
+        if (desc && Array.isArray(desc.size) && desc.size.length === 3 && desc.format === 'rgba8unorm' && desc.size[0] >= 256) {
+          texSizes.push(Array.from(desc.size));
+          atlasScopePending = true;
+          return { createView: () => ({}), destroy() { destroyedSides.push(desc.size[0]); } };
+        }
+      },
+      onPopErrorScope: () => (atlasScopePending ? scopeGate : null),
+    });
+    const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: gpu });
+    env.H.run('wgpu-atlas-pending-pages', () => {}, () => {}, () => {}, () => {}, () => {});
+    for (let i = 0; i < 40 && !atlasScopePending; i++) {
+      await flushMicrotasks(4);
+      await new Promise((r) => setImmediate(r));
+    }
+    assert.equal(atlasScopePending, true);
+    assert.equal(env.H.atlasPages(false, 1), true, 'no-op same page count still succeeds while pending');
+    assert.equal(env.H.atlasPages(false, 2), false, 'page count change refused while init scope is pending');
+    assert.equal(env.H.atlasPagesNow(false), 1);
+    resolveScopeGate(null);
+    const ready = await env.H.ready;
+    assert.equal(ready.backend, 'webgpu');
+    assert.equal(env.H.atlasPagesNow(false), 1);
+    assert.deepEqual(texSizes, [[4096, 4096, 1]], 'no unvalidated 2-page atlas allocated');
+    assert.deepEqual(destroyedSides, [], 'validated initial atlas not leaked or replaced');
+    env.H.stop();
+  }
+});
+
+test('WebGL2 multi-window contextRestored and atlasAgain keep popup atlas size matched to main', async () => {
+  const events = [];
+  let mainFail4096 = false;
+  let mainFailAll = false;
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgl2',
+    hostInstrument: (src) => src.replace(
+      'globalThis.__mbhost = H;',
+      'H._debugAtlasTex = (wid) => wid === 0 ? atlasTex : (wins[wid] ? wins[wid].atlasTex : null); ' +
+      'H._debugWinAtlasSize = () => atlasSide; globalThis.__mbhost = H;'
+    ),
+  });
+  let mainMax2d = 8192;
+  const wrapCtx = (label, canvasEl) => {
+    const origGC = canvasEl.getContext.bind(canvasEl);
+    canvasEl.getContext = (k, opts) => {
+      const ctx = origGC(k, opts);
+      if (k === 'webgl2' && ctx && !ctx.__wrappedAtlas) {
+        ctx.__wrappedAtlas = true;
+        if (label === 'main') {
+          const origGP = ctx.getParameter.bind(ctx);
+          ctx.getParameter = (p) => (p === ctx.MAX_TEXTURE_SIZE ? mainMax2d : origGP(p));
+        }
+        const errs = [];
+        const origErr = ctx.getError.bind(ctx);
+        ctx.getError = () => errs.length ? errs.shift() : origErr();
+        const origTex = ctx.texStorage3D.bind(ctx);
+        ctx.texStorage3D = (target, levels, fmt, w, h, d) => {
+          events.push([label, w, h, d]);
+          if (label === 'main' && (mainFailAll || (mainFail4096 && w >= 4096))) {
+            errs.push(ctx.OUT_OF_MEMORY || 0x0505);
+          }
+          return origTex(target, levels, fmt, w, h, d);
+        };
+      }
+      return ctx;
+    };
+  };
+  wrapCtx('main', env.initialCanvas);
+  const canvasListeners = new Map();
+  const origAddEL = env.initialCanvas.addEventListener.bind(env.initialCanvas);
+  env.initialCanvas.addEventListener = (type, fn, opts) => {
+    if (!canvasListeners.has(type)) canvasListeners.set(type, []);
+    canvasListeners.get(type).push(fn);
+    return origAddEL(type, fn, opts);
+  };
+  let timers = [];
+  const origSetTimeout = env.win.setTimeout;
+  env.win.setTimeout = (fn, ms) => {
+    if (ms === 500) { timers.push(fn); return timers.length; }
+    return origSetTimeout(fn, ms);
+  };
+  let now = 5000;
+  env.win.performance.now = () => now;
+  env.win.open = () => {
+    const pBody = {
+      tagName: 'BODY', children: [], style: { cssText: '' },
+      appendChild(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+      insertBefore(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+      removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); },
+      replaceChild(next, old) { const i = this.children.indexOf(old); if (i >= 0) this.children[i] = next; return old; },
+    };
+    const pDoc = {
+      title: '', body: pBody, head: { appendChild() {}, style: {} }, documentElement: { style: {} },
+      createElement: (tag) => {
+        const el = env.document.createElement(tag);
+        if (tag === 'canvas') wrapCtx('popup', el);
+        return el;
+      },
+      getElementById: (id) => pBody.children.find((el) => el.id === id) || null,
+      addEventListener() {},
+    };
+    return {
+      document: pDoc, closed: false, devicePixelRatio: 1, innerWidth: 200, innerHeight: 160,
+      addEventListener() {}, removeEventListener() {},
+      requestAnimationFrame: (fn) => env.win.requestAnimationFrame(fn),
+      cancelAnimationFrame() {}, focus() {}, close() { this.closed = true; },
+    };
+  };
+
+  env.H.run('multiwin-atlas-restore', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(8);
+  const popupWid = env.H.windows(1, 0, JSON.stringify({ w: 200, h: 160 }));
+  assert.ok(popupWid > 0);
+  while (env.rafs.length > 0) env.rafs.shift()(16);
+
+  // 1. On contextRestored, main fails 4096 -> settles at 2048 BEFORE popup rebuilds at 2048.
+  events.length = 0;
+  mainFail4096 = true;
+  for (const fn of (canvasListeners.get('webglcontextlost') || [])) fn({ preventDefault() {} });
+  for (const fn of (canvasListeners.get('webglcontextrestored') || [])) fn({});
+  assert.deepEqual(events, [
+    ['main', 4096, 4096, 1],
+    ['main', 2048, 2048, 1],
+    ['popup', 2048, 2048, 1],
+  ]);
+  assert.equal(env.H.atlasSize(false), 2048);
+
+  // 2. If main fails ALL sides on contextRestored while popup stays at 2048, then atlasAgain recovers main at 1024,
+  //    popup must also be rebuilt at 1024.
+  events.length = 0;
+  timers.length = 0;
+  mainFailAll = true;
+  for (const fn of (canvasListeners.get('webglcontextlost') || [])) fn({ preventDefault() {} });
+  for (const fn of (canvasListeners.get('webglcontextrestored') || [])) fn({});
+  assert.deepEqual(events.map((e) => e[0] + ':' + e[1]), [
+    'main:2048', 'main:1024', 'main:512', 'main:256', 'popup:2048',
+  ]);
+  assert.equal(env.H._debugAtlasTex(0), null);
+  assert.ok(timers.length >= 1, 'atlasWatch armed');
+
+  events.length = 0;
+  mainFailAll = false;
+  mainFail4096 = false;
+  mainMax2d = 1024;
+  now += 1000;
+  timers.shift()();
+  assert.deepEqual(events, [
+    ['main', 1024, 1024, 1],
+    ['popup', 1024, 1024, 1],
+  ]);
+  assert.equal(env.H.atlasSize(false), 1024);
+  assert.ok(env.H._debugAtlasTex(0) !== null);
+  assert.ok(env.H._debugAtlasTex(popupWid) !== null);
   env.H.stop();
 });

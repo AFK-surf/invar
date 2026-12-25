@@ -3289,7 +3289,7 @@ function buildHtmlPage(programs) {
     }
     // The checks are spread over four pages (or drawn in one): each kind counted, so none is left out unseen. A check added
     // or taken out changes its number here.
-    const DRAW_CHECKS = 184, VECTORS = 24, HOST_CHECKS = 27;
+    const DRAW_CHECKS = 184, VECTORS = 24, HOST_CHECKS = 28;
     if (!glTracker.isLost()) {
       const mainSelfOk = passed === total &&
         (!other || other.pixels.length === pending.length) &&
@@ -4471,6 +4471,101 @@ function buildHtmlPage(programs) {
             if (oldDpr) Object.defineProperty(window, 'devicePixelRatio', oldDpr);
             else delete window.devicePixelRatio;
           }
+        }
+        // Shrunk two-page WebGL2 atlas parity: force 4096..512 OOM so host shrinks to 256, grow to 2 pages,
+        // upload two distinct 16x16 coverage masks (page 0 left-half blue, page 1 right-half red), and assert
+        // page 1 renders distinct red pixels matching between cold full frame and partial dirty redraw.
+        {
+          const origTex3D = hgl.texStorage3D.bind(hgl);
+          const origGetErr = hgl.getError.bind(hgl);
+          const fakeErrs = [];
+          const attempts = [];
+          let glErrors = [];
+          let ok = false;
+          let detail = {};
+          try {
+            hgl.texStorage3D = (target, levels, fmt, w, h, d) => {
+              if (target === hgl.TEXTURE_2D_ARRAY) {
+                attempts.push([w, h, d]);
+                if (w >= 512) { fakeErrs.push(hgl.OUT_OF_MEMORY); return; }
+              }
+              return origTex3D(target, levels, fmt, w, h, d);
+            };
+            hgl.getError = () => fakeErrs.length ? fakeErrs.shift() : origGetErr();
+            H.renderInit(64, 64, 1);
+            const side = H.atlasSize(false);
+            const grew = H.atlasPages(false, 2);
+            const m0 = new Uint8Array(16 * 16);
+            const m1 = new Uint8Array(16 * 16);
+            for (let y = 0; y < 16; y++) {
+              for (let x = 0; x < 16; x++) {
+                m0[y * 16 + x] = x < 8 ? 255 : 0;
+                m1[y * 16 + x] = x >= 8 ? 255 : 0;
+              }
+            }
+            const put0 = H.atlasPut(4, 4, 16, 16, m0);
+            const put1 = H.atlasPut(4, side + 4, 16, 16, m1);
+            const mkGlyph = (x, y, ax, ay, r, g, b) => {
+              const v = new Float64Array(INST);
+              v[0] = x; v[1] = y; v[2] = 16; v[3] = 16; v[5] = 1;
+              v[8] = r; v[9] = g; v[10] = b; v[11] = 1;
+              v[12] = ax; v[13] = ay; v[14] = 16; v[15] = 16;
+              v[16] = -1e9; v[17] = -1e9; v[18] = 1e9; v[19] = 1e9;
+              return v;
+            };
+            const buf = new Float64Array(3 * INST);
+            setRect(buf, 0, 0, 0, 64, 64, 1, 1, 1, 1);
+            buf.set(mkGlyph(8, 8, 4, 4, 0.05, 0.15, 0.95), INST);
+            buf.set(mkGlyph(40, 8, 4, side + 4, 0.95, 0.1, 0.05), 2 * INST);
+            H.renderDirty(0, 0, -1, -1);
+            H.present(buf, 3, 0, 0, 0);
+            const cold = H.renderPixels().px;
+            const blocker = new Float64Array(4 * INST);
+            blocker.set(buf, 0);
+            setRect(blocker, 3, 36, 4, 24, 24, 0.1, 0.8, 0.1, 1);
+            H.renderDirty(36, 4, 24, 24);
+            H.present(blocker, 4, 0, 0, 0);
+            const blocked = H.renderPixels().px;
+            hgl.scissor(0, 0, 64, 64);
+            H.renderDirty(36, 4, 24, 24);
+            H.present(buf, 3, 0, 0, 0);
+            const partialScissor = Array.from(hgl.getParameter(hgl.SCISSOR_BOX));
+            const partial = H.renderPixels().px;
+            let page0LeftBlue = 0, page0RightBlue = 0, page1LeftRed = 0, page1RightRed = 0, maskDiff = 0;
+            let diffPixels = 0, blockedDiff = 0;
+            for (let y = 0; y < 16; y++) {
+              for (let x = 0; x < 16; x++) {
+                const i0 = ((8 + y) * 64 + (8 + x)) * 4;
+                const i1 = ((8 + y) * 64 + (40 + x)) * 4;
+                const ink0 = cold[i0 + 2] - cold[i0] > 80;
+                const ink1 = cold[i1] - cold[i1 + 2] > 80;
+                if (ink0) { if (x < 8) page0LeftBlue++; else page0RightBlue++; }
+                if (ink1) { if (x < 8) page1LeftRed++; else page1RightRed++; }
+                if (ink0 !== ink1) maskDiff++;
+              }
+            }
+            for (let i = 0; i < cold.length; i += 4) {
+              if (cold[i] !== partial[i] || cold[i + 1] !== partial[i + 1] || cold[i + 2] !== partial[i + 2] || cold[i + 3] !== partial[i + 3]) diffPixels++;
+              if (Math.max(Math.abs(cold[i] - blocked[i]), Math.abs(cold[i + 1] - blocked[i + 1]), Math.abs(cold[i + 2] - blocked[i + 2])) > 20) blockedDiff++;
+            }
+            glErrors = drainHostErr();
+            const partialScissorOk = partialScissor[0] > 0 && partialScissor[1] > 0 &&
+              partialScissor[2] > 0 && partialScissor[2] < 64 &&
+              partialScissor[3] > 0 && partialScissor[3] < 64;
+            const attemptsOk = attempts.length >= 2 &&
+              JSON.stringify(attempts.slice(-2)) === JSON.stringify([[256,256,1],[256,256,2]]) &&
+              attempts.slice(0, -2).every(([w, h, d]) => w >= 512 && w === h && d === 1);
+            ok = side === 256 && grew && H.atlasPagesNow(false) === 2 && put0 && put1 &&
+              attemptsOk && partialScissorOk &&
+              page0LeftBlue >= 100 && page0RightBlue === 0 && page1LeftRed === 0 && page1RightRed >= 100 &&
+              maskDiff >= 200 && blockedDiff >= 100 && diffPixels === 0 && glErrors.length === 0;
+            detail = { side, grew, put0, put1, attempts, partialScissor, page0LeftBlue, page0RightBlue, page1LeftRed, page1RightRed, maskDiff, blockedDiff, diffPixels, glErrors };
+          } finally {
+            hgl.texStorage3D = origTex3D;
+            hgl.getError = origGetErr;
+          }
+          if (ok) hostPassed++;
+          hostChecks.push({ name: 'host:atlas_shrink_pages', ok, ...detail });
         }
       }
     } catch (err) {
