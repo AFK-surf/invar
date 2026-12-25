@@ -195,6 +195,13 @@ jobs:
           # Mark temp files immediately and let the best-effort Spotlight update overlap checkout.
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
           nohup sudo -n mdutil -a -i off </dev/null >/dev/null 2>&1 &
+          # The image also looks for accessory firmware, system updates and media to analyse as it comes up. accessoryupdaterd
+          # alone keeps trustd busy for the first 70-100 s: 22-31 core-seconds in all, of 205-267. Nothing here needs them.
+          nohup bash -c '
+            sudo -n launchctl bootout system/com.apple.accessoryupdaterd
+            sudo -n launchctl bootout system/com.apple.softwareupdated
+            launchctl bootout "gui/$(id -u)/com.apple.mediaanalysisd"
+          ' </dev/null >/dev/null 2>&1 &
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
