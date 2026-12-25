@@ -197,11 +197,18 @@ jobs:
           nohup sudo -n mdutil -a -i off </dev/null >/dev/null 2>&1 &
           # The image also looks for accessory firmware, system updates and media to analyse as it comes up. accessoryupdaterd
           # alone keeps trustd busy for the first 70-100 s: 22-31 core-seconds in all, of 205-267. Nothing here needs them.
+          # SoftwareUpdateNotificationManager then crashes in 3 jobs of 4, and ReportCrash takes 11-15 core-seconds beside the
+          # tests to describe it. No step reads a crash report: a test that crashes still fails by its signal.
           nohup bash -c '
+            launchctl bootout "gui/$(id -u)/com.apple.ReportCrash"
+            sudo -n launchctl bootout system/com.apple.ReportCrash.Root
+            launchctl bootout "gui/$(id -u)/com.apple.SoftwareUpdateNotificationManager"
             sudo -n launchctl bootout system/com.apple.accessoryupdaterd
             sudo -n launchctl bootout system/com.apple.softwareupdated
             launchctl bootout "gui/$(id -u)/com.apple.mediaanalysisd"
           ' </dev/null >/dev/null 2>&1 &
+          # The first use of the developer tools takes seconds to find them: have it done before the cache keys need them.
+          nohup bash -c 'cc --version; xcrun --sdk macosx --show-sdk-version' </dev/null >/dev/null 2>&1 &
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
