@@ -1,10 +1,12 @@
 import "paint"
 import "view"
 
+// (turned by next to nothing: one not turned is a picture where it is of 256 squared pixels and more, and these are of
+// what the quads draw)
 fn contour_frame(paths : Array[(Array[Double], Bool)], parity : Bool) -> Tester {
   let shape = paint::shape_of(paths, fill=0xFFFFFFFFL, even_odd=parity)
   Tester::tree(fn(root : view::View) {
-    root.box(fn(v : view::View) { v.size(160.0, 160.0).shapes([shape]) })
+    root.box(fn(v : view::View) { v.size(160.0, 160.0).turn(1.0e-9).shapes([shape]) })
   }, w=160.0, h=160.0, scale=2.0)
 }
 

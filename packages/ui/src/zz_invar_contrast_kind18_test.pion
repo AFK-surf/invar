@@ -1,10 +1,11 @@
 import "paint"
 import "view"
 
-fn contrast_gpu_shapes(shapes : Array[paint::Shape]) -> Tester {
+// (the quads: turned by next to nothing, as one not turned is drawn from a picture where it is of 256 squared pixels)
+fn contrast_gpu_shapes(shapes : Array[paint::Shape], turn? : Double) -> Tester {
   Tester::tree(fn(root : view::View) {
     root.ground(0xFFFFFFFFL)
-    root.box(fn(v : view::View) { v.size(220.0, 160.0).shapes(shapes) })
+    root.box(fn(v : view::View) { v.size(220.0, 160.0).turn(turn.unwrap_or(1.0e-9)).shapes(shapes) })
   }, w=240.0, h=180.0, scale=3.0)
 }
 
@@ -30,14 +31,46 @@ test "contrast_kind18: a faint fill alone fails on white" {
   t.dispose()
 }
 
-test "contrast_kind18: a diagonal triangle supplies ground only inside its edges" {
+test "contrast_kind18: a big fill drawn from a picture is told as the quads are" {
+  let grid = paint::shape_of([([4.0, 140.0, 204.0, 140.0], false)], stroke=0xF1F1F2FFL, width=1.0)
+  for shapes in [[contrast_gpu_rect(0x334455FFL), grid], [contrast_gpu_rect(0xF1F1F2FFL)]] {
+    let q = contrast_gpu_shapes(shapes)
+    debug_assert(sr_count_kind(q.scene(), 18.0) > 0, "quads")
+    // (where one begins aside: the quads' box begins 1 pt before them)
+    let a = q.contrast_faults().join(" | ").replace(" at 3,3:", " at 4,4:")
+    q.dispose()
+    let p = contrast_gpu_shapes(shapes, turn=0.0)
+    debug_assert(sr_count_kind(p.scene(), 18.0) == 0 && sr_count_kind(p.scene(), 11.0) > 0, "a picture")
+    let b = p.contrast_faults().join(" | ")
+    p.dispose()
+    debug_assert(a == b, "of quads: " + a + "; of a picture: " + b)
+  }
+  for turn in [1.0e-9, 0.0] {
+    let t = contrast_on_triangle(turn)
+    let faults = t.contrast_faults()
+    debug_assert(faults.length() == 1 && faults[0].contains("on #334455"), "turned \{turn}, line sees the triangle: " + faults.join(" | "))
+    t.dispose()
+    // (in its box, over the triangle)
+    let u = contrast_on_triangle(turn, y=24.0)
+    let faults = u.contrast_faults()
+    debug_assert(faults.is_empty(), "turned \{turn}, nothing under it: " + faults.join(" | "))
+    u.dispose()
+  }
+}
+
+fn contrast_on_triangle(turn : Double, y? : Double) -> Tester {
+  let y = y.unwrap_or(87.0)
   let tri = paint::shape_of([([4.0, 4.0, 204.0, 104.0, 204.0, 124.0], true)], fill=0x334455FFL)
-  let line = paint::shape_of([([140.0, 87.0, 168.0, 87.0], false)], stroke=0x344556FFL, width=1.0)
-  let t = Tester::tree(fn(root : view::View) {
+  let line = paint::shape_of([([140.0, y, 168.0, y], false)], stroke=0x344556FFL, width=1.0)
+  Tester::tree(fn(root : view::View) {
     root.ground(0xFFFFFFFFL)
-    root.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(220.0, 160.0).shapes([tri]) })
+    root.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(220.0, 160.0).turn(turn).shapes([tri]) })
     root.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(220.0, 160.0).shapes([line]) })
   }, w=240.0, h=180.0, scale=3.0)
+}
+
+test "contrast_kind18: a diagonal triangle supplies ground only inside its edges" {
+  let t = contrast_on_triangle(1.0e-9)
   let sc = t.scene()
   let j = sr_first_kind(sc, 18.0)
   debug_assert(j >= 0, "GPU triangle")

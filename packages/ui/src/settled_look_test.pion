@@ -1,0 +1,299 @@
+// What a node draws once an effect over it has come to rest is what it draws where the effect never ran, but for where
+// in the atlas its rasters stand (Tester::drawn_instances_text says those by what they are).
+
+import "paint"
+import "pixels"
+import "signals"
+import "view"
+
+///|
+let settled_contents : Array[String] = ["shape", "one colour gradient", "two colour gradient", "vector"]
+
+///|
+fn settled_square(side : Double, gradient? : Int64, to? : Int64) -> paint::Shape {
+  let edge = [([0.0, 0.0, side, 0.0, side, side, 0.0, side], true)]
+  match gradient {
+    Some(c) => paint::shape_of(edge, fill_gradient=Some(paint::linear_gradient(from=c, to=to.unwrap_or(c), angle=0.0)))
+    None => paint::shape_of(edge, fill=0xE2C3A6FFL)
+  }
+}
+
+///|
+/// Content `kind` in `v`: those of settled_contents big enough (320 px a side at 2 px a point) for a picture of their own (BigFill).
+fn settled_content(v : view::View, kind : String) -> Unit {
+  let _ = match kind {
+    "shape" => v.size(160.0, 160.0).shapes([settled_square(160.0)])
+    "one colour gradient" => v.size(160.0, 160.0).shapes([settled_square(160.0, gradient=0xE2C3A6FFL)])
+    "two colour gradient" => v.size(160.0, 160.0).shapes([settled_square(160.0, gradient=0x3D5263FFL, to=0x223344FFL)])
+    "vector" =>
+    v.size(160.0, 160.0).picture(
+      Some(
+        pixels::Vector::{
+          w: 16.0,
+          h: 16.0,
+          layers: [pixels::VectorPath::{ d: "M 1 1 L 15 1 L 15 15 L 1 15 Z", fill: 0xFF0000FFL, stroke: 0L, width: 0.0, even_odd: false, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 }],
+        },
+      ),
+    )
+    "small shape" => v.size(20.0, 20.0).shapes([settled_square(18.0)])
+    "stroke" => v.size(160.0, 160.0).shapes([paint::shape_of([([4.0, 4.0, 154.0, 4.0, 154.0, 154.0, 4.0, 154.0], true)], stroke=0x2E4A3BFFL, width=3.0)])
+    "words" => v.width(160.0).words("Settled words")
+    "gradient" => v.size(160.0, 160.0).radius(12.0).gradient(Some(paint::linear_gradient(from=0x3D5263FFL, to=0x1F2E3BFFL, angle=145.0)))
+    _ => v.size(160.0, 160.0).image(Some(("sl/pic.png", "", 0)))
+  }
+}
+
+///|
+/// Puts `effect` on `host`: none of it where `on` says 1, all of it at 0; a reveal by when it began instead.
+fn settled_effect(host : view::View, effect : String, on : signals::Signal[Double], began : signals::Signal[Double]) -> Unit {
+  match effect {
+    "group_alpha" => host.group_alpha(on)
+    "blur" => host.blur(fn() { 8.0 * (1.0 - on.get()) })
+    "fades" => host.fades(fn() { let d = 60.0 * (1.0 - on.get()); (d, d, 0.0, 0.0) })
+    "stretches" => host.stretches(fn() { 0.5 * (1.0 - on.get()) })
+    "perspective" => {
+      perspective_3d(host, fn() { Perspective3D::of(rotate_y=0.5 * (1.0 - on.get())) })
+      host
+    }
+    _ => host.spatial_reveal(began)
+  } |> ignore
+}
+
+///|
+/// Content `kind` at a fraction of a pixel (where a raster and quads of it differ) under `effect`, made with the effect's
+/// first frame where `late`, else there before it.
+fn settled_tester(kind : String, effect : String, late : Bool) -> (Tester, signals::Signal[Double], signals::Signal[Double], signals::Signal[Bool]) {
+  let on = signals::signal(1.0)
+  let began = signals::signal(-1.0)
+  let shown = signals::signal(!late)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(host : view::View) {
+      host.over_xy(20.33, 20.4).size(200.0, 200.0)
+      settled_effect(host, effect, on, began)
+      host.show(fn() { shown.get() }, fn(b : view::View) { b.box(fn(v : view::View) { settled_content(v, kind) }) |> ignore })
+    })
+  }, w=300.0, h=300.0, scale=2.0, images=[("sl/pic.png", 320, 320)], corners_held=false, transitions_only=false)
+  t.motion = MotionJudged::Count
+  (t, on, began, shown)
+}
+
+///|
+/// How many instances of kind `kind` the last frame drew: 11 a shape from the atlas, 18 a quad of one.
+fn settled_count(t : Tester, kind : Double) -> Int {
+  let mut n = 0
+  for i in t.drawn_instances_keyed() { if i[5] == kind { n += 1 } }
+  n
+}
+
+///|
+fn settled_num(got : Int, want : Int, what : String) -> Unit {
+  debug_assert(got == want, "\{what}: \{got}, not \{want}")
+}
+
+///|
+fn settled_text(t : Tester, want : String, what : String) -> Unit {
+  debug_assert(t.drawn_instances_text() == want, what)
+}
+
+///|
+fn settled_rests(t : Tester) -> Unit {
+  for _ in 0..<60 { t.frame() }
+}
+
+///|
+/// What is drawn once at rest after `effect` ran (or, not `runs`, the same with it never run).
+fn settled_drawn(kind : String, effect : String, late : Bool, runs : Bool) -> String {
+  let (t, on, began, shown) = settled_tester(kind, effect, late)
+  if runs {
+    on.set(0.0)
+    began.set(g().clock)
+  }
+  shown.set(true)
+  t.frame()
+  if runs && settled_contents.contains(kind) {
+    debug_assert(settled_count(t, 18.0) == 0, "\{effect}, \{kind}: no quads of its own while it runs")
+  }
+  for k in 1..<11 {
+    if runs { on.set(k.to_double() / 10.0) }
+    t.frame()
+  }
+  settled_rests(t)
+  let out = t.drawn_instances_text()
+  if settled_contents.contains(kind) {
+    debug_assert(settled_count(t, 18.0) == 0, "\{kind}: drawn from its picture at rest")
+  }
+  t.dispose()
+  out
+}
+
+///|
+/// Every case that differs, all of them said.
+fn settled_check(effect : String, kinds : Array[String]) -> Unit {
+  let differs : Array[String] = []
+  for kind in kinds {
+    for late in [false, true] {
+      if settled_drawn(kind, effect, late, true) != settled_drawn(kind, effect, late, false) {
+        differs.push("\{kind}\{if late { ", made as it ran" } else { "" }}")
+      }
+    }
+  }
+  debug_assert(differs.is_empty(), "left of \{effect} at rest: " + differs.join("; "))
+}
+
+///|
+test "settled look: group_alpha leaves nothing" {
+  if test_at_a_rate() { return }
+  settled_check("group_alpha", settled_contents)
+  settled_check("group_alpha", ["small shape", "stroke", "words", "gradient", "image"])
+}
+
+///|
+test "settled look: blur leaves nothing" {
+  if test_at_a_rate() { return }
+  settled_check("blur", settled_contents)
+}
+
+///|
+test "settled look: fades leaves nothing" {
+  if test_at_a_rate() { return }
+  settled_check("fades", settled_contents)
+}
+
+///|
+test "settled look: stretches leaves nothing" {
+  if test_at_a_rate() { return }
+  settled_check("stretches", settled_contents)
+}
+
+///|
+test "settled look: perspective_3d leaves nothing" {
+  if test_at_a_rate() { return }
+  settled_check("perspective", settled_contents)
+}
+
+///|
+test "settled look: spatial_reveal leaves nothing" {
+  if test_at_a_rate() { return }
+  settled_check("reveal", settled_contents)
+}
+
+///|
+test "settled look: a fade draws its fill from the one picture throughout" {
+  if test_at_a_rate() { return }
+  let (t, on, _, shown) = settled_tester("shape", "group_alpha", true)
+  t.frame()
+  on.set(0.0)
+  shown.set(true)
+  t.frame()
+  on.set(0.1)
+  t.frame()
+  let rasters = shapes_cache.rasterized
+  for _ in 0..<2 {
+    for k in 2..<10 {
+      on.set(k.to_double() / 10.0)
+      let made = view_paint_work.made
+      t.frame()
+      settled_num(settled_count(t, 18.0), 0, "faded: from its picture")
+      // (one: what fades, which changes; not the fill it holds)
+      settled_num(view_paint_work.made - made, 1, "made in a frame of the fade")
+    }
+    on.set(1.0)
+    t.frame()
+    settled_num(settled_count(t, 18.0), 0, "ended: from its picture")
+    // (drawn again as kept, what holds it with it, once it was gone through a few times, as one never faded is)
+    settled_rests(t)
+    let at_rest = view_paint_work.made
+    settled_rests(t)
+    settled_num(view_paint_work.made, at_rest, "nothing made at rest")
+  }
+  settled_num(shapes_cache.rasterized, rasters, "one raster in two fades")
+  t.dispose()
+}
+
+///|
+/// Two fills beside each other with no room for a picture of their own (four before them have it all), each its own reveal's (`itself`: said on the fill, not on what holds it); the first one's node taken away where `there` says so.
+fn settled_two(itself : Bool) -> (Tester, signals::Signal[Double], signals::Signal[Double], signals::Signal[Bool]) {
+  let a = signals::signal(-1.0)
+  let b = signals::signal(-1.0)
+  let there = signals::signal(true)
+  let ready = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.show(fn() { ready.get() }, fn(root : view::View) {
+      root.row(true)
+      let one = fn(p : view::View, at : signals::Signal[Double]) -> Unit {
+        p.box(fn(h : view::View) {
+          h.spatial_reveal(at)
+          if itself { settled_content(h, "shape") } else { h.size(180.0, 180.0).box(fn(v : view::View) { settled_content(v, "shape") }) |> ignore }
+        })
+      }
+      root.box(fn(p : view::View) {
+        p.size(180.0, 180.0)
+        for k in 0..<4 { p.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(160.0, 160.0).shapes([settled_square(150.0 + k.to_double())]) }) }
+      })
+      root.show(fn() { there.get() }, fn(p : view::View) { one(p, a) })
+      one(root, b)
+    }, at_once=true)
+  }, w=600.0, h=300.0, scale=2.0, corners_held=false, transitions_only=false)
+  t.motion = MotionJudged::Count
+  // (a page: four plots of it theirs)
+  t.atlas_pages_most(1)
+  ready.set(true)
+  settled_rests(t)
+  (t, a, b, there)
+}
+
+///|
+test "settled look: a reveal splits no fill of its own until it is over, and holds none beside it" {
+  if test_at_a_rate() { return }
+  for itself in [false, true] {
+    let (t, a, b, _) = settled_two(itself)
+    let whole = settled_count(t, 18.0)
+    debug_assert(whole > 0 && whole % 2 == 0, "both drawn as quads: \{whole}, \{settled_count(t, 11.0)} from pictures")
+    a.set(g().clock)
+    t.frame()
+    t.frame()
+    settled_num(settled_count(t, 18.0), whole / 2, "the one revealed from the atlas, the other as it was")
+    settled_rests(t)
+    settled_num(settled_count(t, 18.0), whole, "over: quads again")
+    b.set(g().clock)
+    t.frame()
+    t.frame()
+    settled_num(settled_count(t, 18.0), whole / 2, "the first, over, not held by the second")
+    t.dispose()
+  }
+}
+
+///|
+test "settled look: a reveal cut short, begun again or taken away leaves nothing" {
+  if test_at_a_rate() { return }
+  let (t, a, _, there) = settled_two(false)
+  let whole = settled_count(t, 18.0)
+  let still = t.drawn_instances_text()
+  let begin = fn() -> Unit {
+    a.set(g().clock)
+    t.frame()
+    t.frame()
+    settled_num(settled_count(t, 18.0), whole / 2, "revealed")
+  }
+  begin()
+  a.set(-1.0)
+  t.frame()
+  t.frame()
+  settled_text(t, still, "cut short")
+  begin()
+  begin()
+  settled_rests(t)
+  settled_text(t, still, "begun again, then over")
+  begin()
+  there.set(false)
+  t.frame()
+  t.frame()
+  settled_num(settled_count(t, 18.0), whole / 2, "taken away: the other still quads")
+  there.set(true)
+  a.set(-1.0)
+  settled_rests(t)
+  settled_text(t, still, "put back")
+  t.dispose()
+}

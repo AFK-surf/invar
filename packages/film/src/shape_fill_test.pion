@@ -9,7 +9,8 @@ fn contour_picture(name : String, paths : Array[(Array[Double], Bool)], parity :
   let label = name + (if gpu { "_gpu" } else { "_atlas" })
   let (w, h) = if name == "screen" { (360.0, 784.0) } else { (160.0, 160.0) }
   cs_picture(label, w, h, 3.0, fn(root : view::View) {
-    root.box(fn(v : view::View) { v.size(w, h).shapes([shape]) })
+    // (the quads: turned by next to nothing, as a big fill not turned is drawn from a picture)
+    root.box(fn(v : view::View) { v.size(w, h).turn(if gpu { 1.0e-9 } else { 0.0 }).shapes([shape]) })
   }, shape_kind=(if gpu { 18 } else { 11 }))
 }
 

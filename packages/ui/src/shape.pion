@@ -215,6 +215,8 @@ struct ShapeContent {
   bh : Double
   geom_hash : Int
   empty : Bool
+  // (shape_area_rings, once asked)
+  rings : signals::Ref[Option[Option[Array[FillRing]]]]
 }
 
 ///|
@@ -440,6 +442,8 @@ struct ShapeRaster {
   th : Int
   cover : FixedArray[Byte]
   bytes : Int
+  // (the row each is the same as from there down to it, where that is known: shape_area_cover; else none)
+  rows : FixedArray[Int]
 }
 
 ///|
@@ -458,6 +462,8 @@ struct UnplacedShape {
   mark : Int
   snap_phase : Bool
   fill_gradient : Option[paint::LinearGradient]
+  // (which of its node's fills it is, drawn from a picture of its own: BigFill; -1: none)
+  big : Int
 }
 
 ///|
@@ -766,6 +772,7 @@ fn shape_content_intern(outlines : Array[(Array[Double], Bool)], fill : Bool, hw
     bh: by1 - by0,
     geom_hash: key_copy.hash(),
     empty: !has,
+    rings: signals::ref_new(Option::None),
   }
   // Keep content table bounded (2048 unique geometries) to avoid unbounded growth in long sessions.
   if shapes_cache.content_ids.length() >= 2048 {
@@ -949,12 +956,18 @@ fn shape_rasterize_subtile_pure(
   sw : Int,
   sh : Int,
   local~ : Bool = false,
+  rings~ : Option[Array[FillRing]] = Option::None,
+  rows~ : FixedArray[Int] = empty_shape_rows,
 ) -> Option[FixedArray[Byte]] {
   if sc <= 0.0 || sw <= 0 || sh <= 0 {
     return Option::None
   }
-  let phx = px_q.to_double() * 0.25 - (if local { 0.0 } else { sx.to_double() })
-  let phy = py_q.to_double() * 0.25 - (if local { 0.0 } else { sy.to_double() })
+  let phx = shape_phase_of(px_q) - (if local { 0.0 } else { sx.to_double() })
+  let phy = shape_phase_of(py_q) - (if local { 0.0 } else { sy.to_double() })
+  match rings {
+    Some(r) => return Some(shape_area_cover(r, sc, 1.0 + phx - bx0 * sc - (if local { sx.to_double() } else { 0.0 }), 1.0 + phy - by0 * sc - (if local { sy.to_double() } else { 0.0 }), sw, sh, rows=rows))
+    Option::None => ()
+  }
   // Form round joins and caps in the original float coordinate system before
   // translating a disjoint contour to its small mask.
   let transform = if local {
@@ -1063,8 +1076,8 @@ pub fn shape_rasterize_pure(
   if sc <= 0.0 {
     return Option::None
   }
-  let phx = px_q.to_double() * 0.25
-  let phy = py_q.to_double() * 0.25
+  let phx = shape_phase_of(px_q)
+  let phy = shape_phase_of(py_q)
   let tw = ((bx1 - bx0) * sc + 2.0 + phx).ceil().to_int()
   let th = ((by1 - by0) * sc + 2.0 + phy).ceil().to_int()
   if tw <= 0 || th <= 0 {
@@ -1178,8 +1191,8 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
   if sc <= 0.0 {
     return Option::None
   }
-  let phx = px_q.to_double() * 0.25
-  let phy = py_q.to_double() * 0.25
+  let phx = shape_phase_of(px_q)
+  let phy = shape_phase_of(py_q)
   let tw = (content.bw * sc + 2.0 + phx).ceil().to_int()
   let th = (content.bh * sc + 2.0 + phy).ceil().to_int()
   if tw <= 0 || th <= 0 {
@@ -1201,6 +1214,7 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
               th: th,
               cover: shape_clone_bytes(pr.cover),
               bytes: a8_bytes,
+              rows: empty_shape_rows,
             }
             shape_lru_insert(key, r)
             return Some(r)
@@ -1213,6 +1227,8 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
   } else {
     Option::None
   }
+  let rings = if px_q >= shape_exact_phase { shape_area_rings(content) } else { Option::None }
+  let rows = if rings is Some(_) { FixedArray::make(th, 0) } else { empty_shape_rows }
   let cover = match shape_rasterize_subtile_pure(
     content.outlines,
     content.fill,
@@ -1227,6 +1243,8 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
     0,
     tw,
     th,
+    rings=rings,
+    rows=rows,
   ) {
     Some(v) => v
     Option::None => return Option::None
@@ -1243,6 +1261,7 @@ fn shape_raster_get(content : ShapeContent, sc : Double, px_q : Int, py_q : Int)
     th: th,
     cover: cover,
     bytes: a8_bytes,
+    rows: rows,
   }
   shape_lru_insert(key, r)
   Some(r)
@@ -1296,6 +1315,7 @@ fn shape_subtile_raster_get(
               th: sh,
               cover: shape_clone_bytes(pr.cover),
               bytes: a8_bytes,
+              rows: empty_shape_rows,
             }
             shape_lru_insert(key, r)
             return Some(r)
@@ -1308,6 +1328,8 @@ fn shape_subtile_raster_get(
   } else {
     Option::None
   }
+  let rings = if px_q >= shape_exact_phase { shape_area_rings(content) } else { Option::None }
+  let rows = if rings is Some(_) { FixedArray::make(sh, 0) } else { empty_shape_rows }
   let cover = match shape_rasterize_subtile_pure(
     content.outlines,
     content.fill,
@@ -1323,6 +1345,8 @@ fn shape_subtile_raster_get(
     sw,
     sh,
     local=local,
+    rings=rings,
+    rows=rows,
   ) {
     Some(d) => d
     Option::None => return Option::None
@@ -1339,6 +1363,7 @@ fn shape_subtile_raster_get(
     th: sh,
     cover: cover,
     bytes: a8_bytes,
+    rows: rows,
   }
   shape_lru_insert(key, r)
   Some(r)
@@ -1499,6 +1524,7 @@ struct ShapePatch {
 
 ///|
 fn shape_same_row(r : ShapeRaster, a : Int, b : Int, width : Int) -> Bool {
+  if r.rows.length() > 0 && r.rows[a / r.tw] == r.rows[b / r.tw] { return true }
   for x in 0..<width {
     if r.cover[a + x] != r.cover[b + x] { return false }
   }
@@ -1532,6 +1558,11 @@ fn shape_mask_patches(tile : ShapeTileKey, r : ShapeRaster, compact : Bool, spli
   let mut same_y = true
   for y in 0..<tile.sh {
     let row = start + y * stride
+    // (one like the one above it says nothing more of any but how far down they go)
+    if y > 0 && shape_same_row(r, row - stride, row, tile.sw) {
+      if bottom == y { bottom = y + 1 }
+      continue
+    }
     let mut lo = 0
     while lo < tile.sw && src[row + lo] == 0.to_byte() {
       lo += 1
@@ -1647,6 +1678,7 @@ fn shape_phase_size(w : Double, h : Double) -> Bool {
 ///   `px_q = 0, py_q = 0` and return the exact floating-point device-pixel origin `(gx, gy)` so
 ///   translations reuse a single cached tile set with zero re-rasterisation and GPU bilinear
 ///   interpolation (and exact 1:1 sampling at integer rest).
+/// - A big fill with a picture of its own is told where it is and its phase (`placed`: Ctx::big_fill_place).
 /// - Checks L2 `tile_to_glyph` before touching L1 `ShapeRaster` so L1 eviction never causes
 ///   redundant CPU re-rasterisation or duplicate GPU atlas uploads for still-live tiles.
 /// - Shapes whose full A8 raster exceeds `shape_lru_bytes_max` (8 MiB) are rasterised tile-by-tile
@@ -1662,6 +1694,7 @@ fn shape_resolve_tiles(
   clip? : Option[(Double, Double, Double, Double)],
   snap_phase? : Bool,
   phase_free? : Bool,
+  placed~ : Option[(Double, Double, Int, Int)] = Option::None,
 ) -> (Double, Double, Array[(Int, Int, Int, Int, Glyph)], Bool) {
   let clip = match clip { Some(v) => v, None => Option::None }
   let snap_phase = snap_phase.unwrap_or(false)
@@ -1682,16 +1715,17 @@ fn shape_resolve_tiles(
   let gy = (oy + content.by0) * sc - 1.0
   let raw_w = content.bw * sc
   let raw_h = content.bh * sc
-  let (ox_px, oy_px, px_q, py_q) = if snap_phase ||
-  (!phase_free && shape_phase_size(raw_w, raw_h)) {
+  let (ox_px, oy_px, px_q, py_q) = if placed is Some(at) {
+    at
+  } else if snap_phase || (!phase_free && shape_phase_size(raw_w, raw_h)) {
     let (ix, qx) = shape_quantize_phase(gx)
     let (iy, qy) = shape_quantize_phase(gy)
     (ix.to_double(), iy.to_double(), qx, qy)
   } else {
     (gx, gy, 0, 0)
   }
-  let phx = px_q.to_double() * 0.25
-  let phy = py_q.to_double() * 0.25
+  let phx = shape_phase_of(px_q)
+  let phy = shape_phase_of(py_q)
   let tw = (raw_w + 2.0 + phx).ceil().to_int()
   let th = (raw_h + 2.0 + phy).ceil().to_int()
   if tw <= 0 || th <= 0 {
@@ -1761,7 +1795,7 @@ fn shape_resolve_tiles(
       let get_raster = fn() -> Option[ShapeRaster] {
         if raster is Option::None {
           if !boxes.is_empty() {
-            let local = ShapeContent::{ ..content, outlines: [content.outlines[i]] }
+            let local = ShapeContent::{ ..content, outlines: [content.outlines[i]], rings: signals::ref_new(Option::None) }
             raster = shape_subtile_raster_get(local, sc, px_q, py_q, sx, sy, sw, sh, local=true)
           } else if oversized {
             raster = shape_subtile_raster_get(content, sc, px_q, py_q, sx, sy, sw, sh)
@@ -1826,7 +1860,7 @@ fn shape_should_use_gpu(cid : Option[view::NodeId], content : ShapeContent, sc :
     return false
   }
   let area_px = content.bw * sc * content.bh * sc
-  if immediate && content.fill && area_px >= 65536.0 { return true }
+  if immediate && content.fill && area_px >= big_fill_least { return true }
   if area_px <= shape_gpu_area_threshold {
     return false
   }
@@ -2424,6 +2458,12 @@ fn FillRing::outside_empty(self : FillRing, even_odd : Bool) -> Bool {
   if even_odd { self.winding % 2 == 0 } else { self.winding == 0 }
 }
 
+///|
+/// Whether what is within it, where what is round it is not empty, is: a hole.
+fn FillRing::inside_empty(self : FillRing, even_odd : Bool) -> Bool {
+  even_odd || self.winding + (if self.area2 > 0.0 { 1 } else { -1 }) == 0
+}
+
 fn FillRing::edge_bit(self : FillRing, a : Int, b : Int, bit : Int) -> Int {
   if self.exterior[a] && (a + 1) % self.xs.length() == b { bit } else { 0 }
 }
@@ -2462,23 +2502,9 @@ fn FillRing::merge_ear(self : FillRing, a : Int, b : Int, c : Int, next : (Int, 
 }
 
 ///|
-/// Classify simple contours and bridge holes before clipping ears.
-fn Ctx::emit_shape_gpu_fill(
-  self : Ctx,
-  ox : Double,
-  oy : Double,
-  outlines : Array[(Array[Double], Bool)],
-  even_odd : Bool,
-  color : Int64,
-  alpha : Double,
-  ink_center? : Option[(Double, Double)],
-  eff_alpha? : Double,
-  no_split? : Bool,
-) -> Bool {
-  let ink_center = match ink_center { Some(v) => v, None => Option::None }
-  let ea = match eff_alpha { Some(v) => v, None => alpha }
-  let ns = match no_split { Some(v) => v, None => false }
-  let total_a = ((color & 0xFFL).to_double() / 255.0) * ea
+/// `outlines` moved by (`ox`, `oy`) as rings, each with the smallest it lies in and how often what is round it is wound.
+/// None where what they fill cannot be told by them alone: one crosses or touches itself or another, or has too many points.
+fn fill_rings(ox : Double, oy : Double, outlines : Array[(Array[Double], Bool)], even_odd : Bool) -> Option[Array[FillRing]] {
   let rings : Array[FillRing] = []
   let mut total_verts = 0
   for o in outlines {
@@ -2493,7 +2519,7 @@ fn Ctx::emit_shape_gpu_fill(
     for k in 0..<raw_n {
       let x = ox + pts[2 * k]
       let y = oy + pts[2 * k + 1]
-      if !x.is_finite() || !y.is_finite() { return false }
+      if !x.is_finite() || !y.is_finite() { return Option::None }
       if !xs.is_empty() {
         let lx = xs[xs.length() - 1]
         let ly = ys[ys.length() - 1]
@@ -2524,8 +2550,8 @@ fn Ctx::emit_shape_gpu_fill(
     let n = xs.length()
     if n < 3 { continue }
     total_verts += n
-    if total_verts > shape_gpu_fill_max_verts { return false }
-    if !is_simple_polygon(xs, ys) { return false }
+    if total_verts > shape_gpu_fill_max_verts { return Option::None }
+    if !is_simple_polygon(xs, ys) { return Option::None }
     let mut area2 = 0.0
     let mut left = xs[0]
     let mut right = xs[0]
@@ -2555,20 +2581,45 @@ fn Ctx::emit_shape_gpu_fill(
     for j in 0..<rings.length() {
       if i == j { continue }
       let other = rings[j]
-      if i < j && r.touches(other) { return false }
+      if i < j && r.touches(other) { return Option::None }
       if other.contains(r) {
-        if other.area2.abs() <= r.area2.abs() { return false }
+        if other.area2.abs() <= r.area2.abs() { return Option::None }
         if r.parent < 0 || other.area2.abs() < rings[r.parent].area2.abs() { r.parent = j }
         r.winding += if other.area2 > 0.0 { 1 } else { -1 }
       }
     }
+  }
+  Some(rings)
+}
+
+///|
+/// Classify simple contours and bridge holes before clipping ears.
+fn Ctx::emit_shape_gpu_fill(
+  self : Ctx,
+  ox : Double,
+  oy : Double,
+  outlines : Array[(Array[Double], Bool)],
+  even_odd : Bool,
+  color : Int64,
+  alpha : Double,
+  ink_center? : Option[(Double, Double)],
+  eff_alpha? : Double,
+  no_split? : Bool,
+) -> Bool {
+  let ink_center = match ink_center { Some(v) => v, None => Option::None }
+  let ea = match eff_alpha { Some(v) => v, None => alpha }
+  let ns = match no_split { Some(v) => v, None => false }
+  let total_a = ((color & 0xFFL).to_double() / 255.0) * ea
+  let rings = match fill_rings(ox, oy, outlines, even_odd) {
+    Some(r) => r
+    Option::None => return false
   }
   let holes : Array[Array[FillRing]] = []
   for _ in rings { holes.push([]) }
   for r in rings {
     if r.outside_empty(even_odd) {
       r.orient(true)
-    } else if even_odd || r.winding + (if r.area2 > 0.0 { 1 } else { -1 }) == 0 {
+    } else if r.inside_empty(even_odd) {
       let mut parent = r.parent
       while parent >= 0 && !rings[parent].outside_empty(even_odd) { parent = rings[parent].parent }
       if parent < 0 { return false }
@@ -2934,6 +2985,7 @@ fn Ctx::emit_shape_or_defer(
         mark: 0,
         snap_phase: snap_phase.unwrap_or(false),
         fill_gradient: Option::None,
+        big: -1,
       })
     }
     Option::None => self.emit_shape_content(ox, oy, c, color, alpha, snap_phase?=snap_phase)
@@ -3118,7 +3170,11 @@ fn Ctx::view_blit_shapes(
       Option::None
     }
     let shape_sc = if us.scale_mult > 0.0 { eff_sc * us.scale_mult } else { eff_sc }
-    let (ox_px, oy_px, tiles, short) = shape_resolve_tiles(content, x + us.ox, y + us.oy, shape_sc, clip=clip, snap_phase=us.snap_phase, phase_free=post_s != 1.0 || (sliding && !us.snap_phase))
+    let placed = if us.big >= 0 { Some(self.big_fill_place(id, us.big, content, x + us.ox, y + us.oy, shape_sc)) } else { Option::None }
+    let (ox_px, oy_px, tiles, short) = shape_resolve_tiles(content, x + us.ox, y + us.oy, shape_sc, clip=clip, snap_phase=us.snap_phase, phase_free=post_s != 1.0 || (sliding && !us.snap_phase), placed=placed)
+    if us.big >= 0 {
+      big_fill_drawn(id, us.big, tiles, short, shape_sc)
+    }
     if short {
       any_short = true
     }
@@ -3132,7 +3188,7 @@ fn Ctx::view_blit_shapes(
     // A fractional placement must go through view_blit again at rest.
     // Keep the ViewBlock, but don't replay a resolved row or a looks-only
     // frame over it. Whole-pixel placements already match their resting mask.
-    if sliding && !deferred && !us.snap_phase &&
+    if sliding && !deferred && !us.snap_phase && us.big < 0 &&
     (ox_px != ox_px.floor() || oy_px != oy_px.floor()) &&
     shape_phase_size(content.bw * shape_sc, content.bh * shape_sc) {
       deferred = true
@@ -3298,6 +3354,15 @@ fn shape_tile_at_uv(u : Double, v : Double, tiw : Int, tih : Int) -> Option[Shap
 }
 
 ///|
+/// How much of (`x`, `y`) a big fill's picture (`kind 11`, made by exact area) covers; under 0 of any other shape.
+fn big_fill_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double) -> Double {
+  match shape_tile_at_uv(a[b + 12].to_double(), a[b + 13].to_double(), a[b + 14].to_double().round().to_int(), a[b + 15].to_double().round().to_int()) {
+    Some(tile) if tile.rkey.px_q >= shape_exact_phase => shape_tile_cover_at(a, b, x, y, 1.0)
+    _ => -1.0
+  }
+}
+
+///|
 /// Sample coverage of a `kind 11` atlas tile at logical point `(x, y)` from the L1 raster cache.
 fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, _scale : Double) -> Double {
   let mut px = x
@@ -3338,7 +3403,7 @@ fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, _
       match shapes_cache.rasters.get(tile.rkey) {
         Some(r) => r.cover[(tile.sy + cy) * r.tw + (tile.sx + cx)].to_int().to_double() / 255.0
         Option::None =>
-        // L1 was evicted while L2 atlas tile is still live: transiently rasterise this tile (test-only path, never writes L1).
+        // L1 was evicted while L2 atlas tile is still live: the one pixel rasterised, never written to L1.
         match shape_rasterize_subtile_pure(
           tile.content.outlines,
           tile.content.fill,
@@ -3349,13 +3414,14 @@ fn shape_tile_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, _
           tile.tile_sc,
           tile.rkey.px_q,
           tile.rkey.py_q,
-          tile.rkey.tile_sx + tile.sx,
-          tile.rkey.tile_sy + tile.sy,
-          tile.sw,
-          tile.sh,
+          tile.rkey.tile_sx + tile.sx + cx,
+          tile.rkey.tile_sy + tile.sy + cy,
+          1,
+          1,
           local=tile.rkey.local,
+          rings=if tile.rkey.px_q >= shape_exact_phase { shape_area_rings(tile.content) } else { Option::None },
         ) {
-          Some(data) => data[cy * tile.sw + cx].to_int().to_double() / 255.0
+          Some(data) => data[0].to_int().to_double() / 255.0
           Option::None => 0.0
         }
       }

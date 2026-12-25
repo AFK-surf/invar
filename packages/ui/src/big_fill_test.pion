@@ -1,0 +1,630 @@
+// Fills of 256 × 256 pixels and more (BigFill): how far each pixel is covered, which have a picture of their own, and
+// that what a fill is drawn as changes only as it moves or changes its shape.
+
+import "paint"
+import "signals"
+import "view"
+
+///|
+/// `outlines` covered pixel by pixel as shape_area_cover does, or None where it is left to skia.
+fn area_of(outlines : Array[(Array[Double], Bool)], even_odd : Bool, w : Int, h : Int, ox? : Double, oy? : Double) -> Option[FixedArray[Byte]] {
+  match shape_area_rings(shape_content_intern(outlines, true, 0.0, even_odd)) {
+    Some(r) => Some(shape_area_cover(r, 1.0, ox.unwrap_or(0.0), oy.unwrap_or(0.0), w, h))
+    Option::None => Option::None
+  }
+}
+
+///|
+fn area_square(x0 : Double, y0 : Double, x1 : Double, y1 : Double, back : Bool) -> (Array[Double], Bool) {
+  (if back { [x0, y0, x0, y1, x1, y1, x1, y0] } else { [x0, y0, x1, y0, x1, y1, x0, y1] }, true)
+}
+
+///|
+/// Whether (`x`, `y`) is within `outlines`, by how often they go round it.
+fn area_within(outlines : Array[(Array[Double], Bool)], even_odd : Bool, x : Double, y : Double) -> Bool {
+  let mut wound = 0
+  for o in outlines {
+    let p = o.0
+    let n = p.length() / 2
+    for i in 0..<n {
+      let j = (i + 1) % n
+      if (p[2 * i + 1] > y) != (p[2 * j + 1] > y) &&
+      p[2 * i] + (y - p[2 * i + 1]) * (p[2 * j] - p[2 * i]) / (p[2 * j + 1] - p[2 * i + 1]) > x {
+        wound += if p[2 * j + 1] > p[2 * i + 1] { 1 } else { -1 }
+      }
+    }
+  }
+  if even_odd { wound % 2 != 0 } else { wound != 0 }
+}
+
+///|
+test "big fill: each pixel covered as far as the shape covers it" {
+  let round : Array[Double] = []
+  for k in 0..<60 {
+    let a = k.to_double() / 60.0 * 6.283185307179586
+    round.push(20.3 + 15.7 * a.cos())
+    round.push(19.6 + 14.2 * a.sin())
+  }
+  let cases : Array[(String, Array[(Array[Double], Bool)], Bool)] = [
+    ("square", [area_square(3.25, 4.5, 30.75, 33.125, false)], false),
+    ("square the other way", [area_square(3.25, 4.5, 30.75, 33.125, true)], false),
+    ("sliver", [([2.0, 3.0, 38.0, 3.4, 38.0, 3.9], true)], false),
+    ("arrow", [([4.0, 4.0, 36.0, 20.0, 4.0, 36.0, 13.0, 20.0], true)], false),
+    ("round", [(round, true)], false),
+    ("hole", [area_square(3.3, 3.3, 36.7, 36.7, false), area_square(12.6, 11.1, 25.2, 29.9, true)], false),
+    ("hole by even-odd", [area_square(3.3, 3.3, 36.7, 36.7, false), area_square(12.6, 11.1, 25.2, 29.9, false)], true),
+    ("no hole: wound twice", [area_square(3.3, 3.3, 36.7, 36.7, false), area_square(12.6, 11.1, 25.2, 29.9, false)], false),
+    ("past its edges", [([-9.0, -7.0, 55.0, 12.0, 47.0, 61.0, -13.0, 30.0], true)], false),
+  ]
+  let mut faults = ""
+  let m = 40
+  for c in cases {
+    match area_of(c.1, c.2, 40, 40) {
+      Some(got) => {
+        let mut worst = 0.0
+        for y in 0..<40 {
+          for x in 0..<40 {
+            let mut n = 0
+            for j in 0..<m {
+              for i in 0..<m {
+                if area_within(c.1, c.2, x.to_double() + (i.to_double() + 0.5) / 40.0, y.to_double() + (j.to_double() + 0.5) / 40.0) { n += 1 }
+              }
+            }
+            worst = dmax(worst, (got[y * 40 + x].to_int().to_double() - n.to_double() / 1600.0 * 255.0).abs())
+          }
+        }
+        // (what 40 × 40 points a pixel tell a side by: a fortieth across it at most)
+        if worst > 7.0 { faults = faults + "\n  \{c.0}: \{worst} of 255 off" }
+      }
+      Option::None => faults = faults + "\n  \{c.0}: left to skia"
+    }
+  }
+  debug_assert(faults == "", "covered:" + faults)
+}
+
+///|
+test "big fill: a shape moved past a tile's edges is cut there, no pixel of it changed" {
+  let shape = [([3.2, 5.1, 71.7, 18.4, 60.3, 77.9, 11.6, 58.2], true)]
+  guard area_of(shape, false, 80, 80) is Some(whole) else { panic("whole") }
+  for at in [(0, 0), (40, 0), (0, 40), (40, 40), (17, 23)] {
+    guard area_of(shape, false, 40, 40, ox=-at.0.to_double(), oy=-at.1.to_double()) is Some(part) else { panic("part") }
+    for y in 0..<40 {
+      for x in 0..<40 {
+        let d = part[y * 40 + x].to_int() - whole[(y + at.1) * 80 + x + at.0].to_int()
+        debug_assert(d.abs() <= 1, "\{at.0}, \{at.1}: pixel \{x}, \{y} \{d} off")
+      }
+    }
+  }
+}
+
+///|
+test "big fill: what crosses or touches itself or another is left to skia" {
+  let cases : Array[(String, Array[(Array[Double], Bool)], Bool)] = [
+    ("crosses itself", [([2.0, 2.0, 30.0, 30.0, 30.0, 2.0, 2.0, 30.0], true)], false),
+    ("overlaps", [area_square(2.0, 2.0, 20.0, 20.0, false), area_square(10.0, 10.0, 30.0, 30.0, false)], false),
+    ("overlaps, even-odd", [area_square(2.0, 2.0, 20.0, 20.0, false), area_square(10.0, 10.0, 30.0, 30.0, false)], true),
+    ("overlaps, one the other way", [area_square(2.0, 2.0, 20.0, 20.0, false), area_square(10.0, 10.0, 30.0, 30.0, true)], false),
+    ("touches", [area_square(2.0, 2.0, 20.0, 20.0, false), area_square(20.0, 2.0, 30.0, 20.0, false)], false),
+    ("folds back", [([2.0, 2.0, 30.0, 2.0, 10.0, 2.0, 10.0, 20.0], true)], false),
+  ]
+  for c in cases { debug_assert(area_of(c.1, c.2, 40, 40) is Option::None, c.0) }
+}
+
+///|
+/// `n` fills `side` points a side, each its own shape, in a row that wraps, moved by `at`; words over them.
+fn fills_tester(n : Int, side : Double, at : signals::Signal[Double], color? : Int64) -> Tester {
+  let color = color.unwrap_or(0x3D5263FFL)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(v : view::View) {
+      v.over_xy(0.0, 0.0).size(1400.0, 1400.0).offset(fn() { (0.0, at.get()) })
+      for k in 0..<n {
+        let x = (k % 10).to_double() * (side + 3.3)
+        let y = (k / 10).to_double() * (side + 3.7)
+        v.box(fn(b : view::View) {
+          b.over_xy(x, y).size(side, side).shapes([
+            paint::shape_of([([0.3, 0.2, side - 0.4, 0.6, side - 1.0 - k.to_double() * 0.01, side - 0.7, 1.1, side - 0.3], true)], fill=color),
+          ])
+        })
+      }
+      v.box(fn(b : view::View) { b.over_xy(4.0, 4.0).words("Words over them") })
+    })
+  }, w=1400.0, h=1400.0, scale=2.0, corners_held=false, transitions_only=false)
+  t.motion = MotionJudged::Count
+  t
+}
+
+///|
+fn fills_as(t : Tester) -> (Int, Int) {
+  let mut whole = 0
+  let mut quads = 0
+  for i in t.drawn_instances_keyed() {
+    if i[5] == 11.0 { whole += 1 }
+    if i[5] == 18.0 { quads += 1 }
+  }
+  (whole, quads)
+}
+
+///|
+test "big fill: past the atlas's part for them fills are quads; which are which stays, frame after frame" {
+  if test_at_a_rate() { return }
+  let at = signals::signal(0.0)
+  let t = fills_tester(60, 130.0, at)
+  t.frame()
+  let (whole, quads) = fills_as(t)
+  debug_assert(whole > 0 && quads > 0 && whole + quads == 60, "\{whole} from pictures, \{quads} as quads")
+  let still = t.drawn_instances_text()
+  let made = shapes_cache.rasterized
+  for k in 0..<40 {
+    t.frame()
+    debug_assert(t.drawn_instances_text() == still, "frame \{k}: as it was")
+  }
+  debug_assert(shapes_cache.rasterized == made, "nothing made anew at rest")
+  t.dispose()
+}
+
+///|
+test "big fill: one picture as it moves, made anew where it rests" {
+  if test_at_a_rate() { return }
+  let at = signals::signal(0.0)
+  let t = fills_tester(3, 140.0, at)
+  t.frame()
+  debug_assert(fills_as(t) == (3, 0), "each from its picture")
+  // (first off the pixels: made there; then moving on, nothing made)
+  at.set(0.13)
+  t.frame()
+  let made = shapes_cache.rasterized
+  for k in 1..<20 {
+    at.set(0.13 + k.to_double() * 1.37)
+    t.frame()
+    debug_assert(fills_as(t) == (3, 0), "moving: from its picture")
+  }
+  debug_assert(shapes_cache.rasterized == made, "moving: \{shapes_cache.rasterized - made} made")
+  t.run_for(400.0)
+  let rested = t.drawn_instances_text()
+  debug_assert(shapes_cache.rasterized == made + 3, "at rest: \{shapes_cache.rasterized - made} made")
+  t.run_for(400.0)
+  debug_assert(t.drawn_instances_text() == rested, "stays so")
+  t.dispose()
+  let there = fills_tester(3, 140.0, signals::signal(0.13 + 19.0 * 1.37))
+  there.frame()
+  debug_assert(there.drawn_instances_text() == rested, "as one that never moved")
+  there.dispose()
+}
+
+///|
+test "big fill: moved by steps it is made anew once it has stood still a while, on a host that draws only what is asked for, whatever else draws till then" {
+  if test_at_a_rate() { return }
+  for others in [false, true] {
+    let at = signals::signal(0.0)
+    let turns = signals::signal(false)
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.box(fn(b : view::View) {
+        b.over_xy(300.0, 0.0).size(10.0, 10.0).alpha(fn() { if turns.get() { 0.5 + 0.25 * (b.tree.clock.get() / 300.0).sin() } else { 1.0 } }).ground(0x55AA55FFL)
+      })
+      root.box(fn(v : view::View) {
+        v.over_xy(0.0, 0.0).size(200.0, 200.0).offset(fn() { (0.0, at.get()) }).shapes([paint::shape_of([area_square(0.3, 0.2, 139.1, 139.4, false)], fill=0x3D5263FFL)])
+      })
+    }, w=400.0, h=300.0, scale=2.0, corners_held=false, transitions_only=false)
+    t.motion = MotionJudged::Count
+    t.frame()
+    for k in 1..<6 {
+      at.set(k.to_double() * 1.37)
+      t.frame()
+    }
+    turns.set(others)
+    let made = shapes_cache.rasterized
+    t.run_as_host(80.0, skip_unasked=true)
+    debug_assert(shapes_cache.rasterized == made, "others \{others}: made anew too soon")
+    t.run_as_host(60.0, skip_unasked=true)
+    debug_assert(shapes_cache.rasterized == made + 1, "others \{others}: \{shapes_cache.rasterized - made} made as it rests")
+    if !others {
+      let rested = t.frames
+      t.run_as_host(1000.0, skip_unasked=true)
+      debug_assert(t.frames == rested, "nothing more asked for: \{t.frames - rested} frames")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "big fill: one with no room asks again only once it has moved and rests" {
+  if test_at_a_rate() { return }
+  let there = signals::signal(true)
+  let at = signals::signal(0.0)
+  let side = 200.0
+  let one = fn(v : view::View, k : Int) {
+    v.shapes([paint::shape_of([([0.3, 0.2, side - 0.4, 0.6, side - 1.0 - k.to_double() * 0.01, side - 0.7, 1.1, side - 0.3], true)], fill=0x3D5263FFL)])
+  }
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.show(fn() { there.get() }, fn(h : view::View) {
+      h.box(fn(v : view::View) {
+        v.over_xy(0.0, 0.0).size(1300.0, 1300.0)
+        for k in 0..<36 { v.box(fn(b : view::View) { b.over_xy((k % 6).to_double() * 205.0, (k / 6).to_double() * 205.0).size(side, side); one(b, k) |> ignore }) }
+      })
+    })
+    root.box(fn(b : view::View) { b.over_xy(1250.0, 100.0).size(side, side).drawn_off(fn() { (0.0, at.get()) }); one(b, 99) |> ignore })
+  }, w=1500.0, h=1300.0, scale=2.0, corners_held=false, transitions_only=false)
+  t.motion = MotionJudged::Count
+  t.frame()
+  let last = fn() -> Bool {
+    let mut quads = false
+    for i in t.drawn_instances_keyed() { if i[5] == 18.0 && i[0] > 1240.0 { quads = true } }
+    !quads
+  }
+  debug_assert(!last(), "no room for it")
+  there.set(false)
+  t.run_for(1500.0)
+  debug_assert(!last(), "room again, standing still: as it was")
+  at.set(5.0)
+  t.frame()
+  at.set(9.4)
+  t.frame()
+  debug_assert(!last(), "moving")
+  t.run_for(400.0)
+  debug_assert(last(), "rests: a picture of its own")
+  t.dispose()
+}
+
+///|
+test "big fill: one with no room, of two colours or faded, asks again once it has moved and rests, and is made in no frame at rest" {
+  if test_at_a_rate() { return }
+  let left : Array[String] = []
+  for way in fill_ways {
+    let (name, two, faded) = way
+    let there = signals::signal(true)
+    let at = signals::signal(0.0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL)
+      root.show(fn() { there.get() }, fn(h : view::View) {
+        h.box(fn(v : view::View) {
+          v.over_xy(0.0, 0.0).size(1300.0, 1300.0)
+          for k in 0..<36 { v.box(fn(b : view::View) { b.over_xy((k % 6).to_double() * 205.0, (k / 6).to_double() * 205.0).size(200.0, 200.0).shapes([fill_square(190.0 + k.to_double() * 0.01, false)]) }) }
+        })
+      })
+      root.box(fn(h : view::View) {
+        h.over_xy(1250.0, 100.0).size(200.0, 200.0)
+        if faded < 1.0 { h.group_alpha(faded) }
+        h.box(fn(b : view::View) { b.size(200.0, 200.0).drawn_off(fn() { (0.0, at.get()) }).shapes([fill_square(199.0, two)]) })
+      })
+    }, w=1500.0, h=1300.0, scale=2.0, corners_held=false, transitions_only=false)
+    t.motion = MotionJudged::Count
+    t.frame()
+    let taken = big_fills_room()
+    there.set(false)
+    t.run_for(1500.0)
+    if big_fills_room() >= taken { left.push("\{name}: none given back") }
+    let none = big_fills_room()
+    if two {
+      let made = view_paint_work.made
+      for _ in 0..<10 { t.frame() }
+      if faded == 1.0 && view_paint_work.made > made { left.push("\{name}: \{view_paint_work.made - made} made at rest") }
+    }
+    at.set(5.0)
+    t.frame()
+    at.set(9.4)
+    t.frame()
+    if big_fills_room() > none { left.push("\{name}: room taken as it moves") }
+    t.run_as_host(400.0, skip_unasked=true)
+    if big_fills_room() <= none { left.push("\{name}: no picture once it rests") }
+    t.dispose()
+  }
+  debug_assert(left.is_empty(), left.join("; "))
+}
+
+///|
+/// What the fills with a picture of their own take of the atlas.
+fn big_fills_room() -> Int {
+  let mut sum = 0
+  view_big_fills.each(fn(_, l) { for f in l { sum += f.room } })
+  sum
+}
+
+///|
+test "big fill: a shape changing from frame to frame is quads till it stays" {
+  if test_at_a_rate() { return }
+  let grown = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(b : view::View) {
+      b.over_xy(10.3, 10.0).size(300.0, 300.0).shapes(fn() { [paint::shape_of([area_square(0.0, 0.0, 200.0 + grown.get(), 200.0, false)], fill=0x3D5263FFL)] })
+    })
+  }, w=400.0, h=400.0, scale=2.0, corners_held=false, transitions_only=false)
+  t.motion = MotionJudged::Count
+  t.frame()
+  debug_assert(fills_as(t) == (1, 0), "still")
+  for k in 1..<8 {
+    grown.set(k.to_double())
+    t.frame()
+    if k > 1 { debug_assert(fills_as(t) == (0, 1), "changing, frame \{k}") }
+  }
+  t.run_for(400.0)
+  debug_assert(fills_as(t) == (1, 0), "stays")
+  t.dispose()
+}
+
+///|
+/// The ways a big fill is drawn: of one colour, or two, by itself or under a fade that stays as it is.
+let fill_ways : Array[(String, Bool, Double)] = [("one colour", false, 1.0), ("two colours", true, 1.0), ("one colour, faded", false, 0.5), ("two colours, faded", true, 0.5)]
+
+///|
+fn fill_square(side : Double, two : Bool) -> paint::Shape {
+  let edge = [area_square(0.0, 0.0, side, 200.0, false)]
+  if two {
+    paint::shape_of(edge, fill_gradient=Some(paint::linear_gradient(from=0x3D5263FFL, to=0x223344FFL, angle=0.0)))
+  } else {
+    paint::shape_of(edge, fill=0x3D5263FFL)
+  }
+}
+
+///|
+test "big fill: changed in shape and left so, it is drawn as one that never changed, of one colour or two, faded or not, on a host that draws only what is asked for" {
+  if test_at_a_rate() { return }
+  let left : Array[String] = []
+  for way in fill_ways {
+    let (name, two, faded) = way
+    let grown = signals::signal(0.0)
+    let make = fn() -> Tester {
+      let t = Tester::tree(fn(root : view::View) {
+        root.fill().ground(0xFFFFFFFFL)
+        root.box(fn(h : view::View) {
+          h.over_xy(10.3, 10.1).size(300.0, 300.0)
+          if faded < 1.0 { h.group_alpha(faded) }
+          h.box(fn(b : view::View) { b.size(300.0, 300.0).shapes(fn() { [fill_square(200.0 + grown.get(), two)] }) })
+        })
+      }, w=400.0, h=400.0, scale=2.0, corners_held=false, transitions_only=false)
+      t.motion = MotionJudged::Count
+      t.frame()
+      t
+    }
+    let t = make()
+    for k in 1..<8 {
+      grown.set(k.to_double())
+      t.frame()
+    }
+    t.run_as_host(400.0, skip_unasked=true)
+    let rested = t.drawn_instances_text()
+    let made = view_paint_work.made
+    for _ in 0..<10 { t.frame() }
+    let again = view_paint_work.made - made
+    t.dispose()
+    let never = make()
+    never.run_as_host(400.0, skip_unasked=true)
+    if never.drawn_instances_text() != rested { left.push(name) }
+    if faded == 1.0 && again > 0 { left.push("\{name}: \{again} made at rest") }
+    never.dispose()
+  }
+  debug_assert(left.is_empty(), "not as one that never changed: " + left.join("; "))
+}
+
+///|
+test "big fill: the rows said to be the same as the one above are, byte for byte" {
+  // (sides that end part of the way down a row, a gap with nothing in it, slopes, and straight sides between)
+  let w = 90
+  let h = 80
+  let rings = match fill_rings(0.0, 0.0, [
+    ([3.25, 4.5, 60.75, 4.5, 60.75, 20.3, 3.25, 20.3], true),
+    ([10.0, 30.0, 80.0, 30.0, 80.0, 50.0, 10.0, 50.0], true),
+    ([5.0, 55.0, 70.0, 60.5, 40.0, 75.25], true),
+  ], false) {
+    Some(r) => r
+    Option::None => []
+  }
+  debug_assert(rings.length() == 3, "\{rings.length()} outlines")
+  let rows : FixedArray[Int] = FixedArray::make(h, 0)
+  let told = shape_area_cover(rings, 1.0, 0.0, 0.0, w, h, rows=rows)
+  let plain = shape_area_cover(rings, 1.0, 0.0, 0.0, w, h)
+  let mut same = 0
+  for y in 0..<h {
+    if rows[y] != y { same += 1 }
+    for x in 0..<w {
+      debug_assert(told[y * w + x] == plain[y * w + x], "\{x}, \{y}: another cover")
+      debug_assert(told[y * w + x] == told[rows[y] * w + x], "\{x}, \{y}: not as row \{rows[y]}")
+    }
+  }
+  debug_assert(same > 40, "\{same} the same")
+}
+
+///|
+/// shape_mask_patches as it was, each pixel of each row looked at.
+fn patches_pixel_by_pixel(tile : ShapeTileKey, r : ShapeRaster, compact : Bool, split~ : Bool = true) -> Array[ShapePatch] {
+  let src = r.cover
+  let stride = r.tw
+  let start = (tile.sy - r.key.tile_sy) * stride + tile.sx - r.key.tile_sx
+  if !compact {
+    for y in 0..<tile.sh {
+      let row = start + y * stride
+      for x in 0..<tile.sw {
+        if src[row + x] != 0.to_byte() {
+          return [ShapePatch::{ key: tile, w: tile.sw, h: tile.sh }]
+        }
+      }
+    }
+    return []
+  }
+  let patches = []
+  let mut left = tile.sw
+  let mut right = 0
+  let mut top = tile.sh
+  let mut bottom = 0
+  let mut same_x = true
+  let mut same_y = true
+  for y in 0..<tile.sh {
+    let row = start + y * stride
+    let mut lo = 0
+    while lo < tile.sw && src[row + lo] == 0.to_byte() {
+      lo += 1
+    }
+    if lo == tile.sw {
+      if top < y { same_y = false }
+      continue
+    }
+    let mut hi = tile.sw
+    while hi > lo && src[row + hi - 1] == 0.to_byte() {
+      hi -= 1
+    }
+    if lo != 0 || hi != tile.sw {
+      same_x = false
+    }
+    if y > 0 && (lo != left || hi != right) {
+      same_y = false
+    }
+    left = imin(left, lo)
+    right = imax(right, hi)
+    top = imin(top, y)
+    bottom = y + 1
+    if same_x || same_y {
+      for x in lo..<hi {
+        let b = src[row + x]
+        if b != src[row] { same_x = false }
+        if b != src[start + x] { same_y = false }
+        if !same_x && !same_y { break }
+      }
+    }
+  }
+  if right == 0 { return patches }
+  left = imax(0, left - 1)
+  right = imin(tile.sw, right + 1)
+  top = imax(0, top - 1)
+  bottom = imin(tile.sh, bottom + 1)
+  let w = right - left
+  let h = bottom - top
+  // A corner of a frame can fill both dimensions but contain only a few rows
+  // of horizontal ink. Peel off a repeated middle band, at most once per tile.
+  if split && !same_x && !same_y && w >= 64 && h >= 64 {
+    let mid = (top + bottom) / 2
+    let base = start + left
+    let sample = base + mid * stride
+    let mut lo = mid
+    let mut hi = mid + 1
+    while lo > top && shape_same_row(r, sample, base + (lo - 1) * stride, w) { lo -= 1 }
+    while hi < bottom && shape_same_row(r, sample, base + hi * stride, w) { hi += 1 }
+    if hi - lo >= h / 2 {
+      if lo > top { lo += 1 }
+      if hi < bottom { hi -= 1 }
+      for band in [(top, lo), (lo, hi), (hi, bottom)] {
+        if band.0 < band.1 {
+          let sub = ShapeTileKey::{ ..tile, sy: tile.sy + band.0, sh: band.1 - band.0 }
+          for p in patches_pixel_by_pixel(sub, r, true, split=false) { patches.push(p) }
+        }
+      }
+      return patches
+    }
+  }
+  let key = ShapeTileKey::{
+    ..tile,
+    sx: tile.sx + left,
+    sy: tile.sy + top,
+    sw: if same_x { 1 } else { w },
+    sh: if same_y { 1 } else { h },
+  }
+  patches.push(ShapePatch::{ key, w, h })
+  patches
+}
+
+///|
+test "big fill: the parts of a picture kept are those found looking at each pixel" {
+  let ring = fn(x : Double, y : Double, w : Double, h : Double) -> (Array[Double], Bool) { ([x, y, x + w, y, x + w, y + h, x, y + h], true) }
+  let shapes : Array[Array[(Array[Double], Bool)]] = [
+    [ring(1.0, 1.0, 126.0, 126.0)], [ring(0.0, 0.0, 128.0, 128.0)], [ring(3.25, 4.5, 90.5, 100.3)], [ring(-5.0, 40.0, 200.0, 88.0)],
+    [ring(40.0, -5.0, 20.5, 200.0)], [ring(10.0, 0.0, 30.0, 40.0), ring(50.0, 80.0, 30.0, 48.0)], [ring(2.0, 3.0, 120.0, 4.0), ring(2.0, 9.0, 4.0, 110.0)],
+    [([64.0, 2.0, 126.0, 64.0, 64.0, 126.0, 2.0, 64.0], true)], [([0.0, 0.0, 128.0, 0.0, 128.0, 128.0], true)], [ring(200.0, 200.0, 4.0, 4.0)],
+    [([20.0, 0.0, 108.0, 0.0, 128.0, 20.0, 128.0, 108.0, 108.0, 128.0, 20.0, 128.0, 0.0, 108.0, 0.0, 20.0], true)],
+  ]
+  let mut n = 0
+  for i in 0..<shapes.length() {
+    let rings = match fill_rings(0.0, 0.0, shapes[i], false) {
+      Some(r) => r
+      Option::None => {
+        debug_assert(false, "shape \{i} not told")
+        []
+      }
+    }
+    let rows : FixedArray[Int] = FixedArray::make(128, 0)
+    let cover = shape_area_cover(rings, 1.0, 0.0, 0.0, 128, 128, rows=rows)
+    let key = ShapeRasterKey::{ content_id: 1, sc_bits: 0L, px_q: 0, py_q: 0, tile_sx: 0, tile_sy: 0, local: false }
+    let plain = ShapeRaster::{ key, geom_hash: 0, tw: 128, th: 128, cover, bytes: 0, rows: empty_shape_rows }
+    let told = ShapeRaster::{ ..plain, rows: rows }
+    // (whole, and the parts a tile is cut into)
+    for at in [(0, 0, 128, 128), (0, 0, 64, 64), (64, 0, 64, 64), (0, 64, 64, 64), (64, 64, 64, 64), (17, 23, 90, 81), (0, 40, 128, 1), (30, 0, 1, 128)] {
+      let tile = ShapeTileKey::{ content_id: 1, sc_bits: 0L, px_q: 0, py_q: 0, sx: at.0, sy: at.1, sw: at.2, sh: at.3 }
+      for compact in [true, false] {
+        let want = patches_pixel_by_pixel(tile, plain, compact)
+        for r in [plain, told] {
+          let got = shape_mask_patches(tile, r, compact)
+          debug_assert(got.length() == want.length(), "shape \{i} at \{at.0}, \{at.1}: \{got.length()} parts, \{want.length()} pixel by pixel")
+          for k in 0..<want.length() {
+            debug_assert(got[k].key == want[k].key && got[k].w == want[k].w && got[k].h == want[k].h, "shape \{i} at \{at.0}, \{at.1}: part \{k} is another")
+          }
+          n += got.length()
+        }
+      }
+    }
+  }
+  debug_assert(n > 200, "\{n} parts")
+}
+
+///|
+test "big fill: in a row moved by part of a pixel as its list scrolls it is made where it is in the same frame, not held off till the list stops" {
+  if test_at_a_rate() { return }
+  let s = view::Scroll::list()
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(b : view::View) {
+      b.over_xy(200.0, 0.0).size(10.0, 10.0).alpha(fn() { if on.get() { 0.5 + 0.25 * (b.tree.clock.get() / 300.0).sin() } else { 1.0 } }).ground(0x55AA55FFL)
+    })
+    root.box(fn(col : view::View) {
+      col.over_xy(7.3, 9.81).size(160.0, 500.0)
+      col.scrolls_window(s, fn() { collections::arr_makei(400, fn(k) { k }) }, est=141.3, follows=fn() { false }, fn(row, i) {
+        row.height(143.0 + 0.37 * (i % 5).to_double())
+        row.box(fn(b : view::View) {
+          b.over_xy(0.0, 0.0).size(140.0, 140.0).shapes([
+            paint::shape_of([([0.3, 0.2, 139.6, 0.6, 139.0 - i.to_double() * 0.01, 139.3, 1.1, 139.7], true)], fill=0x3D5263FFL),
+          ])
+        }) |> ignore
+      })
+    })
+  }, w=300.0, h=520.0, scale=2.0, corners_held=false, transitions_only=false)
+  t.motion = MotionJudged::Count
+  t.check_looks(true)
+  t.frame()
+  s.put(20000.0)
+  t.frame(ms=16.0)
+  t.run_for(300.0)
+  on.set(true)
+  t.frame(ms=16.0)
+  let from = shapes_cache.rasterized
+  let mut held_off = 0
+  let mut pictured = 0
+  for _ in 0..<60 {
+    t.wheel(60.0, 100.0, -17.0)
+    t.frame(ms=16.0)
+    let mut late = false
+    view_big_fills.each(fn(_, l) { for f in l { if f.late { late = true } } })
+    if late { held_off += 1 }
+    if fills_as(t).0 > 0 { pictured += 1 }
+  }
+  let made = shapes_cache.rasterized - from
+  debug_assert(pictured == 60, "from their pictures in \{pictured} of 60 frames")
+  debug_assert(held_off == 0, "\{held_off} of 60 frames with a fill held off the pixels, \{made} made")
+  t.dispose()
+}
+
+///|
+test "big fill: a node of a small shape and a big one is made in no frame at rest" {
+  if test_at_a_rate() { return }
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(b : view::View) { b.over_xy(10.3, 10.1).size(300.0, 300.0).shapes([paint::shape_of([area_square(0.0, 0.0, 9.0, 9.0, false)], fill=0x55AA55FFL), fill_square(200.0, false)]) })
+  }, w=400.0, h=400.0, scale=2.0, corners_held=false, transitions_only=false)
+  t.motion = MotionJudged::Count
+  t.frame()
+  debug_assert(fills_as(t) == (2, 0), "both from pictures")
+  let made = view_paint_work.made
+  for _ in 0..<10 { t.frame() }
+  debug_assert(view_paint_work.made == made, "\{view_paint_work.made - made} made at rest")
+  t.dispose()
+}

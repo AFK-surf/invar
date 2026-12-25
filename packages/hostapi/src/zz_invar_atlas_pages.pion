@@ -298,6 +298,25 @@ fn PagedAtlas::most(self : PagedAtlas) -> Int {
 }
 
 ///|
+/// How many plots a page has.
+pub fn PagedAtlas::page_plots(self : PagedAtlas) -> Int {
+  self.per_page
+}
+
+///|
+/// How many plots it may grow to.
+pub fn PagedAtlas::most_plots(self : PagedAtlas) -> Int {
+  self.per_page * self.most()
+}
+
+///|
+/// Whether shelf `shelf` was said drawn from in this frame.
+pub fn PagedAtlas::drawn_now(self : PagedAtlas, shelf : Int) -> Bool {
+  let a = self.atlas
+  shelf < a.shelves.length() && a.shelves[shelf].plot >= 0 && a.shelves[shelf].drawn >= a.frame
+}
+
+///|
 /// Pages added for what this frame draws: one, or as many again where this frame added some already. Whether there
 /// are more.
 fn PagedAtlas::grow(self : PagedAtlas) -> Bool {
