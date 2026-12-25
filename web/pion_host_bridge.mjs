@@ -333,6 +333,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
   const a11yKeyPassthrough = new WeakSet();
   let a11ySyncingFocus = false;
   let lastA11yFocusId = "0";
+  // The roles whose value a browser reads out of aria-valuetext (WAI-ARIA: those with a range).
+  const A11Y_RANGE_ROLES = new Set(["meter", "progressbar", "scrollbar", "slider", "spinbutton"]);
   const A11Y_GEOM_DEBOUNCE_MS = 250;
   const A11Y_GEOM_MAX_WAIT_MS = 1000;
   const a11yNow = () =>
@@ -582,7 +584,11 @@ export function attachHostBridge(rt, perfHooks = {}) {
       semanticChanged = true;
     }
 
-    const description = node.description && label !== node.description ? node.description : "";
+    // A browser reads aria-valuetext only on a role with a range: another role's value is said first in its description.
+    const isRangeRole = !!node.hasRange || A11Y_RANGE_ROLES.has(spec.role);
+    const description = [isValueTextRole || isRangeRole ? "" : node.value, node.description]
+      .filter((said, i, all) => said && said !== label && all.indexOf(said) === i)
+      .join(", ");
     if (!last || last.description !== description) {
       if (description) el.setAttribute("aria-description", description);
       else el.removeAttribute("aria-description");
@@ -649,8 +655,9 @@ export function attachHostBridge(rt, perfHooks = {}) {
       semanticChanged = true;
     }
 
-    if (!last || last.value !== node.value || last.isValueTextRole !== isValueTextRole) {
-      if (node.value && !isValueTextRole) el.setAttribute("aria-valuetext", node.value);
+    const valueText = isRangeRole && !isValueTextRole ? node.value || "" : "";
+    if (!last || last.valueText !== valueText) {
+      if (valueText) el.setAttribute("aria-valuetext", valueText);
       else el.removeAttribute("aria-valuetext");
       semanticChanged = true;
     }
@@ -702,9 +709,8 @@ export function attachHostBridge(rt, perfHooks = {}) {
       textContent,
       description,
       isGenericText,
-      isValueTextRole,
       hasKids,
-      value: node.value,
+      valueText,
       hasRange: node.hasRange,
       rangeLow: node.rangeLow,
       rangeAt: node.rangeAt,
