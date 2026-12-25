@@ -1004,10 +1004,26 @@ static void window_up_name(WCHAR out[300]) {
 static int life_window_there(void) {
   WCHAR up[300];
   window_up_name(up);
-  HANDLE h = OpenEventW(SYNCHRONIZE, FALSE, up);
-  int there = h && WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
-  if (h) CloseHandle(h);
-  return there;
+  return mb_win_window_up(up);
+}
+
+// What this one was started with handed to the window of the one that runs (mb_win_single); 0 there is none, or it went
+// as it was told (a run that quits).
+static int life_hand(void) {
+  WCHAR cls[300];
+  window_class(cls, 300);
+  HWND other = FindWindowW(cls, NULL);
+  if (!other) return 0;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(other, &pid);
+  AllowSetForegroundWindow(pid);
+  const WCHAR *link = started_with();
+  COPYDATASTRUCT cd = {MB_HANDED, link ? (DWORD)(wcslen(link) * sizeof(WCHAR)) : 0, (void *)link};
+  DWORD_PTR r = 0;
+  if (!SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&cd, SMTO_ABORTIFHUNG, 10000, &r) && !IsWindow(other)) return 0;
+  fprintf(stdout, "win: the app runs already: handed to it%s\n", link ? " with a link" : "");
+  fflush(stdout);
+  return 1;
 }
 
 // 1: this is the app's one run; else it handed what it was started with to the one that runs (which comes to the
@@ -1021,30 +1037,13 @@ static int life_single(void) {
   _snwprintf(name, 300, L"Local\\mbui %ls", id);
   name[299] = 0;
   window_up_name(up);
-  // (set by the one that runs once its window is there: what this one waits on, not a time)
-  window_up = CreateEventW(NULL, TRUE, FALSE, up);
-  single = CreateMutexW(NULL, FALSE, name);
-  if (!single || GetLastError() != ERROR_ALREADY_EXISTS) return 1;
-  if (window_up) WaitForSingleObject(window_up, 30000);
-  WCHAR cls[300];
-  window_class(cls, 300);
-  HWND other = FindWindowW(cls, NULL);
+  int is = mb_win_single(name, up, 30000, life_hand, &single, &window_up);
   // (one that runs but has no window after all that: still not a second one on its files)
-  if (!other) {
+  if (is < 0) {
     fprintf(stdout, "win: the app runs already, with no window to hand to\n");
     fflush(stdout);
-    return 0;
   }
-  DWORD pid = 0;
-  GetWindowThreadProcessId(other, &pid);
-  AllowSetForegroundWindow(pid);
-  const WCHAR *link = started_with();
-  COPYDATASTRUCT cd = {MB_HANDED, link ? (DWORD)(wcslen(link) * sizeof(WCHAR)) : 0, (void *)link};
-  DWORD_PTR r = 0;
-  SendMessageTimeoutW(other, WM_COPYDATA, 0, (LPARAM)&cd, SMTO_ABORTIFHUNG, 10000, &r);
-  fprintf(stdout, "win: the app runs already: handed to it%s\n", link ? " with a link" : "");
-  fflush(stdout);
-  return 0;
+  return is > 0;
 }
 
 // the app's identity the process's (its taskbar button, its notifications, the shortcut pinned for it)

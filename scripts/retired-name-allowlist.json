@@ -305,6 +305,11 @@
       "file": "packages/hostapi/native/wake_bridge.c",
       "text": "if (!v && strcmp(name, \"INVAR_APP_NAME\") == 0) return getenv(\"MBUI_APP_NAME\");",
       "why": "the app's identity on Linux under its old name for hostapi::process_env, as invar_env.h reads it for the host (hostapi includes no header of host: INVAR_E027); goes when invar_env.h's does"
+    },
+    {
+      "file": "scripts/ci-win-updater.ps1",
+      "text": "$one = \"Local\\mbui dev.invar.update-probe.$($c.Name)\"",
+      "why": "the single-instance mutex name (win_life.h), which the updater's rollback case holds"
     }
   ]
 }
