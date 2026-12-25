@@ -4691,3 +4691,4 @@ runCheck()
     }
     process.exit(1);
   });
+// diagnostic
