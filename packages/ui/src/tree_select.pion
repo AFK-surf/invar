@@ -1341,6 +1341,8 @@ fn tree_finger_menu(tree : view::Tree, x : Double, y : Double, words : Option[Se
     // (a field or DocSurface of the tree's on Android/touch has its own long press (tree_field_held / doc_surface_held)
     // that picks the word there; never stolen by its secondary-button context menu, nor by an I-beam backdrop area)
     Some(ViewHeld::Node(id)) if tree_fields.contains(id) || tree_field_menu_areas.contains(id) || doc_surface_hook_of_node_some(id) => return false
+    // (a ground surface under selectable words yields to tree_finger_down's finger_pick, matching Dragging/Nowhere)
+    Some(ViewHeld::Node(id)) if tree.is_ground(id) && words is Some(_) => return false
     Some(ViewHeld::Node(id)) => fn() { tree.hold_lost_in(id.at) }
     Some(.Dragging(id)) if tree.claims_scroll(id) && words is Option::None =>
     fn() { tree.drag_at(id, .Off, x, y, view_moment(), finger=view_fingers[0]) |> ignore }
