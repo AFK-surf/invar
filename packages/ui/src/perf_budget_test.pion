@@ -214,6 +214,32 @@ test "perf_budget: trailing unattributed h_request_frame does not mask earlier h
   reset_perf_budget_counts()
 }
 
+test "on_before_frame: a hook removed by one before it does not run, one added waits for the next frame" {
+  let ran : Array[String] = []
+  let ids : Array[Int] = []
+  let added : Array[Int] = []
+  ids.push(on_before_frame(fn() -> Unit {
+    ran.push("first")
+    if added.is_empty() {
+      remove_before_frame(ids[1])
+      added.push(on_before_frame(fn() -> Unit { ran.push("added") }))
+    }
+  }))
+  ids.push(on_before_frame(fn() -> Unit { ran.push("removed") }))
+  ids.push(on_before_frame(fn() -> Unit {
+    ran.push("own")
+    remove_before_frame(ids[2])
+  }))
+  ids.push(on_before_frame(fn() -> Unit { ran.push("last") }))
+  run_before_frame_hooks()
+  pb_assert(ran == ["first", "own", "last"], "the first frame's: \{ran.join(", ")}")
+  ran.clear()
+  run_before_frame_hooks()
+  pb_assert(ran == ["first", "last", "added"], "the next frame's: \{ran.join(", ")}")
+  for id in ids { remove_before_frame(id) }
+  for id in added { remove_before_frame(id) }
+}
+
 test "perf_budget: on_before_frame fallbacks, nested restore, and metadata cleanup" {
   let hooks0 = before_frame_hooks.length()
   let meta0 = before_frame_meta.length()

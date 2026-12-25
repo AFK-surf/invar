@@ -210,13 +210,14 @@ fn run_before_frame_hooks() -> Unit {
   // Each runs untracked inside its own batch (as Tree::event_said): what its writes rebuild is flushed once the
   // untracked scope has closed, so boxes made then stay under the strict read check.
   for entry in snap {
+    // (one removed by a hook before it in this pass: what it uses may be gone)
+    let (h_owner, h_loc) = match before_frame_meta.get(entry.0) {
+      Some(m) => m
+      None => continue
+    }
     let prev_id = before_frame_active_id.v
     let prev_owner = before_frame_active_owner.v
     let prev_loc = before_frame_active_loc.v
-    let (h_owner, h_loc) = match before_frame_meta.get(entry.0) {
-      Some(m) => m
-      None => ("<before_frame#\{entry.0}>", "")
-    }
     before_frame_active_id.v = entry.0
     before_frame_active_owner.v = h_owner
     before_frame_active_loc.v = h_loc
