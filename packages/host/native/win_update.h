@@ -1001,7 +1001,8 @@ static int update_pending_apply_path(WCHAR *out, size_t cap) {
 }
 
 static char *update_read_utf8_file(const WCHAR *path) {
-  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+  HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, 0, NULL);
   if (f == INVALID_HANDLE_VALUE) return NULL;
   LARGE_INTEGER sz;
   char *buf = NULL;
@@ -1349,7 +1350,8 @@ static int update_wait_out(const WCHAR *sdir) {
     long long pid;
     int at = update_under_way(&pid);
     if (at == 3) return 0;
-    if (at == 0) return waited && !life_window_there();
+    // While the updater still holds its lock, a missing or half-written journal is not the end of the update.
+    if (at == 0 && !held) return waited && !life_window_there();
     ULONGLONG now = GetTickCount64();
     int alive = at == 2 && update_pid_alive(pid);
     if (alive && (single_instance_disabled() || life_window_there())) return 0;

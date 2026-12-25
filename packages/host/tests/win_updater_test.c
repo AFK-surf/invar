@@ -323,11 +323,27 @@ static void test_not_the_feeds_file(const WCHAR *dir) {
 }
 
 static void write_utf8_file(const WCHAR *path, const char *text) {
-  FILE *f = _wfopen(path, L"wb");
+  WCHAR tmp[MAX_PATH * 2];
+  assert(update_fmt_path(tmp, MAX_PATH * 2, L"%ls.tmp-%lu-%lu", path, (unsigned long)GetCurrentProcessId(),
+                         (unsigned long)GetCurrentThreadId()));
+  FILE *f = _wfopen(tmp, L"wb");
   assert(f != NULL);
   size_t n = strlen(text);
-  assert(fwrite(text, 1, n, f) == n);
-  fclose(f);
+  assert(n == 0 || fwrite(text, 1, n, f) == n);
+  assert(fclose(f) == 0);
+  // Concurrent readers or AV scanners can briefly fail legacy FileRenameInformation even with FILE_SHARE_DELETE.
+  ULONGLONG start = GetTickCount64();
+  for (;;) {
+    if (MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) return;
+    DWORD err = GetLastError();
+    if ((err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION) ||
+        GetTickCount64() - start >= 500) {
+      DeleteFileW(tmp);
+      fprintf(stderr, "write_utf8_file: MoveFileExW failed (%lu)\n", (unsigned long)err);
+      assert(0);
+    }
+    Sleep(10);
+  }
 }
 
 static void remove_dir_files(const WCHAR *dir) {
@@ -1043,6 +1059,12 @@ static void test_start_wait(const WCHAR *sdir) {
   test_many_instances = 1;
   assert(test_wait_out(sdir, alive, 0, NULL, &took) == 0 && took < 200);
   test_many_instances = 0;
+
+  // 4b. an empty or half-written journal while the updater still holds its lock is not the end of the update.
+  assert(test_wait_out(sdir, "", 400, done, &took) == 1 && took >= 300 && took < 1400);
+  assert(test_wait_out(sdir, "{half", 400, done, &took) == 1 && took >= 300 && took < 1400);
+  assert(test_wait_out(sdir, "", 400, alive, &took) == 0 && took >= 1400);
+  assert(test_wait_out(sdir, "{half", 400, alive, &took) == 0 && took >= 1400);
 
   // 5. the one the updater started is it: it waits for nothing, whoever has the lock.
   assert(SetEnvironmentVariableW(L"INVAR_UPDATER_NONCE", L"abc"));
