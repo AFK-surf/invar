@@ -4,6 +4,9 @@
 //     -link mfplat.lib mfreadwrite.lib mfuuid.lib d3d11.lib dxgi.lib windowscodecs.lib ole32.lib oleaut32.lib user32.lib
 //   out/win_player/win_player_test.exe
 //
+// With --device-lock it measures instead whether the player's engine holds up drawing on this machine's GPU
+// (win_player_lock_probe.h).
+//
 // Verifies:
 // 1. Native MP4 sample-table parser (win_mp4_parse_frames) extracts the exact 10 frame timestamps of packages/host/tests/fixtures/playcheck.mp4.
 // 2. WinMediaCache merges out-of-order ranges, serves multi-chunk reads, deduces EOF on short read, and handles read errors (-2).
@@ -4596,11 +4599,15 @@ static void check_quit_closing() {
   }
 }
 
+#include "win_player_lock_probe.h"
+
 int main(int argc, char **argv) {
   InitializeCriticalSection(&g_call_mu);
   HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   CHECK(SUCCEEDED(co));
   if (argc > 1 && !strncmp(argv[1], "--quit-closing=", 15)) return quit_closing(!strcmp(argv[1] + 15, "terminate"));
+  if (argc > 1 && !strncmp(argv[1], "--device-lock", 13))
+    return device_lock(!strcmp(argv[1] + 13, "=warp"), argc > 2 ? argv[2] : "packages/host/tests/fixtures/playcheck-audio.mp4");
   UiHangWatch hang_watch;
   hang_watch.start();
 
