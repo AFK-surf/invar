@@ -544,9 +544,11 @@ fn cull_scene(root : view::View) -> Unit {
 }
 
 test "film_cull_changes_no_pixel" {
-  ui::set_view_cull_enabled(false)
-  let whole = picture_bytes(cull_scene, w=480.0, h=240.0, scale=1.5, dark=false)
-  ui::set_view_cull_enabled(true)
+  // (the cull turned off in the run, as it begins with it on)
+  let whole = picture_bytes(fn(root : view::View) {
+    ui::set_view_cull_enabled(false)
+    cull_scene(root)
+  }, w=480.0, h=240.0, scale=1.5, dark=false)
   let culled = picture_bytes(cull_scene, w=480.0, h=240.0, scale=1.5, dark=false)
   let a = match whole {
     Some(b) => b
@@ -1893,9 +1895,9 @@ test "film_cut_across_disjoint_and_touching_clip_paints_zero_seam_pixels" {
       let path = film_test_tmp("invar_film_clip_seam_\{process_id()}_\{if rounded { 1 } else { 0 }}_\{if separated { 1 } else { 0 }}.png")
       // Disable CPU cull so the red leaf instance is actually emitted to the GPU shader with the
       // intersected clip, proving the shader paints 0 seam pixels on both rounded and square paths.
-      ui::set_view_cull_enabled(false)
       let ok = picture(
         fn(root : view::View) -> Unit {
+          ui::set_view_cull_enabled(false)
           let _ = root.box(fn(parent : view::View) -> Unit {
             let _ = parent
               .offset(view::Live::Is((60.5, 20.0)))
@@ -1928,7 +1930,6 @@ test "film_cut_across_disjoint_and_touching_clip_paints_zero_seam_pixels" {
         scale=1.0,
         dark=true,
       )
-      ui::set_view_cull_enabled(true)
       debug_assert(ok, "film::picture must succeed for rounded=\{rounded} separated=\{separated}")
       let img_id = hostapi::image_load(path, 256)
       debug_assert(img_id > 0, "image_load must return positive id")
@@ -1975,9 +1976,9 @@ test "film_nested_rounded_clip_under_zero_width_cut_across_paints_zero_alpha" {
   let h = 64
   for rounded in rounded_cases {
     let path = film_test_tmp("invar_film_nested_empty_clip_\{process_id()}_\{if rounded { 1 } else { 0 }}.png")
-    ui::set_view_cull_enabled(false)
     let ok = picture(
       fn(root : view::View) -> Unit {
+        ui::set_view_cull_enabled(false)
         let _ = root.box(fn(outer : view::View) -> Unit {
           let _ = outer
             .width(view::Live::Is(Some(64.0)))
@@ -2008,7 +2009,6 @@ test "film_nested_rounded_clip_under_zero_width_cut_across_paints_zero_alpha" {
       scale=1.0,
       transparent=true,
     )
-    ui::set_view_cull_enabled(true)
     debug_assert(ok, "film::picture transparent must succeed for nested rounded=\{rounded}")
     let img_id = hostapi::image_load(path, 256)
     debug_assert(img_id > 0, "image_load must return positive id")

@@ -78,15 +78,6 @@ let list_tree_cull_enabled : signals::Ref[Bool] = signals::ref_new(true)
 let list_cull_win : FixedArray[Double] = FixedArray::make(2, 0.0)
 
 ///|
-/// How many nodes, with all they held, lists passed over as they were walked; how many nodes' own drawing they left
-/// out (tests).
-// invar-process-global: only counts
-let list_cull_passed : signals::Ref[Int] = signals::ref_new(0)
-
-// invar-process-global: only counts
-let list_cull_left : signals::Ref[Int] = signals::ref_new(0)
-
-///|
 /// The box a list's cut asks of a node, written to its first four (x0, y0, x1, y1).
 // invar-process-global: scratch, written before each read
 let list_cull_box : FixedArray[Double] = FixedArray::make(4, 0.0)
@@ -189,19 +180,19 @@ fn ListCull::across_at(self : ListCull, at : Int) -> Bool {
 }
 
 ///|
-/// What is left out as `at` says (ListCull::side) told the rows being kept round it: one past the band the way the
-/// column scrolls leaves the innermost not kept (ride_spoil: a row moves that way within its list); one off the cut
-/// across leaves each of them kept with that cut (Riding's `cut`), drawn again only within one no wider
-/// (list_cull_row_fits), as nothing moves it across.
+/// What is left out as `at` says (ListCull::side) told the row it is in: one past the band the way the column scrolls
+/// leaves the row not kept to be drawn again whole (ride_spoil_moved: a row moves that way within its list); one off the
+/// cut across leaves it kept with that cut (Riding's `cut`), drawn again only within one no wider (list_cull_row_fits),
+/// as nothing moves it across. What is left out is asked each time the row is gone through.
 fn ListCull::leave(self : ListCull, at : Int) -> Unit {
+  last_paint_anew()
   if !self.across_at(at) {
-    ride_spoil()
+    ride_spoil_moved()
     return
   }
-  for r in ridings {
-    if !r.spoiled {
-      ride_cut_into(r, self.across_cut)
-    }
+  match row_riding.v {
+    Some(r) => ride_cut_into(r, self.across_cut)
+    Option::None => ()
   }
 }
 
@@ -243,17 +234,12 @@ fn list_cull_row_fits(cut : Array[Double], dx : Double, dy : Double) -> Bool {
 
 ///|
 /// A row kept with what lay off cut across `cut` left out of it (RideKept's `cut_across`) drawn again in the list being
-/// drawn: the rows being kept round it told so (ride_cut_into), and the list kept no longer than that cut across stays
-/// (as were what lay off it left out by the list itself, list_cull_clear).
+/// drawn: the list kept no longer than that cut across stays (as were what lay off it left out by the list itself,
+/// list_cull_clear).
 fn list_cull_row_again(cut : Array[Double]) -> Unit {
   // (none, or kept whole, nothing left out of it: list_cull_row_whole_cut)
   if cut.is_empty() || cut.length() >= 5 {
     return
-  }
-  for r in ridings {
-    if !r.spoiled {
-      ride_cut_into(r, cut)
-    }
   }
   guard list_riding.v is Some(l) && l.cull.on else { return }
   let c = l.cull
@@ -284,6 +270,31 @@ fn ListCull::note(self : ListCull, at : Int, x0 : Double, y0 : Double, x1 : Doub
     }
   }
   self.any = true
+}
+
+///|
+/// Whether what reaches as far as box (x0, y0, x1, y1) in the list's terms, drawn as big as `s`, lies wholly outside what
+/// its column is clipped to and past the prefetch margin of what the window shows of it: left out with all it holds.
+/// None is while a glass may yet take what is drawn next as its own.
+fn ListCull::passes(self : ListCull, x0 : Double, y0 : Double, x1 : Double, y1 : Double, s : Double) -> Bool {
+  if !self.on {
+    return false
+  }
+  let at = self.side(x0, y0, x1, y1, false)
+  if at < 0 || self.near(x0, y0, x1, y1, s) || glass_share_open() {
+    return false
+  }
+  self.pass(at, x0, y0, x1, y1)
+  true
+}
+
+///|
+/// Box (x0, y0, x1, y1) in the list's terms, lying outside its cut as `at` says (ListCull::side), left out with all it
+/// holds.
+fn ListCull::pass(self : ListCull, at : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  self.note(at, x0, y0, x1, y1)
+  self.leave(at)
+  walk_counts.list_passed += 1
 }
 
 ///|
@@ -345,7 +356,7 @@ fn list_cull_box_of(p : view::PaintNode, x : Double, y : Double, s : Double, ax0
 /// How far row kept `k`, drawn again moved by (dx, dy), reaches: each of its instances' quads grown as
 /// view_loose_past_band grows one, each of its pictures cut to the clip it was drawn in; written to list_cull_box.
 /// False where that is not known from what it keeps: a header among them (what it holds kept elsewhere), an
-/// instance turned, of glass, a lens, a shape's pieces or of a kind drawing other than its quad, a picture drawn in a
+/// instance turned, of glass, a lens or of a kind drawing other than its quad, a picture drawn in a
 /// clip not said on every side.
 fn list_cull_kept_box(k : RideKept, dx : Double, dy : Double) -> Bool {
   let s = k.inst
@@ -373,7 +384,7 @@ fn list_cull_kept_box(k : RideKept, dx : Double, dy : Double) -> Bool {
     y1 = dmax(y1, dmax(ay, by) + pad)
   }
   for sp in k.spots() {
-    match sp.clip {
+    match sp.p.clip {
       Some(cl) => {
         if !view_clip_said(cl[0], cl[1], cl[2], cl[3]) {
           return false
@@ -408,7 +419,8 @@ fn list_cull_kept_box(k : RideKept, dx : Double, dy : Double) -> Bool {
 /// for as one not seen is (Ctx::ride_spot), as were it walked near what shows.
 fn Ctx::list_cull_kept_spots(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
   for sp in k.spots() {
-    self.ride_spot(sp.c, sp.x + dx, sp.y + dy, sp.s, sp.a, false, ux=sp.ux + dx, uy=sp.uy + dy)
+    let p = sp.p
+    self.ride_spot(p.c, p.x + dx, p.y + dy, p.s, p.a, false, ux=p.ux + dx, uy=p.uy + dy)
   }
 }
 
@@ -507,16 +519,12 @@ fn list_cull_clip_void(k : Int) -> Bool {
   }
   // (the empty clip an empty meeting of clips is pushed as (push_clip_intersect): no edge of its own a row's moves
   // keep apart from that row's, so none told empty in one being kept)
-  if !ridings.is_empty() && c0 == 0.0 && c1 == 0.0 && c2 == -1.0 && c3 == -1.0 {
+  guard row_riding.v is Some(r) else { return true }
+  if c0 == 0.0 && c1 == 0.0 && c2 == -1.0 && c3 == -1.0 {
     return false
   }
-  for r in ridings {
-    let e = r.clip_at
-    if e >= 0 && e + 3 < cs.length() && (cs[e] == c0 || cs[e + 1] == c1 || cs[e + 2] == c2 || cs[e + 3] == c3) {
-      return false
-    }
-  }
-  true
+  let e = r.clip_at
+  !(e >= 0 && e + 3 < cs.length() && (cs[e] == c0 || cs[e + 1] == c1 || cs[e + 2] == c2 || cs[e + 3] == c3))
 }
 
 ///|
@@ -527,7 +535,7 @@ fn list_cull_clip_void(k : Int) -> Bool {
 /// what shows, as the window's clip has it outside a list (Ctx::emit_text's lines). Only plain glyphs (kind 1 drawn where
 /// they lie: no capture's ink, texture, turn, fade or cut out of them, list_leaf_outside's), moved down in their order
 /// with who drew each (as list_compact moves them); never where what else names the frame's instances by their place
-/// from `k0` on (a shape's pieces deferred, bones, a glass's run begun in it) may be told of them.
+/// from `k0` on (a shape's tiles, bones, a glass's run begun in it) may be told of them.
 fn Ctx::list_cull_own_glyphs(self : Ctx, l : ListRiding, k0 : Int) -> Unit {
   let n = self.ninst
   if n - k0 <= 0 || !l.cull.on || !bone_insts.is_empty() {
@@ -606,7 +614,7 @@ fn Ctx::list_cull_own_glyphs(self : Ctx, l : ListRiding, k0 : Int) -> Unit {
   if owned {
     o.truncate(out)
   }
-  list_cull_left.v = list_cull_left.v + (n - out)
+  walk_counts.list_left += n - out
   self.ninst = out
 }
 

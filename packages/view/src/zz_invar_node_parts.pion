@@ -752,13 +752,13 @@ fn Node::walk_scroll_offsets(
 fn Node::skip_draw(
   self : Node,
   t : Tree,
-  skip : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
-  ord : Int, flags : Int, at : Int, x : Double, y : Double, a : Double, s : Double,
+  skip : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool,
+  ord : Int, flags : Int, at : Int, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double,
 ) -> Bool {
   if self.content(t, at) is Some(c) {
-    return skip(ord, flags, at, self.gen(), x, y, c.w, c.h, a, s)
+    return skip(ord, flags, at, self.gen(), x, y, c.w, c.h, a, s, ux, uy)
   }
-  skip(ord, flags, at, self.gen(), x, y, self.lw, self.lh, a, s)
+  skip(ord, flags, at, self.gen(), x, y, self.lw, self.lh, a, s, ux, uy)
 }
 
 fn Node::content_size(self : Node, t : Tree, at : Int) -> (Double, Double) {
@@ -2582,6 +2582,8 @@ struct NodeLifeExtra {
   mut before_let_go : Option[() -> Unit]
   mut source : Option[Source]
   mut kids_removing : Option[KidsRemoval]
+  // whether something is, or was, linked to it as where its context comes from (View::inherit_context_from)
+  mut context_taken : Bool
 }
 
 let no_life_bounds : Array[(Int, Bound)] = []
@@ -2604,6 +2606,7 @@ fn NodeLifeExtra::new() -> NodeLifeExtra {
     before_let_go: Option::None,
     source: Option::None,
     kids_removing: Option::None,
+    context_taken: false,
   }
 }
 
@@ -3225,7 +3228,8 @@ fn NodeLifeExtra::holds_defaults(self : NodeLifeExtra) -> Bool {
   self.near_rest == 0.0 &&
   self.before_let_go is Option::None &&
   self.source is Option::None &&
-  self.kids_removing is Option::None
+  self.kids_removing is Option::None &&
+  !self.context_taken
 }
 
 ///|
@@ -4222,6 +4226,7 @@ fn Node::set_look_adaptive_ink(self : Node, t : Tree, at : Int, v : Bool) -> Uni
   if !self.look.rare_shared() || v != default_look_rare.adaptive_ink {
     self.preserve_content(t, at)
     self.look_mut().rare_mut().adaptive_ink = v
+    if v { t.note_list_flat_candidate(at) }
   }
 }
 
@@ -4481,7 +4486,13 @@ fn Node::set_look_glass(self : Node, t : Tree, at : Int, v : Option[paint::Glass
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
     self.preserve_content(t, at)
     self.look_mut().extra_mut().glass = v
-    if v is Some(_) { t.note_list_flat_candidate(at) }
+    match v {
+      Some(g) => {
+        if g.shares_capture { t.perf.glass_shares = true }
+        t.note_list_flat_candidate(at)
+      }
+      Option::None => ()
+    }
   }
 }
 
@@ -4952,7 +4963,6 @@ let input_along_row : Int64 = 1L << 27
 let input_alone : Int64 = 1L << 28
 let input_said_hidden : Int64 = 1L << 29
 let input_behind : Int64 = 1L << 30
-let input_transitions_only : Int64 = 1L << 31
 let input_bone_whole : Int64 = 1L << 32
 let input_cut : Int64 = 1L << 33
 let input_list_key_way : Int64 = 1L << 34
@@ -4963,7 +4973,7 @@ let input_over_all : Int64 = 1L << 38
 let input_over_scrim : Int64 = 1L << 39
 let input_scrim : Int64 = 1L << 40
 // (it draws between what it lays out or joins it: View::between, View::joined; told anew as it is laid out anew)
-let input_holder : Int64 = 1L << 41
+let input_holder : Int64 = 1L << 31
 // (whether it is a node's own: the sign bit, NodeInput::is_owned; never one of the marks above)
 let input_owned : Int64 = 1L << 63
 // (whether its extra part is its own, not the shared `no_node_input_extra`: NodeInput::extra_owned; never one of the
@@ -5220,6 +5230,7 @@ fn NodeLifeExtra::mend_from(self : NodeLifeExtra, d : NodeLifeExtra) -> Unit {
   self.before_let_go = d.before_let_go
   self.source = d.source
   self.kids_removing = d.kids_removing
+  self.context_taken = d.context_taken
 }
 
 ///|

@@ -1216,12 +1216,7 @@ fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
     push_inst_owner_node(k0, l.id)
     inst_owners.set_entry(k0 + 1, o_owner, o_x0, o_x1, o_tat, o_tgen, o_mk)
   }
-  // (glass drawn after it takes a capture of its own: what it would share is in the layer now)
-  glass_paint.frost_run = 0
-  glass_paint.frost_first = -1
-  glass_paint.liquid_run = 0
-  glass_paint.liquid_first = -1
-  glass_run_break()
+  glass_shares_none()
   true
 }
 
@@ -1352,11 +1347,7 @@ fn Ctx::nav_page_replay(
   if !nav_clips.is_empty() {
     nav_group_strip(cid, self.clock) |> ignore
   }
-  glass_paint.frost_run = 0
-  glass_paint.frost_first = -1
-  glass_paint.liquid_run = 0
-  glass_paint.liquid_first = -1
-  glass_run_break()
+  glass_shares_none()
   // (the clip the list opened as it began, closed before it ends: what holds it closes nothing of it)
   pop_clip()
   nav_page_layer_replaying.v = true
@@ -1378,53 +1369,28 @@ fn Ctx::nav_page_pictures_same(self : Ctx, e : NavPageLayer) -> Bool {
   let body = e.body
   let mut same = true
   for sp in e.pictures {
-    match sp.clip {
-      None => self.view_unseen(sp.c, sp.s)
-      Some(cl) => {
-        for j in 0..<clip_n {
-          clip_stack.push(cl[j])
-        }
-        clip_say_apart(sp.apart)
-        clip_say_window(sp.window)
-        let at = self.ninst
-        self.view_picture(sp.c, sp.x, sp.y, sp.s, sp.a, ux=sp.ux, uy=sp.uy, allow_snap=true)
-        let n = self.ninst - at
-        pop_clip()
-        if sp.fuse.length() > 0 && sp.fuse_clip.length() >= clip_n {
-          for j in 0..<clip_n {
-            clip_stack.push(sp.fuse_clip[j])
-          }
-          clip_say_apart(sp.fuse_apart)
-          clip_say_window(sp.fuse_window)
-          if picture_fuse_apply(self.inst, at, self.ninst, sp.fuse, 0.0, 0.0) {
-            inst_clip_from_top(self.inst, at * inst_size)
-            strip_identical_rclip(self.inst, at * inst_size)
-          }
-          pop_clip()
-        }
-        if n != sp.end - sp.at || (sp.at + n) * inst_size > body.length() {
-          same = false
-        } else {
-          let a = self.inst
-          for q in 0..<n {
-            let b = (at + q) * inst_size
-            shift_layer_inst(a, b, -px, -py)
-            let o = (sp.at + q) * inst_size
-            for j in 0..<inst_size {
-              if a[b + j] != body[o + j] {
-                same = false
-                break
-              }
-            }
-            if !same {
-              break
-            }
+    let n = self.ride_spot_again(sp)
+    if n != sp.end - sp.at || (sp.at + n) * inst_size > body.length() {
+      same = false
+    } else {
+      let a = self.inst
+      for q in 0..<n {
+        let b = (n0 + q) * inst_size
+        shift_layer_inst(a, b, -px, -py)
+        let o = (sp.at + q) * inst_size
+        for j in 0..<inst_size {
+          if a[b + j] != body[o + j] {
+            same = false
+            break
           }
         }
-        self.ninst = n0
-        self.trim_shape_tile_spans()
+        if !same {
+          break
+        }
       }
     }
+    self.ninst = n0
+    self.trim_shape_tile_spans()
     if !same {
       break
     }

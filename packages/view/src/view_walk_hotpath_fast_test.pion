@@ -18,7 +18,7 @@ test "retained walk reads committed geometry and the current press state" {
   let widths : Array[Double] = []
   let visit = fn() {
     t.each_drawn_nodes_in_order(fn(_, _, _, _, _, _, _, _, _) { false },
-      skip_at=fn(_, _, at, gen, _, _, w, _, _, _) {
+      skip_at=fn(_, _, at, gen, _, _, w, _, _, _, _, _) {
         if at == id.at {
           if gen != id.gen { panic("wrong generation in skip") }
           widths.push(w)

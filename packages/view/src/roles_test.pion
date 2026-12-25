@@ -106,3 +106,31 @@ test "view: combobox_scope has zero park/take_in binding wakeups when unused and
   dispose_cb2()
   t.dispose()
 }
+
+test "view: a field deep in the tree follows one signal for the combobox's scope it is lent, told by any lender above it" {
+  let t = Tree::new(fn(_) { () })
+  let top = t.root().box(fn(_) { () })
+  let mut deep = top
+  for _ in 0..<30 { deep = deep.box(fn(_) { () }) }
+  let field = deep
+  let beside = t.root().box(fn(_) { () })
+  let links = signals::live_link_count()
+  let runs = signals::ref_new(0)
+  let lent = signals::computed(fn(_ : Option[Bool]) { runs.v = runs.v + 1; field.combobox_scope() is Some(_) })
+  debug_assert(!lent.get() && signals::live_link_count() - links == 1, "\{signals::live_link_count() - links} links")
+  let cb = ComboboxScope::{ active: fn() { true }, expanded: fn() { false }, controls: fn() { None }, active_descendant: fn() { None } }
+  let off = top.lends_combobox_scope(cb)
+  debug_assert(lent.get(), "lent from far above")
+  let off_beside = beside.lends_combobox_scope(cb)
+  debug_assert(lent.get() && runs.v == 2, "one lent beside it tells it nothing: \{runs.v}")
+  off()
+  debug_assert(!lent.get(), "taken back")
+  let wake = t.root().park(top)
+  beside.take_in(top)
+  wake()
+  debug_assert(lent.get(), "held in what lends one now")
+  off_beside()
+  debug_assert(!lent.get(), "and taken back there")
+  lent.dispose()
+  t.dispose()
+}

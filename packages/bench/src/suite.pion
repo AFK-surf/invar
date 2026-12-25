@@ -545,6 +545,8 @@ pub fn bench_scene_encode_2k_and_damage_1(warmup~ : Int = 3, iters~ : Int = 25) 
   }, w=1280.0, h=800.0, scale=2.0)
 
   let dmg = damage::Damage::new()
+  // (the frame measured, not the Tester going through it again whole)
+  bench_tester.check_looks(false)
   let sc0 = bench_tester.scene()
   let _ = dmg.next(sc0.inst, sc0.ninst, 1280.0, 800.0, 2.0, 0.08, 0.09, 0.11)
 

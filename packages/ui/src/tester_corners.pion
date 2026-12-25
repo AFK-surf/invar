@@ -73,8 +73,13 @@ fn Ctx::corners_put_back(self : Ctx, taken : CornersTaken) -> Unit {
 ///|
 /// The corners worked out once laid out, where a Tester looks (corners_look): as a device works them out, with what is
 /// kept (Ctx::corners_worked_out), then from the same frame anew, nothing kept (`fresh`), and the two compared: any
-/// difference stops the test, saying the node, what of it and both.
+/// difference stops the test, saying the node, what of it and both. Worked out as a device does alone where the Tester's
+/// checks are off (tester_checks).
 fn corners_looked(c : Ctx) -> Unit {
+  if !tester_checks.v {
+    c.corners_worked_out(fresh=false)
+    return
+  }
   let before = c.corners_taken()
   c.corners_worked_out(fresh=false)
   let kept = c.corners_taken()

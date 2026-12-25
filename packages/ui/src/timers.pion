@@ -13,7 +13,8 @@ struct Held {
   mut held : Double
   mut last : Double
   mut off : Double
-  mut used : Int
+  /// when it was last asked (Ctx::drawn_ms)
+  mut used : Double
   mut build : Int
   mut due : Double
 }
@@ -86,15 +87,15 @@ pub fn Ctx::held(self : Ctx, key : String, on : Bool, ms : Double, keep? : Bool,
     Some(w) if !(owned && w.build >= 0 && w.build < self.build_no - 1) => w
     _ => {
       // (off: when, so that what turns it on after can say it came between)
-      let w = Held::{ held: 0.0, last: -1.0, off: if on { -1.0 } else { self.clock }, used: 0, build: -1, due: -1.0 }
+      let w = Held::{ held: 0.0, last: -1.0, off: if on { -1.0 } else { self.clock }, used: self.drawn_ms, build: -1, due: -1.0 }
       helds.set(id, w)
       w
     }
   }
-  w.used = self.frame_no
+  w.used = self.drawn_ms
   w.build = self.build_no
   built_used(fn() {
-    w.used = g().frame_no
+    w.used = g().drawn_ms
     w.build = g().build_no
   })
   self.sweep_helds()
@@ -209,18 +210,23 @@ pub fn Ctx::held_due(self : Ctx, key : String) -> Double {
 }
 
 ///|
+/// How long a wait not asked is kept, so that one paused (Ctx::held's `keep`) and shown again soon goes on (ms of
+/// Ctx::drawn_ms: the same at any rate).
+let helds_kept_ms : Double = 2000.0
+
+///|
 /// Forgets the waits not asked for a while (a widget gone).
 fn Ctx::sweep_helds(self : Ctx) -> Unit {
-  let frame = self.frame_no
-  if frame % 120 != 0 {
+  if self.drawn_ms - self.helds_swept < helds_kept_ms {
     return
   }
+  self.helds_swept = self.drawn_ms
   let old : Array[Int] = []
   for i in 0..<helds.slot_len() {
     guard helds.slot_live(i) else { continue }
     let id = helds.slot_key(i)
     let w = helds.slot_val(i)
-    if frame - w.used > 120 { old.push(id) }
+    if self.drawn_ms - w.used > helds_kept_ms { old.push(id) }
   }
   for id in old {
     helds.remove(id)

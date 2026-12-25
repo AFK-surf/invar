@@ -51,18 +51,15 @@ import "view"
 // (its cover taken out, destination-out: native.pion), 10 a piece of a line
 // (line.pion: 4 half its width; 12-15 its ends, x0 y0 x1 y1 as shares of its
 // rect, so that what moves or scales the rect takes its ends along; its ends
-// round), 11 a band of a shape (shape.pion: 4 half its stroke's width, 0 a
-// fill; 6 1 a fill by the even-odd rule; 12 its first piece, 13 how many), 12
-// the pieces of the frame's shapes, after every instance drawn (shape.pion:
-// six to an instance, none drawn), 13 a header: a group of instances the host
-// keeps (a list's row kept, view_ride.pion's ride_head; @hostapi.group_set),
-// drawn in its place and the room after it, moved by 0, 1 (12 the group, 13
-// the first of its instances, 14 how many: the header's room and that after
-// it, unwritten; 15 how far on its shapes' pieces are among the frame's).
-// What works on the frame's instances where they are draws a header out first
-// (Ctx::flat_from), or passes over its room (inst_after); a Tester's frame is
-// drawn out as its paint ends, as a host draws it (src/host/groups.h). 14, 15
-// push and pop a blur layer. 16 a linear gradient filling a rounded rect (as
+// round), 11 a shape from the atlas (shape.pion: 4 half its stroke's width, 0
+// a fill; 12-15 its tile there, u v width height), 13 a header: a group of
+// instances the host keeps (a list's row kept, view_ride.pion's ride_head;
+// @hostapi.group_set), drawn in its place and the room after it, moved by 0, 1
+// (12 the group, 13 the first of its instances, 14 how many: the header's room
+// and that after it, unwritten). What works on the frame's instances where they
+// are draws a header out first (Ctx::flat_from), or passes over its room
+// (inst_after); a Tester's frame is drawn out as its paint ends, as a host
+// draws it (packages/host/native/groups.h). 14, 15 push and pop a blur layer. 16 a linear gradient filling a rounded rect (as
 // kind 0's, no border, no notch): 8-11 its colour at the start, 12-15 at the
 // end, along the direction 21, 22 (x y, unit, on the screen), the gradient
 // line through the rect's middle as long as CSS's (emit_gradient).
@@ -852,7 +849,7 @@ fn clip_out_apply_inst(
   cy1 : Double,
   apart~ : Bool = false,
 ) -> Unit {
-  if kind == 12.0 || kind == 13.0 || kind == 14.0 || kind == 15.0 {
+  if kind == 13.0 || kind == 14.0 || kind == 15.0 {
     return
   }
   let pad = if kind == 17.0 || kind == 18.0 {
@@ -917,12 +914,12 @@ fn clip_out_hits_kept(co : Int, rx0 : Double, ry0 : Double, rx1 : Double, ry1 : 
 }
 
 ///|
-/// The exclusion cutout at `co` (in `clip_out_stack`) written in instance `b`'s second rounded shape (`a[b + 40..51]`),
-/// the shape there kept first where it has no first one, else cut as its rect (its curves lost: clip_settle's rule).
-/// `apart`: that shape is where the instance is drawn, not where it is laid out (clip_apart): never its rect cut into
-/// the instance's square cut, which is where it is laid out (lost with its curves then: the clip what it is drawn out
-/// in cuts it there, as a list drawn whole as one cuts what it holds, list_put).
-fn clip_out_put_inst(a : FixedArray[Float], b : Int, co : Int, apart~ : Bool = false) -> Unit {
+/// Room made in instance `b` for a cutout in its second rounded shape: the shape there kept first where it has no first
+/// one, else cut as its rect (its curves lost: clip_settle's rule). `apart`: that shape is where the instance is drawn,
+/// not where it is laid out (clip_apart): never its rect cut into the instance's square cut, which is where it is laid
+/// out (lost with its curves then: the clip what it is drawn out in cuts it there, as a list drawn whole as one cuts
+/// what it holds, list_put).
+fn clip_out_room(a : FixedArray[Float], b : Int, apart : Bool) -> Unit {
   if a[b + 44] > 0.0f || a[b + 45] > 0.0f || a[b + 46] > 0.0f || a[b + 47] > 0.0f {
     if a[b + 24] > 0.0f || a[b + 25] > 0.0f || a[b + 26] > 0.0f || a[b + 27] > 0.0f {
       if !apart {
@@ -940,6 +937,13 @@ fn clip_out_put_inst(a : FixedArray[Float], b : Int, co : Int, apart~ : Bool = f
       }
     }
   }
+}
+
+///|
+/// The exclusion cutout at `co` (in `clip_out_stack`) written in instance `b`'s second rounded shape (`a[b + 40..51]`),
+/// room made there for it (clip_out_room, `apart` its).
+fn clip_out_put_inst(a : FixedArray[Float], b : Int, co : Int, apart~ : Bool = false) -> Unit {
+  clip_out_room(a, b, apart)
   for j in 0..<12 {
     a[b + 40 + j] = clip_out_stack[co + j].to_float()
   }
@@ -1765,14 +1769,14 @@ fn glyphs_cut_across(k : Int, track : Bool) -> Bool {
   glyphs_kept.v is Some(_) ||
   row_band.v is Some(_) ||
   list_riding.v is Some(_) ||
-  !ridings.is_empty() ||
-  // (nor once glass of the frame may take what is drawn next as its own: glass_share_open)
-  glass_share_open() ||
+  row_riding.v is Some(_) ||
   dr.any ||
-  clip_out_top() >= 0 {
+  clip_out_top() >= 0 ||
+  !(clip_stack[k + 2] > clip_stack[k]) {
     return false
   }
-  clip_stack[k + 2] > clip_stack[k]
+  // (nor once glass of the frame may take what is drawn next as its own: glass_share_open)
+  !last_paint_glass_open()
 }
 
 ///|
@@ -3161,8 +3165,9 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
   }
   // built in a page's bones and drawn whole: one piece of its own box, nothing in it (bones.pion)
   if n.bones != 0L && n.bone_whole {
-    self.emit_bone(n.x, n.y, n.fw, n.fh, bone_whole_r(n.radius, n.fw, n.fh), n.bones, alpha)
-    self.corners_last(n)
+    if self.emit_bone(n.x, n.y, n.fw, n.fh, bone_whole_r(n.radius, n.fw, n.fh), n.bones, alpha) {
+      self.corners_last(n)
+    }
     return
   }
   // its own ground drawn in another box (a shape on its way: draw_ground), what it holds where it is laid out

@@ -36,6 +36,17 @@ fn Tree::hand_opens(self : Tree, t : Double) -> Bool {
 }
 
 ///|
+/// Whether what a still pointer is over is left as it was found, something opening there still on its way and the node
+/// found there still.
+fn Tree::hand_kept(self : Tree) -> Bool {
+  !self.perf.hand_opening.is_empty() && self.hand_opens(self.logic) &&
+  (match self.pointed {
+    Some(id) => self.alive_id(id)
+    Option::None => true
+  })
+}
+
+///|
 /// What opened and has come to rest by the frame drawn at `t` let go of: what moves there later is no opening.
 fn Tree::openings_rested(self : Tree, t : Double) -> Unit {
   let opening = self.perf_aux().hand_opening

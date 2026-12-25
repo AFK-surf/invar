@@ -1,0 +1,314 @@
+// The nearest of what holds a node that says something to all it holds (Tree::nearest) against the walk up itself, as
+// nodes are made, held elsewhere, let go, linked, lend something or are said to move only for a cause.
+
+/// The nodes from `v` up that say something to all they hold, itself first, by the walk itself; `parts`: those said to
+/// move only for a cause.
+fn sayers_walk(v : View, lent : Lent[Int], parts~ : Array[View] = []) -> Array[Int] {
+  let by : Array[Int] = []
+  let lenders = lent.lenders()
+  let mut cur : Option[View] = Some(v)
+  while cur is Some(n) {
+    if lenders.contains(n) || n.tree.context_origins.get(n.at) is Some(_) || parts.contains(n) {
+      by.push(n.at)
+    }
+    cur = n.parent()
+  }
+  by
+}
+
+/// Those from `v` up by what each keeps of the nearest.
+fn sayers_kept(v : View) -> Array[Int] {
+  let by : Array[Int] = []
+  let mut i = v.tree.nearest[v.at]
+  while i >= 0 {
+    by.push(v.tree.sayers[i].at)
+    i = v.tree.sayers[i].outer
+  }
+  by
+}
+
+/// How many places are taken by nodes that say something, those let go of left out.
+fn sayers_taken(t : Tree) -> Int {
+  let mut free = 0
+  let mut i = t.sayers_free
+  while i >= 0 {
+    free = free + 1
+    i = t.sayers[i].outer
+  }
+  t.sayers.length() - free
+}
+
+/// What the nearest of the lenders from `v` up lends, by the walk itself.
+fn sayers_lent(v : View, lent : Lent[Int]) -> Option[Int] {
+  let mut cur : Option[View] = Some(v)
+  while cur is Some(n) {
+    if n.lends_own(lent) is Some(x) {
+      return Some(x)
+    }
+    cur = n.parent()
+  }
+  Option::None
+}
+
+fn sayers_only(v : View, parts : Array[View]) -> Bool {
+  let mut cur : Option[View] = Some(v)
+  while cur is Some(n) {
+    if parts.contains(n) {
+      return true
+    }
+    cur = n.parent()
+  }
+  false
+}
+
+test "sayers: the nearest that says something is the one the walk up finds, whatever is made, moved, let go and said" {
+  let lent : Lent[Int] = Lent::new()
+  let t = Tree::new(fn(_) { () })
+  let nodes : Array[View] = [t.root()]
+  let parts : Array[View] = []
+  let mut seed = 777
+  let mut moved = 0
+  let mut gone = 0
+  let mut late = 0
+  let mut only = 0
+  let mut lends = 0
+  for step in 0..<3000 {
+    seed = (seed * 1103 + 12289) % 1000003
+    let v = nodes[(seed / 7) % nodes.length()]
+    let w = nodes[(seed / 611) % nodes.length()]
+    if v.alive() && w.alive() {
+      match seed % 8 {
+        0 | 1 | 2 => nodes.push(v.box(fn(_) { () }))
+        3 if step % 5 == 0 => v.inherit_context_from(w) |> ignore
+        3 if step % 5 == 1 => {
+          // (some lend it with nodes in them already)
+          if t.kid_count(v.at) > 0 {
+            late = late + 1
+          }
+          v.lends(lent, step) |> ignore
+        }
+        4 | 5 =>
+        match v.parent() {
+          Some(p) if !t.in_physical_subtree(w.at, v.at) => {
+            p.park(v) |> ignore
+            debug_assert(sayers_kept(v) == sayers_walk(v, lent, parts=parts), "held by nothing, step \{step}")
+            w.take_in(v)
+            moved = moved + 1
+          }
+          _ => ()
+        }
+        6 if step % 13 == 0 =>
+        match v.parent() {
+          Some(p) => {
+            // (some put by first and let go of later, as a list's are)
+            if gone % 2 == 0 {
+              p.drop(v)
+            } else {
+              p.park(v) |> ignore
+              v.retire_parked()
+            }
+            gone = gone + 1
+          }
+          _ => ()
+        }
+        7 if step % 17 == 0 && v.at != 0 => {
+          parts.push(v)
+          v.transitions_only() |> ignore
+        }
+        _ => ()
+      }
+    }
+    for i in 0..<nodes.length() {
+      let r = nodes[i]
+      if r.alive() && (i + step) % 5 == 0 {
+        debug_assert(sayers_kept(r) == sayers_walk(r, lent, parts=parts), "step \{step}, node \{r.at}: another than the walk's")
+        debug_assert(r.lent(lent) == sayers_lent(r, lent), "step \{step}, node \{r.at}: lent another's")
+        debug_assert(t.transitions_only_at(r.at) == sayers_only(r, parts), "step \{step}, node \{r.at}: moves only for a cause")
+        if r.lent(lent) is Some(_) {
+          lends = lends + 1
+        }
+        if sayers_only(r, parts) {
+          only = only + 1
+        }
+      }
+    }
+  }
+  debug_assert(moved > 100 && gone > 5 && late > 10 && only > 1000 && lends > 1000, "\{moved} \{gone} \{late} \{only} \{lends}")
+  let going : Array[View] = []
+  for v in parts {
+    if v.alive() && !going.contains(v) {
+      going.push(v)
+    }
+  }
+  debug_assert(t.transitions_only_set == going.length(), "\{t.transitions_only_set} counted, \{going.length()} move only for a cause")
+  t.drain_parked_garbage()
+  let mut say = 0
+  for r in nodes {
+    if !r.alive() {
+      debug_assert(t.nodes[r.at].is_live() || t.nearest[r.at] == -1, "node \{r.at}, let go: something said to it")
+    } else if sayers_walk(r, lent, parts=parts).contains(r.at) {
+      say = say + 1
+    }
+  }
+  debug_assert(sayers_taken(t) == say, "\{sayers_taken(t)} places taken, \{say} nodes say something")
+  t.dispose()
+  debug_assert(lent.lenders().is_empty(), "let go with the tree")
+}
+
+test "sayers: what flies on without what held it is told nothing that one said" {
+  let lent : Lent[Int] = Lent::new()
+  let page = signals::signal(1)
+  let now = signals::ref_new(0.0)
+  let flight = Flight::{ way: fn(_d : Double) { (200.0, fn(ms : Double) { ms / 200.0 }) } }
+  let t = Tree::new(
+    fn(root : View) {
+      root.pick(fn() { page.get() }, fn(v : View, p : Int) {
+        v.box(fn(h : View) {
+          h.lends(lent, p) |> ignore
+          h.box(fn(b : View) {
+            b.width(Is(Some(40.0 * p.to_double()))).height(Is(Some(40.0))).shared(Is("k"), flight) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+    },
+    time=fn() { now.v },
+  )
+  t.frame(390.0, 844.0)
+  let mut held_by_none = 0
+  for p in 2..=4 {
+    t.event(now.v, fn() { page.set(p) })
+    t.frame(390.0, 844.0)
+    for i in 0..<t.nodes.length() {
+      if t.nodes[i].is_live() {
+        let r = t.handle(i)
+        debug_assert(sayers_kept(r) == sayers_walk(r, lent), "page \{p}, node \{i}: another than the walk's")
+        if i > 0 && r.parent() is None {
+          held_by_none = held_by_none + 1
+        }
+      }
+    }
+    now.v = now.v + 50.0
+  }
+  debug_assert(held_by_none > 0, "none flew on")
+  t.dispose()
+}
+
+test "sayers: a reading takes as many steps as there are that say something, however many nodes are between" {
+  let lent : Lent[Int] = Lent::new()
+  for between in [1, 1000] {
+    let t = Tree::new(fn(_) { () })
+    let mut leaf = t.root().lends(lent, between)
+    for part in 0..<3 {
+      for _ in 0..<between {
+        leaf = leaf.box(fn(_) { () })
+      }
+      if part < 2 {
+        leaf.transitions_only() |> ignore
+      }
+    }
+    debug_assert(sayers_kept(leaf).length() == 3, "\{between} between: \{sayers_kept(leaf).length()} steps")
+    debug_assert(leaf.lent(lent) == Some(between), "\{between} between: lent")
+    t.dispose()
+  }
+}
+
+test "lent: a kind that shares its bit with another is told from it by who lends of each" {
+  // (as many kinds as there are bits, and one more: the last has the first's)
+  let kinds : Array[Lent[Int]] = []
+  for _ in 0..<54 {
+    kinds.push(Lent::new())
+  }
+  // (none those of what is no value lent, the first made too, as the package begins)
+  for k in [container_corner_lent.kind, list_item_lent.kind, reused_kind_lent.kind] {
+    debug_assert((k & (says_origin | says_only_moves | says_face | says_face_which | says_dir | says_dir_which)) == 0L && k != 0L, "a bit of its own: \{k}")
+  }
+  let one = kinds[0]
+  let same_bit = kinds[53]
+  debug_assert(one.kind == same_bit.kind && one.kind != kinds[1].kind, "bits")
+  let t = Tree::new(fn(_) { () })
+  let outer = t.root().box(fn(_) { () }).lends(same_bit, 7)
+  let inner = outer.box(fn(_) { () }).lends(one, 5)
+  let leaf = inner.box(fn(_) { () })
+  debug_assert(leaf.lent(one) == Some(5) && leaf.lent(same_bit) == Some(7), "each its own")
+  debug_assert(outer.lent(one) is None, "none of the other's")
+  t.dispose()
+}
+
+test "transitions_only: a node made at the index of one let go moves as what holds it does" {
+  let t = Tree::new(fn(_) { () })
+  let only = t.root().box(fn(_) { () }).transitions_only()
+  let plain = t.root().box(fn(_) { () })
+  let part = only.box(fn(_) { () })
+  let was = part.box(fn(_) { () })
+  debug_assert(t.transitions_only_at(was.at) && !t.transitions_only_at(plain.at), "before")
+  only.drop(part)
+  t.frame(100.0, 100.0, now=16.0)
+  let mut again = false
+  for _ in 0..<8 {
+    let v = plain.box(fn(_) { () })
+    again = again || v.at == was.at
+    debug_assert(!t.transitions_only_at(v.at), "its own holder's")
+  }
+  debug_assert(again, "an index made again")
+  t.dispose()
+}
+
+test "transitions_only: an index asked of while it is let go keeps nothing for the node made there next" {
+  let t = Tree::new(fn(_) { () })
+  let only = t.root().box(fn(_) { () }).transitions_only()
+  let was = t.root().box(fn(_) { () })
+  let id = was.id()
+  t.root().drop(was)
+  t.frame(100.0, 100.0, now=16.0)
+  debug_assert(!was.alive() && t.allows_transition(id.at), "nothing holds an index let go")
+  let v = only.box(fn(_) { () })
+  debug_assert(v.id().at == id.at && v.id().gen != id.gen, "the same index, made again")
+  debug_assert(t.transitions_only_at(v.at) && !v.allows_transition() && !v.transition_gate(), "moves only for a cause")
+  transition(fn() { debug_assert(v.transition_gate(), "within one") }, within=only)
+  debug_assert(!v.transition_gate(), "after it")
+  t.dispose()
+}
+
+test "transitions_only: a node any number of nodes down is within the part, its transitions and its root alike" {
+  for edges in [1, 255, 256, 257, 600] {
+    let t = Tree::new(fn(_) { () })
+    let part = t.root().box(fn(_) { () }).transitions_only()
+    let beside = t.root().box(fn(_) { () }).transitions_only()
+    let mut leaf = part
+    let mut top = part
+    for k in 0..<edges {
+      leaf = leaf.box(fn(_) { () })
+      if k == 0 {
+        top = leaf
+      }
+    }
+    debug_assert(!leaf.transition_gate() && !leaf.allows_transition(), "\{edges}: none told")
+    transition(
+      fn() { debug_assert(leaf.transition_gate() && leaf.allows_transition(), "\{edges}: told within the part") },
+      within=part,
+    )
+    transition(fn() { debug_assert(!leaf.transition_gate(), "\{edges}: told beside it") }, within=beside)
+    debug_assert(!leaf.transition_gate(), "\{edges}: over")
+    debug_assert(leaf.transitions_root().id() == part.id(), "\{edges}: the part's root")
+    // (a part of its own between: what is told within the outer one stops at it)
+    let _ = top.transitions_only()
+    debug_assert(leaf.transitions_root().id() == top.id(), "\{edges}: the nearest root")
+    transition(fn() { debug_assert(!leaf.transition_gate(), "\{edges}: told within the outer part") }, within=part)
+    transition(fn() { debug_assert(leaf.transition_gate(), "\{edges}: told within the inner part") }, within=top)
+    t.dispose()
+  }
+}
+
+test "transitions_root: with none said to, the top of the tree, any number of nodes up" {
+  for edges in [255, 256, 257] {
+    let t = Tree::new(fn(_) { () })
+    let mut leaf = t.root()
+    for _ in 0..<edges {
+      leaf = leaf.box(fn(_) { () })
+    }
+    debug_assert(leaf.transitions_root().id() == t.root().id(), "\{edges}")
+    t.dispose()
+  }
+}

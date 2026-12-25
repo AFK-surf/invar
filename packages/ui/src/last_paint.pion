@@ -1,0 +1,1536 @@
+import "signals"
+import "view"
+
+// The window's last paint, kept whole, so that the next one goes through what changed and what holds it alone.
+//
+// Ctx::view_paint goes through the tree's nodes in their order. What a node and all it holds draw follows from three
+// things: what they are (Tree::drawn_rev: it, or anything it holds, changed how or where it is drawn in its place),
+// where the walk draws the node, as big and as opaque, and what is open round it (its scope: the clip, the fades, the
+// layer, the ink). With all three as the last paint had them, what it draws is what it drew: its instances are copied
+// and nothing it holds is gone through (Ctx::last_paint_again).
+//
+// Moved (what holds it scrolls), it is passed over as well while all it holds lies past the clip by more than the
+// prefetch margin (view_near_clip): every node of it would be culled and asked nothing, no picture near enough to
+// decode, no glyph ahead. How far each node and all it holds reach is measured as they are gone through: the union of
+// the boxes the cull looks at (view_box_outside_clip_at), from where the node itself is drawn (LastPaint::far).
+//
+// So a paint asks each child of what it goes through once, and goes through those that changed, what holds them, and
+// what draws by anything else: the clock, a finger, a field, a native view, glass that takes in what lies under it.
+// Such a node says so as it is drawn (ride_spoil, last_paint_leans); it and what holds it are gone through every time.
+//
+// A row (Riding) moves as one with what scrolls it. What it drew is kept apart (RideKept), and drawn again where it is
+// moved while nothing of it changed; where something did, each part of it that did not is copied from there, moved as
+// the row is (last_paint_row). A list drawn whole as one (ListRiding) keeps what it holds itself, but for its rows.
+
+///|
+/// A picture a node drew in the last paint, or asked for ahead: done again in every paint, so that its decode is asked for
+/// at that size and kept as one shown. `raw` is what it drew, before what is open round it faded that or gave it an edge.
+struct LastPicture {
+  p : PaintedPicture
+  raw : FixedArray[Float]
+}
+
+///|
+/// What the window's own paints did with one node, as it was last gone through or copied whole.
+struct PaintedNode {
+  // the count of changes of the paint it was last gone through in: all below stands while its own is no more
+  mut rev : Int
+  // the number of the last time it was gone through, which what it holds was drawn as its own in, and of the time what
+  // holds it was that it was last drawn in (LastPaint::number)
+  mut walked : Int
+  mut seen : Int
+  // gone through in every paint that goes through what holds it
+  mut again : Bool
+  // where its instances begin among those of what holds it, how many they are, and the same of its pictures
+  mut at : Int
+  mut n : Int
+  mut pic : Int
+  mut pics : Int
+  // what it was drawn by: what the walk handed it, its places told from those of what holds it, the scope it is in (-1:
+  // none known), and how the frame's glass stood as it was come to, where it or what it holds asked
+  // (last_paint_glass_open, glass_open_by; -1: not asked)
+  mut x : Double
+  mut y : Double
+  mut a : Double
+  mut s : Double
+  mut ux : Double
+  mut uy : Double
+  mut within : Int
+  mut glass : Int
+  // how many nodes up the outermost box stands that it, or what it holds, had its edges set by (last_paint_set_by; 0:
+  // none that holds it), and, where any node it holds had them set by its own, how big that was (`set_w`: -1 where it was
+  // no box; painted_sets_none: none had)
+  mut set_up : Int
+  mut set_w : Double
+  mut set_h : Double
+  // some of it was drawn in a clip reaching past the window's edge
+  mut past : Bool
+  // some of it draws what moving it would not draw again (ride_spoil_moved)
+  mut stays : Bool
+  // some of it was left out, by its clip, the window's edge or an opacity it is drawn with: its words may not be made
+  // (LastPaint::has)
+  mut unmade : Bool
+  // how far the boxes of it and all it holds reach, from where it is drawn, how far past them the shadow of any may,
+  // and whether any of it may draw elsewhere (last_paint_loose)
+  mut x0 : Double
+  mut y0 : Double
+  mut x1 : Double
+  mut y1 : Double
+  mut pad : Double
+  mut loose : Bool
+  // the scope it opened for what it holds, and that scope's numbers
+  mut opened : Int
+  mut said : FixedArray[Double]
+  // the atlas's glyphs its shapes were drawn from
+  mut tiles : KeptGlyphs
+}
+
+///|
+fn PaintedNode::new() -> PaintedNode {
+  PaintedNode::{
+    rev: -1,
+    walked: 0,
+    seen: -1,
+    again: true,
+    at: 0,
+    n: 0,
+    pic: 0,
+    pics: 0,
+    x: 0.0,
+    y: 0.0,
+    a: 0.0,
+    s: 0.0,
+    ux: 0.0,
+    uy: 0.0,
+    within: -1,
+    glass: -1,
+    set_up: 0,
+    set_w: painted_sets_none,
+    set_h: 0.0,
+    past: false,
+    stays: false,
+    unmade: false,
+    x0: 0.0,
+    y0: 0.0,
+    x1: 0.0,
+    y1: 0.0,
+    pad: 0.0,
+    loose: true,
+    opened: -1,
+    said: painted_none_said,
+    tiles: empty_kept_glyphs,
+  }
+}
+
+///|
+/// A node being gone through: from where it is come to until the walk leaves all it holds.
+struct PaintedOpen {
+  mut e : PaintedNode
+  mut node_at : Int
+  mut gen : Int
+  mut ord : Int
+  mut end : Int
+  // where the walk handed it, and how far that is from where it was drawn in what what it holds is copied from; whether
+  // it is as far at all (0: not moved, 1: by whole pixels, 2: otherwise)
+  mut x : Double
+  mut y : Double
+  mut ux : Double
+  mut uy : Double
+  mut dx : Double
+  mut dy : Double
+  mut dux : Double
+  mut duy : Double
+  mut moved : Int
+  // where its instances and its pictures begin in this paint, and began in what what it holds is copied from, the last
+  // paint or the row it is in (LastPaint's `row`; -1: not known)
+  mut now : Int
+  mut then : Int
+  mut pic_now : Int
+  mut pic_then : Int
+  // the time before this one that it was gone through, and the scope it was in then
+  mut kids : Int
+  mut was : Int
+  // the scope of what it holds: painted_unasked till asked, -1 where it has no number
+  mut inner : Int
+  // how much was open as it was come to
+  mut clips : Int
+  mut fades : Int
+  mut blurs : Int
+  mut inks : Int
+  // whether something had been drawn in a clip reaching past the window's edge before it
+  mut past : Bool
+  // where in the walk's order the outermost node stands that what it drew was read from, besides what holds it and its
+  // scope (-1: from outside the tree; painted_leans_none: from none); whether it or what it holds asked of the frame's
+  // glass (last_paint_glass_open), and how that stood as it was come to (glass_open_by)
+  mut leans : Int
+  mut glass : Bool
+  mut glass_by : Int
+  // how many nodes up the outermost box stands so far that it or what it holds was set by (PaintedNode's), and the
+  // innermost of the nodes being gone through whose box is not what what it holds was set by (-1: none)
+  mut set_up : Int
+  mut set_anew : Int
+  // what it drew is kept elsewhere (a row's, a list's), not in the last paint; what it holds is not copied
+  mut elsewhere : Bool
+  mut shut : Bool
+  // what is told of it and all it holds so far (PaintedNode's), kept of it as it is left; `stood`: drawn again as it was
+  // kept, nothing in it gone through, what is kept of it stands
+  mut stays : Bool
+  mut unmade : Bool
+  mut loose : Bool
+  mut x0 : Double
+  mut y0 : Double
+  mut x1 : Double
+  mut y1 : Double
+  mut pad : Double
+  mut stood : Bool
+}
+
+///|
+fn PaintedOpen::new(e : PaintedNode) -> PaintedOpen {
+  PaintedOpen::{
+    e,
+    node_at: -1,
+    gen: 0,
+    ord: 0,
+    end: 0,
+    x: 0.0,
+    y: 0.0,
+    ux: 0.0,
+    uy: 0.0,
+    dx: 0.0,
+    dy: 0.0,
+    dux: 0.0,
+    duy: 0.0,
+    moved: 0,
+    now: 0,
+    then: 0,
+    pic_now: 0,
+    pic_then: 0,
+    kids: 0,
+    was: -1,
+    inner: 0,
+    clips: 0,
+    fades: 0,
+    blurs: 0,
+    inks: 0,
+    past: false,
+    leans: 0,
+    glass: false,
+    glass_by: 0,
+    set_up: 0,
+    set_anew: -1,
+    elsewhere: false,
+    shut: false,
+    stays: false,
+    unmade: false,
+    loose: false,
+    x0: 0.0,
+    y0: 0.0,
+    x1: 0.0,
+    y1: 0.0,
+    pad: 0.0,
+    stood: false,
+  }
+}
+
+///|
+/// Instances of this paint copied from the last one, `n` of them: where they begin among those the paint drew of the
+/// tree, and where they began then. What is kept elsewhere is said to stand where it began: it is asked of no one.
+struct PaintedRun {
+  at : Int
+  then : Int
+  mut n : Int
+}
+
+///|
+struct LastPaint {
+  // the tree it is of (its physical identity, Tree::phys_id; it holds the tree nowhere)
+  mut tree : Int
+  nodes : ByNode[PaintedNode]
+  // what the last paint drew of the tree, before the frame's end moved or left out any of it: its instances, who drew
+  // them, its pictures; what it was drawn under (last_paint_said), how many times a glyph had moved in the atlas as it
+  // began (glyph_moves), and whether it may be drawn from
+  mut inst : FixedArray[Float]
+  mut owners : Array[(Int, Double, Double, Int, Int, Int)]
+  mut pics : Array[LastPicture]
+  mut said : Array[Double]
+  mut moves : Int
+  mut stands : Bool
+  // the paint under way: whether it is kept, the count of changes it took as it began, what of it is copied from the
+  // last one, in order, its pictures so far, the nodes being gone through (the innermost last, `depth` of them), and
+  // what the row being drawn drew before, copied from in it, with the scope of what a row holds
+  mut on : Bool
+  mut rev : Int
+  runs : Array[PaintedRun]
+  mut pics_now : Array[LastPicture]
+  open : Array[PaintedOpen]
+  mut depth : Int
+  mut row : Option[RideKept]
+  mut row_scope : Int
+  // the node come to last, its index and what is kept of it (come_to)
+  mut come_at : Int
+  mut come : Option[PaintedNode]
+  // whether the paint under way, or the last one, is not its tree's first: it may draw from what is kept of those before
+  mut drew_on : Bool
+  // the last number given to a scope or to a node gone through, and the first of the paints drawn under what the last
+  // one was, no glyph moved since
+  mut numbers : Int
+  mut since : Int
+}
+
+///|
+fn LastPaint::new() -> LastPaint {
+  LastPaint::{
+    tree: -1,
+    nodes: ByNode::new(),
+    inst: FixedArray::make(0, 0.0f),
+    owners: [],
+    pics: [],
+    said: [],
+    moves: -1,
+    stands: false,
+    on: false,
+    rev: -1,
+    runs: [],
+    pics_now: [],
+    open: [],
+    depth: 0,
+    row: Option::None,
+    row_scope: -1,
+    come_at: -1,
+    come: Option::None,
+    drew_on: false,
+    numbers: 0,
+    since: 0,
+  }
+}
+
+///|
+/// A number given to nothing yet: a scope's, or a node's as it is gone through.
+fn LastPaint::number(self : LastPaint) -> Int {
+  self.numbers = self.numbers + 1
+  self.numbers
+}
+
+// invar-process-global: a constant
+let painted_unasked : Int = -2
+
+///|
+/// How wide the box is said to be that nothing had its edges set by.
+// invar-process-global: a constant
+let painted_sets_none : Double = -2.0
+
+///|
+/// What is kept of a node no paint has gone through.
+// invar-process-global: a constant
+let painted_never : PaintedNode = PaintedNode::new()
+
+// invar-process-global: a constant
+let painted_leans_none : Int = 2147483647
+
+///|
+/// Whether a paint may pass over what is as the last one drew it, or far past its clip, at all (the cull's own switch,
+/// set_view_cull_enabled, turns it off too): off, every node is gone through (tests compare the two).
+// invar-process-global: test switch, on outside tests
+let view_skip_enabled : signals::Ref[Bool] = signals::ref_new(true)
+
+///|
+/// What the paint's walk came to and passed over, counted on for tests: the nodes it (and on Windows the one that asks
+/// words ahead of it) went into; those far past their clip passed over with all they hold, and of the plain leaves there
+/// those nothing is kept of; the nodes a list's cut passed over with all they hold, and the instances of others it left
+/// out. Those drawn as kept are ViewPaintWork's.
+struct WalkCounts {
+  mut walked : Int
+  mut far : Int
+  mut far_plain : Int
+  mut list_passed : Int
+  mut list_left : Int
+}
+
+///|
+/// The counts put back to what they were (`was`).
+fn WalkCounts::put_back(self : WalkCounts, was : WalkCounts) -> Unit {
+  self.walked = was.walked
+  self.far = was.far
+  self.far_plain = was.far_plain
+  self.list_passed = was.list_passed
+  self.list_left = was.list_left
+}
+
+///|
+/// Nothing kept of the last paint: the next one goes through every node.
+fn last_paint_let_go() -> Unit {
+  let last = last_paint.v
+  last.stands = false
+  last.nodes.clear()
+  last.pics = []
+  last.owners = []
+}
+
+///|
+/// The last paint let go, with the trees (view_forget).
+fn last_paint_forget() -> Unit {
+  last_paint.v = LastPaint::new()
+}
+
+///|
+/// What all of the paint now beginning is drawn under: the pixels a point, the window, whether what lies past its edge
+/// is left out, whether who draws what is kept, the strips drawn in perspective.
+fn Ctx::last_paint_said(self : Ctx, win_cut : Bool) -> Array[Double] {
+  [
+    self.scale,
+    self.width,
+    self.height,
+    if win_cut { 1.0 } else { 0.0 },
+    if inst_owners_kept() { 1.0 } else { 0.0 },
+    perspective_strips_rev.v.to_double(),
+  ]
+}
+
+///|
+/// A paint of tree `phys` begins its walk, the tree's count of changes `rev` as it does. The window's own (`own`) is
+/// kept, and draws from the one before where that was drawn under the same (last_paint_said) and no glyph has moved in
+/// the atlas since; any other leaves the one kept as it is. Whether the paint round this one was being kept:
+/// last_paint_end's.
+fn Ctx::last_paint_begin(self : Ctx, phys : Int, own : Bool, rev : Int, win_cut : Bool) -> Bool {
+  let last = last_paint.v
+  let round = last.on
+  last.on = own
+  if own {
+    last.drew_on = last.tree == phys
+    if !last.drew_on {
+      last_paint_let_go()
+      last.tree = phys
+    }
+    let said = self.last_paint_said(win_cut)
+    last.stands = self.last_paint_drew(phys) && last.said == said
+    last.said = said
+    last.moves = glyph_moves.v
+    if !last.stands {
+      last.since = last.numbers + 1
+    }
+    last.rev = rev
+    last.depth = 0
+    last.row = Option::None
+    last.runs.clear()
+    last.pics_now = []
+    last.come_at = -1
+  }
+  round
+}
+
+///|
+/// The paint ended its walk, all it drew of the tree the frame's instances from `n0` on: kept. What was copied to where
+/// it lay stands there. `round`: whether the paint round it is being kept (last_paint_begin's).
+fn Ctx::last_paint_end(self : Ctx, n0 : Int, round : Bool) -> Unit {
+  let last = last_paint.v
+  if last.on {
+    let n = self.ninst - n0
+    if n * inst_size > last.inst.length() {
+      let more = FixedArray::make((n + n / 2) * inst_size, 0.0f)
+      last.inst.blit_to(more, len=last.inst.length(), src_offset=0, dst_offset=0)
+      last.inst = more
+    }
+    let mut from = 0
+    for r in last.runs {
+      if r.then == r.at {
+        self.last_paint_keep(n0, from, r.at)
+        from = r.at + r.n
+      }
+    }
+    self.last_paint_keep(n0, from, n)
+    last.owners = inst_owners_snap(n0, n)
+    last.pics = last.pics_now
+    last.stands = last.depth == 1 && last.open[0].now == n0
+    last.depth = 0
+  }
+  last.on = round
+}
+
+///|
+/// The `from`th to the `to`th instance the paint drew of the tree, the first at `n0` of the frame's, kept.
+fn Ctx::last_paint_keep(self : Ctx, n0 : Int, from : Int, to : Int) -> Unit {
+  if to > from {
+    self.inst.blit_to(
+      last_paint.v.inst,
+      len=(to - from) * inst_size,
+      src_offset=(n0 + from) * inst_size,
+      dst_offset=from * inst_size,
+    )
+  }
+}
+
+///|
+/// The order the walk goes by is made anew as it goes (a callback laying the tree out): where what is gone through
+/// ends is not known, and this paint is not kept.
+fn last_paint_lost() -> Unit {
+  let last = last_paint.v
+  last.on = false
+  last.stands = false
+  last.depth = 0
+  last.row = Option::None
+}
+
+///|
+/// Whether what is drawn next may tell which capture a later glass takes (glass_share_open), asked for the node being
+/// gone through, which draws by the answer: it is copied only where the frame's glass stands as it did when the node was
+/// come to (glass_open_by), which with what the node draws itself is all the answer goes by.
+fn last_paint_glass_open() -> Bool {
+  let open = glass_share_open()
+  let last = last_paint.v
+  if last.on && last.depth > 0 {
+    last.open[last.depth - 1].glass = true
+  }
+  open
+}
+
+///|
+/// Number `j` of what a scope said (`said`) is `v` from now on: whether it was, or nearer than `room`.
+fn painted_say(said : FixedArray[Double], j : Int, v : Double, room : Double) -> Bool {
+  let was = said[j]
+  if was == v {
+    return true
+  }
+  said[j] = v
+  (v - was).abs() < room
+}
+
+///|
+/// How near a place in a row told from what moves with it is to be to one worked out where the row lay elsewhere, to be
+/// that one (ride_whole's).
+// invar-process-global: a constant
+let painted_near : Double = 1.0e-6
+
+///|
+/// Which of the numbers of clip `k`, opened in the row being drawn (its own clip at `base`), move as the row does, by
+/// ride_moves's rule: an edge by itself (bits 0 to 3), a rounded shape whole (its outer 4, its own 5), each where it is
+/// none of the row's clip's own.
+fn painted_clip_goes(k : Int, base : Int) -> Int {
+  let mut by = 0
+  for j in 0..<4 {
+    if clip_stack[k + j] != clip_stack[base + j] {
+      by = by | (1 << j)
+    }
+  }
+  if clip_has_outer(k) && !clip_shape_of_clip(k + 12, k + 16, k + 20, ride_clip_kept_at(base)) {
+    by = by | 16
+  }
+  if clip_has_round(k) && !clip_shape_of_clip(k + 24, k + 4, k + 8, ride_clip_kept_at(base)) {
+    by = by | 32
+  }
+  by
+}
+
+///|
+/// The scope node `f`, being gone through, opened for what it holds, asked as the first of that is come to: that of the
+/// node itself where it opened nothing, else its own, the last paint's where its numbers are those. -1 where something
+/// is open that has no numbers here: nothing it holds is copied. In a row, what of a clip moves with it is told from
+/// where the node lies.
+fn LastPaint::scope_of(self : LastPaint, f : PaintedOpen, st : ViewPaintScratch) -> Int {
+  if f.inner != painted_unasked {
+    return f.inner
+  }
+  let e = f.e
+  f.inner = -1
+  let clips = clip_stack.length() - f.clips
+  let fades = st.fading.length() - f.fades
+  let blurs = st.blurring.length() - f.blurs
+  let inks = st.ink_stack.length() - f.inks
+  if e.within < 0 ||
+  (st.rare_open & (rm_fading | rm_blurring | rm_ink | rm_nav_clip | rm_nav_scope).lnot()) != 0 ||
+  !st.lens_open.is_empty() ||
+  clip_out_top() >= 0 ||
+  clips < 0 || fades < 0 || fades > 1 || blurs < 0 || blurs > 1 || inks < 0 {
+    return -1
+  }
+  if clips == 0 && fades == 0 && blurs == 0 && inks == 0 {
+    f.inner = e.within
+    return e.within
+  }
+  if e.said.length() == 0 {
+    e.said = FixedArray::make(painted_scope_n, 0.0)
+  }
+  let said = e.said
+  // (what is open, in one number, and what kind of clip: the numbers of a kind that is not open are let be, unread)
+  let mut open = (fades << 1) | (blurs << 2) | (if inks > 0 { 8 } else { 0 })
+  let mut numbers = 0
+  let mut goes = 0
+  let mut room = 0.0
+  let k = clip_top()
+  if clips > 0 {
+    // (a clip square alone is its four edges)
+    numbers = if clip_has_round(k) || clip_has_outer(k) { clip_n } else { 4 }
+    match row_riding.v {
+      Some(r) => {
+        goes = painted_clip_goes(k, r.clip_at)
+        room = painted_near
+      }
+      Option::None => ()
+    }
+    open = open | (if numbers == 4 { 1 } else { 17 }) | (goes << 5)
+  }
+  let mut same = painted_say(said, 0, e.within.to_double(), 0.0)
+  same = painted_say(said, 1, open.to_double(), 0.0) && same
+  for j in 0..<numbers {
+    let mut v = clip_stack[k + j]
+    if goes != 0 && (goes & (if j < 4 { 1 << j } else if j >= 24 { 32 } else if j >= 12 && j < 16 { 16 } else { 0 })) != 0 {
+      v = v - (if j % 2 == 0 { f.x } else { f.y })
+    }
+    if said[2 + j] != v {
+      same = painted_say(said, 2 + j, v, room) && same
+    }
+  }
+  let at = 2 + clip_n
+  if fades > 0 {
+    let (_, rect, lengths, smooth) = st.fading[st.fading.length() - 1]
+    same = painted_say(said, at, rect.0, 0.0) && same
+    same = painted_say(said, at + 1, rect.1, 0.0) && same
+    same = painted_say(said, at + 2, rect.2, 0.0) && same
+    same = painted_say(said, at + 3, rect.3, 0.0) && same
+    same = painted_say(said, at + 4, lengths.0, 0.0) && same
+    same = painted_say(said, at + 5, lengths.1, 0.0) && same
+    same = painted_say(said, at + 6, lengths.2, 0.0) && same
+    same = painted_say(said, at + 7, lengths.3, 0.0) && same
+    same = painted_say(said, at + 8, if smooth { 1.0 } else { 0.0 }, 0.0) && same
+  }
+  if blurs > 0 {
+    let b = st.blurring[st.blurring.length() - 1]
+    same = painted_say(said, at + 9, b.8, 0.0) && same
+    same = painted_say(said, at + 10, b.9, 0.0) && same
+  }
+  if inks > 0 {
+    same = painted_say(said, at + 11, glass_paint.ink_x, 0.0) && same
+    same = painted_say(said, at + 12, glass_paint.ink_y, 0.0) && same
+    same = painted_say(said, at + 13, glass_paint.ink_r, 0.0) && same
+    same = painted_say(said, at + 14, if glass_paint.ink_bare { 1.0 } else { 0.0 }, 0.0) && same
+  }
+  if !same || e.opened < 0 {
+    e.opened = self.number()
+  }
+  f.inner = e.opened
+  f.inner
+}
+
+///|
+/// The walk come to node (`at`, `gen`): what is kept of it, asked once for all that asks after it as it is come to.
+fn LastPaint::come_to(self : LastPaint, at : Int, gen : Int) -> Option[PaintedNode] {
+  let e = self.nodes.get_at(at, gen)
+  self.come_at = at
+  self.come = e
+  e
+}
+
+///|
+/// Whether a node lying at (x, y) of what holds it, laid out at (ux, uy) of it, lies where `self` was drawn in that; as
+/// near as `room` where it was worked out with that elsewhere.
+fn PaintedNode::lies(self : PaintedNode, x : Double, y : Double, ux : Double, uy : Double, room : Double) -> Bool {
+  (self.x == x && self.y == y && self.ux == ux && self.uy == uy) ||
+  (room > 0.0 &&
+    (self.x - x).abs() < room &&
+    (self.y - y).abs() < room &&
+    (self.ux - ux).abs() < room &&
+    (self.uy - uy).abs() < room)
+}
+
+///|
+/// This node, being gone through, lies (dx, dy) from where it was drawn in what what it holds is copied from, laid out
+/// (dux, duy) from there. Moved by other than whole pixels, `sc` a point, or out of a row, nothing is copied to there.
+fn PaintedOpen::goes(self : PaintedOpen, dx : Double, dy : Double, dux : Double, duy : Double, in_row : Bool, sc : Double) -> Unit {
+  self.dx = dx
+  self.dy = dy
+  self.dux = dux
+  self.duy = duy
+  self.moved = if dx == 0.0 && dy == 0.0 && dux == 0.0 && duy == 0.0 {
+    0
+  } else if in_row && ride_whole(dx, sc) && ride_whole(dy, sc) && ride_whole(dux, sc) && ride_whole(duy, sc) {
+    1
+  } else {
+    2
+  }
+}
+
+///|
+/// This node, being gone through, `e` what is kept of it, lies at (x, y) of `over`, laid out at (ux, uy) of it: moved as
+/// that is where it lies in it where it was drawn (true), else by as much more.
+fn PaintedOpen::lies_from(self : PaintedOpen, over : PaintedOpen, e : PaintedNode, x : Double, y : Double, ux : Double, uy : Double, in_row : Bool, sc : Double) -> Bool {
+  if !e.lies(x, y, ux, uy, if in_row { painted_near } else { 0.0 }) {
+    self.goes(over.dx + x - e.x, over.dy + y - e.y, over.dux + ux - e.ux, over.duy + uy - e.uy, in_row, sc)
+    return false
+  }
+  self.dx = over.dx
+  self.dy = over.dy
+  self.dux = over.dux
+  self.duy = over.duy
+  self.moved = over.moved
+  true
+}
+
+///|
+/// Node `id` begun to be gone through, the `ord`th in the walk's order, drawn at (x, y) as opaque as `a` and `s` times
+/// as big, laid out at (ux, uy). `past`: whether something has been drawn in a clip reaching past the window's edge,
+/// from here on by this node alone. Its box (view_skip_box) is what it reaches so far; `loose`: it may draw elsewhere
+/// (view_skip_special_at).
+fn Ctx::last_paint_enter(self : Ctx, last : LastPaint, st : ViewPaintScratch, tree : view::Tree, ord : Int, id : view::NodeId, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, past : FixedArray[Bool], loose : Bool) -> Unit {
+  let d = last.depth
+  let node_at = id.at
+  if d == 0 && node_at != 0 {
+    last_paint_lost()
+    return
+  }
+  if last.come_at != node_at {
+    last.come_to(node_at, id.gen) |> ignore
+  }
+  last.come_at = -1
+  let e = match last.come {
+    Some(e) => e
+    Option::None => {
+      let e = PaintedNode::new()
+      last.nodes.put(id, e)
+      e
+    }
+  }
+  if d == last.open.length() {
+    last.open.push(PaintedOpen::new(e))
+  }
+  let f = last.open[d]
+  let now = self.ninst
+  let pic_now = last.pics_now.length()
+  f.then = -1
+  f.pic_then = 0
+  f.elsewhere = false
+  f.shut = false
+  f.dx = 0.0
+  f.dy = 0.0
+  f.dux = 0.0
+  f.duy = 0.0
+  f.moved = 0
+  f.set_up = 0
+  f.set_anew = -1
+  // (where it lies in what holds it)
+  let mut hx = x
+  let mut hy = y
+  let mut hux = ux
+  let mut huy = uy
+  let mut within = 0
+  if d > 0 {
+    let over = last.open[d - 1]
+    hx = x - over.x
+    hy = y - over.y
+    hux = ux - over.ux
+    huy = uy - over.uy
+    f.set_anew = over.set_anew
+    if over.shut {
+      f.shut = true
+      within = -1
+    } else {
+      within = last.scope_of(over, st)
+    }
+    if over.then >= 0 && e.seen == over.kids {
+      f.then = over.then + e.at
+      f.pic_then = over.pic_then + e.pic
+      let in_row = last.row is Some(_)
+      // (in a row, cut by what did not move as it did)
+      if !f.lies_from(over, e, hx, hy, hux, huy, in_row, self.scale) && in_row && within != last.row_scope {
+        f.then = -1
+      }
+    }
+    e.seen = over.e.walked
+    e.at = now - over.now
+    e.pic = pic_now - over.pic_now
+  } else if last.stands {
+    // (the root, where all of the window lies in the last paint: moved by a slide of its own)
+    f.then = 0
+    if !e.lies(x, y, ux, uy, 0.0) {
+      f.goes(x - e.x, y - e.y, ux - e.ux, uy - e.uy, false, self.scale)
+    }
+  }
+  if e.set_w != painted_sets_none {
+    let (w, h) = edge_box_big(tree, id)
+    if e.set_w != w || e.set_h != h {
+      e.set_w = w
+      e.set_h = h
+      f.set_anew = d
+    }
+  }
+  f.e = e
+  f.node_at = node_at
+  f.gen = id.gen
+  f.ord = ord
+  f.end = tree.order_end_at(ord)
+  f.x = x
+  f.y = y
+  f.ux = ux
+  f.uy = uy
+  f.now = now
+  f.pic_now = pic_now
+  f.kids = e.walked
+  f.was = e.within
+  f.inner = painted_unasked
+  f.clips = clip_stack.length()
+  f.fades = st.fading.length()
+  f.blurs = st.blurring.length()
+  f.inks = st.ink_stack.length()
+  f.past = past[0]
+  past[0] = false
+  f.leans = painted_leans_none
+  f.glass = false
+  f.glass_by = glass_open_by()
+  // (not known till it is left)
+  e.rev = -1
+  e.walked = last.number()
+  e.x = hx
+  e.y = hy
+  e.a = a
+  e.s = s
+  e.ux = hux
+  e.uy = huy
+  e.within = within
+  f.stays = false
+  f.unmade = false
+  f.stood = false
+  f.loose = loose
+  let sb = view_skip_scratch
+  f.x0 = sb[0] - x
+  f.y0 = sb[1] - y
+  f.x1 = sb[2] - x
+  f.y1 = sb[3] - y
+  f.pad = sb[4]
+  if !e.tiles.is_empty() {
+    e.tiles = empty_kept_glyphs
+  }
+  last.depth = d + 1
+}
+
+///|
+/// The walk come to its `ord`th node: each node gone through that does not hold it left, the innermost first. What each
+/// opened is closed before what it drew is counted (`close`, given what holds it): its edge is its own.
+fn Ctx::last_paint_left(self : Ctx, last : LastPaint, st : ViewPaintScratch, ord : Int, past : FixedArray[Bool], close : (Int, view::NodeId) -> Unit) -> Unit {
+  while last.depth > 1 {
+    let f = last.open[last.depth - 1]
+    if f.end > ord {
+      break
+    }
+    let over = last.open[last.depth - 2]
+    if ord >= st.close_min_end || (st.rare_open & rm_fading.lnot()) != 0 {
+      close(ord, view::NodeId::{ at: over.node_at, gen: over.gen })
+    }
+    let e = f.e
+    if !f.stood {
+      e.n = self.ninst - f.now
+      e.pics = last.pics_now.length() - f.pic_now
+      e.past = past[0]
+      e.glass = if f.glass { f.glass_by } else { -1 }
+      e.set_up = f.set_up
+      e.stays = f.stays
+      e.unmade = f.unmade
+      // (nor is what is read from outside the tree told as it is drawn elsewhere)
+      e.loose = f.loose || f.leans < 0
+      e.x0 = f.x0
+      e.y0 = f.y0
+      e.x1 = f.x1
+      e.y1 = f.y1
+      e.pad = f.pad
+    }
+    past[0] = past[0] || f.past
+    over.glass = over.glass || f.glass
+    over.set_up = imax(over.set_up, e.set_up - 1)
+    e.again = f.leans < f.ord
+    e.rev = last.rev
+    if f.leans < over.leans {
+      over.leans = f.leans
+    }
+    if f.elsewhere {
+      last.row = Option::None
+      last.elsewhere(f.now - last.open[0].now, self.ninst - f.now)
+    }
+    last.depth = last.depth - 1
+    over.holds(e, f.x, f.y, e.s)
+  }
+}
+
+///|
+/// A box in the window, drawn `s` times as big, taken into what this node, being gone through, reaches; what is drawn
+/// at another scale than the node is not told from it by where that is moved (`loose`).
+fn PaintedOpen::reach(self : PaintedOpen, x0 : Double, y0 : Double, x1 : Double, y1 : Double, s : Double, loose : Bool) -> Unit {
+  self.x0 = dmin(self.x0, x0 - self.x)
+  self.y0 = dmin(self.y0, y0 - self.y)
+  self.x1 = dmax(self.x1, x1 - self.x)
+  self.y1 = dmax(self.y1, y1 - self.y)
+  if loose || s != self.e.s {
+    self.loose = true
+  }
+}
+
+///|
+/// The box (left, top, right, foot) that PaintedNode::reaches writes.
+// invar-process-global: scratch, written before each reading
+let painted_box : FixedArray[Double] = FixedArray::make(4, 0.0)
+
+///|
+/// The box that this node and all it holds reach at most, drawn at (x, y) as big as `s`, written to `painted_box`; false
+/// where it is not known: some of it may draw elsewhere, or one of the two sizes is none. Drawn at another size than it
+/// was, all of it is as much bigger or smaller, for none of it is drawn at a size of its own (PaintedOpen::reach).
+fn PaintedNode::reaches(self : PaintedNode, x : Double, y : Double, s : Double) -> Bool {
+  let by = self.grown(s)
+  if self.loose || by <= 0.0 {
+    return false
+  }
+  let b = painted_box
+  // (part of the pad is pixels, which do not grow)
+  let pad = self.pad * dmax(by, 1.0)
+  b[0] = x + self.x0 * by - pad
+  b[1] = y + self.y0 * by - pad
+  b[2] = x + self.x1 * by + pad
+  b[3] = y + self.y1 * by + pad
+  true
+}
+
+///|
+/// How many times as big as it was drawn this node is, drawn as big as `s`; 0 where either is no size.
+fn PaintedNode::grown(self : PaintedNode, s : Double) -> Double {
+  if self.s == s {
+    1.0
+  } else if self.s > 0.0 && s > 0.0 {
+    s / self.s
+  } else {
+    0.0
+  }
+}
+
+///|
+/// Node `e`, drawn at (x, y) `s` times as big, is one of those this node, being gone through, holds: how far it
+/// reaches, whether moving it would draw it again, and whether all of it was drawn.
+fn PaintedOpen::holds(self : PaintedOpen, e : PaintedNode, x : Double, y : Double, s : Double) -> Unit {
+  let by = e.grown(s)
+  self.reach(x + e.x0 * by, y + e.y0 * by, x + e.x1 * by, y + e.y1 * by, s, e.loose)
+  self.pad = dmax(self.pad, e.pad * dmax(by, 1.0))
+  self.stays = self.stays || e.stays
+  self.unmade = self.unmade || e.unmade
+}
+
+///|
+/// All that the node being gone through holds is left out with it, none of it past `h` down from where the node is
+/// drawn.
+fn last_paint_foot(h : Double) -> Unit {
+  let last = last_paint.v
+  if last.on && last.depth > 0 {
+    let f = last.open[last.depth - 1]
+    f.y1 = dmax(f.y1, h)
+    f.unmade = true
+  }
+}
+
+///|
+/// The node being gone through draws, or holds what draws, elsewhere than where it is moved: never passed over moved.
+fn last_paint_loose() -> Unit {
+  let last = last_paint.v
+  if last.on && last.depth > 0 {
+    last.open[last.depth - 1].loose = true
+  }
+}
+
+///|
+/// Whether the node being gone through is hidden by an opacity, its own or of what holds it: it draws nothing.
+fn last_paint_hidden() -> Bool {
+  let last = last_paint.v
+  last.on && last.depth > 0 && last.open[last.depth - 1].e.a <= 0.002
+}
+
+///|
+/// What is drawn now is read from the `ord`th node of the walk's order, besides what holds it and its scope; -1, from
+/// outside the tree (the clock, a finger, what lies under it): gone through again in each paint that goes through that
+/// one.
+fn last_paint_leans(ord : Int) -> Unit {
+  let last = last_paint.v
+  if last.on && last.depth > 0 {
+    let f = last.open[last.depth - 1]
+    if ord < f.leans {
+      f.leans = ord
+    }
+  }
+}
+
+///|
+/// What is drawn now is told what it is drawn in (a row, a list) each time, or is left out by where that shows: gone
+/// through again in each paint that goes through what holds it. Moved, it draws as moved (last_paint_leans(-1) does not).
+fn last_paint_anew() -> Unit {
+  last_paint_leans(0)
+}
+
+///|
+/// The node being gone through has the edges of its ground set by the box of `by`, one of those that hold it: gone
+/// through again where that is another size (PaintedOpen's `set_anew`).
+fn last_paint_set_by(tree : view::Tree, by : view::NodeId) -> Unit {
+  let last = last_paint.v
+  guard last.on && last.depth > 0 else { return }
+  let d = last.depth - 1
+  let mut i = d - 1
+  while i >= 0 {
+    let f = last.open[i]
+    if f.node_at == by.at && f.gen == by.gen {
+      let (w, h) = edge_box_big(tree, by)
+      f.e.set_w = w
+      f.e.set_h = h
+      last.open[d].set_up = imax(last.open[d].set_up, d - i)
+      return
+    }
+    i -= 1
+  }
+}
+
+///|
+/// Whether the node being gone through, or what it holds, had its edges set by a box round it that is another size now:
+/// not drawn again as it was kept.
+fn last_paint_set_anew() -> Bool {
+  let last = last_paint.v
+  guard last.on && last.depth > 0 else { return false }
+  let f = last.open[last.depth - 1]
+  f.e.set_up > 0 && last.depth - 1 - f.e.set_up <= f.set_anew
+}
+
+///|
+/// What is drawn now, moving it would not draw again: nor what holds it (ride_spoil_moved).
+fn last_paint_stays() -> Unit {
+  let last = last_paint.v
+  if last.on && last.depth > 0 {
+    last.open[last.depth - 1].stays = true
+  }
+}
+
+///|
+/// The node being gone through is left out, nothing of its own drawn.
+fn last_paint_unmade() -> Unit {
+  let last = last_paint.v
+  if last.on && last.depth > 0 {
+    last.open[last.depth - 1].unmade = true
+  }
+}
+
+///|
+/// What the node being gone through draws, with all it holds, is kept elsewhere (a row, a list), and is not asked of the
+/// last paint: come to in every paint.
+fn last_paint_elsewhere() -> Unit {
+  let last = last_paint.v
+  if last.on && last.depth > 0 {
+    last.open[last.depth - 1].elsewhere = true
+    last_paint_anew()
+  }
+}
+
+///|
+/// The node being gone through is a list, drawn to be kept whole from here on: nothing in it but in its rows is copied.
+fn last_paint_shut() -> Unit {
+  let last = last_paint.v
+  if last.on && last.depth > 0 {
+    last.open[last.depth - 1].shut = true
+    last_paint_elsewhere()
+  }
+}
+
+///|
+/// The node being gone through (a row, a list, a page) is drawn again as it was kept, none of what it holds gone through:
+/// what is kept of that stands as it was.
+fn last_paint_kept_again() -> Unit {
+  let last = last_paint.v
+  if last.on && last.depth > 0 {
+    last_paint_elsewhere()
+    let f = last.open[last.depth - 1]
+    f.stood = true
+    f.e.walked = f.kids
+    f.e.within = f.was
+  }
+}
+
+///|
+/// The number of the last time node `id` was gone through, what is kept of the nodes in it being of that one: asked by
+/// the window's own paint and by the Tester's frame drawn whole after it, which draws them the same; -1 by any other.
+fn last_paint_walked(id : view::NodeId) -> Int {
+  let last = last_paint.v
+  guard last.on || looks_ref_pass.v else { return -1 }
+  match last.nodes.get(id) {
+    Some(e) => e.walked
+    Option::None => -1
+  }
+}
+
+///|
+/// The node being gone through is row `id`, drawn anew at (x, y), laid out at (ux, uy), in the clip open now. What it
+/// drew the last time it was gone through is copied from where nothing of it changed, moved as the row is: where that
+/// is kept (RideKept) as it was then, drawn under what this paint is, in the same clip, and the row is moved by whole
+/// pixels. The clip is all that rows are drawn in: the scope of what it holds is the one it was then.
+fn Ctx::last_paint_row(self : Ctx, id : view::NodeId, x : Double, y : Double, ux : Double, uy : Double) -> Unit {
+  let last = last_paint.v
+  guard last.on && last.depth > 0 else { return }
+  last_paint_elsewhere()
+  let f = last.open[last.depth - 1]
+  let e = f.e
+  f.shut = false
+  f.then = -1
+  match ride_kept.get(id) {
+    Some(k) if k.paint == f.kids &&
+    k.paint >= last.since &&
+    k.inst.length() == e.n * inst_size &&
+    ride_clip_matches(clip_top(), k.clip) &&
+    !list_cull_row_holds_unseen(k, x - k.x, y - k.y) => {
+      f.goes(x - k.x, y - k.y, ux - k.ux, uy - k.uy, true, self.scale)
+      if f.moved < 2 {
+        last.row = Some(k)
+        f.then = 0
+      }
+    }
+    _ => ()
+  }
+  if f.then < 0 {
+    e.within = last.number()
+  } else {
+    e.within = f.was
+  }
+  last.row_scope = e.within
+}
+
+///|
+/// All that was open round the node being gone through is closed (one in the window's stack of layers): what it holds is
+/// in the window's own clip, and what comes after it in what held it is in no scope known.
+fn last_paint_over_all(st : ViewPaintScratch) -> Unit {
+  let last = last_paint.v
+  if last.on && last.depth > 1 {
+    let f = last.open[last.depth - 1]
+    let bare = st.fading.is_empty() && st.blurring.is_empty() && st.ink_stack.is_empty() && clip_stack.length() == last.open[0].clips
+    f.e.within = if bare { 0 } else { -1 }
+    f.clips = clip_stack.length()
+    f.fades = st.fading.length()
+    f.blurs = st.blurring.length()
+    f.inks = st.ink_stack.length()
+    f.shut = false
+    if last.row is Some(_) {
+      last.row = Option::None
+      f.then = -1
+    }
+    for i in 0..<(last.depth - 1) {
+      last.open[i].inner = -1
+    }
+    last_paint_leans(-1)
+  }
+}
+
+///|
+/// Instances of the frame from `from` on moved among each other: where those of what the innermost node that drew all
+/// of them held so far begin is not known, nor are those copied where they were put.
+fn last_paint_moved(from : Int) -> Unit {
+  let last = last_paint.v
+  if last.on {
+    let mut i = last.depth - 1
+    while i >= 0 {
+      let f = last.open[i]
+      f.e.walked = last.number()
+      if f.now <= from {
+        break
+      }
+      i -= 1
+    }
+    let at = from - (if last.depth > 0 { last.open[0].now } else { 0 })
+    while last.runs.length() > 0 && last.runs[last.runs.length() - 1].at + last.runs[last.runs.length() - 1].n > at {
+      last.runs.pop() |> ignore
+    }
+  }
+}
+
+///|
+/// The one picture that node `id` holds took in its edge (Ctx::view_ring_fold): the instance is no longer what the
+/// picture's own node draws, and none of what `id` holds is copied when `id` is gone through again.
+fn last_paint_folded(id : view::NodeId) -> Unit {
+  let last = last_paint.v
+  if last.on && last.nodes.get(id) is Some(e) {
+    e.walked = last.number()
+  }
+}
+
+///|
+/// The glyphs of the atlas the node being gone through draws its shapes from, held for it while it is copied
+/// (glyphs_held_drawn).
+fn last_paint_tiles(kept : KeptGlyphs) -> Unit {
+  let last = last_paint.v
+  if last.on && last.depth > 0 && !kept.is_empty() {
+    let e = last.open[last.depth - 1].e
+    if e.tiles.is_empty() {
+      e.tiles = kept.copy()
+    } else {
+      e.tiles.extend(kept)
+    }
+  }
+}
+
+///|
+/// Content `c`'s picture was drawn (`seen`) as the frame's instances from `at` on, or asked for ahead: kept with the
+/// node being gone through (Ctx::ride_spot).
+fn Ctx::last_paint_picture(self : Ctx, at : Int, c : view::Content, x : Double, y : Double, s : Double, a : Double, seen : Bool, ux : Double, uy : Double) -> Unit {
+  let last = last_paint.v
+  guard last.on && !shooting.v && last.depth > 0 && !last.open[last.depth - 1].shut else { return }
+  let n = if seen { (self.ninst - at) * inst_size } else { 0 }
+  let raw = FixedArray::make(n, 0.0f)
+  if n > 0 {
+    self.inst.blit_to(raw, len=n, src_offset=at * inst_size, dst_offset=0)
+  }
+  last.pics_now.push(LastPicture::{ p: self.painted_picture(c, x, y, s, a, seen, ux, uy), raw })
+}
+
+///|
+/// Whether picture `l` drawn again where it was, past the frame's end, and let go, draws what it drew.
+fn Ctx::last_paint_picture_still(self : Ctx, l : LastPicture) -> Bool {
+  guard l.p.placed_still() else { return false }
+  let at = self.ninst
+  self.picture_again(l.p)
+  let n = (self.ninst - at) * inst_size
+  let from = at * inst_size
+  let mut same = n == l.raw.length()
+  for j in 0..<n {
+    if !same {
+      break
+    }
+    same = self.inst[from + j] == l.raw[j]
+  }
+  self.ninst = at
+  self.trim_shape_tile_spans()
+  same
+}
+
+///|
+/// Whether node (`at`, `gen`), `e` what is kept of it, come to where the walk hands it so (last_paint_enter's), draws
+/// what it drew in the last paint, with all it holds: copied from it then, its pictures asked for again, nothing it
+/// holds gone through. In a row, what the row drew, moved as it is. What it left behind it (`past`) is said as were it
+/// gone through.
+fn Ctx::last_paint_again(self : Ctx, last : LastPaint, e : PaintedNode, st : ViewPaintScratch, tree : view::Tree, at : Int, gen : Int, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, past : FixedArray[Bool]) -> Bool {
+  let over = last.open[last.depth - 1]
+  if over.then < 0 ||
+  over.moved > 1 ||
+  over.shut ||
+  (e.set_up > 0 && last.depth - e.set_up <= over.set_anew) ||
+  !e.as_drawn(over, tree, at, gen, a, s) ||
+  glyph_moves.v != last.moves ||
+  (e.glass >= 0 && e.glass != glass_open_by()) {
+    return false
+  }
+  let row = last.row
+  let hx = x - over.x
+  let hy = y - over.y
+  let hux = ux - over.ux
+  let huy = uy - over.uy
+  if !e.lies(hx, hy, hux, huy, if row is Some(_) { painted_near } else { 0.0 }) {
+    return false
+  }
+  let within = last.scope_of(over, st)
+  if within < 0 || within != e.within {
+    return false
+  }
+  let n = e.n
+  let k0 = self.ninst
+  let then = over.then + e.at
+  let pic_at = last.pics_now.length() - over.pic_now
+  match row {
+    Some(k) => {
+      // (moved by more than its list's scroll while something is on its way: gone through again. By part of a pixel its edges
+      // and words are drawn as they are laid out, not as they were set (Ctx::edges_set, Ctx::view_glyph_phase_ok); by whole
+      // ones, copied frame after frame, its place is added up in single floats, and what ends at the window's edge is not
+      // cut as it is where it is worked out)
+      if over.moved != 0 &&
+      ((view_slide_moving.v && !self.list_sets(view::NodeId::{ at, gen })) || !ride_part_moves(k, e, x, y, over.dx, over.dy)) {
+        return false
+      }
+      self.ride_copy(k, then, then + n, over.dx, over.dy)
+      ride_part_copied(e, x, y)
+    }
+    Option::None => {
+      if e.pics > 0 && n <= 1 {
+        // (the one picture an edge ring round it may take in: Ctx::view_ring_fold reads it as its node draws it)
+        let rings = st.ring_buf
+        let r = rings.ids.length() - 1
+        if r >= 0 && rings.folds[r] != 0 && rings.froms[r] == k0 {
+          return false
+        }
+      }
+      if n > 0 {
+        self.ensure_inst((k0 + n) * inst_size)
+        last.inst.blit_to(self.inst, len=n * inst_size, src_offset=then * inst_size, dst_offset=k0 * inst_size)
+        self.ninst = k0 + n
+      }
+      if e.pics > 0 {
+        let pic = over.pic_then + e.pic
+        for i in pic..<(pic + e.pics) {
+          if !self.last_paint_picture_still(last.pics[i]) {
+            self.ninst = k0
+            return false
+          }
+        }
+        for i in pic..<(pic + e.pics) {
+          last.pics_now.push(last.pics[i])
+        }
+      }
+      if n > 0 {
+        inst_owners_put(last.owners, then, n, k0)
+        last.copied(k0 - last.open[0].now, then, n)
+      }
+    }
+  }
+  e.pic = pic_at
+  e.seen = over.e.walked
+  e.at = k0 - over.now
+  e.x = hx
+  e.y = hy
+  e.ux = hux
+  e.uy = huy
+  over.glass = over.glass || e.glass >= 0
+  over.set_up = imax(over.set_up, e.set_up - 1)
+  over.holds(e, x, y, s)
+  // (what draws nothing leaves the picture before it the last one drawn, as gone through it does: its edge taken in by it,
+  // Ctx::view_ring_fold)
+  if n > 0 || e.pics > 0 {
+    picture_last[0] = -1
+  }
+  if e.past {
+    past[0] = true
+  }
+  view_paint_work.copied = view_paint_work.copied + 1
+  true
+}
+
+///|
+/// Whether the atlas has all that the last paint drew of tree `phys`: that paint stands and is of it, and since it began
+/// no glyph has moved and a point has as many pixels.
+fn Ctx::last_paint_drew(self : Ctx, phys : Int) -> Bool {
+  let last = last_paint.v
+  last.stands && last.tree == phys && last.moves == glyph_moves.v && last.said[0] == self.scale
+}
+
+///|
+/// Whether the last paint drew this node in `over` as the walk hands it now: nothing of it nor of what it holds changed
+/// since, it is as opaque and as big, and it draws by nothing else (`again`).
+fn PaintedNode::as_drawn(self : PaintedNode, over : PaintedOpen, tree : view::Tree, at : Int, gen : Int, a : Double, s : Double) -> Bool {
+  !self.again && self.seen == over.kids && self.a == a && self.s == s && tree.drawn_rev_at(at, gen) <= self.rev
+}
+
+///|
+/// The walk before a paint (Ctx::view_paint_ahead_visible) goes through its `ord`th node, `e` what is kept of it, drawn at
+/// (x, y) and laid out at (ux, uy): where that lies from where the last paint drew it, and the scope of what it holds, as
+/// last_paint_enter has them.
+fn Ctx::last_paint_ahead(self : Ctx, last : LastPaint, tree : view::Tree, ord : Int, e : Option[PaintedNode], x : Double, y : Double, ux : Double, uy : Double) -> Unit {
+  let d = last.depth
+  let e = e.unwrap_or(painted_never)
+  if d == last.open.length() {
+    last.open.push(PaintedOpen::new(e))
+  }
+  let f = last.open[d]
+  f.e = e
+  f.end = tree.order_end_at(ord)
+  f.x = x
+  f.y = y
+  f.ux = ux
+  f.uy = uy
+  f.kids = e.walked
+  if d == 0 {
+    f.goes(x - e.x, y - e.y, ux - e.ux, uy - e.uy, true, self.scale)
+    f.inner = if last.said[1] == self.width && last.said[2] == self.height { e.within } else { -1 }
+  } else {
+    let over = last.open[d - 1]
+    f.lies_from(over, e, x - over.x, y - over.y, ux - over.ux, uy - over.uy, true, self.scale) |> ignore
+    // (not in the last paint: nor is what it holds)
+    if e.seen != over.kids {
+      f.kids = painted_unasked
+    }
+    f.inner = if e.within == over.inner { over.inner } else { -1 }
+  }
+  last.depth = d + 1
+}
+
+///|
+/// The node last gone through by last_paint_ahead cuts what it holds to the clip (x0, y0, x1, y1): the scope it opened
+/// for the last paint, where that was cut there.
+fn LastPaint::ahead_cut(self : LastPaint, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  let f = self.open[self.depth - 1]
+  let said = f.e.said
+  // (in the same window: what a clip reaching past its edge cuts is cut there too)
+  let window = self.open[0].inner >= 0
+  f.inner = -1
+  if window && said.length() > 0 {
+    let open = said[1].to_int()
+    // (what of it moves with the node was told from there: LastPaint::scope_of)
+    let was = fn(j : Int) { if ((open >> (5 + j)) & 1) == 0 { said[2 + j] } else { said[2 + j] + (if j % 2 == 0 { f.x } else { f.y }) } }
+    if (was(0) - x0).abs() < painted_near &&
+    (was(1) - y0).abs() < painted_near &&
+    (was(2) - x1).abs() < painted_near &&
+    (was(3) - y1).abs() < painted_near {
+      f.inner = f.e.opened
+    }
+  }
+}
+
+///|
+/// Whether the atlas has all that the paint about to begin may draw of node (`at`, `gen`), `e` what is kept of it, and of
+/// what it holds, come to where the walk hands it so, where `clip` (its left, top, right and foot) shows (asked where
+/// last_paint_drew holds). Nothing of them changed, and none of them reaches into `clip`; or the last paint drew them as
+/// they are, and left out none of them, or what this one does: none moved, in the same scope. (Moved, words are asked in
+/// the phase they come to rest in by the paint itself.)
+fn LastPaint::has(self : LastPaint, e : PaintedNode, tree : view::Tree, at : Int, gen : Int, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, clip : (Double, Double, Double, Double)) -> Bool {
+  if tree.drawn_rev_at(at, gen) > e.rev {
+    return false
+  }
+  let b = painted_box
+  if e.reaches(x, y, s) && (b[0] > clip.2 || b[1] > clip.3 || b[2] < clip.0 || b[3] < clip.1) {
+    return true
+  }
+  let over = self.open[self.depth - 1]
+  e.as_drawn(over, tree, at, gen, a, s) &&
+  (
+    !e.unmade ||
+    (
+      over.moved == 0 &&
+      e.lies(x - over.x, y - over.y, ux - over.ux, uy - over.uy, painted_near) &&
+      over.inner >= 0 &&
+      e.within == over.inner
+    )
+  )
+}
+
+///|
+/// The last paint's `n` instances from `then` on are this one's from `at` on.
+fn LastPaint::copied(self : LastPaint, at : Int, then : Int, n : Int) -> Unit {
+  let k = self.runs.length()
+  if k > 0 {
+    let r = self.runs[k - 1]
+    if r.at + r.n == at && r.then + r.n == then {
+      r.n = r.n + n
+      return
+    }
+  }
+  self.runs.push(PaintedRun::{ at, then, n })
+}
+
+///|
+/// This paint's `n` instances from `at` on are kept elsewhere, those of each in it with them (last_paint_elsewhere):
+/// none of them is asked of the last paint, none kept with it.
+fn LastPaint::elsewhere(self : LastPaint, at : Int, n : Int) -> Unit {
+  while self.runs.length() > 0 && self.runs[self.runs.length() - 1].at >= at {
+    self.runs.pop() |> ignore
+  }
+  if n > 0 {
+    self.copied(at, at, n)
+  }
+}
+
+///|
+/// Whether node (`at`, `gen`), `e` what is kept of it, and all it holds, unchanged since they were gone through and
+/// drawn at (x, y) as big as `s`, lie past the clip `k` and its prefetch margin, or in a list drawn whole past its cut
+/// (ListCull::passes): nothing of them drawn or asked, passed over whole. Never in the Tester's frame drawn whole, which
+/// is there to tell one passed over wrong.
+fn LastPaint::far(self : LastPaint, e : PaintedNode, tree : view::Tree, at : Int, gen : Int, x : Double, y : Double, s : Double, k : Int) -> Bool {
+  if k < 0 || looks_ref_pass.v || tree.drawn_rev_at(at, gen) > e.rev || !e.reaches(x, y, s) {
+    return false
+  }
+  let b = painted_box
+  let near = match list_riding.v {
+    // (where the list draws it: moved by its anchor)
+    Some(l) => !l.cull.passes(b[0] + l.ax, b[1] + l.ay, b[2] + l.ax, b[3] + l.ay, s)
+    Option::None => view_near_clip(b[0], b[1], b[2] - b[0], b[3] - b[1], k, s)
+  }
+  if near {
+    return false
+  }
+  if self.on && self.depth > 0 {
+    let f = self.open[self.depth - 1]
+    f.holds(e, x, y, s)
+    f.unmade = true
+  }
+  ride_part_reached(e, x, y)
+  walk_counts.far += 1
+  true
+}
+
+///|
+/// The paint flags of a node drawn apart from the walk's order, or by what the tree does not mark as changed in it.
+let last_paint_apart : Int = view::PAINT_ROOT_STACK |
+view::PAINT_SECTION_SLOT |
+view::PAINT_GROWN_CUT |
+view::PAINT_OVER_SCRIM |
+view::PAINT_GROUND_ASKED
+
+///|
+/// A ground callback can move ink without changing the row's revision. Keep it on the walk even when it currently draws as laid.
+let view_skip_always_special : Int = view::PAINT_ROOT_STACK |
+view::PAINT_GROUND_DRAWN |
+view::PAINT_GROUP_ALPHA |
+view::PAINT_SATURATION |
+view::PAINT_GROWN_CUT |
+view::PAINT_LIFT |
+view::PAINT_LENS |
+view::PAINT_FADES_OR_SOFT |
+view::PAINT_STRETCH |
+view::PAINT_SECTION_SLOT |
+view::PAINT_OVER_SCRIM |
+view::PAINT_WORDS_EDGE
+
+///|
+/// The turn flag also covers a binding at zero. List culling always checks the full mask.
+let view_skip_flags : Int = view_skip_always_special | view::PAINT_TURN
+
+///|
+/// The box the cull looks at for one node, written to `view_skip_scratch[0..4]` (no pair made for it).
+// invar-process-global: scratch, written before each reading
+let view_skip_scratch : FixedArray[Double] = FixedArray::make(5, 0.0)
+
+///|
+/// Writes the box of node `p` drawn at (x, y) as big as `s`, as far as a line it places ahead of time hangs past it, to
+/// `view_skip_scratch`, and after it how far past that, on any side, the box the cull looks at may reach
+/// (view_box_outside_clip_at's: grown by its drop shadow's halo where it casts one). `placed_any`: a node of the tree
+/// places one.
+fn view_skip_box(tree : view::Tree, p : view::PaintNode, x : Double, y : Double, s : Double, placed_any : Bool) -> Unit {
+  let mut x0 = x
+  let mut x1 = x + p.w * s
+  let y1 = y + p.h * s
+  let mut pad = 0.0
+  if p.has_shadow {
+    pad = dmax(p.shadow_blur, 0.0) * 3.0 * s + 2.0 + (p.shadow_dy * s).abs()
+  }
+  if p.drop_reach > 0.0 {
+    // (the shadows it casts, View::shadows: as far as they reach past its box on any side)
+    pad = pad + p.drop_reach * s + 2.0
+  }
+  if placed_any {
+    let (ax0, ax1) = view_placed_x(tree, p, x, s)
+    x0 = dmin(x0, ax0)
+    x1 = dmax(x1, ax1)
+  }
+  view_skip_scratch[0] = dmin(x0, x1)
+  view_skip_scratch[1] = dmin(y, y1)
+  view_skip_scratch[2] = dmax(x0, x1)
+  view_skip_scratch[3] = dmax(y, y1)
+  view_skip_scratch[4] = pad
+}
+
+///|
+/// Whether node `p` (with the walk's paint flags `pflags`) may draw elsewhere than the box the cull looks at,
+/// draw apart from the frame's order, or move by the clock with no change counted: never passed over moved, nor what
+/// holds it.
+fn view_skip_special_at(tree : view::Tree, p : view::PaintNode, pflags : Int, scrims : Bool) -> Bool {
+  (pflags & view_skip_always_special) != 0 ||
+  ((pflags & view::PAINT_TURN) != 0 && tree.turn_angle_of(p.id) != 0.0) ||
+  p.hosted ||
+  p.has_glass ||
+  p.adaptive_ink ||
+  p.bones != 0L ||
+  p.blur > 0.0 ||
+  p.clips_self ||
+  p.ring_w != 0.0 ||
+  p.halo_w > 0.0 ||
+  (scrims && tree.scrim_of(p.id))
+}
+
+///|
+/// Whether this node holds any of what scrolled since it was last painted (`scrolled`): each such is drawn anew where it
+/// shows (damage_known), as it is come to; not passed over.
+fn view_skip_holds_scrolled_at(tree : view::Tree, at : Int, gen : Int, scrolled : Array[view::NodeId]) -> Bool {
+  for sid in scrolled {
+    if (sid.at == at && sid.gen == gen) || tree.holds_in_order_at(at, gen, sid.at, sid.gen) {
+      return true
+    }
+  }
+  false
+}

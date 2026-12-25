@@ -233,10 +233,7 @@ fn Tree::resizes_never_said(self : Tree, at : Int, loc : String, across? : Bool)
   } else if across && st.width_kind() != flex::LEN_AUTO {
     "it has a width said, not as wide as what it holds comes out"
   } else {
-    let mut p = n.parent()
-    while p >= 0 && self.nodes[p].slot() {
-      p = self.nodes[p].parent()
-    }
+    let p = self.box_holder(at)
     if p < 0 {
       "it is held by nothing that lays it out"
     } else if across {

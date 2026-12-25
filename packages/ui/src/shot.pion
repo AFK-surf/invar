@@ -632,11 +632,6 @@ fn Ctx::shot_capture_pixels(self : Ctx, s : Shot, a : FixedArray[Float], ninst :
     -1
   }
   let keep_raw = total_raw >= 0
-  // the pieces of its shapes after everything drawn (kind 12): kept as they are, at the end, in every band
-  let mut pieces = ninst
-  while pieces > 0 && a[(pieces - 1) * inst_size + 5] == 12.0f {
-    pieces = pieces - 1
-  }
   let band_inst = FixedArray::make(ninst * inst_size + inst_size, 0.0f)
   let bands : Array[(Int, FixedArray[Byte])] = []
   let streamed : Option[pixels::PngRows] = if keep_raw { Option::None } else { Some(pixels::PngRows::new(cols, rows)) }
@@ -651,7 +646,7 @@ fn Ctx::shot_capture_pixels(self : Ctx, s : Shot, a : FixedArray[Float], ninst :
     let topf = top.to_float()
     let bottomf = bottom.to_float()
     let mut k = 0
-    for i in 0..<pieces {
+    for i in 0..<ninst {
       let b = i * inst_size
       // (a shadow's blur reaches past its rect: the shaders' grow; what is turned, wherever it is)
       let grow = if a[b + 5] == 2.0f { a[b + 7] * 3.0f + 2.0f } else { 2.0f }
@@ -663,12 +658,8 @@ fn Ctx::shot_capture_pixels(self : Ctx, s : Shot, a : FixedArray[Float], ninst :
       shift_inst(band_inst, o, dx, dy)
       k = k + 1
     }
-    let np = ninst - pieces
-    if np > 0 {
-      a.blit_to(band_inst, len=np * inst_size, src_offset=pieces * inst_size, dst_offset=k * inst_size)
-    }
     let out = FixedArray::make(cols * band * 4, 0.to_byte())
-    if !h_drawn_pixels_of(band_inst, k + np, sc, cols, band, out) {
+    if !h_drawn_pixels_of(band_inst, k, sc, cols, band, out) {
       return (Option::None, 0)
     }
     match streamed {
@@ -700,7 +691,7 @@ fn shot_encode_png(raw : ShotRaw) -> Bytes {
 
 ///|
 /// Instance `b` of `a` moved by `dx`, `dy`: its rect, what cuts it and its outer clip, the point it turns about (the
-/// rest of it is its own: a line's ends, a shape's pieces and a notch are where its rect is).
+/// rest of it is its own: a line's ends and a notch are where its rect is).
 fn shift_inst(a : FixedArray[Float], b : Int, dx : Double, dy : Double) -> Unit {
   let dxf = dx.to_float()
   let dyf = dy.to_float()
@@ -1164,9 +1155,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   { let iter_6 = collections::ordered_map_iter_lazy(words); while true { match (iter_6.next)() { Some((id, w)) => {
     inst_owners.tree_words.set(id, w)
   }, None => break } } }
-  view_paint_work.made = work.made
-  view_paint_work.copied = work.copied
-  view_paint_work.handed = work.handed
+  view_paint_work.put_back(work)
 }
 
 ///|

@@ -99,8 +99,9 @@ fn tester_every_root() -> view::NodeId {
   }
 }
 
-/// Still rows in a card whose opacity a signal turns, beside a square that goes right for 200 ms by the clock.
-fn tester_every_rows() -> (Tester, signals::Signal[Double], signals::Signal[Double]) {
+/// Still rows in a card whose opacity a signal turns, each kept as a row of a list (`listed`) or with the window's last
+/// paint, beside a square that goes right for 200 ms by the clock.
+fn tester_every_rows(listed : Bool) -> (Tester, signals::Signal[Double], signals::Signal[Double]) {
   let from = signals::signal(-1.0)
   let faint = signals::signal(1.0)
   let t = Tester::tree(fn(root : view::View) {
@@ -113,12 +114,19 @@ fn tester_every_rows() -> (Tester, signals::Signal[Double], signals::Signal[Doub
     })
     root.box(fn(v : view::View) {
       v.size(120.0, 60.0).alpha(fn() { faint.get() })
-      v.box(fn(card : view::View) {
-        card.size(100.0, 40.0).ground(0x888888ffL).clips(true)
+      let rows = fn(card : view::View) {
         for i in 0..<6 {
           card.box(fn(b : view::View) { b.size(20.0 + i.to_double(), 5.0).ground(0x333333ffL) })
         }
-      })
+      }
+      if listed {
+        v.scroll_box(rows)
+      } else {
+        v.box(fn(card : view::View) {
+          card.size(100.0, 40.0).ground(0x888888ffL).clips(true)
+          rows(card)
+        })
+      }
     })
   }, w=240.0, h=120.0)
   t.frame(ms=16.0)
@@ -126,10 +134,24 @@ fn tester_every_rows() -> (Tester, signals::Signal[Double], signals::Signal[Doub
   (t, from, faint)
 }
 
+/// Slot `slot` of each still row's instance in `inst` spoiled: how many were.
+fn tester_every_spoil(inst : FixedArray[Float], slot : Int) -> Int {
+  let mut n = 0
+  for j in 0..<inst.length() / inst_size {
+    let b = j * inst_size
+    if inst[b + 5] == 0.0f && inst[b + 3] == 5.0f && inst[b + 2] >= 20.0f && inst[b + 2] < 26.0f {
+      inst[b + slot] = 0.875f
+      n += 1
+    }
+  }
+  n
+}
+
 /// What the compared frames say where what the frames passed over kept of the still rows is spoiled in slot `slot` of
-/// each instance (11 how opaque, 17 where its cut begins), as a fault in how kept rows are drawn again would keep it.
-fn tester_every_spoiled(slot : Int) -> (Int, Array[String]) {
-  let (t, from, faint) = tester_every_rows()
+/// each instance (3 how high, 11 how opaque, 17 where its cut begins: a row's is its list's), as a fault in how they are
+/// drawn again would keep it.
+fn tester_every_spoiled(slot : Int, listed : Bool) -> (Int, Array[String]) {
+  let (t, from, faint) = tester_every_rows(listed)
   looks_every.v = 4
   from.set(t.time())
   t.frame(ms=16.0)
@@ -138,17 +160,19 @@ fn tester_every_spoiled(slot : Int) -> (Int, Array[String]) {
   looks_fail_catch.v = Some(said)
   let mut spoiled = 0
   for _ in 0..<14 {
+    let before = looks_ref_seq.v
     t.frame(ms=16.0)
-    for i in 0..<looks_unlooked_passed.v {
-      match ride_kept.get(looks_unlooked[i]) {
-        Some(k) => {
-          for j in 0..<k.inst.length() / inst_size {
-            k.inst[j * inst_size + slot] = 0.875f
-            spoiled += 1
-          }
+    if looks_ref_seq.v > before {
+      continue
+    }
+    if listed {
+      for i in 0..<looks_unlooked_passed.v {
+        if ride_kept.get(looks_unlooked[i]) is Some(k) {
+          spoiled += tester_every_spoil(k.inst, slot)
         }
-        None => ()
       }
+    } else {
+      spoiled += tester_every_spoil(last_paint.v.inst, slot)
     }
   }
   looks_fail_catch.v = None
@@ -157,15 +181,16 @@ fn tester_every_spoiled(slot : Int) -> (Int, Array[String]) {
 }
 
 test "looks every: what a frame passed over kept wrong is seen by the next one compared" {
-  for slot in [11, 17] {
-    let (spoiled, said) = tester_every_spoiled(slot)
-    debug_assert(spoiled > 0, "slot \{slot}: something kept by the frames passed over")
-    debug_assert(!said.is_empty(), "slot \{slot}: \{spoiled} spoiled, none said")
+  for by in [(11, true), (3, true), (11, false), (17, false)] {
+    let (slot, listed) = by
+    let (spoiled, said) = tester_every_spoiled(slot, listed)
+    debug_assert(spoiled > 0, "slot \{slot}, listed \{listed}: something kept by the frames passed over")
+    debug_assert(!said.is_empty(), "slot \{slot}, listed \{listed}: \{spoiled} spoiled, none said")
   }
 }
 
 test "looks every: what the compared frame kept itself is let go too, before it is built whole" {
-  let (t, from, faint) = tester_every_rows()
+  let (t, from, faint) = tester_every_rows(true)
   looks_every.v = 4
   from.set(t.time())
   t.frame(ms=16.0)

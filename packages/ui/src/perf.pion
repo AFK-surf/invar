@@ -434,41 +434,68 @@ fn bench_frame_ends() -> Unit {
 }
 
 ///|
+/// Whether the run's frames are held to the Tester's own checks: what everything a Tester does for them goes by. Off, a
+/// frame does what a device's does and nothing more, whichever checks its Tester was made with (tester_checks_put).
+// kept across runs: on as each Tester is made, off as its run ends
+// moved to 00_init_order.pion: tester_checks
+
+///|
+/// The Tester's own checks on from here, or off. What production code keeps for them as a frame is drawn is turned with
+/// them, what was kept so far let go of: who drew each instance (words_over.pion), each line of words drawn
+/// (Tester::text_runs), what differs from the frame before (view_last_damage_report), the boxes changed at once
+/// (sizes_steady.pion, rows_steady.pion) and the leavings gone at once (tester_leave_cuts.pion). The Tester's own code
+/// asks tester_checks: what it compares as a frame is drawn, presented and over, and what it notes of it.
+fn tester_checks_put(on : Bool) -> Unit {
+  if tester_checks.v && !on {
+    // (what a frame judged before it left to be said by the next, not judged now)
+    sizes_steady_over()
+  }
+  tester_checks.v = on
+  looks_every_over()
+  placed_presented.v = None
+  kept_presented.v = None
+  inst_owners_clear()
+  inst_owners.track = on
+  text_runs.runs.clear()
+  text_runs.on = on
+  frame_damage_kept.v = on
+  reset_frame_damage()
+  boxes_change_track.v = on && words_over.held
+  leaves_cut_track.v = on
+  match view_tree() {
+    Some(tr) => {
+      tr.keep_boxes_changed(boxes_change_track.v)
+      tr.keep_leaves_cut(leaves_cut_track.v)
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// From here on the run's frames do what a device's do and nothing more: none of the Tester's own checks of them
+/// (tester_checks), whichever it was made with, and nothing kept for what a test reads of them later (Tester::text_runs,
+/// Tester::leaves_cut and Tester::rest_of of what is at rest find none). For what measures a frame's work and walks the
+/// frames itself (Tester::bench does so for a script's). Said as the run begins (`begun`, Tester::tree's), its first
+/// frame is so too, and its tree keeps no sources (Tester::sources_at). The next Tester made checks again.
+pub fn tester_as_device() -> Unit {
+  tester_checks_put(false)
+}
+
+///|
 /// `script` run (Tester::drive's steps) on the display's frames at `fps` a second, a frame drawn at one only where the
 /// app asks for it there, as a host draws (Tester::wanted_after): `each` told, at each of the display's frames from the
 /// script's step `log measure` on (what comes before it, the app opening, not measured), whether one was drawn there.
-/// `around` told as each measured frame drawn begins (false) and as the app has drawn it (true: the Tester's own
-/// checks of it after, which a device runs not), with the display's frame it is at: what counts a frame's work from
-/// outside (ui/film's mark, a profiled run's). Its frames keep not who drew each thing nor the lines of words drawn,
-/// as a device's (the Tester's words-over check, words_over.pion, finds nothing in them; Tester::text_runs none). Until
-/// the script ends or `max` of the display's frames went by. What the Tester logged.
+/// `around` told as each measured frame drawn begins (false) and as the app has drawn it (true), with the display's
+/// frame it is at: what counts a frame's work from outside (ui/film's mark, a profiled run's). Its frames are a device's
+/// (tester_as_device). Until the script ends or `max` of the display's frames went by. What the Tester logged.
 pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, each~ : (Tester, Bool) -> Unit, around? : (Int, Bool) -> Unit) -> Array[String] {
   let fps = fps.unwrap_or(120.0)
   let max = max.unwrap_or(20000)
 
   self.fake.clear_logs()
-  // (who drew each instance not kept, as a device keeps it not: the Tester's words-over check's, each instance's owner
-  // noted as it is drawn and copied as a list's rows are kept, ~7% of a frame's instructions; from the script's start,
-  // the rows it keeps made so before what is measured)
-  let tracked = inst_owners.track
-  inst_owners.track = false
-  inst_owners_clear()
-  // (nor the lines of words drawn, as a device keeps them not: Tester::text_runs's, each line of words noted as it is
-  // drawn and copied as a list's rows are kept again)
-  let runs = text_runs.on
-  text_runs.on = false
-  text_runs.runs.clear()
-  // (nor box changes for sizes_steady/rows_steady, as a device keeps them not)
-  let boxes_track_was = boxes_change_track.v
-  boxes_change_track.v = false
-  let tree_boxes_was = match view_tree() {
-    Some(tr) => {
-      let was = tr.keeps_boxes_changed()
-      tr.keep_boxes_changed(false)
-      was
-    }
-    Option::None => false
-  }
+  // (from the script's start: the rows it keeps made so before what is measured)
+  let checks = tester_checks.v
+  tester_checks_put(false)
   drive_start(script, "")
   // (a frame asked for the script's first step, as a host's start draws one: its steps are taken by the frames, each
   // asking for the next it waits for (drive_frame), but nothing asks for the first on a tree already at rest, and the
@@ -504,13 +531,7 @@ pub fn Tester::bench(self : Tester, script : String, fps? : Double, max? : Int, 
     n = n + 1
   }
   bench_measuring.v = false
-  inst_owners.track = tracked
-  text_runs.on = runs
-  boxes_change_track.v = boxes_track_was
-  match view_tree() {
-    Some(tr) => tr.keep_boxes_changed(tree_boxes_was)
-    Option::None => ()
-  }
+  tester_checks_put(checks)
   self.fake.logs_copy()
 }
 

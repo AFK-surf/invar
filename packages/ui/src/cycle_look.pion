@@ -327,23 +327,7 @@ fn clip_out_hits_snap(co : TagClipOut, rx0 : Double, ry0 : Double, rx1 : Double,
 }
 
 fn clip_out_put_snap(a : FixedArray[Float], b : Int, co : TagClipOut) -> Unit {
-  if a[b + 44] > 0.0f || a[b + 45] > 0.0f || a[b + 46] > 0.0f || a[b + 47] > 0.0f {
-    if a[b + 24] > 0.0f || a[b + 25] > 0.0f || a[b + 26] > 0.0f || a[b + 27] > 0.0f {
-      if !co.apart {
-        a[b + 16] = if a[b + 40] > a[b + 16] { a[b + 40] } else { a[b + 16] }
-        a[b + 17] = if a[b + 41] > a[b + 17] { a[b + 41] } else { a[b + 17] }
-        a[b + 18] = if a[b + 42] < a[b + 18] { a[b + 42] } else { a[b + 18] }
-        a[b + 19] = if a[b + 43] < a[b + 19] { a[b + 43] } else { a[b + 19] }
-      }
-    } else {
-      for j in 0..<4 {
-        a[b + 60 + j] = a[b + 40 + j]
-      }
-      for j in 0..<8 {
-        a[b + 24 + j] = a[b + 44 + j]
-      }
-    }
-  }
+  clip_out_room(a, b, co.apart)
   a[b + 40] = (co.arr[0] + co.list_dx).to_float()
   a[b + 41] = (co.arr[1] + co.list_dy).to_float()
   a[b + 42] = (co.arr[2] + co.list_dx).to_float()
@@ -479,7 +463,7 @@ fn cycle_turn_reach_hits_tag_co(a : FixedArray[Float], qs : Array[Int], bounds :
   for q in qs {
     let b = q * inst_size
     let kind = a[b + 5]
-    if kind == 12.0f || kind == 13.0f || kind == 14.0f || kind == 15.0f || inst_has_outer_out(a, b) {
+    if kind == 13.0f || kind == 14.0f || kind == 15.0f || inst_has_outer_out(a, b) {
       continue
     }
     let clipped = (a[b + 32] == 0.0f || kind == 17.0f || a[b + 35] > 0.5f) &&
@@ -500,7 +484,7 @@ fn cycle_turn_reach_hits_tag_co(a : FixedArray[Float], qs : Array[Int], bounds :
 /// stretch, ring lifting, `node_looks_apply`, static turns, and non-uniform scales share one exact path.
 fn cycle_apply_inst_tag_co(a : FixedArray[Float], b : Int, co : TagClipOut) -> Unit {
   let kind = a[b + 5]
-  if kind == 12.0f || kind == 13.0f || kind == 14.0f || kind == 15.0f || inst_has_outer_out(a, b) {
+  if kind == 13.0f || kind == 14.0f || kind == 15.0f || inst_has_outer_out(a, b) {
     return
   }
   let x = a[b].to_double()
@@ -575,7 +559,7 @@ fn cycle_turn_clip_out(a : FixedArray[Float], i0 : Int, i1 : Int, scale : Double
   for q in i0..<i1 {
     let b = q * inst_size
     let kind = a[b + 5]
-    if kind == 12.0f || kind == 13.0f || kind == 14.0f || kind == 15.0f {
+    if kind == 13.0f || kind == 14.0f || kind == 15.0f {
       continue
     }
     let (x, y, w, h) = (a[b].to_double(), a[b + 1].to_double(), a[b + 2].to_double(), a[b + 3].to_double())
@@ -600,7 +584,7 @@ fn cycle_turn_clip_out(a : FixedArray[Float], i0 : Int, i1 : Int, scale : Double
   for q in i0..<i1 {
     let b = q * inst_size
     let kind = a[b + 5]
-    if kind == 12.0f || kind == 13.0f || kind == 14.0f || kind == 15.0f || inst_has_outer_out(a, b) {
+    if kind == 13.0f || kind == 14.0f || kind == 15.0f || inst_has_outer_out(a, b) {
       continue
     }
     let clipped = a[b + 16] != 0.0f || a[b + 17] != 0.0f || a[b + 18] != 0.0f || a[b + 19] != 0.0f

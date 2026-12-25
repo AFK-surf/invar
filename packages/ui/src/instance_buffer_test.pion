@@ -24,7 +24,7 @@ test "empty frames use no instance storage and drawing resumes after release" {
   }
   let k = u86_make_ride_kept(src, FixedArray::make(clip_n, 0.0), FixedArray::make(5000, 0), 0)
   for n in [1, 64, 65, 5000] {
-    c.ride_copy(k, c.ninst, n, 0.0, 0.0, 0.0)
+    c.ride_copy(k, c.ninst, n, 0.0, 0.0)
     debug_assert(c.ninst == n, "copied range")
     for i in 0..<(n * inst_size) {
       debug_assert(c.inst[i].to_bits() == src[i].to_bits(), "preserved ride data")

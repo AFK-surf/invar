@@ -205,8 +205,12 @@ test "shape_uv_index: atlas_forget and forget_all clear uv_to_glyph" {
   // Next frame re-uploads from L1 and repopulates uv_to_glyph.
   t.frame()
   debug_assert(!shapes_cache.uv_to_glyph.is_empty(), "uv_to_glyph repopulated after re-upload")
+  let gone = shape_evict_gen.v
+  let moves = glyph_moves.v
+  glyphs_lost.v = false
   shapes_forget_all()
   debug_assert(shapes_cache.uv_to_glyph.is_empty(), "shapes_forget_all clears uv_to_glyph")
+  debug_assert(shape_evict_gen.v == gone + 1L && glyph_moves.v == moves + 1 && glyphs_lost.v, "what is kept with its tiles is told they are gone")
   debug_assert(shapes_cache.glyph_to_tile.is_empty(), "shapes_forget_all clears glyph_to_tile")
   t.dispose()
 }
@@ -235,17 +239,17 @@ test "shape_uv_index: shape_tile_hit removes stale uv_to_glyph entry with guard"
   // Case 1: glyph vanished from text_cache.glyphs -> shape_tile_hit cleans tile/glyph/uv maps.
   text_cache.glyphs.remove(gk)
   debug_assert(shape_tile_hit(tkey, tile.tile_sc) is None, "stale hit returns None")
-  debug_assert(!shapes_cache.tile_to_glyph.contains(tkey), "stale tile_to_glyph removed")
+  debug_assert(!shapes_cache.tile_to_glyph.contains(tkey.packed()), "stale tile_to_glyph removed")
   debug_assert(!shapes_cache.glyph_to_tile.contains(gk), "stale glyph_to_tile removed")
   debug_assert(shapes_cache.uv_to_glyph.get(uv_key) is None, "stale uv_to_glyph removed")
 
   // Case 2: uv_key already reassigned to a newer glyph key -> stale hit preserves new_gk.
   let new_gk = gk - 50
-  shapes_cache.tile_to_glyph.set(tkey, gk)
+  shapes_cache.tile_to_glyph.set(tkey.packed(), gk)
   shapes_cache.glyph_to_tile.set(gk, tile)
   shapes_cache.uv_to_glyph.set(uv_key, new_gk)
   debug_assert(shape_tile_hit(tkey, tile.tile_sc) is None, "stale hit with overwritten uv returns None")
-  debug_assert(!shapes_cache.tile_to_glyph.contains(tkey), "stale tile_to_glyph removed on overwrite")
+  debug_assert(!shapes_cache.tile_to_glyph.contains(tkey.packed()), "stale tile_to_glyph removed on overwrite")
   debug_assert(!shapes_cache.glyph_to_tile.contains(gk), "stale glyph_to_tile removed on overwrite")
   debug_assert(shapes_cache.uv_to_glyph.get(uv_key) == Some(new_gk), "guarded stale hit preserves new_gk")
   t.dispose()

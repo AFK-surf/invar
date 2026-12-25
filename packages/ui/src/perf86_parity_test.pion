@@ -53,8 +53,6 @@ fn u86_make_ride_kept(
     anew=false,
     pictures=[],
     scrims=0,
-    band_ats=[],
-    glass_ats=[],
     has_outer_clip=false,
     moves_union~,
     clips_match_e=true,
@@ -152,7 +150,7 @@ test "perf86: ride_put fast paths match reference bit-for-bit across moves, axes
     let (dx, dy, h0, h1, h2, h3) = c
     let got : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
     let want : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
-    ride_put(k0, 0, 3, got, 0, dx, dy, 0.0, h0, h1, h2, h3)
+    ride_put(k0, 0, 3, got, 0, dx, dy, h0, h1, h2, h3)
     u86_reference_ride_put(k0, 0, 3, want, 0, dx, dy, h0, h1, h2, h3)
     u86_assert_same_bits(got, want, "ride_put moves_union==0")
   }
@@ -185,7 +183,7 @@ test "perf86: ride_put fast paths match reference bit-for-bit across moves, axes
     let (dx, dy, h0, h1, h2, h3) = c
     let got : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
     let want : FixedArray[Float] = FixedArray::make(3 * inst_size, 0.0)
-    ride_put(k1, 0, 3, got, 0, dx, dy, 0.0, h0, h1, h2, h3)
+    ride_put(k1, 0, 3, got, 0, dx, dy, h0, h1, h2, h3)
     u86_reference_ride_put(k1, 0, 3, want, 0, dx, dy, h0, h1, h2, h3)
     u86_assert_same_bits(got, want, "ride_put mixed moves")
   }

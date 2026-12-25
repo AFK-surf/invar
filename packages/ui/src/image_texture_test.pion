@@ -164,6 +164,7 @@ test "image_texture 03: a decode that takes a while, read inside a computed, wri
   let tid = c.get().unwrap_or(0)
   itx_check(tid > 0, "the computed reads the handle once decoded")
   itx_check(itx_k4(t) == [tid], "drawn once decoded, got \{itx_str(itx_k4(t))}")
+  c.dispose()
   t.dispose()
   forget_image("mem:itx-03")
 }

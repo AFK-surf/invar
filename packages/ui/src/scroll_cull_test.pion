@@ -45,9 +45,8 @@ fn words_y_phase(t : view::Tree, words : String, scale : Double) -> Double {
 test "scroll_cull: 200 rows scrolled to the middle encode only what the window shows" {
   set_view_blocks_enabled(true)
   let count = fn(cull : Bool) -> Int {
-    set_view_cull_enabled(cull)
     let scroll = view::Scroll::new()
-    let t = Tester::tree(fn(root : view::View) { cull_list_page(root, scroll, 200) }, w=400.0, h=320.0, scale=1.5)
+    let t = Tester::tree(fn(root : view::View) { cull_list_page(root, scroll, 200) }, w=400.0, h=320.0, scale=1.5, begun=fn() { set_view_cull_enabled(cull) })
     scroll.put(3000.0)
     t.fake.wants = true
     t.frame(ms=16.0)
@@ -66,11 +65,10 @@ test "scroll_cull: 200 rows scrolled to the middle encode only what the window s
 test "scroll_cull: what is in sight is encoded the same with and without the cull" {
   // A row in sight is encoded exactly as before: the same instances for every node the window shows, in the same
   // order (the culled scene is the whole scene's instances of what is seen, nothing moved or changed).
-  set_view_blocks_enabled(false)
   // (one tree, one glyph atlas: the whole scene first, then the same frame again with the cull, so a glyph's place in
   // the atlas is the same in both)
   let scroll = view::Scroll::new()
-  let t = Tester::tree(fn(root : view::View) { cull_list_page(root, scroll, 120) }, w=400.0, h=320.0, scale=1.5)
+  let t = Tester::tree(fn(root : view::View) { cull_list_page(root, scroll, 120) }, w=400.0, h=320.0, scale=1.5, begun=fn() { set_view_blocks_enabled(false) })
   scroll.put(1234.5)
   let copy_of = fn(sc : Scene) -> Scene {
     let copy = Scene::new()
@@ -162,9 +160,8 @@ test "scroll_cull: a fractional scroll at 150% keeps each text node's pixel phas
 
 test "scroll_cull: cached and uncached encode stay bit-exact through fractional scroll frames at 150%" {
   let frames = fn(blocks : Bool) -> Array[Array[Double]] {
-    set_view_blocks_enabled(blocks)
     let scroll = view::Scroll::new()
-    let t = Tester::tree(fn(root : view::View) { cull_list_page(root, scroll, 80) }, w=400.0, h=320.0, scale=1.5)
+    let t = Tester::tree(fn(root : view::View) { cull_list_page(root, scroll, 80) }, w=400.0, h=320.0, scale=1.5, begun=fn() { set_view_blocks_enabled(blocks) })
     let out : Array[Array[Double]] = []
     let mut f = 0
     while f < 6 {

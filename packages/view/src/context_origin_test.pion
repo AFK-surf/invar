@@ -93,6 +93,47 @@ test "context_origin: physical reparenting via take_in breaks cyclic origin link
   t.dispose()
 }
 
+test "context_origin: two links that take_in breaks are both let go of before the face and the direction are looked for" {
+  let t = Tree::new(fn(_) { () }, time=fn() { 0.0 })
+  let root = t.root()
+  // (said beside them, on nothing that holds them: something says a face and a direction, none of these does)
+  root.box(fn(b) { b.words_face(Is(Some(4))).dir(Is(Some(Direction::Rtl))) |> ignore }) |> ignore
+  let outer = root.box(fn(_) { () })
+  let inner = outer.box(fn(_) { () })
+  let host = inner.slot("host")
+  let there = host.box(fn(_) { () })
+  let page = root.box(fn(_) { () })
+  let a1 = page.box(fn(_) { () })
+  let a2 = page.box(fn(_) { () })
+  let words = page.box(fn(b) { b.words(Is("in the page")) |> ignore })
+  root.park(page)
+  outer.inherit_context_from(a1)
+  inner.inherit_context_from(a2)
+  if outer.context_parent() != Some(a1) || inner.context_parent() != Some(a2) {
+    panic("a page put by is held by nothing: both links are taken")
+  }
+  // What follows the order in the slot is told as the page comes in, and finds no circle either.
+  let mut runs = 0
+  let order = signals::watch(fn() {
+    inner.words_face_now() |> ignore
+    inner.dir_is_rtl() |> ignore
+    runs = runs + 1
+  })
+  order.read(fn() { t.track_order_of(there.id()) })
+  host.take_in(page)
+  order.stop()
+  if runs == 0 {
+    panic("what follows the order in the slot is told")
+  }
+  if outer.context_parent() != Some(root) || inner.context_parent() != Some(outer) || page.context_parent() != Some(host) {
+    panic("both links let go of: each takes from what holds it")
+  }
+  if words.words_face_now() is Some(_) || words.dir_is_rtl() || a1.owned_count() + a2.owned_count() != 0 {
+    panic("nothing said above the page, and nothing kept for the links")
+  }
+  t.dispose()
+}
+
 test "context_origin: observers on cyclic reset during pick_kept restore see coherent children" {
   let which = signals::signal(0)
   let tree = Tree::new(fn(_) { () }, time=fn() { 0.0 })

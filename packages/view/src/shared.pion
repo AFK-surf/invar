@@ -1568,7 +1568,7 @@ fn Tree::resting_in_clip(self : Tree, at : Int) -> ((Double, Double, Double), (D
   let mut y = 0.0
   let mut s = 1.0
   let sticks = !self.stickies.is_empty() || !self.section_stickies.is_empty()
-  let mut room_y = 0.0
+  let mut room_y = no_sticky_room
   let mut room_s = 1.0
   let mut held_y = 0.0
   let mut held_s = 1.0
@@ -2823,6 +2823,7 @@ fn Tree::share_taken_out(self : Tree, at : Int) -> Unit {
   } else {
     g.set_parent(-1)
   }
+  self.held_by_another(at)
   self.reparent_invalidate()
 }
 
@@ -3877,8 +3878,19 @@ fn Tree::lower_cleared_flight(self : Tree, f : Flying, l : Lift) -> Unit {
 
 ///|
 /// What is drawn on a flight's way, come or gone: the order made again whole (what flies drawn over the rest of its
-/// layer, Tree::ordered), what is found where it is drawn with it.
+/// layer, Tree::ordered), what is found where it is drawn with it. Each flight's host draws what flies, though it does
+/// not hold it, and what flies apart from the copy it leaves (View::flies_apart) is drawn no more in that: marked so.
 fn Tree::lifted_order(self : Tree) -> Unit {
+  for f in self.flights {
+    self.touched(f.host, words=false, said=false)
+  }
+  if !tree_motion_auxs.v.is_empty() {
+    for at in self.motion_aux().apart.keys() {
+      if self.nodes[at].is_live() {
+        self.touched(at, words=false, said=false)
+      }
+    }
+  }
   self.order_whole = true
   self.order_due = true
   self.hits_bump()

@@ -273,6 +273,11 @@ pub struct Ctx {
   mut dt : Double
   mut last_now : Double
   mut frame_no : Int
+  /// how long frames have been drawn (ms): each counts the time since the one before, a frame of 60 a second at most,
+  /// so a rest is no more than its last frame
+  mut drawn_ms : Double
+  mut groups_swept : Double
+  mut helds_swept : Double
   /// pixels decoded on the UI thread for animated GIF catch-up during this frame (gif.pion)
   mut gif_pixels_spent : Int
   mut words_k : Double
@@ -562,6 +567,9 @@ fn Ctx::new() -> Ctx {
     dt: 16.0,
     last_now: -1.0,
     frame_no: 0,
+    drawn_ms: 0.0,
+    groups_swept: 0.0,
+    helds_swept: 0.0,
     gif_pixels_spent: 0,
     words_k: 1.0,
     build_no: 0,
@@ -1489,6 +1497,10 @@ pub fn Ctx::box(self : Ctx, style? : Style, selected? : Bool, disabled? : Bool, 
     }
   }
   n.glass = glass
+  match glass {
+    Some(gl) if gl.shares_capture => glass_paint.shares = true
+    _ => ()
+  }
   n.glass_group = glass_group
   n.notch_y = notch_y
   n.notch_r = notch_r

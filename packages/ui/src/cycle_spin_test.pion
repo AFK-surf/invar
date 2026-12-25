@@ -470,9 +470,10 @@ fn spin_svg_bytes(id : String) -> Bytes {
   "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" id=\"\{id}\"/>".to_bytes()
 }
 
-// (opaque white pixels for any SVG, at the size asked)
+// (opaque white pixels for the SVGs of this file, at the size asked; of any other, none: the tests after these share it)
 fn spin_svg_raster() -> Unit {
-  set_vector_pictures_parsed(fn(_data : Bytes) {
+  set_vector_pictures_parsed(fn(data : Bytes) {
+    guard [spin_svg_bytes("a"), spin_svg_bytes("b"), spin_svg_bytes("matte")].contains(data) else { return None }
     Some(fn(px : Int) { Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte()))) })
   })
 }

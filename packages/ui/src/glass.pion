@@ -57,6 +57,8 @@ struct GlassPaint {
   mut liquid_y1 : Double
   mut run_start : Int
   mut run_len : Int
+  // (some old view's node was given a glass that shares, paint::Glass::sharing; the tree's: Tree::glass_shares_any)
+  mut shares : Bool
   mut solid : Bool
   mut edge_solid : Bool
   mut material : GlassMaterial
@@ -142,6 +144,7 @@ fn reset_glass() -> Unit {
   glass_paint.liquid_y1 = 0.0
   glass_paint.run_start = -1
   glass_paint.run_len = 0
+  glass_paint.shares = false
   glass_paint.solid = false
   glass_paint.edge_solid = false
   glass_paint.material = Liquid
@@ -642,7 +645,7 @@ fn glass_ride_blocks(group : Int, first : Int, count : Int, dx : Double, dy : Do
           i = i + (if sub_n > 0 { sub_n } else { 1 })
           continue
         }
-        if ik != 2.0 && ik != 12.0 && ra[p + 2] > 0.0f && ra[p + 3] > 0.0f {
+        if ik != 2.0 && ra[p + 2] > 0.0f && ra[p + 3] > 0.0f {
           let tp = inst_tail_pad(ra, p)
           let ix0 = ra[p].to_double() + dx - tp
           let iy0 = ra[p + 1].to_double() + dy - tp
@@ -713,7 +716,6 @@ fn glass_local_share_ok(a : FixedArray[Float], k : Int, first : Int, run_tag : D
       continue
     }
     if jk != 2.0 &&
-    jk != 12.0 &&
     a[pj + 2] > 0.0f &&
     a[pj + 3] > 0.0f {
       if a[pj + 20].to_double() != run_tag {
@@ -788,7 +790,6 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
           let pj = j * inst_size
           let jk = a[pj + 5].to_double()
           if jk != 2.0 &&
-          jk != 12.0 &&
           a[pj + 2] > 0.0f &&
           a[pj + 3] > 0.0f &&
           (kp > 0.0 || inst_tail_pad(a, pj) > 0.0) &&
@@ -909,6 +910,17 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
 fn glass_run_break() -> Unit {
   glass_paint.run_start = -1
   glass_paint.run_len = 0
+}
+
+///|
+/// The glass next drawn takes a capture of its own, whatever was drawn before it: what it might share is drawn into a
+/// layer now.
+fn glass_shares_none() -> Unit {
+  glass_paint.frost_run = 0
+  glass_paint.frost_first = -1
+  glass_paint.liquid_run = 0
+  glass_paint.liquid_first = -1
+  glass_run_break()
 }
 
 ///|

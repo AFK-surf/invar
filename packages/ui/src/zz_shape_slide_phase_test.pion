@@ -223,3 +223,102 @@ test "shape slide: an icon come to rest beside what never stops is set on its pi
   debug_assert(view_slide_moving.v && place() == 1.0f, "set beside what moves on, got \{place().to_double()}")
   t.dispose()
 }
+
+test "shape slide: an icon that comes to its own size beside what moves on is set on its pixels in that frame" {
+  let size = signals::signal(1.0)
+  let icon = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], fill=0x228844FFL)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) {
+      v.size(100.0, 100.0).scale(fn() { size.get() })
+      v.box(fn(v) { v.size(24.0, 24.0).shapes([icon]).offset((0.25, 0.5)) |> ignore })
+    })
+    root.box(fn(v) {
+      v.size(24.0, 24.0).ground(0x3366CCFFL).alpha(fn() { 0.5 + 0.4 * (v.drawn_while(fn(_) { true }) / 130.0).sin() }) |> ignore
+    })
+  }, time=1000.0, scale=1.0)
+  t.frame()
+  let drawn = fn() -> (Float, Float, Float) {
+    let c = g()
+    for k in 0..<c.ninst {
+      if c.inst[k * inst_size + 5] == 11.0f { return (c.inst[k * inst_size], c.inst[k * inst_size + 1], c.inst[k * inst_size + 12]) }
+    }
+    panic("no icon drawn")
+  }
+  t.frame(ms=16.0)
+  let still = drawn()
+  for s in [0.9, 0.97, 0.995] {
+    size.set(s)
+    t.frame(ms=16.0)
+  }
+  size.set(1.0)
+  t.frame(ms=16.0)
+  debug_assert(view_slide_moving.v && drawn() == still, "drawn as where it stood before: at \{drawn().0.to_double()}, \{drawn().1.to_double()} for \{still.0.to_double()}, \{still.1.to_double()}")
+  t.dispose()
+}
+
+test "shape slide: the Tester's whole frame takes an icon as on its way by the clock, not by what its block says alone" {
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) {
+      v.size(24.0, 24.0).shapes([paint::shape_of([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], fill=0x228844FFL)])
+    })
+  }, scale=1.0, time=1000.0)
+  t.draw()
+  let c = g()
+  let content = shape_content_intern([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], true, 0.0, false)
+  let us = UnplacedShape::{inst_idx: 0, ox: 0.0, oy: 0.0, scale_mult: 1.0, content, hw: 0.0, has_ink_center: false, ink_cx: 0.0, ink_cy: 0.0, mark: 0, snap_phase: false, fill_gradient: Option::None, big: -1}
+  let block = view_block_new(inst=c.inst, shapes=[us], scale=1.0, zoom=1.0, ux=0.0, w=24.0, h=24.0, glyphs=empty_unplaced_glyphs, kept=KeptGlyphs::new())
+  let moving = view_slide_moving.v
+  let whole = fn(moves : Bool, since : Double) -> Float {
+    block.set_want_ux(0.25)
+    block.set_want_uy(0.5)
+    block.set_want_at(c.clock - since)
+    block.say(vb_rephase_pending, true)
+    view_slide_moving.v = moves
+    looks_ref_pass.v = true
+    c.view_blit_shapes(view::NodeId::{at: 1, gen: 0}, 0, block, 0.25, 0.5, 1.0, fresh=false)
+    looks_ref_pass.v = false
+    c.inst[0]
+  }
+  debug_assert(whole(true, 0.0) == 1.25f, "between the pixels as it moved just now")
+  debug_assert(whole(true, view_slide_still) == 1.0f, "on them where it stood so long")
+  debug_assert(whole(false, 0.0) == 1.0f, "on them where nothing moves on")
+  view_slide_moving.v = moving
+  t.dispose()
+}
+
+test "shape slide: an icon moved by whole pixels beside what moves on is drawn on the pixels all its way, as words are" {
+  let at = signals::signal(0.25)
+  let icon = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], fill=0x228844FFL)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(v) {
+      v.size(24.0, 24.0).shapes([icon]).offset(fn() { (at.get(), 0.5) })
+    })
+    root.box(fn(v) {
+      v.size(24.0, 24.0).ground(0x3366CCFFL).alpha(fn() { 0.5 + 0.4 * (v.drawn_while(fn(_) { true }) / 130.0).sin() }) |> ignore
+    })
+  }, time=1000.0, scale=1.0)
+  t.frame()
+  let place = fn() -> Double {
+    let c = g()
+    for k in 0..<c.ninst {
+      if c.inst[k * inst_size + 5] == 11.0f { return c.inst[k * inst_size].to_double() }
+    }
+    panic("no icon drawn")
+  }
+  t.frame(ms=16.0)
+  let to = fn(x : Double) -> Double {
+    at.set(x)
+    t.frame(ms=16.0)
+    place()
+  }
+  // (at a quarter of a pixel the whole way, so on the pixels where what it covers of them is as before)
+  for x in [1.25, 4.25, 90.25, 87.25] {
+    let drawn = to(x)
+    debug_assert(view_slide_moving.v && drawn == x + 0.75, "moved by whole pixels to \{x}, drawn at \{drawn}")
+  }
+  let part = to(40.75)
+  debug_assert(part == 41.75, "moved by part of one, between them, got \{part}")
+  let after = to(43.75)
+  debug_assert(after == 44.0, "by whole ones after that, on them, got \{after}")
+  t.dispose()
+}

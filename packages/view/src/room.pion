@@ -168,7 +168,7 @@ fn Tree::by_room_fills_down(self : Tree, at : Int) -> Bool {
     return false
   }
   let ps = self.nodes[p].flex.style
-  if (match ps.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }) {
+  if self.lays_in_row(p) {
     match xs.align_self() {
       flex::Align::Auto => ps.align_items() is flex::Align::Stretch
       flex::Align::Stretch => true
@@ -289,7 +289,7 @@ fn Tree::height_in(self : Tree, at : Int, top : Int, w : Double) -> Double {
     let p = self.box_holder(i)
     if p >= 0 && p != top && !self.nodes[i].slot() {
       let ps = self.nodes[p].flex.style
-      if (match ps.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }) && s.grow > 0.0 {
+      if self.lays_in_row(p) && s.grow > 0.0 {
         let mut count = 0
         for o in self.column_items(p) {
           let os = self.nodes[o].flex.style

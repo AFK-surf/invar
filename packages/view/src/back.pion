@@ -92,27 +92,13 @@ pub fn Tree::back_taker(self : Tree) -> Option[NodeId] {
     return Option::None
   }
   let mut top = -1
-  let mut top_path : Array[Int] = []
   for at in self.backs {
     let n = self.nodes[at]
     if !n.is_live() || (n.interact.input.extra.on_back is Option::None && n.interact.input.extra.on_back_step is Option::None) || self.pressless_at(at) || !self.held_from_root(at) {
       continue
     }
-    if top < 0 {
+    if top < 0 || self.comes_after(at, top) {
       top = at
-      continue
-    }
-    if top_path.is_empty() {
-      guard self.kids_path(top) is Some(tp) else {
-        top = at
-        continue
-      }
-      top_path = tp
-    }
-    guard self.kids_path(at) is Some(path) else { continue }
-    if drawn_after(path, top_path) {
-      top = at
-      top_path = path
     }
   }
   if top < 0 {
@@ -120,23 +106,6 @@ pub fn Tree::back_taker(self : Tree) -> Option[NodeId] {
   } else {
     Some(NodeId::{ at: top, gen: self.nodes[top].gen() })
   }
-}
-
-///|
-/// Where node `at` is from the root: which of each one's kids holds it, the root's first (Tree::layer_path's, by the
-/// root's kids as they are, not its layers); none where it is not held so from the root (put by, View::park, or taken
-/// out of what held it).
-fn Tree::kids_path(self : Tree, at : Int) -> Option[Array[Int]] {
-  let path : Array[Int] = []
-  let mut i = at
-  while i != 0 {
-    let p = self.nodes[i].parent()
-    guard p >= 0 && self.kid_index(p, i) is Option::Some(k) else { return Option::None }
-    path.push(k)
-    i = p
-  }
-  path.reverse()
-  Some(path)
 }
 
 ///|
@@ -275,7 +244,6 @@ pub fn Tree::forward_taker(self : Tree) -> Option[NodeId] {
     return Option::None
   }
   let mut top = -1
-  let mut top_path : Array[Int] = []
   for at in self.forwards {
     let n = self.nodes[at]
     if !n.is_live() ||
@@ -285,21 +253,8 @@ pub fn Tree::forward_taker(self : Tree) -> Option[NodeId] {
     !forward_node_ready(n) {
       continue
     }
-    if top < 0 {
+    if top < 0 || self.comes_after(at, top) {
       top = at
-      continue
-    }
-    if top_path.is_empty() {
-      guard self.kids_path(top) is Some(tp) else {
-        top = at
-        continue
-      }
-      top_path = tp
-    }
-    guard self.kids_path(at) is Some(path) else { continue }
-    if drawn_after(path, top_path) {
-      top = at
-      top_path = path
     }
   }
   if top < 0 {

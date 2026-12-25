@@ -12,10 +12,10 @@ fn hit_walks_table(root : view::View, n : Int) -> Unit {
         row.height(52.0)
         row.box(fn(cells) {
           cells
-            .row(true)
-            .height(51.0)
-            .points(true)
-            .ground(fn() { if cells.pointed() { 0xEEF2FFFFL } else { 0xFFFFFFFFL } })
+          .row(true)
+          .height(51.0)
+          .points(true)
+          .ground(fn() { if cells.pointed() { 0xEEF2FFFFL } else { 0xFFFFFFFFL } })
           cells.box(fn(c) { c.width(116.0).words("#\{i}", ink=0x6B7280FFL) })
           cells.box(fn(c) { c.width(116.0).words("$\{i}.19", ink=0x111827FFL) })
         })
@@ -42,7 +42,7 @@ test "hit walks: one walk of the tree per point an event asks of it" {
   t.release(300.0, 200.0)
   let release = tree.work().found_walked - w2
   t.frame(ms=16.0)
-  debug_assert(one > 300, "one walk visits every row's hover (\{one})")
+  debug_assert(one > 0 && one <= 12, "one walk asks the rows about the point, not each of the 400 (\{one})")
   debug_assert(press <= 2 * one, "a press walks the tree at most twice: one walk \{one}, the press \{press}")
   debug_assert(release <= 2 * one, "a let go walks the tree at most twice: one walk \{one}, the let go \{release}")
   t.dispose()

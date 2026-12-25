@@ -1533,7 +1533,7 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   let px = dmin(self.image_px(src, dw, dh, fit), max_px.to_double())
   let px = if px <= 0.0 { 256.0 } else { px }
   let found = if cached_only { self.image_for_cached(src, px) } else { self.image_for(src, px) }
-  // The failed pictures this frame actually needed (frame_failed_images). A good decode at the requested size makes
+  // The failed pictures this frame actually needed (paint_faults). A good decode at the requested size makes
   // an older failed decode irrelevant; a smaller fallback does not stand in for the requested resolution.
   if !cached_only && !shooting.v {
     let want = image_want_px(src, px)
@@ -2001,12 +2001,6 @@ fn images_on_gpu_reset() -> Unit {
     image_done(src, e, now)
   }
 }
-
-///|
-/// Failed decodes the frame painted last needed, by the host's image id (Ctx::image): not every failed decode still in
-/// the cache, those of pictures no longer in the frame not among them.
-// kept across runs: emptied as each frame is painted (frame_paint)
-// moved to 00_init_order.pion: frame_failed_images
 
 ///|
 /// Whether Ctx::image_ready would say `src` is ready, asking for no decode and marking none used: a decode of it of any

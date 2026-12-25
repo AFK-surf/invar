@@ -133,6 +133,7 @@ pub fn Tester::focus_off_said(self : Tester, judged? : String) -> Option[String]
 /// then (Tester::focus_off_at_rest); else where it is now, the test stopped where that is wholly outside the window,
 /// saying so (Tester::focus_off_said).
 fn Tester::focus_moved_held(self : Tester, code : Int, mods : Int, was : Int) -> Unit {
+  guard tester_checks.v else { return }
   // (Tab, Shift+Tab, an arrow with nothing held: a key with ⌘, ⌥ or ⌃ is a shortcut, ⌥↓ the next chat, not one)
   let along = (code == key_tab && (mods & mod_shift_key) == mods) ||
   (mods == 0 && (code == key_up || code == key_down || code == key_left || code == key_right))

@@ -1810,13 +1810,13 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
   let top_covered = match top_covered { Some(v) => v, None => fn() { 0.0 } }
   let fill = fill.unwrap_or(false)
 
-  guard self.live() is Some(_) else { return self }
+  guard self.live() is Some(n) else { return self }
   // record sibling count before View::scrolls for Tree::scroll_faults
   let prev_kids = self.tree.kid_count(self.at)
   if prev_kids > 0 {
-    self.tree.nodes[self.at].set_scroll_had_siblings(prev_kids)
+    n.set_scroll_had_siblings(prev_kids)
   }
-  if !self.mark_structure_own() {
+  if !self.mark_structure_own(n) {
     self.slot_said("View::scrolls", "")
     return self
   }
@@ -1950,7 +1950,9 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
           pt(hs.margin_right_kind(), hs.margin_right_value())
           let along = pt(hs.margin_top_kind(), hs.margin_top_value()) +
           pt(hs.margin_bottom_kind(), hs.margin_bottom_value())
-          let held_h = tree.measured_height_of(tree.nodes[held.at].flex, dmax(0.0, w - side), outside=false)
+          // (only measured within a room: as tall as at the width it comes to there, not at that room's)
+          let across_it = if wm is .Undefined { 0.0 / 0.0 } else { dmax(0.0, w - side) }
+          let held_h = tree.measured_height_of(tree.nodes[held.at].flex, across_it, outside=false, within=!(wm is .Exactly))
           // (`held.margin_bottom` subtracts `tuck` when `tuck_margin_sub` is set so flex sizes adaptive containers
           // without the tucked header; add it back only then for total scrollable `whole`)
           let tuck_margin = if s.tuck_margin_sub { tuck } else { 0.0 }
@@ -3107,9 +3109,16 @@ pub fn Tree::in_scroller(self : Tree, id : NodeId) -> Bool {
 /// What lays out node `id` (past the slots holding it), where that draws a ground or an edge of its own: the box it lies in.
 pub fn Tree::box_over(self : Tree, id : NodeId) -> Option[NodeId] {
   guard self.alive_id(id) else { return None }
-  let p = self.column_of(id.at)
-  guard p >= 0 && (self.nodes[p].look.ground != 0L || self.nodes[p].look.extra_part.glass is Some(_)) else { return None }
-  Some(NodeId::{ at: p, gen: self.nodes[p].gen() })
+  let p = self.box_holder(id.at)
+  guard p >= 0 else { return None }
+  let by = NodeId::{ at: p, gen: self.nodes[p].gen() }
+  if self.draws_box(by) { Some(by) } else { None }
+}
+
+///|
+/// Whether node `id` draws a box of its own, a ground or glass: one that what lies in it is seen to lie in.
+pub fn Tree::draws_box(self : Tree, id : NodeId) -> Bool {
+  self.alive_id(id) && (self.nodes[id.at].look.ground != 0L || self.nodes[id.at].look.extra_part.glass is Some(_))
 }
 
 ///|
@@ -3117,7 +3126,7 @@ pub fn Tree::box_over(self : Tree, id : NodeId) -> Option[NodeId] {
 /// holds to a circle: a picture that fills a round mark.
 pub fn Tree::fills_circle(self : Tree, id : NodeId) -> Bool {
   guard self.alive_id(id) else { return false }
-  let p = self.column_of(id.at)
+  let p = self.box_holder(id.at)
   guard p >= 0 && self.nodes[p].look.clips() else { return false }
   let n = self.nodes[id.at]
   let m = self.nodes[p]

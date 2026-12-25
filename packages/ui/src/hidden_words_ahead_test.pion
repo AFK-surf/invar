@@ -103,6 +103,8 @@ test "ui: more unseen words than a frame asks ahead are asked over the frames af
     h=400.0,
     scale=3.0,
   )
+  // (the frame drawn whole after each asks for the rest by itself)
+  t.check_looks(false)
   // (its first frame, drawn as it is made: 24 nodes' words at most)
   let per : Array[Int] = [hidden_words_asked.length()]
   for i = 0; i < 3; i = i + 1 {

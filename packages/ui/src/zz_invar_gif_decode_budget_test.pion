@@ -933,6 +933,8 @@ test "per-frame GIF decode pixel budget spreads catch-up, publishes intermediate
     w=100.0,
     h=100.0,
   )
+  // (what each paint decodes is counted: none drawn whole after it)
+  t.check_looks(false)
   add_image("mem:budget", data)
   // Warm up frame 0 as a still image so the first animated draw runs strictly 1 frame without an owed image_done frame.
   t.draw()
@@ -1105,6 +1107,8 @@ test "multiple animated GIFs sharing frame budget never starve later GIFs" {
     w=100.0,
     h=100.0,
   )
+  // (what each paint decodes is counted: none drawn whole after it)
+  t.check_looks(false)
   add_image("mem:fair-a", data_a)
   add_image("mem:fair-b", data_b)
   t.draw()

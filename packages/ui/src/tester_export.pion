@@ -69,11 +69,6 @@ pub fn Tester::frame_export(self : Tester) -> Array[String] {
   while k < c.ninst {
     let b = k * inst_size
     let kind = a[b + 5]
-    // (a frame's shapes' pieces: what its shapes are drawn of, said by the shapes)
-    if kind == 12.0f {
-      k = k + 1
-      continue
-    }
     let (by, words) = by_of(k)
     if kind == 1.0f {
       // (a run of glyphs, of one that drew them, in one colour and one clip: one line, its box all of theirs)

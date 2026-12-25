@@ -1,7 +1,7 @@
 import "view"
 
 ///|
-/// How many node indexes one page of a `ByNode` (or `RideWalks`) holds, as a shift and a mask.
+/// How many node indexes one page of a `ByNode` holds, as a shift and a mask.
 let by_node_page_shift : Int = 8
 
 ///|

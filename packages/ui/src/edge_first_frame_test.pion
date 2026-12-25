@@ -1,0 +1,93 @@
+// What is on its way as it is first drawn goes the same way whichever moment of it that first frame shows: in a page that
+// can be scrolled too, while nothing scrolls it.
+
+///|
+/// Where a box that comes in a scrolled page and moves and grows from its first moment is drawn at each twelfth of a
+/// second, at `hz` frames a second.
+fn first_drawn_way(hz : Double) -> Array[(Double, Double, Double, Double)] {
+  let shown = signals::signal(false)
+  let from : signals::Ref[Double] = signals::ref_new(0.0)
+  let color = 0x3366CCFFL
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill()
+      scroll_box(root, fn(page : view::View) {
+        page.height(900.0).width(300.0)
+        page.show(fn() { shown.get() }, fn(b : view::View) {
+          let on = fn() -> Double { b.drawn_while(fn(t) { t < from.v + 1000.0 }) - from.v }
+          b.over(true).width(40.3).height(20.7).ground(color)
+          b.offset(fn() { (20.0 + on() * 0.0713, 30.0 + on() * 0.0317) })
+          b.ground_drawn(fn() { view::GroundShape::{ dx: 0.0, dy: 0.0, dw: on() * 0.0171, dh: on() * 0.0093, corners: None } })
+        }, at_once=true)
+      })
+      |> ignore
+    },
+    w=300.0,
+    h=300.0,
+  )
+  t.check_looks(false)
+  t.motion = MotionJudged::Count
+  t.set_frame_period(1000.0 / hz)
+  t.run_shown(500.0)
+  let t0 = t.time()
+  t.by_hand(fn() {
+    from.v = t0
+    shown.set(true)
+  })
+  let out : Array[(Double, Double, Double, Double)] = []
+  for _ in 0..<6 {
+    for _ in 0..<(hz / 12.0).round().to_int() {
+      t.frame()
+    }
+    for r in t.drawn_instances() {
+      if (r[2] - 40.0).abs() < 25.0 && (r[3] - 20.0).abs() < 15.0 {
+        out.push((r[0], r[1], r[2], r[3]))
+      }
+    }
+  }
+  t.dispose()
+  out
+}
+
+test "a box on its way since it was first drawn is drawn at the same places at any rate" {
+  let at60 = first_drawn_way(60.0)
+  debug_assert(at60.length() == 6, "drawn \{at60.length()} times")
+  for hz in [120.0, 144.0, 240.0, 360.0] {
+    let at = first_drawn_way(hz)
+    debug_assert(at.length() == at60.length(), "\{hz} a second: drawn \{at.length()} times, \{at60.length()} at 60")
+    for i in 0..<at.length() {
+      let (a, b) = (at60[i], at[i])
+      let far = dmax(dmax((a.0 - b.0).abs(), (a.1 - b.1).abs()), dmax((a.2 - b.2).abs(), (a.3 - b.3).abs()))
+      debug_assert(far < 0.01, "\{hz} a second, \{i}: \{b.0} \{b.1} \{b.2} \{b.3}, at 60 \{a.0} \{a.1} \{a.2} \{a.3}")
+    }
+  }
+}
+
+test "a box moved by whole pixels since it was first drawn stays on the pixels it was set on" {
+  let shown = signals::signal(false)
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill()
+    root.show(fn() { shown.get() }, fn(b : view::View) {
+      // (its edges between two pixels as laid out; another colour each frame, so that it is gone through in each)
+      b.over(true).size(12.0, 8.0).ground(fn() { if tick.get() % 2 == 0 { 0xAA0000FFL } else { 0x00AA00FFL } })
+      b.offset(fn() { (40.3 + (b.drawn_while(fn(_) { true }) / 16.0).floor(), 4.3) })
+    }, at_once=true)
+  }, w=300.0, h=100.0, scale=2.0, time=0.0)
+  t.motion_unjudged(true)
+  t.frame_at(16.0)
+  shown.set(true)
+  for n in 2..=8 {
+    tick.set(n)
+    t.frame_at(16.0 * n.to_double())
+    let mut seen = 0
+    for r in t.drawn_instances() {
+      if (r[2] - 12.0).abs() < 1.0 && (r[3] - 8.0).abs() < 1.0 {
+        seen += 1
+        debug_assert(r[0] == 40.5 + n.to_double() && r[1] == 4.5, "frame \{n}: drawn at \{r[0]}, \{r[1]}")
+      }
+    }
+    debug_assert(seen == 1, "frame \{n}: drawn \{seen} times")
+  }
+  t.dispose()
+}

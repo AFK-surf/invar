@@ -76,10 +76,10 @@ fn lkp_run(steps : Array[Double], field~ : Bool = false, faint~ : Bool = false, 
       }
     }
     scroll.put(steps[i])
-    let w0 = paint_nodes_walked.v
+    let w0 = walk_counts.walked
     t.frame_at(at)
     at = at + 16.0
-    run.walked.push(paint_nodes_walked.v - w0)
+    run.walked.push(walk_counts.walked - w0)
     run.shown.push(ltc_drawn(ltc_w, ltc_h).shown)
   }
   t.dispose()

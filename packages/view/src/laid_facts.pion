@@ -67,7 +67,7 @@ pub fn Tree::laid_facts(self : Tree, id : NodeId) -> Option[LaidFacts] {
     3
   }
   Some(LaidFacts::{
-    row: (match st.direction() { flex::FlexDirection::Row | .RowReverse => true, _ => false }),
+    row: self.lays_in_row(id.at),
     reverse: (match st.direction() { .RowReverse | .ColumnReverse => true, _ => false }),
     wraps: !(st.wrap() is .NoWrap),
     spread: st.justify() is .SpaceBetween,

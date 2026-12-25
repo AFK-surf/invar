@@ -166,3 +166,21 @@ test "faces_batch: faces of the app's and tried out together forget once, the tr
   t.dispose()
   faces_reset()
 }
+
+test "faces: a face that comes in is told to however many widths were measured, and that is no fault" {
+  faces_reset()
+  let t = Tester::tree(fn(root : view::View) {
+    for i in 0..<70 {
+      root.box(fn(b) {
+        b.height(view::Live::Is(Some(4.0))).width(view::Live::By(fn() { Some(host_words_measure("item \{i}", view::words_plain, -1.0, 1.0).0) })) |> ignore
+      }) |> ignore
+    }
+  }, w=300.0, h=300.0)
+  t.frame(ms=16.0)
+  face_add(hostapi::face_try, "/fonts/a.ttf") |> ignore
+  t.frame(ms=16.0)
+  let faults = t.fanout_faults()
+  fbt_check(faults.is_empty(), "\{faults.join(" ")}")
+  t.dispose()
+  faces_reset()
+}

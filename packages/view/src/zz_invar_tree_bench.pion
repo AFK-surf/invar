@@ -347,7 +347,7 @@ bench "view 42k two viewport paints" {
       tree.each_drawn_paint_ord(
         fn(_, _, _, _, _, _, _, _, _) { visited += 1; false },
         offsets=fn(_) { true },
-        skip_at=fn(_, _, at, _, _, y, _, _, _, _) { prune_row(tree, at, y) },
+        skip_at=fn(_, _, at, _, _, y, _, _, _, _, _, _) { prune_row(tree, at, y) },
       )
     }
     black_box(visited)

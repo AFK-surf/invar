@@ -46,7 +46,12 @@ fn env_of_window() -> Array[EnvTold] {
     EnvTold::{ name: "tree inset", read: fn() { tree_inset_said.v.get() |> ignore }, turn: fn() { tree_inset_said.v.set(Some(!tree_inset_said.v.untracked().unwrap_or(false))) } },
     EnvTold::{ name: "tree theme", read: fn() { tree_theme_said.v.get() |> ignore }, turn: fn() { tree_theme_said.v.set(match tree_theme_said.v.untracked() { Some(_) => None, None => Some(g().theme) }) } },
     EnvTold::{ name: "theme provider", read: fn() { tree_theme() |> ignore }, turn: fn() { set_tree_theme(fn() { g().theme }) } },
-    EnvTold::{ name: "glass forced", read: fn() { glass_forced_said.v.get() |> ignore }, turn: fn() { glass_forced_said.v.set(glass_forced_said.v.untracked() + 1) } },
+    // (put back at once: what an app forces of its glass outlives a run, reset_glass)
+    EnvTold::{ name: "glass forced", read: fn() { glass_forced_said.v.get() |> ignore }, turn: fn() {
+      let was = glass_forced_said.v.untracked()
+      glass_forced_said.v.set(was + 1)
+      glass_forced_said.v.set(was)
+    } },
     EnvTold::{ name: "glass material", read: fn() { glass_material_said.v.get() |> ignore }, turn: fn() { glass_material_said.v.set(if glass_material_said.v.untracked() == Solid { Liquid } else { Solid }) } },
     EnvTold::{ name: "glass edge blurs", read: fn() { glass_edge_blurs_said.v.get() |> ignore }, turn: fn() { glass_edge_blurs_said.v.set(!glass_edge_blurs_said.v.untracked()) } },
     EnvTold::{ name: "narrow below", read: fn() { tree_narrow_below_sig.v.get() |> ignore }, turn: fn() { tree_narrow_below_sig.v.set(tree_narrow_below_sig.v.untracked() + 1.0) } },

@@ -1,22 +1,10 @@
 import "collections"
 import "view"
 
-// ByNode, ViewSkipKept and RideWalks keep only what a few nodes of a big tree need, by page or by slot, not every
-// index up to the highest one touched.
+// ByNode keeps only what a few nodes of a big tree need, by page, not every index up to the highest one touched.
 
 fn sparse_page_live[V](b : ByNode[V], pi : Int) -> Bool {
   pi < b.page_of.length() && b.page_of[pi] >= 0
-}
-
-fn sparse_ride_page_live(pi : Int) -> Bool {
-  let w = ride_walked.v
-  if pi >= w.pages.length() {
-    return false
-  }
-  match w.pages[pi] {
-    Some(_) => true
-    Option::None => false
-  }
 }
 
 fn sparse_id(at : Int, gen : Int) -> view::NodeId {
@@ -96,122 +84,4 @@ test "sparse node tables: ByNode pages only what it keeps and frees a page empti
   debug_assert(other.is_empty() && other.page_of.length() == 0 && other.get_at(41990, 4) == Option::None, "cleared")
   b.put(sparse_id(-3, 1), 9)
   debug_assert(b.length() == 2, "a negative index never kept")
-}
-
-fn sparse_measure(id : view::NodeId, x : Double, y : Double, s : Double, special : Double) -> Unit {
-  view_skip_ids.push(id)
-  let m = view_skip_meas
-  m.push(x)
-  m.push(y)
-  m.push(s)
-  m.push(x - 3.0)
-  m.push(y - 4.0)
-  m.push(x + 50.0)
-  m.push(y + 60.0)
-  m.push(special)
-  view_skip_close()
-}
-
-test "sparse node tables: ViewSkipKept takes a slot only for what is measured" {
-  let t = Tester::tree(fn(_) { () })
-  let tree = collections::opt_unwrap(view_tree())
-  let kept = ViewSkipKept::new()
-  view_skip_now.v = kept
-  view_skip_ids.clear()
-  view_skip_meas.clear()
-  view_skip_paint_rev.v = 7
-  let far = 1.0e6
-  sparse_measure(sparse_id(40000, 3), far, far, 2.0, 0.0)
-  debug_assert(kept.gen.length() == 1 && kept.rev.length() == 1 && kept.box.length() == 5, "one slot, not 40001")
-  debug_assert(kept.slot_at(40000) == 0 && kept.slot_at(39999) == -1 && kept.slot_at(40256) == -1, "slot by index")
-  debug_assert(kept.slot_pages.length() == (40000 >> 8) + 1, "pages up to the highest index's")
-  let mut made = 0
-  for page in kept.slot_pages {
-    if page.length() > 0 {
-      made = made + 1
-      debug_assert(page.length() == 256, "a page made holds 256 places")
-    }
-  }
-  debug_assert(made == 1, "one page made, not one slot number for each of 40001 places (\{made})")
-  debug_assert(kept.gen[0] == 3 && kept.rev[0] == 7, "generation and count of changes")
-  debug_assert(kept.box[0] == -3.0 && kept.box[1] == -4.0 && kept.box[2] == 50.0 && kept.box[3] == 60.0 && kept.box[4] == 2.0, "relative union and scale")
-  // (something holding what is never passed over: kept as such, never passed over)
-  sparse_measure(sparse_id(41000, 1), far, far, 2.0, 1.0)
-  debug_assert(kept.gen.length() == 2 && kept.slot_at(41000) == 1 && kept.gen[1] == view_skip_spoiled(1), "kept as spoiled")
-  // (taken so as it began, nothing such found in it: kept as any other)
-  sparse_measure(sparse_id(41000, 1), far, far, 2.0, 2.0)
-  debug_assert(kept.gen.length() == 2 && kept.gen[1] == 1 && kept.box[9] == 2.0, "kept clean in its slot")
-  sparse_measure(sparse_id(41000, 1), far, far, 2.0, 1.0)
-  // (pass over: a clip far from it)
-  let saved = [clip_stack[0], clip_stack[1], clip_stack[2], clip_stack[3]]
-  clip_changed()
-  clip_stack[0] = 0.0
-  clip_stack[1] = 0.0
-  clip_stack[2] = 100.0
-  clip_stack[3] = 100.0
-  let passed = view_skip_passed.v
-  debug_assert(view_skip_try_at(tree, 40000, 3, far, far, 2.0, 0), "passed over far from the clip")
-  debug_assert(view_skip_passed.v == passed + 1, "counted")
-  debug_assert(!view_skip_try_at(tree, 40000, 4, far, far, 2.0, 0), "another generation")
-  debug_assert(!view_skip_try_at(tree, 40000, 3, far, far, 1.0, 0), "another scale")
-  debug_assert(!view_skip_try_at(tree, 40000, 3, far, far, 2.0, -1), "no clip")
-  debug_assert(!view_skip_try_at(tree, 40000, 3, 10.0, 10.0, 2.0, 0), "near the clip")
-  debug_assert(!view_skip_try_at(tree, 39999, 3, far, far, 2.0, 0), "an index never measured")
-  debug_assert(!view_skip_try_at(tree, 40001, 3, far, far, 2.0, 0), "a neighbour never measured")
-  debug_assert(!view_skip_try_at(tree, 1 << 20, 3, far, far, 2.0, 0), "past what is kept")
-  debug_assert(!view_skip_try_at(tree, 41000, 1, far, far, 2.0, 0), "kept as spoiled, never passed over")
-  debug_assert(!view_skip_try_at(tree, -1, 3, far, far, 2.0, 0), "a negative index")
-  // (measured again: in its own slot; another node takes the next)
-  view_skip_paint_rev.v = 9
-  sparse_measure(sparse_id(40000, 5), far, far, 2.0, 0.0)
-  debug_assert(kept.gen.length() == 2 && kept.gen[0] == 5 && kept.rev[0] == 9, "slot written in place")
-  sparse_measure(sparse_id(5, 1), far, far, 3.0, 0.0)
-  debug_assert(kept.gen.length() == 3 && kept.box.length() == 15 && kept.slot_at(5) == 2 && kept.box[14] == 3.0, "next slot")
-  debug_assert(view_skip_try_at(tree, 5, 1, far, far, 3.0, 0), "the new slot passed over")
-  // (what was kept and is now special: let go, its slot kept for it)
-  sparse_measure(sparse_id(40000, 5), far, far, 2.0, 1.0)
-  debug_assert(kept.gen[0] == view_skip_spoiled(5) && kept.slot_at(40000) == 0 && kept.gen.length() == 3, "let go in place")
-  debug_assert(!view_skip_try_at(tree, 40000, 5, far, far, 2.0, 0), "no longer passed over")
-  debug_assert(view_skip_try_at(tree, 5, 1, far, far, 3.0, 0), "the other slot untouched")
-  clip_changed()
-  clip_stack[0] = saved[0]
-  clip_stack[1] = saved[1]
-  clip_stack[2] = saved[2]
-  clip_stack[3] = saved[3]
-  t.dispose()
-  debug_assert(view_skip_now.v.is_empty(), "let go with the trees")
-}
-
-test "sparse node tables: RideWalks pages only the holders it went through" {
-  let t = Tester::tree(fn(_) { () })
-  ride_walked.v = RideWalks::new()
-  for at in [0, 255, 256, 40000] {
-    debug_assert(ride_walked_by(sparse_id(at, 1), 4, 3, 1.0, 2.0, 1.0) == 0, "first visit at \{at}")
-  }
-  let w = ride_walked.v
-  debug_assert(w.pages.length() == (40000 >> 8) + 1, "pages up to the highest")
-  debug_assert(sparse_ride_page_live(0) && sparse_ride_page_live(1) && sparse_ride_page_live(156), "touched pages")
-  for pi in 2..<156 {
-    debug_assert(!sparse_ride_page_live(pi), "page \{pi} never made")
-  }
-  let id = sparse_id(40000, 1)
-  debug_assert(ride_walked_by(id, 5, 4, 1.0, 2.0, 1.0) == 1, "same, nothing changed")
-  debug_assert(ride_walked_by(id, 6, 5, 1.0, 2.0, 1.0) == 2, "same again")
-  debug_assert(ride_walked_by(id, 7, 7, 1.0, 2.0, 1.0) == 0, "changed since (now > rev)")
-  debug_assert(ride_walked_by(id, 8, 7, 1.0, 2.0, 1.0) == 1, "same from there")
-  debug_assert(ride_walked_by(id, 9, 8, 1.5, 2.0, 1.0) == 0, "moved in x")
-  debug_assert(ride_walked_by(id, 9, 8, 1.5, 2.5, 1.0) == 0, "moved in y")
-  debug_assert(ride_walked_by(id, 9, 8, 1.5, 2.5, 0.5) == 0, "opacity")
-  debug_assert(ride_walked_by(id, 9, 8, 1.5, 2.5, 0.5) == 1, "steady")
-  debug_assert(ride_walked_by(sparse_id(40000, 2), 9, 8, 1.5, 2.5, 0.5) == 0, "index made again")
-  debug_assert(ride_walked_by(sparse_id(255, 1), 9, 4, 1.0, 2.0, 1.0) == 1, "neighbour page slot kept apart")
-  ride_walked_unsame(255)
-  debug_assert(ride_walked_by(sparse_id(255, 1), 9, 4, 1.0, 2.0, 1.0) == 1, "streak set back, counted from none")
-  ride_walked_unsame(30000)
-  ride_walked_unsame(1 << 20)
-  ride_walked_unsame(-1)
-  debug_assert(!sparse_ride_page_live(117) && w.pages.length() == 157, "setting back makes no page")
-  debug_assert(ride_walked_by(sparse_id(-1, 1), 1, 0, 0.0, 0.0, 1.0) == 0 && w.pages.length() == 157, "negative index")
-  t.dispose()
-  debug_assert(ride_walked.v.is_empty(), "let go as the run ends")
 }

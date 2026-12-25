@@ -231,7 +231,7 @@ pub fn View::beside(self : View, anchor : NodeId, side? : Side, along? : Along, 
     return self
   }
   // (its place its anchor's: a structure's box its own from here, laid over what holds it no more, structure_over.pion)
-  self.mark_structure_own() |> ignore
+  self.mark_structure_own(n) |> ignore
   n.set_beside_piece(piece)
   // (beside another anchor now, or as wide as what it holds: what it was made as wide as before none of its own; said
   // beside one for the first time, none kept of a node let go before at its index)
@@ -1023,7 +1023,7 @@ pub fn Tree::words_again_for_face(self : Tree, face : Int) -> Unit {
       self.words_wait_ahead(at, n)
       self.cut_applied(at)
       if n.interact.motion.shorter.length() > 0 {
-        self.give_way_applied(at)
+        self.least_applied(at)
       }
     }
   }
@@ -1369,12 +1369,10 @@ fn Tree::beside_rtl(self : Tree, at : Int, b : Beside) -> Bool {
   if self.dir_rtl_n == 0 {
     return false
   }
-  signals::untracked(fn() {
-    match self.handle(at).dir_said() {
-      Some(d) => d == Direction::Rtl
-      Option::None => self.alive_id(b.anchor) && View::{ tree: self, at: b.anchor.at, gen: b.anchor.gen }.dir_is_rtl()
-    }
-  })
+  match self.dir_said_at(at) {
+    Some(d) => d == Direction::Rtl
+    Option::None => self.alive_id(b.anchor) && self.dir_rtl_at(b.anchor.at)
+  }
 }
 
 ///|

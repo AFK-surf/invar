@@ -35,6 +35,9 @@ pub struct Tester {
   mut times : Array[Double]
   between : Double
   mut on_way : Bool
+  // how long after the frame before it the last one was drawn, and when (ms): Tester::motion_period
+  mut frame_gap : Double
+  mut frame_was : Double
   mut shown : Bool
   mut motion : MotionJudged
   mut host_frames : Bool
@@ -170,10 +173,8 @@ fn finish_tester_faces(f : FakeHost) -> Unit {
 }
 
 ///|
-/// Restore all six process-global rendering/culling feature switches to their default (`true`)
-/// when a `Tester` run ends (`end_active_tester_run`) or when a new `Tester::tree` takes over
-/// an undisposed previous run (`fake.v is Some(_)`), while preserving explicit pre-`Tester::tree`
-/// overrides for frame-0 testing.
+/// All six feature switches of drawing and culling on again, as a Tester's run ends and as one begins, whatever was left
+/// off before it. What is to be off in a run is said once it has begun: `begun`, for its first frame.
 fn reset_feature_switches() -> Unit {
   list_tree_cull_enabled.v = true
   view_cull_enabled.v = true
@@ -201,6 +202,7 @@ fn tester_lines_over(of : FakeHost) -> Unit {
 fn end_active_tester_run(restore : hostapi::Host) -> Unit {
   // (first, while what it says of is still there)
   if fake.v is Some(f) { tester_lines_over(f) }
+  tester_checks_put(false)
   reset_feature_switches()
   run_let_go()
   shapes_persist_pause()
@@ -225,7 +227,6 @@ fn end_active_tester_run(restore : hostapi::Host) -> Unit {
     Option::None => ()
   }
   looks_every.v = 1
-  looks_every_over()
   fake.v = None
   shot_watch.v = None
   pass_look.v = None
@@ -302,15 +303,10 @@ fn reset_globals(keep_glyph_atlas? : Bool, keep_shape_cache? : Bool, keep_app_fo
   corners_hold.v = true
   corners_known_now.v = []
   presses_hold.v = true
-  placed_presented.v = None
-  kept_presented.v = None
-  text_runs.on = false
+  tester_checks_put(false)
   inst_owners.on = false
-  inst_owners.track = false
   in_frame_looks_hook.v = Option::None
   host_record_forget()
-  inst_owners_clear()
-  text_runs.runs.clear()
   desk_reset()
   tester_size.v = None
   env_kept.v = ""
@@ -1065,9 +1061,8 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     hostapi::save_render_log_hook()
     hostapi::save_backdrop_warp_hooks()
     hostapi::save_native_bridges()
-  } else {
-    reset_feature_switches()
   }
+  reset_feature_switches()
   fake.v = Some(f)
   wall_ahead.set(f.wall)
   // (what the app asks of its host directly, the fake's too: fake_host.pion)
@@ -1142,8 +1137,6 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   words_over_begin(loc.to_string(), words_over_held, list_motion_allowed=list_motion_overlap_allowed)
   rows_steady_begin(loc.to_string(), words_over_held)
   sizes_steady_begin(loc.to_string(), words_over_held)
-  boxes_change_track.v = words_over_held
-  leaves_cut_track.v = true
   gaps_steady_begin(loc.to_string(), words_over_held)
   seen_whole.v = ""
   said_log.on = false
@@ -1156,8 +1149,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   if run is Some(r) {
     env_before_frames(f, r)
   }
-  // (the words drawn kept a line at a time, for Tester::text_runs)
-  text_runs.on = true
+  tester_checks_put(true)
   match text {
     Some(lines) => text_table.v = Some(text_table_of(lines))
     Option::None => ()
@@ -1186,7 +1178,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   tester_rested.clear()
   tester_ways_rested.v = -1.0
   frames_at_one.v = (-1.0, 0)
-  let t = Tester::{ fake: f, w: w, h: h, frames: 0, seed: seed, origin: time, period: frame_period_default, times: [], between: between, on_way: false, shown: false, motion: test_motion_judged(loc.to_string()), host_frames: false, inputs_next: Double::from_bits(0x7ff0000000000000L), each: Option::None, before: before, quiet_frames: 0, before_drive: None, film_drawn: None }
+  let t = Tester::{ fake: f, w: w, h: h, frames: 0, seed: seed, origin: time, period: frame_period_default, times: [], between: between, on_way: false, frame_gap: 0.0, frame_was: time, shown: false, motion: test_motion_judged(loc.to_string()), host_frames: false, inputs_next: Double::from_bits(0x7ff0000000000000L), each: Option::None, before: before, quiet_frames: 0, before_drive: None, film_drawn: None }
   if fanout_limit > 0 {
     t.set_fanout_limit(fanout_limit)
     fanout_hold.v = true
@@ -1338,8 +1330,9 @@ pub fn Tester::finish_all(self : Tester) -> Unit {
 /// A run that judges motion (INVAR_TEST_MOTION, test_motion_judged) judges those too, at a display's rate (60 a second
 /// or more): every frame a host at that rate draws while something moves.
 pub fn Tester::judges_motion(self : Tester) -> Bool {
-  // (a run whose frames are not judged: Tester::frames_unjudged; nor how what moves goes: Tester::motion_unjudged)
-  if looks_unjudged.v || motion_unjudged.v {
+  // (a run held to no check: tester_as_device; whose frames are not judged: Tester::frames_unjudged; nor how what moves
+  // goes: Tester::motion_unjudged)
+  if !tester_checks.v || looks_unjudged.v || motion_unjudged.v {
     return false
   }
   if self.between > 0.0 {
@@ -1362,9 +1355,12 @@ pub fn test_at_a_rate() -> Bool {
 
 ///|
 /// How far apart the frames motion is judged on are (ms): the display's, or a run's that judges motion on its frames
-/// on run_for's way, closer (Tester::judges_motion).
+/// on run_for's way, closer (Tester::judges_motion), where the last frame came as close after the one before. A frame
+/// a test draws itself comes the display's after it in such a run too: held to the run's, each would come too late to
+/// go on from the one before, and nothing would be seen of how it went.
 fn Tester::motion_period(self : Tester) -> Double {
-  if self.motion != MotionJudged::Results && self.between > 0.0 && self.between < self.period {
+  if self.motion != MotionJudged::Results && self.between > 0.0 && self.between < self.period &&
+  self.frame_gap < (self.between + self.period) / 2.0 {
     self.between
   } else {
     self.period
@@ -1849,6 +1845,7 @@ pub fn Tester::set_frame_times(self : Tester, times : Array[Double]) -> Unit {
 /// The waits asked without their own `since` that count from no cause, from the frame's moment as it began, or from
 /// the latest of several (Ctx::held, wait_look): said as MOTION lines, each a place to give its `since` or to make a node.
 fn wait_looked(kind : String, loc : String, causes : Array[(Double, String)]) -> Unit {
+  guard tester_checks.v else { return }
   tester_diag_emit(("MOTION \{kind} \{sizes_steady.file}: \{loc} [\{collections::arr_map(causes, fn(c) { "(\{c.0.to_string()}, \{c.1})" }).join(", ")}]").to_string())
 }
 
@@ -1967,7 +1964,10 @@ fn Tester::frame_nodes(self : Tester, tree : view::Tree) -> Array[view::Drawn] {
 }
 
 ///|
+/// How what moves went to the frame just drawn held, where the Tester's checks are on: words over words, a list's rows,
+/// sizes, gaps, what is held seen whole and the corners.
 fn Tester::hold_frame_motion(self : Tester) -> Unit {
+  guard tester_checks.v else { return }
   words_over_record_list_motion_frame(g())
   words_over_record_layer_fade_frame(g())
   // (how what moves goes from frame to frame, judged on a display's own frames: Tester::judges_motion)
@@ -2041,6 +2041,8 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   // clock comes there: posted_tell, FakeHost::due)
   posted_tell()
   fake_dues_to(self.fake, at)
+  self.frame_gap = at - self.frame_was
+  self.frame_was = at
   self.fake.time = at
   // decodes started last frame are done, the views opened are ready: the host's events for them (unless the test
   // says when: Tester::finish)
@@ -2100,7 +2102,7 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   hostapi::render_wake_leave()
   perf_budget_host_rf_probe.v = saved_rf_probe
   self.unasked_after(unasked, at)
-  // (a bench's measured frame ends here: what follows is the Tester's own checks of it, which a device runs not)
+  // (a bench's measured frame ends here: what follows is not the app's)
   bench_frame_ends()
   // Track consecutive quiet frames so Tester::frame only forces paint_watch_of().touch() on the first two frames
   // after anything changed (resetting immediately whenever something did or remains owed). What only goes on by the
@@ -2117,27 +2119,11 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   } else {
     self.quiet_frames = 0
   }
-  // (how many times it laid the window's tree out, and each event since the frame before: tester_passes.pion)
-  self.hold_passes()
-  self.hold_a11y_whole()
   self.frames = self.frames + 1
   self.fake.drawn = true
   // (what the window's tree did in it, where a test asked: tester_tree_work.pion)
   tree_frame_kept()
-  // (each box's presses said to be another's that one's to take, where the box is: presses.pion)
-  g().check_press_owners()
-  if check is None { self.hold_frame_motion() }
-  self.hold_fanout()
-  self.hold_unseen_press()
-  self.hold_untracked_read()
-  self.hold_unnamed_press()
-  self.hold_scroll_each()
-  self.hold_effect_in_view()
-  self.hold_words_beside()
-  // (where the focus a key moved along comes to rest, once what moved as it did is at rest: tester_focus_off.pion)
-  self.focus_off_at_rest()
-  // (what it drew was placed by the layout it drew by: tester_placed.pion)
-  self.hold_placed()
+  self.hold_frame(motion=check is None)
   match self.each {
     Some(f) => f()
     Option::None => ()
@@ -2152,16 +2138,48 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
   // answered as it is asked: FakeHost::due) told as it ends, between frames, as a device's host answers after the
   // frame that asked: fake_dues_after_frame)
   fake_dues_after_frame(self.fake)
-  // (an answer's marks put back as what told it ended: answering.pion)
+  hold_frame_left(at)
+  // (what the Tester's own checks of it ran, none of the next frame's: tester_passes.pion)
+  passes_counted_now()
+}
+
+///|
+/// The frame just drawn held to the Tester's checks, where they are on. `motion` false where how what moves goes was held
+/// before the script's step that came with the frame (Tester::script_frame).
+fn Tester::hold_frame(self : Tester, motion~ : Bool) -> Unit {
+  guard tester_checks.v else { return }
+  // (how many times it laid the window's tree out, and each event since the frame before: tester_passes.pion)
+  self.hold_passes()
+  self.hold_a11y_whole()
+  // (each box's presses said to be another's that one's to take, where the box is: presses.pion)
+  g().check_press_owners()
+  if motion { self.hold_frame_motion() }
+  self.hold_fanout()
+  self.hold_unseen_press()
+  self.hold_untracked_read()
+  self.hold_unnamed_press()
+  self.hold_scroll_each()
+  self.hold_effect_in_view()
+  self.hold_words_beside()
+  // (where the focus a key moved along comes to rest, once what moved as it did is at rest: tester_focus_off.pion)
+  self.focus_off_at_rest()
+  // (what it drew was placed by the layout it drew by: tester_placed.pion)
+  self.hold_placed()
+}
+
+///|
+/// What the frame at `at` leaves once all that comes with it is done, held where the Tester's checks are on: an answer's
+/// marks put back as what told it ended (answering.pion), and what the window's tree keeps held to what working it out
+/// whole gives, where the frame changed it: the drawing order and the boxes each node lays out as the frame was presented
+/// (kept_at_present), and whether each takes input as the frame's own work is done, here, what the next input meets. The
+/// old frame's modal layer is told the tree as its frame closes, view_frame_end, after it was presented; a scripted run's
+/// step comes after that, as an input between frames (drive_frame), what it changes still due here, told by the frame
+/// after.
+fn hold_frame_left(at : Double) -> Unit {
+  guard tester_checks.v else { return }
   if view::answer_marks_left() {
     halt::saying("an answer's mark (answering, answered) left set after a frame at \{at.to_string()}", loc="tester.pion:1597:5")
   }
-  // (what the window's tree keeps held to what working it out whole gives, where the frame changed it: the drawing
-  // order and the boxes each node lays out as the frame was presented, kept_at_present; whether each takes input as
-  // the frame's own work is done, here, what the next input meets: the old frame's modal layer is told the tree as its
-  // frame closes, view_frame_end, after it was presented; a scripted run's step after that, as an input between frames
-  // (drive_frame), what it changes still due here, told by the frame after. Not where a bench measures its frames, as
-  // kept_at_present)
   match kept_presented.v {
     Some(why) => {
       kept_presented.v = None
@@ -2169,16 +2187,11 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
     }
     Option::None => ()
   }
-  match view_app.v {
-    Some(tree) if !bench_measuring.v =>
-    match tree.kept_inputs_said() {
-      Some(why) => halt::saying("after the frame at \{at.to_string()}: \{why}", loc="tester.pion:1615:22")
-      Option::None => ()
-    }
-    _ => ()
+  guard view_app.v is Some(tree) else { return }
+  match tree.kept_inputs_said() {
+    Some(why) => halt::saying("after the frame at \{at.to_string()}: \{why}", loc="tester.pion:1615:22")
+    Option::None => ()
   }
-  // (what the Tester's own checks of it ran, none of the next frame's: tester_passes.pion)
-  passes_counted_now()
 }
 
 ///|
@@ -2193,10 +2206,9 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
 /// comes after that in the same frame (a scripted run's step, drive_frame: a finger's move scrolling a list, a row put
 /// in) is put in order for the frame after it, which lays it out: looked at as the frame ends, every frame of a drag
 /// ended with the next one's change already committed, the order due, and two in a row stopped the run as never held
-/// (list benchmark scenes: instrbench, paged, list30, list1500). Not where a bench measures its
-/// frames (Tester::bench past its `log measure`): as the bench's other checks of a frame, no work of the app's.
+/// (list benchmark scenes: instrbench, paged, list30, list1500).
 fn kept_at_present() -> Unit {
-  if bench_measuring.v || kept_presented.v is Some(_) {
+  if kept_presented.v is Some(_) {
     return
   }
   match view_app.v {

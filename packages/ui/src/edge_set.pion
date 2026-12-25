@@ -47,6 +47,13 @@ struct EdgeSet {
 }
 
 ///|
+/// Whether a box at (`x`, `y`) as big as (`w`, `h`) is where this one was last drawn: worked out another way (its list
+/// drawn whole as one, or not), it may be a last place of a Double off.
+fn EdgeSet::lies(self : EdgeSet, x : Double, y : Double, w : Double, h : Double) -> Bool {
+  (self.x - x).abs() < 1.0e-6 && (self.y - y).abs() < 1.0e-6 && (self.w - w).abs() < 1.0e-6 && (self.h - h).abs() < 1.0e-6
+}
+
+///|
 /// Edges drawn where they are laid out: every box's that is on whole pixels as it is.
 // invar-process-global: never written, the same for every window
 let edge_set_none : EdgeSet = EdgeSet::{ x: 0.0, y: 0.0, w: 0.0, h: 0.0, dx: 0.0, dy: 0.0, dw: 0.0, dh: 0.0, how: 0, fresh: false, within: None, off: false, moving: false, at: -1.0 }
@@ -182,14 +189,21 @@ fn edges_how(tree : view::Tree, cid : view::NodeId, p : view::PaintNode, shape :
 /// draws nothing itself (not `draws`: it only cuts what it holds), which has none, by its edges, kept wherever they are:
 /// one first seen as something else moves on (a row a list scrolls into its window) is set where it is, as its words are.
 /// One held again (a page put by and taken back, Tree::take_held_again) is as one first seen, wherever it was drawn before.
-fn Ctx::edges_set(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, w : Double, h : Double, how : Int, within : Option[(Double, Double, Double, Double)], draws : Bool, scrolled : Array[view::NodeId], offsets : Array[view::NodeId]) -> EdgeSet {
+fn Ctx::edges_set(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, w : Double, h : Double, how : Int, within : Option[(Double, Double, Double, Double)], draws : Bool, seen : Bool, scrolled : Array[view::NodeId], offsets : Array[view::NodeId]) -> EdgeSet {
+  if !seen {
+    return match edge_sets.get_at(id.at, id.gen) {
+      Some(e) if e.lies(x, y, w, h) && e.how == how => e
+      _ => self.edges_at_rest(x, y, w, h, how, within?=within)
+    }
+  }
   match edge_sets.get_at(id.at, id.gen) {
     Some(e) => {
-      if e.fresh && (e.x != x || e.y != y || e.w != w || e.h != h) {
+      let e = self.edges_come(e)
+      if e.fresh && !e.lies(x, y, w, h) && !self.edges_whole(e, x, y, w, h, how, within) {
         e.fresh = false
         // (on its way since it was first drawn, a page coming in: never set where it rests, so as it is laid out all the
         // way, whichever frame of it it was first drawn in. Not a row its list alone moves, set as the list scrolls)
-        if view_slide_on(e.at, self.clock) && self.edges_on_own_way(tree, id) {
+        if view_slide_on(e.at, self.clock) && !self.edges_scrolled(tree, id, scrolled, offsets) {
           e.dx = 0.0
           e.dy = 0.0
           e.dw = 0.0
@@ -199,7 +213,7 @@ fn Ctx::edges_set(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, 
       }
       // (moved by part of a pixel by its list alone as that scrolls, a row above it measured: set where it is, as all the
       // list scrolls is every frame; held off the pixels till the next it would be drawn again in both)
-      let n = if view_slide_moving.v && !self.edges_unkept() && !(ride_whole(x - e.x, self.scale) && ride_whole(y - e.y, self.scale) && e.w == w && e.h == h) && self.edges_scrolled(tree, id, scrolled, offsets) {
+      let n = if view_slide_moving.v && !self.edges_unkept() && !(moved_whole(x - e.x, y - e.y, self.scale) && e.w == w && e.h == h) && self.edges_scrolled(tree, id, scrolled, offsets) {
         self.edges_at_rest(x, y, w, h, how, within?=within)
       } else {
         self.edges_from(e, x, y, w, h, how, tree.draws_thumb_at(id.at, id.gen), within?=within)
@@ -234,6 +248,30 @@ fn Ctx::edges_set(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, 
 }
 
 ///|
+/// Whether what was set where it lay as `e` says, on its way nowhere, lies at (`x`, `y`) as big as (`w`, `h`) whole
+/// pixels from there, and as it did in what it is `within`: moved in it (a switch's knob to its other end), it is set
+/// anew (snap_box).
+fn Ctx::edges_whole(self : Ctx, e : EdgeSet, x : Double, y : Double, w : Double, h : Double, how : Int, within : Option[(Double, Double, Double, Double)]) -> Bool {
+  let (dx, dy) = (x - e.x, y - e.y)
+  !e.moving && e.how == how && !e.lies(x, y, w, h) && e.lies(e.x, e.y, w, h) && moved_whole(dx, dy, self.scale) && edge_same_within(e.within, within, dx, dy)
+}
+
+///|
+/// `e` as it stood in the last paint: what was on its way in an earlier one, and has stood there long enough since, or
+/// was painted with nothing going on, came to rest there. Where that draws it as it was no frame was owed for it
+/// (Ctx::edges_owe), and none may have come to it to say so.
+fn Ctx::edges_come(self : Ctx, e : EdgeSet) -> EdgeSet {
+  if e.moving && (edges_still_at.v > e.at || !view_slide_on(e.at, edges_drawn_at.v)) && self.edges_as_rest(e) {
+    if self.edges_unkept() {
+      return EdgeSet::{ ..e, moving: false, fresh: false }
+    }
+    e.moving = false
+    e.fresh = false
+  }
+  e
+}
+
+///|
 /// Whether node `id` is in a list `scrolled` since the last paint, or moved what it holds by its offset alone (one of
 /// `offsets`, or going on by the clock), that is where it was itself; or in what scrolls of its own in such a list (a table
 /// wider than its row), which goes with it.
@@ -262,16 +300,6 @@ fn Ctx::edges_moved(self : Ctx, id : view::NodeId) -> Bool {
 }
 
 ///|
-/// Whether node `id`, moved since it was last drawn, is on a way of its own or of what holds it: in nothing that scrolls,
-/// or in what is itself moved in this paint.
-fn Ctx::edges_on_own_way(self : Ctx, tree : view::Tree, id : view::NodeId) -> Bool {
-  match tree.scroller_over(id) {
-    Some(s) => self.edges_moved(s)
-    None => true
-  }
-}
-
-///|
 /// Whether this paint keeps nothing of what it sets: a picture's, or one drawn to check or to ask ahead.
 fn Ctx::edges_unkept(self : Ctx) -> Bool {
   looks_ref_pass.v || dry_run_glyphs.v || shooting.v
@@ -281,7 +309,17 @@ fn Ctx::edges_unkept(self : Ctx) -> Bool {
 /// What was last drawn as `e` says, laid out now at (`x`, `y`) as big as (`w`, `h`): `e`, on its way or where it was, or
 /// set anew where it rests (`by_pixels`: set on the pixels every frame, never on its way).
 fn Ctx::edges_from(self : Ctx, e : EdgeSet, x : Double, y : Double, w : Double, h : Double, how : Int, by_pixels : Bool, within? : (Double, Double, Double, Double)) -> EdgeSet {
-  if e.x == x && e.y == y && e.w == w && e.h == h && e.how == how {
+  // (set on the pixels, and moved by whole ones: on them still, drawn as it was, as its words are (view_glyph_phase_ok)
+  // and as what holds it is where that is copied there (Ctx::ride_copy))
+  if self.edges_whole(e, x, y, w, h, how, within) {
+    if !self.edges_unkept() {
+      e.x = x
+      e.y = y
+      e.within = within
+    }
+    return e
+  }
+  if e.lies(x, y, w, h) && e.how == how && edge_same_within(e.within, within, 0.0, 0.0) {
     if !e.moving {
       return e
     }
@@ -298,7 +336,7 @@ fn Ctx::edges_from(self : Ctx, e : EdgeSet, x : Double, y : Double, w : Double, 
   } else if view_slide_moving.v && !by_pixels && !rec_whole.v && !self.edges_unkept() {
     // (moved by part of a pixel before, as a row above it in its list is measured, and now by whole ones as big as it was,
     // as the list scrolls: between them as it was, set there, or every frame of the scroll would owe one)
-    if e.moving && e.w == w && e.h == h && e.how == how && ride_whole(x - e.x, self.scale) && ride_whole(y - e.y, self.scale) {
+    if e.moving && e.w == w && e.h == h && e.how == how && moved_whole(x - e.x, y - e.y, self.scale) && edge_same_within(e.within, within, x - e.x, y - e.y) {
       return self.edges_at_rest(x, y, w, h, how, within?=within)
     }
     e.x = x
@@ -316,6 +354,16 @@ fn Ctx::edges_from(self : Ctx, e : EdgeSet, x : Double, y : Double, w : Double, 
 }
 
 ///|
+/// Whether a box set in `was` is set in the same now, moved with it by (`dx`, `dy`): in `now`.
+fn edge_same_within(was : Option[(Double, Double, Double, Double)], now : Option[(Double, Double, Double, Double)], dx : Double, dy : Double) -> Bool {
+  match (was, now) {
+    (None, None) => true
+    (Some((ax, ay, bx, by)), Some((cx, cy, ex, ey))) => (cx - ax - dx).abs() < 1.0e-6 && (cy - ay - dy).abs() < 1.0e-6 && (ex - bx - dx).abs() < 1.0e-6 && (ey - by - dy).abs() < 1.0e-6
+    _ => false
+  }
+}
+
+///|
 /// The lines node `id`, drawn from (`x`, `y`) as laid out, draws between what it holds (view's Tree::lines_between_at), as
 /// each is drawn now: laid out whole pixels thick from the end of the one before it, set as any box's edges are, so it
 /// still meets both, as Ctx::edges_now has them where they are drawn `s` times as big. Each kept by what it is drawn
@@ -328,7 +376,7 @@ fn Ctx::lines_set(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, 
     let k = before[i]
     let (lx, ly) = (x + r.x, y + r.y)
     let n = match line_sets.get_at(k.at, k.gen) {
-      Some(e) => self.edges_from(e, lx, ly, r.w, r.h, 0, false)
+      Some(e) => self.edges_from(self.edges_come(e), lx, ly, r.w, r.h, 0, false)
       // (kept wherever it falls, on whole pixels too: none kept, it was not drawn before)
       Option::None => self.edges_at_rest(lx, ly, r.w, r.h, 0)
     }
@@ -400,10 +448,21 @@ fn snap_aside(set : (Double, Double), of : (Double, Double), len : Double, first
 /// The box a ground drawn in a box of its own (View::ground_drawn) at (`x`, `y`) in the window, its node laid out at (`ux`, `uy`), lies in: what
 /// holds its node, where that is drawn a box and nothing between moves or grows it. None where it does not lie in it.
 fn Ctx::edges_in(self : Ctx, tree : view::Tree, id : view::NodeId, ux : Double, uy : Double, x : Double, y : Double) -> Option[(Double, Double, Double, Double)] {
-  guard tree.box_over(id) is Some(by) && !tree.ground_drawn_of(by).reshaped() && tree.drawn_bounds(by) is Some((bx, by0, bw, bh)) else { return None }
+  guard tree.view_of(id) is Some(v) && v.box_holder() is Some(over) else { return None }
+  let by = over.id()
+  last_paint_set_by(tree, by)
+  guard edge_box_big(tree, by).0 >= 0.0 && tree.drawn_bounds(by) is Some((bx, by0, bw, bh)) else { return None }
   let x0 = ux + bx - x
   let y0 = uy + by0 - y
   Some((x0, y0, x0 + bw, y0 + bh))
+}
+
+///|
+/// How big node `by` is drawn, for what it holds to be set in (Ctx::edges_in); (-1, -1) where it is drawn no box, or its
+/// ground in one of its own.
+fn edge_box_big(tree : view::Tree, by : view::NodeId) -> (Double, Double) {
+  guard tree.draws_box(by) && !tree.ground_drawn_of(by).reshaped() && tree.drawn_bounds(by) is Some((_, _, w, h)) else { return (-1.0, -1.0) }
+  (w, h)
 }
 
 ///|
@@ -453,10 +512,16 @@ fn Ctx::edges_at_rest(self : Ctx, x : Double, y : Double, w : Double, h : Double
 /// A box on its way drawn with its edges where they were last set: a frame owed for it to be set where it rests, should
 /// it have come to rest here (view_slide_owe, its words').
 fn Ctx::edges_owe(self : Ctx, e : EdgeSet) -> Unit {
-  let r = self.edges_at_rest(e.x, e.y, e.w, e.h, e.how, within?=e.within)
-  if (r.dx - e.dx).abs() > 1.0e-6 || (r.dy - e.dy).abs() > 1.0e-6 || (r.dw - e.dw).abs() > 1.0e-6 || (r.dh - e.dh).abs() > 1.0e-6 {
+  if !self.edges_as_rest(e) {
     view_slide_owe_frame(waits=false, at=e.at)
   }
+}
+
+///|
+/// Whether a box at rest where `e` lies has its edges as they are.
+fn Ctx::edges_as_rest(self : Ctx, e : EdgeSet) -> Bool {
+  let r = self.edges_at_rest(e.x, e.y, e.w, e.h, e.how, within?=e.within)
+  (r.dx - e.dx).abs() <= 1.0e-6 && (r.dy - e.dy).abs() <= 1.0e-6 && (r.dw - e.dw).abs() <= 1.0e-6 && (r.dh - e.dh).abs() <= 1.0e-6
 }
 
 ///|

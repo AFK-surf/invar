@@ -20,7 +20,7 @@ let c96_marks : Array[Int64] = [
   input_focus_tab, input_tab_by_stop, input_size_seen, input_bounds_input, input_bar_across, input_points,
   input_points_said, input_takes_unseen, input_inputs_own, input_shows_across, input_yields, input_claims_scroll,
   input_list_rows, input_drags_whole, input_drag_captures, input_along_row, input_alone, input_said_hidden,
-  input_behind, input_transitions_only, input_bone_whole, input_cut, input_list_key_way, input_modal,
+  input_behind, input_bone_whole, input_cut, input_list_key_way, input_modal,
   input_back_goes_on, input_leaves_typing, input_over_all, input_over_scrim, input_scrim, input_holder,
 ]
 
@@ -64,7 +64,7 @@ test "node input compact 96: the owned bit, the pointer's shape and every mark a
     c96_check((all & m) == 0L, "each mark its own bit")
     all = all | m
   }
-  c96_check(c96_marks.length() == 42 && all == (1L << 42) - 1L, "the marks are bits 0..41")
+  c96_check(c96_marks.length() == 41 && all == (1L << 41) - 1L, "the marks are bits 0..40")
   c96_check(input_cursor_mask == 15L << 42 && (input_cursor_mask & (input_owned | input_extra_own)) == 0L, "the shape in bits 42..45")
   c96_check(input_owned == 1L << 63 && input_extra_own == 1L << 62, "owned: the sign bit; its extra part owned: bit 62")
   c96_check(input_has_on_press == 1L << 46, "a press of its own: bit 46")

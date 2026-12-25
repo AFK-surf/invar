@@ -73,6 +73,28 @@ fn Tree::drawn_clear_set(self : Tree, n : Node, v : Option[NodeId]) -> Unit {
 }
 
 ///|
+/// Node `n`, at `at`, drawn clear of `v` from now on (Tree::drawn_clear_set): it and all it holds, which reads it from
+/// `n` (Tree::drawn_clear_of), drawn otherwise in their places (Tree::drawn_rev).
+fn Tree::drawn_clear_said(self : Tree, at : Int, n : Node, v : Option[NodeId]) -> Unit {
+  self.drawn_clear_set(n, v)
+  self.touched(at, words=false, said=false)
+  let r = self.drawn_revs
+  let left : Array[Int] = [at]
+  while left.pop() is Some(i) {
+    let k0 = self.kid0(i)
+    if k0 >= 0 {
+      self.nodes[k0].set_drawn_rev(r)
+      left.push(k0)
+    } else {
+      for k in self.nodes[i].kids_arr() {
+        self.nodes[k].set_drawn_rev(r)
+        left.push(k)
+      }
+    }
+  }
+}
+
+///|
 /// One more (`d` 1) or one less (-1) live node drawn clear of `by`, where it is of one.
 fn drawn_clear_count(aux : PerfAux, by : Option[NodeId], d : Int) -> Unit {
   guard by is Some(b) else { return }
@@ -399,8 +421,7 @@ fn Tree::each_drawn_found_nodes_raw(
 ///|
 /// Whether anything of the tree is on a flight's way or hides a staying shared end now (the walk then draws each node on
 /// it where its flight has it or hides the staying end: `Tree::each_drawn_in_order`'s `flying` and
-/// `has_hidden_stays`). What passes over whole what lies past its clip as it paints (ui's viewport skip) passes over
-/// nothing while this holds, as a flight begun changes no count of changes (`Tree::drawn_rev`) of what holds it.
+/// `has_hidden_stays`).
 pub fn Tree::flies_now(self : Tree) -> Bool {
   self.flights.length() > 0 || self.shared_stays_hidden_ids > 0
 }

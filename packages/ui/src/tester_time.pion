@@ -171,6 +171,7 @@ pub fn Tester::rest_of(self : Tester, name : String) -> Double {
 ///|
 /// What is said to move after the frame just drawn, each end as it says it, kept (tester_rested).
 fn tester_rests_seen() -> Unit {
+  guard tester_checks.v else { return }
   let c = g()
   let now : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   for e in c.movers {
