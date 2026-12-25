@@ -2043,10 +2043,6 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
       self.wake_in(long_press_ms - held)
     }
   }
-  if st.blink_again {
-    st.blink_again = false
-    st.blink0 = self.clock
-  }
   st.color = color
   st.ph_color = placeholder_color
   // (how far its placeholder shows by its paint: said again after it each build that has one, Ctx::placeholder_by)
@@ -2763,6 +2759,50 @@ fn field_single_line_dy(fb : FieldBox, tl : TextLayout, style : Int) -> Double {
 }
 
 ///|
+/// What a field held as it was last painted, and what its caret blinked from then.
+struct FieldPainted {
+  text : String
+  spans : Array[AtomicSpan]
+  marked : String
+  marked_caret : Int
+  anchor : Int
+  caret : Int
+  blink0 : Double
+}
+
+///|
+/// Its caret's blinking as it is painted at `now`: begun again where its words, its spans, its selection or what is
+/// composed in it changed since it was last painted, whoever changed them and by whatever way in, so that a caret
+/// moved is never first seen in a hidden half. From the moment of the input that changed them where one did (a key, a
+/// press: `blink0` set later than it was), else from `now` (the app). Held as they were (the same words set again, the
+/// same place picked): blinking on, as a browser's (Chromium's FrameSelection::SetSelection stops at a selection that
+/// is the one there, its caret's timer left alone; an input's value set to what it is moves nothing).
+fn EditorState::blink_from_changes(self : EditorState, now : Double) -> Unit {
+  let was = self.painted
+  let same = self.caret == was.caret &&
+  self.anchor == was.anchor &&
+  self.marked_caret == was.marked_caret &&
+  self.text == was.text &&
+  self.marked == was.marked &&
+  spans_eq(self.spans, was.spans)
+  if same && self.blink0 == was.blink0 {
+    return
+  }
+  if !same && self.blink0 <= was.blink0 {
+    self.blink0 = now
+  }
+  self.painted = FieldPainted::{
+    text: self.text,
+    spans: self.spans.copy(),
+    marked: self.marked,
+    marked_caret: self.marked_caret,
+    anchor: self.anchor,
+    caret: self.caret,
+    blink0: self.blink0,
+  }
+}
+
+///|
 /// The field placed as `fb` drawn (its words, what is picked, what is composed, its caret and handles; its scroll bar
 /// where it has one, resolved in its own clip without allocating a closure), at `alpha`: wherever it is held, as it is
 /// placed.
@@ -2797,6 +2837,7 @@ fn Ctx::paint_field(
     Some(t) => t
     Option::None => return
   }
+  st.blink_from_changes(self.clock)
   // (its rect within the clip it is in, as a box's (push_round_clip): its own alone let its words show past what cuts
   // it, a growing composer's new line under its foot over its send, 2026-10-30)
   let k = clip_top()
@@ -3585,7 +3626,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     mono: false,
     look: Option::None,
     looked: Option::None,
-    blink_again: false,
+    painted: FieldPainted::{ text: "", spans: [], marked: "", marked_caret: 0, anchor: -1, caret: -1, blink0: now },
     undos: [],
     redos: [],
     typed: Option::None,
@@ -3699,9 +3740,8 @@ pub struct Field {
 pub fn Field::new(text? : String) -> Field {
   let text = match text { Some(v) => v, None => "" }
 
+  // (its caret blinks from when it is first painted, not from the app's start: EditorState::blink_from_changes)
   let st = EditorState::fresh(text, 0.0)
-  // (its caret blinks from when its editor is first built, not from the app's start)
-  st.blink_again = true
   // (its words told as they change, whatever changes them: EditorState::put_words)
   st.said_words = Some(signals::signal(text))
   Field::{ st: st, }
@@ -3885,9 +3925,8 @@ fn Field::set_inner(self : Field, text : String, caret : Option[Int], spans : Op
     st.scroll = 0.0
     st.scroll_x = 0.0
   }
-  // the caret shown at once where it is put; and a frame to draw it, written from wherever it was (an answer between
+  // a frame to draw it (its caret shown at once where it is put), written from wherever it was (an answer between
   // frames, a fiber, a timer), as the input's own changes have
-  st.blink_again = true
   st.bump_app_edit()
   // (told as the whole of it is so: its words, its caret, nothing composed)
   st.words_told()
@@ -3978,7 +4017,6 @@ pub fn Field::replace_with_spans(
   st.caret = snapped_caret
   st.pref_x = -1.0
   st.upstream = -1
-  st.blink_again = true
   st.bump_app_edit()
   if record_undo {
     st.edited(old_text, old_a, old_b, old_spans, false, 0.0)
@@ -4149,7 +4187,6 @@ pub fn Field::pick(self : Field, from : Int, to : Int) -> Unit {
   st.caret = sn_b
   st.pref_x = -1.0
   st.upstream = -1
-  st.blink_again = true
   st.bump_app_edit()
   if had_marked {
     st.edited(old_text, old_a, old_b, old_spans, true, 0.0, composing=true)
@@ -4177,9 +4214,7 @@ fn Field::commit_composing_inner(self : Field, flush : Bool) -> String {
     // (the input method still composing it: told it is let go, or it goes on composing into words gone and puts its
     // result in after them, a dictation's sentence back in the field it was sent from)
     st.let_go = true
-    // (when: its blinking starts again as it is next built)
     st.text_input(2, "", 0, 0, 0.0)
-    st.blink_again = true
     st.written.set(st.written.untracked() + 1)
     field_written()
     tree_field_redraw_st(st)

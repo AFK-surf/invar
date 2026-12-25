@@ -1,0 +1,184 @@
+// What an app does to a focused field between its frames (its words, its caret, its spans, what is composed) shows the
+// caret at once, its blinks begun again, as a key or a press does; what changes nothing leaves the blink as it was and
+// asks for no frame. A document's surface the same, whose caret and words are the app's own.
+
+import "view"
+
+///|
+fn caret_lit_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("caret_lit_as_app_moves_it_test: " + msg, loc="caret_lit_as_app_moves_it_test.pion")
+  }
+}
+
+///|
+/// Frames as a host draws them till the caret is in a hidden half of its blink.
+fn caret_lit_hide(t : Tester, what : String) -> Unit {
+  for _ in 0..<200 {
+    if t.frame_as_host() && caret_blink_drawn() == 0.0 {
+      return
+    }
+  }
+  caret_lit_check(false, what + ": no hidden half reached")
+}
+
+///|
+/// `act` in a hidden half: the caret shown in the next frame and for a whole half of its blink from it, then hidden.
+fn caret_lit_after(t : Tester, what : String, act : () -> Unit) -> Unit {
+  caret_lit_hide(t, what)
+  act()
+  t.frame_as_host() |> ignore
+  let from = t.time()
+  caret_lit_check(caret_blink_drawn() == 1.0, "\{what}: the caret at \{caret_blink_drawn()} in the first frame after it")
+  while t.time() < from + caret_blink() - 40.0 {
+    t.frame_as_host() |> ignore
+    caret_lit_check(caret_blink_drawn() == 1.0, "\{what}: the caret at \{caret_blink_drawn()} \{t.time() - from} ms after it")
+  }
+  caret_lit_hide(t, what + ", after it")
+  caret_lit_check(t.time() - from < caret_blink() + 60.0, "\{what}: hidden only \{t.time() - from} ms after it")
+}
+
+///|
+/// `act` in a hidden half, changing nothing: no frame of its own, the caret still hidden, its next turn when it was due.
+fn caret_lit_not_after(t : Tester, what : String, act : () -> Unit) -> Unit {
+  caret_lit_hide(t, what)
+  let hidden = t.time()
+  act()
+  let mut shown = -1.0
+  for _ in 0..<100 {
+    if shown < 0.0 && t.frame_as_host() {
+      caret_lit_check(t.painted_why() == "" && t.built_why() == "", "\{what}: a frame painted for it (\{t.painted_why()})")
+      if caret_blink_drawn() == 1.0 {
+        shown = t.time() - hidden
+      }
+    }
+  }
+  caret_lit_check((shown - caret_blink()).abs() < 40.0, "\{what}: its next turn \{shown} ms after the last")
+}
+
+///|
+fn caret_lit_tester(f : Field) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(Some(260.0)) |> ignore
+        field(b, f, max_lines=1, font_size=15.0, line=22.0, label="Composer") |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=200.0,
+  )
+  t.draw()
+  f.focus()
+  t.type_text("hello @")
+  t.frame(ms=16.0)
+  t
+}
+
+///|
+test "caret lit: whatever an app changes in a focused field shows its caret at once" {
+  let f = Field::new()
+  let t = caret_lit_tester(f)
+  caret_lit_after(t, "set, other words", fn() { f.set("hello Lin ", caret=10) })
+  caret_lit_after(t, "set, the same words, the caret elsewhere", fn() { f.set("hello Lin ", caret=3) })
+  caret_lit_after(t, "set, other words, the caret where it was", fn() { f.set("hello Ana ", caret=3) })
+  caret_lit_after(t, "set twice the same", fn() {
+    f.set("hello Bo ", caret=9)
+    f.set("hello Bo ", caret=9)
+  })
+  caret_lit_after(t, "pick", fn() { f.pick(2, 2) })
+  caret_lit_after(t, "pick_at", fn() {
+    let st = f.st
+    f.pick_at(st.room_x + st.room_w - 2.0, st.room_y + st.room_h / 2.0)
+  })
+  caret_lit_after(t, "insert", fn() { f.insert("!") })
+  caret_lit_after(t, "replace_with_spans", fn() {
+    f.replace_with_spans(0, 5, "@Lin", spans=[AtomicSpan::{ start: 0, end: 4, id: 1 }])
+  })
+  caret_lit_after(t, "set_spans", fn() { f.set_spans([AtomicSpan::{ start: 0, end: 4, id: 2 }]) })
+  caret_lit_after(t, "handle_key", fn() { f.handle_key(key_left, 0) |> ignore })
+  caret_lit_after(t, "compose", fn() { f.compose("ni") })
+  caret_lit_after(t, "commit_composing", fn() { f.commit_composing() |> ignore })
+  caret_lit_after(t, "put", fn() { f.put("recalled", 4) })
+  let kept = f.kept()
+  caret_lit_after(t, "take", fn() { f.take() |> ignore })
+  caret_lit_after(t, "follow", fn() { f.follow("given", generation=7) })
+  caret_lit_after(t, "put_kept", fn() { f.put_kept(kept) })
+  // (what was picked put back over the same words and caret: drawn, and folded again, the caret shown)
+  f.pick(0, 3)
+  let picked = f.kept()
+  f.pick(3, 3)
+  caret_lit_hide(t, "before put_kept")
+  f.put_kept(picked)
+  t.frame(ms=16.0)
+  caret_lit_check(caret_blink_drawn() < 0.0, "what was picked put back: no caret drawn")
+  f.pick(3, 3)
+  t.frame(ms=16.0)
+  caret_lit_check(caret_blink_drawn() == 1.0, "a pick folded back: the caret shown")
+  // (at rest, its blinks over: shown, and begun again by a change)
+  t.run_for(caret_blinks_for_ms + 2000.0)
+  caret_lit_check(t.wanted_after() > 1.0e12, "nothing waited for at rest")
+  f.pick(1, 1)
+  t.frame(ms=16.0)
+  caret_lit_hide(t, "blinking again")
+  t.dispose()
+}
+
+///|
+test "caret lit: what changes nothing in a focused field leaves its caret's blink as it was" {
+  let f = Field::new()
+  let t = caret_lit_tester(f)
+  f.replace_with_spans(6, 7, "@Lin", spans=[AtomicSpan::{ start: 0, end: 4, id: 1 }])
+  t.frame(ms=16.0)
+  let (text, at) = (f.text(), f.st.caret)
+  caret_lit_not_after(t, "set", fn() { f.set(text, caret=at) })
+  caret_lit_not_after(t, "pick", fn() { f.pick(at, at) })
+  caret_lit_not_after(t, "insert", fn() { f.insert("") })
+  caret_lit_not_after(t, "set_spans", fn() { f.set_spans(f.spans()) })
+  caret_lit_not_after(t, "handle_key", fn() { f.handle_key(key_right, 0) |> ignore })
+  caret_lit_not_after(t, "compose", fn() { f.compose("") })
+  t.dispose()
+}
+
+///|
+test "caret lit: an old view's editor the same" {
+  let f = Field::new(text="hello @")
+  let t = Tester::new(fn(c : Ctx) { c.editor("e", w=Size::Px(200.0), field=f) |> ignore }, w=300.0, h=200.0, time=0.0)
+  t.draw()
+  f.focus()
+  t.frame(ms=16.0)
+  caret_lit_after(t, "set", fn() { f.set("hello Lin ", caret=10) })
+  caret_lit_after(t, "pick", fn() { f.pick(2, 2) })
+  caret_lit_after(t, "insert", fn() { f.insert("!") })
+  t.dispose()
+}
+
+///|
+test "caret lit: what an app changes in a document shows its caret at once" {
+  let h = TestDocHarness::new([("b0", "Alpha beta"), ("b1", "Gamma")])
+  let ds = DocSurface::new(h.make_model())
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        for k in ["b0", "b1"] {
+          doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, k, fn() { h.text_of(k) }) |> ignore })
+        }
+      })
+    },
+    w=360.0,
+    h=200.0,
+  )
+  t.draw()
+  ds.focus()
+  t.frame(ms=16.0)
+  let at = fn(k : String, n : Int) { DocSelection::caret(k, n) }
+  h.sel.set(Some(at("b0", 2)))
+  t.frame(ms=16.0)
+  caret_lit_after(t, "the caret put elsewhere in its block", fn() { h.sel.set(Some(at("b0", 5))) })
+  caret_lit_after(t, "in another block", fn() { h.sel.set(Some(at("b1", 1))) })
+  caret_lit_after(t, "back where it was", fn() { h.sel.set(Some(at("b0", 5))) })
+  caret_lit_after(t, "told of a change", fn() { ds.model_changed() })
+  caret_lit_not_after(t, "the same caret again", fn() { h.sel.set(Some(at("b0", 5))) })
+  t.dispose()
+}
