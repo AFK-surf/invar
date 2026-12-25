@@ -103,6 +103,8 @@ pub struct FakeHost {
   priv auto_finish : Bool
   // whether it opens camera views (kind 6): none, as a host without one, until the test says (Tester::cameras_here)
   priv mut cameras_here : Bool
+  // whether it opens system glass pieces (kind 8): none, until the test says (Tester::glass_here)
+  priv mut glass_here : Bool
   priv finished : Array[(Int, Int)]
   priv site : Array[String]
   priv mut cursor : Int

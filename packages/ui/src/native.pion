@@ -129,6 +129,10 @@ pub struct NativeView {
   priv front : signals::Signal[Bool]
   // (whether a frame of its brightness is asked for and not taken yet: request_luma)
   priv mut luma_asked : Bool
+  // a system glass piece's (kind 8): last opacity, dark override and tint told to its host
+  priv mut told_glass_alpha : Double
+  priv mut told_glass_dark : Option[Bool]
+  priv mut told_glass_tint : Int64
 }
 
 ///|
@@ -325,6 +329,9 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     zones: [],
     front: signals::signal(kind == hostapi::view_kind_camera && arg == hostapi::view_camera_arg(true)),
     luma_asked: false,
+    told_glass_alpha: 1.0,
+    told_glass_dark: Option::None,
+    told_glass_tint: 0L,
     id: if refused != "" { 0 } else { match page_settings.unwrap_or(None) { Some(set) => h_view_open(hostapi::view_kind_page_set, set + "\n" + arg), None => h_view_open(kind, arg) } },
     kind: kind,
     said: said,
@@ -384,8 +391,10 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     v.loading = false
   } else {
     open_views.push(v)
-    // (how it stands as it opens; from now on, as its host says it changes)
-    v.stood()
+    // (how it stands as it opens; from now on, as its host says it changes; a glass piece has no state)
+    if kind != hostapi::view_kind_glass {
+      v.stood()
+    }
     // a site's host told how long a request waits for its head and how much of an answer may wait to be read
     if kind == 3 {
       h_view_tell(v.id, 3, codec::Json::object(({ let pairs_1 = [("head_wait_ms", codec::Json::number(site_head_wait_ms)), ("backlog", codec::Json::number(site_backlog_max.to_double()))]; collections::ordered_map_from_array(pairs_1) })).stringify())
@@ -411,6 +420,76 @@ pub fn NativeView::video(type_ : String, read : (Double, Int, (Bytes, Double, Bo
     h_view_tell(v.id, 6, direct)
   }
   v
+}
+
+///|
+/// Visual style of a native system glass piece (`NativeView::system_glass`).
+#derive(Eq)
+pub enum GlassStyle {
+  Regular
+  Clear
+}
+
+///|
+/// Whether this host can open system glass pieces (macOS 26+ `NSGlassEffectView`). False on other hosts, during
+/// offscreen shots (`shooting`), and in `Tester` unless opted in via `Tester::glass_here(true)`.
+pub fn system_glass_here() -> Bool {
+  !shooting.v && hostapi::system_glass_supported()
+}
+
+///|
+/// A native system glass piece laid under the canvas and over the window's system backdrop (`hostapi::view_kind_glass`);
+/// mount it in the tree with `ui::native(parent, piece, corners=…)`.
+/// `dark`: `None` follows system appearance, `Some(true)` forces dark, `Some(false)` forces light.
+/// `tint`: packed `0xRRGGBBAA` colour; `0` applies no tint.
+pub fn NativeView::system_glass(style~ : GlassStyle = GlassStyle::Regular, dark? : Bool, tint? : Int64) -> NativeView {
+  let arg = match style {
+    GlassStyle::Regular => hostapi::view_glass_arg(false)
+    GlassStyle::Clear => hostapi::view_glass_arg(true)
+  }
+  let v = if shooting.v {
+    NativeView::make(hostapi::view_kind_glass, arg, Option::None, refused="shot")
+  } else {
+    NativeView::make(hostapi::view_kind_glass, arg, Option::None)
+  }
+  if v.id != 0 {
+    if dark is Some(_) {
+      v.glass_dark(dark)
+    }
+    match tint {
+      Some(t) if t != 0L => v.glass_tint(t)
+      _ => ()
+    }
+  }
+  v
+}
+
+///|
+/// Set a system glass piece's appearance override: `None` follows system, `Some(false)` light, `Some(true)` dark.
+/// No-op on non-glass views, closed views, or when unchanged.
+pub fn NativeView::glass_dark(self : NativeView, dark : Option[Bool]) -> Unit {
+  if self.kind != hostapi::view_kind_glass || self.id == 0 || self.closed || self.told_glass_dark == dark {
+    return
+  }
+  self.told_glass_dark = dark
+  let code = match dark {
+    Option::None => 0.0
+    Some(false) => 1.0
+    Some(true) => 2.0
+  }
+  h_view_control(self.id, hostapi::view_op_glass_appearance, code)
+}
+
+///|
+/// Set a system glass piece's tint colour (packed `0xRRGGBBAA`; `0` clears tint).
+/// No-op on non-glass views, closed views, or when unchanged.
+pub fn NativeView::glass_tint(self : NativeView, tint : Int64) -> Unit {
+  let t = if tint > 0L { tint & 0xFFFFFFFFL } else { 0L }
+  if self.kind != hostapi::view_kind_glass || self.id == 0 || self.closed || self.told_glass_tint == t {
+    return
+  }
+  self.told_glass_tint = t
+  h_view_control(self.id, hostapi::view_op_glass_tint, t.to_double())
 }
 
 ///|
@@ -1955,7 +2034,7 @@ pub fn NativeView::tell_frame(self : NativeView, message : String) -> Unit {
 ///|
 /// Who takes a finger on this page's view from now on (`Touch`; `All` at first).
 pub fn NativeView::touch(self : NativeView, mode : Touch) -> Unit {
-  if self.id != 0 && !self.closed && mode != self.touch {
+  if self.kind != hostapi::view_kind_glass && self.id != 0 && !self.closed && mode != self.touch {
     self.touch = mode
     h_view_tell(self.id, 2, "\{touch_name(mode)} \{(touch_slop() * window_zoom_drawn.v).to_string()}")
   }
@@ -2901,21 +2980,40 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
     // (shown where this frame draws its hole, wherever that was painted: a row kept and drawn again copies it, its
     // paint not run; a paint of the frame alone, its build the last one's, that did not come to it (scrolled out of
     // its clip, its node put by) has none: not where an earlier paint of the same build had it)
-    let shown = self.hole_seen(holes.get(v.id))
+    let hole_at = holes.get(v.id)
+    let shown = self.hole_seen(hole_at)
     let z = window_zoom_drawn.v
-    if z != v.told_zoom && v.touch != Touch::All {
+    if v.kind != hostapi::view_kind_glass && z != v.told_zoom && v.touch != Touch::All {
       h_view_tell(v.id, 2, "\{touch_name(v.touch)} \{(touch_slop() * z).to_string()}")
     }
     if (v.kind == 2 || v.kind == 3 || v.kind == 5) && v.told_page_scale != v.scale * z {
       v.told_page_scale = v.scale * z
       h_view_control(v.id, 8, v.told_page_scale)
     }
-    // (told while its hole is cut by nothing too: a frame of looks alone, which tells none, may show it again)
-    if holes.contains(v.id) {
+    // (told while its hole is cut by nothing too: a frame of looks alone, which tells none, may show it again;
+    // a glass piece takes no input, so its host needs no covers)
+    if v.kind != hostapi::view_kind_glass && holes.contains(v.id) {
       v.tell_covers(self)
     }
     v.tell_place(self, shown, z)
-    v.take_reads()
+    v.tell_glass_alpha(self, hole_at, shown)
+    if v.kind != hostapi::view_kind_glass {
+      v.take_reads()
+    }
+  }
+}
+
+///|
+/// Forward the painted hole's final opacity to a system glass piece when it moved past 0.002 (or snapped back to 1.0).
+fn NativeView::tell_glass_alpha(self : NativeView, c : Ctx, at : Option[Int], shown : Bool) -> Unit {
+  if self.kind != hostapi::view_kind_glass || !shown {
+    return
+  }
+  guard at is Some(b) else { return }
+  let a = dmax(0.0, dmin(1.0, c.inst[b + 11].to_double()))
+  if (a - self.told_glass_alpha).abs() > 0.002 || (a == 1.0 && self.told_glass_alpha != 1.0) {
+    self.told_glass_alpha = a
+    h_view_control(self.id, hostapi::view_op_glass_alpha, a)
   }
 }
 
@@ -2953,7 +3051,10 @@ fn Ctx::sync_views_looked(self : Ctx) -> Unit {
   self.follow_holes(holes)
   for v in open_views.copy() {
     if !v.closed && v.wid == window_now.now && holes.contains(v.id) {
-      v.tell_place(self, self.hole_seen(holes.get(v.id)), window_zoom_drawn.v)
+      let hole_at = holes.get(v.id)
+      let shown = self.hole_seen(hole_at)
+      v.tell_place(self, shown, window_zoom_drawn.v)
+      v.tell_glass_alpha(self, hole_at, shown)
     }
   }
 }
