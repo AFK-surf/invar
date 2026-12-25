@@ -51,6 +51,7 @@ fn wfb_hint_style(v : view::View, mono : Bool) -> Int {
     wrap: false,
     trim: false,
     mono,
+    tabular: false,
     centered: false,
     rtl: false,
     halo: (0.0, 0L),

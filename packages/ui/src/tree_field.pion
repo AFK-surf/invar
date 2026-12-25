@@ -30,6 +30,7 @@ struct FieldPaintCache {
   secret : Bool
   words : Bool
   mono : Bool
+  tabular : Bool
   w : Double
   h : Double
   pad_x : Double
@@ -288,7 +289,7 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 ///|
 /// A field of words in `parent`, showing and editing `field`: as Ctx::editor's plain one (no frame of its own: what
 /// holds it draws one) set so (`placeholder` and its `shorter` ways, `font_size`, `line`, `max_lines`, `trim`, its
-/// colours, `enter_sends`, `leaves`, `ime_action`, `paste_limit`, `secret`, `words`, `mono`, `look`: each as Ctx::editor takes
+/// colours, `enter_sends`, `leaves`, `ime_action`, `paste_limit`, `secret`, `words`, `mono`, `tabular`, `look`: each as Ctx::editor takes
 /// it; `files`: what it is told files pasted into it, where it takes them, as Ctx::editor's `files` and
 /// Ctx::field_files; `folders`: what it is told folders pasted into it, by their paths, where it takes them, as
 /// paths_into's of those let go on it, their names then not put in as words; not said, they are left out), as tall as
@@ -318,7 +319,7 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// `sel_color`: the colour drawn under what is picked, as it is now, followed (its alpha its own, as `doc_atom`'s; not
 /// said: the caret's colour at a quarter). The words picked keep their colour.
 /// The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, tracking? : Double, tracking_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), sel_color? : () -> Int64, placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool, read_only? : Bool, read_only_by? : () -> Bool) -> view::View {
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, tabular? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, folders? : (Array[DroppedPath]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, tracking? : Double, tracking_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), sel_color? : () -> Int64, placeholder_by? : () -> String, label? : String, label_by? : () -> String, disabled? : () -> Bool, read_only? : Bool, read_only_by? : () -> Bool) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
   let weight = weight.unwrap_or(weight_regular)
@@ -339,6 +340,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
   let secret = secret.unwrap_or(false)
   let words = words.unwrap_or(false)
   let mono = mono.unwrap_or(false)
+  let tabular = tabular.unwrap_or(false)
   let pasted = match pasted { Some(v) => v, None => fn(_) { } }
   let label = match label { Some(v) => v, None => "" }
   let ro : Option[() -> Bool] = match read_only_by {
@@ -458,6 +460,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     }
     st.words = words
     st.mono = mono
+    st.tabular = tabular
     if centered.unwrap_or(false) {
       f.words_centered(view::Live::Is(true)) |> ignore
     }
@@ -571,7 +574,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           }
         }
         entry.measured_rev = entry.measured_rev + 1
-        let laid = field.laid(font_size=size(), weight=weight_fn(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim, tracking=tracking_fn())
+        let laid = field.laid(font_size=size(), weight=weight_fn(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim, tracking=tracking_fn(), tabular=tabular)
         entry.measured_font_size = laid.font_size
         entry.measured_weight = laid.weight
         entry.measured_line = laid.line
@@ -594,6 +597,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
             max_lines: laid.max_lines,
             trim: laid.trim,
             tracking: laid.tracking,
+            tabular: laid.tabular,
           },
           spans,
           st.sets_shown(),
@@ -2156,6 +2160,7 @@ fn Ctx::tree_field_box(self : Ctx, id : view::NodeId, tf : TreeField, x : Double
     wrap: z.wrap,
     trim: tf.trim,
     mono: tf.st.mono,
+    tabular: tf.st.tabular,
     centered: tf.view.words_centered_now(),
     rtl: tf.st.rtl,
     halo: tf.view.words_halo_now(),
@@ -2300,6 +2305,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       c.secret == st.secret &&
       c.words == st.words &&
       c.mono == st.mono &&
+      c.tabular == st.tabular &&
       (!is_empty || (c.hint == (tf.hint)() && c.ph_shown == ph_shown)) &&
       c.w == w &&
       c.h == h &&
@@ -2334,6 +2340,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
         st.centered = centered
         st.rtl = c.rtl
         st.wrap = c.wrap
+        st.tabular = c.tabular
         st.center_w = dmax(w - c.pad_x * 2.0, 0.0)
         if keep_runs && !c.runs.is_empty() {
           let rdx = ux - c.ux
@@ -2422,6 +2429,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
     wrap: wrap,
     trim: tf.trim,
     mono: st.mono,
+    tabular: st.tabular,
     centered: centered,
     rtl: st.rtl,
     halo: halo,
@@ -2513,6 +2521,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       secret: st.secret,
       words: st.words,
       mono: st.mono,
+      tabular: fb.tabular,
       w: w,
       h: h,
       pad_x: fb.pad_l,

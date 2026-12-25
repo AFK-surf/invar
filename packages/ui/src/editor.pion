@@ -1872,7 +1872,7 @@ pub fn enter_sends_by(max_lines : Int, ime_action : Int) -> Bool {
 /// UTF-16 code units a person's edits may leave in the field (0 or omitted: no limit; surrogate pairs are never split,
 /// rejected inserts at the cap leave the words, caret and undo history untouched, and programmatic `Field::set` is
 /// unaffected).
-pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String) -> EditorResult {
+pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : Array[String], w? : Size, font_size? : Double, min_lines? : Int, max_lines? : Int, plain? : Bool, line? : Double, trim? : Bool, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, caret_width? : Double, enter_sends? : Bool, command_sends? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, tabular? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), field? : Field, files? : Bool, on_submit? : (String) -> Unit, on_change? : (String) -> Unit, on_edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String) -> EditorResult {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let shorter = match shorter { Some(v) => v, None => no_words }
   let w = match w { Some(v) => v, None => Size::Fill(1.0) }
@@ -1894,6 +1894,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   let secret = secret.unwrap_or(false)
   let words = words.unwrap_or(false)
   let mono = mono.unwrap_or(false)
+  let tabular = tabular.unwrap_or(false)
   let files = files.unwrap_or(false)
 
   let id = self.id(key)
@@ -1967,6 +1968,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   st.secret = secret
   st.words = words
   st.mono = mono
+  st.tabular = tabular
   st.look = look
   // (what the look makes of the words worked out again, once, for this build: it may say other colours now)
   st.looked = Option::None
@@ -2277,22 +2279,24 @@ pub struct FieldLaid {
   pub max_lines : Int
   pub trim : Bool
   pub tracking : Double
+  pub tabular : Bool
 }
 
 ///|
 /// What `field` shows, followed (Field::composed_said), as a plain Ctx::editor of it set so lays it out: for a node of
 /// the window's tree holding the old view it is built in, measured by it (View::measured, FieldLaid::size).
-pub fn Field::laid(self : Field, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool, tracking? : Double) -> FieldLaid {
+pub fn Field::laid(self : Field, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool, tracking? : Double, tabular? : Bool) -> FieldLaid {
   let font_size = font_size.unwrap_or(15.0)
   let weight = weight.unwrap_or(weight_regular)
   let line = line.unwrap_or(0.0)
   let min_lines = min_lines.unwrap_or(1)
   let max_lines = max_lines.unwrap_or(5)
   let trim = trim.unwrap_or(false)
+  let tabular = tabular.unwrap_or(false)
 
   // (its line, where none is said, the theme's of the tree that holds it, followed: as its editor's is, built in it)
   let text_line = if line > 0.0 { 0.0 } else { tree_theme().text_line }
-  FieldLaid::{ words: self.composed_said(), font_size: font_size, weight: weight, line: line, text_line: text_line, min_lines: min_lines, max_lines: max_lines, trim: trim, tracking: field_spacing(tracking.unwrap_or(0.0)) }
+  FieldLaid::{ words: self.composed_said(), font_size: font_size, weight: weight, line: line, text_line: text_line, min_lines: min_lines, max_lines: max_lines, trim: trim, tracking: field_spacing(tracking.unwrap_or(0.0)), tabular: tabular }
 }
 
 ///|
@@ -2308,7 +2312,8 @@ pub fn FieldLaid::size(self : FieldLaid, w : Option[Double]) -> (Double, Double)
 /// FieldLaid::size of words with stretches of them set otherwise than the rest (`set`: Field::sets, as its field
 /// shows them now) and optional face `style` (`faces_style`).
 fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSet], style? : Int, inl~ : Array[WordsInline] = empty_words_inlines) -> (Double, Double) {
-  let style = style.unwrap_or(0)
+  let base_style = style.unwrap_or(0)
+  let style = if self.tabular { base_style | hostapi::style_tabular } else { base_style }
   let z = g().editor_sizing(self.font_size, self.line, self.max_lines, true, self.text_line, weight=self.weight)
   let (tw, th) = editor_words_laid(self.words, z.font_size, self.weight, match w {
     Some(w) => w
@@ -2321,23 +2326,30 @@ fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSe
 }
 
 ///|
-/// The host face style for this editor's words: `style_mono` when `mono` is set (taking precedence over the rest), else
-/// the face the nearest of what holds its field says for words where it is given (View::words_face), otherwise
-/// `faces_style(self.words, 0)`.
-fn EditorState::face_style(self : EditorState) -> Int {
-  if self.mono {
+/// The host face style for this editor's words with explicit `tabular` (`style_tabular`) bit: `style_mono` when `mono`
+/// is set (taking precedence over the rest), else the face the nearest of what holds its field says for words where it
+/// is given (View::words_face), otherwise `faces_style(self.words, 0)`.
+fn EditorState::face_style_for(self : EditorState, tabular : Bool) -> Int {
+  let base = if self.mono {
     hostapi::style_mono
   } else if words_face_on(self.words_face) {
     hostapi::style_face(self.words_face)
   } else {
     faces_style(self.words, 0)
   }
+  if tabular { base | hostapi::style_tabular } else { base }
+}
+
+///|
+/// The host face style for this editor's words (using `self.tabular`).
+fn EditorState::face_style(self : EditorState) -> Int {
+  self.face_style_for(self.tabular)
 }
 
 ///|
 /// How wide and tall this field lays out at width `w` right now, with its own `look`, `sets`, secret masking,
-/// composed text, and `mono` / `words` face style applied (the exact measure `ui::field` lays out by).
-pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool, tracking? : Double) -> (Double, Double) {
+/// composed text, and `mono` / `tabular` / `words` face style applied (the exact measure `ui::field` lays out by).
+pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool, tracking? : Double, tabular? : Bool) -> (Double, Double) {
   let st = self.st
   match st.sets_sig {
     Some(s) => {
@@ -2345,13 +2357,17 @@ pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, wei
     }
     Option::None => ()
   }
-  let laid = self.laid(font_size?=font_size, weight?=weight, line?=line, min_lines?=min_lines, max_lines?=max_lines, trim?=trim, tracking?=tracking)
+  let laid = self.laid(font_size?=font_size, weight?=weight, line?=line, min_lines?=min_lines, max_lines?=max_lines, trim?=trim, tracking?=tracking, tabular?=tabular)
   let _ = self.text()
   st.looked = Option::None
   let shown = if st.secret { st.shown() } else { st.look_shown().0 }
   let set = st.sets_shown()
   let inl = st.inlines_shown()
-  let style = st.face_style()
+  let use_tabular = match tabular {
+    Some(v) => v
+    Option::None => st.tabular
+  }
+  let style = st.face_style_for(use_tabular)
   FieldLaid::{
     words: shown,
     font_size: laid.font_size,
@@ -2362,6 +2378,7 @@ pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, wei
     max_lines: laid.max_lines,
     trim: laid.trim,
     tracking: laid.tracking,
+    tabular: use_tabular,
   }.size_set(w, set, style=style, inl=inl)
 }
 
@@ -2648,7 +2665,7 @@ fn FieldBox::hint_shown(self : FieldBox) -> TextLayout {
 /// The style the field placed as `b` sets its placeholder in: a `mono` one in code's face; else in the face the nearest
 /// of what holds its field says for words, as its words are (View::words_face).
 fn FieldBox::hint_style(self : FieldBox) -> Int {
-  if self.mono {
+  let base = if self.mono {
     hostapi::style_mono
   } else {
     match g().editors.get(self.id) {
@@ -2656,6 +2673,7 @@ fn FieldBox::hint_style(self : FieldBox) -> Int {
       Option::None => 0
     }
   }
+  if self.tabular { base | hostapi::style_tabular } else { base }
 }
 
 ///|
@@ -2669,7 +2687,7 @@ fn FieldBox::hint_lay(self : FieldBox) -> (String) -> TextLayout {
 ///|
 /// A field as it is placed, what its words are laid out and drawn by (whatever holds it: an old view's node, Node::
 /// field_box): what it is known by (its editor's, its focus's, its scroll's id), its box (x, y, w, h) and the room round
-/// its words in it, its words' size, weight, letter spacing, line, whether they wrap, `trim`, `mono`; its placeholder and the shorter ways to
+/// its words in it, its words' size, weight, letter spacing, line, whether they wrap, `trim`, `mono`, `tabular`; its placeholder and the shorter ways to
 /// say it.
 struct FieldBox {
   id : Int
@@ -2688,6 +2706,7 @@ struct FieldBox {
   wrap : Bool
   trim : Bool
   mono : Bool
+  tabular : Bool
   centered : Bool
   // (its words a paragraph right to left, each line at its end where not centred: EditorState's `rtl`)
   rtl : Bool
@@ -2699,9 +2718,9 @@ struct FieldBox {
 ///|
 /// Field node `n` as it is placed.
 fn Node::field_box(self : Node) -> FieldBox {
-  let mono = match g().editors.get(self.id) {
-    Some(st) => st.mono
-    Option::None => false
+  let (mono, tabular) = match g().editors.get(self.id) {
+    Some(st) => (st.mono, st.tabular)
+    Option::None => (false, false)
   }
   FieldBox::{
     id: self.id,
@@ -2720,6 +2739,7 @@ fn Node::field_box(self : Node) -> FieldBox {
     wrap: self.wrap,
     trim: self.line_trim,
     mono: mono,
+    tabular: tabular,
     centered: false,
     rtl: false,
     halo: (0.0, 0L),
@@ -2740,6 +2760,7 @@ fn EditorState::placed_in(self : EditorState, b : FieldBox) -> Unit {
   self.centered = b.centered
   self.rtl = b.rtl
   self.wrap = b.wrap
+  self.tabular = b.tabular
   self.center_w = dmax(b.w - b.pad_l - b.pad_r, 0.0)
 }
 
@@ -3631,6 +3652,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     words: false,
     words_face: 0,
     mono: false,
+    tabular: false,
     look: Option::None,
     looked: Option::None,
     painted: FieldPainted::{ text: "", spans: [], marked: "", marked_caret: 0, anchor: -1, caret: -1, blink0: now },
