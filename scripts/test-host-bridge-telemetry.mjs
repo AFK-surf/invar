@@ -188,6 +188,61 @@ try {
       assert.equal(bridge.invar_hostapi_call_native_log(msgPtr, msgLen), 1, "invar_hostapi_call_native_log returns 1");
       assert.deepEqual(logged, ["worker-log-line"], "invar_hostapi_call_native_log forwards UTF-8 string to H.log()");
 
+      // HANG log rate-limiting: first HANG emits immediately; rapid repeats within 1000 ms are suppressed
+      // without decoding UTF-8; next HANG after >= 1000 ms reports suppressed count; non-HANG never throttled.
+      logged.length = 0;
+      const [h1Ptr, h1Len] = put("HANG frame=1 stall=20ms");
+      const [h2Ptr, h2Len] = put("HANG frame=2 stall=21ms");
+      const [errPtr, errLen] = put("ERROR real failure");
+      let decodeCalls = 0;
+      const origReadUtf8 = rt.readUtf8;
+      rt.readUtf8 = (p, n) => { decodeCalls++; return origReadUtf8(p, n); };
+      try {
+        fakeNow = 5000;
+        bridge.invar_hostapi_call_native_log(h1Ptr, h1Len);
+        assert.deepEqual(logged, ["HANG frame=1 stall=20ms"], "first HANG emits immediately");
+        assert.equal(decodeCalls, 1);
+
+        decodeCalls = 0;
+        for (let i = 0; i < 10; i++) {
+          fakeNow += 33;
+          bridge.invar_hostapi_call_native_log(h2Ptr, h2Len);
+        }
+        assert.equal(logged.length, 1, "rapid HANG lines within 1s window are suppressed");
+        assert.equal(decodeCalls, 0, "suppressed HANG lines skip UTF-8 decoding");
+
+        // Non-HANG logs must never be throttled inside the HANG window.
+        bridge.invar_hostapi_call_native_log(errPtr, errLen);
+        assert.deepEqual(logged, ["HANG frame=1 stall=20ms", "ERROR real failure"]);
+
+        // Once >= 1000 ms has elapsed, next HANG emits with suppressed count.
+        fakeNow = 6050;
+        bridge.invar_hostapi_call_native_log(h2Ptr, h2Len);
+        assert.equal(logged[2], "HANG frame=2 stall=21ms (+10 suppressed)");
+      } finally {
+        rt.readUtf8 = origReadUtf8;
+      }
+
+      // mb_web_keys_platform caches per navigator instance (0 userAgentData getter reads after first call).
+      const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+      let uadReads = 0;
+      const fakeNav = {
+        get userAgentData() { uadReads++; return { platform: "macOS" }; },
+        platform: "MacIntel",
+        userAgent: "",
+        maxTouchPoints: 0,
+      };
+      Object.defineProperty(globalThis, "navigator", { value: fakeNav, configurable: true, writable: true });
+      try {
+        assert.equal(bridge.mb_web_keys_platform(), 0);
+        assert.equal(uadReads, 1);
+        for (let i = 0; i < 60; i++) assert.equal(bridge.mb_web_keys_platform(), 0);
+        assert.equal(uadReads, 1, "mb_web_keys_platform must not re-read navigator.userAgentData when navigator is unchanged");
+      } finally {
+        if (origNavDesc) Object.defineProperty(globalThis, "navigator", origNavDesc);
+        else delete globalThis.navigator;
+      }
+
       const metaPtr = mem.buffer.byteLength - 16;
       const meta = new Int32Array(mem.buffer, metaPtr, 2);
       meta[0] = 99;
