@@ -16156,8 +16156,8 @@ fn view_old_pointed(at : Option[(Double, Double)]) -> Unit {
 /// As a frame begins, the tree laid out as it has it (view_frame): what a still pointer is over where the old frame's
 /// layer over it changed or what it yields (by what it last drew, as the old views' own pointing is), before anything of
 /// the frame is built or drawn. What of the tree's a point hits is not looked at again here: the hand is worked out at
-/// an input (view_pointed), in a change and at the end of a way that may move something under it, at their moments
-/// (view_hand_at), never on a frame as something goes; what decides where a node takes it (View::takes) is followed by
+/// an input (view_pointed), in a change, as the tree draws something elsewhere and at the end of a way that may move
+/// something under it, at their moments (view_hand_at); what decides where a node takes it (View::takes) is followed by
 /// the tree itself (Tree::point_at).
 fn view_pointed_again() -> Unit {
   let owed = view_point_owed.v
@@ -18213,8 +18213,8 @@ fn view_scroll_key(c : Ctx, code : Int) -> Bool {
 /// What a still pointer is over worked out again at `at` (Tree::on_hand: a change's moment, or a way's end that may have
 /// moved something under it), where what a point hits changed since it was last told: as an event of that moment, what
 /// it tells told so. A finger points at nothing. The hand is found at an input (view_pointed), here, and nowhere else:
-/// a drag is inputs, each found once; a wheel's notches each one; the glide after a fling is let go a way, found at its
-/// end, not on the frames it goes by.
+/// a drag is inputs, each found once; a wheel's notches each one; what moves under it (a glide, an animation) is found in
+/// the frames that draw it elsewhere, once each at most (Tree::hand_as_moved), and at its end.
 fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
   // (told as a change is, maybe inside a node's making (View::stacked's places told, the flush it runs, the sights told,
   // the hand owed): whether a finger points is its own to know, followed by nothing it is in)

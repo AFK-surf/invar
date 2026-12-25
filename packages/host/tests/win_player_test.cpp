@@ -1319,6 +1319,60 @@ static void check_seek_samples() {
   }
   p.seek_rebuilds = 0;
 
+  // MF landed on the frame before the one asked for, at a time inside it (CI: 0.2 s -> 1.7 s, the picture of 1.6 s at
+  // 1.67 s). It is asked again at once. The right one may come then, or after MF has landed on the early one again;
+  // only at the deadline is that shown.
+  std::vector<double> tenths;
+  for (int i = 0; i < 20; ++i) tenths.push_back(i * 100.0);
+  p.timing = WinFrameTiming::from_sorted(tenths);
+  CHECK(p.timing.pts_ms.empty() && p.timing.each_ms == 100);
+  CHECK(p.timing.before(1764, 1800) && p.timing.before(1700, 1800) && !p.timing.before(1800, 1800));
+  CHECK(!p.timing.before(1764, 1799) && !p.timing.before(1800, 1850) && !p.timing.before(1900, 2000));
+  CHECK(!WinFrameTiming::from_sorted({0, 16, 100, 116}).before(0, 100));  // not known: spacing varies, no list is kept
+  WinFrameTiming later = WinFrameTiming::from_sorted({500, 600, 700, 800});  // none is before the first
+  CHECK(later.each_ms == 100 && !later.before(0, 200) && !later.before(0, 499) && later.before(0, 500));
+  CHECK(!later.before(500, 599) && later.before(564, 600));
+  WinFrameTiming held = WinFrameTiming::from_sorted({0, 100, 3000, 3100});
+  CHECK(held.before(164, 3000) && !held.before(164, 2900) && !held.before(3100, 3200));
+  enum class Then { Comes, Unlanded, LandsEarlyAgain, NeverComes };
+  for (Then then : {Then::Comes, Then::Unlanded, Then::LandsEarlyAgain, Then::NeverComes}) {
+    hidden_seek();
+    p.seek_rebuilds = WinPlayer::kSeekRebuilds;  // isolate it from deadline recovery
+    p.seek_drive_running = true;
+    count();
+    auto tick = [&](ULONGLONG now, LONGLONG pts) {
+      engine.sample = pts;
+      if (engine.seeking) engine.samples_until_idle = 1;
+      return win_player_seek_frame(&v, &engine, now, true);
+    };
+    if (then == Then::Unlanded) {  // offered once, before its SEEKED
+      p.picture = WinPlayer::Picture::Normal;
+      engine.seeking = true;
+      CHECK(!tick(101, 1640000) && !engine.seeking && engine.seeks == seeks);
+      p.land_seek(engine.target);
+    }
+    CHECK(!tick(101, then == Then::Unlanded ? -1 : 1640000) && landed_again(1));
+    bool again = then == Then::LandsEarlyAgain || then == Then::NeverComes;
+    CHECK(!tick(102, again ? 1640000 : 2000000) && !engine.seeking);  // its SEEKED is still to come
+    p.land_seek(engine.target);
+    ULONGLONG now = 103;
+    if (again) CHECK(!tick(now++, 1640000) && !p.frame_current && engine.seeks == seeks + 1);
+    if (then == Then::NeverComes) {
+      for (; now < 2100; ++now) {
+        CHECK(!tick(now, 1640000));
+        if (!engine.seeking && p.picture != WinPlayer::Picture::Landed) p.land_seek(engine.target);
+      }
+      CHECK(!p.frame_current);
+    }
+    LONGLONG shown = then == Then::NeverComes ? 1640000 : 2000000;
+    CHECK(tick(now, shown) && p.frame_current && v.pos == 200 && !p.seeking && !p.seek_deadline);
+    CHECK(p.sample_pts == shown && engine.seeks == seeks + (then == Then::NeverComes ? 3 : 1));
+    p.seek_drive_running = false;
+  }
+  p.seek_rebuilds = 0;
+  p.seek_early_off = false;
+  p.timing = {};
+
   // A seek MF never finishes is asked again the same way, unacknowledged, keeping its preroll reference. Not while
   // bytes are awaited (the seek is then only slow): its wait starts again with the first tick that has them. Never
   // once a sample came.
@@ -1454,6 +1508,47 @@ static void check_seek_samples() {
   engine.seeking = false;
   engine.sample = 2000000;
   CHECK(win_player_seek_frame(&v, &engine, 200, true) && p.frame_current && p.seek_rebuilds == 0);
+
+  // Nothing but early frames, to the deadline: the engine is built again, once. The early frame shown after that does
+  // not give the rebuild back, and no later seek waits for a better one.
+  auto early_until_deadline = [&] {
+    hidden_seek();
+    p.seek_drive_running = true;
+    for (ULONGLONG now = 101; now <= 2100; ++now) {
+      engine.sample = 1640000;
+      if (engine.seeking) engine.samples_until_idle = 1;
+      if (now == 2100) return win_player_seek_frame(&v, &engine, now, true);
+      CHECK(!win_player_seek_frame(&v, &engine, now, true));
+      if (!engine.seeking && p.picture != WinPlayer::Picture::Landed) p.land_seek(engine.target);
+    }
+    return false;
+  };
+  auto early_at_once = [&] {
+    engine.seeking = false;
+    hidden_seek();
+    p.seek_drive_running = true;
+    count();
+    engine.sample = 1640000;
+    return win_player_seek_frame(&v, &engine, 101, true) && p.frame_current && engine.seeks == seeks && v.pos == 200;
+  };
+  p.timing = WinFrameTiming::from_sorted(tenths);
+  CHECK(!early_until_deadline() && p.recovering && p.seek_rebuilds == 1 && queued_rebuild() && !p.seek_early_off);
+  p.recovering = p.has_pending_seek = false;
+  CHECK(early_until_deadline() && p.frame_current && !p.recovering && p.seek_rebuilds == 1 && calls() == queued);
+  CHECK(p.seek_early_off && early_at_once() && calls() == queued);
+  p.seek_early_off = false;
+  CHECK(!early_at_once());
+  // MF counts from the first frame, the file's own times start 100 ms later: no sample is early for that.
+  std::vector<double> shifted;
+  for (int i = 0; i < 100; ++i) shifted.push_back(100 + i * 20.0);
+  p.timing = WinFrameTiming::from_sorted(shifted);
+  p.lowest_pts = 1000000;
+  CHECK(p.timing.before(164, 200) && !early_at_once());
+  p.lowest_pts = 0;
+  CHECK(early_at_once());
+  p.timing = {};
+  p.seek_rebuilds = 0;
+  engine.seeking = false;
 
   // Hidden 1.5 s -> 0.2 s: each ask gets SEEKED immediately, but every video tick returns S_FALSE.
   auto wedge_empty = [&] {
@@ -2109,6 +2204,7 @@ static void check_scrub(View *v, const std::vector<uint8_t> &bytes) {
     if (!shown) win_player_set_visible(v, true);
     red = red_at(v, 60, 12);
     REQUIRE(target == 1500 ? red >= 0 && red < 150 : red > 185);
+    REQUIRE(p->presented_pts == target * 10000LL);  // neighbours look alike: the frame asked for, not the one before
     REQUIRE(!win_player_pacer_thread);
   }
   win_player_control(v, 4, 1);
@@ -2120,7 +2216,7 @@ static void check_scrub(View *v, const std::vector<uint8_t> &bytes) {
         return !p->seeking && !p->has_pending_seek && !p->engine->IsSeeking();
       })) return;
   red = red_at(v, 60, 12);
-  REQUIRE(red >= 0 && red < 150);
+  REQUIRE(red >= 0 && red < 150 && p->presented_pts == 1700 * 10000LL);
   win_player_control(v, 1, 0);
   if (!await_player(v, bytes, "play to end before paused seek", [&] {
         return v->ended == 1 && !v->playing && !win_player_pacer_thread;
@@ -4721,6 +4817,30 @@ static int temp_files() {
   return n;
 }
 
+// A clip whose edit list is gone: its first frame is not at 0, in the file's times and in Media Foundation's alike. Its
+// paused seeks are judged like any other's, and as quick.
+static void check_seek_offset(std::vector<uint8_t> bytes) {
+  int lists = 0;
+  for (size_t i = 0; i + 4 <= bytes.size(); ++i)
+    if (!memcmp(bytes.data() + i, "edts", 4)) memcpy(bytes.data() + i, "free", 4), ++lists;
+  View *v = open_view(75);
+  WinPlayer *p = v->player;
+  await_player(v, bytes, "seek offset: shown", [&] { return v->ready && p->presented && v->drawn; });
+  int gen = p->gen;
+  ULONGLONG longest = 0;
+  for (double ms : {1000.0, 400.0, 1600.0}) {
+    ULONGLONG t0 = GetTickCount64();
+    win_player_control(v, 3, ms);
+    await_player(v, bytes, "seek offset: a picture", [&] { return p->presented && !p->seeking && !p->has_pending_seek; });
+    longest = (std::max)(longest, GetTickCount64() - t0);
+    vlog("seek offset: asked %.0f ms, got %.1f, retries %d", ms, p->presented_pts / 10000.0, p->seek_retries);
+  }
+  vlog("seek offset: %d edit lists gone, the file's first frame at %.1f ms, the engine's lowest %.1f, off %d, %llu ms at most",
+       lists, p->timing.first_ms, p->lowest_pts / 10000.0, (int)p->seek_early_off, longest);
+  CHECK(lists > 0 && p->timing.first_ms > 50 && p->gen == gen && !p->seek_early_off && longest < 1500);
+  close_view(v);
+}
+
 // The app's bytes while the disk hangs: they are read from memory, no more than a bounded amount is asked for, a
 // player plays, a close lets go of everything. Once it works again what was refused is asked for, and what memory no
 // longer has comes from the file, on another thread. With no room on the disk they stay in memory, up to a limit.
@@ -5399,6 +5519,7 @@ int main(int argc, char **argv) {
     CHECK(load_file("packages/host/tests/fixtures/playcheck-audio.mp4", audio_mp4));
     if (!bframes_mp4.empty() && g_dc) {
       check_close_held(bframes_mp4);
+      check_seek_offset(bframes_mp4);
       check_store(bframes_mp4);
       check_open_held(bframes_mp4, mp4);
       check_close_quickly(bframes_mp4);

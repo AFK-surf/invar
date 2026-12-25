@@ -147,10 +147,11 @@ pub fn liquid_collapsible_tabs_node(
         view::GroundShape::{ dx, dy, dw, dh, corners: Some((r, r, r, r)) }
       }
     }
-    let action_x = fn(node : view::View) -> Double {
-      let t = clamp(min_way.shown(node), 0.0, 1.0)
-      lerp(bar_w + ctab_gap, ctab_h + ctab_gap, t)
-    }
+    // (where the way at `v` has the capsule's end and the action orb: drawn by them, and told of
+    // (motion::NodeWay::drives), so a turn back at full speed is known for the way's own)
+    let capsule_w_at = fn(v : Double) -> Double { lerp(bar_w, ctab_h, clamp(v, 0.0, 1.0)) }
+    let action_x_at = fn(v : Double) -> Double { capsule_w_at(v) + ctab_gap }
+    let action_x = fn(node : view::View) -> Double { action_x_at(min_way.shown(node)) }
     let ball_shape = fn(node : view::View, _lens : Bool) -> view::GroundShape {
       let ax = ball_x.shown(node)
       let h_val = if node.glass_solid() { 0.0 } else { clamp(lens_shown(node), 0.0, 1.0) }
@@ -177,8 +178,10 @@ pub fn liquid_collapsible_tabs_node(
         .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(tab_sh)) }))
         .shadow_outside(view::Live::Is(true))
         .ground_drawn(view::Live::By(fn() { capsule_shape(tab_sh) }))
+        min_way.drives(tab_sh, view::WayAxis::OwnWidth, place=capsule_w_at)
       })
       let _ = shadows.box(fn(act_sh : view::View) -> Unit {
+        min_way.drives(act_sh, view::WayAxis::TranslateX, place=action_x_at)
         let _ = act_sh
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(ctab_h)))
@@ -200,8 +203,10 @@ pub fn liquid_collapsible_tabs_node(
       .glass(view::Live::By(fn() { Some(liquid_tab_bar_glass(adaptive=true, dark=is_dark_in(tab_glass))) }))
       .edge(view::Live::By(fn() { if tab_glass.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(tab_glass)) } else { (0.0, clear) } }))
       .ground_drawn(view::Live::By(fn() { capsule_shape(tab_glass) }))
+      min_way.drives(tab_glass, view::WayAxis::OwnWidth, place=capsule_w_at)
     })
     wrap.box(fn(act_glass : view::View) -> Unit {
+      min_way.drives(act_glass, view::WayAxis::TranslateX, place=action_x_at)
       let _ = act_glass
       .over(view::Live::Is(true))
       .points(view::Live::Is(false))
@@ -496,6 +501,7 @@ pub fn liquid_collapsible_tabs_node(
       )
       // Trailing action/search orb: slides smoothly alongside the tab bar as it collapses
       let _ = fg.box(fn(act_host : view::View) -> Unit {
+        min_way.drives(act_host, view::WayAxis::TranslateX, place=action_x_at)
         act_host
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(ctab_h)))

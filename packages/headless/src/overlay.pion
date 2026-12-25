@@ -157,6 +157,8 @@ fn overlay_join(v : view::View, on_dismiss : (OverlayDismiss) -> Unit, inert : (
     if before == Some(true) && now == Some(false) { stack.release(v) }
   })
   v.owns(fn() { stack.drop(entry.id) }) |> ignore
+  // (what it holds stays as lit as it is under a still pointer while it opens)
+  v.opens_steady(fn() { !off() })
   (stack, entry)
 }
 

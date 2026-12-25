@@ -69,6 +69,7 @@ class Retention(unittest.TestCase):
         linux_apt = "linux-apt-debs-v5-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache-gst"
         webkit = "linux-apt-debs-webkit-v1-ubuntu26-webkit6-xvfb-atspi"
         for key in (linux_apt, webkit, "invar-webview2-v1-" + DIGEST,
+                    f"invar-win-embed-sources-v1-{DIGEST}-{PIN}", "invar-gpu-native-v1-" + PIN,
                     "android-compile-jars-v1-" + DIGEST, "win-shaders-baked-ok-v1-" + DIGEST):
             self.assertTrue(p.is_managed(key), key)
             self.assertFalse(eligible(item(4, key)), key)

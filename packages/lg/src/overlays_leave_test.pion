@@ -123,9 +123,6 @@ test "leaves: the same three tapped over and over go on from where they are" {
         _ => liquid_tab_search_dock_node(root, ["Home", "Files", "Me"], fn() { 0 }, fn(_) {}, field, fn() { on.get() }, fn(v) { on.set(v) }, placeholder="Find a place") |> ignore
       }
     })
-    // (looked at here itself: turned at full speed, sizes_steady takes the turn of what a function places, as these
-    // bars' ends are, for a stop, whether anything leaves or not)
-    t.frames_unjudged(true)
     let mut was = lv_seen(t, words)
     let said : Array[String] = []
     for i in 0..<9 {

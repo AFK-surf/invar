@@ -149,6 +149,11 @@ struct PerfAux {
   // each end waited for (Tree::hand_at_end_off / View::own_hand_at_end), keyed by moment
   hand_ends_said : collections::OrderedMap[Double, HandEndSlot]
   mut hand_end_next_owner : Int
+  // what last left a still pointer by moving, and how many times it came back since (Tree::hand_turned)
+  mut hand_left : Option[NodeId]
+  mut hand_backs : Int
+  // what opens under a still pointer (View::opens_steady)
+  hand_opening : Array[NodeId]
   mut timeline_dead : Int
   mut timeline_cleanup_moves : Int
   // drag handoff destination across modal layer opening (View::continue_drag_from)
@@ -271,6 +276,9 @@ fn perf_aux_new() -> PerfAux {
     hand_ends_max_dirty: false,
     hand_ends_said: collections::ordered_map_new(),
     hand_end_next_owner: 1,
+    hand_left: Option::None,
+    hand_backs: 0,
+    hand_opening: [],
     timeline_dead: 0,
     timeline_cleanup_moves: 0,
     drag_destination: Option::None,
@@ -389,6 +397,9 @@ fn PerfAux::reset(self : PerfAux) -> Unit {
   self.target_scratch.clear()
   self.target_scratch_busy = false
   self.target_last_from_near = false
+  self.hand_left = Option::None
+  self.hand_backs = 0
+  self.hand_opening.clear()
   self.words_padded = Option::None
   self.section_pass = 0
   self.sticky_index = Option::None
