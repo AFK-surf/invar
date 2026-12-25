@@ -4168,6 +4168,104 @@ test "film_mp4_async_decode_preserves_tap_timing_and_timeout_independence" {
   film_check(red2 >= 220, "second valid image must still decode and draw red after first image timed out, got \{red2}")
 }
 
+test "film_draws_a_frame_alike_whether_its_picture_was_waited_for_or_not" {
+  // Words moved by part of a pixel in the frame a picture first shows in, something else on its way: they are drawn as
+  // they were last set and as far off as they moved, and set on the pixels once they stand. A film waits for the picture
+  // and draws that frame again; how fast the picture is decoded says nothing of the words.
+  let c_red = pixels::Canvas::new(32, 32)
+  c_red.fill(ui::rgba(240, 32, 32, 255))
+  let red_png = pixels::png(32, 32, c_red.pixels())
+  let drawn : Array[FixedArray[Byte]] = []
+  for lag in [0, 1, 6] {
+    let moved = signals::signal(false)
+    let waited = ui::ref_new(0)
+    let src = "mem:film-waited-\{lag}"
+    let path = film_test_tmp("invar_film_waited_\{process_id()}_\{lag}.png")
+    let ok = picture(
+      fn(root : view::View) -> Unit {
+        let h = hostapi::host()
+        let info = h.image_info
+        h.image_info = fn(id : Int, out : FixedArray[Double]) -> Int {
+          if waited.v < lag {
+            waited.v = waited.v + 1
+            return 0
+          }
+          // (decoded by the time it is asked for)
+          let mut st = info(id, out)
+          for _ in 0..<200 {
+            if st != 0 { break }
+            host::pump_main_loop(10.0)
+            st = info(id, out)
+          }
+          st
+        }
+        hostapi::set_host(h)
+        ui::add_image(src, red_png)
+        let _ = root.ground(view::Live::Is(ui::rgba(255, 255, 255, 255)))
+        let _ = root.show(fn() { moved.get() }, fn(host : view::View) -> Unit {
+          let _ = host.box(fn(b : view::View) -> Unit {
+            let _ = b
+            .over_xy(110.0, 4.0)
+            .width(view::Live::Is(Some(20.0)))
+            .height(view::Live::Is(Some(20.0)))
+            .image(view::Live::Is(Some((src, "", 64))))
+            .image_fades(view::Live::Is(false))
+          })
+        })
+        let _ = root.box(fn(b : view::View) -> Unit {
+          let _ = b
+          .over_xy(0.0, 8.3)
+          .row(view::Live::Is(true))
+          let _ = b.box(fn(room : view::View) -> Unit {
+            let _ = room.width(view::Live::By(fn() { Some(if moved.get() { 30.4 } else { 10.0 }) })).height(view::Live::Is(Some(4.0)))
+          })
+          let _ = b.box(fn(v : view::View) -> Unit {
+            let _ = v.words(view::Live::Is("Harbor walk"))
+          })
+        })
+        // (on its way for as long as the picture is made)
+        let _ = root.box(fn(b : view::View) -> Unit {
+          let _ = b
+          .over_xy(4.0, 40.0)
+          .width(view::Live::By(fn() { Some(10.0 + b.tree.clock.get() / 50.0) }))
+          .height(view::Live::Is(Some(6.0)))
+          .ground(view::Live::Is(ui::rgba(20, 60, 200, 255)))
+        })
+        let _ = root.box(fn(b : view::View) -> Unit {
+          let _ = b
+          .over_xy(0.0, 50.0)
+          .width(view::Live::Is(Some(90.0)))
+          .height(view::Live::Is(Some(24.0)))
+          .words(view::Live::Is("Go"))
+          .on_press(fn() -> Unit { moved.set(true) })
+        })
+      },
+      path~,
+      w=140.0,
+      h=80.0,
+      scale=1.0,
+      fps=60,
+      script="wait 50\ntap Go\nwait 300",
+      frame=7,
+    )
+    film_check(ok, "picture() of a waited picture must succeed, lag=\{lag}")
+    film_check(moved.untracked() && waited.v == lag, "the picture must have been asked for \{lag} times before it came, got \{waited.v}")
+    let px = decode_png_rgba(path, 140, 80)
+    let _ = remove_file(path)
+    film_check(px[(14 * 140 + 120) * 4].to_int() >= 220 && px[(14 * 140 + 120) * 4 + 1].to_int() <= 50, "the picture must be drawn, lag=\{lag}")
+    drawn.push(px)
+  }
+  for i in 1..<drawn.length() {
+    let mut off = 0
+    for k in 0..<drawn[0].length() {
+      if drawn[i][k] != drawn[0][k] {
+        off = off + 1
+      }
+    }
+    film_check(off == 0, "a frame whose picture was waited for is drawn otherwise than one whose picture was there: \{off} bytes")
+  }
+}
+
 test "film_batch_settles_multiple_images_in_parallel_with_shared_deadline" {
   // Regression for R2 serial per-image wait:
   // 1) All 6 images mounted in the same frame must issue `image_load_bytes` concurrently BEFORE

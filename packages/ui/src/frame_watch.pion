@@ -1476,8 +1476,8 @@ fn frame_redraw_settled(c : Ctx, w : Double, h : Double, scale : Double, t : Dou
   if !frame_unseen.v {
     view_flush_glyphs_ahead()
   }
-  view_blocks.clear()
-  view_slide_lost.clear()
+  // (what each block was drawn from kept: drawn again at the same moment, words on their way are drawn as that paint
+  // drew them (Ctx::view_glyph_phase_ok), not set on the pixels as ones first seen)
   last_paint_let_go()
   paint_watch_of().touch()
   frame_draw_pass(c, w, h, scale, t, -1, false, false, false)
