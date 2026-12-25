@@ -31,7 +31,7 @@ pub fn ShakeWay::new(amplitude? : Double, duration_ms? : Double, cycles? : Doubl
   let duration_ms = duration_ms.unwrap_or(280.0)
   let cycles = cycles.unwrap_or(3.0)
 
-  ShakeWay::{ amplitude: amplitude, duration_ms: duration_ms, cycles: cycles, started_at: signals::signal(Option::None), ended: signals::signal(0) }
+  ShakeWay::{ amplitude: amplitude, duration_ms: duration_ms, cycles: cycles, started_at: signals::broadcast_signal(Option::None), ended: signals::broadcast_signal(0) }
 }
 
 ///|

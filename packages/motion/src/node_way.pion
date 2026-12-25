@@ -30,7 +30,7 @@ pub struct NodeWay {
 ///|
 /// At `v`, still.
 pub fn NodeWay::new(v : Double) -> NodeWay {
-  NodeWay::{ way: Way::new(v), ended: signals::signal(0), due: Option::None, prev_path: Option::None, targets: Option::None, path: [], places: false }
+  NodeWay::{ way: Way::new(v), ended: signals::broadcast_signal(0), due: Option::None, prev_path: Option::None, targets: Option::None, path: [], places: false }
 }
 
 ///|
