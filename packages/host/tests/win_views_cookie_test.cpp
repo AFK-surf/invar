@@ -1115,7 +1115,7 @@ class CookieTestEnvOptions
   HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR *value) override {
     g_cookie_test_env_args_reads++;
     // (a page's sound starts with no press on it: test_page_sound_out_of_sight)
-    return dup(L"--disable-component-update --autoplay-policy=no-user-gesture-required", value);
+    return dup(L"--disable-component-update --no-proxy-server --autoplay-policy=no-user-gesture-required", value);
   }
   HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR) override { return E_NOTIMPL; }
   HRESULT STDMETHODCALLTYPE get_Language(LPWSTR *value) override { return dup(L"", value); }
