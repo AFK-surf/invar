@@ -196,6 +196,9 @@ extern "C" fn c_prewarm_skip(h : Int, seq : Int) -> Int = "invar_hostapi_prewarm
 extern "C" fn c_prewarm_bytes(h : Int) -> Int64 = "invar_hostapi_prewarm_bytes"
 extern "C" fn c_prewarm_wakes() -> Int64 = "invar_hostapi_prewarm_wakes"
 extern "C" fn c_prewarm_wakes_reset() -> Unit = "invar_hostapi_prewarm_wakes_reset"
+extern "C" fn c_render_wake_enter() -> Unit = "invar_hostapi_render_wake_enter"
+extern "C" fn c_render_wake_leave() -> Unit = "invar_hostapi_render_wake_leave"
+extern "C" fn c_in_render_wake() -> Int = "invar_hostapi_in_render_wake"
 extern "C" fn c_prewarm_started() -> Int = "invar_hostapi_prewarm_started"
 extern "C" fn c_prewarm_slots() -> Int = "invar_hostapi_prewarm_slots"
 extern "C" fn c_prewarm_shaped() -> Int64 = "invar_hostapi_prewarm_shaped"
@@ -541,6 +544,7 @@ let saved_ext : SavedExtHooks = SavedExtHooks::{
 
 let current_host_ext : HostExtBox = HostExtBox::{ ext: HostExt::noop() }
 let wake_seq : AtomicInt = AtomicInt::new(0)
+let external_wake_seq : AtomicInt = AtomicInt::new(0)
 let test_log_capture : AtomicInt = AtomicInt::new(0)
 let test_log_buf : Mutex[Array[String]] = Mutex::new([])
 let test_picked_files : Mutex[Array[(Int, ImmBytes)]] = Mutex::new([])
@@ -2501,9 +2505,32 @@ pub fn wake_count() -> Int {
   wake_seq.load() + unsafe { c_prewarm_wakes() }.to_int()
 }
 
+/// Returns the total number of `wake_now()` calls recorded outside the render thread's frame scope
+/// (`render_wake_enter` / `render_wake_leave`), plus the host's prewarm thread wakes.
+pub fn external_wake_count() -> Int {
+  external_wake_seq.load() + unsafe { c_prewarm_wakes() }.to_int()
+}
+
+/// Marks the current OS thread as executing inside a render-thread frame so `wake_now()` calls
+/// made by `on_before_frame` hooks do not count as external background thread wakes.
+pub fn render_wake_enter() -> Unit {
+  unsafe { c_render_wake_enter() }
+}
+
+/// Leaves a matching `render_wake_enter()` scope on the current OS thread.
+pub fn render_wake_leave() -> Unit {
+  unsafe { c_render_wake_leave() }
+}
+
+/// Whether the current OS thread is executing inside a render-thread frame scope.
+pub fn in_render_wake() -> Bool {
+  unsafe { c_in_render_wake() } != 0
+}
+
 /// Resets the cross-thread `wake_now()` counter (for tests and stress harnesses).
 pub fn reset_wake_count() -> Unit {
   wake_seq.store(0)
+  external_wake_seq.store(0)
   unsafe { c_prewarm_wakes_reset() }
 }
 
@@ -2512,6 +2539,9 @@ pub fn reset_wake_count() -> Unit {
 /// native C / Web bridge wake callback (`set_native_wake` / `invar_hostapi_call_native_wake`)
 /// without touching any mutable `!Send` Pion globals or closures.
 pub fn wake_now() -> Unit {
+  if unsafe { c_in_render_wake() } == 0 {
+    let _ = external_wake_seq.fetch_add(1)
+  }
   let _ = wake_seq.fetch_add(1)
   unsafe { c_call_native_wake() }
 }

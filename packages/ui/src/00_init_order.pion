@@ -2545,6 +2545,9 @@ let prewarm_face_gen : signals::Ref[Int] = signals::ref_new(0)
 // invar-process-global: process-wide shared runtime state (an atomic: a RichPrewarmer made on any thread)
 let prewarmer_ids : AtomicInt = AtomicInt::new(0)
 
+// invar-process-global: monotonic count of non-empty EventQueue drains (unasked-frame TOCTOU guard; excludes Worker::inline)
+let worker_drained_seq : AtomicInt = AtomicInt::new(0)
+
 // invar-process-global: process-wide shared runtime state
 let prewarm_shape_hits : signals::Ref[Int] = signals::ref_new(0)
 

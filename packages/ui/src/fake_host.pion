@@ -15,12 +15,20 @@ import "text"
 /// Syncs lock-free `hostapi::wake_now()` atomic increments into `FakeHost.wants` and `wake_count`.
 fn FakeHost::sync_wakes(self : FakeHost) -> Unit {
   let cur = hostapi::wake_count()
+  let cur_ext = hostapi::external_wake_count()
   if cur != self.seen_wake_seq {
     let delta = if cur > self.seen_wake_seq { cur - self.seen_wake_seq } else { cur }
     self.seen_wake_seq = cur
     if delta > 0 {
       self.wants = true
       self.wake_count = self.wake_count + delta
+    }
+  }
+  if cur_ext != self.seen_ext_wake_seq {
+    let delta_ext = if cur_ext > self.seen_ext_wake_seq { cur_ext - self.seen_ext_wake_seq } else { cur_ext }
+    self.seen_ext_wake_seq = cur_ext
+    if delta_ext > 0 {
+      self.wants = true
     }
   }
 }
