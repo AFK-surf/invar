@@ -3994,46 +3994,79 @@ static void run_browser_background_playback_mute(void) {
   mb_views_use(0);
 }
 
-int main(void) {
+static void run_browser_address_anywhere(void) { run_browser_address(NO); }
+static void run_browser_address_public(void) { run_browser_address(YES); }
+
+// Every check, once, in order, and the part (--part 1 or 2) that runs it: the two run at the same time as two programs,
+// each about half of the waiting. (One not in here does not compile: a static function unused.) A part goes by a name of
+// its own, so what the app and WebKit keep on the device under the program's is the other's no more than another app's:
+// the first browser a program opens deletes every partition it finds left to delete. The checks that count or make
+// files in the one temporary folder (run_browser_downloads, run_keep_save_path) stay together.
+enum { PARTS = 2 };
+static const struct {
+  const char *name;
+  void (*run)(void);
+  int part;
+} checks[] = {
+#define C(part, name) {#name, name, part}
+    C(1, run),
+    C(1, run_canvas_hover_sync),
+    C(1, run_browser),
+    C(1, run_browser_partitions),
+    C(1, run_browser_more),
+    C(1, run_browser_downloads),
+    C(1, run_browser_bridge),
+    C(1, run_browser_set_cookies),
+    C(2, run_browser_delete_cookies),
+    C(2, run_browser_focus_fullscreen_error),
+    C(2, run_browser_address_anywhere),
+    C(2, run_browser_address_public),
+    C(2, run_browser_fullscreen_windows),
+    C(2, run_browser_background_playback_mute),
+    C(2, run_page_sound_out_of_sight),
+    C(2, run_browser_reload_past_cache),
+    C(2, run_page_needs_tap),
+    C(2, run_page_reader_press),
+    C(1, run_native_view_backing),
+    C(1, run_browser_dialogs),
+    C(1, run_site_media_and_input),
+    C(1, run_page_site_leave),
+    C(1, run_unbridged_site_frames),
+    C(1, run_unbridged_site_offline),
+    C(1, run_keep_save_path),
+    C(1, run_camera_luma),
+    C(1, run_camera),
+    C(1, run_camera_races),
+#undef C
+};
+
+// apple_views_test [--part 1|2]: every check without it
+int main(int argc, char **argv) {
+  int part = argc == 3 && !strcmp(argv[1], "--part") ? atoi(argv[2]) : 0;
+  if (argc != 1 && (part < 1 || part > PARTS)) {
+    fprintf(stderr, "usage: apple_views_test [--part 1..%d]\n", PARTS);
+    return 2;
+  }
+  if (part) NSProcessInfo.processInfo.processName = [NSString stringWithFormat:@"apple_views_test_%d", part];
+  int ran = 0;
   @autoreleasepool {
     // (the views' own lines, vlog's on stdout, kept out of the check's)
     fflush(stdout);
     int out = dup(1), null = open("/dev/null", O_WRONLY);
     dup2(null, 1);
     close(null);
-    run();
-    run_canvas_hover_sync();
-    run_browser();
-    run_browser_partitions();
-    run_browser_more();
-    run_browser_downloads();
-    run_browser_bridge();
-    run_browser_set_cookies();
-    run_browser_delete_cookies();
-    run_browser_focus_fullscreen_error();
-    run_browser_address(NO);
-    run_browser_address(YES);
-    run_browser_fullscreen_windows();
-    run_browser_background_playback_mute();
-    run_page_sound_out_of_sight();
-    run_browser_reload_past_cache();
-    run_page_needs_tap();
-    run_page_reader_press();
-    run_native_view_backing();
-    run_browser_dialogs();
-    run_site_media_and_input();
-    run_page_site_leave();
-    run_unbridged_site_frames();
-    run_unbridged_site_offline();
-    run_keep_save_path();
-    run_camera_luma();
-    run_camera();
-    run_camera_races();
+    for (size_t i = 0; i < sizeof checks / sizeof *checks; i++) {
+      if (part && checks[i].part != part) continue;
+      double t0 = CFAbsoluteTimeGetCurrent();
+      checks[i].run();
+      ran++;
+      fprintf(stderr, "apple_views_test: %s %.1f s\n", checks[i].name, CFAbsoluteTimeGetCurrent() - t0);
+    }
     fflush(stdout);
     dup2(out, 1);
     close(out);
   }
   if (failed) return 1;
-  printf("apple_views_test: ok\n");
+  printf("apple_views_test: ok (%d of %d checks)\n", ran, (int)(sizeof checks / sizeof *checks));
   return 0;
 }
