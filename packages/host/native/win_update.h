@@ -242,7 +242,9 @@ static int update_is_zip_path(const WCHAR *path) {
 static char *update_read_journal_text(void) {
   WCHAR sdir[MAX_PATH * 2], jpath[MAX_PATH * 2];
   if (!update_state_dir(sdir, MAX_PATH * 2) || !update_fmt_path(jpath, MAX_PATH * 2, L"%ls\\state.json", sdir)) return NULL;
-  HANDLE f = CreateFileW(jpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+  // (shared for deleting too: the updater puts a new journal in its place while this one is read)
+  HANDLE f = CreateFileW(jpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, 0, NULL);
   if (f == INVALID_HANDLE_VALUE) return NULL;
   LARGE_INTEGER sz;
   char *buf = NULL;
@@ -1076,8 +1078,8 @@ static int update_prepare_helper_copy(WCHAR *out, size_t cap, WCHAR *why) {
 #define MB_WIN_UPDATER_ACCEPT_MAX_MS 60000ULL
 #endif
 
-// Check whether another updater helper currently holds `<sdir>\updater.lock` (matching updater_sys_win.c FNV-1a mutex).
-static int update_helper_lock_held(const WCHAR *sdir) {
+// The name of the mutex that is `<sdir>\updater.lock` (matching updater_sys_win.c's FNV-1a).
+static int update_lock_name(const WCHAR *sdir, WCHAR mname[128]) {
   WCHAR lpath_w[MAX_PATH * 2];
   if (!update_fmt_path(lpath_w, MAX_PATH * 2, L"%ls\\updater.lock", sdir)) return 0;
   char lpath_u8[MAX_PATH * 4];
@@ -1091,8 +1093,14 @@ static int update_helper_lock_held(const WCHAR *sdir) {
     h1 = (h1 ^ c) * 1099511628211ULL;
     h2 = (h2 ^ (uint64_t)(c + 17)) * 14695981039346656037ULL;
   }
-  WCHAR mname[128];
   _snwprintf(mname, 128, L"Local\\invar-updater-%016llx%016llx", (unsigned long long)h1, (unsigned long long)h2);
+  return 1;
+}
+
+// Check whether another updater helper currently holds `<sdir>\updater.lock`.
+static int update_helper_lock_held(const WCHAR *sdir) {
+  WCHAR mname[128];
+  if (!update_lock_name(sdir, mname)) return 0;
   HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, mname);
   if (!h) return 0;
   DWORD w = WaitForSingleObject(h, 0);
@@ -1270,15 +1278,150 @@ static int update_write_pending_apply(const WCHAR *archive_path, const char *sha
   return ok;
 }
 
+// ---- opened while an update is being put in place ----
+
+// Longest a start waits for one. What the updater can take from its first file moved: the files themselves (renamed,
+// about a second), 20 s for the new build to say it is well (--health-timeout-ms below), up to 5 s for a file held by
+// another program as it goes back (updater_cli's rename_retry), and 4 s to spare.
+#ifndef UPDATE_START_WAIT_MS
+#define UPDATE_START_WAIT_MS 30000
+#endif
+// A trial that ended: how long its updater, which looks every 25 ms, has to take its lock and see to it.
+#ifndef UPDATE_START_GRACE_MS
+#define UPDATE_START_GRACE_MS 2000
+#endif
+
+static int update_pid_alive(long long pid) {
+  if (pid <= 0 || pid > 0xffffffffLL) return 0;
+  HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+  if (!h) return GetLastError() == ERROR_ACCESS_DENIED;
+  int alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+  CloseHandle(h);
+  return alive;
+}
+
+// Where an update is, as the journal says it: 0 none being put in place, 1 its files or their way back, 2 the new build
+// tried (`pid` its process, 0 not said yet), 3 tried and it is this very process, started by the updater (its nonce).
+static int update_under_way(long long *pid) {
+  *pid = 0;
+  char *txt = update_read_journal_text();
+  if (!txt) return 0;
+  const char *p = txt;
+  jv root;
+  memset(&root, 0, sizeof root);
+  int at = 0;
+  if (jparse(&p, &root, 0) && root.kind == 'o') {
+    const char *phase = jtext(&root, "phase");
+    if (!strcmp(phase, "swapping") || !strcmp(phase, "rolling_back")) at = 1;
+    if (!strcmp(phase, "trial")) {
+      at = 2;
+      const jv *tp = jget(&root, "trialPid");
+      if (tp && tp->kind == 'n' && tp->s) *pid = _strtoi64(tp->s, NULL, 10);
+      WCHAR nonce[80];
+      char mine[80] = "";
+      DWORD n = GetEnvironmentVariableW(L"INVAR_UPDATER_NONCE", nonce, 80);
+      if (n > 0 && n < 80) WideCharToMultiByte(CP_UTF8, 0, nonce, -1, mine, sizeof mine, NULL, NULL);
+      mine[sizeof mine - 1] = 0;
+      if ((mine[0] && !strcmp(mine, jtext(&root, "trialNonce"))) || *pid == (long long)GetCurrentProcessId()) at = 3;
+    }
+  }
+  jv_free(&root);
+  free(txt);
+  return at;
+}
+
+// (a run by a script or a driver: no part of an update)
+static int update_scripted(void) {
+  const WCHAR *sc = invar_wgetenv(L"INVAR_SCRIPT");
+  const WCHAR *dr = invar_wgetenv(L"INVAR_DRIVE");
+  const WCHAR *drb = invar_wgetenv(L"INVAR_DRIVE_B64");
+  return (sc && *sc) || (dr && *dr) || (drb && *drb);
+}
+
+// This start waits out an update being put in place. 0: go on as any start does (none under way; one cut off, for
+// update_startup_check; the app's window there, for life_single to hand to; or the time is up). 1: it is over, and the
+// program at this path may be another than the one that runs here: to be started again.
+static int update_wait_out(const WCHAR *sdir) {
+  ULONGLONG began = GetTickCount64(), ended = 0;
+  for (int waited = 0;; waited = 1) {
+    // (the lock before the journal: what the updater wrote before it let go is then what is read)
+    int held = update_helper_lock_held(sdir);
+    long long pid;
+    int at = update_under_way(&pid);
+    if (at == 3) return 0;
+    if (at == 0) return waited && !life_window_there();
+    ULONGLONG now = GetTickCount64();
+    int alive = at == 2 && update_pid_alive(pid);
+    if (alive && (single_instance_disabled() || life_window_there())) return 0;
+    if (held || alive) {
+      ended = 0;
+    } else {
+      if (at == 1 || pid <= 0) return 0;
+      if (!ended) ended = now;
+      if (now - ended >= UPDATE_START_GRACE_MS) return 0;
+    }
+    if (now - began >= UPDATE_START_WAIT_MS) {
+      update_log(L"start: the update is still being put in place after %d s; going on", UPDATE_START_WAIT_MS / 1000);
+      return 0;
+    }
+    if (!waited) update_log(L"start: an update is being put in place; waiting for it");
+    Sleep(50);
+  }
+}
+
+// The program at this one's path run in its stead, with what this one was started with (a link, above all).
+static int update_start_again(void) {
+  WCHAR exe[MAX_PATH * 2];
+  WCHAR *cmd = _wcsdup(GetCommandLineW());
+  STARTUPINFOW was, si;
+  PROCESS_INFORMATION pi;
+  memset(&si, 0, sizeof si);
+  si.cb = sizeof si;
+  GetStartupInfoW(&was);
+  // (how its window is to be shown, as a shortcut says it)
+  si.dwFlags = was.dwFlags & STARTF_USESHOWWINDOW;
+  si.wShowWindow = was.wShowWindow;
+  BOOL ok = FALSE;
+  DWORD err = 0;
+  if (cmd && launcher_exe_path(exe, MAX_PATH * 2)) {
+    SetEnvironmentVariableW(L"INVAR_UPDATE_WAITED", L"1");
+    ok = CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    err = ok ? 0 : GetLastError();
+    SetEnvironmentVariableW(L"INVAR_UPDATE_WAITED", NULL);
+  }
+  free(cmd);
+  if (!ok) {
+    update_log(L"start: not started again (%lu); going on", err);
+    return 0;
+  }
+  AllowSetForegroundWindow(pi.dwProcessId);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  update_log(L"start: the update is over; started again as %lu", (unsigned long)pi.dwProcessId);
+  return 1;
+}
+
+// The app opened by its person while its update is being put in place, before it becomes the app's one run (win_life.h
+// life_ensure_started). Were it to become that run, the new build the updater starts would hand over to it and end,
+// which the updater takes for a build that crashed: rolled back and quarantined, nothing being wrong with it. So this
+// one waits, running none of the app's code. 1: another was started in its stead, and this process is to end.
+static int update_start_wait(void) {
+  // (one started so waits for nothing and starts nothing: at most one more process, whatever the journal says)
+  int again = GetEnvironmentVariableW(L"INVAR_UPDATE_WAITED", NULL, 0) != 0;
+  SetEnvironmentVariableW(L"INVAR_UPDATE_WAITED", NULL);
+  WCHAR sdir[MAX_PATH * 2];
+  if (again || win_is_embedded_dll() || mb_host_app_version() <= 0 || window_run() || update_scripted() ||
+      !update_state_dir(sdir, MAX_PATH * 2))
+    return 0;
+  return update_wait_out(sdir) && update_start_again();
+}
+
 // Startup recovery & deferred next-launch portable `.zip` handoff (called before creating any window).
 // Returns 1 when external helper accepted handoff and this process should terminate immediately.
 // Zero process spawns on normal startup (`idle`/`committed`/absent journal and no `pending-apply.json`).
 static int update_startup_check(void) {
   int32_t cur = mb_host_app_version();
-  const WCHAR *sc = invar_wgetenv(L"INVAR_SCRIPT");
-  const WCHAR *dr = invar_wgetenv(L"INVAR_DRIVE");
-  const WCHAR *drb = invar_wgetenv(L"INVAR_DRIVE_B64");
-  if (cur <= 0 || window_run() || (sc && *sc) || (dr && *dr) || (drb && *drb)) return 0;
+  if (cur <= 0 || window_run() || update_scripted()) return 0;
 
   WCHAR sdir[MAX_PATH * 2], root[MAX_PATH * 2], exe_name[MAX_PATH];
   if (!update_state_dir(sdir, MAX_PATH * 2) || !update_install_root(root, MAX_PATH * 2) ||

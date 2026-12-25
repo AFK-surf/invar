@@ -218,7 +218,7 @@
     },
     {
       "file": "packages/host/native/win_life.h",
-      "text": "_snwprintf(up, 300, L\"Local\\\\mbui %ls window\", id);",
+      "text": "_snwprintf(out, 300, L\"Local\\\\mbui %ls window\", app_id());",
       "why": "single-instance mutex names, shared across versions"
     },
     {

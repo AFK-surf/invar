@@ -1224,6 +1224,85 @@ test "restore_win_dir_idempotent preserves unbacked-up old files after mid-backu
   let _ = updater_sys::rm_rf(root)
 }
 
+/// `prev` running from `install_dir`, `build` half way into its place, what it replaces in `backup_dir`.
+fn mid_swap(prev : Int64, build : Int64, stage : String, install_dir : String, backup_dir : String) -> updater_pkg::UpdateMachine {
+  let sha = "0000000000000000000000000000000000000000000000000000000000000000"
+  match updater_pkg::mark_staged(fresh_machine(prev, now_unix=100L), build, stage, 100L, staged_version="0.1." + build.to_string(), staged_sha256=sha) {
+    Ok(staged) => match updater_pkg::begin_swap(staged, install_dir, backup_dir, 100L) {
+      Ok(st) => st
+      Err(e) => panic("begin_swap: " + e.to_string())
+    }
+    Err(e) => panic("mark_staged: " + e.to_string())
+  }
+}
+
+test "restore_win_dir_idempotent puts back what it moved aside when an old file cannot come back" {
+  let root = make_temp_root("win-aside")
+  let state_dir = join_path(root, "state")
+  let install_dir = join_path(root, "install")
+  let backup_dir = join_path(state_dir, "backups/backup-600")
+  let locked = join_path(backup_dir, "files/locked")
+  let _ = updater_sys::mkdir_p(join_path(install_dir, "locked"))
+  let _ = updater_sys::mkdir_p(locked)
+  let _ = updater_sys::write_text_atomic(join_path(backup_dir, "files/app.exe"), "old-app")
+  let _ = updater_sys::write_text_atomic(join_path(locked, "lib.dll"), "old-lib")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "app.exe"), "new-app")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "locked/lib.dll"), "new-lib")
+  let _ = updater_sys::write_text_atomic(join_path(install_dir, "added.dll"), "new-added")
+  let _ = updater_sys::write_text_atomic(
+    join_path(backup_dir, ".invar-backup-meta"),
+    "prev=600\nnew=601\nN:app.exe\nN:locked/lib.dll\nN:added.dll\nB:app.exe\nB:locked/lib.dll\n",
+  )
+  let st = mid_swap(600L, 601L, join_path(root, "stage"), install_dir, backup_dir)
+  let here = fn(rel : String) -> String { updater_sys::read_file_text(join_path(install_dir, rel)).unwrap_or("none") }
+
+  // The second old file cannot leave the backup (its folder read-only).
+  let shut = updater_sys::spawn_wait("/bin/chmod", ["/bin/chmod", "0555", locked], root, 5000L)
+  debug_assert(shut == Ok(0), "chmod 0555")
+  let failed = restore_win_dir_idempotent(state_dir, st, 600L)
+  let _ = updater_sys::spawn_wait("/bin/chmod", ["/bin/chmod", "0755", locked], root, 5000L)
+  debug_assert(failed.is_err(), "a file that cannot come back fails the restore")
+  debug_assert(here("locked/lib.dll") == "new-lib", "the file moved aside is back in its place: \{here("locked/lib.dll")}")
+  debug_assert(here("app.exe") == "new-app", "no old program beside new libraries: \{here("app.exe")}")
+  debug_assert(here("added.dll") == "new-added", "the new build is whole")
+
+  // And the next try does it.
+  debug_assert(restore_win_dir_idempotent(state_dir, st, 600L).is_ok(), "the restore tried again")
+  debug_assert(here("app.exe") == "old-app" && here("locked/lib.dll") == "old-lib", "the old build is whole")
+  debug_assert(here("added.dll") == "none", "what only the new build has is gone")
+  debug_assert(!updater_sys::exists(backup_dir), "nothing left behind")
+  let _ = updater_sys::rm_rf(root)
+}
+
+test "apply-win clears away what earlier updates left in backups, and none while one is under way" {
+  let root = make_temp_root("win-old-baks")
+  let state_dir = join_path(root, "state")
+  let install_dir = join_path(root, "install")
+  let left = join_path(state_dir, "backups/backup-700-2147483646")
+  let zip_path = join_path(root, "update-702.zip")
+  let _ = updater_sys::mkdir_p(install_dir)
+  let _ = updater_sys::mkdir_p(join_path(left, "aside"))
+  let _ = updater_sys::write_text_atomic(zip_path, "not the package")
+  let args = [
+    "--state-dir", state_dir,
+    "--install-dir", install_dir,
+    "--exe-name", "app.exe",
+    "--archive", zip_path,
+    "--sha256", "0000000000000000000000000000000000000000000000000000000000000000",
+    "--build", "702",
+    "--prev-build", "701",
+    "--reopen", "0",
+  ]
+  debug_assert(save_state(state_dir, mid_swap(700L, 701L, join_path(root, "stage"), install_dir, left)), "an update cut off")
+  debug_assert(cmd_apply_win(args) != 0, "refused while one is under way")
+  debug_assert(updater_sys::is_dir(left), "the backup of the one under way is kept")
+
+  debug_assert(save_state(state_dir, fresh_machine(701L, now_unix=100L)), "none under way")
+  debug_assert(cmd_apply_win(args) != 0, "refused: another file than the one asked for")
+  debug_assert(!updater_sys::exists(left), "what was left behind is gone")
+  let _ = updater_sys::rm_rf(root)
+}
+
 test "apply-win backup-phase failure restores backed-up files and preserves unbacked-up old files" {
   let root = make_temp_root("win-bak-fail")
   let state_dir = join_path(root, "state")

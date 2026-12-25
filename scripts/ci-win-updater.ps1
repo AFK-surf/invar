@@ -1,7 +1,142 @@
 # Called after the probe build with the same Pion toolchain and cache.
+#   ci-win-updater.ps1             the updater by itself (chains A and B)
+#   ci-win-updater.ps1 -App <exe>  after that: a real app (examples/backdrop_probe) opened while it is being updated
+param([string]$App = '')
 $ErrorActionPreference = 'Stop'
 $root = (Get-Location).Path
 $work = "$root\build_win_embed\updater_e2e"
+if ($App) {
+  # The updater is held in the middle of its swap by a file it has to move, kept open here as a virus scanner might; the
+  # app is opened by "its person" then, and the file let go. Each case has a folder, an app id and data of its own, and
+  # they run at once: they mostly wait.
+  Add-Type -Namespace Probe -Name Res -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr BeginUpdateResourceW(string f, bool wipe);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool UpdateResourceW(IntPtr h, IntPtr type, string name, ushort lang, byte[] data, int n);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool EndUpdateResourceW(IntPtr h, bool drop);
+'@
+  $apps = "$work\apps"
+  if (Test-Path $apps) { Remove-Item -Recurse -Force $apps }
+  # A build of the app as a release has it: its number and what it is in its own INVAR_ENV resource, the updater beside it.
+  function New-Build([int]$build, [string]$how) {
+    $dir = "$apps\build$build"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    Copy-Item $App "$dir\app.exe"
+    Copy-Item "$work\invar-updater.exe" "$dir\invar-updater.exe"
+    foreach ($f in 'aaa.dat', 'zzz.dat') { Set-Content -NoNewline -Encoding utf8 "$dir\$f" "$build" }
+    $text = "INVAR_BUILD=$build`nBACKDROP_PROBE_MODE=update`nUPDATE_APP=$how`nINVAR_SCHEMES=upprobe`n"
+    $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+    $h = [Probe.Res]::BeginUpdateResourceW("$dir\app.exe", $false)
+    if ($h -eq [IntPtr]::Zero -or -not [Probe.Res]::UpdateResourceW($h, [IntPtr]10, 'INVAR_ENV', 0, $bytes, $bytes.Length) -or
+        -not [Probe.Res]::EndUpdateResourceW($h, $false)) { throw "INVAR_ENV not written into build $build" }
+    if ($build -ne 100) { [IO.Compression.ZipFile]::CreateFromDirectory($dir, "$apps\app-$build.zip", 'Fastest', $false) }
+  }
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  New-Build 100 'good'
+  New-Build 101 'good'
+  New-Build 102 'crash'
+
+  $cases = @(
+    @{ Name = 'new_file';  Build = 101; Hold = 'zzz'; End = 101; Say = 'opened from the new program, half way through the swap' },
+    @{ Name = 'old_file';  Build = 101; Hold = 'aaa'; End = 101; Say = 'opened from the old program, as the swap begins' },
+    @{ Name = 'rollback';  Build = 102; Hold = 'zzz'; End = 100; Say = 'the new build crashes, and goes back under the one that waits' },
+    @{ Name = 'cut_off';   Build = 101; Hold = 'zzz'; End = 100; Say = 'the updater ends half way through the swap'; Kill = $true }
+  )
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $results = $cases | ForEach-Object -ThrottleLimit 4 -Parallel {
+    $c = $_; $apps = $using:apps; $work = $using:work
+    $dir = "$apps\$($c.Name)"; $install = "$dir\install"; $data = "$dir\data"; $state = "$data\updater"
+    $said = [Collections.Generic.List[string]]::new(); $bad = [Collections.Generic.List[string]]::new()
+    $held = $null; $upd = $null; $old = $null
+    # Started with an environment of its own: the cases share this process's.
+    function Start-In([string]$exe, [string[]]$list) {
+      $i = [Diagnostics.ProcessStartInfo]::new($exe)
+      $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.WorkingDirectory = $dir
+      foreach ($a in $list) { $i.ArgumentList.Add($a) }
+      $i.Environment['INVAR_APP_ID'] = "dev.invar.update-probe.$($c.Name)"
+      $i.Environment['INVAR_DATA_DIR'] = $data
+      [Diagnostics.Process]::Start($i)
+    }
+    function Wait-For([int]$ms, [scriptblock]$test) {
+      $t = [Diagnostics.Stopwatch]::StartNew()
+      do { if (& $test) { return $true }; Start-Sleep -Milliseconds 50 } while ($t.ElapsedMilliseconds -lt $ms)
+      return $false
+    }
+    # (a program renamed while it runs is said by its new name, in the backup: under $dir all the same)
+    function Get-Apps { @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$dir\") -and $_.Id -ne $upd.Id -and (Split-Path -Leaf $_.Path) -notmatch 'updater' }) }
+    function Get-AppLog { (Get-ChildItem "$data\logs\log-*.log" -ErrorAction SilentlyContinue | ForEach-Object { try { $s = [IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite,Delete'); $r = [IO.StreamReader]::new($s); $r.ReadToEnd(); $r.Dispose() } catch {} }) -join "`n" }
+    try {
+      New-Item -ItemType Directory -Force -Path $state | Out-Null
+      Copy-Item -Recurse "$apps\build100" $install
+      Copy-Item "$apps\app-$($c.Build).zip" "$dir\app-0.1.$($c.Build)-x64-win.zip"
+      $zip = "$dir\app-0.1.$($c.Build)-x64-win.zip"
+      $sha = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+      # The run the updater waits for, which stands for the app that asked for the update.
+      $old = Start-In "$env:SystemRoot\System32\ping.exe" @('-n', '60', '127.0.0.1')
+      $upd = Start-In "$work\invar-updater.exe" @('apply-win', '--state-dir', $state, '--install-dir', $install, '--exe-name', 'app.exe',
+        '--archive', $zip, '--sha256', $sha, '--build', "$($c.Build)", '--prev-build', '100', '--wait-pid', "$($old.Id)", '--reopen', '1',
+        '--health-timeout-ms', '10000', '--accept-file', "$dir\accept")
+      if (-not (Wait-For 15000 { Test-Path "$dir\accept" })) { throw 'the updater did not take the update' }
+      $file = if ($c.Hold -eq 'aaa') { "$install\aaa.dat" } else { (Get-ChildItem -Recurse "$state\stage" -Filter zzz.dat | Select-Object -First 1).FullName }
+      $held = [IO.File]::Open($file, 'Open', 'Read', 'Read')
+      $old.Kill()
+      # The swap under way: the journal says so, and the program there is the one wanted.
+      $want = if ($c.Hold -eq 'aaa') { 100 } else { $c.Build }
+      $size = (Get-FileHash "$apps\build$want\app.exe").Hash
+      if (-not (Wait-For 4000 { ((Get-Content -Raw "$state\state.json" -ErrorAction SilentlyContinue) -match '"swapping"') -and
+            (Get-FileHash "$install\app.exe" -ErrorAction SilentlyContinue).Hash -eq $size })) { throw 'the swap was not caught half way' }
+      $person = Start-In "$install\app.exe" @("upprobe://$($c.Name)/opened?by=person")
+      Start-Sleep -Milliseconds 1500
+      if ((Get-AppLog) -match 'update app: build') { $bad.Add('the app ran on files half put in place') }
+      if ($person.HasExited) { $bad.Add("the app opened then ended at once ($($person.ExitCode))") }
+      if ($c.Kill) { $upd.Kill(); $upd.WaitForExit(5000) | Out-Null }
+      $held.Dispose(); $held = $null
+      if (-not $upd.WaitForExit(25000)) { $bad.Add('the updater did not end') }
+      elseif (-not $c.Kill) {
+        $rc = if ($c.End -eq $c.Build) { 0 } else { 1 }
+        if ($upd.ExitCode -ne $rc) { $bad.Add("the updater's exit $($upd.ExitCode), not $rc") }
+      }
+      # One app in the end, with its window, and (where the update ran its course) told the link its person opened.
+      $link = [regex]::Escape("upprobe // $($c.Name)/opened?by=person")
+      $null = Wait-For 10000 {
+        $a = Get-Apps
+        $a.Count -eq 1 -and $a[0].MainWindowHandle -ne 0 -and ($c.Kill -or (Get-AppLog) -match $link)
+      }
+      Start-Sleep -Milliseconds 300
+      $a = Get-Apps; $log = Get-AppLog
+      if ($a.Count -ne 1) { $bad.Add("$($a.Count) processes of the app: $(($a | ForEach-Object Path) -join ', ')") }
+      elseif ($a[0].MainWindowHandle -eq 0) { $bad.Add('the app has no window') }
+      elseif ($a[0].Path -ne "$install\app.exe") { $bad.Add("the app runs from $($a[0].Path)") }
+      if (-not $c.Kill -and $log -notmatch "build $($c.End) told .*$link") { $bad.Add("build $($c.End) was not told the link") }
+      if ($log -match 'update app: build (\d+)' -and ([regex]::Matches($log, 'update app: build (\d+) started')[-1].Groups[1].Value -ne "$($c.End)")) { $bad.Add('another build ran last') }
+      $j = Get-Content -Raw "$state\state.json"
+      if ($j -notmatch "`"currentBuild`"\s*:\s*$($c.End)\b") { $bad.Add("not at build $($c.End)") }
+      $quarantined = $j -match "`"badBuilds`"\s*:\s*\[[^\]]*$($c.Build)"
+      if ($quarantined -ne ($c.Name -eq 'rollback')) { $bad.Add("build $($c.Build) quarantined: $quarantined") }
+      foreach ($f in 'app.exe', 'invar-updater.exe', 'aaa.dat', 'zzz.dat') {
+        if (-not (Test-Path "$install\$f")) { $bad.Add("$f is gone") }
+        elseif ((Get-FileHash "$install\$f").Hash -ne (Get-FileHash "$apps\build$($c.End)\$f").Hash) { $bad.Add("$f is not build $($c.End)'s") }
+      }
+    } catch { $bad.Add("$_") } finally {
+      if ($held) { $held.Dispose() }
+      if ($bad.Count) {
+        $said.Add("state.json: $(Get-Content -Raw "$state\state.json" -ErrorAction SilentlyContinue)")
+        foreach ($f in "$state\host-update.log", "$state\updater.log") { if (Test-Path $f) { $said.Add("--- $f"); $said.Add((Get-Content -Raw $f)) } }
+        $said.Add('--- the app'); $said.Add((Get-AppLog))
+      }
+      foreach ($p in @($upd, $old) + (Get-Apps)) { try { if ($p -and -not $p.HasExited) { $p.Kill() } } catch {} }
+    }
+    [pscustomobject]@{ Name = $c.Name; Say = $c.Say; Bad = @($bad); Said = @($said) }
+  }
+  $red = @($results | Where-Object { $_.Bad.Count })
+  foreach ($r in $results | Sort-Object Name) {
+    if ($r.Bad.Count) { Write-Host "WIN_UPDATE_APP_FAILED $($r.Name) ($($r.Say)): $($r.Bad -join '; ')"; $r.Said | ForEach-Object { Write-Host $_ } }
+    else { Write-Host "WIN_UPDATE_APP_OK $($r.Name) ($($r.Say))" }
+  }
+  Write-Host "win update app timing: $($sw.ElapsedMilliseconds)ms"
+  if (@($results).Count -ne $cases.Count) { throw "$(@($results).Count) of $($cases.Count) cases ran" }
+  if ($red.Count) { throw "the app opened during its update: $($red.Name -join ', ') failed" }
+  exit 0
+}
 if (Test-Path $work) { Remove-Item -Recurse -Force $work }
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 

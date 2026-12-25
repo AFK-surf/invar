@@ -1,0 +1,24 @@
+// The app `scripts/ci-win-updater.ps1 -App` updates (`BACKDROP_PROBE_MODE=update`, said in the program's own INVAR_ENV):
+// a window, what it is told (the link it is opened with), and whether it says it is well. `UPDATE_APP=crash` ends before
+// its window is there, as a broken build does.
+import "hostapi"
+import "ui"
+import "view"
+
+fn run_update_app() -> Unit {
+  let build = hostapi::app_version()
+  let started = if hostapi::env("INVAR_UPDATER_NONCE") == "" { "a person" } else { "the updater" }
+  hostapi::log("update app: build \{build} started by \{started}")
+  if hostapi::env("UPDATE_APP") == "crash" {
+    unsafe { _exit(42) }
+  }
+  ui::run("Update Probe", fn(root : view::View) {
+    root.ground(ui::rgba(0, 128, 255, 255))
+    ui::on_message(hostapi::system_channel, fn(json, _) {
+      // (not as a link: the host's log keeps only the start of one)
+      let words = json.replace("://", " // ")
+      hostapi::log("update app: build \{build} told \{words}")
+    })
+    hostapi::update_mark_ready()
+  })
+}

@@ -34,6 +34,10 @@ fn query_name(q : Int) -> String {
 
 pub fn main(world : World) -> Int {
   host::install()
+  if hostapi::env("BACKDROP_PROBE_MODE") == "update" {
+    run_update_app()
+    return 0
+  }
   let win_x = 64.0
   let win_y = 64.0
   let win_w = 400.0
