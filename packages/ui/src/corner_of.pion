@@ -96,7 +96,7 @@ struct TreeThemeProvider {
 
 fn tree_theme_provider(read : () -> Theme, reactive~ : Bool) -> TreeThemeProvider {
   // (kept for the tree, made as it is set, wherever that is: no owner of its own, none made for it)
-  let resolved = if reactive { Some(signals::detached(fn() { signals::computed(fn(_) { read() }) })) } else { None }
+  let resolved = if reactive { Some(signals::detached(fn() { signals::broadcast_computed(fn(_) { read() }) })) } else { None }
   TreeThemeProvider::{ read, resolved }
 }
 
