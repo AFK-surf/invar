@@ -746,14 +746,17 @@ test "apply-mac does not put in place a build whose quarantine mark stays" {
     "--skip-bundle-check",
     "--accept-file", accept,
   ]
-  debug_assert(cmd_apply_mac(args) == 1, "refused")
+  debug_assert(EXIT_QUARANTINE_LEFT == 3 && cmd_apply_mac(args) == 3, "refused, with the status that says why")
+  debug_assert(updater_sys::read_file_text(join_path(state_dir, "updater.log")).unwrap_or("").contains("quarantine mark left"), "said in the log")
   debug_assert(!updater_sys::exists(accept), "the app is not told to end")
   debug_assert(updater_sys::read_file_text(join_path(target_app, "ver.txt")).unwrap_or("") == "500", "the target is as it was")
   debug_assert(!updater_sys::read_file_text(join_path(state_dir, "state.json")).unwrap_or("").contains("501"), "nothing is held against the build")
 
   debug_assert(sh("chflags nouchg '" + kept + "' && chmod 444 '" + kept + "'") == 0, "unlocked, and read-only")
   debug_assert(cmd_apply_mac(args) == 0, "the same build is put in place once its mark can be taken off")
-  debug_assert(updater_sys::read_file_text(join_path(target_app, "ver.txt")).unwrap_or("") == "501", "the target is the new build")
+  let put = join_path(target_app, "ver.txt")
+  debug_assert(updater_sys::read_file_text(put).unwrap_or("") == "501", "the target is the new build")
+  debug_assert(sh("! xattr -p com.apple.quarantine '" + put + "' 2>/dev/null") == 0, "put in place without its mark")
   let _ = updater_sys::rm_rf(root)
 }
 

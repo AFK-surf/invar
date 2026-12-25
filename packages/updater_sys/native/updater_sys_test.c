@@ -278,6 +278,7 @@ static void mac_open_after_end_case(const char *root) {
 
   int64_t began = up_mono_ms();
   ls_ask(app, (int)ended, 1 << 30, 0, 400);
+  check(g_ls_looks > 1, "a record LaunchServices keeps is looked at again");
   check(g_ls_open_while_listed == 1, "a record LaunchServices never drops does not keep the app from being asked for");
   int64_t took = up_mono_ms() - began;
   check(took >= 200 && took < 2000, "the wait for it is at most half of the caller's time");
@@ -340,6 +341,25 @@ static void mac_strip_quarantine_case(const char *root) {
   snprintf(cmd, sizeof cmd, "cd '%s' && chflags nouchg out/New.app/Contents/f && chmod 0 out/New.app/Contents/ro", dir);
   check(system(cmd) == 0, "quarantine: unlocked, a folder nobody may look into");
   check(up_strip_quarantine(app) == -EACCES, "quarantine: a file that cannot be looked at is not taken for a clean one");
+  // a file its owner may write but not read, marked or not: told right, and its mode put back
+  snprintf(cmd, sizeof cmd, "cd '%s/out/New.app/Contents' && chmod 755 ro && xattr -w com.apple.quarantine '0081;00000000;Test;' f "
+           "&& chmod 200 f ro/f && ! xattr ro/f 2>/dev/null", dir);
+  check(system(cmd) == 0, "quarantine: files that may be written and not read, one marked");
+  check(up_strip_quarantine(app) == 0, "quarantine: taken off a file that cannot be read, a clean one not refused");
+  static const char *const unread[] = {"f", "ro/f"};
+  for (int i = 0; i < 2; i++) {
+    struct stat st;
+    snprintf(path, sizeof path, "%s/Contents/%s", app, unread[i]);
+    check(lstat(path, &st) == 0 && (st.st_mode & 07777) == 0200, "quarantine: its mode is put back too");
+    check(chmod(path, 0600) == 0 && !marked(path), "quarantine: and it has no mark");
+  }
+  // one that can be neither read nor opened for it (locked): why is what the file says, never that there is no mark
+  snprintf(cmd, sizeof cmd, "chmod 200 '%s/Contents/f' && chflags uchg '%s/Contents/f'", app, app);
+  check(system(cmd) == 0, "quarantine: a file that can be neither looked at nor opened for it");
+  int32_t shut = up_strip_quarantine(app);
+  check(shut == -EPERM || shut == -EACCES, "quarantine: it is not taken for a clean one, nor said to have no mark");
+  snprintf(cmd, sizeof cmd, "chflags nouchg '%s/Contents/f'", app);
+  check(system(cmd) == 0, "quarantine: unlocked again");
   snprintf(cmd, sizeof cmd, "chmod -R u+rwx '%s'", dir);
   check(system(cmd) == 0, "quarantine: left so that it can be removed");
   check(up_strip_quarantine(app) == 0 && up_strip_quarantine(app) == 0, "quarantine: none left, none to take off");

@@ -146,19 +146,26 @@ static int32_t mac_quarantine_mark(const char *path) {
   return errno == ENOATTR || errno == ENOTSUP ? 0 : -errno;
 }
 
+// Why a mark is still there: what taking it off was refused with, else what looking at it says.
+static int32_t mac_quarantine_left(int32_t left, int32_t rc) {
+  return left == 0 ? 0 : rc != 0 && rc != -ENOATTR ? rc : left;
+}
+
 // Takes the mark off `path` itself and looks that it is gone. The attributes of a file its owner may not write cannot
-// be changed: its mode is opened for that long and put back.
+// be changed, nor those of one its owner may not read be looked at: its mode is opened for that long and put back. Cut
+// off between the two, the file keeps its owner's read and write added: neither its signature nor its running asks for
+// less.
 static int32_t mac_quarantine_clear(const char *path, const struct stat *st) {
-  if (mac_quarantine_mark(path) == 0) return 0;
+  int32_t seen = mac_quarantine_mark(path);
+  if (seen == 0) return 0;
   int32_t rc = removexattr(path, MAC_QUARANTINE, XATTR_NOFOLLOW) == 0 ? 0 : -errno;
-  if (rc == -EACCES && !S_ISLNK(st->st_mode) && chmod(path, (st->st_mode & 07777) | S_IRUSR | S_IWUSR) == 0) {
+  if ((rc == -EACCES || seen == -EACCES) && !S_ISLNK(st->st_mode) && chmod(path, (st->st_mode & 07777) | S_IRUSR | S_IWUSR) == 0) {
     rc = removexattr(path, MAC_QUARANTINE, XATTR_NOFOLLOW) == 0 ? 0 : -errno;
     int32_t left = mac_quarantine_mark(path);
     if (chmod(path, st->st_mode & 07777) != 0) return -errno;
-    return left == 0 ? 0 : rc != 0 ? rc : left;
+    return mac_quarantine_left(left, rc);
   }
-  int32_t left = mac_quarantine_mark(path);
-  return left == 0 ? 0 : rc != 0 ? rc : left;
+  return mac_quarantine_left(mac_quarantine_mark(path), rc);
 }
 
 // The first failure under `path`, the rest cleared all the same.
