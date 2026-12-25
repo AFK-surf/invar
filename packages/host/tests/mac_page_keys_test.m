@@ -10,6 +10,7 @@
 
 #include "mac_app.m"
 #include "mac_app_stubs.h"
+#include "mac_page_silent.h"
 
 static int g_failed;
 #define CHECK_SAID(want)                                                                           \
@@ -126,6 +127,11 @@ static id page_run(WKWebView *page, NSString *js) {
            done = YES;
          }];
   BOOL ran = pump_until(10, ^BOOL { return done; });
+  if (!ran) {
+    char what[160];
+    snprintf(what, sizeof what, "%s, 10 s (the page at x %.0f, %s)", js.UTF8String, [page convertPoint:NSZeroPoint toView:nil].x, page.loading ? "loading" : "loaded");
+    page_silent(page, what);
+  }
   CHECK(ran);
   return got;
 }
