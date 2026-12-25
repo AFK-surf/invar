@@ -5062,6 +5062,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     for (const v of views.values()) if (v.wgpuTex) freeVideoPicture(v);
     for (const s of streams.values()) {
       if (s && s.wgpuTex) { try { s.wgpuTex.destroy(); } catch {} s.wgpuTex = null; s.wgpuView = null; }
+      if (s) s.uploadedGen = 0;
     }
     if (!st) return;
     st.lost = true;

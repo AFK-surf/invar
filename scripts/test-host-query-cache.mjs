@@ -67,8 +67,8 @@ function makeQueryHost({ search = '', withListeners = true, fontSize = '16px', w
     removeEventListener(name, f) { vvListeners.set(name, (vvListeners.get(name) || []).filter((x) => x !== f)); },
   } : null;
   class FakeMutationObserver {
-    constructor(cb) { this.cb = cb; this.connected = false; observers.push(this); }
-    observe() { this.connected = true; }
+    constructor(cb) { this.cb = cb; this.connected = false; this.opts = null; observers.push(this); }
+    observe(_target, opts) { this.connected = true; this.opts = opts || null; }
     disconnect() { this.connected = false; }
     _trigger() { if (this.connected) this.cb([]); }
   }
@@ -219,9 +219,11 @@ test('H.fontScale caches getComputedStyle, invalidates on resize/visualViewport/
   assert.equal(counts().computedStyleCalls, 1);
   resetCounts();
 
-  // Root element style/class mutation invalidates cache via MutationObserver.
+  // Root element attribute mutation (including data-* attributes, not only style/class) invalidates cache via MutationObserver.
   setFontSize('14px');
   assert.ok(observers.length >= 1 && observers.some((o) => o.connected));
+  assert.ok(observers.every((o) => o.opts && o.opts.attributes === true && !('attributeFilter' in o.opts)),
+    'MutationObserver must observe all root attributes (including data-*) without attributeFilter');
   for (const o of observers) o._trigger();
   assert.equal(H.fontScale(), 0.875);
   assert.equal(counts().computedStyleCalls, 1);

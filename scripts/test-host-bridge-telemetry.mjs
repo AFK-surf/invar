@@ -219,16 +219,39 @@ try {
         fakeNow = 6050;
         bridge.invar_hostapi_call_native_log(h2Ptr, h2Len);
         assert.equal(logged[2], "HANG frame=2 stall=21ms (+10 suppressed)");
+
+        // INVAR_LOG_ALL_HANGS=1 disables HANG rate-limiting so every HANG emits immediately.
+        const savedEnv = globalThis.__mbhost.env;
+        globalThis.__mbhost.env = (k) => (k === "INVAR_LOG_ALL_HANGS" ? "1" : "");
+        try {
+          logged.length = 0;
+          fakeNow = 6100;
+          bridge.invar_hostapi_call_native_log(h1Ptr, h1Len);
+          fakeNow = 6116;
+          bridge.invar_hostapi_call_native_log(h2Ptr, h2Len);
+          assert.deepEqual(logged, ["HANG frame=1 stall=20ms", "HANG frame=2 stall=21ms"],
+            "INVAR_LOG_ALL_HANGS=1 must emit every HANG line without suppression");
+        } finally {
+          if (savedEnv === undefined) delete globalThis.__mbhost.env;
+          else globalThis.__mbhost.env = savedEnv;
+        }
       } finally {
         rt.readUtf8 = origReadUtf8;
       }
 
-      // mb_web_keys_platform caches per navigator instance (0 userAgentData getter reads after first call).
+      // mb_web_keys_platform caches per navigator instance (0 userAgentData getter reads after first call),
+      // and recomputes immediately when the navigator object itself is replaced.
       const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
       let uadReads = 0;
       const fakeNav = {
         get userAgentData() { uadReads++; return { platform: "macOS" }; },
         platform: "MacIntel",
+        userAgent: "",
+        maxTouchPoints: 0,
+      };
+      const fakeWinNav = {
+        get userAgentData() { uadReads++; return { platform: "Windows" }; },
+        platform: "Win32",
         userAgent: "",
         maxTouchPoints: 0,
       };
@@ -238,6 +261,12 @@ try {
         assert.equal(uadReads, 1);
         for (let i = 0; i < 60; i++) assert.equal(bridge.mb_web_keys_platform(), 0);
         assert.equal(uadReads, 1, "mb_web_keys_platform must not re-read navigator.userAgentData when navigator is unchanged");
+
+        Object.defineProperty(globalThis, "navigator", { value: fakeWinNav, configurable: true, writable: true });
+        assert.equal(bridge.mb_web_keys_platform(), 3, "replacing navigator must invalidate cached keys_platform");
+        assert.equal(uadReads, 2);
+        for (let i = 0; i < 20; i++) assert.equal(bridge.mb_web_keys_platform(), 3);
+        assert.equal(uadReads, 2, "new navigator instance is cached after first read");
       } finally {
         if (origNavDesc) Object.defineProperty(globalThis, "navigator", origNavDesc);
         else delete globalThis.navigator;

@@ -5517,6 +5517,8 @@ jobs:
                 scripts/test-host-raw-premul.mjs \
                 scripts/test-host-circular-corners.mjs \
                 scripts/test-host-stream-error.mjs \
+                scripts/test-host-stream-layer.mjs \
+                scripts/test-host-query-cache.mjs \
                 scripts/test-host-fonts.mjs \
                 scripts/test-host-bare-ink.mjs \
                 scripts/test-host-boot.mjs \
