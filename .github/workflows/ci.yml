@@ -33,7 +33,7 @@ jobs:
     outputs:
       run: ${{ steps.decide.outputs.run }}
       run_smoke: ${{ steps.decide.outputs.run_smoke }}
-      run_native: ${{ steps.decide.outputs.run_native }}
+      run_native: ${{ steps.pr-reuse.outputs.macos_native || steps.decide.outputs.run_native }}
       # Native checks are scoped by PR inputs independently of the ci:macos label.
       run_apple_native: ${{ steps.decide.outputs.run_apple_native }}
       run_web_shaders: ${{ steps.decide.outputs.run_web_shaders }}
@@ -50,6 +50,7 @@ jobs:
           sparse-checkout: |
             scripts/ci-macos-relevant.py
             scripts/ci-main-reuse.py
+            scripts/ci-pr-reuse.py
           sparse-checkout-cone-mode: false
       - name: Decide
         id: decide
@@ -126,7 +127,13 @@ jobs:
           if [ "$(field update_kill)" = false ]; then update_kill=false; fi
           case "$(field apple_native):$(field web_shaders)" in
             true:true|true:false|false:true|false:false)
-              scopes "$(field apple_native)" "$(field web_shaders)" "$(field count) changed files" ;;
+              scopes "$(field apple_native)" "$(field web_shaders)" "$(field count) changed files"
+              # The lanes for the reuse step below: set only here, where the file list was read whole.
+              case "$(field apple_native):$(field web_shaders)" in
+                true:true) echo "native_lanes=apple_native+web_shaders" ;;
+                true:false) echo "native_lanes=apple_native" ;;
+                false:true) echo "native_lanes=web_shaders" ;;
+              esac >> "$GITHUB_OUTPUT" ;;
             *) scopes true true "invalid native scopes" ;;
           esac
           if printf '%s\n' "$labels" | grep -qx 'ci:macos'; then decide true "labelled ci:macos"; exit 0; fi
@@ -140,6 +147,24 @@ jobs:
             # (the updater's own packages are not on that list: they run macos-smoke alone)
             decide false "touches nothing only macOS judges; label ci:macos runs it" "$update_kill"
           fi
+
+      - name: Reuse this pull request's own earlier pass (macos-native)
+        # scripts/ci-pr-reuse.py: any doubt or error leaves the job running.
+        id: pr-reuse
+        if: github.event_name == 'pull_request' && steps.decide.outputs.native_lanes != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          LANES: ${{ steps.decide.outputs.native_lanes }}
+        run: timeout 8s python3 scripts/ci-pr-reuse.py --jobs "macos-native=$LANES" >> "$GITHUB_OUTPUT"
+
+      - name: Tested merge ${{ steps.pr-reuse.outputs.record }}
+        # Later runs of this pull request read which merge commit this run tested from this step's name.
+        if: steps.pr-reuse.outputs.record != ''
+        run: "true"
 
       - name: Check exact PR target branch for main reuse
         id: main-target
@@ -2676,13 +2701,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions:
+      actions: read # earlier runs of the pull request (ci-pr-reuse.py)
       contents: read
       pull-requests: read
     outputs:
       run_x86_64: ${{ steps.decide.outputs.run_x86_64 }}
       run_web_android: ${{ steps.decide.outputs.run_web_android }}
-      run_static: ${{ steps.decide.outputs.run_static }}
-      run_native: ${{ steps.native-decide.outputs.run_native }}
+      run_static: ${{ steps.pr-reuse.outputs.linux_static_js_java || steps.decide.outputs.run_static }}
+      run_native: ${{ steps.pr-reuse.outputs.linux_native || steps.native-decide.outputs.run_native }}
       run_update_kill: ${{ steps.decide.outputs.run_update_kill }}
       run_native_incremental: ${{ steps.decide.outputs.run_native_incremental }}
       static_wire: ${{ steps.decide.outputs.static_wire }}
@@ -2716,6 +2742,8 @@ jobs:
           PID_MACOS=$!
           python3 scripts/ci-main-reuse.py --self-test > "$RUNNER_TEMP/gate-logs/main-reuse.log" 2>&1 &
           PID_REUSE=$!
+          python3 scripts/ci-pr-reuse.py --self-test > "$RUNNER_TEMP/gate-logs/pr-reuse.log" 2>&1 &
+          PID_PR_REUSE=$!
           python3 scripts/ci-check-placement.py --self-test > "$RUNNER_TEMP/gate-logs/placement.log" 2>&1 &
           PID_PLACE=$!
           (
@@ -2776,6 +2804,16 @@ jobs:
             done
             if [ "$valid" -eq 1 ]; then
               emit "$x86" "$wa" "$st" "$wire" "$web_js" "$android_java" "$native" "$native_incr" "$update_kill" "$(field count) changed files"
+              # The lanes for the reuse step below: set only here, where the file list was read whole.
+              lanes=
+              if [ "$wire" = true ]; then lanes+=+wire; fi
+              if [ "$web_js" = true ]; then lanes+=+web_js; fi
+              if [ "$android_java" = true ]; then lanes+=+android_java; fi
+              echo "static_lanes=${lanes#+}" >> "$GITHUB_OUTPUT"
+              lanes=host
+              if [ "$(field gles_render)" != false ]; then lanes+=+gles_render; fi
+              if [ "$(field webkit_probe)" != false ]; then lanes+=+webkit_probe; fi
+              echo "native_lanes=$lanes" >> "$GITHUB_OUTPUT"
             else
               emit true true true true true true true true true "invalid scope output"
             fi
@@ -2786,12 +2824,14 @@ jobs:
           wait "$PID_PKGS" || { echo "::error::ci-linux-pkgs.py --self-test failed"; GUARD_FAIL=1; }
           wait "$PID_MACOS" || { echo "::error::ci-macos-relevant.py --self-test failed"; GUARD_FAIL=1; }
           wait "$PID_REUSE" || { echo "::error::ci-main-reuse.py --self-test failed"; GUARD_FAIL=1; }
+          wait "$PID_PR_REUSE" || { echo "::error::ci-pr-reuse.py --self-test failed"; GUARD_FAIL=1; }
           wait "$PID_PLACE" || { echo "::error::ci-check-placement.py --self-test failed"; GUARD_FAIL=1; }
           wait "$PID_FWIN" || { echo "::error::check-first-window-entries.py failed"; GUARD_FAIL=1; }
           cat "$RUNNER_TEMP/gate-logs/relevant.log"
           cat "$RUNNER_TEMP/gate-logs/pkgs.log"
           cat "$RUNNER_TEMP/gate-logs/macos-relevant.log"
           cat "$RUNNER_TEMP/gate-logs/main-reuse.log"
+          cat "$RUNNER_TEMP/gate-logs/pr-reuse.log"
           cat "$RUNNER_TEMP/gate-logs/first-win.log"
           if [ "$GUARD_FAIL" -ne 0 ]; then
             cat "$RUNNER_TEMP/gate-logs/placement.log"
@@ -2838,6 +2878,25 @@ jobs:
               echo "::notice title=linux-native runs::no linux-native input changed, but main's native host cache lookup missed or failed"
             fi
           fi
+
+      - name: Reuse this pull request's own earlier pass (linux-native, linux-static-js-java)
+        # scripts/ci-pr-reuse.py: any doubt or error leaves the job running.
+        id: pr-reuse
+        if: github.event_name == 'pull_request' && steps.decide.outputs.native_lanes != '' && (steps.native-decide.outputs.run_native == 'true' || steps.decide.outputs.run_static == 'true')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          NATIVE: ${{ steps.native-decide.outputs.run_native == 'true' && format('linux-native={0}', steps.decide.outputs.native_lanes) || '' }}
+          STATIC: ${{ steps.decide.outputs.run_static == 'true' && format('linux-static-js-java={0}', steps.decide.outputs.static_lanes) || '' }}
+        run: timeout 8s python3 scripts/ci-pr-reuse.py --jobs ${NATIVE:+"$NATIVE"} ${STATIC:+"$STATIC"} >> "$GITHUB_OUTPUT"
+
+      - name: Tested merge ${{ steps.pr-reuse.outputs.record }}
+        # Later runs of this pull request read which merge commit this run tested from this step's name.
+        if: steps.pr-reuse.outputs.record != ''
+        run: "true"
 
       # The full CLI audit needs pionc for typed reactive checks. Keep the static
       # checks (including renderer lockstep and baked shader keys) on skipped PRs.
