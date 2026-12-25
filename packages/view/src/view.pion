@@ -7019,7 +7019,6 @@ fn apply_clips(tree : Tree, at : Int, on : Bool, down : Bool) -> Unit {
   n.set_clips_said(on)
   n.set_clips_down(down)
   n.set_look_clips(tree, at, on || (n.coming() && !n.interact.motion.come_uncut))
-  tree.soft_min_applied(at)
 }
 
 ///|
@@ -21262,8 +21261,12 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
 ///|
 /// Last-resort soft minimum width for node `at` (@flex.Style.soft_min):
 /// - `>= 0.0`: one-line text leaf floor width (padding + border or explicit min_width)
-/// - `-1.0`: ordinary unclipped container eligible to participate recursively in `last_resort`
-/// - `NaN`: ineligible (control, clipped, scrolling, fixed width, wrapped text, measured leaf, absolute, etc.)
+/// - `-1.0`: ordinary container eligible to participate recursively in `last_resort`
+/// - `NaN`: ineligible (control, scrolling, fixed width, wrapped text, measured leaf, absolute, etc.)
+///
+/// What `View::clips` cuts is no reason: how it is drawn only, it lays nothing out, on or off. (An overflow of the
+/// layout's own, `absolute_dropping_or_clipped`, is.) A control is one by what it is said to be, not by what it takes at
+/// the moment: a press while it takes none (View::presses), the focus while it is followed and says no (View::focusable).
 fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   let df = n.draw_flags
@@ -21280,13 +21283,12 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   st.absolute_dropping_or_clipped() ||
   n.interact.motion.min_w_within() ||
   n.interact.input.has_on_press() ||
-  n.interact.input.bit(input_focusable) ||
+  n.interact.input.bit(input_focus_said) ||
   (df & node_hosted) != 0L ||
   (p >= 0 && {
     let pn = self.nodes[p]
-    pn.interact.input.has_on_press() || pn.interact.input.bit(input_focusable)
+    pn.interact.input.has_on_press() || pn.interact.input.bit(input_focus_said)
   }) ||
-  n.interact.motion.clips_said ||
   n.scroll_held() >= 0 ||
   (p >= 0 && self.nodes[p].interact.motion.scroll_across()) ||
   !(st.width_kind() == flex::LEN_AUTO || (st.grow > 0.0 && st.min_held()))
