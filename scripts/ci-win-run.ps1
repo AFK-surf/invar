@@ -251,6 +251,9 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
       foreach ($name in 'TMP', 'TEMP', 'INVAR_TEST_LOCAL_DIR') { $webEnv[$name] = $env:RUNNER_TEMP }
     }
     $firstCookie = @{ Name = 'win_views_cookie_test'; Line = 'win_views_cookie_test: first cookie written'; MaxSec = 25.0 }
+    # Let win_player_test warm up the first IMFMediaEngine before the threads part starts,
+    # avoiding dual cold-start contention while keeping threads inside win_player_test's duration.
+    $firstPlayer = @{ Name = 'win_player_test'; Line = 'win_player_test: first media engine ready'; MaxSec = 35.0 }
     $cookieLive = '^win_views_cookie_test: (test_|first cookie written)|^view \d+: (open browser|web view made|first page asked for|page loaded|browser page failed)'
     $specs = @(
       @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll', 'invar_live_launch'); EstSec = 26.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=1'); Env = $webEnv; Live = $cookieLive }
@@ -258,8 +261,8 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
       @{ Name = 'win_views_cookie_test_kept'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 32.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=4'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
       @{ Name = 'win_views_cookie_test_popups'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 25.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=5'); Env = $webEnv; Live = $cookieLive; After = $firstCookie.Clone() }
       @{ Name = 'win_views_cookie_test_keys'; Deps = @('win_views_cookie_test', 'invar_live_launch'); EstSec = 25.0; Sleeps = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=3'); Env = $webEnv; Desktop = $true; Live = $cookieLive; After = $firstCookie.Clone() }
-      @{ Name = 'win_player_test'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 65.0; Sleeps = $true; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' }
-      @{ Name = 'win_player_test_threads'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 40.0; Sleeps = $true; Exe = "$binDir\win_player_test.exe"; Args = @('--part=threads'); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|^thread|FAILED|failed waiting' }
+      @{ Name = 'win_player_test'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 65.0; Sleeps = $true; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'win_player_test: first media engine ready|still running after|overslept|hang stacks:' }
+      @{ Name = 'win_player_test_threads'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 40.0; Sleeps = $true; Exe = "$binDir\win_player_test.exe"; Args = @('--part=threads'); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|^thread|FAILED|failed waiting'; After = $firstPlayer.Clone() }
       @{ Name = 'win_text_test'; Deps = @('win_text_test'); EstSec = 14.3; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'iv_win_text_remote_test'; Deps = @('iv_win_text_remote_test'); EstSec = 0.5; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'remote_win_test'; Deps = @('remote_win_test'); EstSec = 4.9; Exe = "$binDir\remote_win_test.exe"; Args = @(); Env = @{} }
