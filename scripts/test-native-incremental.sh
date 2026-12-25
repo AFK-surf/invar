@@ -24,13 +24,27 @@ NATIVE_FINGERPRINT="$ROOT/scripts/native-fingerprint.py"
 # shellcheck source=native-build-one.sh
 source "$ROOT/scripts/native-build-one.sh"
 
-# Both pools must return tokens even when every command fails. Run the
+# Three-arg native_slots remains backward-compatible (gpu defaults to run_jobs).
+(
+  sub="$WORK/three-arg"
+  mkdir -p "$sub"
+  native_slots "$sub" 2 3
+  [ ! -e "$sub/cc" ] && [ ! -e "$sub/run" ] && [ ! -e "$sub/gpu" ] || exit 1
+  for ((i=0; i<3; i++)); do
+    IFS= read -r -n 1 -t 5 -u 9 token || { echo "FAIL: 3-arg native_slots missing gpu slot" >&2; exit 1; }
+  done
+  if IFS= read -r -n 1 -t 1 -u 9 token 2>/dev/null; then
+    echo "FAIL: 3-arg native_slots created extra gpu slot" >&2; exit 1
+  fi
+  for ((i=0; i<3; i++)); do printf '\n' >&9; done
+)
+# All three pools must return tokens even when every command fails. Run the
 # contenders as separate shells, just like the background test groups.
-native_slots "$WORK" 2 3
-[ ! -e "$WORK/cc" ] && [ ! -e "$WORK/run" ] || exit 1
+native_slots "$WORK" 2 3 1
+[ ! -e "$WORK/cc" ] && [ ! -e "$WORK/run" ] && [ ! -e "$WORK/gpu" ] || exit 1
 cat > "$WORK/slot-probe" <<'PROBE'
 set -eu
-if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ]; then exit 90; fi
+if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
 echo start >> "$1"
 sleep 0.05
 echo end >> "$1"
@@ -61,7 +75,55 @@ for fd in 7 8; do
   done
   for ((i=0; i<limit; i++)); do printf '\n' >&"$fd"; done
 done
-echo "OK: compile and test slots bound concurrency and survive failed commands"
+# Verify native_with_two_slots 9 8 bounds GPU concurrency to 1 and survives failed commands.
+pids=()
+for ((i=0; i<12; i++)); do
+  (
+    read() { builtin read -t 10 "$@"; }
+    rc=0
+    native_with_two_slots 9 8 "$BASH" "$WORK/slot-probe" "$WORK/events-gpu" || rc=$?
+    [ "$rc" = 23 ] || { echo "FAIL: gpu two-slot returned $rc" >&2; exit 1; }
+  ) &
+  pids+=($!)
+done
+for pid in "${pids[@]}"; do wait "$pid"; done
+awk '
+  /^start$/ { active++; count++; if (active > 1) bad=1 }
+  /^end$/   { active--; if (active < 0) bad=1 }
+  END { exit (bad || active || count != 12) }
+' "$WORK/events-gpu" || { echo "FAIL: gpu two-slot concurrency" >&2; exit 1; }
+# Verify a plain slot-8 worker runs concurrently while a two-slot (9+8) holder waits on it.
+mkfifo "$WORK/sync-a" "$WORK/sync-b"
+cat > "$WORK/gpu-hold" <<'HOLD'
+set -eu
+if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+printf 'ready\n' > "$1"
+IFS= read -r -t 10 line < "$2"
+[ "$line" = go ]
+HOLD
+cat > "$WORK/run-join" <<'JOIN'
+set -eu
+if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+IFS= read -r -t 10 line < "$1"
+[ "$line" = ready ]
+printf 'go\n' > "$2"
+JOIN
+(
+  read() { builtin read -t 10 "$@"; }
+  native_with_two_slots 9 8 "$BASH" "$WORK/gpu-hold" "$WORK/sync-a" "$WORK/sync-b"
+) &
+PID_GPU_HOLD=$!
+(
+  read() { builtin read -t 10 "$@"; }
+  native_with_slot 8 "$BASH" "$WORK/run-join" "$WORK/sync-a" "$WORK/sync-b"
+) &
+PID_RUN_JOIN=$!
+wait "$PID_GPU_HOLD"
+wait "$PID_RUN_JOIN"
+rm -f "$WORK/sync-a" "$WORK/sync-b"
+IFS= read -r -n 1 -t 5 -u 9 token || { echo "FAIL: lost slot 9" >&2; exit 1; }
+printf '\n' >&9
+echo "OK: compile, test, and gpu slots bound concurrency and survive failed commands"
 
 w() { mkdir -p "$(dirname "$1")"; printf '%b' "$2" > "$1"; }
 

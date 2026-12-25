@@ -75,6 +75,9 @@ CC_JOBS="${INVAR_IOS_CC_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$CC_JOBS" -lt 1 ]; then CC_JOBS=1; fi
 RUN_JOBS="${INVAR_IOS_RUN_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}"
 if [ "$RUN_JOBS" -lt 2 ]; then RUN_JOBS=2; fi
+GPU_JOBS="${INVAR_IOS_GPU_JOBS:-2}"
+if [ "$GPU_JOBS" -lt 1 ]; then GPU_JOBS=1; fi
+if [ "$GPU_JOBS" -gt "$RUN_JOBS" ]; then GPU_JOBS="$RUN_JOBS"; fi
 
 # What the fingerprints take as the compiler: both clangs and both SDKs (system headers are not hashed).
 COMPILER_ID=""
@@ -88,8 +91,8 @@ source scripts/native-build-one.sh
 # macOS' bash 3.2 counts quotes in a here-document inside $(...), its comments' apostrophes too.
 for script in scripts/*.sh; do "$BASH" -n "$script"; done
 SLOT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ios-host-slots.XXXXXX")"
-trap 'rm -rf "$SLOT_DIR" 7<&- 8<&-' EXIT
-native_slots "$SLOT_DIR" "$CC_JOBS" "$RUN_JOBS"
+trap 'rm -rf "$SLOT_DIR" 7<&- 8<&- 9<&-' EXIT
+native_slots "$SLOT_DIR" "$CC_JOBS" "$RUN_JOBS" "$GPU_JOBS"
 
 C_SOURCES=(
   "packages/hostapi/native/wake_bridge.c"
@@ -116,16 +119,16 @@ OBJC_SOURCES=(
 ios_archive() {
 if [ "$REUSE_ARCHIVE" = "1" ] && [ -s "$LIB" ]; then
   echo "==> Reusing cached iOS host archive $LIB (skipping C/ObjC compile)"
-  exec 7<&- 8<&-
+  exec 7<&- 8<&- 9<&-
   OBJS_LABEL="cached archive"
 else
   if [ "$INCREMENTAL" != "1" ]; then
-    rm -f "${OBJ_DIR:?}"/*.o "$LIB" 7<&- 8<&-
+    rm -f "${OBJ_DIR:?}"/*.o "$LIB" 7<&- 8<&- 9<&-
   fi
   OBJS=()
   CC_PIDS=()
   CC_LOG_DIR="$OUT_DIR/cc-logs"
-  mkdir -p "$CC_LOG_DIR" 7<&- 8<&-
+  mkdir -p "$CC_LOG_DIR" 7<&- 8<&- 9<&-
   echo "==> iOS SDK: $SDK ($IOS_SDK_VER) (parallel -j$CC_JOBS)"
   for src in "${C_SOURCES[@]}" "${OBJC_SOURCES[@]}"; do
     base="${src##*/}"
@@ -146,7 +149,7 @@ else
       CC_FAIL=1
     fi
   done
-  exec 7<&- 8<&-
+  exec 7<&- 8<&- 9<&-
   cat "$CC_LOG_DIR"/ios-*.log
   if [ "$CC_FAIL" -ne 0 ]; then
     echo "ERROR: One or more iOS host compilations failed!" >&2
@@ -371,6 +374,8 @@ echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 # Runs one test program (bounded by RUN_JOBS), or nothing under --build-only. Says how long one of 3 s or more
 # took, and when in this script it ended.
 run_t() { run_timed slot "$@"; }
+# Runs one Metal GPU test program (bounded by GPU_JOBS and RUN_JOBS).
+run_gpu_t() { run_timed gpu "$@"; }
 # As run_t, at once and in no slot: for a program that hardly computes and waits for longer than the others take.
 run_waiting() { run_timed now "$@"; }
 run_timed() {
@@ -380,7 +385,11 @@ run_timed() {
     echo "  BUILT  ${*##*/} (not run: --build-only)"
     return 0
   fi
-  if [ "$when" = now ]; then "$@" 7<&- 8<&- || rc=$?; else native_with_slot 8 "$@" || rc=$?; fi
+  case "$when" in
+    now) "$@" 7<&- 8<&- 9<&- || rc=$? ;;
+    gpu) native_with_two_slots 9 8 "$@" || rc=$? ;;
+    *) native_with_slot 8 "$@" || rc=$? ;;
+  esac
   took=$((SECONDS - NATIVE_SLOT_START))
   # (stderr: some callers read what the program says)
   if [ "$took" -ge 3 ]; then echo "  RUN    ${*##*/} (${took}s, done at ${SECONDS}s)" >&2; fi
@@ -388,7 +397,7 @@ run_timed() {
 }
 
 IOS_ARCHIVE_LOG="$OUT_DIR/ios-archive.log"
-rm -f "$IOS_ARCHIVE_LOG" 7<&- 8<&-
+rm -f "$IOS_ARCHIVE_LOG" 7<&- 8<&- 9<&-
 if [ "$WITH_NATIVE_TESTS" != "1" ]; then
   ios_archive
 fi
@@ -396,11 +405,11 @@ fi
 if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   TEST_LOG_DIR="$OUT_DIR/test-logs"
   # (this run's logs only: one a renamed or removed test left would be counted in the summary)
-  rm -rf "$TEST_LOG_DIR" 7<&- 8<&-
-  mkdir -p "$TEST_LOG_DIR" 7<&- 8<&-
+  rm -rf "$TEST_LOG_DIR" 7<&- 8<&- 9<&-
+  mkdir -p "$TEST_LOG_DIR" 7<&- 8<&- 9<&-
   # --reuse-archive trusts the caller's content-hash invalidation (CI's NATIVE_HASH) for libinvar_host_ios.a
   # and these test binaries; --incremental checks each one's fingerprint; neither rebuilds everything.
-  echo "==> Building (-j$CC_JOBS) & running (-j$RUN_JOBS) Apple native tests in parallel"
+  echo "==> Building (-j$CC_JOBS) & running (-j$RUN_JOBS, gpu -j$GPU_JOBS) Apple native tests in parallel"
 
   # apple_render_batch_test is the longest (a few seconds to build, then ~95s of Metal runs on a fraction of a core)
   # and reads nothing the iOS archive makes: it takes the first compile slot, then apple_views_test, the archive and the other
@@ -412,7 +421,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_batch_test"
-    run_t "$OUT_DIR/apple_render_batch_test"
+    run_gpu_t "$OUT_DIR/apple_render_batch_test"
   ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
   PID_BATCH=$!
 
@@ -480,7 +489,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
       -Ipackages/host/native packages/host/tests/gpu3d_exec_test.c \
       -lm -o "$OUT_DIR/gpu3d_exec_test"
-    run_t "$OUT_DIR/gpu3d_exec_test"
+    run_gpu_t "$OUT_DIR/gpu3d_exec_test"
   ) > "$SLOT_DIR/gpu3d-exec.log" 2>&1 &
   PID_GPU3D_EXEC=$!
 
@@ -501,7 +510,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_sleep_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_sleep_test"
-    run_t "$OUT_DIR/apple_render_sleep_test"
+    run_gpu_t "$OUT_DIR/apple_render_sleep_test"
   ) > "$TEST_LOG_DIR/apple-render-sleep.log" 2>&1 &
   PID_SLEEP=$!
 
@@ -511,7 +520,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_atlas_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_atlas_test"
-    run_t "$OUT_DIR/apple_render_atlas_test"
+    run_gpu_t "$OUT_DIR/apple_render_atlas_test"
   ) > "$TEST_LOG_DIR/apple-render-atlas.log" 2>&1 &
   PID_ATLAS=$!
 
@@ -521,7 +530,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_veil_test.m \
       -framework CoreVideo -framework CoreMedia -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_veil_test"
-    run_t "$OUT_DIR/apple_render_veil_test"
+    run_gpu_t "$OUT_DIR/apple_render_veil_test"
   ) > "$TEST_LOG_DIR/apple-render-veil.log" 2>&1 &
   PID_VEIL=$!
 
@@ -531,7 +540,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_retry_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_retry_test"
-    run_t "$OUT_DIR/apple_render_retry_test"
+    run_gpu_t "$OUT_DIR/apple_render_retry_test"
   ) > "$TEST_LOG_DIR/apple-render-retry.log" 2>&1 &
   PID_RETRY=$!
 
@@ -541,7 +550,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_spin_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_spin_test"
-    run_t "$OUT_DIR/apple_spin_test"
+    run_gpu_t "$OUT_DIR/apple_spin_test"
   ) > "$TEST_LOG_DIR/apple-spin.log" 2>&1 &
   PID_SPIN=$!
 
@@ -551,7 +560,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_offscreen_layer_pipelines_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_offscreen_layer_pipelines_test"
-    run_t "$OUT_DIR/apple_offscreen_layer_pipelines_test"
+    run_gpu_t "$OUT_DIR/apple_offscreen_layer_pipelines_test"
   ) > "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" 2>&1 &
   PID_OFFSCREEN_LAYER_PIPE=$!
 
@@ -562,7 +571,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO \
       -framework AVFoundation -framework CoreMedia -framework CoreVideo -lz \
       -o "$OUT_DIR/apple_color_gamut_test"
-    run_t "$OUT_DIR/apple_color_gamut_test"
+    run_gpu_t "$OUT_DIR/apple_color_gamut_test"
   ) > "$TEST_LOG_DIR/apple-color-gamut.log" 2>&1 &
   PID_APPLE_GAMUT=$!
 
@@ -599,7 +608,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     else
       bq_out="$(run_t "$OUT_DIR/mac_before_quit_test")"
       printf '%s\n' "$bq_out"
-      if ! printf '%s\n' "$bq_out" | grep -Fxq "mac_before_quit_test: OK" 7<&- 8<&-; then
+      if ! printf '%s\n' "$bq_out" | grep -Fxq "mac_before_quit_test: OK" 7<&- 8<&- 9<&-; then
         echo "ERROR: mac_before_quit_test exited 0 without printing 'mac_before_quit_test: OK'" >&2
         exit 1
       fi
@@ -619,7 +628,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     else
       lw_out="$(run_t "$OUT_DIR/mac_link_watchdog_test")"
       printf '%s\n' "$lw_out"
-      if ! printf '%s\n' "$lw_out" | grep -Fxq "mac_link_watchdog_test: OK" 7<&- 8<&-; then
+      if ! printf '%s\n' "$lw_out" | grep -Fxq "mac_link_watchdog_test: OK" 7<&- 8<&- 9<&-; then
         echo "ERROR: mac_link_watchdog_test exited 0 without printing 'mac_link_watchdog_test: OK'" >&2
         exit 1
       fi
@@ -638,11 +647,11 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       -c packages/host/native/apple_views.m -o "$OUT_DIR/apple_views_mac.o"
     # (those a linker would refuse twice: not the compiler's own, weak or private)
-    names() { nm -gUm "$1" 7<&- 8<&- | awk '/ external / && !/weak|private/ { print $NF }' 7<&- 8<&- | sort -u 7<&- 8<&-; }
+    names() { nm -gUm "$1" 7<&- 8<&- 9<&- | awk '/ external / && !/weak|private/ { print $NF }' 7<&- 8<&- 9<&- | sort -u 7<&- 8<&- 9<&-; }
     names "$OUT_DIR/apple_webview.o" > "$SLOT_DIR/webview.names"
     names "$OUT_DIR/apple_views_mac.o" > "$SLOT_DIR/views.names"
-    both="$(comm -12 "$SLOT_DIR/webview.names" "$SLOT_DIR/views.names" 7<&- 8<&-)"
-    if [ -n "$both" ] || ! grep -Fxq _iv_web_create "$SLOT_DIR/webview.names" 7<&- 8<&-; then
+    both="$(comm -12 "$SLOT_DIR/webview.names" "$SLOT_DIR/views.names" 7<&- 8<&- 9<&-)"
+    if [ -n "$both" ] || ! grep -Fxq _iv_web_create "$SLOT_DIR/webview.names" 7<&- 8<&- 9<&-; then
       echo "ERROR: names in both apple_webview.m and apple_views.m (rename them at the top of apple_webview.m):" >&2
       printf '%s\n' "$both" >&2
       exit 1
@@ -681,7 +690,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       if [ "$rc" -ne 0 ]; then
         exit "$rc"
       fi
-      if ! grep -Fxq "mac_page_keys_test: OK" "$pk_log" 7<&- 8<&-; then
+      if ! grep -Fxq "mac_page_keys_test: OK" "$pk_log" 7<&- 8<&- 9<&-; then
         echo "ERROR: mac_page_keys_test exited 0 without printing 'mac_page_keys_test: OK'" >&2
         exit 1
       fi
@@ -792,7 +801,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/frame_late_test"
     run_t "$OUT_DIR/ios_wake_test"
     run_t "$OUT_DIR/ios_open_tab_test"
-    GPU_NATIVE_DIR="$(python3 7<&- 8<&- - "$OUT_DIR" <<'PY'
+    GPU_NATIVE_DIR="$(python3 7<&- 8<&- 9<&- - "$OUT_DIR" <<'PY'
 import json, os, pathlib, re, subprocess, sys
 out_dir = pathlib.Path(sys.argv[1])
 s = pathlib.Path("packages/host_gpu3d/pion.toml").read_text()
@@ -1064,7 +1073,7 @@ PY
   if [ -n "$PID_MAC_SYNTAX" ]; then
     wait "$PID_MAC_SYNTAX" || AN_FAIL=1
   fi
-  exec 7<&- 8<&-
+  exec 7<&- 8<&- 9<&-
   # Keep the same aggregate log and cache contents after both groups finish.
   cat "$SLOT_DIR/gpu3d-exec.log" >> "$TEST_LOG_DIR/raw-premul.log"
   cat "$IOS_ARCHIVE_LOG"
