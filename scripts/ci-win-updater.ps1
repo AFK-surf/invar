@@ -90,6 +90,17 @@ if ($App) {
       if ($person.HasExited) { $bad.Add("the app opened then ended at once ($($person.ExitCode))") }
       if ($c.Kill) { $upd.Kill(); $upd.WaitForExit(5000) | Out-Null }
       $held.Dispose(); $held = $null
+      # The build that crashed is a while in going: what makes it the app's one run is held here (as its process holds it
+      # till all of it is gone) until the two started after it, by the updater and by the one that waited, are both there.
+      $gone = $null
+      if ($c.Name -eq 'rollback') {
+        $one = "Local\mbui dev.invar.update-probe.$($c.Name)"
+        $null = Wait-For 15000 { [Threading.Mutex]::TryOpenExisting($one, [ref]$gone) -or $upd.HasExited }
+        if (-not $gone) { $bad.Add('the new build was never seen to run') }
+        $null = Wait-For 5000 { $upd.HasExited -and $person.HasExited -and (Get-Apps).Count -ge 2 }
+        Start-Sleep -Milliseconds 300
+        if ($gone) { $gone.Dispose() }
+      }
       if (-not $upd.WaitForExit(25000)) { $bad.Add('the updater did not end') }
       elseif (-not $c.Kill) {
         $rc = if ($c.End -eq $c.Build) { 0 } else { 1 }

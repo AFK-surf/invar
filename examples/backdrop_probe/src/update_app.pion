@@ -5,11 +5,13 @@ import "hostapi"
 import "ui"
 import "view"
 
-fn run_update_app() -> Unit {
+fn run_update_app(world : World) -> Unit {
   let build = hostapi::app_version()
   let started = if hostapi::env("INVAR_UPDATER_NONCE") == "" { "a person" } else { "the updater" }
   hostapi::log("update app: build \{build} started by \{started}")
   if hostapi::env("UPDATE_APP") == "crash" {
+    // (long enough to be seen running, which the script waits for)
+    sleep_ms(world, 500)
     unsafe { _exit(42) }
   }
   ui::run("Update Probe", fn(root : view::View) {
