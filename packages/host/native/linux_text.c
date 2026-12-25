@@ -18,6 +18,7 @@
 #include <fontconfig/fontconfig.h>
 #include <glib.h>
 #include <glib/gstdio.h>
+#include <hb-ot.h>
 #include <hb.h>
 #include <limits.h>
 #include <math.h>
@@ -773,8 +774,40 @@ static PangoFontDescription *desc_with(const char *family, double size, int weig
   return d;
 }
 
+// What a style asks of the features of face `fp`'s fonts, NULL nothing.
 // Priority (low -> high): declared slot features (no host default on Linux) -> explicit face_set_ligatures(false) ->
 // run-level style flags (style & 8: liga=0,clig=0; style & 32: tnum=1; style & 64: pwid=1; style & 128: frac=1).
+static PangoAttribute *features_with(const face_pick *fp, int style) {
+  int no_lig = fp->no_lig;
+  if (!(style & (8 | 32 | 64 | 128)) && !no_lig && !(fp->feat_set && fp->feat_spec && fp->feat_spec[0])) return NULL;
+  GArray *arr = g_array_new(FALSE, FALSE, sizeof(ot_feat_kv));
+  if (fp->feat_set) ot_feat_parse_csv(arr, fp->feat_spec);
+  if (no_lig) {
+    ot_feat_upsert(arr, "calt", 0);
+    ot_feat_upsert(arr, "liga", 0);
+    ot_feat_upsert(arr, "clig", 0);
+  } else if (style & 8) {
+    ot_feat_upsert(arr, "liga", 0);
+    ot_feat_upsert(arr, "clig", 0);
+  }
+  if (style & 32) ot_feat_upsert(arr, "tnum", 1);
+  if (style & 64) ot_feat_upsert(arr, "pwid", 1);
+  if (style & 128) ot_feat_upsert(arr, "frac", 1);
+  PangoAttribute *a = NULL;
+  if (arr->len > 0) {
+    GString *gs = g_string_new(NULL);
+    for (guint i = 0; i < arr->len; i++) {
+      ot_feat_kv *kv = &g_array_index(arr, ot_feat_kv, i);
+      if (i > 0) g_string_append_c(gs, ',');
+      g_string_append_printf(gs, "%s=%d", kv->tag, kv->val);
+    }
+    a = pango_attr_font_features_new(gs->str);
+    g_string_free(gs, TRUE);
+  }
+  g_array_free(arr, TRUE);
+  return a;
+}
+
 // (in context `pc`, the face `fp`: any thread's)
 static PangoLayout *layout_with(PangoContext *pc, const face_pick *fp, const char *s, int n, double size, int weight,
                                 int style) {
@@ -782,35 +815,12 @@ static PangoLayout *layout_with(PangoContext *pc, const face_pick *fp, const cha
   PangoFontDescription *d = desc_with(fp->family, size, weight, style);
   pango_layout_set_font_description(l, d);
   pango_font_description_free(d);
-  int no_lig = fp->no_lig;
-  if ((style & (8 | 32 | 64 | 128)) || no_lig || (fp->feat_set && fp->feat_spec && fp->feat_spec[0])) {
-    GArray *arr = g_array_new(FALSE, FALSE, sizeof(ot_feat_kv));
-    if (fp->feat_set) ot_feat_parse_csv(arr, fp->feat_spec);
-    if (no_lig) {
-      ot_feat_upsert(arr, "calt", 0);
-      ot_feat_upsert(arr, "liga", 0);
-      ot_feat_upsert(arr, "clig", 0);
-    } else if (style & 8) {
-      ot_feat_upsert(arr, "liga", 0);
-      ot_feat_upsert(arr, "clig", 0);
-    }
-    if (style & 32) ot_feat_upsert(arr, "tnum", 1);
-    if (style & 64) ot_feat_upsert(arr, "pwid", 1);
-    if (style & 128) ot_feat_upsert(arr, "frac", 1);
-    if (arr->len > 0) {
-      GString *gs = g_string_new(NULL);
-      for (guint i = 0; i < arr->len; i++) {
-        ot_feat_kv *kv = &g_array_index(arr, ot_feat_kv, i);
-        if (i > 0) g_string_append_c(gs, ',');
-        g_string_append_printf(gs, "%s=%d", kv->tag, kv->val);
-      }
-      PangoAttrList *a = pango_attr_list_new();
-      pango_attr_list_insert(a, pango_attr_font_features_new(gs->str));
-      pango_layout_set_attributes(l, a);
-      pango_attr_list_unref(a);
-      g_string_free(gs, TRUE);
-    }
-    g_array_free(arr, TRUE);
+  PangoAttribute *features = features_with(fp, style);
+  if (features) {
+    PangoAttrList *a = pango_attr_list_new();
+    pango_attr_list_insert(a, features);
+    pango_layout_set_attributes(l, a);
+    pango_attr_list_unref(a);
   }
   pango_layout_set_text(l, s, n);
   return l;
@@ -823,6 +833,62 @@ static PangoLayout *make_layout(const char *s, int n, double size, int weight, i
   PangoLayout *l = layout_with(ctx, &p, s, n, size, weight, style);
   face_pick_clear(&p);
   return l;
+}
+
+static void run_free(gpointer run) {
+  pango_item_free(((PangoGlyphItem *)run)->item);
+  pango_glyph_string_free(((PangoGlyphItem *)run)->glyphs);
+}
+
+// The runs of `s` (PangoGlyphItem) in the order they are seen: what of it one font draws in one direction, and its
+// glyphs. They are those a layout of it has, and no layout is made for them: it would work out how high each line is
+// and each glyph's box besides, a colour glyph's by reading its picture. As in a layout the text ends at its first 0,
+// and a paragraph goes the way of its first letter, one with none the way of the paragraph before it (of the whole
+// text, before the first that has one).
+//
+// Three things are the layout's to say: how wide a tab is (to the next stop from where it stands), what a line ended
+// within its paragraph (U+2028) leaves of the space before it, and the hyphen in place of a hyphenation point (U+2027)
+// a line ends by. Words with one of these are laid out.
+static GArray *runs_of(PangoContext *pc, const face_pick *fp, const char *s, double size, int weight, int style) {
+  GArray *runs = g_array_new(FALSE, FALSE, sizeof(PangoGlyphItem));
+  g_array_set_clear_func(runs, run_free);
+  if (strchr(s, '\t') || strstr(s, "\u2028") || strstr(s, "\u2027")) {
+    PangoLayout *l = layout_with(pc, fp, s, -1, size, weight, style);
+    for (GSList *line = pango_layout_get_lines_readonly(l); line; line = line->next) {
+      for (GSList *r = ((PangoLayoutLine *)line->data)->runs; r; r = r->next) {
+        PangoGlyphItem *laid = r->data;
+        PangoGlyphItem run = {.item = pango_item_copy(laid->item), .glyphs = pango_glyph_string_copy(laid->glyphs)};
+        g_array_append_val(runs, run);
+      }
+    }
+    g_object_unref(l);
+    return runs;
+  }
+  PangoAttrList *asked = pango_attr_list_new();
+  PangoFontDescription *d = desc_with(fp->family, size, weight, style);
+  pango_attr_list_insert(asked, pango_attr_font_desc_new(d));
+  pango_font_description_free(d);
+  PangoAttribute *features = features_with(fp, style);
+  if (features) pango_attr_list_insert(asked, features);
+  int n = (int)strlen(s);
+  PangoDirection way = pango_find_base_dir(s, n);
+  if (way == PANGO_DIRECTION_NEUTRAL) way = pango_context_get_base_dir(pc);
+  for (int at = 0, end, next; at < n; at += next) {
+    pango_find_paragraph_boundary(s + at, n - at, &end, &next);
+    PangoDirection own = pango_find_base_dir(s + at, end);
+    if (own != PANGO_DIRECTION_NEUTRAL) way = own;
+    GList *items = pango_itemize_with_base_dir(pc, way, s, at, end, asked, NULL), *seen = pango_reorder_items(items);
+    for (GList *i = seen; i; i = i->next) {
+      PangoGlyphItem run = {.item = i->data, .glyphs = pango_glyph_string_new()};
+      // (positions not rounded: context_new)
+      pango_shape_item(run.item, s, n, NULL, run.glyphs, PANGO_SHAPE_NONE);
+      g_array_append_val(runs, run);
+    }
+    g_list_free(seen);
+    g_list_free(items);
+  }
+  pango_attr_list_unref(asked);
+  return runs;
 }
 
 static double metric(int v) { return v / (double)PANGO_SCALE; }
@@ -1169,7 +1235,7 @@ static int intern(const uint16_t *s, int len, double size, int weight, int style
   return intern_key(&main_ctx, s, len, size, weight, style, face_gen[face_id(style)]);
 }
 
-// ---- shaping: the layout's clusters in the text's order, each its bytes and its advance ----
+// ---- shaping: the clusters of some words' runs, in the text's order, each its bytes and its advance ----
 
 static int by_start(const void *a, const void *b) { return ((const cluster *)a)->start - ((const cluster *)b)->start; }
 
@@ -1209,17 +1275,16 @@ static int run_clusters(linux_shape_ctx *c, PangoGlyphItem *run) {
   return 1;
 }
 
-// The clusters of `t` laid out in context `pc` in face `fp` (c->cs, in the text's order): Pango's part, asked with
-// no key made (off the frames' thread, under fc_lock read). 0 where there is no memory for them.
+// The clusters of `t` in context `pc` in face `fp` (c->cs, in the text's order): Pango's part, asked with no key made
+// (off the frames' thread, under fc_lock read). 0 where there is no memory for them.
 static int shape_clusters(linux_shape_ctx *c, PangoContext *pc, const face_pick *fp, const utf8_text *t, double size,
                           int weight, int style) {
-  PangoLayout *l = layout_with(pc, fp, t->s, t->n, size, weight, style);
+  GArray *runs = runs_of(pc, fp, t->s, size, weight, style);
   int ok = 1;
   c->n_cs = 0;
   c->missing = 0;
-  for (GSList *line = pango_layout_get_lines_readonly(l); line && ok; line = line->next)
-    for (GSList *r = ((PangoLayoutLine *)line->data)->runs; r && ok; r = r->next) ok = run_clusters(c, r->data);
-  g_object_unref(l);
+  for (guint i = 0; i < runs->len && ok; i++) ok = run_clusters(c, &g_array_index(runs, PangoGlyphItem, i));
+  g_array_free(runs, TRUE);
   if (ok) qsort(c->cs, (size_t)c->n_cs, sizeof *c->cs, by_start);
   return ok;
 }
@@ -1388,6 +1453,114 @@ static double sub_dx(int sub) {
   }
 }
 
+// How high the baseline `script` is written on (the head line of Devanagari, the foot of Han's box) lies in the font of
+// `item`, for its own script and language. 0 where HarfBuzz is too old to be asked: all on one baseline then.
+static int baseline_of(const PangoItem *item, GUnicodeScript script) {
+  hb_position_t y = 0;
+#if HB_VERSION_ATLEAST(4, 0, 0)
+  hb_tag_t scripts[HB_OT_MAX_TAGS_PER_SCRIPT], languages[HB_OT_MAX_TAGS_PER_LANGUAGE];
+  unsigned int n_scripts = G_N_ELEMENTS(scripts), n_languages = G_N_ELEMENTS(languages);
+  hb_ot_tags_from_script_and_language(
+      (hb_script_t)g_unicode_script_to_iso15924(item->analysis.script),
+      hb_language_from_string(pango_language_to_string(item->analysis.language), -1), &n_scripts, scripts, &n_languages,
+      languages);
+  hb_ot_layout_get_baseline_with_fallback(
+      pango_font_get_hb_font(item->analysis.font),
+      hb_ot_layout_get_horizontal_baseline_tag_for_script((hb_script_t)g_unicode_script_to_iso15924(script)),
+      HB_DIRECTION_LTR, scripts[n_scripts - 1], n_languages ? languages[n_languages - 1] : HB_TAG_NONE, &y);
+#endif
+  return y;
+}
+
+// The runs of a line put side by side, as a layout puts them, on the baseline the first of them in the text is written
+// on: each glyph's offsets are then from the line's origin.
+static void runs_placed(GArray *runs) {
+  const PangoItem *first = NULL;
+  for (guint i = 0; i < runs->len; i++) {
+    const PangoItem *item = g_array_index(runs, PangoGlyphItem, i).item;
+    if (item->analysis.font && (!first || item->offset < first->offset)) first = item;
+  }
+  int x = 0;
+  for (guint i = 0; i < runs->len; i++) {
+    const PangoItem *item = g_array_index(runs, PangoGlyphItem, i).item;
+    PangoGlyphString *g = g_array_index(runs, PangoGlyphItem, i).glyphs;
+    int up = 0, width = pango_glyph_string_get_width(g);
+    if (item != first && item->analysis.font)
+      up = baseline_of(first, first->analysis.script) - baseline_of(item, first->analysis.script);
+    for (int k = 0; k < g->num_glyphs; k++) {
+      g->glyphs[k].geometry.x_offset += x;
+      g->glyphs[k].geometry.y_offset -= up;
+    }
+    x += width;
+  }
+}
+
+// Whether font `f` has its weight drawn on, its family having none so bold (fontconfig's embolden). FreeType then moves
+// each corner of an outline out along its bisector, a sharp one up to a tenth of the size past the box it says.
+static int weight_drawn_on(PangoFont *f) {
+  FcBool on = FcFalse;
+  return f && FcPatternGetBool(pango_fc_font_get_pattern(PANGO_FC_FONT(f)), FC_EMBOLDEN, 0, &on) == FcResultMatch && on;
+}
+
+typedef struct {
+  double x0, y0, x1, y1;  // (x0 = x1: nothing)
+} ink_box;
+
+static void ink_add(ink_box *b, double x, double y, double w, double h) {
+  if (w <= 0 || h <= 0) return;
+  if (b->x0 == b->x1) *b = (ink_box){x, y, x, y};
+  b->x0 = fmin(b->x0, x);
+  b->y0 = fmin(b->y0, y);
+  b->x1 = fmax(b->x1, x + w);
+  b->y1 = fmax(b->y1, y + h);
+}
+
+// `runs` (runs_placed) drawn by `cr` from its origin, or, given `box`, nothing drawn and a box that holds them added to
+// it. Both ask cairo's fonts at the scale of `cr`: a glyph measured is read once more to be drawn, not again to be
+// measured.
+static void runs_draw(cairo_t *cr, GArray *runs, ink_box *box) {
+  for (guint i = 0; i < runs->len; i++) {
+    PangoGlyphString *g = g_array_index(runs, PangoGlyphItem, i).glyphs;
+    PangoFont *font = g_array_index(runs, PangoGlyphItem, i).item->analysis.font;
+    cairo_scaled_font_t *f = pango_cairo_font_get_scaled_font(PANGO_CAIRO_FONT(font));
+    int n = 0, by_pango = !f || cairo_scaled_font_status(f) != CAIRO_STATUS_SUCCESS;
+    cairo_glyph_t *at = g_new(cairo_glyph_t, g->num_glyphs);
+    for (int k = 0, pen = 0; k < g->num_glyphs; pen += g->glyphs[k++].geometry.width) {
+      const PangoGlyphInfo *gi = &g->glyphs[k];
+      if (gi->glyph == PANGO_GLYPH_EMPTY) continue;
+      if (gi->glyph & PANGO_GLYPH_UNKNOWN_FLAG) by_pango = 1;
+      at[n++] = (cairo_glyph_t){gi->glyph, metric(pen + gi->geometry.x_offset), metric(gi->geometry.y_offset)};
+    }
+    if (by_pango && box) {
+      // (a glyph no font has: a box with its number in it, Pango's to measure and to draw)
+      PangoRectangle ink;
+      pango_glyph_string_extents(g, font, &ink, NULL);
+      ink_add(box, metric(ink.x), metric(ink.y), metric(ink.width), metric(ink.height));
+    } else if (by_pango) {
+      pango_cairo_show_glyph_string(cr, font, g);
+    } else if (n) {
+      cairo_set_scaled_font(cr, f);
+      if (n == 1) {
+        // (its box in whole pixels, which holds its ink as well: the exact one takes cairo a second reading, at the
+        // size the font is designed at. Not that of several: whether they touch, cairo tells by their boxes)
+        cairo_font_options_t *o = cairo_font_options_create();
+        cairo_get_font_options(cr, o);
+        cairo_font_options_set_hint_metrics(o, CAIRO_HINT_METRICS_ON);
+        cairo_set_font_options(cr, o);
+        cairo_font_options_destroy(o);
+      }
+      if (box) {
+        cairo_text_extents_t e;
+        cairo_glyph_extents(cr, at, n, &e);
+        ink_add(box, at[0].x + e.x_bearing, at[0].y + e.y_bearing, e.width, e.height);
+      } else {
+        cairo_show_glyphs(cr, at, n);
+      }
+    }
+    g_free(at);
+  }
+}
+
 // Glyph `full_key` (its cluster's key and its phase) drawn, its ink moved right by its phase and the picture's edges on
 // whole pixels round it so moved.
 static void rasterize(int full_key) {
@@ -1404,34 +1577,39 @@ static void rasterize(int full_key) {
   e->w = e->h = 0;
   utf8_text t = to_utf8(entry_text(e), e->len);
   if (!t.s) return;
-  PangoLayout *l = make_layout(t.s, t.n, e->size, e->weight, e->style);
+  face_pick fp;
+  pick_face(e->style, &fp);
+  GArray *runs = runs_of(ctx, &fp, t.s, e->size, e->weight, e->style);
+  face_pick_clear(&fp);
   utf8_free(&t);
-  PangoRectangle ink, logical;
-  pango_layout_get_extents(l, &ink, &logical);
-  double base = metric(pango_layout_get_baseline(l));
-  double x0 = metric(ink.x), y0 = metric(ink.y), x1 = metric(ink.x + ink.width), y1 = metric(ink.y + ink.height);
-  if (ink.width <= 0 || ink.height <= 0) {
-    x0 = 0, y0 = 0, x1 = metric(logical.width), y1 = metric(logical.height);
-  }
-  double sc = text_scale;
+  runs_placed(runs);
+  double sc = text_scale, past = 0;  // (how far ink may lie past the box said of it)
+  for (guint i = 0; i < runs->len; i++)
+    if (weight_drawn_on(g_array_index(runs, PangoGlyphItem, i).item->analysis.font)) past = e->size / 10;
+  ink_box ink = {0};
+  cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 0, 0);
+  cairo_t *cr = cairo_create(surf);
+  cairo_scale(cr, sc, sc);
+  runs_draw(cr, runs, &ink);
+  cairo_destroy(cr);
+  cairo_surface_destroy(surf);
   // the picture's edges on whole pixels from the baseline, a pixel of room round it: the baseline then falls on a pixel
   // row of every glyph's picture, so glyphs on the same rounded baseline line up
-  int px0 = (int)floor(x0 * sc + dx_px) - 1, px1 = (int)ceil(x1 * sc + dx_px) + 1;
-  int py0 = (int)floor((y0 - base) * sc) - 1, py1 = (int)ceil((y1 - base) * sc) + 1;
+  int px0 = (int)floor((ink.x0 - past) * sc + dx_px) - 1, px1 = (int)ceil((ink.x1 + past) * sc + dx_px) + 1;
+  int py0 = (int)floor((ink.y0 - past) * sc) - 1, py1 = (int)ceil((ink.y1 + past) * sc) + 1;
   int pw = px1 - px0, ph = py1 - py0;
-  if (pw <= 0 || ph <= 0 || pw > MAX_PX || ph > MAX_PX) {
-    g_object_unref(l);
+  // (a box may be larger than its ink: MAX_PX is asked of the picture, once it is trimmed)
+  if (pw > 2 * MAX_PX || ph > 2 * MAX_PX) {
+    g_array_free(runs, TRUE);
     return;
   }
-  cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
-  cairo_t *cr = cairo_create(surf);
-  // (the context's options, no hinting and the pen where it is, on what draws too)
-  cairo_set_font_options(cr, pango_cairo_context_get_font_options(ctx));
+  surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
+  cr = cairo_create(surf);
   cairo_translate(cr, -px0 + dx_px, -py0);
   cairo_scale(cr, sc, sc);
-  cairo_move_to(cr, 0, -base);
   cairo_set_source_rgb(cr, 1, 1, 1);
-  pango_cairo_show_layout(cr, l);
+  runs_draw(cr, runs, NULL);
+  g_array_free(runs, TRUE);
   cairo_destroy(cr);
   cairo_surface_flush(surf);
   const uint8_t *src = cairo_image_surface_get_data(surf);
@@ -1467,10 +1645,10 @@ static void rasterize(int full_key) {
     }
   }
   cairo_surface_destroy(surf);
-  g_object_unref(l);
   // (trimmed to its ink, a pixel of room round it: glyph_trim.h; none where it has no ink)
   int cut_x, cut_y;
-  if (!mb_glyph_trim(&px, &pw, &ph, colour ? 4 : 1, colour ? 3 : 0, MAX_PX, &cut_x, &cut_y)) {
+  if (!mb_glyph_trim(&px, &pw, &ph, colour ? 4 : 1, colour ? 3 : 0, MAX_PX, &cut_x, &cut_y) || pw > MAX_PX ||
+      ph > MAX_PX) {
     free(px);
     return;
   }

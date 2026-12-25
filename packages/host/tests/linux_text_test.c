@@ -21,19 +21,39 @@
 // told makes one; a style's line, its capitals' height and its words take one font set. The line and the height are
 // what Pango says of the fonts, though no words are laid out to measure them.
 //
+// No layout is made of words to shape them or to draw a glyph, and what comes of it is a layout's: every cluster, its
+// advance and its ink to the bit (words_as_laid_out), every glyph's picture to the byte (glyphs_as_laid_out), its font
+// read no oftener than cairo needs to draw it.
+//
 // Built and run on Linux by scripts/check-linux-host.sh (linux_text.c included whole, its statics in reach; pangocairo,
 // pangoft2 and fontconfig its libraries).
 
-// (the font maps the frames' thread makes, counted: faces_cost. No header comes before linux_text.c: the first one read
-// takes its _GNU_SOURCE, and with it the kind of lock fc_lock is)
+// (the font maps the frames' thread makes, counted: faces_cost; and the layouts any thread does: words_as_laid_out,
+// glyphs_as_laid_out. No header comes before linux_text.c: the first one read takes its _GNU_SOURCE, and with it the
+// kind of lock fc_lock is)
 #define pango_cairo_font_map_new map_counted
+#define pango_layout_new layout_counted
 #include "linux_text.c"
+#undef pango_layout_new
 #undef pango_cairo_font_map_new
 static int maps_made;
 PangoFontMap *pango_cairo_font_map_new(void);
 PangoFontMap *map_counted(void) {
   maps_made++;
   return pango_cairo_font_map_new();
+}
+static _Atomic int layouts_made;
+PangoLayout *pango_layout_new(PangoContext *pc);
+PangoLayout *layout_counted(PangoContext *pc) {
+  layouts_made++;
+  return pango_layout_new(pc);
+}
+// (how often FreeType reads a glyph, whoever asks: cairo and Pango ask here, and its own answers)
+#include <dlfcn.h>
+static _Atomic int glyphs_read;
+FT_Error FT_Load_Glyph(FT_Face face, FT_UInt glyph, FT_Int32 how) {
+  glyphs_read++;
+  return ((FT_Error (*)(FT_Face, FT_UInt, FT_Int32))dlsym(RTLD_NEXT, "FT_Load_Glyph"))(face, glyph, how);
 }
 
 #include <limits.h>
@@ -586,6 +606,312 @@ static void faces_of_one_name(void) {
   g_free(one), g_free(two), g_free(like), g_free(dir);
 }
 
+// ---- words shaped as a layout has them ----
+
+// The clusters of `t` as a layout of it has them (c->cs): what shape_clusters says is held to these.
+static void laid_clusters(linux_shape_ctx *c, PangoContext *pc, const face_pick *fp, const utf8_text *t, double size,
+                          int weight, int style) {
+  PangoLayout *l = layout_with(pc, fp, t->s, t->n, size, weight, style);
+  c->n_cs = 0;
+  c->missing = 0;
+  for (GSList *line = pango_layout_get_lines_readonly(l); line; line = line->next)
+    for (GSList *r = ((PangoLayoutLine *)line->data)->runs; r; r = r->next) run_clusters(c, r->data);
+  g_object_unref(l);
+  qsort(c->cs, (size_t)c->n_cs, sizeof *c->cs, by_start);
+}
+
+// Whether `s` has what only a layout says (runs_of): one is made of it.
+static int laid_out_for(const char *s) { return strchr(s, '\t') || strstr(s, "\u2028") || strstr(s, "\u2027"); }
+
+// `s` (`n` bytes) shaped in this style as a layout has it, here and in a map as a thread off this one has: every
+// cluster with its advance and its ink to the bit, and whether a glyph is in no font. Where it is not, said once. And
+// no layout made for it.
+static int shaped_as_laid(const char *why, const char *s, int n, double size, int weight, int style) {
+  static PangoFontMap *off;  // (made anew with this thread's, of the same fonts)
+  static PangoContext *off_ctx, *of;
+  static linux_shape_ctx got, want;
+  init();
+  if (of != ctx) {
+    if (off) g_object_unref(off_ctx), g_object_unref(off);
+    off = shape_font_map_new();
+    off_ctx = context_new(off);
+    of = ctx;
+  }
+  utf8_text t = {malloc((size_t)n + 1), n, NULL};  // (its own copy: nothing past its end is anyone's to read)
+  memcpy(t.s, s, (size_t)n + 1);
+  int same = 1;
+  for (int k = 0; k < 2 && same; k++) {
+    PangoContext *pc = k ? off_ctx : ctx;
+    face_pick fp;
+    pick_face(style, &fp);
+    got.measure_ink = want.measure_ink = 1;
+    laid_clusters(&want, pc, &fp, &t, size, weight, style);
+    int laid = layouts_made;
+    shape_clusters(&got, pc, &fp, &t, size, weight, style);
+    face_pick_clear(&fp);
+    check(layouts_made == laid || laid_out_for(t.s), "%s, style %x: laid out to be shaped", why, style);
+    int at = 0;
+    while (at < got.n_cs && at < want.n_cs && !memcmp(&got.cs[at], &want.cs[at], sizeof(cluster))) at++;
+    same = at == got.n_cs && at == want.n_cs && got.missing == want.missing;
+    if (same) continue;
+    GString *codes = g_string_new(NULL);
+    for (const char *c = s; c < s + n; c = g_utf8_next_char(c))
+      g_string_append_printf(codes, " %04X", g_utf8_get_char(c));
+    cluster none = {0}, g = at < got.n_cs ? got.cs[at] : none, w = at < want.n_cs ? want.cs[at] : none;
+    check(0,
+          "%s, style %x, %g, %d, %s:%s: shaped into %d clusters%s, laid out %d%s; at %d: bytes %d to %d, %.17g wide, "
+          "ink %d %d %d %d, laid out %d to %d, %.17g, %d %d %d %d",
+          why, style, size, weight, k ? "off this thread" : "here", codes->str, got.n_cs,
+          got.missing ? " (a glyph missing)" : "", want.n_cs, want.missing ? " (a glyph missing)" : "", at, g.start,
+          g.end, g.adv, g.ink.x, g.ink.y, g.ink.width, g.ink.height, w.start, w.end, w.adv, w.ink.x, w.ink.y,
+          w.ink.width, w.ink.height);
+    g_string_free(codes, TRUE);
+  }
+  free(t.s);
+  return same;
+}
+
+// Words and what each is there for (`n` its bytes, where one of them is 0).
+static const struct {
+  const char *why, *s;
+  int n;
+} shaped_words[] = {
+    {"letters kerned and joined", "AVATAR To office fi ffl"},
+    {"nothing", ""},
+    {"spaces, the last ones too", " a  b\u00A0c\u3000  "},
+    {"figures and fractions", "$84,611.20 -3.5% 1/2 3/4 x\u00B2"},
+    {"marks over letters, one over none", "\u0301a e\u0301 n\u0323\u0303 \u0627\u0651\u064E"},
+    {"a font to each script", "Invar 界面 пример ελληνικά ไทย 한국어 カナ"},
+    {"Han's marks", "“「中文」”，（测试）。……"},
+    {"letters that change places", "क्षत्रिय हिन्दी தமிழ் កម្ពុជា"},
+    {"emoji of several characters", "👍🏽 🇯🇵 👩‍👩‍👧‍👦 5\uFE0F\u20E3 ❤\uFE0E ❤\uFE0F 🏴"},
+    {"right to left", "שלום עולם مرحبا بالعالم"},
+    {"both ways, figures and brackets between", "abc שלום 123 (def) مرحبا 456, xyz"},
+    {"right to left, begun by what goes neither way", "123 (שלום) abc"},
+    {"each paragraph its own way, one of neither the way of the one before", "שלום\n12 (3)\nabc 4\n(5) 6\nمرحبا\n7!"},
+    {"a paragraph of neither way first: the way of the whole", "12 (3)\nשלום abc\n(4)"},
+    {"every end of a paragraph", "a\nb\r\nc\rd\u2029e\n\n"},
+    {"told which way to go", "a\u202Eabc\u202C d\u2067שלום 12\u2069\u200F(e)"},
+    {"characters of no width", "a\u200Bb\u200D\u200Cc\u2060d\u00ADe\uFEFF"},
+    {"controls", "a\001b\177\302\205c"},
+    {"characters no font has", "a\U0010FFFFb\u0378\uE000 \uFFFD"},
+    {"a text ended by a 0", "ab\0cd", 5},
+    {"tabs", "a\tbbb\t\tc"},
+    {"a tab, right to left", "שלום\tabc\t1"},
+    {"lines ended within a paragraph", "one \u2028two  \u2028 \u2028"},
+    {"lines ended within a paragraph, right to left", "שלום \u2028abc 12"},
+    {"a line ended by a hyphenation point", "syl\u2027la\u2027\nble\u2027"},
+    {"more runs than a few", "aあаαあ1あaあаαあ2あaあаαあ3あaあаαあ4あaあаαあ5あaあаαあ6あaあаαあ7あ"},
+};
+
+// Every one of them in each of `n` styles, `size` and `weight`.
+static void words_shaped(const int *styles, size_t n, double size, int weight) {
+  for (size_t w = 0; w < G_N_ELEMENTS(shaped_words); w++) {
+    const char *s = shaped_words[w].s;
+    int bytes = shaped_words[w].n ? shaped_words[w].n : (int)strlen(s);
+    for (size_t i = 0; i < n; i++) shaped_as_laid(shaped_words[w].why, s, bytes, size, weight, styles[i]);
+  }
+}
+
+// (a number below `n`, the same ones each time)
+static unsigned roll_seed = 1;
+static unsigned roll(size_t n) {
+  roll_seed = roll_seed * 1103515245u + 12345u;
+  return (roll_seed >> 16) % (unsigned)n;
+}
+
+// Text is shaped with no layout made of it into what a layout has: over the table's words in every style (in faces of
+// files too: faces_cost), and over words of any characters, the same ones each time.
+static void words_as_laid_out(void) {
+  int before = failures;
+  static const int styles[] = {0, 1, 2, 4, 8, 16, 32, 64, 128, 1 | 8 | 32};
+  words_shaped(styles, G_N_ELEMENTS(styles), 13.0, 400);
+  words_shaped(styles, 4, 22.5, 700);
+  // (kinds of characters, each a few reaches of them, the first and the last of each)
+  static const gunichar kinds[][8] = {
+      {' ', '~', 0xA0, 0x17F, 0x2010, 0x2027, 0x2070, 0x209C},
+      {'a', 'z', 0x300, 0x36F, 0x370, 0x4FF, 0x1E00, 0x1EFF},
+      {0x5B0, 0x5EA, 0x60C, 0x6F9, 0x200B, 0x200F, 0x202A, 0x202E},
+      {0x5D0, 0x5EA, '0', '9', 0x2066, 0x2069, '!', '/'},
+      {0x3000, 0x30FF, 0x4E00, 0x4FFF, 0xAC00, 0xACFF, 0xFF00, 0xFFEF},
+      {0x900, 0x97F, 0xE01, 0xE5B, 0xB80, 0xBFF, 0x1780, 0x17FF},
+      {0x1F1E6, 0x1F1FF, 0x1F3FB, 0x1F3FF, 0x1F440, 0x1F64F, 0x200D, 0x200D},
+      {0x23, 0x39, 0xFE0E, 0xFE0F, 0x20D0, 0x20E3, 0x2600, 0x27BF},
+      {0x0, 0x20, 0x7F, 0xAD, 0x2028, 0x2029, 0x205F, 0x2064},
+      {0xE000, 0xE003, 0x378, 0x37F, 0xFFF9, 0xFFFF, 0x10FFFE, 0x10FFFF},
+  };
+  int bad = 0, tried = 0;
+  for (; tried < 600 && bad < 10; tried++) {
+    GString *s = g_string_new(NULL);
+    int one = roll(G_N_ELEMENTS(kinds)), other = roll(G_N_ELEMENTS(kinds));
+    for (int n = 1 + roll(16); n > 0; n--) {
+      const gunichar *of = kinds[roll(3) ? one : other] + 2 * (roll(4));
+      g_string_append_unichar(s, of[0] + roll(of[1] - of[0] + 1));
+    }
+    int bold = !roll(4);  // (in the sizes and weights above: a font is slow to open, and its line to measure)
+    bad += !shaped_as_laid("any characters", s->str, (int)s->len, bold ? 22.5 : 13.0, bold ? 700 : 400,
+                           styles[roll(bold ? 4 : G_N_ELEMENTS(styles))]);
+    g_string_free(s, TRUE);
+  }
+  printf("words_as_laid_out: %s (%d words of any characters)\n", failures == before ? "ok" : "FAILED", tried);
+}
+
+// ---- glyphs drawn as a layout draws them ----
+
+// `s` drawn in this style, at each phase, into what a layout of it draws on that baseline: every pixel, with one of
+// room round its ink. Nothing drawn where it has no ink, or where that would be over MAX_PX a side. And no layout made
+// for it.
+static void drawn_as_laid(const char *why, const char *s, double size, int weight, int style) {
+  moonbit_string_t words = mstr(s);
+  int key = intern(words, Moonbit_array_length(words), size, weight, style);
+  PangoLayout *l = make_layout(s, (int)strlen(s), size, weight, style);
+  PangoLayoutLine *line = pango_layout_get_line_readonly(l, 0);
+  PangoRectangle ink;
+  pango_layout_line_get_extents(line, &ink, NULL);
+  // (a glyph of its own is laid out with room round it, to see that nothing of it is cut. Several of one font, and the
+  // box of a character no font has, on the host's own pixels: cairo and Pango round them by where they are)
+  double sc = text_scale, past = 0;
+  int own = 1, same = 1;
+  for (GSList *i = line->runs; i; i = i->next) {
+    const PangoGlyphItem *run = i->data;
+    if (run->glyphs->num_glyphs != 1 || run->glyphs->glyphs[0].glyph & PANGO_GLYPH_UNKNOWN_FLAG) own = 0;
+    if (weight_drawn_on(run->item->analysis.font)) past = size / 10;
+  }
+  int room = own ? 5 : 1;
+  double x0 = metric(ink.x) - past, y0 = metric(ink.y) - past;
+  double x1 = metric(ink.x + ink.width) + past, y1 = metric(ink.y + ink.height) + past;
+  for (int sub = 0; sub < 4 && same; sub++) {
+    double dx = sub_dx(sub);
+    int left = (int)floor(x0 * sc + dx) - room, w = (int)ceil(x1 * sc + dx) + room - left;
+    int top = (int)floor(y0 * sc) - room, h = (int)ceil(y1 * sc) + room - top;
+    cairo_surface_t *laid = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    cairo_t *cr = cairo_create(laid);
+    cairo_translate(cr, dx - left, -top);
+    cairo_scale(cr, sc, sc);
+    cairo_set_source_rgb(cr, 1, 1, 1);
+    cairo_move_to(cr, 0, 0);
+    pango_cairo_show_layout_line(cr, line);
+    cairo_destroy(cr);
+    cairo_surface_flush(laid);
+    // (its ink, lx to rx and ty to by)
+    const uint32_t *px = (const uint32_t *)cairo_image_surface_get_data(laid);
+    int row = cairo_image_surface_get_stride(laid) / 4, lx = w, ty = h, rx = -1, by = -1;
+    for (int i = 0; i < w * h; i++) {
+      int x = i % w, y = i / w;
+      if (!(px[y * row + x] >> 24)) continue;
+      lx = MIN(lx, x), rx = MAX(rx, x), ty = MIN(ty, y), by = MAX(by, y);
+    }
+    int pw = rx - lx + 3, ph = by - ty + 3, made = layouts_made;
+    if (rx < 0 || pw > MAX_PX || ph > MAX_PX) pw = ph = 0;
+    double seven[7];
+    mb_host_glyph(key | sub << 26, seven);
+    check(layouts_made == made || laid_out_for(s), "%s, style %x: laid out to be drawn", why, style);
+    int at_x = (int)lround(seven[4] * sc) - left, at_y = (int)lround(seven[5] * sc) - top, off = 0;
+    if (!pw) {
+      same = !held_px && !seven[2] && !seven[3];
+    } else {
+      same = held_px && held_w == pw && held_h == ph && at_x == lx - 1 && at_y == ty - 1;
+      for (int i = 0; same && i < pw * ph; i++) {
+        const uint8_t *g = held_px + (size_t)i * (held_colour ? 4 : 1);
+        uint32_t got = held_colour ? (uint32_t)g[3] << 24 | g[0] << 16 | g[1] << 8 | g[2] : g[0] * 0x01010101u;
+        int x = at_x + i % pw, y = at_y + i / pw;
+        off += got != (x < 0 || y < 0 || x >= w || y >= h ? 0 : px[y * row + x]);
+      }
+      same = same && !off;
+    }
+    check(same,
+          "%s, style %x, %g, %d, %g pixels a point, phase %d: drawn %d by %d at %d, %d, laid out %d by %d at %d, %d; "
+          "%d pixels not the same",
+          why, style, size, weight, sc, sub, held_px ? held_w : 0, held_px ? held_h : 0, at_x, at_y, pw, ph, lx - 1,
+          ty - 1, off);
+    cairo_surface_destroy(laid);
+  }
+  g_object_unref(l);
+}
+
+// What is drawn as one glyph, and what each is there for.
+static const struct {
+  const char *why, *s;
+} drawn_words[] = {
+    {"a letter", "R"},
+    {"one that leans out of its room", "f"},
+    {"one with a foot", "Q"},
+    {"an accent far over it", "\u1EAA"},
+    {"marks a font places over and under", "q\u0308\u0304\u0323"},
+    {"a mark of another font", "\u0915\u0301"},
+    {"Han", "界"},
+    {"Han with a mark of another font", "漢\u0301"},
+    {"a word whose letters join", "مُحَمَّد"},
+    {"letters that lie over each other", "لا"},
+    {"figures after them, right to left", "لا12"},
+    {"letters that change places", "क्षत्रिय"},
+    {"two scripts, on the baseline of the first", "界क"},
+    {"a vowel and a tone over a letter", "ที่"},
+    {"an emoji", "👍"},
+    {"a family of four", "👩\u200D👩\u200D👧\u200D👦"},
+    {"a flag", "🇯🇵"},
+    {"a skin tone", "👋🏽"},
+    {"a key cap", "5\uFE0F\u20E3"},
+    {"an emoji as text", "❤\uFE0E"},
+    {"a character no font has", "\U0010FFFF"},
+    {"one after a letter", "a\uE000"},
+    {"nothing to see", " "},
+    {"a character of no width", "\u200B"},
+};
+
+// Every one of them in each of `n` styles, `size` and `weight`.
+static void words_drawn(const int *styles, size_t n, double size, int weight) {
+  for (size_t w = 0; w < G_N_ELEMENTS(drawn_words); w++)
+    for (size_t i = 0; i < n; i++) drawn_as_laid(drawn_words[w].why, drawn_words[w].s, size, weight, styles[i]);
+}
+
+// A glyph is drawn with no layout made of it into what a layout draws, at every scale (in faces of files too:
+// faces_cost), up to the largest picture; and its font read as seldom as cairo can draw it: once for its box and once
+// for its picture, once more for its box at a phase.
+static void glyphs_as_laid_out(void) {
+  int before = failures;
+  double was = text_scale;
+  static const double scales[] = {1, 1.25, 1.5, 2, 3};
+  static const int styles[] = {0, 1, 2, 4 | 1, 16};
+  for (size_t i = 0; i < G_N_ELEMENTS(scales); i++) {
+    mb_text_set_scale(scales[i]);
+    words_drawn(styles, G_N_ELEMENTS(styles), 13.0, 400);
+    words_drawn(styles, 2, 22.5, 700);
+  }
+
+  // (the largest, at a scale of 3: from under MAX_PX to over it, `step` pixels at a time; a weight drawn on takes room of
+  // its own round the ink)
+  static const struct {
+    const char *s;
+    int weight, step;
+  } largest[] = {{"\u2014", 400, 1}, {"|", 400, 1}, {"一", 700, 12}};
+  for (size_t i = 0; i < G_N_ELEMENTS(largest); i++) {
+    PangoLayout *l = make_layout(largest[i].s, -1, 100.0, largest[i].weight, 0);
+    PangoRectangle ink;
+    pango_layout_get_extents(l, &ink, NULL);
+    double a_point = 3 * metric(MAX(ink.width, ink.height)) / 100;
+    g_object_unref(l);
+    for (int k = -5; k <= 3; k++)
+      drawn_as_laid("the largest", largest[i].s, (MAX_PX + k * largest[i].step) / a_point, largest[i].weight, 0);
+  }
+
+  mb_text_set_scale(2);
+  // (one glyph each, though a character of no width goes with one; in a size nothing is drawn in before. Shaped before
+  // the count: of a character its font has none of, this one, Pango reads the digits of a box to say how wide it is)
+  static const char *alone[] = {"G", "k\u200D", "&", "界", "🦜"};
+  double *shaped = test_alloc(4 * 2, sizeof(double)), seven[7];
+  for (size_t i = 0; i < G_N_ELEMENTS(alone); i++) {
+    moonbit_string_t s = mstr(alone[i]);
+    mb_host_shape(s, 19.25, 400, 0, shaped);
+    int key = intern(s, Moonbit_array_length(s), 19.25, 400, 0), sub = i & 1, read = glyphs_read;
+    mb_host_glyph(key | sub << 26, seven);
+    check(held_px && glyphs_read - read <= 2 + sub, "'%s' at phase %d: read %d times to be drawn", alone[i], sub,
+          glyphs_read - read);
+  }
+  mb_text_set_scale(was);
+  printf("glyphs_as_laid_out: %s\n", failures == before ? "ok" : "FAILED");
+}
+
 // (the font sets looked up since last begun again at 0: those of a face of files, and any other)
 static int sets_face, sets_other;
 static void set_counted(FcPattern *p, gpointer data) {
@@ -739,6 +1065,12 @@ static void faces_cost(void) {
         face_pick_clear(&p);
       }
     }
+    // (words in these faces are shaped and drawn as a layout has them: with 17's letters not joined, 20's not kerned)
+    mb_host_face_set_ligatures(17, 0);
+    mb_host_face_set_features(20, 1, mstr("kern=0,frac=1"));
+    static const int faces[] = {17 << 8, 18 << 8, 19 << 8, 20 << 8 | 1};
+    words_shaped(faces, 4, 13.0, 700);
+    words_drawn(faces, 4, 13.0, 700);
     for (int f = 17; f <= 20; f++) mb_host_face_clear(f);
     printf("faces_cost: %s\n", failures == before ? "ok" : "FAILED");
   }
@@ -2101,6 +2433,8 @@ int main(void) {
   face_fallback_chain();
   faces_of_one_name();
   faces_cost();
+  words_as_laid_out();
+  glyphs_as_laid_out();
   atlas_lost();
   atlas_put_and_picture();
   local_fonts();
