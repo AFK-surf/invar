@@ -1,0 +1,122 @@
+import "halt"
+import "signals"
+import "view"
+
+// A row coming where it is in a page's list, drawn as big as how much of it is open: as wide each frame as its way has
+// it, not as the slot it is laid out in steps by whole pixels (a row 66 low steps a 66th of its width a pixel).
+
+///|
+enum RowWay {
+  Comes
+  Goes
+  Stays
+}
+
+///|
+/// A row as wide as the list, `tall`, comes in at the second place, goes from it, or is there all along: its ground each
+/// frame, and how far short of the row under it its foot is (less than 0: over it), in pixels.
+fn row_way(scale : Double, w : Double, tall : Double, way : RowWay) -> (Array[(Double, Double, Double, Double)], Array[Double]) {
+  let keys = signals::signal(match way { RowWay::Comes => [1, 3]; _ => [1, 2, 3] })
+  let s = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(w).height(400.0)
+        p.scrolls_window(s, fn() { keys.get() }, fn(slot : view::View, k : Int) {
+          slot.box(fn(b : view::View) {
+            b.bg(if k == 2 { 0x119950FFL } else { 0x3355AAFFL }).height(if k == 2 { tall } else { 60.0 }) |> ignore
+          }) |> ignore
+        }, est=60.0, comes=fn(_) { true }, goes=fn(_) { true }) |> ignore
+      }) |> ignore
+    },
+    w=w,
+    h=400.0,
+    scale=scale,
+    loc="ui/src/list_row_grow_whole_points_test.pion:1",
+  )
+  // (rows on the pixels, as every platform's host lays them)
+  t.set_rows_on_pixels(true)
+  for _ in 0..<10 { t.frame() }
+  match way {
+    RowWay::Comes => view::transition(fn() { keys.set([1, 2, 3]) })
+    RowWay::Goes => view::transition(fn() { keys.set([1, 3]) })
+    RowWay::Stays => ()
+  }
+  let seen : Array[(Double, Double, Double, Double)] = []
+  let short : Array[Double] = []
+  for _ in 0..<60 {
+    t.frame()
+    let mut row : Option[(Double, Double, Double, Double)] = Option::None
+    let mut next_y = -1.0
+    for r in t.drawn_rects() {
+      if (r.4 >> 8) == 0x119950L { row = Some((r.0, r.1, r.2, r.3)) }
+      if (r.4 >> 8) == 0x3355AAL && r.1 > 30.0 { next_y = r.1 }
+    }
+    if row is Some(r) {
+      seen.push(r)
+      short.push((next_y - (r.1 + r.3)) * scale)
+    }
+  }
+  t.dispose()
+  (seen, short)
+}
+
+///|
+/// As wide each frame at one pixel a point as at three, to a pixel and the drawn number's own last bits.
+fn row_way_steady(way : RowWay, what : String, frames : Int) -> Unit {
+  for tall in [38.0, 39.0, 41.5, 66.0] {
+    for w in [366.0, 369.0, 406.0] {
+      let (one, _) = row_way(1.0, w, tall, way)
+      let (three, _) = row_way(3.0, w, tall, way)
+      if one.length() != three.length() { halt::saying("\{what}: drawn in \{one.length()} and \{three.length()} frames") }
+      let mut between = 0
+      for i in 0..<one.length() {
+        if one[i].2 < w - 1.0 { between += 1 }
+        if (one[i].2 - three[i].2).abs() > 1.01 { halt::saying("\{what}, \{tall} tall, \{w} wide, frame \{i}: \{one[i].2} wide, \{three[i].2} at three pixels a point") }
+      }
+      if between < frames { halt::saying("\{what}: on its way in \{between} frames only") }
+    }
+  }
+}
+
+///|
+test "list: a row coming in is as steadily wide at one pixel a point as at three" {
+  row_way_steady(RowWay::Comes, "coming", 6)
+}
+
+///|
+test "list: a row going is as steadily wide at one pixel a point as at three" {
+  // (faded away before it is shut: in sight the first frames of its way only)
+  row_way_steady(RowWay::Goes, "going", 2)
+}
+
+///|
+test "list: a row coming in ends drawn as one never on a way, to the last bit" {
+  for scale in [1.0, 1.5, 2.0, 3.0] {
+    for tall in [38.0, 41.5, 66.0] {
+      let (seen, _) = row_way(scale, 366.0, tall, RowWay::Comes)
+      let (still, _) = row_way(scale, 366.0, tall, RowWay::Stays)
+      let (last, whole) = (seen[seen.length() - 1], still[still.length() - 1])
+      if last != whole || last.2 != 366.0 { halt::saying("at \{scale}, \{tall} tall, at rest: \{last.0}, \{last.1}, \{last.2} by \{last.3}, not \{whole.0}, \{whole.1}, \{whole.2} by \{whole.3}") }
+    }
+  }
+}
+
+///|
+/// (each frame of the way the row's foot within a pixel of where its slot ends, but for what its slot is taller than it
+/// at rest (put up to whole pixels); coming in never over it, so nothing of it is cut)
+test "list: the foot of a row on its way keeps within a pixel of its slot's" {
+  for scale in [1.0, 1.5, 2.0, 3.0] {
+    for tall in [38.0, 41.5, 66.0] {
+      let (_, still) = row_way(scale, 366.0, tall, RowWay::Stays)
+      let rest = still[still.length() - 1]
+      for way in [RowWay::Comes, RowWay::Goes] {
+        let (what, least) = match way { RowWay::Comes => ("coming", -0.001); _ => ("going", -1.001) }
+        let (_, short) = row_way(scale, 366.0, tall, way)
+        for i in 0..<short.length() {
+          if short[i] < least || short[i] > rest + 1.001 { halt::saying("\{what}, at \{scale}, \{tall} tall, frame \{i}: \{short[i]} pixels short of the row under it, \{rest} at rest") }
+        }
+      }
+    }
+  }
+}

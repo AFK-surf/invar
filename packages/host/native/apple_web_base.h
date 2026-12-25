@@ -132,6 +132,12 @@ static void vlog(NSString *fmt, ...) {
 // a browser's: its partition kept on the device (browser_store), its new windows told to the app (`open_tab`)
 @property(nonatomic) BOOL persistent;
 @property(nonatomic) BOOL openTab;
+// a browser's: the app asked of each new window (`window_open`); whether it is a popup itself, the `blob:` address it
+// opens at ("" none: no other is let in), and the app's script its popups are given too ("" none)
+@property(nonatomic) BOOL windowOpen;
+@property(nonatomic) BOOL isPopup;
+@property(nonatomic, copy) NSString *popupBlob;
+@property(nonatomic, copy) NSString *preload;
 // a browser's: cancelled download intents told to the app (`download`), and site media capture
 // permission requests delegated to the app (`media_ask`: pending ask -> decisionHandler wrapper, denied on close)
 @property(nonatomic) BOOL downloadTold;

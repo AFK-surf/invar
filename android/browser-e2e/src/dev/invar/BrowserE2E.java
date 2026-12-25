@@ -395,6 +395,26 @@ public class BrowserE2E extends Activity {
         failedAt("v", down + "/two", BASE + "/read?2");
         stays("v", BASE + "/read?2", 1500);
         close("v");
+        // one its server cuts off at once: what came of it on screen, its failure told, and no load going on; twice over
+        open("c", BASE + "/read", "{\"partition\":\"at\"}");
+        at("c", "", BASE + "/read");
+        loaded("c", "read ");
+        for (int i = 0; i < 2; i++) {
+            String was = i == 0 ? "/read" : "/read?1", cut = BASE + "/cut?" + i;
+            run(() -> NativeViews.siteLoad(ids.get("c"), cut));
+            at("c", BASE + was, cut);
+            sleep(1000);
+            run(() -> out("cut off: " + state("c")));
+            that("cut off: its failure told, no load going on", () -> {
+                NativeViews.Browser b = br("c");
+                return b.doc.url.equals(cut) && b.doc.error.url.equals(cut) && !b.loading;
+            });
+            run(() -> NativeViews.siteLoad(ids.get("c"), BASE + "/read?1"));
+            at("c", cut, BASE + "/read?1");
+            that("no error left by it", () -> br("c").doc.error == PageError.NONE);
+            loaded("c", "read ");
+        }
+        close("c");
         // the first page failing: no address at all
         open("f", down + "/first", "{\"partition\":\"at\"}");
         failedAt("f", down + "/first", "");

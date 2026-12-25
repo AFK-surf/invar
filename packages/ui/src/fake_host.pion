@@ -2702,50 +2702,7 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
     if set.persistent && !keep {
       self.views.push("browser \{self.view_ids} kept for the run alone (its partition being deleted)")
     }
-    self.browsers.set(self.view_ids, FakeBrowser::{
-      hist: [arg],
-      at: 0,
-      title: "",
-      icon: "",
-      loading: false,
-      error: "",
-      error_kind: "none",
-      error_url: "",
-      focused: false,
-      fullscreen: false,
-      audio_playing: false,
-      focus_calls: 0,
-      pending_focus: false,
-      background_playback: set.background_playback,
-      user_muted: set.muted,
-      reloads: 0,
-      partition: set.partition,
-      zones: set.zones,
-      cleared: 0,
-      persistent: keep,
-      open_tab: set.open_tab,
-      hover: set.hover,
-      download: set.download,
-      download_ask: set.download_ask,
-      download_seq: 0,
-      download_requests: collections::ordered_map_new(),
-      downloads: 0,
-      dialog_ask: set.dialog_ask,
-      dialog_seq: 0,
-      dialog_asks: collections::ordered_map_new(),
-      dialog_answers: [],
-      media_ask: set.media_ask,
-      media_ask_seq: 0,
-      media_asks: collections::ordered_map_new(),
-      media_answers: [],
-      background: set.background,
-      user_agent_app: set.user_agent_app,
-      bridge: set.bridge,
-      preload: set.preload,
-      progress: 0.0,
-      finds: [],
-      stops: 0,
-    })
+    self.browsers.set(self.view_ids, fake_browser_new(arg, set, keep))
     // (a partition kept on the device: its store made, or the one there taken up)
     if keep && !self.browser_kept.contains(set.partition) {
       self.browser_kept.push(set.partition)
@@ -2758,9 +2715,61 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
 }
 
 ///|
+/// A fake browser opened at `arg` with `set`, its partition kept on the device where `keep`.
+fn fake_browser_new(arg : String, set : FakeBrowserSettings, keep : Bool) -> FakeBrowser {
+  FakeBrowser::{
+    hist: [arg],
+    at: 0,
+    title: "",
+    icon: "",
+    loading: false,
+    error: "",
+    error_kind: "none",
+    error_url: "",
+    focused: false,
+    fullscreen: false,
+    audio_playing: false,
+    focus_calls: 0,
+    pending_focus: false,
+    background_playback: set.background_playback,
+    user_muted: set.muted,
+    reloads: 0,
+    partition: set.partition,
+    zones: set.zones,
+    cleared: 0,
+    persistent: keep,
+    open_tab: set.open_tab,
+    hover: set.hover,
+    download: set.download,
+    download_ask: set.download_ask,
+    download_seq: 0,
+    download_requests: collections::ordered_map_new(),
+    downloads: 0,
+    dialog_ask: set.dialog_ask,
+    dialog_seq: 0,
+    dialog_asks: collections::ordered_map_new(),
+    dialog_answers: [],
+    media_ask: set.media_ask,
+    media_ask_seq: 0,
+    media_asks: collections::ordered_map_new(),
+    media_answers: [],
+    background: set.background,
+    user_agent_app: set.user_agent_app,
+    bridge: set.bridge,
+    preload: set.preload,
+    window_open: set.window_open,
+    progress: 0.0,
+    finds: [],
+    stops: 0,
+  }
+}
+
+///|
 /// A fake browser's view (kind 5): the addresses of its history and where it is in it, its title, whether it loads, why
 /// its last page did not load and which address that was, how many times it was loaded again.
 struct FakeBrowser {
+  // (its new windows asked of the app: `window_open`)
+  window_open : Bool
   hist : Array[String]
   mut at : Int
   mut title : String
@@ -2889,11 +2898,12 @@ struct FakeBrowserSettings {
   user_agent_app : String
   bridge : Bool
   preload : String
+  window_open : Bool
 }
 
 ///|
 fn fake_browser_settings_none() -> FakeBrowserSettings {
-  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "" }
+  FakeBrowserSettings::{ partition: "", zones: [], persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "", window_open: false }
 }
 
 ///|
@@ -3027,7 +3037,7 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
     Option::Some(codec::Json::String(ua)) if browser_user_agent_app_ok(ua) => ua
     _ => return None
   }
-  guard flag("bridge") is Some(bridge) else { return None }
+  guard (flag("bridge"), flag("window_open")) is (Some(bridge), Some(window_open)) else { return None }
   let preload = match m.get("preload_b64") {
     Option::None => ""
     Option::Some(codec::Json::String(b)) =>
@@ -3037,7 +3047,7 @@ fn fake_browser_settings(settings : String) -> Option[FakeBrowserSettings] {
     }
     _ => return None
   }
-  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, download_ask: download_ask, dialog_ask: dialog_ask, media_ask: media_ask, background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: bridge, preload: preload })
+  Some(FakeBrowserSettings::{ partition: partition, zones: zones, persistent: persistent && partition != "", open_tab: open_tab, hover: hover, download: download, download_ask: download_ask, dialog_ask: dialog_ask, media_ask: media_ask, background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: bridge, preload: preload, window_open: window_open })
 }
 
 ///|

@@ -4032,6 +4032,109 @@ static void run_browser_background_playback_mute(void) {
   mb_views_use(0);
 }
 
+// ---- a browser's popups, on WebKit itself (browser_popup_test.h's steps) ----
+typedef int pt_socket;
+#define PT_CHECK CHECK
+static void pt_turn(void) {
+  @autoreleasepool {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+  }
+}
+static double pt_now(void) { return CFAbsoluteTimeGetCurrent(); }
+static void pt_show(int32_t vid, int on) {
+  @autoreleasepool {
+    mb_host_view_place(vid, 0, 0, 200, 100, 0, 0, 200, 100, 0, 0, 0, 0, on);
+  }
+}
+// (each in a pool of its own, as an app's run loop has it: a view closed is let go of, and WebKit's page with it)
+static int32_t pt_open(const char *arg) {
+  int32_t vid = 0;
+  @autoreleasepool {
+    vid = mb_host_view_open(5, u16(@(arg)));
+  }
+  if (vid > 0) pt_show(vid, 1);
+  return vid;
+}
+static void pt_close(int32_t vid) {
+  @autoreleasepool {
+    mb_host_view_close(vid);
+  }
+}
+static void pt_tell(int32_t vid, const char *js) {
+  @autoreleasepool {
+    mb_host_view_tell(vid, 1, u16(@(js)));
+  }
+}
+static int pt_said(int32_t vid, const char *what) {
+  int n = 0;
+  @autoreleasepool {
+    for (NSString *s in views[@(vid)].said)
+      n += [[s stringByReplacingOccurrencesOfString:@"\\/" withString:@"/"] containsString:@(what)];
+  }
+  return n;
+}
+static int pt_there(int32_t vid) {
+  @autoreleasepool {
+    return views[@(vid)] != nil;
+  }
+}
+static int pt_muted(int32_t vid) {
+  @autoreleasepool {
+    return views[@(vid)].userMuted && views[@(vid)].effectiveMuted;
+  }
+}
+static void pt_mute(int32_t vid) { mb_host_view_control(vid, 41, 1); }
+static void pt_drop(const char *partition) { mb_host_browser_drop_partition(u16(@(partition))); }
+#include "browser_popup_test.h"
+
+static void *pt_conn(void *arg) {
+  int c = (int)(intptr_t)arg, one = 1;
+  struct timeval rt = {.tv_sec = 5, .tv_usec = 0};
+  (void)setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+  (void)setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &rt, sizeof rt);
+  pt_reply(c);
+  close(c);
+  return NULL;
+}
+static void *pt_serve(void *arg) {
+  for (int c; (c = accept((int)(intptr_t)arg, NULL, NULL)) >= 0 || errno == EINTR || errno == ECONNABORTED;) {
+    pthread_t t;
+    if (c < 0 || pthread_create(&t, NULL, pt_conn, (void *)(intptr_t)c)) continue;
+    pthread_detach(t);
+  }
+  return NULL;
+}
+
+static void run_browser_popups(void) {
+  CHECK(mb_host_browser_caps() & 32);
+  CHECK(mb_host_view_open(5, u16(@"https://example.invalid/\n{\"window_open\":1}")) == 0);
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  socklen_t al = sizeof a;
+  BOOL up = fd >= 0 && !bind(fd, (struct sockaddr *)&a, sizeof a) && !listen(fd, 16) &&
+            !getsockname(fd, (struct sockaddr *)&a, &al);
+  pthread_t t;
+  CHECK(up && !pthread_create(&t, NULL, pt_serve, (void *)(intptr_t)fd));
+  if (!up) return;
+  pthread_detach(t);
+  NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                            styleMask:NSWindowStyleMaskTitled
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+  w.releasedWhenClosed = NO;
+  mb_views_forget(9);
+  [w.contentView addSubview:mb_views_root_of(9, NSMakeRect(0, 0, 400, 300))];
+  mb_views_use(9);
+  [w orderFront:nil];
+  mb_host_set_browser_popup(pt_app);
+  pt_run(ntohs(a.sin_port));
+  // (nobody to ask: none opened)
+  mb_host_set_browser_popup(NULL);
+  [w close];
+  mb_views_forget(9);
+  mb_views_use(0);
+}
+
 static void run_browser_address_anywhere(void) { run_browser_address(NO); }
 static void run_browser_address_public(void) { run_browser_address(YES); }
 
@@ -4056,6 +4159,7 @@ static const struct {
     C(1, run_browser_bridge),
     C(1, run_browser_set_cookies),
     C(2, run_browser_delete_cookies),
+    C(2, run_browser_popups),
     C(2, run_browser_focus_fullscreen_error),
     C(2, run_browser_address_anywhere),
     C(2, run_browser_address_public),

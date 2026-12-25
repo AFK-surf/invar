@@ -9088,39 +9088,28 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
   // (View::drawn_while), how far it goes as its column's layout said it (`laid`, read so that it is worked out again once
   // the change's layout has measured it))
   let seen_on_way : collections::OrderedMap[Int, (View, Array[View], Bool, Bool)] = collections::ordered_map_new()
-  // (how much of the block of row `v` on its way shows, 0 to 1, where it is drawn: one number, as the layout puts it,
-  // its height then over its height at rest, each as its column lays it out (on the host's pixels where it sets a page's
-  // list's rows on them: as flex lays a row on its way, flex's rows_on_way), so that what it holds drawn at it fills what
-  // shows and its foot steps with the slot's, never between; as far as it set out from, where its way is not measured yet; 1
-  // off its way. Read by the clock where it is drawn (View::drawn_while): `laid` is told what is measured, not each
-  // layout of the way)
+  // (how much of the block of row `v` on its way shows, 0 to 1, where it is drawn: its height then over its height at
+  // rest, as its way has them, not as its column lays them out on the host's pixels (flex's rows_on_way): the slot's
+  // foot steps by whole pixels, but a share of those is a step of the whole row's width as well, many points wide where
+  // the row is low and a pixel is a point. What it holds ends within a pixel of what shows; as far as it set out from,
+  // where its way is not measured yet; 1 off its way. Read by the clock where it is drawn (View::drawn_while): `laid` is
+  // told what is measured, not each layout of the way)
   let shown_share = fn(v : View) -> Double {
     laid.get()
     guard v.live() is Some(m) && m.coming() else { return 1.0 }
     let st = m.flex.style
     let ends = st.come_ends()
-    let g = self.tree.rows_grid_now()
     let cw = st.come_whole()
-    let whole = rows_slot_on(
-      dmax(dmax(st.come_from(), if st.come_goal() == st.come_goal() { st.come_goal() } else { 0.0 }), if cw == cw { cw } else { 0.0 }),
-      g,
-    )
+    let whole = dmax(dmax(st.come_from(), if st.come_goal() == st.come_goal() { st.come_goal() } else { 0.0 }), if cw == cw { cw } else { 0.0 })
     guard ends == ends && whole > 0.0 else {
-      return if whole > 0.0 && st.come_from() > 0.0 {
-        dmin(rows_slot_on(st.come_from(), g) / whole, 1.0)
-      } else if st.come_from() > 0.0 {
-        1.0
-      } else {
-        0.0
-      }
+      return if whole > 0.0 && st.come_from() > 0.0 { dmin(st.come_from() / whole, 1.0) } else { 0.0 }
     }
     let t = v.drawn_while(fn(now) { now < ends })
     let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
-    let shown = match flex::come_state(st, at) {
-      Some((h, _)) => h
-      Option::None => whole
+    match flex::come_state(st, at) {
+      Some((h, _)) => dmin(h / whole, 1.0)
+      Option::None => 1.0
     }
-    dmin(rows_way_on(st, shown, st.come_goal(), at, g) / whole, 1.0)
   }
   let curtain_frame = fn(v : View) -> (Double, Double, Double, Double) {
     laid.get()

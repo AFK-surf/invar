@@ -120,6 +120,11 @@ pub struct NativeView {
   priv on_focus : Option[(Bool) -> Unit]
   priv on_fullscreen : Option[(Bool) -> Unit]
   priv on_audio_playing : Option[(Bool) -> Unit]
+  // (who is asked of a window its page asks for (`window_open`), the popups open from it, and what it keeps as one of
+  // another's: browser_popup.pion)
+  priv window_open : Option[(WindowRequest) -> WindowAnswer]
+  priv popups : Array[NativeView]
+  priv popup : Option[PopupOf]
   priv mut focused : Bool
   // (`focus()` asked and the focus not moved to anything of the app's since: its host may have it queued still)
   priv mut focus_asked : Bool
@@ -265,6 +270,7 @@ fn ensure_native_view_hooks() -> Unit {
   if native_view_hooks.v is Some(_) {
     return
   }
+  hostapi::set_browser_popup_ask(popup_asked)
   native_view_hooks.v = Some(NativeViewHooks::{
     sync_views: fn(c) { c.sync_views() },
     sync_looked: fn(c) { c.sync_views_looked() },
@@ -283,7 +289,7 @@ fn ensure_native_view_hooks() -> Unit {
 }
 
 ///|
-fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], on_focus? : Option[(Bool) -> Unit], on_fullscreen? : Option[(Bool) -> Unit], on_audio_playing? : Option[(Bool) -> Unit], background? : Int64, bridged? : Bool, page_settings? : Option[String]) -> NativeView {
+fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes, Double, Bool) -> Unit) -> () -> Unit], serve? : Option[(SiteRequest, SiteReply) -> Unit], leave? : (String, Bool) -> Unit, said? : Option[(String, String, Bool) -> Unit], no_answer? : String, too_slow? : String, refused? : String, path? : String, open_tab? : Option[(String, Bool) -> Unit], hover? : Option[(String) -> Unit], download? : Option[(String, String) -> Unit], download_ask? : Option[(Int, String, String) -> Unit], download_event? : Option[(hostapi::DownloadEvent) -> Unit], dialog_ask? : Option[(Int, String, String, String, String, Bool) -> Unit], dialog_gone? : Option[(Int) -> Unit], media_ask? : Option[(Int, String, Option[Bool], Array[String]) -> Unit], media_gone? : Option[(Int) -> Unit], on_focus? : Option[(Bool) -> Unit], on_fullscreen? : Option[(Bool) -> Unit], on_audio_playing? : Option[(Bool) -> Unit], background? : Int64, bridged? : Bool, page_settings? : Option[String], window_open? : Option[(WindowRequest) -> WindowAnswer], popup? : (Int, PopupOf)) -> NativeView {
   ensure_native_view_hooks()
   // (`refused`: why it is not opened at all, the host never asked: a browser's first address not http(s))
   let refused = match refused { Some(v) => v, None => "" }
@@ -324,6 +330,9 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     on_focus: on_focus.unwrap_or(None),
     on_fullscreen: on_fullscreen.unwrap_or(None),
     on_audio_playing: on_audio_playing.unwrap_or(None),
+    window_open: window_open.unwrap_or(None),
+    popups: [],
+    popup: match popup { Some((_, of)) => Some(of), None => None },
     focused: false,
     focus_asked: false,
     fullscreen: false,
@@ -334,7 +343,11 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     told_glass_alpha: 1.0,
     told_glass_dark: Option::None,
     told_glass_tint: 0L,
-    id: if refused != "" { 0 } else { match page_settings.unwrap_or(None) { Some(set) => h_view_open(hostapi::view_kind_page_set, set + "\n" + arg), None => h_view_open(kind, arg) } },
+    // (a popup's made by its host as it is let open, under the id it was asked with)
+    id: match popup {
+      Some((child, _)) => child
+      None => if refused != "" { 0 } else { match page_settings.unwrap_or(None) { Some(set) => h_view_open(hostapi::view_kind_page_set, set + "\n" + arg), None => h_view_open(kind, arg) } }
+    },
     kind: kind,
     said: said,
     bridged: bridged,
@@ -1030,7 +1043,16 @@ fn site_start_ok(start : String) -> Bool {
 /// With either given, `script` runs in its main frame as in a page's (`script`, its order, waiting for the page
 /// there): where neither is, `script` still runs nothing. Nothing else of the app's is added: no audio hook, no other
 /// handler.
-pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, on_focus? : (Bool) -> Unit, on_fullscreen? : (Bool) -> Unit, background_playback? : Bool, muted? : Bool, on_audio_playing? : (Bool) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit) -> NativeView {
+/// `window_open`, where given, is asked of each window its page asks for, at once, and answers what becomes of it
+/// (`WindowAnswer`): a popup with its `window.opener` kept, a link as above, the system's browser, or none. It only
+/// decides: its page and the app's window wait for it, so it reads what the app holds and waits for nothing (over 8 ms
+/// is said on the log). An address told to `leave` is never asked of it. A popup takes this browser's partition, `leave`,
+/// `leave_gesture`, `leave_zones`, `open_tab`, `window_open`, `said`, `preload`, downloads, dialogs and media asks (answered
+/// through this browser as its own are); it closes with this browser, not as this browser's page goes on. On Apple a
+/// window's gesture is known by a private word of the system's, looked up before it is used: on a system without it only
+/// the windows a person's gesture set off are asked of the app, the others not opened. Where the host has no popups
+/// (`browser_popup_supported`), only http(s) addresses are asked of it.
+pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, partition? : String, leave_zones? : Array[String], persistent? : Bool, open_tab? : (String, Bool) -> Unit, hover_url? : (String) -> Unit, download? : (String, String) -> Unit, download_ask? : (Int, String, String) -> Unit, download_event? : (hostapi::DownloadEvent) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, dialog_ask? : (Int, String, String, String, String, Bool) -> Unit, dialog_gone? : (Int) -> Unit, media_gone? : (Int) -> Unit, on_focus? : (Bool) -> Unit, on_fullscreen? : (Bool) -> Unit, background_playback? : Bool, muted? : Bool, on_audio_playing? : (Bool) -> Unit, background? : Int64, user_agent_app? : String, preload? : String, said? : (String, String, Bool) -> Unit, window_open? : (WindowRequest) -> WindowAnswer) -> NativeView {
   let leave = match leave { Some(v) => v, None => fn(_) { } }
   let leave_gesture = match leave_gesture { Some(v) => v, None => fn(_, _) { } }
   let partition = match partition { Some(v) => v, None => "" }
@@ -1058,8 +1080,10 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
     leave(u)
     leave_gesture(u, gesture)
   }
-  let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload }
-  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path="", open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, on_focus=on_focus, on_fullscreen=on_fullscreen, on_audio_playing=on_audio_playing, background=background, bridged=bridged)
+  // (a host with no popups is asked to tell of new windows, as for `open_tab`: `window_open` is asked of those)
+  let popups = window_open is Some(_) && hostapi::browser_popup_supported()
+  let opts = BrowserOpts::{ window_open: popups, persistent: persistent && partition != "", open_tab: open_tab is Some(_) || (window_open is Some(_) && !popups), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload }
+  let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path="", open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, on_focus=on_focus, on_fullscreen=on_fullscreen, on_audio_playing=on_audio_playing, background=background, bridged=bridged, window_open=window_open)
   if refused != "" {
     v.refused_url = url
   }
@@ -1089,6 +1113,7 @@ struct BrowserOpts {
   user_agent_app : String
   bridge : Bool
   preload : String
+  window_open : Bool
 }
 
 // moved to 00_init_order.pion: browser_preload_max
@@ -1217,7 +1242,7 @@ fn browser_download_dropped(c : Int) -> Bool {
 /// line break and their JSON, its zones as `browser_zone` has them (those that are none left out); `persistent`,
 /// `open_tab`, `hover` and `download` there only where `true`, `bg` (0xRRGGBBAA as a number) only where given.
 fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOpts) -> String {
-  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "" } }
+  let opts = match opts { Some(o) => o, None => BrowserOpts::{ persistent: false, open_tab: false, hover: false, download: false, download_ask: false, dialog_ask: false, media_ask: false, background_playback: false, muted: false, background: -1L, user_agent_app: "", bridge: false, preload: "", window_open: false } }
   let kept : Array[codec::Json] = []
   for z in zones {
     let n = browser_zone(z)
@@ -1225,7 +1250,7 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
       kept.push(codec::Json::string(n))
     }
   }
-  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.dialog_ask || opts.media_ask || opts.background_playback || opts.muted || opts.background >= 0L || opts.user_agent_app != "" || opts.bridge || opts.preload != ""
+  let more = (opts.persistent && partition != "") || opts.open_tab || opts.hover || opts.download || opts.download_ask || opts.dialog_ask || opts.media_ask || opts.background_playback || opts.muted || opts.background >= 0L || opts.user_agent_app != "" || opts.bridge || opts.preload != "" || opts.window_open
   if partition == "" && kept.length() == 0 && !more {
     return ""
   }
@@ -1275,6 +1300,9 @@ fn browser_settings(partition : String, zones : Array[String], opts? : BrowserOp
   }
   if opts.bridge {
     fields.push(("bridge", codec::Json::boolean(true)))
+  }
+  if opts.window_open {
+    fields.push(("window_open", codec::Json::boolean(true)))
   }
   // (base64 of its UTF-8: printable ASCII alone, whatever the script holds, so that no host reads a control character
   // in the settings: browser_bridge.h)
@@ -1601,16 +1629,17 @@ pub use hostapi::DownloadEvent
 /// MoveFileExW with flags 0. A conflict or a POSIX filesystem without hard
 /// links (e.g. FAT or exFAT) yields Failed(id, "destination").
 pub fn NativeView::download_answer(self : NativeView, id : Int, choice : hostapi::DownloadChoice) -> Unit {
-  if self.closed || self.kind != 5 || id <= 0 { return }
-  guard self.downloads.get(id) is Some((name, accepted)) else { return }
+  guard self.ask_of("download", id) is Some((v, own)) else { return }
+  if v.closed || v.kind != 5 || own <= 0 { return }
+  guard v.downloads.get(own) is Some((name, accepted)) else { return }
   match choice {
     .SaveTo(_, _) => {
       if accepted { return }
-      self.downloads.set(id, (name, true))
+      v.downloads.set(own, (name, true))
     }
     .Cancel => ()
   }
-  hostapi::view_download_answer(self.id, id, choice, suggested=name)
+  hostapi::view_download_answer(v.id, own, choice, suggested=name)
 }
 
 ///|
@@ -2170,11 +2199,13 @@ fn browser_dialog_reply(id : Int, ask : Int, accept : Bool, text : String) -> Un
 /// Resolve once, including from the callback. Dismiss with false. Prompt text
 /// with invalid Unicode, NUL or more than 16384 UTF-16 units also dismisses.
 pub fn NativeView::dialog_answer(self : NativeView, ask : Int, accept : Bool, text~ : String = "") -> Unit {
-  if self.kind != 5 || self.id == 0 || self.closed || ask <= 0 || !self.dialog_asks.contains(ask) {
+  guard self.ask_of("dialog", ask) is Some((v, own)) else { return }
+  if v.kind != 5 || v.id == 0 || v.closed || own <= 0 || !v.dialog_asks.contains(own) {
     return
   }
-  self.dialog_asks.remove(ask)
-  browser_dialog_reply(self.id, ask, accept, text)
+  v.dialog_asks.remove(own)
+  v.ask_over("dialog", own)
+  browser_dialog_reply(v.id, own, accept, text)
 }
 
 ///|
@@ -2182,11 +2213,13 @@ pub fn NativeView::dialog_answer(self : NativeView, ask : Int, accept : Bool, te
 /// `NativeView::site`'s `media_ask` callback) via `view_tell 10` (`"<ask>:1"` to grant, `"<ask>:0"` to deny).
 /// Duplicate, unknown, or post-close answers are safely ignored.
 pub fn NativeView::media_answer(self : NativeView, ask : Int, grant : Bool) -> Unit {
-  if (self.kind != 5 && self.kind != 3) || self.id == 0 || self.closed || ask <= 0 || !self.media_asks.contains(ask) {
+  guard self.ask_of("media", ask) is Some((v, own)) else { return }
+  if (v.kind != 5 && v.kind != 3) || v.id == 0 || v.closed || own <= 0 || !v.media_asks.contains(own) {
     return
   }
-  self.media_asks.remove(ask)
-  h_view_tell(self.id, 10, "\{ask}:" + (if grant { "1" } else { "0" }))
+  v.media_asks.remove(own)
+  v.ask_over("media", own)
+  h_view_tell(v.id, 10, "\{own}:" + (if grant { "1" } else { "0" }))
 }
 
 ///|
@@ -2385,6 +2418,12 @@ pub fn NativeView::here(self : NativeView) -> Bool {
 ///|
 /// Gone: its player stopped, its page closed. It shows no more.
 pub fn NativeView::close(self : NativeView) -> Unit {
+  popup_close(self, PopupClosed::ByApp)
+}
+
+///|
+/// This view alone closed, its popups aside (popup_close's).
+fn NativeView::close_alone(self : NativeView) -> Unit {
   if self.closed {
     return
   }
@@ -3534,10 +3573,37 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         }
         continue
       }
+      // (a popup's host has its view; its page closed its window; its host could not make it)
+      .Object(m) if v.popup is Some(_) && m.contains("popup_made") => {
+        popup_made(v)
+        continue
+      }
+      .Object(m) if v.popup is Some(_) && m.contains("popup_close") => {
+        popup_close(v, PopupClosed::ByPage)
+        continue
+      }
+      .Object(m) if v.popup is Some(_) && m.contains("popup_failed") => {
+        popup_close(v, PopupClosed::Failed(str("popup_failed")))
+        continue
+      }
       // (a browser's new window, told only where the app asked for them: an address the app may open a browser at
       // (`browser_url_allowed`) and none of its zones, as its host checked it, checked again here)
       .Object(m) if v.kind == 5 && m.contains("open_tab") => {
         let u = str("open_tab")
+        // (a host with no popups: `window_open` asked of it here)
+        if v.window_open is Some(_) && !hostapi::browser_popup_supported() {
+          if browser_url_allowed(u) && !browser_in_zones(u, v.zones) && !v.closed {
+            let gesture = m.get("gesture") is Option::Some(.True)
+            let asked = WindowRequest::{ url: u, gesture: gesture, name: None, w: None, h: None, x: None, y: None, from: v }
+            if popup_answered(v, 0, asked, form=false) == popup_link {
+              match v.open_tab {
+                Some(f) => f(u, gesture)
+                None => v.load(u)
+              }
+            }
+          }
+          continue
+        }
         match v.open_tab {
           Some(f) if browser_url_allowed(u) && !browser_in_zones(u, v.zones) => f(u, m.get("gesture") is Option::Some(.True))
           _ => ()
@@ -3553,7 +3619,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
               let name = browser_download_name(str("name"))
               // Register before calling the app so a synchronous answer works.
               v.downloads.set(id, (name, false))
-              f(id, name, scheme)
+              f(v.ask_told("download", id), name, scheme)
             }
             _ => hostapi::view_download_answer(v.id, id, .Cancel)
           }
@@ -3563,14 +3629,18 @@ fn NativeView::take_site(self : NativeView) -> Unit {
       .Object(m) if v.kind == 5 && m.contains("download_event") => {
         let id = num("download_event")
         guard v.downloads.get(id) is Some((_, accepted)) else { continue }
+        let told = v.ask_told("download", id)
         let event : hostapi::DownloadEvent = match str("state") {
-          "progress" if accepted => .Progress(id, num("progress"))
-          "completed" if accepted => .Completed(id)
-          "cancelled" => .Cancelled(id)
-          "failed" => .Failed(id, str("reason"))
+          "progress" if accepted => .Progress(told, num("progress"))
+          "completed" if accepted => .Completed(told)
+          "cancelled" => .Cancelled(told)
+          "failed" => .Failed(told, str("reason"))
           _ => continue
         }
-        if str("state") != "progress" { v.downloads.remove(id) }
+        if str("state") != "progress" {
+          v.downloads.remove(id)
+          v.ask_over("download", id)
+        }
         match v.download_event {
           Some(f) if !v.closed => f(event)
           _ => ()
@@ -3606,7 +3676,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
         match v.dialog_ask {
           Some(f) if valid => {
             v.dialog_asks.set(ask, true)
-            f(ask, kind, url, message, initial, m.get("main_frame") is Some(.True))
+            f(v.ask_told("dialog", ask), kind, url, message, initial, m.get("main_frame") is Some(.True))
           }
           _ => browser_dialog_reply(v.id, ask, false, "")
         }
@@ -3623,7 +3693,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
                 Some(f) => {
                   for id in gone {
                     if !v.closed {
-                      f(id)
+                      f(v.ask_over("dialog", id))
                     }
                   }
                 }
@@ -3632,7 +3702,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
             } else if v.dialog_asks.contains(ask) {
               v.dialog_asks.remove(ask)
               match v.dialog_gone {
-                Some(f) => if !v.closed { f(ask) }
+                Some(f) => if !v.closed { f(v.ask_over("dialog", ask)) }
                 Option::None => ()
               }
             }
@@ -3687,7 +3757,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
           match v.media_ask {
             Some(f) => {
               v.media_asks.set(ask, true)
-              f(ask, origin, main_frame, kinds)
+              f(v.ask_told("media", ask), origin, main_frame, kinds)
             }
             Option::None => if !v.closed { h_view_tell(v.id, 10, "\{ask}:0") }
           }
@@ -3709,7 +3779,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
                 Some(f) => {
                   for id in gone {
                     if !v.closed {
-                      f(id)
+                      f(v.ask_over("media", id))
                     }
                   }
                 }
@@ -3718,7 +3788,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
             } else if v.media_asks.contains(ask) {
               v.media_asks.remove(ask)
               match v.media_gone {
-                Some(f) => if !v.closed { f(ask) }
+                Some(f) => if !v.closed { f(v.ask_over("media", ask)) }
                 Option::None => ()
               }
             }

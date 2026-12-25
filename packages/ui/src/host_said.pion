@@ -25,6 +25,15 @@ struct HostSaid[T] {
 }
 
 ///|
+/// `s`, what the system or the window says of where the app runs (its bars, its corners, its theme): read by as many
+/// nodes as there are, told seldom, so telling them all at once is no `[FAN_OUT]`. Never what goes by the frame, the
+/// pointer or the keys.
+fn told_widely[T](s : signals::Signal[T]) -> signals::Signal[T] {
+  s.set_broadcast(true)
+  s
+}
+
+///|
 fn host_said[T : Eq](first : T, ask : () -> T, told? : () -> Unit, broadcast~ : Bool = false) -> HostSaid[T] {
   let told = match told { Some(v) => v, None => fn() { () } }
 
@@ -36,8 +45,9 @@ fn host_said[T : Eq](first : T, ask : () -> T, told? : () -> Unit, broadcast~ : 
 /// read or not, so that what reads it later from outside the window's frame (another window's, host_said_detached: an
 /// effect's cleanup, a computed made there) has the window's as its last frame had it, the host not asked for another
 /// window's. Cheap to ask (the window's own flags), no probe of the system's.
-fn host_said_kept[T : Eq](first : T, ask : () -> T) -> HostSaid[T] {
-  HostSaid::{ broadcast: false, said: Some(signals::signal_by(first, same=fn(a, b) { a == b })), first: first, ask: ask, told: fn() { () } }
+fn host_said_kept[T : Eq](first : T, ask : () -> T, broadcast~ : Bool = false) -> HostSaid[T] {
+  let sig = signals::signal_by(first, same=fn(a, b) { a == b })
+  HostSaid::{ broadcast: broadcast, said: Some(if broadcast { told_widely(sig) } else { sig }), first: first, ask: ask, told: fn() { () } }
 }
 
 ///|
@@ -92,7 +102,7 @@ fn HostSaid::reset[T](self : HostSaid[T]) -> Unit {
 
 ///|
 fn inset_said_new() -> HostSaid[Bool] {
-  host_said_kept(false, fn() { hostapi::window_inset() })
+  host_said_kept(false, fn() { hostapi::window_inset() }, broadcast=true)
 }
 
 ///|
@@ -102,7 +112,7 @@ fn inset_said_new() -> HostSaid[Bool] {
 
 ///|
 fn zoomed_said_new() -> HostSaid[Bool] {
-  host_said_kept(false, fn() { hostapi::window_zoomed() })
+  host_said_kept(false, fn() { hostapi::window_zoomed() }, broadcast=true)
 }
 
 ///|

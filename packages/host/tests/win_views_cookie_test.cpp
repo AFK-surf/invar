@@ -57,6 +57,11 @@ int32_t mb_host_window_key(int32_t wid, int32_t code, int32_t mods) {
   return g_keys_take == (left ? 2 : 1);
 }
 int32_t mb_host_mods_held(void) { return 0; }
+// (the app's answer to a window a browser's page asks for: none, but as a test has it)
+static mb_browser_popup_fn g_popup_app;
+int32_t mb_host_browser_popup(int32_t opener, int32_t child, const char *json) {
+  return g_popup_app ? g_popup_app(opener, child, json) : 0;
+}
 // (win_app.c's)
 int mb_win_key_types(uint32_t vk, int32_t *mods) {
   *mods = (GetKeyState(VK_SHIFT) < 0 ? 1 : 0) | (GetKeyState(VK_CONTROL) < 0 ? 2 : 0) | (GetKeyState(VK_MENU) < 0 ? 4 : 0);
@@ -7767,7 +7772,150 @@ static void test_live_kept_session(void) {
   });
 }
 
-// Every test, in order, and the parts it runs in: CI runs the parts beside each other (`--part=1` to `--part=4`), and with
+// ---- a browser's popups, on WebView2 itself (browser_popup_test.h's steps) ----
+typedef SOCKET pt_socket;
+#define PT_CHECK CHECK
+static void pt_turn(void) {
+  drain_calls_and_messages();
+  wait_for_ui_event(5);
+}
+static double pt_now(void) { return GetTickCount64() / 1000.0; }
+static void pt_show(int32_t vid, int on) { mb_host_view_place(vid, 0, 0, 160, 120, 0, 0, 160, 120, 0, 0, 0, 0, on); }
+static int32_t pt_open(const char *arg) {
+  int saved_env_state = env_state;
+  env_state = 1;
+  int32_t vid = mb_host_view_open(5, U16Arg(std::string(arg)).ptr());
+  env_state = saved_env_state;
+  View *v = find(vid);
+  if (!v) return 0;
+  pt_show(vid, 1);
+  if (!v->web && !v->creating) make_web(v);
+  return vid;
+}
+static void pt_close(int32_t vid) { mb_host_view_close(vid); }
+static void pt_tell(int32_t vid, const char *js) { mb_host_view_tell(vid, 1, U16Arg(std::string(js)).ptr()); }
+static int pt_said(int32_t vid, const char *what) {
+  View *v = find(vid);
+  std::wstring w(what, what + strlen(what));
+  int n = 0;
+  if (v)
+    for (const auto &s : v->said) n += s.find(w) != std::wstring::npos;
+  return n;
+}
+static int pt_there(int32_t vid) { return find(vid) != NULL; }
+static int pt_muted(int32_t vid) {
+  View *v = find(vid);
+  ComPtr<ICoreWebView2_8> w8;
+  BOOL on = FALSE;
+  // (its web view on its way still: what it will be given)
+  if (!v || !v->web || !v->user_muted) return v && v->user_muted;
+  return SUCCEEDED(v->web.As(&w8)) && SUCCEEDED(w8->get_IsMuted(&on)) && on;
+}
+static void pt_mute(int32_t vid) { mb_host_view_control(vid, 41, 1); }
+static void pt_drop(const char *partition) { mb_host_browser_drop_partition(U16Arg(std::string(partition)).ptr()); }
+#include "browser_popup_test.h"
+
+// A popup of a kept partition made in a browser process that may not have its cookies (kept_made): told of as failed, its
+// opener's page given no window, and not opened as a page of its own once they are let go of. Its opener's browser process
+// found not to be the one known, then ended for good as the popup is asked for.
+static void popup_astray(int port) {
+  static std::string hex;
+  static HANDLE proc;
+  for (bool ends : {false, true}) {
+    fprintf(stderr, "browser popup: astray%s\n", ends ? ", its opener's browser process ended" : "");
+    int32_t v = pt_app_page(port, ",\"partition\":\"popup-astray\",\"persistent\":true");
+    if (!v) return;
+    hex = kept_hex(find(v)->partition);
+    proc = NULL;
+    if (ends) {
+      proc = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, find(v)->browser_pid);
+      CHECK(proc != NULL);
+      if (!proc) return;
+    }
+    win_test_on_ctrl_req = [](int) {
+      win_test_on_ctrl_req = NULL;
+      if (proc) {
+        TerminateProcess(proc, 9);
+        WaitForSingleObject(proc, 30000);
+      } else {
+        CHECK(!kept_proc_take(hex).left);
+        kept_shared[hex] = GetCurrentProcessId();
+      }
+    };
+    int32_t p = pt_ask(v, "window.w=window.open('/a');say('got '+!!w)").child;
+    win_test_on_ctrl_req = NULL;
+    PT_WAIT(pt_said(p, "\"popup_failed\":"));
+    if (!ends) {
+      PT_WAIT(pt_said(v, "got false"));
+      CHECK(kept_procs.count(hex) && kept_procs[hex].left);
+    }
+    pt_close(v);
+    // (another of the partition opens once its cookies are let go of; the popup stays as it was)
+    v = pt_app_page(port, ",\"partition\":\"popup-astray\",\"persistent\":true");
+    View *c = find(p);
+    CHECK(c && c->failed && !c->web && !c->creating);
+    CHECK(pt_said(p, "\"popup_failed\":") == 1 && pt_said(p, "at 127.0.0.1") == 0);
+    pt_close(p);
+    if (v) pt_close(v);
+    if (proc) CloseHandle(proc);
+  }
+  pt_drop("popup-astray");
+}
+
+static void test_browser_popups(void) {
+  CHECK(mb_host_browser_caps() & 32);
+  CHECK(mb_host_view_open(5, U16Arg(std::string("https://example.invalid/\n{\"window_open\":1}")).ptr()) == 0);
+  if (!env) return;
+  FakeDComp dcomp;
+  FakeVisual root;
+  g_stub_dcomp = &dcomp;
+  g_stub_under = static_cast<IDCompositionVisual *>(&root);
+  HWND old0 = g_stub_hwnds[0], hw = win_cookie_create_hidden_hwnd();
+  int old_wid = g_stub_wid;
+  g_stub_hwnds[0] = hw;
+  g_stub_wid = 0;
+  ShowWindow(hw, SW_SHOWNA);
+  mb_views_window_visible(0, 1);
+  WSADATA wsa;
+  WSAStartup(MAKEWORD(2, 2), &wsa);
+  SOCKET ls = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in addr = {};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int alen = sizeof addr;
+  bool up = ls != INVALID_SOCKET && bind(ls, (sockaddr *)&addr, sizeof addr) == 0 && listen(ls, 16) == 0 &&
+            getsockname(ls, (sockaddr *)&addr, &alen) == 0;
+  CHECK(up);
+  if (up) {
+    std::thread server([ls] {
+      std::vector<std::thread> each;
+      for (SOCKET c; (c = accept(ls, NULL, NULL)) != INVALID_SOCKET;)
+        each.emplace_back([c] {
+          // (a connection opened ahead and sent nothing on let go of)
+          DWORD ms = 5000;
+          setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof ms);
+          pt_reply(c);
+          shutdown(c, SD_SEND);
+          closesocket(c);
+        });
+      for (auto &t : each) t.join();
+    });
+    g_popup_app = pt_app;
+    pt_run(ntohs(addr.sin_port));
+    popup_astray(ntohs(addr.sin_port));
+    g_popup_app = NULL;
+    closesocket(ls);
+    server.join();
+  }
+  WSACleanup();
+  drain_calls_and_messages();
+  g_stub_hwnds[0] = old0;
+  g_stub_wid = old_wid;
+  DestroyWindow(hw);
+  g_stub_dcomp = g_stub_under = NULL;
+}
+
+// Every test, in order, and the parts it runs in: CI runs the parts beside each other (`--part=1` to `--part=5`), and with
 // no part said all run in one process. The keys sent to a page go to the window in front, one on the whole desktop: a
 // part of their own, which CI runs beside no other test that takes the front (Desktop in scripts/ci-win-run.ps1).
 // A test written and not put here would never run: CI fails for it (Test-InvarWinSpecPostCheck there).
@@ -7800,9 +7948,10 @@ static const struct {
     TEST(test_live_secondary_window_webview_place, "2"),
     TEST(test_live_cookie_unsaid_and_ended, "2"),
     TEST(test_live_prepared, "2"),
-    TEST(test_live_env, "34"),
+    TEST(test_live_env, "345"),
     TEST(test_live_kept_left, "4"),
     TEST(test_live_kept_left_races, "4"),
+    TEST(test_browser_popups, "5"),
     TEST(test_page_altgr, "3"),
     TEST(test_page_keys, "3"),
     TEST(test_browser_focus_and_its_window, "3"),
@@ -7830,7 +7979,7 @@ int main(int argc, char **argv) {
   }
   char part = 0;
   if (argc >= 2) {
-    if (strncmp(argv[1], "--part=", 7) || argv[1][7] < '1' || argv[1][7] > '4' || argv[1][8]) {
+    if (strncmp(argv[1], "--part=", 7) || argv[1][7] < '1' || argv[1][7] > '5' || argv[1][8]) {
       fprintf(stderr, "win_views_cookie_test: no such part: %s\n", argv[1]);
       return 2;
     }

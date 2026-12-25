@@ -254,6 +254,13 @@ struct WebView {
   // navigation held back till its document-start scripts are in its web view (browser_bridge.h)
   std::string preload;
   mb_bridge_gate gate = {};
+  // a browser's popup: the view whose page opened it (0: none, no popup; its id kept once that has closed), the `blob:`
+  // address it opens at (empty: none, no other is let in), and what is owed that page till this web view is given it
+  // (popup_settle): WebView2 makes the window wait on the deferral
+  int popup_of = 0;
+  std::wstring popup_blob;
+  ComPtr<ICoreWebView2NewWindowRequestedEventArgs> popup_args;
+  ComPtr<ICoreWebView2Deferral> popup_deferral;
   std::map<int, std::shared_ptr<WinDownload>> downloads;
   int download_seq = 0;
   std::map<int, MediaAsk> media_asks;

@@ -1,0 +1,439 @@
+// Regression tests for `tabular? : Bool` (`hostapi::style_tabular`) across `ui::field`,
+// `Ctx::editor`, `Field::laid`, `Field::size_at`, `FieldBox::hint_style`, `idle_prewarm`,
+// IME composing, `FieldPaintCache` parity/invalidation, and `mono`/`words`/`sets` combinations.
+
+fn ftab_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("field_tabular_test: \{msg}")
+  }
+}
+
+fn ftab_near(a : Double, b : Double, eps~ : Double = 0.01) -> Bool {
+  (a - b).abs() <= eps
+}
+
+fn ftab_tl_w(f : Field, label : String) -> Double {
+  match f.st.tl {
+    Some(tl) => tl.w
+    Option::None => panic("field_tabular_test: missing tl for \{label}")
+  }
+}
+
+test "field_tabular 01: ui::field tabular=true sets style_tabular and aligns 11111 and 88888 widths" {
+  let f1_prop = Field::new(text="11111")
+  let f8_prop = Field::new(text="88888")
+  let f1_tab = Field::new(text="11111")
+  let f8_tab = Field::new(text="88888")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, f1_prop, font_size=20.0, max_lines=1, label="Prop1")
+      let _ = field(root, f8_prop, font_size=20.0, max_lines=1, label="Prop8")
+      let _ = field(root, f1_tab, font_size=20.0, max_lines=1, tabular=true, label="Tab1")
+      let _ = field(root, f8_tab, font_size=20.0, max_lines=1, tabular=true, label="Tab8")
+    },
+    w=400.0,
+    h=240.0,
+  )
+  t.use_inter_advances()
+  t.draw()
+
+  ftab_check(
+    (t.fake.last_shape_style & hostapi::style_tabular) != 0,
+    "tabular=true ui::field must shape with style_tabular, got \{t.fake.last_shape_style}",
+  )
+  ftab_check(
+    (f1_tab.st.face_style() & hostapi::style_tabular) != 0 &&
+    (f8_tab.st.face_style() & hostapi::style_tabular) != 0,
+    "tabular=true fields must carry style_tabular in face_style()",
+  )
+  ftab_check(
+    (f1_prop.st.face_style() & hostapi::style_tabular) == 0 &&
+    (f8_prop.st.face_style() & hostapi::style_tabular) == 0,
+    "default fields must not carry style_tabular",
+  )
+
+  let want_1 = 5.0 * 20.0 * 0.406738
+  let want_8 = 5.0 * 20.0 * 0.618652
+  let want_tab = 5.0 * 20.0 * 0.648438
+
+  let (w1p, _) = f1_prop.size_at(None, font_size=20.0, max_lines=1)
+  let (w8p, _) = f8_prop.size_at(None, font_size=20.0, max_lines=1)
+  let (w1t, _) = f1_tab.size_at(None, font_size=20.0, max_lines=1)
+  let (w8t, _) = f8_tab.size_at(None, font_size=20.0, max_lines=1)
+
+  ftab_check(
+    ftab_near(w1p, want_1) && ftab_near(w8p, want_8) && w1p < w8p - 20.0,
+    "proportional digits must differ: 11111=\{w1p}, 88888=\{w8p}",
+  )
+  ftab_check(
+    ftab_near(w1t, want_tab) && ftab_near(w8t, want_tab) && ftab_near(w1t, w8t, eps=0.001),
+    "tabular digits must match at \{want_tab}: 11111=\{w1t}, 88888=\{w8t}",
+  )
+
+  // Laid-out TextLayout widths must agree with size_at.
+  ftab_check(ftab_near(ftab_tl_w(f1_prop, "f1_prop"), want_1), "f1_prop tl.w mismatch")
+  ftab_check(ftab_near(ftab_tl_w(f8_prop, "f8_prop"), want_8), "f8_prop tl.w mismatch")
+  ftab_check(ftab_near(ftab_tl_w(f1_tab, "f1_tab"), want_tab), "f1_tab tl.w mismatch")
+  ftab_check(ftab_near(ftab_tl_w(f8_tab, "f8_tab"), want_tab), "f8_tab tl.w mismatch")
+
+  // Explicit tabular override on Field::size_at.
+  let (w1_override_tab, _) = f1_prop.size_at(None, font_size=20.0, max_lines=1, tabular=true)
+  let (w1_override_prop, _) = f1_tab.size_at(None, font_size=20.0, max_lines=1, tabular=false)
+  ftab_check(
+    ftab_near(w1_override_tab, want_tab),
+    "size_at(tabular=true) override must yield \{want_tab}, got \{w1_override_tab}",
+  )
+  ftab_check(
+    ftab_near(w1_override_prop, want_1),
+    "size_at(tabular=false) override must yield \{want_1}, got \{w1_override_prop}",
+  )
+  t.dispose()
+}
+
+test "field_tabular 02: Field::laid tabular=true and FieldLaid::size match and distinguish Eq" {
+  let f1 = Field::new(text="11111")
+  let f8 = Field::new(text="88888")
+  let t = Tester::new(fn(_c) { () }, w=320.0, h=120.0)
+  t.use_inter_advances()
+
+  let l1_prop = f1.laid(font_size=20.0, max_lines=1)
+  let l8_prop = f8.laid(font_size=20.0, max_lines=1)
+  let l1_tab = f1.laid(font_size=20.0, max_lines=1, tabular=true)
+  let l8_tab = f8.laid(font_size=20.0, max_lines=1, tabular=true)
+
+  ftab_check(!l1_prop.tabular && l1_tab.tabular, "Field::laid tabular field must reflect arg")
+  ftab_check(l1_prop != l1_tab, "FieldLaid Eq must distinguish tabular=false from tabular=true")
+
+  let (w1p, _) = l1_prop.size(None)
+  let (w8p, _) = l8_prop.size(None)
+  let (w1t, _) = l1_tab.size(None)
+  let (w8t, _) = l8_tab.size(None)
+  let want_tab = 5.0 * 20.0 * 0.648438
+
+  ftab_check(w1p < w8p - 20.0, "FieldLaid proportional digits must differ: \{w1p} vs \{w8p}")
+  ftab_check(
+    ftab_near(w1t, want_tab) && ftab_near(w8t, want_tab) && ftab_near(w1t, w8t, eps=0.001),
+    "FieldLaid tabular digits must match \{want_tab}: \{w1t}, \{w8t}",
+  )
+  t.dispose()
+}
+
+test "field_tabular 03: placeholder and idle_prewarm use style_tabular consistently" {
+  let f_ph1 = Field::new(text="")
+  let f_ph8 = Field::new(text="")
+  let f_pre = Field::new(text="")
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, f_ph1, placeholder="11111", font_size=20.0, max_lines=1, tabular=true, label="Ph1")
+      let v8 = field(root, f_ph8, placeholder="88888", font_size=20.0, max_lines=1, tabular=true, label="Ph8")
+      ids.push(v8.id())
+      scroll_box(root, fn(col : view::View) {
+        col.box(fn(b : view::View) { b.height(220.0).shrink(0.0) })
+        let vp = field(col, f_pre, placeholder="24680", font_size=20.0, max_lines=1, tabular=true, label="PhPre")
+        ids.push(vp.id())
+      })
+    },
+    w=360.0,
+    h=160.0,
+  )
+  t.use_inter_advances()
+  t.draw()
+
+  ftab_check(
+    (t.fake.last_shape_style & hostapi::style_tabular) != 0,
+    "empty tabular field placeholder must shape with style_tabular, got \{t.fake.last_shape_style}",
+  )
+  let want_tab = 5.0 * 20.0 * 0.648438
+  let tf = match tree_fields.get(ids[0]) {
+    Some(x) => x
+    Option::None => panic("field_tabular_test: missing TreeField for placeholder")
+  }
+  let fb1 = FieldBox::{
+    id: f_ph1.st.built_id,
+    x: 0.0,
+    y: 0.0,
+    w: 300.0,
+    h: 40.0,
+    pad_l: 0.0,
+    pad_t: 0.0,
+    pad_r: 0.0,
+    pad_b: 0.0,
+    font_size: 20.0,
+    weight: weight_regular,
+    spacing: 0.0,
+    line_h: 26.0,
+    wrap: false,
+    trim: false,
+    mono: false,
+    tabular: true,
+    centered: false,
+    rtl: false,
+    halo: (0.0, 0L),
+    hint: "11111",
+    shorter: no_words,
+  }
+  let fb8 = g().tree_field_box(ids[0], tf, 0.0, 0.0, 300.0, 40.0)
+  ftab_check(fb8.tabular, "tree_field_box must copy st.tabular")
+  ftab_check(
+    (fb1.hint_style() & hostapi::style_tabular) != 0 &&
+    (fb8.hint_style() & hostapi::style_tabular) != 0,
+    "FieldBox::hint_style must include style_tabular",
+  )
+  let ph1_w = fb1.hint_shown().w
+  let ph8_w = fb8.hint_shown().w
+  ftab_check(
+    ftab_near(ph1_w, want_tab) && ftab_near(ph8_w, want_tab) && ftab_near(ph1_w, ph8_w, eps=0.001),
+    "tabular placeholder widths must match \{want_tab}: \{ph1_w}, \{ph8_w}",
+  )
+
+  // Verify idle_prewarm placeholder shaping also sets style_tabular.
+  let tf_pre = match tree_fields.get(ids[1]) {
+    Some(x) => x
+    Option::None => panic("field_tabular_test: missing TreeField for idle_prewarm placeholder")
+  }
+  let asked : Array[Int] = []
+  fake_ahead.v = Some(asked)
+  t.fake.last_shape_style = 0
+  match view_app.v {
+    Some(tree) => match tree.drawn_one(ids[1]) {
+      Some((c, x, y, a, s, ux, _, _)) => {
+        let (ok, queued, _) = idle_prewarm_queue_tree_field(tf_pre, c, x, y, a, s, ux, 360.0, 160.0, 32, 0, 32, 0)
+        ftab_check(ok, "idle_prewarm placeholder should succeed (queued=\{queued})")
+      }
+      Option::None => panic("field_tabular_test: missing drawn_one for idle_prewarm placeholder")
+    }
+    Option::None => panic("field_tabular_test: missing view_app")
+  }
+  fake_ahead.v = Option::None
+  ftab_check(
+    (t.fake.last_shape_style & hostapi::style_tabular) != 0,
+    "idle_prewarm placeholder must shape with style_tabular, got \{t.fake.last_shape_style}",
+  )
+  t.dispose()
+}
+
+test "field_tabular 04: IME composing text uses style_tabular and aligns widths" {
+  let f1 = Field::new(text="111")
+  let f8 = Field::new(text="888")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, f1, font_size=20.0, max_lines=1, tabular=true, label="Ime1")
+      let _ = field(root, f8, font_size=20.0, max_lines=1, tabular=true, label="Ime8")
+    },
+    w=360.0,
+    h=160.0,
+  )
+  t.use_inter_advances()
+  f1.focus()
+  t.frame(ms=16.0)
+  view_text(1, "11")
+  t.frame(ms=16.0)
+  let (w1, _) = f1.size_at(None, font_size=20.0, max_lines=1)
+  let tl1_w = ftab_tl_w(f1, "f1_ime")
+  view_text(0, "")
+
+  f8.focus()
+  t.frame(ms=16.0)
+  view_text(1, "88")
+  t.frame(ms=16.0)
+  let (w8, _) = f8.size_at(None, font_size=20.0, max_lines=1)
+  let tl8_w = ftab_tl_w(f8, "f8_ime")
+
+  let want_tab = 5.0 * 20.0 * 0.648438
+  ftab_check(
+    (t.fake.last_shape_style & hostapi::style_tabular) != 0,
+    "IME composing must shape with style_tabular, got \{t.fake.last_shape_style}",
+  )
+  ftab_check(
+    ftab_near(w1, want_tab) && ftab_near(w8, want_tab) &&
+    ftab_near(tl1_w, want_tab) && ftab_near(tl8_w, want_tab),
+    "IME composing widths must match \{want_tab}: size=(\{w1}, \{w8}), tl=(\{tl1_w}, \{tl8_w})",
+  )
+  t.dispose()
+}
+
+test "field_tabular 05: FieldPaintCache matches uncached bit-for-bit and invalidates on tabular toggle" {
+  let fld = Field::new(text="11111")
+  let is_tab : signals::Signal[Bool] = signals::signal(true)
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { is_tab.get() }, fn(v) {
+        let n = field(v, fld, font_size=20.0, max_lines=1, tabular=true, label="ToggleTab")
+        ids.push(n.id())
+      })
+      root.show(fn() { !is_tab.get() }, fn(v) {
+        let _ = field(v, fld, font_size=20.0, max_lines=1, tabular=false, label="ToggleTab")
+      })
+    },
+    w=320.0,
+    h=160.0,
+  )
+  t.use_inter_advances()
+  let want_1 = 5.0 * 20.0 * 0.406738
+  let want_tab = 5.0 * 20.0 * 0.648438
+
+  // Frame 1 populates FieldPaintCache; Frame 2 hits FieldPaintCache.
+  t.draw()
+  t.draw()
+  let n_cached = t.ctx().ninst
+  let cached_snap = FixedArray::make(n_cached * inst_size, 0.0f)
+  t.ctx().inst.blit_to(cached_snap, len=n_cached * inst_size)
+  ftab_check(ftab_near(ftab_tl_w(fld, "cached_tab"), want_tab), "cached tabular width mismatch")
+
+  // Bit-for-bit parity against uncached paint.
+  let prev = view_blocks_enabled.v
+  view_blocks_enabled.v = false
+  t.draw()
+  let n_uncached = t.ctx().ninst
+  view_blocks_enabled.v = prev
+  ftab_check(n_cached == n_uncached, "cached ninst (\{n_cached}) != uncached (\{n_uncached})")
+  for i in 0..<(n_cached * inst_size) {
+    ftab_check(cached_snap[i] == t.ctx().inst[i], "FieldPaintCache mismatch at float \{i}")
+  }
+
+  // Flip st.tabular directly without bumping drawn_rev: cache key `c.tabular == st.tabular` must miss and repaint.
+  t.draw()
+  let tf = match tree_fields.get(ids[0]) {
+    Some(x) => x
+    Option::None => panic("field_tabular_test: missing TreeField for cache key test")
+  }
+  match tf.paint_cache {
+    Some(c) => ftab_check(c.tabular, "populated cache must record tabular=true")
+    Option::None => panic("field_tabular_test: expected populated FieldPaintCache")
+  }
+  fld.st.tabular = false
+  t.draw()
+  match tf.paint_cache {
+    Some(c) => ftab_check(!c.tabular, "cache must rebuild with tabular=false after st.tabular flipped")
+    Option::None => panic("field_tabular_test: expected rebuilt FieldPaintCache")
+  }
+  let miss_w = ftab_tl_w(fld, "cache_miss_prop")
+  ftab_check(
+    ftab_near(miss_w, want_1),
+    "cache miss must re-layout proportionally at \{want_1}, got \{miss_w}",
+  )
+
+  // Remount via signal toggle on same Field: restore tabular=true then switch back to false.
+  fld.st.tabular = true
+  t.draw()
+  is_tab.set(false)
+  t.draw()
+  let (w_prop, _) = fld.size_at(None, font_size=20.0, max_lines=1)
+  ftab_check(ftab_near(w_prop, want_1), "toggled proportional width must be \{want_1}, got \{w_prop}")
+  t.dispose()
+}
+
+test "field_tabular 06: tabular=true composes with mono=true and Field::sets" {
+  let f_both = Field::new(text="11111")
+  let f_sets = Field::new(text="11111")
+  f_sets.sets(fn(_) {
+    [WordsSet::{ from: 0, to: 3, weight: 0, style: 0, color: 0x0A84FFFFL, ground: 0L, strike: false, leads: false }]
+  })
+  let f_empty_both = Field::new(text="")
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = field(root, f_both, font_size=20.0, max_lines=1, mono=true, tabular=true, label="MonoTab")
+      let _ = field(root, f_sets, font_size=20.0, max_lines=1, tabular=true, label="SetsTab")
+      let v = field(root, f_empty_both, font_size=20.0, max_lines=1, mono=true, tabular=true, placeholder="1234", label="EmptyMonoTab")
+      ids.push(v.id())
+    },
+    w=360.0,
+    h=160.0,
+  )
+  t.use_inter_advances()
+  t.draw()
+
+  let want_mono_tab = hostapi::style_mono | hostapi::style_tabular
+  ftab_check(
+    f_both.st.face_style() == want_mono_tab,
+    "mono+tabular face_style must be \{want_mono_tab}, got \{f_both.st.face_style()}",
+  )
+  let tf_empty = match tree_fields.get(ids[0]) {
+    Some(x) => x
+    Option::None => panic("field_tabular_test: missing EmptyMonoTab TreeField")
+  }
+  let fb_empty = g().tree_field_box(ids[0], tf_empty, 0.0, 0.0, 200.0, 36.0)
+  ftab_check(
+    fb_empty.hint_style() == want_mono_tab,
+    "mono+tabular hint_style must be \{want_mono_tab}, got \{fb_empty.hint_style()}",
+  )
+
+  let want_tab = 5.0 * 20.0 * 0.648438
+  let (w_sets, _) = f_sets.size_at(None, font_size=20.0, max_lines=1)
+  let sets_tl_w = ftab_tl_w(f_sets, "f_sets")
+  ftab_check(
+    ftab_near(w_sets, want_tab) && ftab_near(sets_tl_w, want_tab),
+    "tabular with Field::sets must preserve width \{want_tab}: size=\{w_sets}, tl=\{sets_tl_w}",
+  )
+  t.dispose()
+}
+
+test "field_tabular 07: Ctx::editor, Node::field_box, placed_in, and lay_out_field sync tabular" {
+  let f_prop = Field::new(text="11111")
+  let f_tab = Field::new(text="11111")
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.editor("prop", field=f_prop, font_size=20.0, max_lines=1, plain=true)
+      let _ = c.editor("tab", field=f_tab, font_size=20.0, max_lines=1, plain=true, tabular=true)
+    },
+    w=320.0,
+    h=160.0,
+  )
+  t.use_inter_advances()
+  t.draw()
+
+  let want_1 = 5.0 * 20.0 * 0.406738
+  let want_tab = 5.0 * 20.0 * 0.648438
+  ftab_check(
+    (t.fake.last_shape_style & hostapi::style_tabular) != 0,
+    "Ctx::editor tabular=true must shape with style_tabular, got \{t.fake.last_shape_style}",
+  )
+  let (wp, _) = f_prop.size_at(None, font_size=20.0, max_lines=1)
+  let (wt, _) = f_tab.size_at(None, font_size=20.0, max_lines=1)
+  ftab_check(
+    ftab_near(wp, want_1) && ftab_near(wt, want_tab),
+    "Ctx::editor widths mismatch: prop=\{wp} (want \{want_1}), tab=\{wt} (want \{want_tab})",
+  )
+
+  // placed_in and lay_out_field sync st.tabular from FieldBox.
+  let fb_tab = FieldBox::{
+    id: f_tab.st.built_id,
+    x: 0.0,
+    y: 0.0,
+    w: 240.0,
+    h: 40.0,
+    pad_l: 0.0,
+    pad_t: 0.0,
+    pad_r: 0.0,
+    pad_b: 0.0,
+    font_size: 20.0,
+    weight: weight_regular,
+    spacing: 0.0,
+    line_h: 26.0,
+    wrap: false,
+    trim: false,
+    mono: false,
+    tabular: true,
+    centered: false,
+    rtl: false,
+    halo: (0.0, 0L),
+    hint: "",
+    shorter: no_words,
+  }
+  f_tab.st.tabular = false
+  f_tab.st.placed_in(fb_tab)
+  ftab_check(f_tab.st.tabular, "placed_in must sync self.tabular = b.tabular")
+
+  f_tab.st.tabular = false
+  let _ = t.ctx().lay_out_field(f_tab.st, fb_tab, false)
+  ftab_check(f_tab.st.tabular, "lay_out_field must sync st.tabular = fb.tabular")
+  let laid_w = ftab_tl_w(f_tab, "lay_out_field")
+  ftab_check(
+    ftab_near(laid_w, want_tab),
+    "lay_out_field must shape with synced tabular width \{want_tab}, got \{laid_w}",
+  )
+  t.dispose()
+}
