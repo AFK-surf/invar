@@ -1213,12 +1213,46 @@ static void test_ios_nav_overflow(void) {
   }
 }
 
+// The overflow slot's picture is worked out again as the bars are applied only where what it shows changed.
+static void test_ios_nav_more_art_kept(void) {
+  NSDictionary *home = @{@"id" : @"place/home", @"icon" : @"0 1 2", @"title" : @"Home", @"dot" : @NO, @"menu" : @[]};
+  uint64_t ink = 0x112233FFULL;
+  // (the bars parsed anew: equal words in objects of their own)
+  NSDictionary *again = @{@"id" : [@"place/" stringByAppendingString:@"home"], @"icon" : [@"0 1" stringByAppendingString:@" 2"],
+                          @"title" : [@"Ho" stringByAppendingString:@"me"], @"dot" : @NO, @"menu" : @[]};
+  CHECK(mb_ios_nav_more_art_kept(@"k", home, NO, ink, home, NO, ink));
+  CHECK(mb_ios_nav_more_art_kept(@"k", home, NO, ink, again, NO, ink));
+  // Its dot and its menu are not in the picture.
+  NSMutableDictionary *d = [home mutableCopy];
+  d[@"dot"] = @YES;
+  d[@"menu"] = @[ @{@"id" : @"place/a"} ];
+  CHECK(mb_ios_nav_more_art_kept(@"k", home, NO, ink, d, NO, ink));
+  // Each thing it shows, changed or gone, draws it again.
+  for (NSString *k in @[ @"id", @"icon", @"title" ]) {
+    NSMutableDictionary *other = [home mutableCopy];
+    other[k] = @"other";
+    CHECK(!mb_ios_nav_more_art_kept(@"k", home, NO, ink, other, NO, ink));
+    [other removeObjectForKey:k];
+    CHECK(!mb_ios_nav_more_art_kept(@"k", home, NO, ink, other, NO, ink));
+    CHECK(!mb_ios_nav_more_art_kept(@"k", other, NO, ink, home, NO, ink));
+  }
+  CHECK(!mb_ios_nav_more_art_kept(@"k", home, NO, ink, home, YES, ink));
+  CHECK(!mb_ios_nav_more_art_kept(@"k", home, YES, ink, home, NO, ink));
+  CHECK(!mb_ios_nav_more_art_kept(@"k", home, NO, ink, home, NO, 0x445566FFULL));
+  // Let go (the bar laid out anew, a picture come), or never drawn: drawn again.
+  CHECK(!mb_ios_nav_more_art_kept(nil, home, NO, ink, home, NO, ink));
+  CHECK(!mb_ios_nav_more_art_kept(@"k", nil, NO, ink, home, NO, ink));
+  // No place to show: refreshMoreTab says so itself.
+  CHECK(!mb_ios_nav_more_art_kept(@"k", home, NO, ink, nil, NO, ink));
+}
+
 int main(void) {
   @autoreleasepool {
     test_apple_grab();
     test_apple_grab_colors();
     test_ios_nav_state();
     test_ios_nav_overflow();
+    test_ios_nav_more_art_kept();
   }
   if (!failed) printf("apple_grab_nav_test: ok\n");
   return failed;

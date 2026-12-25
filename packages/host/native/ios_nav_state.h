@@ -170,6 +170,26 @@ static inline BOOL mb_ios_nav_dots_stale(NSSet<NSString *> *placed, BOOL placedU
   return placed.count != said.count || (said.count && ![placed isEqualToSet:said]);
 }
 
+// What the overflow slot's picture shows of a place: its id, icon and title (never its dot or its menu, which are not
+// drawn in it).
+static inline BOOL mb_ios_nav_same_art_place(NSDictionary *a, NSDictionary *b) {
+  if (a == b) return YES;
+  if (!a || !b) return NO;
+  for (NSString *k in @[ @"id", @"icon", @"title" ]) {
+    id x = a[k], y = b[k];
+    if (x != y && ![x isEqual:y]) return NO;
+  }
+  return YES;
+}
+
+// Whether the bars applied again leave the overflow slot's picture as it was drawn: the same place, in the menu or not,
+// in the same ink, with nothing having let the picture go since (`artKey` nil). Which way the bar stands and its looks
+// are not asked here: a layout or the selection that follows asks them.
+static inline BOOL mb_ios_nav_more_art_kept(NSString *artKey, NSDictionary *drawn, BOOL drawnInMenu, uint64_t drawnInk,
+                                            NSDictionary *place, BOOL inMenu, uint64_t ink) {
+  return artKey.length > 0 && place && drawnInMenu == inMenu && drawnInk == ink && mb_ios_nav_same_art_place(drawn, place);
+}
+
 // Whether a tab slot needs its navigation bar items synchronized to the latest `actsKey`.
 static inline BOOL mb_ios_nav_slot_needs_bar_items(NSString *appliedActsKey, NSString *actsKey, BOOL hasLastItems) {
   if (!hasLastItems || !actsKey.length) return NO;
