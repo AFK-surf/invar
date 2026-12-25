@@ -36,9 +36,9 @@ extern "C" {
 // Recommended hard cap for decoded-frame presentation queues on native hosts.
 #define MB_PACE_QUEUE_CAP 12
 
-// Consecutive empty VSync ticks (~250 ms at 60 Hz) before stopping the display-synced pacer,
-// avoiding 60 Hz start/stop thrashing on low-jitter LAN streams where frames present immediately.
-#define MB_PACE_IDLE_STOP_TICKS 15
+// How long nothing is to be drawn before the display-synced pacer stops, at any refresh rate: no start and stop for
+// each frame of a low-jitter LAN stream, whose frames are presented as they come.
+#define MB_PACE_IDLE_STOP_MS 250.0
 
 typedef enum {
   MB_PACE_IDLE = 0,
@@ -245,6 +245,18 @@ static inline int mb_pace_is_due(const mb_pace_t *p, double ts_us, double base_m
   if (immediate) return 1;
   double hold = p ? p->hold_ms : 0.0;
   return (ts_us / 1000.0 + base_ms + hold) <= (now_ms + 1e-6);
+}
+
+// Whether a tick at `now_ms` with nothing drawn and nothing waiting is the pacer's last. `idle_since_ms`: when the first
+// such tick came, 0 while there is none (as each frame comes or is drawn); 0 again once it has stopped.
+static inline int mb_pace_idle_done(double *idle_since_ms, double now_ms) {
+  if (*idle_since_ms <= 0.0) {
+    *idle_since_ms = now_ms;
+    return 0;
+  }
+  if (now_ms - *idle_since_ms < MB_PACE_IDLE_STOP_MS) return 0;
+  *idle_since_ms = 0.0;
+  return 1;
 }
 
 // Actual time a frame spent buffered on the client before presentation or drop, in microseconds.

@@ -69,7 +69,7 @@ typedef struct {
   mb_pace_t pace;
   GQueue paced;
   int pace_drawn;
-  int pace_idle_ticks;
+  double pace_idle_since_ms; // mb_pace_idle_done's
   // (the main thread's) the one shown: its pixels until they are its texture, then its texture
   Frame *shown;
   GLuint tex;
@@ -322,7 +322,7 @@ static int pace_trim_locked(Stream *s, double now, int draws) {
 static void pace_clear_locked(Stream *s) {
   g_queue_clear_full(&s->paced, (GDestroyNotify)paced_frame_free);
   s->pace_drawn = 0;
-  s->pace_idle_ticks = 0;
+  s->pace_idle_since_ms = 0.0;
   mb_pace_reset(&s->pace);
 }
 
@@ -337,7 +337,7 @@ int mb_linux_stream_tick(int *wake_out) {
     for (guint i = 1; i < streams->len; i++) {
       Stream *s = g_ptr_array_index(streams, i);
       if (!s || s->closed) continue;
-      if (g_queue_is_empty(&s->paced) && !s->pace_drawn && s->pace_idle_ticks == 0) continue;
+      if (g_queue_is_empty(&s->paced) && !s->pace_drawn && s->pace_idle_since_ms <= 0.0) continue;
       s->pace_drawn = 0;
       if (pace_trim_locked(s, now, 1)) wake = 1;
       int drew = 0;
@@ -349,12 +349,10 @@ int mb_linux_stream_tick(int *wake_out) {
         wake = 1;
       }
       if (drew || !g_queue_is_empty(&s->paced)) {
-        s->pace_idle_ticks = 0;
+        s->pace_idle_since_ms = 0.0;
         keep = 1;
-      } else if (++s->pace_idle_ticks < MB_PACE_IDLE_STOP_TICKS) {
+      } else if (!mb_pace_idle_done(&s->pace_idle_since_ms, now)) {
         keep = 1;
-      } else {
-        s->pace_idle_ticks = 0;
       }
     }
   }
@@ -391,7 +389,7 @@ static int on_decoded(void *sink, gpointer data) {
     }
     double now = linux_now_ms();
     double arrived = f->arrived_ms > 0.0 ? f->arrived_ms : now;
-    s->pace_idle_ticks = 0;
+    s->pace_idle_since_ms = 0.0;
     mb_pace_arrival_t obs = mb_pace_observe(&s->pace, f->ts, arrived);
     while (g_queue_get_length(&s->paced) >= MB_PACE_QUEUE_CAP) {
       PacedFrame *old = g_queue_pop_head(&s->paced);
