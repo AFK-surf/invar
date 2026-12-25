@@ -2237,22 +2237,35 @@ jobs:
             SECONDS=0; trap 'rc=$?; cpu_s; echo "apple-native ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done apple-native (${SECONDS}s, rc=$rc)"' EXIT
             IOS_HOST_ARGS=(--with-native-tests)
             # An exact hit: only run here. A miss builds here, beside the other checks at low priority, what changed
-            # since main's restored entry (--incremental): a pull request keeps no stamps and builds and runs in one go
-            # (only main saves the cache); main builds first (--build-only, stamps kept) and marks it built, so "Save
-            # native host cache" below saves it even if a test fails after, then runs the programs (--reuse-archive).
+            # since main's restored entry (--incremental), each program run as soon as it is built. A pull request keeps
+            # no stamps (only main saves the cache). main keeps them, and once every program has run, passed or not,
+            # looks at every target again (--build-only: each output there, each stamp true to its inputs; anything
+            # else is built or fails) and only then marks the whole built, for "Save native host cache" below.
             rm -f "${{ runner.temp }}/apple-native.build-ok"
+            KEEP=0
             if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
               IOS_HOST_ARGS+=(--reuse-archive)
             elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
-              BUILD_T0=$SECONDS
-              INVAR_NATIVE_RECORD=1 INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental
-              echo "apple-native-build $(( SECONDS - BUILD_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-              printf 'ok\n' > "${{ runner.temp }}/apple-native.build-ok"
-              IOS_HOST_ARGS+=(--reuse-archive)
+              IOS_HOST_ARGS+=(--incremental)
+              KEEP=1
             else
               IOS_HOST_ARGS+=(--incremental)
             fi
-            INVAR_NATIVE_RECORD=0 INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}"
+            RC=0
+            INVAR_NATIVE_RECORD=$KEEP INVAR_IOS_CC_JOBS=2 bash scripts/check-ios-host.sh "${IOS_HOST_ARGS[@]}" || RC=$?
+            if [ "$KEEP" = 1 ]; then
+              BUILD_T0=$SECONDS
+              if INVAR_NATIVE_RECORD=1 bash scripts/check-ios-host.sh --with-native-tests --build-only --incremental \
+                > "${{ runner.temp }}/ci-logs/apple-native-built.log" 2>&1; then
+                printf 'ok\n' > "${{ runner.temp }}/apple-native.build-ok"
+              else
+                tail -n 40 "${{ runner.temp }}/ci-logs/apple-native-built.log"
+                echo "::notice title=Native host cache not saved::not every Apple native target is built"
+              fi
+              grep '^==> Native targets: ' "${{ runner.temp }}/ci-logs/apple-native-built.log" || true
+              echo "apple-native-built-check $(( SECONDS - BUILD_T0 ))s" >> "$RUNNER_TEMP/timings.txt" || true
+            fi
+            exit "$RC"
           ) > "${{ runner.temp }}/ci-logs/apple-native.log" 2>&1 &
           PID_APPLE=$!
 
@@ -2294,7 +2307,7 @@ jobs:
 
       - name: Save native host cache (iOS archive + Apple native test binaries)
         # main only (PRs restore main's, so a prefix restore never picks up a pull request's build), once the pipelined
-        # step's --build-only wrote apple-native.build-ok (a test that fails after it does not keep the build unsaved).
+        # step's look at every target wrote apple-native.build-ok (a failed test does not keep a whole build unsaved).
         id: native-save
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' && steps.native-ready.outputs.ready == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
