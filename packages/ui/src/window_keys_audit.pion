@@ -120,6 +120,53 @@ fn wk_input_box(tree : view::Tree, d : view::Drawn, ww : Double, wh : Double) ->
 }
 
 ///|
+/// A node's words in its own coordinates, as they are drawn: its box's width, its lines (tree_words_drawn_runs) and, where
+/// they are cut to its content box, from where to where.
+struct WkWords {
+  w : Double
+  lines : Array[TextRun]
+  cut : Option[(Double, Double)]
+}
+
+///|
+/// The words the window's tree draws, by the node they are of. None of a node whose lines are not known here: a field's
+/// own words and hint, words each placed where it is said (View::words_placed), words still bones. Its box stands for it.
+fn wk_words_of_nodes(tree : view::Tree) -> collections::OrderedMap[Int, WkWords] {
+  let out : collections::OrderedMap[Int, WkWords] = collections::ordered_map_new()
+  tree.each_drawn_scaled(fn(c, _, _, _, _) {
+    if c.bones == 0L && c.w > 0.0 && tree.placed_words_of(c.id) is Option::None {
+      let (lines, tx, tw, has_cut) = tree_words_drawn_runs(tree, c)
+      if !lines.is_empty() {
+        out.set(c.id.at, WkWords::{ w: c.w, lines: lines, cut: if has_cut { Some((tx, tx + tw)) } else { Option::None } })
+      }
+    }
+  })
+  out
+}
+
+///|
+/// Whether a line of `words` is drawn in the rectangle [zx0, zx1] x [zy0, zy1]: `d` where their node is drawn and as big
+/// (View::drawn_off and View::visual_look in it), what cuts its paint cutting them.
+fn wk_words_hit(tree : view::Tree, d : view::Drawn, words : WkWords, zx0 : Double, zy0 : Double, zx1 : Double, zy1 : Double) -> Bool {
+  let sc = d.w / words.w
+  let (bx0, by0, bx1, by1) = tree.draw_clip_bounds(d.id)
+  let (cl, cr) = match nav_clip_for_node(tree, d.id) {
+    Some((l, r)) => (dmax(bx0, l), dmin(bx1, r))
+    Option::None => (bx0, bx1)
+  }
+  collections::arr_any(words.lines, fn(r) {
+    let (x0, x1) = match words.cut {
+      Some((l, e)) => (dmax(r.x0, l), dmin(r.x1, e))
+      Option::None => (r.x0, r.x1)
+    }
+    let (lx0, ly0) = (dmax(d.x + x0 * sc, cl), dmax(d.y + r.top * sc, by0))
+    let (lx1, ly1) = (dmin(d.x + x1 * sc, cr), dmin(d.y + r.bottom * sc, by1))
+    // (a line cut away whole is left no width or no height: drawn nowhere)
+    lx1 > lx0 && ly1 > ly0 && wk_rect_hits(lx0, ly0, lx1, ly1, zx0, zy0, zx1, zy1)
+  })
+}
+
+///|
 /// Audit window-controls clearance, alignment, and top-bar bottom-edge clearance against `Tree::kept_away()`.
 /// Returns `[]` immediately when `Tree::kept_away()` is `None`.
 pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
@@ -290,6 +337,8 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
   }
   // K1 (drawn text, icons, images, narrow capsules) + K3 (hard top-bar bottom edge / hairline), using paint clip bounds.
   let mut k1_text_hit = false
+  // (worked out only once words' box is under the controls: most windows have none there)
+  let mut words_known : Option[collections::OrderedMap[Int, WkWords]] = Option::None
   for d in drawn {
     if is_owner(d.id) {
       continue
@@ -304,7 +353,23 @@ pub fn Tester::window_keys_faults(self : Tester) -> Array[String] {
       let ix1 = if x1 < zx1 { x1 } else { zx1 }
       let iy1 = if y1 < zy1 { y1 } else { zy1 }
       if !is_occluded(d.id, ix0, iy0, ix1, iy1) {
-        let has_text = bh <= 80.0 && drawn_has_visible_text(d)
+        // (words are where their lines are drawn, not their box, which may be as wide as the page; where their lines are not
+        // known, their box)
+        let mut has_text = bh <= 80.0 && drawn_has_visible_text(d)
+        if has_text {
+          let by_node = match words_known {
+            Some(m) => m
+            Option::None => {
+              let m = wk_words_of_nodes(tree)
+              words_known = Some(m)
+              m
+            }
+          }
+          match by_node.get(d.id.at) {
+            Some(words) => has_text = wk_words_hit(tree, d, words, zx0, zy0, zx1, zy1)
+            Option::None => ()
+          }
+        }
         let has_icon = !d.shapes.is_empty() || !d.lines.is_empty() || d.image is Some(_)
         // Exclude top-bar solid backgrounds spanning the capsule width (their bottom edge is checked by K3).
         let is_bar_bg = d.y <= 1.0 && x0 <= kx + 0.5 && x1 >= kx + kw - 0.5 && d.glass is Option::None
