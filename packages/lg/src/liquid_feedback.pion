@@ -59,7 +59,7 @@ pub fn liquid_toast_node(
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(h : view::View) -> Unit {
-    let shown_visible = ovl_transitioned_bool(h, visible)
+    let shown_visible = motion::shown_in_transition(h, visible)
     h.show(shown_visible, leave=motion::pop_out_ms, fn(s : view::View) -> Unit {
       let (look, _) = motion::overlay_presence(s, enter=motion::pop_in, exit=motion::pop_out)
       let drag_x = motion::NodeWay::new(0.0)

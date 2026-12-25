@@ -256,6 +256,22 @@ pub fn overlay_presence(v : view::View, enter~ : Trans, exit~ : Trans) -> (() ->
 }
 
 ///|
+/// `open` as an overlay's `View::show` is to follow it: each turn of it told in `view::transition`, whoever turned it (a
+/// press, a key, the app's own button in it, data), so what is said to leave over a time plays that time even where the
+/// window moves only for a cause (View::transitions_only) and `open`'s owner told it outside one. `sc`: what it follows
+/// `open` for, let go of with it; `within`: the only part of the tree the turn is a transition in (`sc` unless said), so
+/// what else the owner changes with it is there at once, as it would be.
+pub fn shown_in_transition(sc : view::View, open : () -> Bool, within? : view::View) -> () -> Bool {
+  let shown = signals::signal(signals::untracked(open))
+  let at = match within {
+    Some(w) => w
+    None => sc
+  }
+  sc.reacts(open, fn(on : Bool) -> Unit { view::transition(within=at, fn() { shown.set(on) }) }, at_start=false)
+  fn() { shown.get() }
+}
+
+///|
 /// Keyed hover/active fade progress in `0..1` for reused list rows bound to node `v`:
 /// behaves like `hover_fade`, except whenever `key()` changes (row recycled for another item),
 /// snaps immediately to `active()` (`way.put`) with no frame-dependent motion. `reduced_fade_ms` as hover_fade's.

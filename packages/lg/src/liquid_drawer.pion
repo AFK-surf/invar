@@ -106,7 +106,7 @@ pub fn liquid_drawer_node(
 ) -> view::View {
   parent.box(loc=loc, fn(h : view::View) -> Unit {
     h.over(view::Live::Is(true))
-    let shown_open = ovl_transitioned_bool(h, open)
+    let shown_open = motion::shown_in_transition(h, open)
     let sign = match side {
       DrawerSide::Leading => -1.0
       DrawerSide::Trailing => 1.0

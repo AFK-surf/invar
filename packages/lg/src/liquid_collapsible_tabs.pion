@@ -217,7 +217,7 @@ pub fn liquid_collapsible_tabs_node(
     let _ = wrap.box(fn(fg : view::View) -> Unit {
       fg.over(view::Live::Is(true))
       fg.show(
-        fn() { !minimized() },
+        motion::shown_in_transition(fg, fn() { !minimized() }),
         fn(exp_host : view::View) -> Unit {
           exp_host
           .over(view::Live::Is(true))
@@ -225,6 +225,13 @@ pub fn liquid_collapsible_tabs_node(
           .height(view::Live::Is(Some(ctab_h)))
           .points(view::Live::By(fn() { !minimized() }))
           .alpha(view::Live::By(fn() { 1.0 - ctab_smoothstep(0.0, 0.45, min_way.shown(exp_host)) }))
+          // Shown no further than the capsule reaches: its end, and the action orb behind it, go past the icons and
+          // labels before these are faded out.
+          .clips(view::Live::By(fn() { min_way.shown(exp_host) > 0.001 }))
+          .cut_across(view::Live::By(fn() {
+            let t = clamp(min_way.shown(exp_host), 0.0, 1.0)
+            if t > 0.001 { Some((0.0, lerp(bar_w, ctab_h, t))) } else { None }
+          }))
           // Resting sliding selection pill (under icons/labels, zero-relayout ground_drawn)
           exp_host.box(fn(ball : view::View) -> Unit {
             let _ = ball
@@ -434,7 +441,7 @@ pub fn liquid_collapsible_tabs_node(
         leave=220.0,
       )
       fg.show(
-        fn() { minimized() },
+        motion::shown_in_transition(fg, minimized),
         fn(min_host : view::View) -> Unit {
           min_host
           .over(view::Live::Is(true))

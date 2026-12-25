@@ -47,7 +47,7 @@ pub fn dialog(
 ) -> view::View {
   parent.box(fn(host_box : view::View) -> Unit {
     host_box.over(view::Live::Is(true))
-    host_box.show(open, fn(layer : view::View) -> Unit {
+    host_box.show(motion::shown_in_transition(host_box, open), fn(layer : view::View) -> Unit {
       let (look, _modal_live) = motion::overlay_presence(layer, enter=motion::dialog_in, exit=motion::dialog_out)
       layer
         .over(view::Live::Is(true))
@@ -95,12 +95,12 @@ pub fn popover(
 ) -> view::View {
   let has_custom = look.is_some()
   let lk = match look { Some(l) => l; None => popover_look() }
-  let pop = headless::Popover::new(open, fn(on : Bool) -> Unit {
-    if !on {
-      on_close()
-    }
-  })
   parent.box(fn(host_box : view::View) -> Unit {
+    let pop = headless::Popover::new(motion::shown_in_transition(host_box, open), fn(on : Bool) -> Unit {
+      if !on {
+        on_close()
+      }
+    })
     pop.layer(
       host_box,
       fn() -> String { "" },
@@ -134,7 +134,7 @@ pub fn tooltip(
       trigger(trig)
       group.trigger(trig, tip_key, within=true)
     })
-    wrap.show(fn() -> Bool { group.is_open(tip_key) }, fn(slot : view::View) -> Unit {
+    wrap.show(motion::shown_in_transition(wrap, fn() { group.is_open(tip_key) }), fn(slot : view::View) -> Unit {
       // Give the open tip first refusal on Escape without replacing the window's keymap.
       slot.on_key_first(fn(k) {
         k.code == ui::key_escape && k.mods == 0 && group.is_open(tip_key) &&
@@ -172,7 +172,7 @@ pub fn hover_card(
       trigger(trig)
       hc.trigger(trig)
     })
-    wrap.show(fn() -> Bool { hc.open() }, fn(slot : view::View) -> Unit {
+    wrap.show(motion::shown_in_transition(wrap, fn() { hc.open() }), fn(slot : view::View) -> Unit {
       let lk = popover_look()
       let _ = hc.card(slot, fn() -> String { "" }, fn(c : view::View) -> Unit {
         let (ov_look, _) = motion::overlay_presence(c, enter=motion::pop_in, exit=motion::pop_out)
@@ -278,7 +278,7 @@ pub fn dropdown_menu(
   Menu::{ open: signals::untracked(open), picked: last_picked.v, node }
 }
 
-/// Pure-tree bottom sheet backed by `headless::drawer` with scrim fade and rest/place tracking (`sheet_place`, `sheet_top`, `sheet_rest`).
+/// Pure-tree bottom sheet backed by `headless::drawer` with a scrim as far in as it is up and rest/place tracking (`sheet_place`, `sheet_top`, `sheet_rest`).
 pub fn sheet(
   parent : view::View,
   key : String,
@@ -294,14 +294,15 @@ pub fn sheet(
       slide.go(host_box, if on { 0.0 } else { height }, motion::carousel_spring)
       sheet_rests[key] = slide.end()
     }, at_start=false)
-    host_box.show(open, fn(layer : view::View) -> Unit {
+    host_box.show(motion::shown_in_transition(host_box, open), fn(layer : view::View) -> Unit {
       layer
         .over(view::Live::Is(true))
         .scrim_under()
         .fills_across(view::Live::Is(true))
         .height_share(view::Live::Is(1.0))
         .lies_along(view::Live::Is(view::Lies::End))
-        .ground(view::Live::Is(ui::rgba(0, 0, 0, 100)))
+        // (as far in as the panel is up, so it goes and comes back with it)
+        .ground(view::Live::By(fn() -> Int64 { ui::rgba(0, 0, 0, (100.0 * (1.0 - slide.shown(layer) / height)).round().to_int()) }))
       let _ = headless::drawer(
         layer,
         fn() -> String { key },
@@ -340,7 +341,7 @@ pub fn sheet(
         edge=headless::DrawerEdge::Bottom,
         overpull_max=32.0,
       )
-    }, leave=motion::sheet_scrim_ms)
+    }, leave=motion::carousel_spring.duration(0.0, height, 0.0))
   })
 }
 
