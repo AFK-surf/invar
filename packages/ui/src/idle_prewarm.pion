@@ -1017,7 +1017,8 @@ fn idle_prewarm_queue_tree_field(
     let weight = tf.measured_weight
     let raw_line = tf.measured_line
     let line_h = if raw_line > 0.0 { g().sp(raw_line) } else { tree_theme().text_line * font_size }
-    let style = if st.mono { hostapi::style_mono } else { words_face_style(st.words_face) }
+    let base = if st.mono { hostapi::style_mono } else { words_face_style(st.words_face) }
+    let style = if st.tabular { base | hostapi::style_tabular } else { base }
     let lay = fn(str : String) -> TextLayout {
       layout_field_words(str, font_size, weight, 1.0e9, false, line=line_h, trim=tf.trim, spacing=tf.measured_tracking, style~, set=empty_words_set, inl=empty_words_inlines, rtl=st.rtl)
     }
