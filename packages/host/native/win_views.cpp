@@ -247,7 +247,7 @@ static void stack(View *v) {
     if (v->player) v->player->layer_failed = FAILED(hr);
   }
   if (reattaching && !v->player->layer_waiting) win_player_device_restored(v);
-  if (v->player && v->player->link) win_player_tell_layer(v);
+  if (v->player) win_player_tell_layer(v);
 }
 
 // Media is black before the first picture. Match WebView2's default background for pages (0xRRGGBBFF),
@@ -1052,7 +1052,6 @@ extern "C" void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t te
     // raised over all the others (the app paints it after them)
     v->z = ++next_z;
     stack(v);
-    if (v->player) win_player_layer_ok(v);
     sync_hover_for_window(v->wid);
     mb_render_commit();
     say_stack();
@@ -1615,7 +1614,6 @@ extern "C" int mb_views_stream_of(int vid) {
 
 // Detaches and releases all DComp visuals owned by live native views before D3D11/DComp device teardown (TDR).
 extern "C" void mb_views_device_lost(void) {
-  win_player_device_lost_global();
   for (auto &kv : views) {
     View *v = kv.second;
     if (!v) continue;
@@ -1628,7 +1626,6 @@ extern "C" void mb_views_device_lost(void) {
 
 // Recreates and reattaches DComp visuals for all live native views after D3D11/DComp device rebuild (TDR).
 extern "C" void mb_views_device_restored(void) {
-  win_player_device_restored_global();
   IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
   if (!dc && !mb_render_device()) return;
   for (auto &kv : views) {

@@ -2317,6 +2317,27 @@ static void check_backing(FakeVisual *root, View *v, uint32_t want, const char *
   CHECK(bg_pixel(s, s->off.x + 1, s->off.y) == 0);
 }
 
+// A player on its own thread, given no media.
+static View *open_player(void) {
+  View *v = new View;
+  v->vid = ++next_vid;
+  v->kind = v->wid = 1;
+  CHECK(win_player_init(v, L"video/mp4"));
+  views[v->vid] = v;
+  stack(v);
+  return v;
+}
+
+// What its player says to all it was told by now has come.
+static void hear_player(View *v) {
+  HANDLE done = CreateEventW(NULL, TRUE, FALSE, NULL);
+  v->player->link->send([](View *) {});
+  v->player->link->send([done](View *) { SetEvent(done); });
+  CHECK(WaitForSingleObject(done, 10000) == WAIT_OBJECT_0);
+  CloseHandle(done);
+  drain_calls_and_messages();
+}
+
 // No decoder or swap chain: only the backing can fill the hole before the first picture.
 static void test_media_backing(int kind) {
   FakeVisual side;
@@ -2325,14 +2346,7 @@ static void test_media_backing(int kind) {
   g_stub_device = g_bg_dev;
   View *v;
   if (kind == 1) {
-    v = new View;
-    v->vid = ++next_vid;
-    v->kind = v->wid = 1;
-    v->player = new WinPlayer;
-    v->player->video = true;
-    views[v->vid] = v;
-    win_player_create_layer(v);
-    stack(v);
+    v = open_player();
   } else {
     U16Arg sid("7");
     v = find(mb_host_view_open(4, sid.ptr()));
@@ -2392,14 +2406,11 @@ static void test_player_layers(FakeDComp &dcomp) {
   for (int path = 0; path < 4; ++path) {
     g_stub_wid = 1;
     g_side_under = &side;
-    View *v = new View;
-    v->vid = ++next_vid;
-    v->kind = v->wid = v->ready = 1;
-    WinPlayer *p = v->player = new WinPlayer;
-    p->video = true;
-    views[v->vid] = v;
-    win_player_create_layer(v);
-    stack(v);
+    View *v = open_player();
+    WinPlayer *p = v->player;
+    p->link->send([](View *own) { own->ready = 1; });
+    hear_player(v);
+    CHECK(v->ready);
     mb_host_view_place(v->vid, 0, 0, 326, 188, 2, 4, 322, 184, 0, 0, 0, 0, 1);
     CHECK(p->visible && v->raster == 1.5 && kid_of(&side, v->box));
     g_stub_wid = 0;
@@ -2412,6 +2423,7 @@ static void test_player_layers(FakeDComp &dcomp) {
     mb_views_device_lost();
     CHECK(!v->box && !p->pic && side.kids.empty());
     mb_views_device_restored();
+    hear_player(v);
     CHECK(placed() && p->pic && !v->failed && g_frame_commits == commits);
 
     mb_views_device_lost();
@@ -2420,16 +2432,20 @@ static void test_player_layers(FakeDComp &dcomp) {
     mb_views_device_restored();
     size_t visuals = g_fake_visuals.size();
     mb_views_waiting();
+    hear_player(v);
     CHECK(p->layer_waiting && !v->failed && !v->box && g_fake_visuals.size() == visuals);
     g_side_retrying = 0;
     g_stub_device = NULL;
     mb_views_waiting();
+    hear_player(v);
     CHECK(p->layer_waiting && !v->failed);
     g_stub_device = g_bg_dev;
     if (path != 1) g_side_under = &side;
     dcomp.reject_create = path == 2;
     side.reject_add = path == 3;
     mb_views_waiting();
+    mb_host_view_tell(v->vid, 5, NULL);  // raised before its player has said a thing
+    hear_player(v);
     CHECK(!p->layer_waiting && g_frame_commits == commits);
     if (path == 0) {
       CHECK(placed() && p->pic && !v->failed && !p->want_play);
