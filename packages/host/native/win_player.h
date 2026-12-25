@@ -15,7 +15,13 @@
 //
 // Threads: UI thread owns View / WinPlayer state, IMFMediaEngine calls, DComp / D3D11 swap-chain presentation, and
 // mb_host_view_* entry points. Media Foundation callbacks (IMFMediaEngineNotify) and background threadpool workers
-// (grab_frame, MP4 frame-table scan) marshal results back to the UI thread via mb_app_call. Included by win_views.cpp.
+// (grab_frame, MP4 frame-table scan) marshal results back to the UI thread via mb_app_call. An engine let go of is shut
+// down on one of a few threads for that (win_player_end_engine), which no one waits for. Included by win_views.cpp.
+//
+// With no sound output, Media Foundation opens clips with a sound track one after another, about 2.15 s each: as it
+// makes the audio renderer, its thread sleeps and tries again (10 silent clips open in 0.1 s). Neither
+// MF_MEDIA_ENGINE_FORCEMUTE nor deselecting the sound's stream once the metadata is loaded avoids it, and Shutdown of
+// an engine still opening waits for it too. Not measured with a sound output.
 #pragma once
 
 #include <audioclient.h>
@@ -49,7 +55,8 @@ static inline uint64_t win_min_u64(uint64_t a, uint64_t b) { return a < b ? a : 
 
 static DWORD win_player_ui_tid = 0;
 static bool win_player_mf_started = false;
-static ComPtr<IMFDXGIDeviceManager> win_player_dxgi_mgr;
+// Never destroyed: at the process's end or a DLL's, that would be a COM call under the loader lock.
+static ComPtr<IMFDXGIDeviceManager> &win_player_dxgi_mgr = *new ComPtr<IMFDXGIDeviceManager>;
 static UINT win_player_dxgi_token = 0;
 static int win_player_dxgi_state = 0;  // 0 unchecked, 1 available, -1 software-only
 static HANDLE win_player_pacer_stop = NULL;
@@ -1761,6 +1768,7 @@ struct WinPlayer {
   ComPtr<IMFMediaEngine> engine;
   ComPtr<IMFMediaEngineEx> engine_ex;
   bool engine_started = false;
+  bool engine_ready = false;  // this engine was ready, so it may have been played; not before
   // When each stage of opening was reached (GetTickCount64), told with "player ready": a slow open names its stage.
   ULONGLONG t_init = 0, t_start = 0, t_mf = 0, t_engine = 0, t_audio = 0, t_source = 0;
   bool use_dxgi = false;
@@ -3349,6 +3357,94 @@ static void win_player_seek_to(View *v, double ms, bool approximate);
 
 #include "win_scrub.h"
 
+static std::atomic<int> win_player_ends{0};  // engines being shut down away from the UI thread
+
+// An engine its player let go of, in the queue of the threads that shut such engines down: nothing else uses it.
+struct WinEngineEnd {
+  int vid = 0;
+  bool mf = false;  // Media Foundation stays started until this engine is gone, whatever its host does
+  WinEngineEnd *next = NULL;
+  ComPtr<WinByteStream> stream;
+  ComPtr<WinEngineNotify> notify;
+  ComPtr<IMFMediaEngine> engine;
+  ComPtr<IMFMediaEngineEx> engine_ex;
+
+  void finish() {
+#ifdef MB_WIN_PLAYER_TEST
+    win_player_test_before_end(engine.Get());
+#endif
+    ULONGLONG began = GetTickCount64();
+    engine->Shutdown();
+    ULONGLONG took = GetTickCount64() - began;
+    if (took >= 1000) vlog("view %d: its player's engine took %llu ms to shut down", vid, (unsigned long long)took);
+    bool started = mf;
+    delete this;
+    if (started) MFShutdown();
+    --win_player_ends;
+  }
+};
+
+// Shutdown can take seconds, or for ever: so many threads that a stuck one leaves others, so few that closing many
+// players in a row piles up no threads. Each ends once the queue is empty.
+static constexpr int kPlayerEndThreads = 3;
+static SRWLOCK win_player_end_lock = SRWLOCK_INIT;  // the three below
+static WinEngineEnd *win_player_end_first = NULL, *win_player_end_last = NULL;
+static int win_player_end_threads = 0;
+
+static DWORD WINAPI win_player_end_proc(LPVOID module) {
+  HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+  for (;;) {
+    AcquireSRWLockExclusive(&win_player_end_lock);
+    WinEngineEnd *end = win_player_end_first;
+    if (end) win_player_end_first = end->next;
+    else --win_player_end_threads;
+    ReleaseSRWLockExclusive(&win_player_end_lock);
+    if (!end) break;
+    end->finish();
+  }
+  if (SUCCEEDED(co)) CoUninitialize();
+  FreeLibraryAndExitThread((HMODULE)module, 0);
+}
+
+// Let go of the player's engine. Shutdown waits for what the engine is in the middle of (seconds, when it is still
+// opening), so it is never called here: with no thread to be had, the engine waits, silent, for the next one let go of.
+static void win_player_end_engine(View *v, WinPlayer *p) {
+  if (p->notify) p->notify->detach();
+  if (p->stream) p->stream->Close();  // wake a blocking Read: Shutdown waits for it
+  if (p->engine) {
+    // Its sound goes with its picture, however long the rest takes: paused or ended, some may still be on its way out.
+    // One that was never ready has made none, and may be busy opening, which this call would wait for.
+    if (p->engine_ready) WIN_PLAYER_CALL(v, "SetMuted", p->engine->SetMuted(TRUE));
+    WinEngineEnd *end = new WinEngineEnd;
+    end->vid = v->vid;
+    end->mf = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET));
+    end->stream.Swap(p->stream);
+    end->notify.Swap(p->notify);
+    end->engine.Swap(p->engine);
+    end->engine_ex.Swap(p->engine_ex);
+    ++win_player_ends;
+    AcquireSRWLockExclusive(&win_player_end_lock);
+    (win_player_end_first ? win_player_end_last->next : win_player_end_first) = end;
+    win_player_end_last = end;
+    HMODULE module = NULL;  // a host's DLL stays loaded until the thread is over
+    if (win_player_end_threads < kPlayerEndThreads &&
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)&win_player_end_proc, &module)) {
+      HANDLE thread = CreateThread(NULL, 0, win_player_end_proc, module, 0, NULL);
+      if (thread) {
+        ++win_player_end_threads;
+        CloseHandle(thread);
+      } else {
+        FreeLibrary(module);
+      }
+    }
+    ReleaseSRWLockExclusive(&win_player_end_lock);
+  }
+  p->engine_ready = false;
+  p->engine_ex.Reset();
+  p->notify.Reset();
+  p->stream.Reset();
+}
+
 static void win_player_start_engine(View *v, bool force_muted = false) {
   WinPlayer *p = v->player;
   if (!p || v->closed || v->failed) return;
@@ -3372,13 +3468,7 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
     v->buf_since = 0;
     v->loaded = false;
     v->loading = true;
-    if (p->notify) p->notify->detach();
-    if (p->stream) p->stream->Close();  // wake a blocking Read before waiting for the old engine
-    p->engine->Shutdown();
-    p->engine.Reset();
-    p->engine_ex.Reset();
-    p->notify.Reset();
-    p->stream.Reset();
+    win_player_end_engine(v, p);
     win_player_update_timer();
     stood(v);
   }
@@ -3663,6 +3753,7 @@ static void win_player_on_mf_event_ui(void *arg) {
       if (v->ready && !win_player_layer_ok(v)) return;
       if (!v->ready && (ev != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || !p->video || (v->vw > 0 && v->vh > 0))) {
         v->ready = 1;
+        p->engine_ready = true;
         if (!win_player_layer_ok(v)) return;
         v->loaded = true;
         v->loading = false;
@@ -3899,18 +3990,8 @@ static void win_player_close(View *v) {
   v->player = NULL;
   win_scrub_reset(p);
   p->grab_gen++;
-  if (p->notify) p->notify->detach();
   if (p->cache) p->cache->close();
-  if (p->engine) {
-    p->engine->Shutdown();
-    p->engine.Reset();
-  }
-  p->engine_ex.Reset();
-  p->notify.Reset();
-  if (p->stream) {
-    p->stream->Close();
-    p->stream.Reset();
-  }
+  win_player_end_engine(v, p);
   if (p->pic) {
     p->pic->SetContent(NULL);
     if (v->content) v->content->RemoveVisual(p->pic.Get());
