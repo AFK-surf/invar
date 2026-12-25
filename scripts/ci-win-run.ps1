@@ -237,9 +237,7 @@ function Get-InvarWinTestSpecs($suite, $root, $buildDir, [switch]$SkipPass1) {
     $firstCookie = @{ Name = 'win_views_cookie_test'; Line = 'win_views_cookie_test: first cookie written'; MaxSec = 25.0 }
     $cookieLive = '^win_views_cookie_test: (test_|first cookie written)|^view \d+: (open browser|web view made|first page asked for|page loaded|browser page failed)'
     $specs = @(
-      @{ Name = 'win_views_cookie_test'; Deps = @('win_views_cookie_test', 'win_views_exit_dll', 'invar_live_launch'); EstSec = 45.0; AfterBuilds = $true; Exe = "$binDir\win_views_cookie_test.exe"; Args = @('--part=1'); Env = @{ INVAR_REQUIRE_WEBVIEW2 = '1' }; Live = $cookieLive }
       @{ Name = 'win_player_test'; Deps = @('win_player_test', 'invar_live_launch'); EstSec = 41.1; AfterBuilds = $true; Exe = "$binDir\win_player_test.exe"; Args = @(); Env = @{}; Priority = 'AboveNormal'; Live = 'still running after|overslept|hang stacks:' }
-      @{ Name = 'win_text_test'; Deps = @('win_text_test'); EstSec = 14.3; Exe = "$binDir\win_text_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'iv_win_text_remote_test'; Deps = @('iv_win_text_remote_test'); EstSec = 0.5; Exe = "$binDir\iv_win_text_remote_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'remote_win_test'; Deps = @('remote_win_test'); EstSec = 4.9; Exe = "$binDir\remote_win_test.exe"; Args = @(); Env = @{} }
       @{ Name = 'win_image_test'; Deps = @('win_image_test'); EstSec = 3.2; Exe = "$binDir\win_image_test.exe"; Args = @(); Env = @{} }

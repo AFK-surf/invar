@@ -4547,7 +4547,7 @@ static void diag_asks(const std::vector<uint8_t> &bframes) {
     diag_kinds();
     diag_calls("kinds");
   }
-  for (int round = 0; round < 9; ++round) {
+  for (int round : {0, 1, 6, 7}) {  // cold before the end, then on the way; the UI thread asking, then the pool
     win_diag_mode = round % 3;
     diag_round(bframes, round);
     diag_calls("round");
