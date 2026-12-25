@@ -531,13 +531,20 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_retry_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_retry_test"
-    for i in 1 2 3 4 5 6; do
-      (LOOPS=14 "$OUT_DIR/apple_render_retry_test" > "$OUT_DIR/diag$i.log" 2>&1; echo "DIAG exit $?" >> "$OUT_DIR/diag$i.log") &
+    mkdir -p "$OUT_DIR/diag"
+    diag_end=$(( $(date +%s) + 65 ))
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      (
+        n=0
+        while [ "$(date +%s)" -lt "$diag_end" ]; do
+          n=$((n + 1))
+          if PAIR=1 LOOPS=1 "$OUT_DIR/apple_render_retry_test" > "$OUT_DIR/diag/$i.$n.log" 2>&1; then rm "$OUT_DIR/diag/$i.$n.log"; fi
+        done
+        echo "DIAG runs $n"
+      ) &
     done
     wait
-    echo "DIAG cases: $(cat "$OUT_DIR"/diag?.log | grep -c "^T case")"
-    grep -h "failed: \|^T REAL\|^T LAG\|degraded=1\|^DIAG" "$OUT_DIR"/diag?.log | sort | uniq -c | sort -rn | head -40
-    grep -h -B14 "failed: " "$OUT_DIR"/diag?.log | head -120 || true
+    for f in "$OUT_DIR"/diag/*.log; do if [ -f "$f" ]; then echo "DIAG failed $f"; grep "^T\|failed" "$f" | cut -c1-300 || true; fi; done
   ) > "$TEST_LOG_DIR/apple-render-retry.log" 2>&1 &
   PID_RETRY=$!
 

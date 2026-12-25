@@ -140,7 +140,7 @@ static void test_failed_window_alone(void) {
   int f0 = failed;
   static const char *const what[] = {"no drawable", "commands failed", "memory out"};
   gpu_unhealthy_window_us = 400000;
-  for (int k = 0; k < 3; k++) {
+  for (int k = 0; k < (getenv("PAIR") ? 2 : 3); k++) {
     for (int wid = 0; wid < 2; wid++) {
       open_windows();
       Scene s = glass_scene(0.85, 20);
@@ -348,7 +348,7 @@ int main(void) {
     mb_render_set_retry_hook(ask_window);
     int loops = getenv("LOOPS") ? atoi(getenv("LOOPS")) : 1;
     for (int i = 0; i < loops; i++) test_failed_window_alone();
-    if (loops > 1) return failed != 0;
+    if (getenv("LOOPS")) return failed != 0;
     test_easing_glass_ends();
     test_failed_blur_not_shared();
     test_atlas_started_over();
