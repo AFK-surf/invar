@@ -691,10 +691,26 @@ pub fn icon_tab_face(
   }
 }
 
+/// Says that `way` moves node `n`, and all it holds, to where `at` puts it from where it is laid out, its value kept to
+/// 0..1 (motion::NodeWay::drives): a turn back at full speed is then known for the way's own.
+fn way_drives_offset(way : motion::NodeWay, n : view::View, at : (Double) -> (Double, Double)) -> Unit {
+  way.drives(n, view::WayAxis::TranslateX, place=fn(v) { at(clamp(v, 0.0, 1.0)).0 })
+  way.drives(n, view::WayAxis::TranslateY, place=fn(v) { at(clamp(v, 0.0, 1.0)).1 })
+}
+
+/// The same of the ground `n` draws, its left, top, width and height: `at` as `View::ground_drawn` is told it.
+fn way_drives_ground(way : motion::NodeWay, n : view::View, at : (Double) -> view::GroundShape) -> Unit {
+  way.drives(n, view::WayAxis::OwnLeft, place=fn(v) { at(clamp(v, 0.0, 1.0)).dx })
+  way.drives(n, view::WayAxis::OwnTop, place=fn(v) { at(clamp(v, 0.0, 1.0)).dy })
+  way.drives(n, view::WayAxis::OwnWidth, place=fn(v) { at(clamp(v, 0.0, 1.0)).dw })
+  way.drives(n, view::WayAxis::OwnHeight, place=fn(v) { at(clamp(v, 0.0, 1.0)).dh })
+}
+
 fn tab_face_for_height(
   name : String,
   height : Double,
   collapse_at? : (view::View) -> Double,
+  collapse_way? : motion::NodeWay,
   is_selected? : () -> Bool,
   slot_cx_fn? : () -> Double,
   collapsed_size~ : Double = 48.0,
@@ -739,6 +755,18 @@ fn tab_face_for_height(
     match (collapse_at, is_selected, slot_cx_fn) {
       (Some(cat), Some(sel_fn), Some(scx_fn)) => {
         let _ = f.box(fn(ic : view::View) -> Unit {
+          let off_at = fn(cp : Double) -> (Double, Double) {
+            let slot_cx = scx_fn()
+            let target_cx = collapsed_size * 0.5
+            if sel_fn() {
+              let target_cy = (height - collapsed_size) + collapsed_size * 0.5
+              let rest_cy = (height - 14.0) * 0.5
+              (lerp(0.0, target_cx - slot_cx, cp), lerp(0.0, target_cy - rest_cy, cp))
+            } else {
+              (lerp(0.0, (target_cx - slot_cx) * 0.50, cp), lerp(0.0, (height - collapsed_size) * 0.5, cp))
+            }
+          }
+          if collapse_way is Some(way) { way_drives_offset(way, ic, off_at) }
           ic
           .width(view::Live::Is(Some(icon_sz)))
           .height(view::Live::Is(Some(icon_sz)))
@@ -746,19 +774,7 @@ fn tab_face_for_height(
           .lies_along(view::Live::Is(view::Lies::Middle))
           .drawn_off(view::Live::By(fn() {
             let cp = cat(ic)
-            if cp <= 0.0005 {
-              (0.0, 0.0)
-            } else {
-              let slot_cx = scx_fn()
-              let target_cx = collapsed_size * 0.5
-              if sel_fn() {
-                let target_cy = (height - collapsed_size) + collapsed_size * 0.5
-                let rest_cy = (height - 14.0) * 0.5
-                (lerp(0.0, target_cx - slot_cx, cp), lerp(0.0, target_cy - rest_cy, cp))
-              } else {
-                (lerp(0.0, (target_cx - slot_cx) * 0.50, cp), lerp(0.0, (height - collapsed_size) * 0.5, cp))
-              }
-            }
+            if cp <= 0.0005 { (0.0, 0.0) } else { off_at(cp) }
           }))
           .scale(
             view::Live::By(fn() {
@@ -773,16 +789,16 @@ fn tab_face_for_height(
           draw_icon(ic)
         })
         let _ = f.box(fn(w : view::View) -> Unit {
+          let off_at = fn(cp : Double) -> (Double, Double) {
+            let slot_cx = scx_fn()
+            (lerp(0.0, (collapsed_size * 0.5 - slot_cx) * 0.50, cp), lerp(0.0, 4.0, cp))
+          }
+          if collapse_way is Some(way) { way_drives_offset(way, w, off_at) }
           let _ = w
           .alpha(view::Live::By(fn() { 1.0 - clamp(cat(w) / 0.24, 0.0, 1.0) }))
           .drawn_off(view::Live::By(fn() {
             let cp = cat(w)
-            if cp <= 0.0005 {
-              (0.0, 0.0)
-            } else {
-              let slot_cx = scx_fn()
-              (lerp(0.0, (collapsed_size * 0.5 - slot_cx) * 0.50, cp), lerp(0.0, 4.0, cp))
-            }
+            if cp <= 0.0005 { (0.0, 0.0) } else { off_at(cp) }
           }))
           .words(view::Live::Is(name), look=words_at(type_tab, weight=500))
           .ink(view::Live::By(ink))
@@ -814,6 +830,8 @@ pub fn liquid_bottom_tabs_node(
   drag? : DampedDrag,
   light? : InteractiveHighlight,
   collapse? : (view::View) -> Double,
+  // (the way `collapse` reads, where it is one: told what it moves here)
+  collapse_way? : motion::NodeWay,
   collapsed_size~ : Double = 48.0,
   anchor_icons? : Array[IconKind],
   loc~ : String = "",
@@ -1007,6 +1025,14 @@ pub fn liquid_bottom_tabs_node(
       }
       // Layer 1: Bottom bar glass capsule (grows by press_growth 3.94% under lifted lens matching iOS 27)
       inner.box(fn(bar : view::View) -> Unit {
+        let collapsed_to = fn(cp : Double) -> view::GroundShape {
+          let ww = w()
+          let bw = lerp(ww, collapsed_size, cp)
+          let bh = lerp(height, collapsed_size, cp)
+          let r = bh * 0.5
+          view::GroundShape::{ dx: 0.0, dy: height - bh, dw: bw - ww, dh: bh - height, corners: Some((r, r, r, r)) }
+        }
+        if collapse_way is Some(way) { way_drives_ground(way, bar, collapsed_to) }
         bar
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
@@ -1019,11 +1045,7 @@ pub fn liquid_bottom_tabs_node(
           let ww = w()
           let cp = collapse_at(bar)
           if cp > 0.0005 && ww > 0.0 {
-            let bw = lerp(ww, collapsed_size, cp)
-            let bh = lerp(height, collapsed_size, cp)
-            let dy = height - bh
-            let r = bh * 0.5
-            view::GroundShape::{ dx: 0.0, dy, dw: bw - ww, dh: bh - height, corners: Some((r, r, r, r)) }
+            collapsed_to(cp)
           } else {
             let gr = bar_growth_now(bar)
             if (gr - 1.0).abs() < 0.0005 || ww <= 0.0 {
@@ -1079,6 +1101,19 @@ pub fn liquid_bottom_tabs_node(
                 fn(f : view::View, ink : () -> Int64) -> Unit {
                   // Visual Anchor Icon: ACTIVE tab stays alpha === 1.0 on ALL frames & glides smoothly into orb center!
                   let _ = f.box(fn(ic : view::View) -> Unit {
+                    let off_at = fn(cp : Double) -> (Double, Double) {
+                      let ww = dmax(collapsed_size, w())
+                      let slot_cx = tab_bar_centre(ww, count, idx)
+                      let target_cx = collapsed_size * 0.5
+                      if selected() == idx {
+                        let target_cy = (height - collapsed_size) + collapsed_size * 0.5
+                        let rest_cy = (height - 14.0) * 0.5
+                        (lerp(0.0, target_cx - slot_cx, cp), lerp(0.0, target_cy - rest_cy, cp))
+                      } else {
+                        (lerp(0.0, (target_cx - slot_cx) * 0.50, cp), lerp(0.0, (height - collapsed_size) * 0.5, cp))
+                      }
+                    }
+                    if collapse_way is Some(way) { way_drives_offset(way, ic, off_at) }
                     ic
                     .width(view::Live::Is(Some(icon_sz)))
                     .height(view::Live::Is(Some(icon_sz)))
@@ -1086,20 +1121,7 @@ pub fn liquid_bottom_tabs_node(
                     .lies_along(view::Live::Is(view::Lies::Middle))
                     .drawn_off(view::Live::By(fn() {
                       let cp = collapse_at(ic)
-                      if cp <= 0.0005 {
-                        (0.0, 0.0)
-                      } else {
-                        let ww = dmax(collapsed_size, w())
-                        let slot_cx = tab_bar_centre(ww, count, idx)
-                        let target_cx = collapsed_size * 0.5
-                        if selected() == idx {
-                          let target_cy = (height - collapsed_size) + collapsed_size * 0.5
-                          let rest_cy = (height - 14.0) * 0.5
-                          (lerp(0.0, target_cx - slot_cx, cp), lerp(0.0, target_cy - rest_cy, cp))
-                        } else {
-                          (lerp(0.0, (target_cx - slot_cx) * 0.50, cp), lerp(0.0, (height - collapsed_size) * 0.5, cp))
-                        }
-                      }
+                      if cp <= 0.0005 { (0.0, 0.0) } else { off_at(cp) }
                     }))
                     .scale(
                       view::Live::By(fn() {
@@ -1119,17 +1141,17 @@ pub fn liquid_bottom_tabs_node(
                   })
                   // Tab text label: dissolves cleanly while active icon glides at alpha === 1.0
                   let _ = f.box(fn(lbl : view::View) -> Unit {
+                    let off_at = fn(cp : Double) -> (Double, Double) {
+                      let ww = dmax(collapsed_size, w())
+                      let slot_cx = tab_bar_centre(ww, count, idx)
+                      (lerp(0.0, (collapsed_size * 0.5 - slot_cx) * 0.50, cp), lerp(0.0, 4.0, cp))
+                    }
+                    if collapse_way is Some(way) { way_drives_offset(way, lbl, off_at) }
                     let _ = lbl
                     .alpha(view::Live::By(fn() { 1.0 - smooth_fade(0.0, 0.24, collapse_at(lbl)) }))
                     .drawn_off(view::Live::By(fn() {
                       let cp = collapse_at(lbl)
-                      if cp <= 0.0005 {
-                        (0.0, 0.0)
-                      } else {
-                        let ww = dmax(collapsed_size, w())
-                        let slot_cx = tab_bar_centre(ww, count, idx)
-                        (lerp(0.0, (collapsed_size * 0.5 - slot_cx) * 0.50, cp), lerp(0.0, 4.0, cp))
-                      }
+                      if cp <= 0.0005 { (0.0, 0.0) } else { off_at(cp) }
                     }))
                     .words(view::Live::Is(name), look=words_at(type_tab, weight=500))
                     .ink(view::Live::By(ink))
@@ -1140,24 +1162,24 @@ pub fn liquid_bottom_tabs_node(
                 let inner_face = if idx < fs.length() { fs[idx] } else { tab_face_for_height(name, height) }
                 fn(f : view::View, ink : () -> Int64) -> Unit {
                   let _ = f.box(fn(wrap : view::View) -> Unit {
+                    let off_at = fn(cp : Double) -> (Double, Double) {
+                      let ww = dmax(collapsed_size, w())
+                      let slot_cx = tab_bar_centre(ww, count, idx)
+                      let target_cx = collapsed_size * 0.5
+                      let target_cy = (height - collapsed_size) * 0.5
+                      if selected() == idx {
+                        (lerp(0.0, target_cx - slot_cx, cp), lerp(0.0, target_cy, cp))
+                      } else {
+                        (lerp(0.0, (target_cx - slot_cx) * 0.50, cp), lerp(0.0, target_cy, cp))
+                      }
+                    }
+                    if collapse_way is Some(way) { way_drives_offset(way, wrap, off_at) }
                     wrap
                     .lines_up(view::Live::Is(Some(view::Along::Middle)))
                     .lies_along(view::Live::Is(view::Lies::Middle))
                     .drawn_off(view::Live::By(fn() {
                       let cp = collapse_at(wrap)
-                      if cp <= 0.0005 {
-                        (0.0, 0.0)
-                      } else {
-                        let ww = dmax(collapsed_size, w())
-                        let slot_cx = tab_bar_centre(ww, count, idx)
-                        let target_cx = collapsed_size * 0.5
-                        let target_cy = (height - collapsed_size) * 0.5
-                        if selected() == idx {
-                          (lerp(0.0, target_cx - slot_cx, cp), lerp(0.0, target_cy, cp))
-                        } else {
-                          (lerp(0.0, (target_cx - slot_cx) * 0.50, cp), lerp(0.0, target_cy, cp))
-                        }
-                      }
+                      if cp <= 0.0005 { (0.0, 0.0) } else { off_at(cp) }
                     }))
                     .alpha(view::Live::By(fn() {
                       if selected() == idx {
@@ -1174,6 +1196,7 @@ pub fn liquid_bottom_tabs_node(
                 name,
                 height,
                 collapse_at=collapse_at,
+                collapse_way?=collapse_way,
                 is_selected=fn() { selected() == idx },
                 slot_cx_fn=fn() { tab_bar_centre(dmax(collapsed_size, w()), count, idx) },
                 collapsed_size=collapsed_size,
