@@ -133,6 +133,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_before_quit_test" ] \
   && [ -x "$OUT_DIR/linux_rusage_test" ] \
   && [ -x "$OUT_DIR/linux_glyph_heal_test" ] \
+  && [ -x "$OUT_DIR/linux_gpu_retry_test" ] \
   && [ -x "$OUT_DIR/linux_windows_layer_test" ] \
   && [ -x "$OUT_DIR/linux_wayland_layer_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
@@ -850,6 +851,23 @@ linux_away_test() {
     run_t env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1600x1000x24" "$OUT_DIR/linux_glyph_heal_test"
   else
     run_t "$OUT_DIR/linux_glyph_heal_test"
+  fi
+  echo "==> Linux a window's frame out of GPU memory: that window alone drawn again (linux_app.c linux_gpu_errors) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_gpu_retry_test.c "$OUT_DIR/linux_gpu_retry_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" \
+      -Wl,--wrap=mb_render_take_gpu_error -Wl,--wrap=g_timeout_add \
+      $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+  fi
+  if [ -n "${DISPLAY:-}" ]; then
+    run_t env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 "$OUT_DIR/linux_gpu_retry_test"
+  elif command -v xvfb-run >/dev/null 2>&1; then
+    run_t env GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1600x1000x24" "$OUT_DIR/linux_gpu_retry_test"
+  else
+    run_t "$OUT_DIR/linux_gpu_retry_test"
   fi
   echo "==> Linux GTK4/Wayland zwlr_layer_shell_v1 overlay positioning (linux_wayland_layer.h) E2E test"
   if [ "$REUSE_OK" -ne 1 ]; then

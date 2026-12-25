@@ -144,6 +144,16 @@ static inline int mb_win_state_bits_for(int has_hwnd, int visible, int iconic, i
   return 1 | (foreground ? 2 : 0);
 }
 
+// Window `k`'s glass stepped with that window in place, as its frame is drawn: what the step asks (its next try after a
+// Present refused, mb_host_wake_after) is filed under the window in place, so with another there its frame was asked
+// instead. `put_back` the one before after it (the first where that has closed).
+static inline int mb_win_step_in_place(int k, int active, void (*use)(int), void (*put_back)(int), int (*step)(int)) {
+  use(k);
+  int res = step(k);
+  put_back(active);
+  return res;
+}
+
 static inline int mb_win_should_step_adaptive(int settling, int away) {
   return (settling && !away) ? 1 : 0;
 }

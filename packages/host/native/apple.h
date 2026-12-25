@@ -65,8 +65,8 @@ extern void (*mb_render_drive_seen)(double at, const float *inst, int32_t n);
 // one shown; receipt 0: none, as mb_render_present
 typedef void (*mb_render_presented_fn)(int wid, uint64_t receipt);
 void mb_render_set_presented_hook(mb_render_presented_fn fn);
-// A window's frame asked again after a failed one (gpu_schedule_retry's, as it comes due): told `wid` too, on the main
-// thread, beside mb_host_gpu_failed
+// A window's frame asked again after a failed one (gpu_schedule_retry's, as it comes due): told `wid`, on the main
+// thread, in place of mb_host_gpu_failed (every window's)
 void mb_render_set_retry_hook(void (*fn)(int wid));
 int mb_render_present_receipt(const float *inst, int32_t count, double r, double g, double b, uint64_t receipt);
 // A host-owned layer (a spinner, or the window's backdrop material) changed inside the current frame transaction,

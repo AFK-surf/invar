@@ -9787,6 +9787,14 @@ static void presented_tell(void) {
   }
 }
 
+// The renderer's retry of window `wid`'s failed frame as it comes due: its own asked again, no other window's. None of a
+// window closed since; one nobody sees now has its frame kept asked for till it is seen (requestFrame).
+static void retry_window(int wid) {
+  MBWinSlot *slot = win_slot_of(wid);
+  MBView *v = slot ? slot.view : (wid == 0 && !embed_mode && the_view.wid == 0 ? the_view : nil);
+  [v requestFrame];
+}
+
 static void presented_tell_soon(void) {
   if (presented_queued) return;
   presented_queued = YES;
@@ -9797,14 +9805,6 @@ static void presented_tell_soon(void) {
 }
 
 // (the renderer's word, on the main queue: a frame of ticket `t` presented for window `wid`)
-// (the renderer's retry of window `wid`'s failed frame as it comes due: its receipt still asked, that view's frame
-// asked, mb_host_gpu_failed asking the window in place's)
-static void embed_retry(int wid) {
-  if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots) return;
-  MBWinSlot *slot = win_slot_of(wid);
-  if (slot && slot.view && slot->receipt.want) [slot.view requestFrame];
-}
-
 static void embed_presented(int wid, uint64_t t) {
   if (!embed_mode || wid <= 0 || wid >= MB_WINS || !win_slots) return;
   MBWinSlot *slot = win_slot_of(wid);
@@ -9833,7 +9833,7 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel,
   app_cb = (mb_callbacks){frame, pointer, wheel, key, text};
   mb_cb = (mb_callbacks){frame, win_pointer, win_wheel, win_key, win_text};
   mb_render_set_presented_hook(embed_presented);
-  mb_render_set_retry_hook(embed_retry);
+  mb_render_set_retry_hook(retry_window);
   mac_install_key_up_monitor();
   if (!win_slots) {
     win_slots = [NSMutableDictionary new];
@@ -10086,6 +10086,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (input handed to the app as the window it came to: win_pointer and the rest)
   app_cb = (mb_callbacks){frame, pointer, wheel, key, text};
   mb_cb = (mb_callbacks){frame, win_pointer, win_wheel, win_key, win_text};
+  mb_render_set_retry_hook(retry_window);
   shot_path = invar_getenv("INVAR_SHOT_DIR");
   script = invar_getenv("INVAR_SCRIPT");
   mac_auto_launch_refresh_async();
@@ -10438,6 +10439,7 @@ void mb_host_request_frame(void) {
   });
 }
 
+// (glass back in every window as the GPU is healthy again; one window's failed frame is retry_window's)
 void mb_host_gpu_failed(void) {
   if ([NSThread isMainThread]) {
     mb_host_request_frame();
