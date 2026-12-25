@@ -261,6 +261,7 @@ static void capture(const std::shared_ptr<Feed> &f) {
   if (FAILED(hr)) { log_capture_hr("GetActivationFactory(GraphicsCaptureItem)", hr); return; }
   hr = factory->CreateForMonitor(f->monitor, IID_PPV_ARGS(&s.item));
   if (FAILED(hr)) { log_capture_hr("CreateForMonitor", hr); return; }
+  win_capture_support_detail::hold_service(s.item);
   hr = s.item->get_Size(&size);
   if (FAILED(hr)) { log_capture_hr("get_Size", hr); return; }
   if (size.Width <= 0 || size.Height <= 0) {
