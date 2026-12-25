@@ -139,11 +139,11 @@ test "drag_frame: host mouse-leave (kind 7) clears hover when idle and never mov
   let t = Tester::tree(fn(root : view::View) {
     let _ = root.box(fn(b : view::View) {
       let _ = b
-        .width(view::Live::Is(Some(300.0)))
-        .height(view::Live::Is(Some(100.0)))
-        .presses(view::Live::Is(true))
-        .points(view::Live::Is(true))
-        .on_drag(fn(d) { seen.push((d.kind, d.x)) }, captures=true)
+      .width(view::Live::Is(Some(300.0)))
+      .height(view::Live::Is(Some(100.0)))
+      .presses(view::Live::Is(true))
+      .points(view::Live::Is(true))
+      .on_drag(fn(d) { seen.push((d.kind, d.x)) }, captures=true)
     })
   }, w=400.0, h=200.0)
   t.frame(ms=16.0)
@@ -161,6 +161,7 @@ test "drag_frame: host mouse-leave (kind 7) clears hover when idle and never mov
   view_pointer(0, 120.0, 40.0, 0)
   view_pointer(1, 180.0, 40.0, 0)
   let count_before_leave = seen.length()
+  debug_assert(count_before_leave >= 2, "expected Started and Moved before mouse-leave, got \{count_before_leave}")
   view_pointer(7, -1.0, -1.0, 0)
   debug_assert(seen.length() == count_before_leave, "mouse-leave during drag must not emit a Moved event")
   view_pointer(2, 180.0, 40.0, 0)

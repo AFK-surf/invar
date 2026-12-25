@@ -80,23 +80,159 @@ test "points press: one said to point with its own on_press over a pressed one t
   }
 }
 
-test "points press: one said to point with on_press and on_drag is pressed by a tap, never dragged" {
-  let pressed = signals::ref_new(0)
-  let dragged = signals::ref_new(0)
+test "points press: one said to point with direct on_drag matches omitting points, before or after and with or without on_press" {
+  let run_case = fn(with_points : Bool, points_first : Bool, with_press : Bool) -> (Array[view::DragIs], Array[view::DragIs], Int, Int) {
+    let under_drag : Array[view::DragIs] = []
+    let over_drag : Array[view::DragIs] = []
+    let under_press = signals::ref_new(0)
+    let over_press = signals::ref_new(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(200.0)
+      root.box(fn(b) {
+        b
+        .width(200.0)
+        .height(40.0)
+        .on_press(fn() { under_press.v = under_press.v + 1 })
+        .on_drag(fn(d) { under_drag.push(d.kind) })
+        b.words("Under", look=view::words_plain)
+      })
+      root.box(fn(o) {
+        o.over(true).width(200.0).height(40.0)
+        if with_points && points_first {
+          o.points(true)
+        }
+        if with_press {
+          o.on_press(fn() { over_press.v = over_press.v + 1 })
+        }
+        o.on_drag(fn(d) { over_drag.push(d.kind) })
+        if with_points && !points_first {
+          o.points(true)
+        }
+        o.words("Over", look=view::words_plain)
+      })
+    })
+    t.drag(20.0, 20.0, 180.0, 20.0, steps=4)
+    t.tap(60.0, 20.0)
+    t.dispose()
+    (over_drag, under_drag, over_press.v, under_press.v)
+  }
+  for with_press in [false, true] {
+    let (od0, ud0, op0, up0) = run_case(false, false, with_press)
+    pp_assert(od0.length() >= 3 && od0[0] == view::DragIs::Down && od0[od0.length() - 1] == view::DragIs::Up, "with_press=\{with_press}: baseline drag received Down..Up")
+    pp_assert(ud0.is_empty(), "with_press=\{with_press}: baseline occludes underlying drag")
+    for points_first in [false, true] {
+      let (od1, ud1, op1, up1) = run_case(true, points_first, with_press)
+      pp_assert(od1 == od0, "with_press=\{with_press}, points_first=\{points_first}: over drag matches omitting points")
+      pp_assert(ud1 == ud0, "with_press=\{with_press}, points_first=\{points_first}: under drag matches omitting points")
+      pp_assert(op1 == op0 && up1 == up0, "with_press=\{with_press}, points_first=\{points_first}: press counts match omitting points: with=(\{op1},\{up1}) without=(\{op0},\{up0})")
+    }
+  }
+}
+
+test "points press: a pure points(true) overlay passes drags through to an underlying on_drag node" {
+  let under_drag : Array[view::DragIs] = []
   let t = Tester::tree(fn(root : view::View) {
     root.width(400.0).height(200.0)
     root.box(fn(b) {
-      b.width(200.0).height(40.0).points(true)
-      b.on_press(fn() { pressed.v = pressed.v + 1 })
-      b.on_drag(fn(_) { dragged.v = dragged.v + 1 })
-      b.words("Go", look=view::words_plain)
+      b.width(200.0).height(40.0).on_drag(fn(d) { under_drag.push(d.kind) })
+      b.words("Under", look=view::words_plain)
+    })
+    root.box(fn(o) {
+      o.over(true).width(200.0).height(40.0).points(true)
+      o.words("Overlay", look=view::words_plain)
     })
   })
-  t.tap(60.0, 20.0)
-  pp_assert(pressed.v == 1, "a tap presses it, pressed \{pressed.v}")
-  t.drag(20.0, 20.0, 180.0, 20.0, steps=6)
-  pp_assert(dragged.v == 0, "a drag on it goes not to its on_drag, dragged \{dragged.v}")
+  t.drag(20.0, 20.0, 180.0, 20.0, steps=4)
   t.dispose()
+  pp_assert(under_drag.length() >= 3, "pure points(true) overlay passes drag through, got \{under_drag.length()}")
+  pp_assert(under_drag[0] == view::DragIs::Down && under_drag[under_drag.length() - 1] == view::DragIs::Up, "pure points(true) overlay preserves Down..Up")
+}
+
+test "points press: small direct on_drag node with points(true) matches omitting points for near-touch reach" {
+  let run_case = fn(with_points : Bool) -> Array[view::DragIs] {
+    let seen : Array[view::DragIs] = []
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(200.0)
+      root.box(fn(b) {
+        b.over(true).offset((50.0, 50.0)).width(10.0).height(10.0)
+        if with_points {
+          b.points(true)
+        }
+        b.on_drag(fn(d) { seen.push(d.kind) })
+      })
+    })
+    // 2pt outside the 10x10 box (50..60), within near-touch reach.
+    t.drag(62.0, 55.0, 100.0, 55.0, steps=3)
+    t.dispose()
+    seen
+  }
+  let base = run_case(false)
+  let with_p = run_case(true)
+  pp_assert(base.length() >= 3 && base[0] == view::DragIs::Down && base[base.length() - 1] == view::DragIs::Up, "baseline small drag reached")
+  pp_assert(with_p == base, "points(true) small direct drag matches omitting points")
+}
+
+test "points press: hold_only beneath a points(true) direct on_drag node is blocked as without points" {
+  let run_case = fn(with_points : Bool) -> (Int, Array[view::DragIs]) {
+    let held = signals::ref_new(0)
+    let dragged : Array[view::DragIs] = []
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(200.0)
+      root.box(fn(b) {
+        b.width(120.0).height(40.0).gesture(5.0, hold=(100.0, fn(_) { held.v = held.v + 1 }))
+      })
+      root.box(fn(o) {
+        o.over(true).width(120.0).height(40.0)
+        if with_points {
+          o.points(true)
+        }
+        o.on_drag(fn(d) { dragged.push(d.kind) })
+      })
+    })
+    t.press_at(60.0, 20.0)
+    t.run_for(150.0)
+    t.release(60.0, 20.0)
+    t.dispose()
+    (held.v, dragged)
+  }
+  let (h0, d0) = run_case(false)
+  let (h1, d1) = run_case(true)
+  pp_assert(h0 == 0 && d0.length() >= 2, "baseline direct drag blocks underlying hold_only")
+  pp_assert(h1 == h0 && d1 == d0, "points(true) direct drag matches omitting points over hold_only")
+}
+
+test "points press: claimers_at on a whole=true claimed on_drag node matches with or without points(true)" {
+  let run_case = fn(with_points : Bool) -> Int {
+    let t = Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(200.0)
+      root.box(fn(outer) {
+        outer.width(200.0).height(100.0)
+        if with_points {
+          outer.points(true)
+        }
+        outer.on_drag(fn(_) { }, whole=true).claims(fn(dx, _) { dx > 4.0 })
+      })
+      root.box(fn(small) {
+        small
+        .over(true)
+        .offset((50.0, 40.0))
+        .width(10.0)
+        .height(10.0)
+        .says(Some(view::said(view::Role::Button, label="Small")))
+        .on_press(fn() { })
+      })
+    })
+    t.frame(ms=16.0)
+    let count = match view_tree() {
+      Some(tree) => tree.claimers_at(62.0, 45.0).length()
+      None => -1
+    }
+    t.dispose()
+    count
+  }
+  let c0 = run_case(false)
+  let c1 = run_case(true)
+  pp_assert(c0 == 1 && c1 == c0, "claimers_at whole=true matches: with=\{c1} without=\{c0}")
 }
 
 test "points press: one said not to point with its own on_press is pressed as ever, the rule not its" {
