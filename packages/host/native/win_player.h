@@ -2191,7 +2191,7 @@ static bool win_player_ends_unasked(View *v, Engine *engine) {
   WinPlayer *p = v->player;
   if (!p->visible || !p->frame_current || !p->last_in_time || v->dur <= 0.0) return false;
   double ms = engine->GetCurrentTime() * 1000.0;
-  return ms >= p->sample_pts / 20000.0 && ms < v->dur + WinPlayer::kEndAskMs;
+  return ms >= p->sample_pts / 20000.0;
 }
 
 // MF may need the old frame drained to finish seeking. Classify it before
