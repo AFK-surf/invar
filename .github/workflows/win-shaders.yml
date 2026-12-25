@@ -2094,6 +2094,12 @@ jobs:
           $gate9Ms = 0
           $gate9OutText = ""
           $gate9ErrText = ""
+          $appRan = $false
+          # (what the host has said so far: each gate says its time as it ends)
+          function Test-HostSaid([string]$words) {
+            return (Test-Path $hostSaid) -and [bool](Select-String -Quiet -SimpleMatch $words $hostSaid)
+          }
+          $hostSaid = "$root\build_win_embed\smoke.out"
           $tSmoke = [System.Diagnostics.Stopwatch]::StartNew()
           $smokeTimedOut = $false
           $smoke = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c scripts\ci-win-embed.cmd --skip-gate9-pump1' -NoNewWindow -PassThru -RedirectStandardOutput $hostOut -RedirectStandardError $hostErr
@@ -2269,6 +2275,21 @@ jobs:
               & .\scripts\ci-win-updater.ps1
               if ($LASTEXITCODE -ne 0) { throw "Updater E2E exited $LASTEXITCODE" }
               $updaterMs = $tUpd.ElapsedMilliseconds
+              & .\scripts\ci-win-updater.ps1 -App $probeExe -Prepare
+              if ($LASTEXITCODE -ne 0) { throw "the updated app's builds: exit $LASTEXITCODE" }
+              # The program just built as an app that is opened while it is being updated, beside the host's middle gates:
+              # its windows take the foreground, which Gates 7 to 5c have to themselves (keyboard, mouse capture, quiet
+              # windows), and Gate 24 failed with programs starting beside it. Begun by the end of Gate 10 it is done
+              # before Gate 24; later than that it waits till everything else is done (below).
+              $tApp = [System.Diagnostics.Stopwatch]::StartNew()
+              while (-not (Test-HostSaid 'Gate 5c elapsed=') -and -not $smoke.HasExited -and $tSmoke.ElapsedMilliseconds -lt 120000) { Start-Sleep -Milliseconds 100 }
+              $appWaitMs = $tApp.ElapsedMilliseconds
+              if ((Test-HostSaid 'Gate 5c elapsed=') -and -not (Test-HostSaid 'Gate 10 elapsed=') -and -not $smoke.HasExited) {
+                & .\scripts\ci-win-updater.ps1 -App $probeExe
+                if ($LASTEXITCODE -ne 0) { throw "app opened during its update: exit $LASTEXITCODE" }
+                $appRan = $true
+              }
+              Write-Host "updated app: beside the host's gates=$appRan waited=${appWaitMs}ms host_at_end=$($tSmoke.ElapsedMilliseconds)ms"
             } catch {
               $updaterErr = $_
             } finally {
@@ -2519,9 +2540,10 @@ jobs:
           if ($proc.ExitCode -ne 0) {
             throw "backdrop_probe.exe exited with code $($proc.ExitCode)"
           }
-          # The same program as an app that is opened while it is being updated.
-          & .\scripts\ci-win-updater.ps1 -App $probeExe
-          if ($LASTEXITCODE -ne 0) { throw "app opened during its update: exit $LASTEXITCODE" }
+          if (-not $appRan) {
+            & .\scripts\ci-win-updater.ps1 -App $probeExe
+            if ($LASTEXITCODE -ne 0) { throw "app opened during its update: exit $LASTEXITCODE" }
+          }
 
       - name: Trim Windows Pion CAS
         id: trim-cas
