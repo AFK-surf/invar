@@ -49,6 +49,57 @@ pub fn Tree::way_reversed_at(self : Tree, at : Int) -> Double {
   collections::ordered_map_get_mapkey(self.way_reversed_said, at).unwrap_or(-1.0)
 }
 
+///|
+/// Diagnostic hook (for `gaps_steady`): something of this node said at `at_ms` (ms, the one clock) to go back where it
+/// came from goes on at its speed, slowing, till it turns at `apex_ms`. The latest said is kept till the node is let go;
+/// of those said at one moment, the one turning last.
+pub fn View::note_way_brake(self : View, at_ms : Double, apex_ms : Double) -> Unit {
+  guard self.live() is Some(_) && apex_ms > at_ms else { return }
+  let tree = self.tree
+  let at = self.at
+  match collections::ordered_map_get_mapkey(tree.way_brakes, at) {
+    Some((was, apex)) =>
+    if at_ms > was || (at_ms == was && apex_ms > apex) {
+      tree.way_brakes.set(at, (at_ms, apex_ms))
+    }
+    Option::None => {
+      self.owns(fn() { tree.way_brakes.remove(at) })
+      tree.way_brakes.set(at, (at_ms, apex_ms))
+    }
+  }
+}
+
+///|
+/// Diagnostic hook (for `gaps_steady`): whether any live node has a slowing kept (View::note_way_brake).
+pub fn Tree::has_way_brakes(self : Tree) -> Bool {
+  !self.way_brakes.is_empty()
+}
+
+///|
+/// Diagnostic hook (for `gaps_steady`): when the last of the ways slowing to turn that can move `a` and `b` apart turns
+/// (View::note_way_brake), of those said from `min_at` to `now`: -1.0 for none. Those are of nodes in `holder`, the
+/// nearest holding both, itself too; with none known, of `a`, `b` and what holds either. Never of a node elsewhere.
+pub fn Tree::way_brake_apex(self : Tree, holder : Option[NodeId], a : NodeId, b : NodeId, min_at : Double, now : Double) -> Double {
+  let mut last = -1.0
+  let brakes = self.way_brakes
+  for si in 0..<brakes.slot_len() {
+    guard brakes.slot_live(si) else { continue }
+    let (at_ms, apex_ms) = brakes.slot_val(si)
+    guard at_ms >= min_at && at_ms <= now && apex_ms > last else { continue }
+    let r = brakes.slot_key(si)
+    guard r >= 0 && r < self.nodes.length() && self.nodes[r].is_live() else { continue }
+    let gen = self.nodes[r].gen()
+    let moves = match holder {
+      Some(h) => self.holds_in_order_at(h.at, h.gen, r, gen)
+      Option::None => self.holds_in_order_at(r, gen, a.at, a.gen) || self.holds_in_order_at(r, gen, b.at, b.gen)
+    }
+    if moves {
+      last = apex_ms
+    }
+  }
+  last
+}
+
 // Which measure a C1 reversal moves is said where it is known: by the way that drives it (motion's NodeWay::drives, or
 // NodeWay::go's `axis`), never guessed from what a binding read. A turn is kept with the paths the way was on before
 // and after it, so sizes_steady can check that a speed crest seen across it is the spring's own (its frames worked out

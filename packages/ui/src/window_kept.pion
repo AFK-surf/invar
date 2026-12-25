@@ -337,6 +337,11 @@ fn window_kept_ui_3() -> Array[WindowKept] {
       window: (-1.0, -1.0),
       words: -1.0,
       judged: -1.0e9,
+      last: gap_lines_none(),
+      before_last: gap_lines_none(),
+      asked: (gap_lines_none(), gap_lines_none()),
+      asked_seq: 0,
+      asked_at: -1.0e9,
     })
     gaps_steady.held = held
     gaps_steady.file = file
@@ -715,6 +720,11 @@ fn GapsSteady::window_put(self : GapsSteady, o : GapsSteady) -> Unit {
   self.window = o.window
   self.words = o.words
   self.judged = o.judged
+  self.last = o.last
+  self.before_last = o.before_last
+  self.asked = o.asked
+  self.asked_seq = o.asked_seq
+  self.asked_at = o.asked_at
 }
 
 ///|

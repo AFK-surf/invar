@@ -1303,6 +1303,11 @@ let gaps_steady : GapsSteady = GapsSteady::{
   window: (-1.0, -1.0),
   words: -1.0,
   judged: -1.0e9,
+  last: gap_lines_none(),
+  before_last: gap_lines_none(),
+  asked: (gap_lines_none(), gap_lines_none()),
+  asked_seq: 0,
+  asked_at: -1.0e9,
 }
 
 // invar-process-global: process-wide shared runtime state

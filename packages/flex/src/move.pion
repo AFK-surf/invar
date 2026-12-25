@@ -369,6 +369,32 @@ pub fn come_way_ms(from : Double, v : Double, goal : Double, along? : ComeWith, 
 }
 
 ///|
+/// How long (ms) a way from `from` tall set out at `v` (points a ms) goes on away from `goal` before it turns: its
+/// slowing to rest (come_turned's), to the moment its speed is 0. None from rest, nor set out toward `goal`.
+pub fn come_turn_brake_ms(from : Double, v : Double, goal : Double, along? : ComeWith) -> Double {
+  if v == 0.0 || come_toward(from, v, goal) {
+    return 0.0
+  }
+  come_turned(v, goal - from, along).t1
+}
+
+///|
+/// How long (ms) from the moment its way was said an item coming or going (Style's come_*) goes on away from where it
+/// goes before it turns: with its group where it goes in one (come_group_way), else its own (come_turn_brake_ms). None
+/// on a way said by a curve, which keeps no speed, nor one of a curtain.
+pub fn come_brake_ms(s : Style) -> Double {
+  let come = s.come_style()
+  if s.come_curtain() is Some(_) || !known(come.come_goal) || !(come.come_v * (come.come_goal - come.come_from) < 0.0) {
+    return 0.0
+  }
+  match (come.come_group, come.come_spec) {
+    (Some(g), _) if g.set => if g.spec is None && g.v < 0.0 { g.t1 } else { 0.0 }
+    (_, Some(_)) => 0.0
+    _ => come_turn_brake_ms(come.come_from, come.come_v, plan_of(s, come.come_goal))
+  }
+}
+
+///|
 /// Whether turn `tr` was worked out going along `along` (none for none): what keeps it is for that way alone.
 fn come_turn_along(tr : ComeTurn, along : Option[ComeWith]) -> Bool {
   match along {

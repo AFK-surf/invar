@@ -736,6 +736,8 @@ pub struct Tree {
   laid_said : collections::OrderedMap[Int, Double]
   shakes_said : collections::OrderedMap[Int, (Double) -> Bool]
   way_reversed_said : collections::OrderedMap[Int, Double]
+  // (ways slowing to turn back, by node: when said, when they turn (View::note_way_brake))
+  way_brakes : collections::OrderedMap[Int, (Double, Double)]
   way_turns_own : collections::OrderedMap[Int, WayTurn]
   way_turns_translate : collections::OrderedMap[Int, WayTurn]
   way_turns_owned : collections::OrderedMap[Int, Int]
@@ -1532,6 +1534,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     laid_said: collections::ordered_map_new(),
     shakes_said: collections::ordered_map_new(),
     way_reversed_said: collections::ordered_map_new(),
+    way_brakes: collections::ordered_map_new(),
     way_turns_own: collections::ordered_map_new(),
     way_turns_translate: collections::ordered_map_new(),
     way_turns_owned: collections::ordered_map_new(),
@@ -17339,6 +17342,13 @@ fn View::comes(self : View, v : View, from : Double, to : Double, stays? : Bool,
   } else if stays {
     // (closing to nothing and staying, a pick's case that made nothing: at rest there as its way ends)
     come_schedule_end(tree, v, n, st.come_ends())
+  }
+  if come.come_v != 0.0 && come.come_at == at && (come.come_v > 0.0) == (to <= 0.0) {
+    // (turned back on its way: when it turns, told once how far it goes and with what are known: View::note_way_brake)
+    signals::after_flush(fn() {
+      guard v.live() is Some(m) && m.coming() && st.come_at() == at else { return }
+      v.note_way_brake(at, at + flex::come_brake_ms(st))
+    })
   }
   true
 }

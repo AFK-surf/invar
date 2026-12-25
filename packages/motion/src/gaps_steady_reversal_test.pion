@@ -1,0 +1,239 @@
+// gaps_steady where the hand turns a room back while it opens: a Move, a spring and a structure's own way go on at
+// their speed before they turn (NodeWay::go, View::show), so the room between the lines round them does, and that is no
+// fault; a turn nothing of it makes is.
+
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn gsr_check(ok : Bool, said : String) -> Unit {
+  if !ok {
+    panic(said)
+  }
+}
+
+///|
+/// The motion faults a Tester said of the room between lines (counted, not judged), and those of anything else.
+fn gsr_found(t : ui::Tester) -> (Array[String], Array[String]) {
+  let gaps : Array[String] = []
+  let others : Array[String] = []
+  for l in t.diag_lines() {
+    if l.starts_with("MOTION gaps_steady") {
+      gaps.push(l)
+    } else if l.starts_with("MOTION ") {
+      others.push(l)
+    }
+  }
+  (gaps, others)
+}
+
+///|
+fn gsr_line(p : view::View, words : String) -> Unit {
+  p.box(fn(b : view::View) { b.width(200.0).height(20.0).shrink(0.0).words(words, ink=0x111111FFL, look=view::words_plain) })
+}
+
+///|
+/// Each spec a share of a part's height goes by.
+fn gsr_specs() -> Array[(String, Spec)] {
+  [
+    ("move", moved(points=120.0)),
+    ("critical", spring(ratio=1.0, stiffness=300.0, threshold=0.001)),
+    ("over", spring(ratio=1.6, stiffness=500.0, threshold=0.001)),
+    ("under", spring(ratio=0.8, stiffness=300.0, threshold=0.001)),
+  ]
+}
+
+///|
+/// A card in the middle of the window, two choices in it, under each a part as tall as its share says: `a` opened, then
+/// `b` in its place `frames` frames later, at `hz` frames a second. `end`: at the foot of the window, not its middle.
+fn gsr_folds(spec : Spec, hz : Double, frames : Int, end : Bool, back_only : Bool, words_in : Bool) -> (Array[String], Array[String]) {
+  ui::set_reduced_motion(Some(false))
+  let shares = [NodeWay::new(0.0), NodeWay::new(0.0)]
+  let card_v : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(800.0).justify(if end { .End } else { .Middle })
+    root.box(fn(card : view::View) {
+      card_v.v = Some(card)
+      card.width(300.0)
+      for i in 0..<2 {
+        let share = shares[i]
+        gsr_line(card, "Choice \{i}")
+        card.box(fn(part : view::View) {
+          part.width(300.0).shrink(0.0).clips(true).height(fn() { Some(120.0 * share.shown(part)) })
+          if words_in {
+            part.box(fn(held : view::View) {
+              held.height(120.0).shrink(0.0)
+              gsr_line(held, "More of \{i}")
+            })
+          }
+        })
+      }
+      gsr_line(card, "Done")
+    })
+  }, w=400.0, h=800.0, corners_held=false, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  if hz != 60.0 {
+    t.set_frame_period(1000.0 / hz)
+  }
+  t.frame()
+  t.frame()
+  guard card_v.v is Some(card) else { panic("no card") }
+  t.by_hand(fn() { shares[0].go(card, 1.0, spec) })
+  for _ in 0..<frames {
+    t.frame()
+  }
+  t.by_hand(fn() {
+    shares[0].go(card, 0.0, spec)
+    if !back_only {
+      shares[1].go(card, 1.0, spec)
+    }
+  })
+  for _ in 0..<200 {
+    t.frame()
+  }
+  let found = gsr_found(t)
+  t.dispose()
+  ui::set_reduced_motion(None)
+  found
+}
+
+///|
+test "gaps_steady: another choice made while the first one's part opens is no fault, whatever the part goes by" {
+  if ui::test_at_a_rate() { return }
+  let said : Array[String] = []
+  for hz in [60.0, 120.0] {
+    for named in gsr_specs() {
+      for frames in [1, 2, 3, 5, 8, 12] {
+        for how in 0..<8 {
+          let (gaps, _) = gsr_folds(named.1, hz, frames, how % 2 == 1, how / 2 % 2 == 1, how >= 4)
+          for f in gaps {
+            said.push("\{named.0} \{hz} Hz after \{frames} (\{how}): \{f}")
+          }
+        }
+      }
+    }
+  }
+  gsr_check(said.is_empty(), "\{said.length()} said: \{said.join("\n")}")
+}
+
+///|
+test "spring_turn_brake_ms: a spring's speed is 0 as it turns, however it is damped" {
+  for ratio in [0.05, 0.3, 0.8, 0.999999, 1.0, 1.0000001, 1.2, 3.0, 20.0] {
+    for k in [10.0, 300.0, 1500.0] {
+      for d in [0.4, 50.0, 300.0] {
+        for v in [1.0, 200.0, 4000.0] {
+          for s in [1.0, -1.0] {
+            let ms = spring_turn_brake_ms(ratio, k, d * s, v * s)
+            gsr_check(ms > 0.0, "a spring sent away slows")
+            let at = fn(t : Double) { spring_vel_at(ratio, k, d * s, v * s, t / 1000.0) * s }
+            gsr_check(at(ms).abs() < 1.0e-3, "ratio \{ratio} k \{k} d \{d} v \{v}: \{at(ms)} as it turns")
+            gsr_check(at(ms * 0.9) > 0.0 && at(ms * 1.1) < 0.0, "ratio \{ratio} k \{k} d \{d} v \{v}: not its first turn")
+          }
+          gsr_check(spring_turn_brake_ms(ratio, k, d, -v) == 0.0, "sent toward its rest: no turn")
+        }
+        gsr_check(spring_turn_brake_ms(ratio, k, d, 0.0) == 0.0, "let go still: no turn")
+      }
+    }
+  }
+  gsr_check(spring_turn_brake_ms(1.0, 0.0, 1.0, 1.0) == 0.0, "no spring")
+}
+
+///|
+/// A node a way is said on, `w` gone 40 ms on its way to 100, and what the node's tree has of it as it is then sent to 0.
+fn gsr_noted(first : Spec, then_ : (NodeWay, view::View) -> Unit) -> Double {
+  let node : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(fn(root : view::View) { root.box(fn(b) { node.v = Some(b) }) }, w=200.0, h=100.0)
+  guard (node.v, ui::view_tree()) is (Some(b), Some(tree)) else { panic("no node") }
+  let w = NodeWay::new(0.0)
+  t.by_hand(fn() { w.go(b, 100.0, first) })
+  t.run_for(40.0)
+  t.by_hand(fn() { then_(w, b) })
+  let at = b.cause_at()
+  let apex = tree.way_brake_apex(Some(b.id()), b.id(), b.id(), at, at)
+  if apex >= 0.0 {
+    gsr_check(apex > at && w.velocity_at(apex).abs() < 1.0e-3, "still going as it is said to turn")
+  }
+  t.dispose()
+  if apex >= 0.0 { apex - at } else { -1.0 }
+}
+
+///|
+test "NodeWay::go: a slowing is noted where a spring or a Move is turned back at its speed, never else" {
+  ui::set_reduced_motion(Some(false))
+  for named in gsr_specs() {
+    let spec = named.1.per_unit(1.0)
+    gsr_check(gsr_noted(spec, fn(w, b) { w.go(b, 0.0, spec) }) > 0.0, "\{named.0}: not noted")
+    gsr_check(gsr_noted(spec, fn(w, b) { w.go(b, 0.0, spec, reduced_fade_ms=reduced_fade) }) < 0.0, "\{named.0}: an opacity's or a colour's way noted")
+    gsr_check(gsr_noted(spec, fn(w, b) { w.go(b, 0.0, spec, velocity=50.0) }) < 0.0, "\{named.0}: a speed given noted")
+    gsr_check(gsr_noted(spec, fn(w, b) { w.go(b, 0.0, spec.delayed(50.0)) }) < 0.0, "\{named.0}: one held first noted")
+    gsr_check(gsr_noted(spec, fn(w, b) { w.go(b, 140.0, spec) }) < 0.0, "\{named.0}: one sent on noted")
+    gsr_check(gsr_noted(spec, fn(w, b) { w.go(b, 0.0, tween(200.0, ease=ui::Ease::Out)) }) < 0.0, "\{named.0}: a tween noted")
+    gsr_check(gsr_noted(spec, fn(w, b) {
+      w.put(50.0)
+      w.go(b, 0.0, spec)
+    }) < 0.0, "\{named.0}: one put there noted")
+    gsr_check(gsr_noted(spec, fn(w, b) {
+      ui::set_reduced_motion(Some(true))
+      w.go(b, 0.0, spec)
+    }) < 0.0, "\{named.0}: with motion reduced noted")
+    ui::set_reduced_motion(Some(false))
+    gsr_check(gsr_noted(spec, fn(w, b) {
+      guard ui::view_tree() is Some(tree) else { panic("no tree") }
+      tree.reduces_motion(fn() { true })
+      w.go(b, 0.0, spec)
+    }) < 0.0, "\{named.0}: with motion reduced for its tree alone noted")
+    ui::set_reduced_motion(Some(false))
+  }
+  ui::set_reduced_motion(None)
+}
+
+///|
+/// A part that comes and goes by View::show in a column in the middle of the window, called back `frames` after it is
+/// said the other way, `open` first or already there.
+fn gsr_show(hz : Double, frames : Int, open : Bool) -> Array[String] {
+  ui::set_reduced_motion(Some(false))
+  let on = signals::signal(open)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(800.0).justify(.Middle)
+    root.box(fn(card : view::View) {
+      card.width(300.0)
+      gsr_line(card, "Choice")
+      card.show(fn() { on.get() }, fn(part : view::View) {
+        part.box(fn(b : view::View) { b.width(300.0).height(160.0).shrink(0.0) })
+      })
+      gsr_line(card, "Done")
+    })
+  }, w=400.0, h=800.0, corners_held=false, transitions_only=false)
+  t.motion = ui::MotionJudged::Count
+  if hz != 60.0 {
+    t.set_frame_period(1000.0 / hz)
+  }
+  t.frame()
+  t.frame()
+  t.by_hand(fn() { on.set(!open) })
+  for _ in 0..<frames {
+    t.frame()
+  }
+  t.by_hand(fn() { on.set(open) })
+  for _ in 0..<120 {
+    t.frame()
+  }
+  let (gaps, _) = gsr_found(t)
+  t.dispose()
+  ui::set_reduced_motion(None)
+  gaps
+}
+
+///|
+test "gaps_steady: what a structure shows called back as it goes, or sent off as it comes, is no fault" {
+  if ui::test_at_a_rate() { return }
+  for hz in [60.0, 120.0] {
+    for open in [false, true] {
+      for frames in [1, 2, 3, 5, 8, 12] {
+        let gaps = gsr_show(hz, frames, open)
+        gsr_check(gaps.is_empty(), "\{hz} Hz, open \{open}, after \{frames}: \{gaps.join("\\n")}")
+      }
+    }
+  }
+}
