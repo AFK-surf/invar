@@ -368,13 +368,19 @@ PY
 echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 }
 
-# Runs one test program (bounded by RUN_JOBS), or nothing under --build-only.
+# Runs one test program (bounded by RUN_JOBS), or nothing under --build-only. Says how long one of 3 s or more
+# took, and when in this script it ended.
 run_t() {
   if [ "$BUILD_ONLY" = "1" ]; then
-    echo "  BUILT  ${1##*/} (not run: --build-only)"
+    echo "  BUILT  ${*##*/} (not run: --build-only)"
     return 0
   fi
-  native_with_slot 8 "$@"
+  local NATIVE_SLOT_START=$SECONDS rc=0
+  native_with_slot 8 "$@" || rc=$?
+  # (stderr: some callers read what the program says)
+  local took=$((SECONDS - NATIVE_SLOT_START))
+  if [ "$took" -ge 3 ]; then echo "  RUN    ${*##*/} (${took}s, done at ${SECONDS}s)" >&2; fi
+  return "$rc"
 }
 
 IOS_ARCHIVE_LOG="$OUT_DIR/ios-archive.log"
@@ -393,7 +399,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   echo "==> Building (-j$CC_JOBS) & running (-j$RUN_JOBS) Apple native tests in parallel"
 
   # apple_render_batch_test is the longest (a few seconds to build, then ~95s of Metal runs on a fraction of a core)
-  # and reads nothing the iOS archive makes: it takes the first compile slot, then the archive and the other
+  # and reads nothing the iOS archive makes: it takes the first compile slot, then apple_views_test, the archive and the other
   # tests share the slots while it runs. Heavy Metal/AppKit/WebKit/CoreText/MIDI tests follow so RUN_JOBS slots
   # never stall on a late tail.
   (
@@ -405,6 +411,24 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/apple_render_batch_test"
   ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
   PID_BATCH=$!
+
+  # apple_views_test waits (web pages, sound, cameras) for longer than any other runs, on a tenth of a core: built among the
+  # first, its two halves run at the same time (each check in one of them: its table, `checks`).
+  (
+    set -euo pipefail
+    build_one apple_views_test "$OUT_DIR/apple_views_test" \
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m \
+      -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
+      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
+      -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
+    run_t "$OUT_DIR/apple_views_test" --part 2 > "$SLOT_DIR/apple-views-2.log" 2>&1 &
+    rc=0
+    run_t "$OUT_DIR/apple_views_test" --part 1 || rc=1
+    wait "$!" || rc=1
+    cat "$SLOT_DIR/apple-views-2.log"
+    exit "$rc"
+  ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
+  PID_VIEWS=$!
 
   ( set -euo pipefail; ios_archive ) > "$IOS_ARCHIVE_LOG" 2>&1 &
   PID_IOS_ARCHIVE=$!
@@ -418,17 +442,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/apple_text_test"
   ) > "$TEST_LOG_DIR/text.log" 2>&1 &
   PID_TEXT=$!
-
-  (
-    set -euo pipefail
-    build_one apple_views_test "$OUT_DIR/apple_views_test" \
-      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m \
-      -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
-      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
-      -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
-    run_t "$OUT_DIR/apple_views_test"
-  ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
-  PID_VIEWS=$!
 
   (
     set -euo pipefail
