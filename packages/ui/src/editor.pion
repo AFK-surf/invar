@@ -345,18 +345,136 @@ fn cap_text_state(was : String, now : String, max_len : Int) -> (String, Int, In
 }
 
 ///|
+/// Strips leading/trailing consecutive line terminators (`is_nl`: LF, CR, VT, FF, NEL, LS, PS)
+/// and collapses internal consecutive line-break runs into a single ASCII space (`" "`).
+fn sanitize_single_line_text(s : String) -> String {
+  if !has_nl(s) {
+    return s
+  }
+  let n = utf16::len(s)
+  let mut start = 0
+  while start < n && is_nl(utf16::code_unit_at(s, start).to_int()) {
+    start += 1
+  }
+  if start == n {
+    return ""
+  }
+  let mut end = n
+  while end > start && is_nl(utf16::code_unit_at(s, end - 1).to_int()) {
+    end -= 1
+  }
+  let b = StringBuilder()
+  let mut i = start
+  while i < end {
+    let seg_start = i
+    while i < end && !is_nl(utf16::code_unit_at(s, i).to_int()) {
+      i += 1
+    }
+    if i > seg_start {
+      b.write_string(sub(s, seg_start, i))
+    }
+    if i < end {
+      while i < end && is_nl(utf16::code_unit_at(s, i).to_int()) {
+        i += 1
+      }
+      b.write_char(' ')
+    }
+  }
+  b.to_string()
+}
+
+///|
+/// Sanitizes `s` with the same single-line rules as `sanitize_single_line_text` and returns
+/// a UTF-16 offset map of length `utf16::len(s) + 1` mapping each offset in `s` to the cleaned string.
+fn sanitize_single_line_with_map(s : String) -> (String, FixedArray[Int]) {
+  let n = utf16::len(s)
+  let map = FixedArray::make(n + 1, 0)
+  let mut start = 0
+  while start < n && is_nl(utf16::code_unit_at(s, start).to_int()) {
+    map[start] = 0
+    start += 1
+  }
+  if start == n {
+    map[n] = 0
+    return ("", map)
+  }
+  let mut end = n
+  while end > start && is_nl(utf16::code_unit_at(s, end - 1).to_int()) {
+    end -= 1
+  }
+  let b = StringBuilder()
+  let mut out_len = 0
+  let mut i = start
+  while i < end {
+    let seg_start = i
+    while i < end && !is_nl(utf16::code_unit_at(s, i).to_int()) {
+      map[i] = out_len
+      out_len += 1
+      i += 1
+    }
+    if i > seg_start {
+      b.write_string(sub(s, seg_start, i))
+    }
+    if i < end {
+      map[i] = out_len
+      b.write_char(' ')
+      out_len += 1
+      i += 1
+      while i < end && is_nl(utf16::code_unit_at(s, i).to_int()) {
+        map[i] = out_len
+        i += 1
+      }
+    }
+  }
+  let mut tail = end
+  while tail <= n {
+    map[tail] = out_len
+    tail += 1
+  }
+  (b.to_string(), map)
+}
+
+///|
+/// Whether this editor is currently configured as single-line (`max_lines <= 1`).
+fn EditorState::is_single_line(self : EditorState) -> Bool {
+  match self.tree_node {
+    Some(nid) =>
+    match tree_fields.get(nid) {
+      Some(tf) if physical_equal(tf.st, self) => signals::untracked(fn() { (tf.max_lines)() <= 1 })
+      _ => self.single_line
+    }
+    Option::None => self.single_line
+  }
+}
+
+///|
 fn EditorState::insert_into(self : EditorState, s : String, removed : Array[AtomicSpan]) -> Unit {
+  let s_clean = if self.is_single_line() {
+    let cleaned = sanitize_single_line_text(s)
+    if cleaned != s {
+      self.retell = true
+      if utf16::len(s) > 0 && utf16::len(cleaned) == 0 {
+        self.marked = ""
+        self.marked_caret = 0
+        self.marked_ins_ranges = []
+        return
+      }
+    }
+    cleaned
+  } else {
+    s
+  }
   let (a, b) = self.sel()
   let ins = if self.max_length > 0 {
     let base_len = utf16::len(self.text) - (b - a)
     let budget = imax(0, self.max_length - base_len)
-    let clipped = clip_utf16_no_split(s, budget)
-    if utf16::len(clipped) < utf16::len(s) {
+    let clipped = clip_utf16_no_split(s_clean, budget)
+    if utf16::len(clipped) < utf16::len(s_clean) {
       self.retell = true
     }
     clipped
   } else {
-    s
+    s_clean
   }
   if a == b && utf16::len(ins) == 0 {
     self.marked = ""
@@ -1219,7 +1337,13 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
         }
         Option::None => ()
       }
-      if shift || !(self.enter_sends || (self.command_sends && command)) {
+      if self.is_single_line() {
+        if utf16::len(self.marked) > 0 {
+          self.put_text(2, "", 0, 0, now, removed=removed)
+        } else if !shift && (self.enter_sends || (self.command_sends && command)) {
+          self.submitted = Some(self.text)
+        }
+      } else if shift || !(self.enter_sends || (self.command_sends && command)) {
         if utf16::len(self.marked) > 0 {
           self.put_text(2, "", 0, 0, now, removed=removed)
         }
@@ -1351,17 +1475,26 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
       self.insert_into(s, removed)
     }
   } else if kind == 1 {
+    let raw_n = utf16::len(s)
+    let (clean_s, marked_caret) = if self.is_single_line() && has_nl(s) {
+      let (cs, map) = sanitize_single_line_with_map(s)
+      self.retell = true
+      let raw_start = clamp_utf16_boundary(s, imin(imax(a, 0), raw_n))
+      let raw_end = clamp_utf16_boundary(s, raw_start + imin(imax(b, 0), raw_n - raw_start))
+      (cs, map[raw_end])
+    } else {
+      let start = imin(imax(a, 0), raw_n)
+      (s, start + imin(imax(b, 0), raw_n - start))
+    }
     // Clearing marked text (`setMarkedText:@""` / `ime_compose(L"", 0, 0)`) must not delete the
     // committed selection, matching `mac_app.m` which only trims `self.mirror` when `s.length > 0`.
-    if s != "" {
+    if clean_s != "" {
       self.delete_selection_into(removed) |> ignore
     }
-    self.marked = s
-    self.marked_ins_ranges = if s == "" { [] } else { [(0, utf16::len(s))] }
+    self.marked = clean_s
+    self.marked_ins_ranges = if clean_s == "" { [] } else { [(0, utf16::len(clean_s))] }
     // Marked-text events carry a UTF-16 location and length. AppKit can select the whole pinyin clause.
-    let n = utf16::len(s)
-    let start = imin(imax(a, 0), n)
-    self.marked_caret = start + imin(imax(b, 0), n - start)
+    self.marked_caret = marked_caret
   } else if kind == 2 {
     let m = self.marked
     self.marked = ""
@@ -1411,30 +1544,167 @@ fn EditorState::put_text(self : EditorState, kind : Int, s : String, a : Int, b 
 /// composition holding the caret is kept apart, at the caret, as the field keeps one; one that does not is let be as
 /// words. As much put in at once as the field's limit or more is a paste, not put in (`pasted`), as kind 0's.
 fn EditorState::text_set(self : EditorState, s : String, a : Int, b : Int, removed : Array[AtomicSpan]) -> Unit {
-  let n = utf16::len(s)
-  let ca = self.comp_a
-  let cb = self.comp_b
+  let raw_n = utf16::len(s)
+  let raw_ca = self.comp_a
+  let raw_cb = self.comp_b
   self.comp_a = -1
   self.comp_b = -1
-  let pending_ops = if self.pending_edit_ops.is_empty() {
+  let raw_pending_ops = if self.pending_edit_ops.is_empty() {
     empty_edit_ops
   } else {
     let ops = self.pending_edit_ops.copy()
     self.pending_edit_ops.clear()
     ops
   }
-  let raw_sa = imin(imax(a, 0), n)
-  let raw_sb = imin(imax(b, 0), n)
-  let sa = clamp_utf16_boundary(s, raw_sa)
-  let sb = clamp_utf16_boundary(s, raw_sb)
-  let mut bad_bounds = sa != raw_sa || sb != raw_sb
-  let grown = n - utf16::len(self.display())
-  if self.limit > 0 && grown >= self.limit && sa == sb && sa >= grown {
-    self.pasted = Some(sub(s, clamp_utf16_boundary(s, sa - grown), sa))
+  let raw_sa = imin(imax(a, 0), raw_n)
+  let raw_sb = imin(imax(b, 0), raw_n)
+  let clamped_sa = clamp_utf16_boundary(s, raw_sa)
+  let clamped_sb = clamp_utf16_boundary(s, raw_sb)
+  let mut bad_bounds = clamped_sa != raw_sa || clamped_sb != raw_sb
+  let prev_disp_ts = self.display()
+  let grown = raw_n - utf16::len(prev_disp_ts)
+  if self.limit > 0 && grown >= self.limit && clamped_sa == clamped_sb && clamped_sa >= grown {
+    self.pasted = Some(sub(s, clamp_utf16_boundary(s, clamped_sa - grown), clamped_sa))
     // (the host's words now hold it, the field's do not: unless told the field's again, each word typed after it
     // comes with it, the whole of it a paste again and nothing typed taken)
     self.retell = true
     return
+  }
+  let (s, n, sa, sb, ca, cb, pending_ops) = if !self.is_single_line() || (raw_pending_ops.is_empty() && s == prev_disp_ts) {
+    (s, raw_n, clamped_sa, clamped_sb, raw_ca, raw_cb, raw_pending_ops)
+  } else {
+    let mut handled = false
+    let mut out_s = s
+    let mut out_n = raw_n
+    let mut out_sa = clamped_sa
+    let mut out_sb = clamped_sb
+    let mut out_ca = raw_ca
+    let mut out_cb = raw_cb
+    let mut out_ops = raw_pending_ops
+    // Path A: sanitize only newly inserted slices of validated `raw_pending_ops`, preserving existing text and spans.
+    if !raw_pending_ops.is_empty() {
+      let mut any_nl = false
+      for op in raw_pending_ops {
+        if has_nl(op.2) {
+          any_nl = true
+          break
+        }
+      }
+      if !any_nl {
+        let mut raw_buf = prev_disp_ts
+        let mut ops_ok = true
+        for op in raw_pending_ops {
+          let (oa, ob, os) = op
+          let rlen = utf16::len(raw_buf)
+          if oa < 0 || ob < oa || ob > rlen || !is_utf16_boundary(raw_buf, oa) || !is_utf16_boundary(raw_buf, ob) {
+            ops_ok = false
+            break
+          }
+          raw_buf = sub(raw_buf, 0, oa) + os + sub(raw_buf, ob, rlen)
+        }
+        if ops_ok && raw_buf == s {
+          handled = true
+        }
+      } else {
+        let mut raw_buf = prev_disp_ts
+        let mut clean_buf = prev_disp_ts
+        let mut raw_to_clean : Array[Int] = Array::with_capacity(utf16::len(prev_disp_ts) + 1)
+        for idx in 0..<(utf16::len(prev_disp_ts) + 1) {
+          raw_to_clean.push(idx)
+        }
+        let clean_ops : Array[(Int, Int, String)] = []
+        let mut ops_ok = true
+        for op in raw_pending_ops {
+          let (oa, ob, os) = op
+          let rlen = utf16::len(raw_buf)
+          if oa < 0 || ob < oa || ob > rlen || !is_utf16_boundary(raw_buf, oa) || !is_utf16_boundary(raw_buf, ob) {
+            ops_ok = false
+            break
+          }
+          let clean_oa = raw_to_clean[oa]
+          let clean_ob = raw_to_clean[ob]
+          let os_has_nl = has_nl(os)
+          let (clean_os, os_map) = if os_has_nl {
+            sanitize_single_line_with_map(os)
+          } else {
+            (os, FixedArray::make(0, 0))
+          }
+          clean_ops.push((clean_oa, clean_ob, clean_os))
+          raw_buf = sub(raw_buf, 0, oa) + os + sub(raw_buf, ob, rlen)
+          clean_buf = sub(clean_buf, 0, clean_oa) + clean_os + sub(clean_buf, clean_ob, utf16::len(clean_buf))
+          let os_len = utf16::len(os)
+          let clean_delta = utf16::len(clean_os) - (clean_ob - clean_oa)
+          let next_map : Array[Int] = Array::with_capacity(utf16::len(raw_buf) + 1)
+          for j in 0..<oa {
+            next_map.push(raw_to_clean[j])
+          }
+          for j in 0..<os_len {
+            next_map.push(clean_oa + (if os_has_nl { os_map[j] } else { j }))
+          }
+          for j in ob..<(rlen + 1) {
+            next_map.push(raw_to_clean[j] + clean_delta)
+          }
+          raw_to_clean = next_map
+        }
+        if ops_ok && raw_buf == s {
+          handled = true
+          self.retell = true
+          out_s = clean_buf
+          out_n = utf16::len(clean_buf)
+          out_sa = clamp_utf16_boundary(clean_buf, raw_to_clean[clamped_sa])
+          out_sb = clamp_utf16_boundary(clean_buf, raw_to_clean[clamped_sb])
+          if raw_ca >= 0 && raw_cb > raw_ca && raw_cb <= raw_n {
+            if is_utf16_boundary(s, raw_ca) && is_utf16_boundary(s, raw_cb) {
+              out_ca = raw_to_clean[raw_ca]
+              out_cb = raw_to_clean[raw_cb]
+            } else {
+              bad_bounds = true
+              out_ca = -1
+              out_cb = -1
+            }
+          }
+          out_ops = clean_ops
+        }
+      }
+    }
+    // Path B: no valid pending_ops; diff `prev_disp_ts -> s` and sanitize only the newly inserted slice.
+    if !handled {
+      let (raw_p_start, _, raw_new_end) = words_changed(prev_disp_ts, s)
+      let p_start = if raw_p_start > 0 && !is_utf16_boundary(s, raw_p_start) { raw_p_start - 1 } else { raw_p_start }
+      let new_end = if raw_new_end < raw_n && !is_utf16_boundary(s, raw_new_end) { raw_new_end + 1 } else { raw_new_end }
+      let inserted = sub(s, p_start, new_end)
+      if has_nl(inserted) {
+        let (clean_ins, ins_map) = sanitize_single_line_with_map(inserted)
+        let clean_s = sub(s, 0, p_start) + clean_ins + sub(s, new_end, raw_n)
+        let ins_delta = utf16::len(clean_ins) - (new_end - p_start)
+        let map_pos = fn(pos : Int) -> Int {
+          if pos < p_start {
+            pos
+          } else if pos <= new_end {
+            p_start + ins_map[pos - p_start]
+          } else {
+            pos + ins_delta
+          }
+        }
+        self.retell = true
+        out_s = clean_s
+        out_n = utf16::len(clean_s)
+        out_sa = clamp_utf16_boundary(clean_s, map_pos(clamped_sa))
+        out_sb = clamp_utf16_boundary(clean_s, map_pos(clamped_sb))
+        if raw_ca >= 0 && raw_cb > raw_ca && raw_cb <= raw_n {
+          if is_utf16_boundary(s, raw_ca) && is_utf16_boundary(s, raw_cb) {
+            out_ca = map_pos(raw_ca)
+            out_cb = map_pos(raw_cb)
+          } else {
+            bad_bounds = true
+            out_ca = -1
+            out_cb = -1
+          }
+        }
+        out_ops = empty_edit_ops
+      }
+    }
+    (out_s, out_n, out_sa, out_sb, out_ca, out_cb, out_ops)
   }
   let prev_at_entry = self.caret
   let prev_ml_entry = utf16::len(self.marked)
@@ -1957,6 +2227,7 @@ pub fn Ctx::editor(self : Ctx, key : String, placeholder? : String, shorter? : A
   st.written.get()
   st.limit = paste_limit
   st.max_length = max_length
+  st.single_line = max_lines <= 1
   st.enter_sends = enter_sends.unwrap_or(enter_sends_by(max_lines, ime_action))
   st.command_sends = command_sends
   st.on_submit = match on_submit { Some(f) => Some(self.in_said_scope_1(f)), None => None }
@@ -3638,6 +3909,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     app_edit_rev: 0,
     limit: 0,
     max_length: 0,
+    single_line: false,
     enter_sends: true,
     command_sends: false,
     leaves: [],

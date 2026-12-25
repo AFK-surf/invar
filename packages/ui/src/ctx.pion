@@ -154,6 +154,7 @@ pub struct EditorState {
   priv mut app_edit_rev : Int
   priv mut limit : Int
   priv mut max_length : Int
+  priv mut single_line : Bool
   priv mut enter_sends : Bool
   priv mut command_sends : Bool
   priv mut leaves : Array[Int]
