@@ -82,8 +82,10 @@ fn bytes_white(smooth : Bool) -> Paint {
 ///|
 test "a row is its samples counted one by one, on a mask and on a pixmap" {
   let d = BytesDice::{ seed: 1U }
-  for round in 0..<600 {
-    let width = 1 + d.next(40)
+  for round in 0..<800 {
+    // (the last of them wide, their spans long: rows of many pixels alike, covered whole and in part)
+    let wide = round >= 600
+    let width = if wide { 100 + d.next(400) } else { 1 + d.next(40) }
     let left = d.next(3)
     let past = d.next(3)
     let mask = bytes_mask(left + width + past, 3)
@@ -104,7 +106,7 @@ test "a row is its samples counted one by one, on a mask and on a pixmap" {
         let mut n = 0
         let mut x = 4 * left - 6 + d.next(12)
         while n < 24 && x < 4 * (left + width) + 6 {
-          let to = x + 1 + d.next([3, 9, 60][d.next(3)])
+          let to = x + 1 + d.next([3, 9, if wide { 1600 } else { 60 }][d.next(3)])
           cuts[n] = x
           cuts[n + 1] = to
           n += 2
@@ -235,4 +237,34 @@ test "what reaches past every side covers all there is, however far it reaches" 
       }
     }
   }
+}
+
+///|
+test "wide shapes have the bytes they have, on a mask with nothing on it and over what is on it" {
+  let sums : Array[Int] = []
+  for kind in 0..<7 {
+    let d = BytesDice::{ seed: 5U }
+    let mut sum = 0x811C9DC5
+    for round in 0..<40 {
+      let (w, h) = (200 + d.next(500), 1 + d.next(24))
+      let mask = bytes_mask(w, h)
+      if round % 2 == 1 {
+        for i in 0..<mask.data.length() { mask.data[i] = d.next(256).to_byte() }
+      }
+      // (as wide as the mask and wider, its top and foot anywhere in a pixel: rows covered in part from side to side)
+      let wide = Transform::from_row(d.float(8.0, 40.0), 0.0, 0.0, d.float(0.2, 1.0), d.float(-60.0, 60.0), d.float(-3.0, 3.0))
+      if bytes_path(d, 30.0, kind) is Some(path) {
+        mask.fill_path(path, if d.next(2) == 0 { FillRule::Winding } else { FillRule::EvenOdd }, d.next(8) != 0, wide)
+      }
+      let (top, left) = (d.float(-1.0, 4.0), d.float(-40.0, 80.0))
+      let band = collections::opt_unwrap(Rect::from_ltrb(left, top, left + d.float(20.0, 700.0), top + d.float(0.1, 6.0)))
+      mask.fill_path(PathBuilder::from_rect(band), FillRule::Winding, true, Transform::identity())
+      for b in mask.data { sum = (sum ^ b.to_int()) * 0x01000193 }
+    }
+    sums.push(sum)
+  }
+  debug_assert(
+    sums == [-1193658748, -1750511906, -673416915, -606086523, 1141499371, -692187595, 1986880812],
+    "a byte differs: \{sums[0]}, \{sums[1]}, \{sums[2]}, \{sums[3]}, \{sums[4]}, \{sums[5]}, \{sums[6]}",
+  )
 }

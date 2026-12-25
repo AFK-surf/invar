@@ -500,6 +500,7 @@ fn cover_alpha(coverage : UInt64) -> UInt64 {
 }
 
 ///|
+/// A mask takes the row 8 pixels at a time, and what is covered whole with no step in it as one run.
 fn CoverRow::flush_mask(self : CoverRow) -> Unit {
   let data = self.blitter.pixmap.data
   let bytes = unsafe { fixed_array_data_ptr(data) }
@@ -519,6 +520,19 @@ fn CoverRow::flush_mask(self : CoverRow) -> Unit {
         unsafe { ptr_write_i64(bytes, at.to_int64(), alpha.reinterpret_as_int64()) }
       } else {
         mask_lay(data, at, (self.width - i.to_int()).min(8), alpha)
+      }
+      // (all 16 samples of the last: up to the next step whole white, whatever is there. What is covered steps down in the
+      // row or just past it, so the run ends inside)
+      if sum >= 32UL {
+        let from = i + 8L
+        let mut to = from
+        while to < end && unsafe { ptr_read_i64(up, to) | ptr_read_i64(down, to) } == 0L { to += 8L }
+        if to > from {
+          let n = (to - from).to_int()
+          simd_fill_rgba8(data, at + 8, n >> 2, 0xFFFFFFFFU)
+          at += n
+          i += n.to_int64()
+        }
       }
     }
     at += 8
