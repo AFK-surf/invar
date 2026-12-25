@@ -3593,6 +3593,8 @@ let view_offset_rev : signals::Ref[Int] = signals::ref_new(0)
 
 let word_at_kept : signals::Ref[(String, Int, Int, Int)] = signals::ref_new(("", -1, -1, -1))
 
+let word_at_win_kept : signals::Ref[(String, Int, Int, String, Int)] = signals::ref_new(("", -1, -1, "", -1))
+
 let sel_move_deferred : signals::Ref[Bool] = signals::ref_new(false)
 
 let tree_field_pending_move : signals::Ref[Option[(view::NodeId, Double, Double, Double)]] = signals::ref_new(None)

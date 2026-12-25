@@ -1137,6 +1137,7 @@ public final class Host {
         return new WordCache.Backend() {
             @Override public void setText(String text) { words.setText(text); }
             @Override public int following(int off) { return words.following(off); }
+            @Override public int next() { return words.next(); }
             @Override public int previous() { return words.previous(); }
             @Override public int ruleStatus() { return words.getRuleStatus(); }
             @Override public boolean isWord(int status) { return status >= android.icu.text.BreakIterator.WORD_NUMBER; }

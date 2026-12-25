@@ -411,3 +411,132 @@ test "android_select 07: empty mouse selection drag falls through to claim_move 
   android_sel_check(saw_moving && saw_dy > 40.0, "empty selection drag must fall through to drag_area (saw_moving=\{saw_moving}, saw_dy=\{saw_dy})")
   t.dispose()
 }
+
+test "android_select 08: word_at slices >4096 continuous CJK, >65536 strings, and cross-window surrogate pairs" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.width(.Is(Some(200.0))).height(.Is(Some(100.0))) |> ignore
+  }, w=200.0, h=100.0, platform=2, pointing=Pointing::Finger)
+  t.frame(ms=16.0)
+  let saved_wa = hostapi::host().word_at
+  let calls = signals::ref_new(0)
+  let max_len = signals::ref_new(0)
+  let win_switches = signals::ref_new(0)
+  let last_win = signals::ref_new("")
+  let bad_slice = signals::ref_new("")
+  hostapi::host().word_at = fn(slice : String, off : Int) -> (Int, Int) {
+    calls.v = calls.v + 1
+    let sn = utf16::len(slice)
+    if sn > max_len.v {
+      max_len.v = sn
+    }
+    if sn > 4096 {
+      bad_slice.v = "slice exceeded 4096: \{sn}"
+    }
+    if sn > 0 {
+      let c0 = utf16::code_unit_at(slice, 0).to_int()
+      let c1 = utf16::code_unit_at(slice, sn - 1).to_int()
+      if c0 >= 0xDC00 && c0 <= 0xDFFF {
+        bad_slice.v = "slice started on low surrogate"
+      }
+      if c1 >= 0xD800 && c1 <= 0xDBFF {
+        bad_slice.v = "slice ended on high surrogate"
+      }
+    }
+    if !physical_equal(slice, last_win.v) {
+      win_switches.v = win_switches.v + 1
+      last_win.v = slice
+    }
+    if off < 0 || off >= sn {
+      return (-1, -1)
+    }
+    let c = utf16::code_unit_at(slice, off).to_int()
+    if c >= 0xD800 && c <= 0xDBFF && off + 1 < sn {
+      return (off, off + 2)
+    }
+    if c >= 0xDC00 && c <= 0xDFFF && off > 0 {
+      return (off - 1, off + 1)
+    }
+    // Group 2 CJK chars when adjacent so intra-word caching and boundaries are exercised.
+    if c == 0x4E2D && off + 1 < sn && utf16::code_unit_at(slice, off + 1).to_int() == 0x4E2D {
+      return (off, off + 2)
+    }
+    (off, off + 1)
+  }
+
+  let reset_counters = fn() {
+    word_at_kept.v = ("", -1, -1, -1)
+    word_at_win_kept.v = ("", -1, -1, "", -1)
+    calls.v = 0
+    max_len.v = 0
+    win_switches.v = 0
+    last_win.v = ""
+    bad_slice.v = ""
+  }
+
+  // 1. 10k and 80k continuous CJK scans
+  let sb10 = StringBuilder::new()
+  for _i in 0..<10000 { sb10.write_string("中") }
+  let cjk10 = sb10.to_string()
+  reset_counters()
+  let mut pos = 0
+  while pos < 10000 {
+    let (s, e) = word_at(cjk10, pos)
+    android_sel_check(s == pos && e > s && e <= 10000, "cjk10 gap/overlap at \{pos}: (\{s},\{e})")
+    pos = e
+  }
+  android_sel_check(bad_slice.v == "", "cjk10 bad slice: \{bad_slice.v}")
+  android_sel_check(max_len.v <= 4096, "cjk10 max_len \{max_len.v}")
+  android_sel_check(win_switches.v <= 6, "cjk10 expected <= 6 windows, got \{win_switches.v}")
+
+  let sb80 = StringBuilder::new()
+  for _i in 0..<80000 { sb80.write_string("中") }
+  let cjk80 = sb80.to_string()
+  reset_counters()
+  let mut p80 = 0
+  while p80 < 80000 {
+    let (s, e) = word_at(cjk80, p80)
+    android_sel_check(s == p80 && e > s && e <= 80000, "cjk80 gap/overlap at \{p80}: (\{s},\{e})")
+    if p80 == 70000 && e - s > 1 {
+      let c_before = calls.v
+      let (s2, e2) = word_at(cjk80, p80 + 1)
+      android_sel_check(s2 == s && e2 == e && calls.v == c_before, "cjk80 (>65536) intra-word hit missed word_at_kept")
+    }
+    p80 = e
+  }
+  android_sel_check(bad_slice.v == "", "cjk80 bad slice: \{bad_slice.v}")
+  android_sel_check(max_len.v <= 4096, "cjk80 max_len \{max_len.v}")
+  android_sel_check(win_switches.v <= 30, "cjk80 expected <= 30 windows, got \{win_switches.v}")
+
+  // 2. Continuous CJK with surrogate-pair emoji right at raw window boundary (4093..4095) and periodically.
+  let sbe = StringBuilder::new()
+  for i in 0..<4093 {
+    sbe.write_string(if i % 11 == 0 { "😀" } else { "中" })
+  }
+  let mut prefix = sbe.to_string()
+  while utf16::len(prefix) < 4093 { prefix = prefix + "中" }
+  if utf16::len(prefix) > 4093 { prefix = utf16::slice(prefix, 0, 4093) }
+  let sbe2 = StringBuilder::new()
+  sbe2.write_string(prefix)
+  sbe2.write_string("😀")
+  for _i in 0..<5000 { sbe2.write_string("中") }
+  let emo = sbe2.to_string()
+  let en = utf16::len(emo)
+  reset_counters()
+  let mut pe = 0
+  while pe < en {
+    let (s, e) = word_at(emo, pe)
+    android_sel_check(s == pe && e > s && e <= en, "emo gap/overlap at \{pe}: (\{s},\{e})")
+    let cs = utf16::code_unit_at(emo, s).to_int()
+    android_sel_check(!(cs >= 0xDC00 && cs <= 0xDFFF), "emo word start split surrogate at \{s}")
+    if e < en {
+      let ce = utf16::code_unit_at(emo, e).to_int()
+      android_sel_check(!(ce >= 0xDC00 && ce <= 0xDFFF), "emo word end split surrogate at \{e}")
+    }
+    pe = e
+  }
+  android_sel_check(bad_slice.v == "", "emo bad slice: \{bad_slice.v}")
+  android_sel_check(max_len.v <= 4096, "emo max_len \{max_len.v}")
+
+  hostapi::host().word_at = saved_wa
+  t.dispose()
+}
