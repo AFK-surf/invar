@@ -12,3 +12,8 @@ let ln2 : Double = 0.6931471805599453
 let sqrt2 : Double = 1.4142135623730951
 
 let sqrt_half : Double = 0.7071067811865476
+
+///|
+pub fn measure_probe() -> Int {
+  1
+}
