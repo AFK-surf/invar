@@ -318,8 +318,8 @@ fn wheel_marked(marks : Array[Int], epoch : Int, at : Int) -> Bool {
 /// is on a flight's way (Node's `lift`, none while nothing flies), and of all a press is reached from round them
 /// (Tree::reached keeps a reach within those bounds), which Tree::finger_on and Tree::near_said then find nowhere there.
 fn Tree::point_outside_bounds(self : Tree, at : Int, n : Node, x : Double, y : Double) -> Bool {
-  let (bx, by, sc) = self.placed(at, drawn=true)
-  x < bx || y < by || x >= bx + n.lw * sc || y >= by + n.lh * sc
+  let (bx0, by0, bx1, by1) = self.input_bounds_rect(at, n)
+  x < bx0 || y < by0 || x >= bx1 || y >= by1
 }
 
 ///|

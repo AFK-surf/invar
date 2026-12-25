@@ -264,3 +264,40 @@ test "system tip: a window's tip said anew while another window is in place, tol
   debug_assert(t.system_tip() is Option::None, "the first window told none of it: \{tip_str(t)}")
   t.dispose()
 }
+
+///|
+test "system tip: clipped away by ancestor bounds_input + clips + ground_drawn shows no tip" {
+  let dw = signals::signal(-188.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(rail : view::View) {
+        rail.over(true, edges=(Some(0.0), Some(0.0), Option::None, Option::None))
+        .width(240.0)
+        .height(60.0)
+        .bounds_input(true)
+        .clips(true)
+        .ground_drawn(fn() { view::GroundShape::{ dx: 0.0, dy: 0.0, dw: dw.get(), dh: 0.0, corners: None } })
+        rail.box(fn(item : view::View) {
+          item.over(true, edges=(Some(0.0), Some(0.0), Option::None, Option::None))
+          .width(240.0)
+          .height(60.0)
+          .ground(0x3366FFFFL)
+          .system_tip(Some("Collapsed item"))
+          |> ignore
+        })
+      })
+    },
+    w=300.0,
+    h=120.0,
+  )
+  t.frame(ms=16.0)
+  t.move_to(20.0, 20.0)
+  debug_assert(t.system_tip() == Some(("Collapsed item", 0.0, 0.0, 240.0, 60.0)), "visible 52pt region shows tip: \{tip_str(t)}")
+  t.move_to(120.0, 20.0)
+  debug_assert(t.system_tip() is Option::None, "clipped 52..240pt region shows no tip: \{tip_str(t)}")
+  dw.set(0.0)
+  t.frame(ms=16.0)
+  t.move_to(120.0, 20.0)
+  debug_assert(t.system_tip() == Some(("Collapsed item", 0.0, 0.0, 240.0, 60.0)), "restored full width shows tip again: \{tip_str(t)}")
+  t.dispose()
+}
