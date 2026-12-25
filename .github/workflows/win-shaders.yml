@@ -1150,12 +1150,19 @@ jobs:
                   if t - a >= 1000000: print(f'{ms(a):8.0f} +{(t-a)/1e4:6.0f} ms {n} {ai} {who(pid)} tid {tid} {d}')
           for k, l in open_.items():
               for a, ai, d in l: print(f'{ms(a):8.0f} not over {k[0]} {ai} {who(k[1])} tid {k[2]} {d}'[:330])
-          print('=== everything but RPC and COM')
-          n = 0
+          print('=== the browser that loads it, its helpers and every process start; no RPC or COM')
+          ours = {r[4] for r in rows if 'dl0.example.invalid' in r[7]}
+          print('browser', [who(p) for p in ours])
+          n = 0; last = {}
+          noise = ('ProfileManager::', 'NoStatePrefetch', 'WebView2MinimalView', 'OnModuleEvent', 'SiteInstance', 'BrowsingContext')
           for t, nme, ty, i, pid, tid, act, data in rows:
-              if 'RPC' in nme or 'COMRuntime' in nme: continue
+              if 'RPC' in nme or 'COMRuntime' in nme or nme.startswith(noise): continue
+              start = 'Kernel-Process' in nme and i in ('1', '2')
+              if not (start or (pid in ours and 'Kernel-Process' not in nme)): continue
+              if pid in last and not start and t - last[pid] > 1500000: print(f'   ---- {who(pid)} quiet for {(t - last[pid]) / 1e4:.0f} ms')
+              if not start: last[pid] = t
               n += 1
-              if n > 2500: break
+              if n > 9000: print('cut here'); break
               print(f'{ms(t):8.1f} {nme} {ty} {i} {who(pid)}/{tid} {data}'[:300])
           PY
           python dl.py || true
