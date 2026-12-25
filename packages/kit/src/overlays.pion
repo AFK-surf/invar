@@ -85,7 +85,9 @@ pub fn dialog(
   })
 }
 
-/// Pure-tree anchored popover backed by `headless::Popover` with `motion::pop_in` / `motion::pop_out`.
+/// Pure-tree anchored popover backed by `headless::Popover` with `motion::pop_in` / `motion::pop_out`. Its panel is as
+/// tall as what `make` puts in it, or as the node returned where that is given more height (so with the tooltip and the
+/// hover card, over their triggers).
 pub fn popover(
   parent : view::View,
   open : () -> Bool,
@@ -107,7 +109,8 @@ pub fn popover(
       fn(p : view::View, _opener : Option[view::View]) -> Unit {
         let (ov_look, _live) = motion::overlay_presence(p, enter=motion::pop_in, exit=motion::pop_out)
         p
-          .over(view::Live::Is(true))
+          .over(view::Live::Is(true), from_top=true)
+          .min_height_share(view::Live::Is(Some(1.0)))
           .padding(view::Live::Is((lk.pad, lk.pad, lk.pad, lk.pad)))
           .corners(view::Live::Is(Some((lk.radius, lk.radius, lk.radius, lk.radius))))
           .ground(if has_custom { view::Live::Is(lk.bg) } else { view::Live::By(fn() -> Int64 { ui::tree_theme().surface }) })
@@ -143,7 +146,8 @@ pub fn tooltip(
       let _ = headless::tooltip_bubble(slot, fn() -> String { text }, fn(tip : view::View) -> Unit {
         let (ov_look, _) = motion::overlay_presence(tip, enter=motion::tip_in, exit=motion::tip_out)
         let _ = tip
-          .over(view::Live::Is(true))
+          .over(view::Live::Is(true), from_top=true)
+          .min_height_share(view::Live::Is(Some(1.0)))
           .padding(view::Live::Is((8.0, 5.0, 8.0, 5.0)))
           .corners(view::Live::Is(Some((6.0, 6.0, 6.0, 6.0))))
           .ground(view::Live::By(fn() -> Int64 { ui::tree_theme().surface }))
@@ -177,7 +181,8 @@ pub fn hover_card(
       let _ = hc.card(slot, fn() -> String { "" }, fn(c : view::View) -> Unit {
         let (ov_look, _) = motion::overlay_presence(c, enter=motion::pop_in, exit=motion::pop_out)
         c
-          .over(view::Live::Is(true))
+          .over(view::Live::Is(true), from_top=true)
+          .min_height_share(view::Live::Is(Some(1.0)))
           .padding(view::Live::Is((lk.pad, lk.pad, lk.pad, lk.pad)))
           .corners(view::Live::Is(Some((lk.radius, lk.radius, lk.radius, lk.radius))))
           .ground(view::Live::By(fn() -> Int64 { ui::tree_theme().surface }))
