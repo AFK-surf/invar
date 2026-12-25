@@ -4753,6 +4753,15 @@ fn paint_ahead_able() -> Bool {
 }
 
 ///|
+/// Whether the host draws a glyph asked ahead at every phase, on threads of its own, whichever it was asked at: macOS
+/// and iOS (`hostapi::platform()` 0 and 1), where `apple_text.m` draws the phase asked on `ahead_q`, the rest on
+/// `ahead_rest_q`. A phase guessed wrong there costs the frames' thread nothing.
+fn glyphs_ahead_all_phases() -> Bool {
+  let p = hostapi::platform()
+  p == 0 || p == 1
+}
+
+///|
 fn paint_ahead_clear() -> Unit {
   if !paint_ahead_asked.is_empty() {
     paint_ahead_asked.clear()

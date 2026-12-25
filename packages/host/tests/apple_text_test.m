@@ -1,14 +1,15 @@
 // packages/host/native/apple_text.m's glyph prewarm tests, on Core Text itself: glyphs first drawn on the frames'
 // thread queue their other quarter-pixel phases once, as one batch at the frame's end (mb_text_flush_ahead), drawn
 // byte-identical to the frames' thread; a phase a queue is still drawing is drawn here at once rather than waited for
-// (the skip mask), its queue's picture dropped and its entry reclaimed; a scale change mid-frame forgets what was
+// (the skip mask), its queue's picture dropped and its entry reclaimed; with as many asked as may be, a glyph more
+// asked all the same; no more threads drawing ahead at once than ahead_width; a scale change mid-frame forgets what was
 // pending; and frames racing the queues neither stall nor crash. And shape_line's fast paths (single-unit clusters,
 // carets taken from the shaped glyphs, the nominal ASCII advances) held to the line Core Text shapes: every cluster,
-// advance (< 1e-6) and key the same as its unoptimized reference's (shape_parity), the nominal advances forgotten
-// as a face changes (ascii_nominal); diagonal fractions shaped whole in a font of their own (fractions); right-to-left
-// words whose marks the shaper sets apart, each character the room the pen walks for it (rtl_marks); numbers in
-// tabular digits from the platform's font and, once probed, in O(len), as the reference shapes them (tabular_fastpath).
-// And words shaped off the frames' thread (mb_host_shape_detached): the same clusters, advances and keys to the bit as
+// advance (< 1e-6) and key the same as its unoptimized reference's (shape_parity), the nominal advances forgotten as a
+// face changes (ascii_nominal); diagonal fractions shaped whole in a font of their own (fractions); right-to-left words
+// whose marks the shaper sets apart, each character the room the pen walks for it (rtl_marks); numbers in tabular
+// digits from the platform's font and, once probed, in O(len), as the reference shapes them (tabular_fastpath). And
+// words shaped off the frames' thread (mb_host_shape_detached): the same clusters, advances and keys to the bit as
 // shape_line's (detached_parity); nothing made and -1 where asked wrongly or in a generation, faces or keys gone
 // (detached_edges); six short-lived threads at once against this one shaping, drawing, changing faces and sweeping the
 // keys, no key torn and every thread's tables let go of (detached_stress).
@@ -237,6 +238,64 @@ static void skip_mask(void) {
   CHECK(ahead_of[@(k)] == nil, "reclaimed entry still asked");
   entry_at(k)->subs_queued = 0;
   printf("skip_mask: ok\n");
+}
+
+// As many asked as may be, a phase of the oldest being drawn: a glyph more is asked all the same, the oldest none of
+// which is being drawn let go for it, and may be asked again.
+static void full_asked(void) {
+  ahead_ensure();
+  drain_ahead_queues();
+  ahead_forget();
+  dispatch_suspend(ahead_q);
+  dispatch_suspend(ahead_rest_q);
+  int first = -1, second = -1, last = -1;
+  for (int i = 0; i <= AHEAD_MOST; i++) {
+    unichar c = (unichar)(0x5000 + i);
+    int32_t k = key_of([NSString stringWithCharacters:&c length:1], 18, 0);
+    if (i == 0) first = k;
+    if (i == 1) second = k;
+    if (i == AHEAD_MOST) {
+      CHECK(ahead_order.count == AHEAD_MOST, "%lu asked", (unsigned long)ahead_order.count);
+      ahead_of[@(first)].drawing = 1;
+      last = k;
+    }
+    mb_host_glyphs_ahead(&k, 1);
+  }
+  CHECK(ahead_of[@(last)] != nil, "not asked: the oldest is being drawn");
+  CHECK(ahead_of[@(first)] != nil, "let go while it is being drawn");
+  CHECK(ahead_of[@(second)] == nil && entry_at(second)->subs_queued == 0, "the oldest not being drawn kept");
+  CHECK(ahead_order.count == AHEAD_MOST, "%lu asked, more than may be", (unsigned long)ahead_order.count);
+  ahead_of[@(first)].drawing = 0;
+  dispatch_resume(ahead_q);
+  dispatch_resume(ahead_rest_q);
+  drain_ahead_queues();
+  ahead_forget();
+  printf("full_asked: ok\n");
+}
+
+// What is drawn ahead at once: each asked for once, taken in order, on no more threads than ahead_width.
+static void bounded_width(void) {
+  enum { MANY = 200 };
+  static _Atomic int now, most, times[MANY];
+  int was = ahead_width;
+  for (int width = 1; width <= 2; width++) {
+    ahead_width = width;
+    atomic_store(&now, 0), atomic_store(&most, 0);
+    for (int i = 0; i < MANY; i++) atomic_store(&times[i], 0);
+    ahead_each(MANY, ^(size_t i) {
+      int n = atomic_fetch_add(&now, 1) + 1, m = atomic_load(&most);
+      while (n > m && !atomic_compare_exchange_weak(&most, &m, n)) {
+      }
+      atomic_fetch_add(&times[i], 1);
+      usleep(200);
+      atomic_fetch_sub(&now, 1);
+    });
+    CHECK(atomic_load(&most) <= width, "%d drawn at once, not %d at most", atomic_load(&most), width);
+    for (int i = 0; i < MANY; i++) CHECK(atomic_load(&times[i]) == 1, "%d drawn %d times", i, atomic_load(&times[i]));
+  }
+  ahead_width = was;
+  ahead_each(0, ^(size_t i) { CHECK(0, "%zu drawn of none", i); });
+  printf("bounded_width: ok\n");
 }
 
 // The scale changed with glyphs pending and phases being drawn: all forgotten, nothing drawn at the old scale taken.
@@ -3433,6 +3492,8 @@ int main(void) {
     text_scale = 2.0;
     flush_batched();
     skip_mask();
+    full_asked();
+    bounded_width();
     scale_change();
     racing();
     shape_parity();

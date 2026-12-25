@@ -14,8 +14,10 @@ fn gap_keys() -> collections::OrderedMap[Int, Bool] {
 }
 
 ///|
-fn gap_case(name : String, put : (view::View) -> Unit, down~ : Double = 260.0, then? : () -> Unit, waits~ : Int = 4) -> Unit {
-  let t = Tester::new(fn(_c) { () }, w=351.0, h=200.0, scale=3.25)
+// (on `platform`, 4 a browser, asked for once placed, or 1 iOS, asked for as measured too)
+fn gap_case(platform~ : Int, name : String, put : (view::View) -> Unit, down~ : Double = 260.0, then? : () -> Unit, waits~ : Int = 4) -> Unit {
+  let name = "\{name}, platform \{platform}"
+  let t = Tester::new(fn(_c) { () }, w=351.0, h=200.0, scale=3.25, platform=platform)
   clear_shapes()
   glyphs_forget()
   let asked : Array[Int] = []
@@ -62,72 +64,143 @@ fn gap_case(name : String, put : (view::View) -> Unit, down~ : Double = 260.0, t
 
 ///|
 test "words made out of sight are asked ahead at the phase they are drawn at once scrolled in" {
-  let look = view::WordsLook::of(17.0, weight=400, wrap=false)
-  let wraps = view::WordsLook::of(13.0, weight=400, wrap=true)
-  gap_case("start", fn(v) { v.box(fn(w) { w.words("Hamburg", look=look) }) })
-  gap_case("centred", fn(v) { v.box(fn(w) { w.words("Hamburg", look=look).words_centered(true) }) })
-  gap_case("centred by its holder", fn(v) { v.lines_up(view::Along::Middle).box(fn(w) { w.words("Hamburg", look=look) }) })
-  gap_case("wrapped, centred", fn(v) { v.box(fn(w) { w.words("Hamburg to Bremen and on to Kiel, then back by the sea to Hamburg", look=wraps).words_centered(true) }) })
-  gap_case("breaks kept", fn(v) { v.box(fn(w) { w.words("Hamburg\nBremen", look=wraps).words_breaks(true).words_centered(true) }) })
-  gap_case("in pieces", fn(v) { v.box(fn(w) { w.words_runs([text::span("Ham"), text::span("burg", weight=600)], look=look).words_centered(true) }) })
-  gap_case("in pieces, wrapped", fn(v) { v.box(fn(w) { w.words_runs([text::span("Hamburg to Bremen and on "), text::span("to Kiel, then back by the sea", weight=600)], look=wraps).words_centered(true) }) })
-  gap_case("smaller", fn(v) { v.box(fn(w) { w.scale(0.85).words("Hamburg", look=look).words_centered(true) }) })
-  gap_case("smaller, in pieces", fn(v) { v.box(fn(w) { w.scale(0.85).words_runs([text::span("Hamburg")], look=look).words_centered(true) }) })
-  gap_case("larger", fn(v) { v.box(fn(w) { w.scale(1.5).words("Hamburg", look=look).words_centered(true) }) })
-  gap_case("larger, in pieces", fn(v) { v.box(fn(w) { w.scale(1.5).words_runs([text::span("Hamburg")], look=look).words_centered(true) }) })
+  for on in [4, 1] {
+    let look = view::WordsLook::of(17.0, weight=400, wrap=false)
+    let wraps = view::WordsLook::of(13.0, weight=400, wrap=true)
+    gap_case(platform=on, "start", fn(v) { v.box(fn(w) { w.words("Hamburg", look=look) }) })
+    gap_case(platform=on, "centred", fn(v) { v.box(fn(w) { w.words("Hamburg", look=look).words_centered(true) }) })
+    gap_case(platform=on, "centred by its holder", fn(v) { v.lines_up(view::Along::Middle).box(fn(w) { w.words("Hamburg", look=look) }) })
+    gap_case(platform=on, "wrapped, centred", fn(v) { v.box(fn(w) { w.words("Hamburg to Bremen and on to Kiel, then back by the sea to Hamburg", look=wraps).words_centered(true) }) })
+    gap_case(platform=on, "breaks kept", fn(v) { v.box(fn(w) { w.words("Hamburg\nBremen", look=wraps).words_breaks(true).words_centered(true) }) })
+    gap_case(platform=on, "in pieces", fn(v) { v.box(fn(w) { w.words_runs([text::span("Ham"), text::span("burg", weight=600)], look=look).words_centered(true) }) })
+    gap_case(platform=on, "in pieces, wrapped", fn(v) { v.box(fn(w) { w.words_runs([text::span("Hamburg to Bremen and on "), text::span("to Kiel, then back by the sea", weight=600)], look=wraps).words_centered(true) }) })
+    gap_case(platform=on, "smaller", fn(v) { v.box(fn(w) { w.scale(0.85).words("Hamburg", look=look).words_centered(true) }) })
+    gap_case(platform=on, "smaller, in pieces", fn(v) { v.box(fn(w) { w.scale(0.85).words_runs([text::span("Hamburg")], look=look).words_centered(true) }) })
+    gap_case(platform=on, "larger", fn(v) { v.box(fn(w) { w.scale(1.5).words("Hamburg", look=look).words_centered(true) }) })
+    gap_case(platform=on, "larger, in pieces", fn(v) { v.box(fn(w) { w.scale(1.5).words_runs([text::span("Hamburg")], look=look).words_centered(true) }) })
+  }
+}
+
+///|
+/// A column of three texts of 60 glyphs of their own each: wrapped and in sight, in pieces, wrapped and `down` further.
+/// How many of those glyphs are asked ahead as it is laid out alone, nothing of it placed.
+fn laid_asks(t : Tester, asked : Array[Int], down : Double) -> Int {
+  let of = fn(from : Int) -> String {
+    let sb = StringBuilder::new()
+    for i in 0..<60 { sb.write_char((0x4E00 + from + i).unsafe_to_char()) }
+    sb.to_string()
+  }
+  let look = view::WordsLook::of(17.0, weight=400, wrap=true)
+  clear_shapes()
+  glyphs_forget()
+  set_view_app(fn(root) {
+    scroll_box(root, fn(col) {
+      col.box(fn(v) { v.shrink(0.0).words(of(0), look=look) })
+      col.box(fn(v) { v.shrink(0.0).words_runs([text::span(of(100))], look=look) })
+      col.box(fn(v) { v.height(down).shrink(0.0) })
+      col.box(fn(v) { v.shrink(0.0).words(of(200), look=look) })
+      col.box(fn(v) { v.height(600.0).shrink(0.0) })
+    })
+    ()
+  })
+  guard view_app.v is Some(tree) else { panic("no tree") }
+  asked.clear()
+  view_window.v = (351.0, 300.0)
+  tree.frame(351.0, 300.0, now=0.0)
+  if tree.perf.words_shaped.length() != 3 { panic("\{tree.perf.words_shaped.length()} of 3 texts wait to be placed") }
+  base_glyphs(asked, glyphs_laid)
+}
+
+///|
+/// How many glyphs `a` and `b` ask for, at whatever phase.
+fn base_glyphs(a : Array[Int], b : Array[Int]) -> Int {
+  let at : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
+  for k in a { at.set(k & 0x03FFFFFF, true) }
+  for k in b { at.set(k & 0x03FFFFFF, true) }
+  at.length()
+}
+
+///|
+test "words are asked ahead as they are measured where the host draws every phase, elsewhere once they are placed" {
+  // (0 macOS, 1 iOS; 2 Android, 4 a browser)
+  for platform in [0, 1, 2, 4] {
+    let t = Tester::new(fn(_c) { () }, w=351.0, h=300.0, scale=3.0, platform=platform)
+    let asked : Array[Int] = []
+    fake_ahead.v = Some(asked)
+    let n = laid_asks(t, asked, 900.0)
+    let apple = platform <= 1
+    if n != (if apple { 180 } else { 0 }) { panic("platform \{platform}: \{n} of 180 glyphs asked as they are measured") }
+    // (handed to the host as the layout goes on, not all of them after it)
+    if apple && asked.length() < 120 { panic("platform \{platform}: \{asked.length()} handed on before the layout ended") }
+    // (placed: all asked for by then, those out of sight too, none left to an idle moment)
+    guard view_app.v is Some(tree) else { panic("no tree") }
+    tree.perf.words_idle_asked = true
+    view_ahead_spent.v = (0, 0)
+    view_flush_glyphs_ahead()
+    let all = base_glyphs(asked, [])
+    if all != 180 { panic("platform \{platform}: \{all} of 180 glyphs asked once placed") }
+    fake_ahead.v = None
+    t.dispose()
+  }
 }
 
 ///|
 test "words never measured, in a box of a size of its own, are asked ahead as those measured are" {
-  let look = view::WordsLook::of(17.0, weight=400, wrap=false)
-  let wraps = view::WordsLook::of(17.0, weight=400, wrap=true)
-  let sized = fn(v : view::View, put : (view::View) -> Unit) { v.box(fn(w) { put(w.width(120.0).height(60.0)) }) }
-  gap_case("sized", fn(v) { sized(v, fn(w) { w.words("Hamburg", look=look) }) })
-  gap_case("sized, centred", fn(v) { sized(v, fn(w) { w.words("Hamburg", look=look).words_centered(true) }) })
-  gap_case("sized, wrapped", fn(v) { sized(v, fn(w) { w.words("Hamburg to Kiel", look=wraps) }) })
-  gap_case("sized, in pieces", fn(v) { sized(v, fn(w) { w.words_runs([text::span("Ham"), text::span("burg", weight=600)], look=look) }) })
-  gap_case("over its holder, by its edges", fn(v) {
-    v.box(fn(w) { w.over(true, edges=(Some(3.0), Some(3.0), Some(3.0), Some(3.0))).words("Hamburg", look=look) })
-  })
+  for on in [4, 1] {
+    let look = view::WordsLook::of(17.0, weight=400, wrap=false)
+    let wraps = view::WordsLook::of(17.0, weight=400, wrap=true)
+    let sized = fn(v : view::View, put : (view::View) -> Unit) { v.box(fn(w) { put(w.width(120.0).height(60.0)) }) }
+    gap_case(platform=on, "sized", fn(v) { sized(v, fn(w) { w.words("Hamburg", look=look) }) })
+    gap_case(platform=on, "sized, centred", fn(v) { sized(v, fn(w) { w.words("Hamburg", look=look).words_centered(true) }) })
+    gap_case(platform=on, "sized, wrapped", fn(v) { sized(v, fn(w) { w.words("Hamburg to Kiel", look=wraps) }) })
+    gap_case(platform=on, "sized, in pieces", fn(v) { sized(v, fn(w) { w.words_runs([text::span("Ham"), text::span("burg", weight=600)], look=look) }) })
+    gap_case(platform=on, "over its holder, by its edges", fn(v) {
+      v.box(fn(w) { w.over(true, edges=(Some(3.0), Some(3.0), Some(3.0), Some(3.0))).words("Hamburg", look=look) })
+    })
+  }
 }
 
 ///|
 test "words never shaped far out of sight are asked ahead once the window is idle" {
-  let look = view::WordsLook::of(17.0, weight=400, wrap=false)
-  gap_case("sized, far down", down=2400.0, fn(v) { v.box(fn(w) { w.width(120.0).height(60.0).words("Hamburg", look=look) }) })
-  // (after more of them than are placed in a frame)
-  gap_case("behind many more, far down", down=2400.0, waits=24, fn(v) {
-    for _i in 0..<view_ahead_most + 200 {
-      v.box(fn(w) { w.over(true).width(10.0).height(20.0).words("i", look=look) })
-    }
-    v.box(fn(w) { w.width(120.0).height(60.0).words("Hamburg", look=look) })
-  })
-  gap_case("as wide as its column, far down", down=2400.0, fn(v) { v.box(fn(w) { w.words("Hamburg", look=look) }) })
+  for on in [4, 1] {
+    let look = view::WordsLook::of(17.0, weight=400, wrap=false)
+    gap_case(platform=on, "sized, far down", down=2400.0, fn(v) { v.box(fn(w) { w.width(120.0).height(60.0).words("Hamburg", look=look) }) })
+    // (after more of them than are placed in a frame)
+    gap_case(platform=on, "behind many more, far down", down=2400.0, waits=24, fn(v) {
+      for _i in 0..<view_ahead_most + 200 {
+        v.box(fn(w) { w.over(true).width(10.0).height(20.0).words("i", look=look) })
+      }
+      v.box(fn(w) { w.width(120.0).height(60.0).words("Hamburg", look=look) })
+    })
+    gap_case(platform=on, "as wide as its column, far down", down=2400.0, fn(v) { v.box(fn(w) { w.words("Hamburg", look=look) }) })
+  }
 }
 
 ///|
 test "words asked ahead out of sight that then move across are asked again where they stand" {
-  let look = view::WordsLook::of(17.0, weight=400, wrap=false)
-  let left : signals::Signal[Double] = signals::signal(0.0)
-  gap_case("moved", then=fn() { left.set(20.1) }, fn(v) {
-    v.box(fn(w) { w.padding(fn() { (left.get(), 0.0, 0.0, 0.0) }).box(fn(x) { x.width(120.0).height(60.0).words("Hamburg", look=look) }) })
-  })
-  let inset : signals::Signal[Double] = signals::signal(0.0)
-  gap_case("padded otherwise, their own box where it was", then=fn() { inset.set(20.1) }, fn(v) {
-    v.box(fn(w) { w.width(120.0).height(60.0).padding(fn() { (inset.get(), 0.0, 0.0, 0.0) }).words("Hamburg", look=look) })
-  })
-  let narrow : signals::Signal[Double] = signals::signal(0.0)
-  gap_case("centred, padded otherwise at the far side", then=fn() { narrow.set(20.3) }, fn(v) {
-    v.box(fn(w) { w.width(120.0).height(60.0).padding(fn() { (0.0, 0.0, narrow.get(), 0.0) }).words("Hamburg", look=look).words_centered(true) })
-  })
-  let wide : signals::Signal[Double] = signals::signal(120.0)
-  gap_case("centred in a box made wider", then=fn() { wide.set(140.3) }, fn(v) {
-    v.box(fn(w) { w.width(fn() { Some(wide.get()) }).height(60.0).words("Hamburg", look=look).words_centered(true) })
-  })
-  let large : signals::Signal[Double] = signals::signal(1.0)
-  gap_case("held by what is drawn larger", then=fn() { large.set(2.0) }, fn(v) {
-    v.box(fn(w) { w.scale(fn() { large.get() }).box(fn(x) { x.width(120.0).height(60.0).words("Hamburg", look=look) }) })
-  })
+  for on in [4, 1] {
+    let look = view::WordsLook::of(17.0, weight=400, wrap=false)
+    let left : signals::Signal[Double] = signals::signal(0.0)
+    gap_case(platform=on, "moved", then=fn() { left.set(20.1) }, fn(v) {
+      v.box(fn(w) { w.padding(fn() { (left.get(), 0.0, 0.0, 0.0) }).box(fn(x) { x.width(120.0).height(60.0).words("Hamburg", look=look) }) })
+    })
+    let inset : signals::Signal[Double] = signals::signal(0.0)
+    gap_case(platform=on, "padded otherwise, their own box where it was", then=fn() { inset.set(20.1) }, fn(v) {
+      v.box(fn(w) { w.width(120.0).height(60.0).padding(fn() { (inset.get(), 0.0, 0.0, 0.0) }).words("Hamburg", look=look) })
+    })
+    let narrow : signals::Signal[Double] = signals::signal(0.0)
+    gap_case(platform=on, "centred, padded otherwise at the far side", then=fn() { narrow.set(20.3) }, fn(v) {
+      v.box(fn(w) { w.width(120.0).height(60.0).padding(fn() { (0.0, 0.0, narrow.get(), 0.0) }).words("Hamburg", look=look).words_centered(true) })
+    })
+    let wide : signals::Signal[Double] = signals::signal(120.0)
+    gap_case(platform=on, "centred in a box made wider", then=fn() { wide.set(140.3) }, fn(v) {
+      v.box(fn(w) { w.width(fn() { Some(wide.get()) }).height(60.0).words("Hamburg", look=look).words_centered(true) })
+    })
+    let large : signals::Signal[Double] = signals::signal(1.0)
+    gap_case(platform=on, "held by what is drawn larger", then=fn() { large.set(2.0) }, fn(v) {
+      v.box(fn(w) { w.scale(fn() { large.get() }).box(fn(x) { x.width(120.0).height(60.0).words("Hamburg", look=look) }) })
+    })
+  }
 }
 
 ///|
