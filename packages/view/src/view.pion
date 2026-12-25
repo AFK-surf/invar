@@ -415,6 +415,8 @@ pub struct Tree {
   mut cause_at : Double
   // keep sibling reactive effects within the same flush sharing one cause_at
   mut flush_cause_at : Double
+  // (the host's now as something read in this flush took it before its first cause: that cause's too, Tree::change_now)
+  mut flush_read_at : Double
   mut measuring_tabular : Option[Bool]
   mut measuring_face : Int
   mut measuring_trim : Bool
@@ -1260,6 +1262,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     time: time,
     cause_at: -1.0,
     flush_cause_at: -1.0,
+    flush_read_at: -1.0,
     by_host: TreeSaid::{
       ..TreeSaid::none(),
       measure,
@@ -4862,6 +4865,8 @@ fn Tree::at_cause(self : Tree, f : () -> Bool) -> Unit {
     self.cause_at
   } else if already_in_flush {
     self.flush_cause_at
+  } else if self.flush_read_at >= 0.0 {
+    self.read_moment()
   } else {
     match self.time {
       Some(now) => now()
@@ -16933,6 +16938,39 @@ fn Tree::cause_now(self : Tree) -> Double {
   } else {
     self.logic
   }
+}
+
+///|
+/// The moment of the change being told, for what works out its data before the change is committed (a list's keys): its
+/// cause's, else the one what it sets going will start at (Tree::at_cause): this flush's, else the host's now, which
+/// is this flush's from then on. What is due by then is still at_cause's to do, once. In what a committed change does,
+/// the same as `cause_now`.
+fn Tree::change_now(self : Tree) -> Double {
+  if self.cause_at >= 0.0 {
+    self.cause_at
+  } else if self.flush_cause_at >= 0.0 {
+    self.flush_cause_at
+  } else if self.flush_read_at >= 0.0 {
+    self.read_moment()
+  } else {
+    match self.time {
+      Some(now) => {
+        self.flush_read_at = signals::untracked(now)
+        // (read before the flush's end is waited for: outside any, that is told at once)
+        let at = self.read_moment()
+        signals::after_flush(fn() { self.flush_read_at = -1.0 })
+        at
+      }
+      Option::None => self.logic
+    }
+  }
+}
+
+///|
+/// The host's now as this flush first read it, or where the logic stands if an event or an advance in the same batch
+/// has brought it further since: no change is of a moment before one already done.
+fn Tree::read_moment(self : Tree) -> Double {
+  if self.logic > self.flush_read_at { self.logic } else { self.flush_read_at }
 }
 
 ///|
