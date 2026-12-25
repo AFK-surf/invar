@@ -1018,6 +1018,10 @@ static void test_live_downloads(View *v) {
     ULONGLONG t0 = GetTickCount64();
     CHECK(SUCCEEDED(v->web->Navigate(url.c_str())));
     ULONGLONG t_nav = GetTickCount64();
+    // The first of these pages is slow on a fresh machine: once over 12 s, 3-6 s in the runs looked at.
+    // In one traced run (3.67 s) the page's answer was held 2.24 s by the browser's SmartScreen check of the address
+    // (SmartScreenNavThrottle, smartscreen.CheckUrlRep), which asks a network service; 1.3 s are not explained. The
+    // proxy search is ruled out. Whether switching SmartScreen off for the tests would help is not known.
     bool asked = download_wait([&] { return v->downloads.count(id) != 0; }, 12000);
     ULONGLONG t_ask = GetTickCount64();
     CHECK(asked);
