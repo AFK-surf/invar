@@ -1,0 +1,268 @@
+// Scene-level motion start/end signals (`Way.told`, `NodeWay.ended`, `Eased.ended`, `Choreography.ended`,
+// `ShakeWay.started_at`/`ended`, `EdgePull.told`, `flash_way`, `RunClock`) are marked `broadcast`, so 80+ bindings
+// coordinated by one timeline raise zero `[FAN_OUT]` faults across launch, mid-flight, and settle frames.
+// Plain unmarked signals still raise `[FAN_OUT]`.
+
+import "signals"
+import "ui"
+import "view"
+
+fn mfb_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn mfb_no_faults(t : ui::Tester, phase : String) -> Unit {
+  let faults = t.fanout_faults()
+  mfb_check(faults.length() == 0, "\{phase}: expected 0 [FAN_OUT] faults, got \{faults.length()}: \{faults.join(" | ")}")
+}
+
+test "motion fan-out: 80 bindings on one NodeWay::shown stay free of [FAN_OUT] across go, mid-flight, and ended" {
+  ui::set_reduced_motion(Some(false))
+  let way = NodeWay::new(0.0)
+  let hosts : Array[view::View] = []
+  let last_seen : Array[Double] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    hosts.push(root)
+    for i in 0..<80 {
+      let idx = i
+      last_seen.push(-1.0)
+      root.box(fn(row : view::View) {
+        row
+        .width(Some(10.0))
+        .height(Some(2.0))
+        .offset(.By(fn() {
+          let v = way.shown(row)
+          last_seen[idx] = v
+          (v * 20.0, 0.0)
+        }))
+        |> ignore
+      })
+      |> ignore
+    }
+  }, w=200.0, h=300.0)
+  let host = hosts[0]
+  t.frame()
+  mfb_no_faults(t, "NodeWay initial")
+  t.by_hand(fn() {
+    way.go(host, 1.0, tween(160.0, ease=.Out))
+  })
+  t.frame()
+  mfb_no_faults(t, "NodeWay launch")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  mfb_no_faults(t, "NodeWay mid-flight")
+  t.run_for(300.0)
+  mfb_no_faults(t, "NodeWay settle")
+  mfb_check(way.end_count() == 1, "NodeWay expected 1 end notification, got \{way.end_count()}")
+  mfb_check(last_seen[0] == 1.0 && last_seen[79] == 1.0, "NodeWay bindings did not settle to 1.0: \{last_seen[0]}, \{last_seen[79]}")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "motion fan-out: Choreography with 80 bindings triggers 0 [FAN_OUT] across start, mid-flight, and settle" {
+  ui::set_reduced_motion(Some(false))
+  let choreo = Choreography::new([
+    TrackSpec::{
+      name: "slide",
+      forward: tween(120.0, ease=.Out),
+      backward: tween(120.0, ease=.Out),
+    },
+  ])
+  let hosts : Array[view::View] = []
+  let last_seen : Array[Double] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    hosts.push(root)
+    for i in 0..<80 {
+      let idx = i
+      last_seen.push(-1.0)
+      root.box(fn(row : view::View) {
+        row
+        .width(Some(10.0))
+        .height(Some(2.0))
+        .offset(.By(fn() {
+          let p = choreo.progress(row, "slide")
+          last_seen[idx] = p
+          (p * 24.0, 0.0)
+        }))
+        |> ignore
+      })
+      |> ignore
+    }
+  }, w=200.0, h=300.0)
+  let host = hosts[0]
+  t.frame()
+  mfb_no_faults(t, "Choreography initial")
+  t.by_hand(fn() {
+    choreo.start(host.cause_at())
+    choreo.arm(host)
+  })
+  t.frame()
+  mfb_no_faults(t, "Choreography launch")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  mfb_no_faults(t, "Choreography mid-flight")
+  t.run_for(300.0)
+  mfb_no_faults(t, "Choreography settle")
+  mfb_check(last_seen[0] == 1.0 && last_seen[79] == 1.0, "Choreography bindings did not settle to 1.0")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "motion fan-out: Eased with 80 bindings triggers 0 [FAN_OUT] across go, mid-flight, and settle" {
+  ui::set_reduced_motion(Some(false))
+  let eased = Eased::new(0.0)
+  let hosts : Array[view::View] = []
+  let last_seen : Array[Double] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    hosts.push(root)
+    for i in 0..<80 {
+      let idx = i
+      last_seen.push(-1.0)
+      root.box(fn(row : view::View) {
+        row
+        .width(Some(10.0))
+        .height(Some(2.0))
+        .offset(.By(fn() {
+          let p = eased.shown(row)
+          last_seen[idx] = p
+          (p * 20.0, 0.0)
+        }))
+        |> ignore
+      })
+      |> ignore
+    }
+  }, w=200.0, h=300.0)
+  let host = hosts[0]
+  t.frame()
+  mfb_no_faults(t, "Eased initial")
+  t.by_hand(fn() {
+    eased.go(host, 1.0, 120.0)
+  })
+  t.frame()
+  mfb_no_faults(t, "Eased launch")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  mfb_no_faults(t, "Eased mid-flight")
+  t.run_for(300.0)
+  mfb_no_faults(t, "Eased settle")
+  mfb_check(last_seen[0] == 1.0 && last_seen[79] == 1.0, "Eased bindings did not settle to 1.0")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "motion fan-out: ShakeWay, EdgePull, flash_way, and RunClock with 80 bindings trigger 0 [FAN_OUT]" {
+  ui::set_reduced_motion(Some(false))
+  let shake = ShakeWay::new(amplitude=4.0, duration_ms=120.0, cycles=2.0)
+  let pull = EdgePull::new(limit=12.0)
+  let trig = signals::signal(0)
+  let hosts : Array[view::View] = []
+  let clocks : Array[RunClock] = []
+  let pull_seen : Array[Double] = []
+  let flash_seen : Array[Double] = []
+  let clock_seen : Array[Double] = []
+  let t = ui::Tester::tree(fn(root : view::View) {
+    hosts.push(root)
+    let flash = flash_way(root, fn() { trig.get() }, in_ms=40.0, hold_ms=40.0, out_ms=40.0)
+    let rc = RunClock::new(root, 120.0)
+    clocks.push(rc)
+    for i in 0..<80 {
+      let idx = i
+      pull_seen.push(-1.0)
+      flash_seen.push(-1.0)
+      clock_seen.push(-1.0)
+      root.box(fn(row : view::View) {
+        row.width(Some(10.0)).height(Some(2.0)) |> ignore
+        shake.shakes(row) |> ignore
+      })
+      |> ignore
+      root.box(fn(row : view::View) {
+        row
+        .width(Some(10.0))
+        .height(Some(2.0))
+        .offset(.By(fn() {
+          let (_, along, _) = pull.shown_on(row)
+          pull_seen[idx] = along
+          (along * 0.2, 0.0)
+        }))
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(row : view::View) {
+        row
+        .width(Some(10.0))
+        .height(Some(2.0))
+        .offset(.By(fn() {
+          let p = flash()
+          flash_seen[idx] = p
+          (p * 8.0, 0.0)
+        }))
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(row : view::View) {
+        row
+        .width(Some(10.0))
+        .height(Some(2.0))
+        .offset(.By(fn() {
+          let p = rc.progress()
+          clock_seen[idx] = p
+          (p * 12.0, 0.0)
+        }))
+        |> ignore
+      })
+      |> ignore
+    }
+  }, w=200.0, h=800.0)
+  let host = hosts[0]
+  let rc = clocks[0]
+  t.frame()
+  mfb_no_faults(t, "shared motion initial")
+  t.by_hand(fn() {
+    shake.shake(at=host.cause_at())
+    pull.drag(16.0, 40.0, 200.0)
+    trig.set(1)
+    rc.restart()
+  })
+  t.frame()
+  mfb_no_faults(t, "shared motion launch")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  mfb_no_faults(t, "shared motion mid-flight")
+  t.by_hand(fn() {
+    pull.let_go(host, spec=tween(100.0, ease=.Out))
+  })
+  t.run_for(400.0)
+  mfb_no_faults(t, "shared motion settle")
+  mfb_check(pull_seen[0] == 40.0 && pull_seen[79] == 40.0, "EdgePull did not publish along")
+  mfb_check(flash_seen[0] == 0.0 && flash_seen[79] == 0.0, "flash_way did not settle to 0.0")
+  mfb_check(clock_seen[0] == 1.0 && clock_seen[79] == 1.0, "RunClock did not settle to 1.0")
+  t.dispose()
+  ui::set_reduced_motion(None)
+}
+
+test "motion fan-out guardrail: plain unmarked signal with 80 direct subscribers still triggers [FAN_OUT]" {
+  let plain = signals::signal(0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    for _ in 0..<80 {
+      root.box(fn(row : view::View) {
+        row
+        .width(Some(1.0))
+        .height(fn() { Some(1.0 + (plain.get() % 2).to_double()) })
+        |> ignore
+      })
+      |> ignore
+    }
+  }, w=200.0, h=300.0)
+  let before = t.fanout_faults().length()
+  plain.set(1)
+  let faults = t.fanout_faults()
+  mfb_check(faults.length() == before + 1, "expected plain signal with 80 subscribers to trigger 1 [FAN_OUT], got \{faults.length() - before}")
+  let said = faults[faults.length() - 1]
+  mfb_check(said.starts_with("[FAN_OUT]"), "expected [FAN_OUT] prefix, got: \{said}")
+  t.set_fanout_limit(0)
+  t.frame()
+  t.dispose()
+}

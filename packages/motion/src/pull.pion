@@ -21,7 +21,7 @@ pub struct EdgePull {
 pub fn EdgePull::new(limit? : Double) -> EdgePull {
   let limit = limit.unwrap_or(6.0)
 
-  EdgePull::{ aside: NodeWay::new(0.0), limit: limit, along: 0.0, span: 0.0, told: signals::signal(0) }
+  EdgePull::{ aside: NodeWay::new(0.0), limit: limit, along: 0.0, span: 0.0, told: signals::broadcast_signal(0) }
 }
 
 ///|

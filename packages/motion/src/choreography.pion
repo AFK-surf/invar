@@ -31,7 +31,7 @@ pub fn Choreography::new(tracks : Array[TrackSpec]) -> Choreography {
   for _ in 0..<tracks.length() {
     ways.push(Way::new(0.0))
   }
-  Choreography::{ specs: tracks.copy(), ways: ways, ended: signals::signal(0), due: [] }
+  Choreography::{ specs: tracks.copy(), ways: ways, ended: signals::broadcast_signal(0), due: [] }
 }
 
 ///|

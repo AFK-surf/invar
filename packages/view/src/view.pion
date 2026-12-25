@@ -1788,6 +1788,10 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
   t.beat.set_broadcast(true)
   t.resident.set_broadcast(true)
   t.room.set_broadcast(true)
+  t.words_redone.set_broadcast(true)
+  for i in 0..<t.face_redone.length() {
+    t.face_redone[i].set_broadcast(true)
+  }
   // Lazy owner materializer capturing only `nodes`/`owning_at`/`owning_gen` (never `t`, so zero RC cycle).
   let maker_nodes = t.nodes
   let maker_at = t.owning_at
