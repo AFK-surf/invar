@@ -64,6 +64,7 @@ TABLE = {
     "mb_host_view_close": ("held", "a kept partition's end posted to the app"),
     "mb_host_view_tell": ("held", "kept for a view made after the first frame; hover posted"),
     "mb_host_view_open": ("held", "its id now, its web view made after the first frame"),
+    "mb_host_view_site_load": ("held", "its address kept as the first of a view made after the first frame"),
     "mb_host_view_place": ("held", "kept for a view made after the first frame"),
     "mb_host_window_key": ("as-is", "a web page's key, none made yet: asked as the window its page is in"),
     "mb_host_exit": ("as-is", "ends the process; a secret put on the clipboard taken off first"),

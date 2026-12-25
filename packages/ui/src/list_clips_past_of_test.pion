@@ -1,0 +1,176 @@
+// What a block of a page's list said `flips` holds that hangs past the block's foot (a speech bubble's tail, over the
+// gap under it): the block cut at its foot while it opens or comes to another height, what hangs there is cut with it,
+// but where the list says how far past the foot that block's key may be drawn (`clips_past_of`). Drawn only: the blocks
+// stand and move as with none said.
+
+import "collections"
+import "signals"
+import "view"
+
+///|
+let lcpo_hangs : Double = 7.0
+
+///|
+/// Blocks 0 to 5 of a list 300 wide, 600 tall, said `flips`, each 56 tall: block 2 holding a part 77 tall beside its
+/// label while `part` holds, and a mark 7 tall hanging under its foot (`mark`, once made). `past`: the list's
+/// `clips_past_of`; `reused`: its blocks taken again.
+fn lcpo_list(part : signals::Signal[Bool], mark : signals::Ref[Option[view::View]], past : Option[(Int) -> Double], reused : Bool) -> Tester {
+  let block = fn(slot : view::View, k : Int) {
+    slot.box(fn(b : view::View) {
+      b.row(true)
+      b.box(fn(l : view::View) { l.width(200.0).height(56.0).says(view::said(view::Role::Button, label="row\{k}")) |> ignore }) |> ignore
+      if k == 2 {
+        b.show(fn() { part.get() }, fn(x : view::View) { x.width(40.0).height(77.0) |> ignore })
+        mark.v = Some(b.box(fn(m : view::View) {
+          m.over_at((Some(20.0), None, None, Some(-lcpo_hangs))).width(20.0).height(lcpo_hangs) |> ignore
+        }))
+      }
+    }) |> ignore
+  }
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(300.0).height(600.0)
+        let keys = fn() { [0, 1, 2, 3, 4, 5] }
+        if reused {
+          p.scrolls_reused(view::Scroll::list(), keys, fn(slot : view::View, key : () -> Int) { block(slot, signals::untracked(key)) }, reuses=fn(k) { k != 2 }, est=56.0, flips=true, clips_past_of?=past) |> ignore
+        } else {
+          p.scrolls_window(view::Scroll::list(), keys, block, est=56.0, flips=true, clips_past_of?=past) |> ignore
+        }
+      }) |> ignore
+    },
+    w=300.0,
+    h=600.0,
+  )
+}
+
+///|
+/// What `go` does in a transition, frame by frame till the way is over: the most of the mark cut away in a frame, how
+/// many frames its block was cut on at all, and where the block under it stood on each.
+/// `tall`: how tall the list shows, its own foot no cut of a block.
+fn lcpo_way(t : Tester, mark : signals::Ref[Option[view::View]], go : () -> Unit, tall? : Double) -> (Double, Int, Array[Double]) {
+  let tall = tall.unwrap_or(600.0)
+  for _ in 0..<10 {
+    t.frame(ms=16.0)
+  }
+  guard mark.v is Some(m) else { return (-1.0, 0, []) }
+  guard view_tree() is Some(tree) else { return (-1.0, 0, []) }
+  view::transition(go)
+  let mut most = 0.0
+  let mut cut_on = 0
+  let under : Array[Double] = []
+  for _ in 0..<40 {
+    t.frame(ms=16.0)
+    let (_, y, _, h) = m.rect()
+    let (_, _, _, foot) = tree.draw_clip_bounds(m.id())
+    if foot < tall - 1.0 {
+      cut_on = cut_on + 1
+    }
+    let cut = y + h - foot
+    if cut > most {
+      most = cut
+    }
+    under.push(match t.query(view::Role::Button, label="row3") {
+      Some(n) => n.rect.1
+      Option::None => -1.0
+    })
+  }
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 0, "no fault of the list: " + faults.join("; "))
+  (most, cut_on, under)
+}
+
+///|
+/// Block 2 closing (`comes` false) or opening on the list's way, its mark cut by at most how much.
+fn lcpo_check(comes : Bool, reused : Bool, past : Option[(Int) -> Double], cut : Double, label : String) -> Array[Double] {
+  let part = signals::signal(!comes)
+  let mark : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = lcpo_list(part, mark, past, reused)
+  let (most, cut_on, under) = lcpo_way(t, mark, fn() { part.set(comes) })
+  t.dispose()
+  let said = label + (if comes { ", opening" } else { ", closing" }) + (if reused { ", taken again" } else { "" })
+  debug_assert(cut_on > 3, said + ": its block cut on its way: on \{cut_on} frames")
+  debug_assert((most - cut).abs() < 0.1, said + ": \{most} of what hangs under it cut, \{cut} to be")
+  under
+}
+
+///|
+test "flips list: what hangs under a block's foot is drawn whole on the way where clips_past_of says so, the blocks as with none said" {
+  for reused in [false, true] {
+    for comes in [false, true] {
+      let none = lcpo_check(comes, reused, Option::None, lcpo_hangs, "none said")
+      let said = lcpo_check(comes, reused, Some(fn(k) { if k == 2 { lcpo_hangs } else { 0.0 } }), 0.0, "7 said of its key")
+      debug_assert(none == said, "the block under it stands as with none said")
+    }
+  }
+}
+
+///|
+test "flips list: clips_past_of of another key, of less, below 0, NaN or infinite" {
+  lcpo_check(false, false, Some(fn(k) { if k == 1 { lcpo_hangs } else { 0.0 } }), lcpo_hangs, "7 said of another key") |> ignore
+  lcpo_check(false, false, Some(fn(_) { 3.0 }), lcpo_hangs - 3.0, "3 said") |> ignore
+  lcpo_check(false, false, Some(fn(_) { -5.0 }), lcpo_hangs, "-5 said") |> ignore
+  let zero = 0.0
+  lcpo_check(false, false, Some(fn(_) { zero / zero }), lcpo_hangs, "NaN said") |> ignore
+  lcpo_check(false, false, Some(fn(_) { 1.0 / zero }), lcpo_hangs, "infinity said") |> ignore
+  lcpo_check(false, false, Some(fn(_) { -1.0 / zero }), lcpo_hangs, "-infinity said") |> ignore
+}
+
+///|
+test "flips list: clips_past_of is asked by the key a block taken again holds now" {
+  let part = signals::signal(true)
+  let s = view::Scroll::list()
+  // Each block made: what says its key now, and its mark.
+  let made : Array[(() -> Int, view::View)] = []
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(300.0).height(300.0)
+        p.scrolls_reused(
+          s,
+          fn() { collections::arr_makei(40, fn(i) { i }) },
+          fn(slot : view::View, key : () -> Int) {
+            slot.box(fn(b : view::View) {
+              b.row(true)
+              b.box(fn(l : view::View) { l.width(200.0).height(56.0) |> ignore }) |> ignore
+              b.show(fn() { key() == 2 && part.get() }, fn(x : view::View) { x.width(40.0).height(77.0) |> ignore })
+              made.push((key, b.box(fn(m : view::View) {
+                m.over_at((Some(20.0), None, None, Some(-lcpo_hangs))).width(20.0).height(lcpo_hangs) |> ignore
+              })))
+            }) |> ignore
+          },
+          est=56.0,
+          flips=true,
+          clips_past_of=fn(k) { if k == 2 { lcpo_hangs } else { 0.0 } },
+        ) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=300.0,
+  )
+  let settle = fn() {
+    for _ in 0..<10 {
+      t.frame(ms=16.0)
+    }
+  }
+  settle()
+  s.put(1200.0)
+  settle()
+  let away = collections::arr_makei(made.length(), fn(i) { signals::untracked(made[i].0) })
+  s.put(0.0)
+  settle()
+  let mut taken = -1
+  for i in 0..<made.length() {
+    let (key, m) = made[i]
+    if signals::untracked(key) == 2 && (m.rect().1 - (56.0 * 2.0 + 77.0)).abs() < 1.0 {
+      taken = i
+    }
+  }
+  debug_assert(taken >= 0 && taken < away.length(), "block 2 is one made before: \{taken} of \{away.length()}")
+  debug_assert(away[taken] != 2, "it held another key in between: \{away[taken]}")
+  let mark : signals::Ref[Option[view::View]] = signals::ref_new(Some(made[taken].1))
+  let (most, cut_on, _) = lcpo_way(t, mark, fn() { part.set(false) }, tall=300.0)
+  t.dispose()
+  debug_assert(cut_on > 3, "its block cut on its way: on \{cut_on} frames")
+  debug_assert(most.abs() < 0.1, "\{most} of what hangs under it cut, 0 to be")
+}

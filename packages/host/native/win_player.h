@@ -13,10 +13,14 @@
 // to a temporary FILE_FLAG_DELETE_ON_CLOSE file, and for good where that cannot be). The player's IMFMediaEngine stream, grab_frame's IMFSourceReader stream, and the MP4 sample-table parser
 // all share this cache so bytes already delivered by the app are never fetched twice.
 //
-// Threads: UI thread owns View / WinPlayer state, IMFMediaEngine calls, DComp / D3D11 swap-chain presentation, and
-// mb_host_view_* entry points. Media Foundation callbacks (IMFMediaEngineNotify) and background threadpool workers
-// (grab_frame, MP4 frame-table scan) marshal results back to the UI thread via mb_app_call. An engine let go of is shut
-// down on one of a few threads for that (win_player_end_engine), which no one waits for. Included by win_views.cpp.
+// Threads: each player has a thread, a Direct3D device and a swap chain of its own, and a View only that thread knows;
+// every engine call and Present is made there (win_player_thread.h). The UI thread has the window's View, the visual
+// the swap chain hangs in and the mb_host_view_* entry points: it hands over what is asked and reads what the player
+// last said, and waits for neither. Media Foundation callbacks (IMFMediaEngineNotify) and background threadpool workers
+// (grab_frame, MP4 frame-table scan) hand their results to the player's thread. An engine is made and given its source
+// on one of a few threads for that, then handed over whole (WinEngineOpen): one thread has it at a time. One let go of
+// is shut down on one of a few others (win_player_end_engine). No one waits for either. A player with no thread of its
+// own (win_player_threaded off) runs on the UI thread. Included by win_views.cpp.
 //
 // With no sound output, Media Foundation opens clips with a sound track one after another, about 2.15 s each: as it
 // makes the audio renderer, its thread sleeps and tries again (10 silent clips open in 0.1 s). Neither
@@ -40,8 +44,12 @@
 
 #ifdef MB_WIN_PLAYER_TEST  // the test times the calls that can hold the UI thread and names a slow one
 #define WIN_PLAYER_CALL(view, name, call) ([&] { WinPlayerTestCall timed(view, name); return call; }())
+#define WIN_PLAYER_VSYNC(vid) (win_player_test_vsync(vid) ? S_OK : DwmFlush())
+#define WIN_PLAYER_MAKE_DEVICE(call) (win_player_test_no_device() ? E_FAIL : call)
 #else
 #define WIN_PLAYER_CALL(view, name, call) (call)
+#define WIN_PLAYER_VSYNC(vid) DwmFlush()
+#define WIN_PLAYER_MAKE_DEVICE(call) (call)
 #endif
 
 #pragma comment(lib, "mfplat.lib")
@@ -55,11 +63,26 @@ static inline size_t win_min_sz(size_t a, size_t b) { return a < b ? a : b; }
 static inline uint64_t win_min_u64(uint64_t a, uint64_t b) { return a < b ? a : b; }
 
 static DWORD win_player_ui_tid = 0;
+struct WinPlayerThread;
+static thread_local WinPlayerThread *win_player_here = NULL;  // the player whose own thread this is
+// What a player on a thread of its own has of its own, and one on the UI thread has of the window's (win_player_thread.h).
+static ID3D11Device *win_player_device(void);
+static ID3D11DeviceContext *win_player_context(void);
+static std::shared_ptr<WinPlayerThread> win_player_home(void);  // win_player_here, or none
+static bool win_player_post(const std::shared_ptr<WinPlayerThread> &home, void (*fn)(void *), void *arg);
+// Neither thread waits for bytes: not the UI's, nor a player's own.
+static bool win_player_never_waits(void) {
+  return win_player_here || (win_player_ui_tid && GetCurrentThreadId() == win_player_ui_tid);
+}
 static bool win_player_mf_started = false;
 // Never destroyed: at the process's end or a DLL's, that would be a COM call under the loader lock.
-static ComPtr<IMFDXGIDeviceManager> &win_player_dxgi_mgr = *new ComPtr<IMFDXGIDeviceManager>;
-static UINT win_player_dxgi_token = 0;
-static int win_player_dxgi_state = 0;  // 0 unchecked, 1 available, -1 software-only
+struct WinPlayerDxgi {
+  ComPtr<IMFDXGIDeviceManager> mgr;
+  UINT token = 0;
+  int state = 0;  // 0 unchecked, 1 available, -1 software-only
+};
+static WinPlayerDxgi &win_player_dxgi_ui = *new WinPlayerDxgi;  // of the window's device
+static WinPlayerDxgi &win_player_dxgi(void);
 static HANDLE win_player_pacer_stop = NULL;
 static HANDLE win_player_pacer_thread = NULL;
 static volatile LONG win_player_tick_pending = 0;
@@ -69,17 +92,21 @@ static bool win_player_ensure_mf(void) {
   if (win_player_mf_started) return true;
   if (SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET))) {
     win_player_mf_started = true;
+    // Engines are made on threads that end: the apartment they are made in must not end with them.
+    CO_MTA_USAGE_COOKIE cookie;
+    CoIncrementMTAUsage(&cookie);
     return true;
   }
   return false;
 }
 
-// Detect whether the shared D3D11 device is a hardware GPU with video support (not WARP).
+// Detect whether the D3D11 device is a hardware GPU with video support (not WARP).
 static IMFDXGIDeviceManager *win_player_get_dxgi_manager(void) {
-  if (win_player_dxgi_state != 0) return win_player_dxgi_state > 0 ? win_player_dxgi_mgr.Get() : NULL;
-  ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+  WinPlayerDxgi &x = win_player_dxgi();
+  if (x.state != 0) return x.state > 0 ? x.mgr.Get() : NULL;
+  ID3D11Device *dev = win_player_device();
   if (!dev) {
-    win_player_dxgi_state = -1;
+    x.state = -1;
     return NULL;
   }
   ComPtr<ID3D11VideoDevice> vdev;
@@ -89,31 +116,31 @@ static IMFDXGIDeviceManager *win_player_get_dxgi_manager(void) {
   if (FAILED(dev->QueryInterface(IID_PPV_ARGS(&vdev))) || FAILED(dev->QueryInterface(IID_PPV_ARGS(&xdev))) ||
       FAILED(xdev->GetAdapter(&adapter)) || FAILED(adapter->GetDesc(&desc)) ||
       (desc.VendorId == 0x1414 && desc.DeviceId == 0x008c)) {
-    win_player_dxgi_state = -1;
+    x.state = -1;
     return NULL;
   }
   ComPtr<ID3D10Multithread> mt;
   if (SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&mt)))) mt->SetMultithreadProtected(TRUE);
-  if (win_player_dxgi_mgr) {
+  if (x.mgr) {
     // Reuse the existing IMFDXGIDeviceManager so already-created IMFMediaEngine instances receive ResetDevice()
     // onto the rebuilt D3D11 device instead of remaining bound to the lost device.
-    if (FAILED(win_player_dxgi_mgr->ResetDevice(dev, win_player_dxgi_token))) {
-      win_player_dxgi_state = -1;
+    if (FAILED(x.mgr->ResetDevice(dev, x.token))) {
+      x.state = -1;
       return NULL;
     }
-    win_player_dxgi_state = 1;
-    return win_player_dxgi_mgr.Get();
+    x.state = 1;
+    return x.mgr.Get();
   }
   UINT token = 0;
   ComPtr<IMFDXGIDeviceManager> mgr;
   if (FAILED(MFCreateDXGIDeviceManager(&token, &mgr)) || FAILED(mgr->ResetDevice(dev, token))) {
-    win_player_dxgi_state = -1;
+    x.state = -1;
     return NULL;
   }
-  win_player_dxgi_mgr = mgr;
-  win_player_dxgi_token = token;
-  win_player_dxgi_state = 1;
-  return win_player_dxgi_mgr.Get();
+  x.mgr = mgr;
+  x.token = token;
+  x.state = 1;
+  return x.mgr.Get();
 }
 
 // Check at engine creation. A missing default endpoint may be back for the next player.
@@ -166,7 +193,7 @@ struct WinReadOp : IUnknown {
 };
 
 // A few threads for what can take long and no one waits for: the UI thread hands it over. Each ends after `linger` ms
-// with nothing to do. Never destroyed (win_player_dxgi_mgr).
+// with nothing to do. Never destroyed (win_player_dxgi_ui).
 struct WinPlayerThreads {
   const int most;
   const DWORD linger;
@@ -385,8 +412,15 @@ struct WinMediaCache {
     ComPtr<IMFAsyncResult> result;
   };
 
+  // A read to answer once mu is let go of, with what only the file has of it.
+  struct ReadyRead {
+    ComPtr<IMFAsyncResult> result;
+    DiskRead rest;
+  };
+
   volatile LONG ref = 1;
   int vid = 0;
+  std::shared_ptr<WinPlayerThread> home;  // its player's thread (none: the UI's); set before anyone else has it
   CRITICAL_SECTION mu;
   CONDITION_VARIABLE cv;
   std::shared_ptr<WinDiskFile> file;  // made by the first write
@@ -397,7 +431,7 @@ struct WinMediaCache {
   bool no_file = false;
   bool storing = false;  // store() is under way or on its way
   bool short_of_room = false;  // a read was not asked for: kMaxUnwritten
-  bool ui_missed = false;  // the UI thread wanted bytes only the file has
+  bool ui_missed = false;  // a thread that never waits wanted bytes only the file has
   int64_t total = -1;  // -1 unknown
   double given = 0;
   bool failed = false;
@@ -605,7 +639,7 @@ struct WinMediaCache {
     DiskRead rest;
     bool ok = !closed && !failed && cached_end_locked(off) >= off + (uint64_t)n;
     if (ok) read_store_locked(off, dst, n, rest);
-    if (ok && !rest.parts.empty() && GetCurrentThreadId() == win_player_ui_tid) {
+    if (ok && !rest.parts.empty() && win_player_never_waits()) {
       ui_missed = true;
       ok = false;
     }
@@ -615,7 +649,7 @@ struct WinMediaCache {
 
   void schedule_io_check() {
     add_ref();
-    if (mb_app_call(io_check_ui_cb, this)) return;
+    if (win_player_post(home, io_check_ui_cb, this)) return;
     EnterCriticalSection(&mu);
     io_check_pending = false;
     LeaveCriticalSection(&mu);
@@ -669,7 +703,7 @@ struct WinMediaCache {
     }
     // A worker cannot enter the view. Fail reads that would otherwise sleep forever, but a lost
     // cancellation alone must not poison other streams whose requests already reached the app.
-    std::vector<ComPtr<IMFAsyncResult>> ready;
+    std::vector<ReadyRead> ready;
     EnterCriticalSection(&mu);
     notify_pending = false;
     bool stranded = std::any_of(active_reads.begin(), active_reads.end(),
@@ -695,7 +729,7 @@ struct WinMediaCache {
   }
 
   // Pump pending async reads that can now be completed (returns list to invoke outside lock).
-  void collect_ready_async_locked(std::vector<ComPtr<IMFAsyncResult>> &ready_results);
+  void collect_ready_async_locked(std::vector<ReadyRead> &ready_results);
   void update_io_blocked_locked(WinByteStream *owner);
   bool stream_blocked_io(WinByteStream *owner, ULONGLONG *blocked_ms_out = NULL, uint64_t *blocked_off_out = NULL,
                          uint64_t *blocked_end_out = NULL, bool *recent_blocked_out = NULL);
@@ -703,12 +737,12 @@ struct WinMediaCache {
   bool prefetch_play_locked(WinByteStream *owner);
   bool prune_owner_locked(WinByteStream *owner, uint64_t from_off);
 
-  void invoke_ready(std::vector<ComPtr<IMFAsyncResult>> &ready_results) {
-    for (auto &res : ready_results) MFInvokeCallback(res.Get());
+  void invoke_ready(std::vector<ReadyRead> &ready_results) {
+    for (auto &ready : ready_results) finish_read(ready.result, std::move(ready.rest));
   }
 
   void close() {
-    std::vector<ComPtr<IMFAsyncResult>> to_invoke;
+    std::vector<ReadyRead> to_invoke;
     std::vector<WinByteStream *> affected;
     EnterCriticalSection(&mu);
     closed = true;
@@ -718,7 +752,7 @@ struct WinMediaCache {
       pa.op->cb_read = 0;
       pa.op->hr = MF_E_OPERATION_CANCELLED;
       pa.result->SetStatus(pa.op->hr);
-      to_invoke.push_back(pa.result);
+      to_invoke.push_back({pa.result, {}});
     }
     pending_async.clear();
     for (WinByteStream *o : affected) update_io_blocked_locked(o);
@@ -734,14 +768,14 @@ struct WinMediaCache {
   // Cancel the owner's pending reads, and leave the app reads it alone waits for. A seek of a streaming owner keeps
   // (`keep_covering`) the app reads that hold `keep_off` or start in the read-ahead after it: a short jump must not tear
   // down a 2 MB piece already arriving for the new position.
-  bool cancel_owner_locked(WinByteStream *owner, std::vector<ComPtr<IMFAsyncResult>> &to_invoke,
+  bool cancel_owner_locked(WinByteStream *owner, std::vector<ReadyRead> &to_invoke,
                            bool keep_covering = false, uint64_t keep_off = 0) {
     for (auto it = pending_async.begin(); it != pending_async.end();) {
       if (it->owner == owner) {
         it->op->cb_read = 0;
         it->op->hr = MF_E_OPERATION_CANCELLED;
         it->result->SetStatus(it->op->hr);
-        to_invoke.push_back(it->result);
+        to_invoke.push_back({it->result, {}});
         it = pending_async.erase(it);
       } else {
         ++it;
@@ -813,7 +847,7 @@ struct WinMediaCache {
                     WinByteStream *owner = NULL, uint64_t epoch = 0) {
     *out_got = 0;
     if (want == 0) return S_OK;
-    bool on_ui = (win_player_ui_tid != 0 && GetCurrentThreadId() == win_player_ui_tid);
+    bool on_ui = win_player_never_waits();
     ULONG total_got = 0;
     bool waiting = false;
     auto finish_wait_locked = [&]() -> bool {
@@ -1139,7 +1173,7 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
   }
 
   void cancel_and_unlock(bool keep_covering = false, uint64_t keep_off = 0) {
-    std::vector<ComPtr<IMFAsyncResult>> ready;
+    std::vector<WinMediaCache::ReadyRead> ready;
     ++epoch;
     bool notify = cache->cancel_owner_locked(this, ready, keep_covering, keep_off);
     LeaveCriticalSection(&cache->mu);
@@ -1413,7 +1447,7 @@ inline void WinMediaCache::finish_read(ComPtr<IMFAsyncResult> result, DiskRead r
   MFInvokeCallback(result.Get());
 }
 
-inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyncResult>> &ready_results) {
+inline void WinMediaCache::collect_ready_async_locked(std::vector<ReadyRead> &ready_results) {
   std::vector<WinByteStream *> affected;
   auto note_owner = [&](WinByteStream *o) {
     if (o && std::find(affected.begin(), affected.end(), o) == affected.end()) affected.push_back(o);
@@ -1424,7 +1458,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
       it->op->cb_read = 0;
       it->op->hr = MF_E_OPERATION_CANCELLED;
       it->result->SetStatus(it->op->hr);
-      ready_results.push_back(it->result);
+      ready_results.push_back({it->result, {}});
       it = pending_async.erase(it);
       continue;
     }
@@ -1433,7 +1467,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
       it->op->cb_read = 0;
       it->op->hr = E_FAIL;
       it->result->SetStatus(it->op->hr);
-      ready_results.push_back(it->result);
+      ready_results.push_back({it->result, {}});
       it = pending_async.erase(it);
       continue;
     }
@@ -1442,7 +1476,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
       it->op->cb_read = 0;
       it->op->hr = S_OK;
       it->result->SetStatus(S_OK);
-      ready_results.push_back(it->result);
+      ready_results.push_back({it->result, {}});
       it = pending_async.erase(it);
       continue;
     }
@@ -1456,8 +1490,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
       it->op->cb_read = (ULONG)take;
       it->op->hr = S_OK;
       it->result->SetStatus(S_OK);
-      if (rest.parts.empty()) ready_results.push_back(it->result);
-      else finish_read(it->result, std::move(rest));
+      ready_results.push_back({it->result, std::move(rest)});
       it = pending_async.erase(it);
       continue;
     }
@@ -1593,6 +1626,22 @@ struct WinFrameTiming {
   std::vector<double> pts_ms = {};
   std::vector<WinChunkSpan> chunks = {};  // the video track's chunks, sorted by byte
   std::vector<WinChunkSpan> audio_chunks = {};  // the first audio track's, sorted by byte
+  double each_ms = 0;  // between any two frames, where it is the same (but for times rounded to a millisecond)
+
+  // Whether the frame shown at `shown` ms is one before that of `asked`. MF may tell a time between two frames.
+  bool before(double shown, double asked) const {
+    double next;
+    if (!pts_ms.empty()) {
+      auto it = std::upper_bound(pts_ms.begin(), pts_ms.end(), shown + 1.0);
+      if (it == pts_ms.end()) return false;
+      next = *it;
+    } else {
+      if (each_ms <= 0 || shown + 1.0 >= last_ms) return false;
+      next = shown + 1.0 < first_ms ? first_ms
+                                    : first_ms + (floor((shown + 1.0 - first_ms) / each_ms) + 1.0) * each_ms;
+    }
+    return next <= asked + 0.01;
+  }
 
   static WinFrameTiming from_sorted(std::vector<double> ms) {
     if (ms.empty()) return {};
@@ -1607,6 +1656,8 @@ struct WinFrameTiming {
     // rounding differences smaller than one Media Foundation tick (100 ns).
     if (span.max_gap_ms > min_stall_ms / gap_count && span.max_gap_ms - min_gap_ms > 0.0001)
       span.pts_ms = std::move(ms);
+    else if (ms.size() > 1 && span.max_gap_ms - min_gap_ms <= 1.01)
+      span.each_ms = (span.last_ms - span.first_ms) / (double)(ms.size() - 1);
     return span;
   }
 };
@@ -2068,18 +2119,51 @@ static bool win_mf_grab_frame_png(WinMediaCache *cache, const std::wstring &mime
 // ---------------------------------------------------------------------------
 // Per-view native Media Foundation player state (owned by UI thread)
 
+struct WinMfEventMsg {
+  int vid;
+  int gen;
+  DWORD event;
+  DWORD_PTR p1;
+  DWORD p2;
+  LONG seek_id = 0;
+};
+
+// An engine is used by one thread at a time, never by the UI's where the player has a thread of its own.
+#ifdef MB_WIN_PLAYER_TEST
+template <class T>
+struct WinEnginePtr : ComPtr<T> {
+  T *operator->() const {
+    win_player_test_engine_used();
+    return ComPtr<T>::operator->();
+  }
+  T *Get() const {
+    if (ComPtr<T>::Get()) win_player_test_engine_used();
+    return ComPtr<T>::Get();
+  }
+};
+#else
+template <class T>
+using WinEnginePtr = ComPtr<T>;
+#endif
+
 class WinEngineNotify;
+struct WinEngineOpen;
 struct WinScrubCancel;
 struct WinScrubFrames;
 
 struct WinPlayer {
   int vid = 0;
+  // Set: this is the UI thread's side of a player on a thread of its own. Of what follows it only has the cache, the
+  // layer and what the UI thread alone needs; the player itself is the thread's.
+  std::shared_ptr<WinPlayerThread> link;
   int gen = 0;  // monotonic per-player token for async callbacks
   WinMediaCache *cache = NULL;
   ComPtr<WinByteStream> stream;
   ComPtr<WinEngineNotify> notify;
-  ComPtr<IMFMediaEngine> engine;
-  ComPtr<IMFMediaEngineEx> engine_ex;
+  WinEnginePtr<IMFMediaEngine> engine;
+  WinEnginePtr<IMFMediaEngineEx> engine_ex;
+  std::shared_ptr<WinEngineOpen> opening;  // the engine being made on its own thread; `engine` is NULL until it comes
+  std::vector<WinMfEventMsg> opening_events;  // what it said before it came
   bool engine_started = false;
   bool engine_ready = false;  // this engine was ready, so it may have been played; not before
   // When each stage of opening was reached (GetTickCount64), told with "player ready": a slow open names its stage.
@@ -2121,6 +2205,19 @@ struct WinPlayer {
   ULONGLONG seek_asked_ms = 0;  // when the first tick saw this ask still without a sample
   ULONGLONG seek_landed_ms = 0;  // when the first tick saw this request landed
   int seek_retries = 0;
+  // A sample new to this seek, but of a frame before the one asked for. MF lands an exact seek on it now and then, a
+  // long one most of all, at a time inside that frame (CI: 0.2 s -> 1.7 s, the picture of 1.6 s at 1.67 s), and
+  // brings no other by itself; asked again it does. So it is asked again as soon as it lands so, then as when nothing
+  // came: later retries, a rebuilt engine. The early frame is shown only once all that is spent.
+  bool seek_early = false;  // the last sample is one
+  LONGLONG seek_early_pts = INT64_MIN;
+  // MF may count from the first frame where the file's own times start later: every sample then looks early. Not
+  // judged once a sample came from before the file's first frame, nor after a rebuilt engine brought nothing else.
+  LONGLONG lowest_pts = INT64_MAX;
+  bool seek_early_off = false;
+  bool judges_early() const {
+    return !seek_early_off && !seek_near && (double)lowest_pts / 10000.0 >= timing.first_ms - 2.0;
+  }
   // A paused seek MF is still busy with when its budget runs out, every retry spent, has wedged the engine: it is
   // built again at the target, at most kSeekRebuilds times until a paused seek lands with its picture.
   static constexpr int kSeekRebuilds = 1;
@@ -2166,6 +2263,9 @@ struct WinPlayer {
   int observations = 0;
   // DirectComposition video layer inside View::content
   ComPtr<IDCompositionVisual> pic;
+  bool layer_there = false;  // on a thread of its own: the UI thread has a `pic` for this player
+  bool chain_hung = false;   // and `chain` is in it
+  bool has_layer() const { return pic || layer_there; }
   ComPtr<IDXGISwapChain1> chain;
   int chain_w = 0, chain_h = 0;
   double place_w = 0.0, place_h = 0.0;
@@ -2241,6 +2341,8 @@ struct WinPlayer {
     seeking = asynchronous;
     seek_asked_ms = seek_landed_ms = 0;
     seek_retries = 0;
+    seek_early = false;
+    seek_early_pts = INT64_MIN;
   }
 
   double seek_position(double landed) const { return seek_near ? landed : seek_seconds; }
@@ -2248,29 +2350,25 @@ struct WinPlayer {
   void land_seek(double landed) {
     // An old PTS can legitimately be the landing frame, but only if MF
     // actually offered it during this request.
-    if (has_seek_sample() || picture == Picture::AwaitingAckWithFrame ||
-        (picture == Picture::Preroll && sample_pts >= 0 && sample_pts == clock_pts(seek_position(landed))))
+    if (seek_early && picture != Picture::AwaitingAckWithFrame)
+      frame_current = false;
+    else if (has_seek_sample() || picture == Picture::AwaitingAckWithFrame ||
+             (picture == Picture::Preroll && sample_pts >= 0 && sample_pts == clock_pts(seek_position(landed))))
       frame_current = true;
     picture = Picture::Landed;
   }
 };
 
+static int win_player_linked_state(const WinPlayer *p);
+
 static int win_player_state(View *v) {
   if (v->failed) return v->player_failure;
   WinPlayer *p = v->player;
+  if (p && p->link) return win_player_linked_state(p);
   if (p && p->recovering) return 0;
   if (p && p->all_bytes && p->video && !p->frame_ready) return 2;
   return v->ready ? 1 : 0;
 }
-
-struct WinMfEventMsg {
-  int vid;
-  int gen;
-  DWORD event;
-  DWORD_PTR p1;
-  DWORD p2;
-  LONG seek_id = 0;
-};
 
 static void win_player_on_mf_event_ui(void *arg);
 
@@ -2282,8 +2380,10 @@ class WinEngineNotify : public IMFMediaEngineNotify {
   volatile LONG started_seek = 0;
   int vid = 0;
   int gen = 0;
+  std::shared_ptr<WinPlayerThread> home;
 
-  WinEngineNotify(int v, int g) : vid(v), gen(g) {}
+  WinEngineNotify(int v, int g, const std::shared_ptr<WinPlayerThread> &h = nullptr)
+      : vid(v), gen(g), home(h) {}
   void detach() { InterlockedExchange(&alive, 0); }
 
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **ppv) override {
@@ -2312,7 +2412,7 @@ class WinEngineNotify : public IMFMediaEngineNotify {
       if (started) id = started;
     }
     WinMfEventMsg *m = new WinMfEventMsg{vid, gen, event, param1, param2, id};
-    if (!mb_app_call(win_player_on_mf_event_ui, m)) delete m;
+    if (!win_player_post(home, win_player_on_mf_event_ui, m)) delete m;
     return S_OK;
   }
 };
@@ -2324,7 +2424,73 @@ static void stood(View *v);
 static void tell(View *v, int state);
 static void fail(View *v, const char *why, HRESULT hr);
 
-static int win_player_next_gen = 0;
+// The same for a player wherever it runs: on a thread of its own, `v` is its own View, which only it knows, and what is
+// said of it goes to the UI thread's (win_player_thread.h).
+static View *win_player_view(int vid);
+static void win_player_stood(View *v);
+static void win_player_ask_frame(void);
+static void win_player_say_ready(View *v);
+static void win_player_say_failed(View *v, const char *why, HRESULT hr);
+static void win_player_say_grab(View *v);    // still_state and still
+static void win_player_say_frames(View *v);  // frames
+static void win_player_shown(View *v);       // a picture was presented
+
+static std::atomic<int> win_player_next_gen{0};
+static std::atomic<int> win_player_ends{0};  // engines being shut down away from the UI thread
+
+// An engine and what it calls back into, held by one thread at a time.
+struct WinEngineRefs {
+  int vid = 0;
+  bool mf = false;  // Media Foundation stays started until this engine is gone, whatever its host does
+  ComPtr<WinByteStream> stream;
+  ComPtr<WinEngineNotify> notify;
+  WinEnginePtr<IMFMediaEngine> engine;
+  WinEnginePtr<IMFMediaEngineEx> engine_ex;
+
+  void hold_mf() { mf = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)); }
+  void let_go_of_mf() {
+    if (mf) MFShutdown();
+    mf = false;
+  }
+
+  // The last of an engine its player let go of.
+  void finish() {
+    if (engine) {
+#ifdef MB_WIN_PLAYER_TEST
+      win_player_test_before_end(engine.Get());
+#endif
+      ULONGLONG began = GetTickCount64();
+      engine->Shutdown();
+      ULONGLONG took = GetTickCount64() - began;
+      if (took >= 1000) vlog("view %d: its player's engine took %llu ms to shut down", vid, (unsigned long long)took);
+    }
+    engine_ex.Reset();
+    engine.Reset();
+    notify.Reset();
+    stream.Reset();
+    let_go_of_mf();
+    --win_player_ends;
+  }
+};
+
+// An engine on its way to its player. The thread that makes it is the only one to touch it until `state` is Opened;
+// from then on only the UI thread is. A player that lets go of it before that leaves it to its thread (Dropped).
+struct WinEngineOpen : WinEngineRefs {
+  std::wstring url;
+  std::shared_ptr<WinPlayerThread> home;
+  ComPtr<IMFDXGIDeviceManager> mgr;  // NULL: software
+  double volume = 1.0, rate = 1.0;
+  bool scrubbing = false, muted = false;
+  bool use_dxgi = false;
+  HRESULT hr = S_OK;
+  const char *why = NULL;  // it failed
+  std::atomic<ULONGLONG> t_engine{0}, t_audio{0}, t_source{0};  // WinPlayer's stages, told while it is under way
+  enum State { Opening, Opened, Dropped };
+  std::atomic<int> state{Opening};
+
+  void open();
+  HRESULT make(IMFMediaEngineClassFactory *factory, IMFDXGIDeviceManager *manager);
+};
 
 // Says how long after win_player_init each stage of opening was reached (0: not reached in this engine's start), so
 // an open that is slow, or never ends, names the stage it waits in. `what`: where it is told (ready, failed, ...).
@@ -2333,9 +2499,11 @@ static void win_player_tell_stages(View *v, const char *what) {
   if (!p || !p->t_init) return;
   ULONGLONG now = GetTickCount64();
   auto at = [&](ULONGLONG t) -> unsigned long long { return t ? (unsigned long long)(t - p->t_init) : 0ull; };
+  WinEngineOpen *o = p->opening.get();
   vlog("view %d: player open stages (%s): engine start +%llu, Media Foundation +%llu, engine +%llu, audio device +%llu, "
        "source set +%llu, now +%llu ms",
-       v->vid, what, at(p->t_start), at(p->t_mf), at(p->t_engine), at(p->t_audio), at(p->t_source), at(now));
+       v->vid, what, at(p->t_start), at(p->t_mf), at(o ? o->t_engine.load() : p->t_engine),
+       at(o ? o->t_audio.load() : p->t_audio), at(o ? o->t_source.load() : p->t_source), at(now));
 }
 
 inline void WinMediaCache::notify_ui_cb(void *arg) {
@@ -2362,16 +2530,18 @@ static void win_player_layer_transform(WinPlayer *p) {
 
 static bool win_player_chain_ready(View *v, int w, int h) {
   WinPlayer *p = v->player;
-  if (!p || !p->pic || w <= 0 || h <= 0) return false;
+  if (!p || !p->has_layer() || w <= 0 || h <= 0) return false;
   if (p->chain && p->chain_w == w && p->chain_h == h) return true;
-  if (p->chain) {
+  if (p->chain && win_player_here) {
+    p->chain.Reset();  // the UI thread shows the old one, at its size, until this has a picture
+  } else if (p->chain) {
     if (FAILED(p->chain->ResizeBuffers(2, (UINT)w, (UINT)h, DXGI_FORMAT_B8G8R8A8_UNORM, 0))) {
       p->pic->SetContent(NULL);
       p->chain.Reset();
     }
   }
   if (!p->chain) {
-    ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+    ID3D11Device *dev = win_player_device();
     if (!dev) return false;
     ComPtr<IDXGIDevice> xdev;
     ComPtr<IDXGIAdapter> adapter;
@@ -2396,7 +2566,8 @@ static bool win_player_chain_ready(View *v, int w, int h) {
         hr = factory->CreateSwapChainForComposition(dev, &sd, NULL, &p->chain);
       }
     }
-    if (SUCCEEDED(hr)) hr = p->pic->SetContent(p->chain.Get());
+    if (SUCCEEDED(hr) && p->pic) hr = p->pic->SetContent(p->chain.Get());
+    p->chain_hung = false;
     if (FAILED(hr)) {
       p->chain.Reset();
       return false;
@@ -2431,8 +2602,8 @@ static bool win_player_transfer_to_bgra(WinPlayer *p, int w, int h, std::vector<
   RECT dst = {0, 0, w, h};
   MFARGB border = {0, 0, 0, 255};
   if (p->use_dxgi) {
-    ID3D11Device *dev = (ID3D11Device *)mb_render_device();
-    ID3D11DeviceContext *ctx = (ID3D11DeviceContext *)mb_render_context();
+    ID3D11Device *dev = win_player_device();
+    ID3D11DeviceContext *ctx = win_player_context();
     if (!dev || !ctx) return false;
     D3D11_TEXTURE2D_DESC td = {};
     td.Width = (UINT)w;
@@ -2483,18 +2654,24 @@ static void win_player_video_error(View *v, const char *why, HRESULT hr);
 // teardown/rebuild path, not a new decoder or a new chain on this device.
 static bool win_player_device_removed(WinPlayer *p) {
   if (p->device_removed) return true;
-  ID3D11Device *dev = (ID3D11Device *)mb_render_device();
+  ID3D11Device *dev = win_player_device();
   if (!dev) return true;
   if (SUCCEEDED(dev->GetDeviceRemovedReason())) return false;
   p->device_removed = true;
   p->presented = false;
-  mb_host_request_frame();
+  win_player_ask_frame();
   return true;
 }
 
+static void win_player_tell_layer(View *v);
+
 static bool win_player_layer_ok(View *v) {
   WinPlayer *p = v->player;
-  if (!p->layer_failed || !p->visible || !v->ready || !p->video || !mb_render_device()) return true;
+  if (p->link) {
+    win_player_tell_layer(v);
+    return true;
+  }
+  if (!p->layer_failed || !p->visible || !v->ready || !p->video || !win_player_device()) return true;
   if (win_player_device_removed(p)) return true;
   if (!v->failed) win_player_fail(v, "the player cannot attach the video layer", E_FAIL);
   return false;
@@ -2526,12 +2703,13 @@ static bool win_player_sample(View *v, Engine *engine, bool force, bool discard 
   if (!drain && !p->seeking && win_player_ends_unasked(v, engine)) return force;  // drawn again only when asked
   LONGLONG pts = 0;
   HRESULT tick = WIN_PLAYER_CALL(v, "OnVideoStreamTick", engine->OnVideoStreamTick(&pts));
-  if (FAILED(tick) && !drain && (!p->seeking || landed) && v->ready && p->visible && p->pic &&
+  if (FAILED(tick) && !drain && (!p->seeking || landed) && v->ready && p->visible && p->has_layer() &&
       !p->layer_waiting && !win_player_device_removed(p) && !engine->IsSeeking() && !engine->IsEnded() &&
       engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA)
     win_player_video_error(v, "the player cannot decode a video frame", tick);
   if (tick == S_OK) {
     p->frame_ready = true;  // even preroll proves that this engine can decode
+    if (pts >= 0) p->lowest_pts = (std::min)(p->lowest_pts, pts);
     p->presented = false;
     p->frame_current = !drain;
     if (p->seeking && !discard) {
@@ -2547,6 +2725,10 @@ static bool win_player_sample(View *v, Engine *engine, bool force, bool discard 
                      pts == WinPlayer::clock_pts(p->seek_position(engine->GetCurrentTime()));
         bool usable = pts >= 0 && (match || (candidate && pts == p->sample_pts) ||
                                    (fresh && (!drain || reference)));
+        p->seek_early = (usable || pts == p->seek_early_pts) && p->judges_early() &&
+                        p->timing.before(pts / 10000.0, p->seek_seconds * 1000.0);
+        if (p->seek_early) p->seek_early_pts = pts;
+        if (p->seek_early && landed) usable = false;
         if (usable && drain) p->picture = engine->IsSeeking() ? Picture::Candidate : Picture::Latched;
         p->frame_current = usable && !drain;
         if (!p->frame_current) drain = true;
@@ -2601,7 +2783,7 @@ static HRESULT win_player_present(View *v, bool &decoder_error) {
     UINT stride = 0, buf_size = 0;
     BYTE *ptr = NULL;
     if (FAILED(lk->GetStride(&stride)) || FAILED(lk->GetDataPointer(&buf_size, &ptr)) || !ptr) return E_FAIL;
-    ID3D11DeviceContext *ctx = (ID3D11DeviceContext *)mb_render_context();
+    ID3D11DeviceContext *ctx = win_player_context();
     if (!ctx) return E_FAIL;
     ctx->UpdateSubresource(back.Get(), 0, NULL, ptr, stride, 0);
   }
@@ -2616,7 +2798,7 @@ static void win_player_deliver(View *v) {
   WinPlayer *p = v->player;
   if (p->scrub_holding()) return;
   if (!win_player_layer_ok(v) || p->device_removed || p->layer_waiting ||
-      !p->visible || !p->pic || !mb_render_device()) return;
+      !p->visible || !p->has_layer() || !win_player_device()) return;
   if (v->vw <= 0 || v->vh <= 0) {
     DWORD nw = 0, nh = 0;
     if (SUCCEEDED(p->engine->GetNativeVideoSize(&nw, &nh)) && nw > 0 && nh > 0) {
@@ -2629,7 +2811,7 @@ static void win_player_deliver(View *v) {
   HRESULT hr = win_player_present(v, decoder_error);
   if (FAILED(hr) && !decoder_error) {
     if (win_player_device_removed(p)) return;
-    p->pic->SetContent(NULL);
+    if (p->pic) p->pic->SetContent(NULL);
     p->chain.Reset();
     p->wic_frame.Reset();
     p->chain_w = p->chain_h = 0;
@@ -2650,10 +2832,10 @@ static void win_player_deliver(View *v) {
 #ifdef MB_WIN_PLAYER_TEST
   win_player_test_presented(v);
 #endif
-  mb_render_commit_soon();
+  win_player_shown(v);
   if (!v->drawn) {
     v->drawn = 1;
-    stood(v);
+    win_player_stood(v);
   }
 }
 
@@ -2707,11 +2889,13 @@ static bool win_player_retry_seek(View *v, Engine *engine, ULONGLONG now, bool i
   if (!p->seek_asked_ms) p->seek_asked_ms = now;
   if (landed && !p->seek_landed_ms) p->seek_landed_ms = now;
   ULONGLONG since = landed ? p->seek_landed_ms : p->seek_asked_ms;
+  ULONGLONG wait = landed && p->seek_early && !p->seek_retries ? 0 : WinPlayer::kSeekRetryMs << p->seek_retries;
   if (p->seek_retries >= WinPlayer::kSeekRetries || p->want_play || p->has_pending_seek || p->frame_current ||
-      p->has_seek_sample() || engine->IsEnded() || now - since < (WinPlayer::kSeekRetryMs << p->seek_retries) ||
+      p->has_seek_sample() || engine->IsEnded() || now - since < wait ||
       !win_player_seek_budget_left(p, now))
     return false;
   ++p->seek_retries;
+  p->seek_early = false;
   double seconds = landed ? p->seek_position(engine->GetCurrentTime()) : p->seek_seconds;
   HRESULT hr = engine->Pause();
   p->seek_drive_running = false;
@@ -2742,6 +2926,7 @@ static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool f
     win_player_sample(v, engine, force || landed);
   if (v->failed || p->recovering) return false;
   if (!ended && !last && !p->frame_current && win_player_retry_seek(v, engine, now, io_blocked)) return false;
+  bool fell_back = false;  // to an early frame: no picture that gives the rebuild back
   if (!ended && !last && (!landed || !p->frame_current)) {
     if (io_blocked && !p->has_pending_seek) {
       p->seek_deadline = now + 2000;
@@ -2757,6 +2942,10 @@ static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool f
       engine->Pause();
       return false;
     }
+    if (landed && p->seek_early) {
+      p->frame_current = fell_back = true;
+      if (p->seek_rebuilds >= WinPlayer::kSeekRebuilds) p->seek_early_off = true;
+    }
   }
   // An expired drive never restarts. A first matching ACK may still
   // settle this request once, using the cached sample or a single tick.
@@ -2766,7 +2955,7 @@ static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool f
   else
     p->picture = Picture::Held;
   p->frame_current = landed && p->frame_current && !p->has_pending_seek;
-  if (p->frame_current) p->seek_rebuilds = 0;
+  if (p->frame_current && !fell_back) p->seek_rebuilds = 0;
   p->seeking = false;
   p->seek_deadline = 0;
   if (!p->has_pending_seek) {
@@ -2816,7 +3005,7 @@ static void win_player_tick_frame(View *v, Engine *engine, bool force, bool time
   if (!time_update || !p->use_dxgi || !p->timing.max_gap_ms) return;
   bool io_blocked = p->cache && p->stream && p->cache->stream_blocked_io(p->stream.Get(), NULL, NULL);
   if (v->failed || p->recovering || !v->ready || !v->playing || v->ended || v->buffering ||
-      p->io_paused || io_blocked || !p->pic || !mb_render_device() ||
+      p->io_paused || io_blocked || !p->has_layer() || !win_player_device() ||
       engine->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA ||
       engine->IsPaused() || engine->IsSeeking() || engine->IsEnded()) {
     p->observations = 0;
@@ -3010,8 +3199,8 @@ static void win_player_refresh_state(View *v, bool seek_landed = false) {
 static bool win_player_needs_tick(View *v) {
   WinPlayer *p = v->kind == 1 ? v->player : NULL;
   if (!p || v->closed || v->failed || p->recovering || p->device_removed || !v->ready || !p->engine) return false;
-  bool playback = !p->layer_waiting && !v->ended && p->want_play && !p->io_paused && p->visible && p->video && p->pic;
-  return (playback || (p->seek_deadline && !p->want_play)) && mb_render_device();
+  bool playback = !p->layer_waiting && !v->ended && p->want_play && !p->io_paused && p->visible && p->video && p->has_layer();
+  return (playback || (p->seek_deadline && !p->want_play)) && win_player_device();
 }
 
 static void win_player_update_timer(void);
@@ -3032,6 +3221,15 @@ static void win_player_stop_pacer(void) {
   }
 }
 
+static void win_player_tick(View *v) {
+  win_player_render_frame(v, false);
+  win_player_check_io_buffering(v);
+  if (!v->failed && !v->closed && v->player) {
+    win_player_refresh_state(v);
+    win_player_stood(v);
+  }
+}
+
 static void win_player_tick_ui(void *) {
   InterlockedExchange(&win_player_tick_pending, 0);
   bool any_active = false;
@@ -3039,12 +3237,7 @@ static void win_player_tick_ui(void *) {
     View *v = kv.second;
     if (!win_player_needs_tick(v)) continue;
     any_active = true;
-    win_player_render_frame(v, false);
-    win_player_check_io_buffering(v);
-    if (!v->failed && !v->closed && v->player) {
-      win_player_refresh_state(v);
-      stood(v);
-    }
+    win_player_tick(v);
   }
   if (!any_active && win_player_pacer_thread) {
     win_player_stop_pacer();
@@ -3073,6 +3266,7 @@ static DWORD WINAPI win_player_pacer_proc(LPVOID arg) {
 }
 
 static void win_player_update_timer(void) {
+  if (win_player_here) return;  // its thread looks after each thing it does
   bool need = false;
   for (auto &kv : views) {
     View *v = kv.second;
@@ -3146,7 +3340,7 @@ static void win_player_fail(View *v, const char *why, HRESULT hr) {
   else if (p->engine) p->engine->Pause();
   v->playing = v->buffering = 0;
   v->buf_since = 0;
-  fail(v, why, hr);
+  win_player_say_failed(v, why, hr);
   win_player_update_timer();
 }
 
@@ -3172,7 +3366,7 @@ static void win_player_resume_if_paused(View *v) {
   p->last_present_ms = GetTickCount64();
   win_player_refresh_state(v);
   win_player_update_timer();
-  stood(v);
+  win_player_stood(v);
 }
 
 // How long a visible video may go without a new picture before a waiting read counts as starving it: the gap from the
@@ -3395,7 +3589,7 @@ static void win_player_io_buffering_on(View *v, Engine *engine) {
     if (!engine->IsPaused()) engine->Pause();
     win_player_refresh_state(v);
     win_player_update_timer();
-    stood(v);
+    win_player_stood(v);
     return;
   }
   bool notify = false;
@@ -3423,7 +3617,7 @@ static void win_player_io_buffering_on(View *v, Engine *engine) {
   p->last_present_ms = GetTickCount64();
   win_player_refresh_state(v);
   win_player_update_timer();
-  stood(v);
+  win_player_stood(v);
 }
 
 static void win_player_check_io_buffering(View *v) {
@@ -3439,7 +3633,7 @@ inline void WinMediaCache::io_check_ui_cb(void *arg) {
   int vid = c->vid;
   LeaveCriticalSection(&c->mu);
   if (alive) {
-    View *v = find(vid);
+    View *v = win_player_view(vid);
     if (v && !v->closed && !v->failed && v->kind == 1) {
       WinPlayer *p = v->player;
       bool notify = false;
@@ -3477,7 +3671,8 @@ static bool win_player_end_seek_wait(View *v) {
 static void win_player_arm_seek(View *v) {
   win_player_update_timer();
   WinPlayer *p = v->player;
-  if (p->seek_deadline && !p->want_play && !win_player_pacer_thread && !p->recovering && !v->failed) {
+  bool ticks = win_player_here ? win_player_needs_tick(v) : win_player_pacer_thread != NULL;
+  if (p->seek_deadline && !p->want_play && !ticks && !p->recovering && !v->failed) {
     // There will be no next tick. Close the wait without claiming a picture.
     win_player_finish_seek_frame(v, p->engine.Get(), true, true);
   }
@@ -3625,7 +3820,7 @@ static void win_player_do_seek(View *v, bool successor) {
       !p->engine->IsEnded() && before == sec) {
     p->scrub_landing = false;
     v->pos = p->pending_seek_ms;
-    stood(v);
+    win_player_stood(v);
     if (!p->presented && p->frame_current) win_player_render_frame(v, true);
     win_player_resume_if_paused(v);
     return;
@@ -3650,7 +3845,7 @@ static void win_player_do_seek(View *v, bool successor) {
 #endif
   if (FAILED(order.drive)) {
     win_player_fail(v, "the player cannot seek while paused", order.drive);
-    stood(v);
+    win_player_stood(v);
     win_player_arm_seek(v);
     return;
   }
@@ -3672,7 +3867,7 @@ static void win_player_do_seek(View *v, bool successor) {
     if (isfinite(before) && before >= 0.0) v->pos = win_player_position_ms(before, v->dur);
     win_player_resume_if_paused(v);
   }
-  stood(v);
+  win_player_stood(v);
   win_player_arm_seek(v);
 }
 
@@ -3680,48 +3875,32 @@ static void win_player_seek_to(View *v, double ms, bool approximate);
 
 #include "win_scrub.h"
 
-static std::atomic<int> win_player_ends{0};  // engines being shut down away from the UI thread
-
-// An engine its player let go of: nothing else uses it.
-struct WinEngineEnd {
-  int vid = 0;
-  bool mf = false;  // Media Foundation stays started until this engine is gone, whatever its host does
-  ComPtr<WinByteStream> stream;
-  ComPtr<WinEngineNotify> notify;
-  ComPtr<IMFMediaEngine> engine;
-  ComPtr<IMFMediaEngineEx> engine_ex;
-
-  void finish() {
-#ifdef MB_WIN_PLAYER_TEST
-    win_player_test_before_end(engine.Get());
-#endif
-    ULONGLONG began = GetTickCount64();
-    engine->Shutdown();
-    ULONGLONG took = GetTickCount64() - began;
-    if (took >= 1000) vlog("view %d: its player's engine took %llu ms to shut down", vid, (unsigned long long)took);
-    bool started = mf;
-    delete this;
-    if (started) MFShutdown();
-    --win_player_ends;
-  }
-};
-
 // Shutdown can take seconds, or for ever: so many threads that a stuck one leaves others, so few that closing many
 // players in a row piles up no threads. Each ends once the queue is empty.
 static WinPlayerThreads &win_player_ending = *new WinPlayerThreads(3, 0);
+// The same for making engines. What an engine does once it has its source is not on these.
+static WinPlayerThreads &win_player_opening = *new WinPlayerThreads(3, 0);
 
-// Let go of the player's engine. Shutdown waits for what the engine is in the middle of (seconds, when it is still
-// opening), so it is never called here: with no thread to be had, the engine waits, silent, for the next one let go of.
+// Let go of the player's engine, or of the one being made for it. Shutdown waits for what the engine is in the middle
+// of (seconds, when it is still opening), so it is never called here: with no thread to be had, the engine waits,
+// silent, for the next one let go of.
 static void win_player_end_engine(View *v, WinPlayer *p) {
   if (p->notify) p->notify->detach();
   if (p->stream) p->stream->Close();  // wake a blocking Read: Shutdown waits for it
-  if (p->engine) {
+  if (p->opening) {
+    std::shared_ptr<WinEngineOpen> open = std::move(p->opening);
+    p->opening_events.clear();
+    ++win_player_ends;
+    int was = WinEngineOpen::Opening;
+    if (!open->state.compare_exchange_strong(was, WinEngineOpen::Dropped))
+      win_player_ending.run([open] { open->finish(); }, true);
+  } else if (p->engine) {
     // Its sound goes with its picture, however long the rest takes: paused or ended, some may still be on its way out.
     // One that was never ready has made none, and may be busy opening, which this call would wait for.
     if (p->engine_ready) WIN_PLAYER_CALL(v, "SetMuted", p->engine->SetMuted(TRUE));
-    WinEngineEnd *end = new WinEngineEnd;
+    auto end = std::make_shared<WinEngineRefs>();
     end->vid = v->vid;
-    end->mf = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET));
+    end->hold_mf();
     end->stream.Swap(p->stream);
     end->notify.Swap(p->notify);
     end->engine.Swap(p->engine);
@@ -3735,13 +3914,92 @@ static void win_player_end_engine(View *v, WinPlayer *p) {
   p->stream.Reset();
 }
 
+HRESULT WinEngineOpen::make(IMFMediaEngineClassFactory *factory, IMFDXGIDeviceManager *manager) {
+  ComPtr<IMFAttributes> attrs;
+  HRESULT ok = MFCreateAttributes(&attrs, 4);
+  if (FAILED(ok)) return ok;
+  attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, notify.Get());
+  attrs->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
+  attrs->SetUINT32(MF_MEDIA_ENGINE_AUDIO_CATEGORY, AudioCategory_Media);
+  if (manager) ok = attrs->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, manager);
+  if (SUCCEEDED(ok)) ok = factory->CreateInstance(0, attrs.Get(), &engine);
+  return SUCCEEDED(ok) && !engine ? E_FAIL : ok;
+}
+
+void WinEngineOpen::open() {
+#ifdef MB_WIN_PLAYER_TEST
+  win_player_test_before_open();
+#endif
+  ComPtr<IMFMediaEngineClassFactory> factory;
+  hr = CoCreateInstance(CLSID_MFMediaEngineClassFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+  if (FAILED(hr)) {
+    why = "Media Foundation Media Engine unavailable";
+    return;
+  }
+  use_dxgi = mgr && SUCCEEDED(make(factory.Get(), mgr.Get()));
+  if (!use_dxgi) {
+    engine.Reset();
+    hr = make(factory.Get(), NULL);
+  }
+  if (SUCCEEDED(hr)) hr = engine.As(&engine_ex);
+  if (FAILED(hr)) {
+    why = "Media Foundation Media Engine could not be created";
+    return;
+  }
+  t_engine = GetTickCount64();
+  muted = muted || !win_player_has_audio_device();
+  t_audio = GetTickCount64();
+  engine->SetVolume(volume);
+  engine->SetMuted((scrubbing || muted) ? TRUE : FALSE);
+  win_player_rate(engine.Get(), rate);
+  engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
+  BSTR bstr = SysAllocString(url.c_str());
+  // SetSourceFromByteStream starts loading the byte stream directly; calling Load() afterwards
+  // discards the byte stream and attempts to reload `bstr` via IMFSourceResolver::CreateObjectFromURL.
+  hr = engine_ex->SetSourceFromByteStream(stream.Get(), bstr);
+  SysFreeString(bstr);
+  t_source = GetTickCount64();
+  if (FAILED(hr)) why = "Media Foundation could not load media stream";
+}
+
+static void win_player_on_mf_event(const WinMfEventMsg &m);
+
+// The engine is made: the player takes it, with what was asked of the player and what the engine said meanwhile.
+static void win_player_opened_ui(void *arg) {
+  std::shared_ptr<WinEngineOpen> o = std::move(*(std::shared_ptr<WinEngineOpen> *)arg);
+  delete (std::shared_ptr<WinEngineOpen> *)arg;
+  View *v = win_player_view(o->vid);
+  if (!v || !v->player || v->player->opening != o) return;  // let go of since: win_player_end_engine saw to it
+  WinPlayer *p = v->player;
+  p->opening.reset();
+  p->t_engine = o->t_engine;
+  p->t_audio = o->t_audio;
+  p->t_source = o->t_source;
+  p->engine.Swap(o->engine);
+  p->engine_ex.Swap(o->engine_ex);
+  p->use_dxgi = o->use_dxgi;
+  p->muted_headless = o->muted;
+  o->let_go_of_mf();  // the player's now
+  std::vector<WinMfEventMsg> events = std::move(p->opening_events);
+  p->opening_events.clear();
+  if (o->why) {
+    win_player_tell_stages(v, "failed");
+    win_player_fail(v, o->why, o->hr);
+    return;
+  }
+  if (p->volume != o->volume) p->engine->SetVolume(p->volume);
+  if (p->rate != o->rate) win_player_set_rate(p, p->rate);
+  if (p->scrubbing != o->scrubbing) p->engine->SetMuted((p->scrubbing || p->muted_headless) ? TRUE : FALSE);
+  for (const WinMfEventMsg &m : events) win_player_on_mf_event(m);
+}
+
 static void win_player_start_engine(View *v, bool force_muted = false) {
   WinPlayer *p = v->player;
   if (!p || v->closed || v->failed) return;
-  if (p->engine) {
+  if (p->engine || p->opening) {
     win_scrub_reset(p);
     if (!p->has_pending_seek && !p->seeking && !p->recovering) {
-      double t = p->engine->GetCurrentTime();
+      double t = p->engine ? p->engine->GetCurrentTime() : 0.0;
       p->pending_seek_ms = isfinite(t) && t > 0.0 ? win_player_position_ms(t, v->dur) : v->pos;
       p->pending_seek_near = false;
     }
@@ -3760,7 +4018,7 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
     v->loading = true;
     win_player_end_engine(v, p);
     win_player_update_timer();
-    stood(v);
+    win_player_stood(v);
   }
   p->io_paused = false;
   p->last_present_ms = 0;
@@ -3771,68 +4029,41 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
     return;
   }
   p->t_mf = GetTickCount64();
-  ComPtr<IMFMediaEngineClassFactory> factory;
-  if (FAILED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
-    win_player_tell_stages(v, "failed");
-    win_player_fail(v, "Media Foundation Media Engine unavailable", E_FAIL);
-    return;
-  }
   p->gen = ++win_player_next_gen;
-  p->notify.Attach(new WinEngineNotify(v->vid, p->gen));
-
-  auto make_engine = [&](bool try_dxgi) -> HRESULT {
-    ComPtr<IMFAttributes> attrs;
-    HRESULT hr = MFCreateAttributes(&attrs, 4);
-    if (FAILED(hr)) return hr;
-    attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, p->notify.Get());
-    attrs->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
-    attrs->SetUINT32(MF_MEDIA_ENGINE_AUDIO_CATEGORY, AudioCategory_Media);
-    if (try_dxgi) {
-      IMFDXGIDeviceManager *mgr = win_player_get_dxgi_manager();
-      if (!mgr) return E_NOINTERFACE;
-      hr = attrs->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, mgr);
-      if (FAILED(hr)) return hr;
-    }
-    return factory->CreateInstance(0, attrs.Get(), &p->engine);
-  };
-
-  p->use_dxgi = false;
-  HRESULT hr = p->software_only ? E_NOINTERFACE : make_engine(true);
-  if (SUCCEEDED(hr) && p->engine) {
-    p->use_dxgi = true;
-  } else {
-    p->engine.Reset();
-    hr = make_engine(false);
-  }
-  if (FAILED(hr) || !p->engine || FAILED(p->engine.As(&p->engine_ex)) || !p->engine_ex) {
-    win_player_tell_stages(v, "failed");
-    win_player_fail(v, "Media Foundation Media Engine could not be created", hr);
-    return;
-  }
-
-  p->t_engine = GetTickCount64();
-  p->muted_headless = force_muted || !win_player_has_audio_device();
-  p->t_audio = GetTickCount64();
-  p->engine->SetVolume(p->volume);
-  p->engine->SetMuted((p->scrubbing || p->muted_headless) ? TRUE : FALSE);
-  win_player_set_rate(p, p->rate);
-  p->engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
-
+  p->notify.Attach(new WinEngineNotify(v->vid, p->gen, win_player_home()));
   std::wstring url = win_player_url_for_mime(v->mime);
   p->stream.Attach(new WinByteStream(p->cache, v->mime, url));
   p->stream->take_probe();
-  BSTR bstr = SysAllocString(url.c_str());
-  // SetSourceFromByteStream starts loading the byte stream directly; calling Load() afterwards
-  // discards the byte stream and attempts to reload `bstr` via IMFSourceResolver::CreateObjectFromURL.
-  hr = p->engine_ex->SetSourceFromByteStream(p->stream.Get(), bstr);
-  SysFreeString(bstr);
-  p->t_source = GetTickCount64();
-  if (FAILED(hr)) {
-    win_player_tell_stages(v, "failed");
-    win_player_fail(v, "Media Foundation could not load media stream", hr);
-    return;
-  }
+  p->use_dxgi = false;
+  p->muted_headless = force_muted;
+  p->t_engine = p->t_audio = p->t_source = 0;
+
+  auto o = std::make_shared<WinEngineOpen>();
+  o->vid = v->vid;
+  o->url = url;
+  o->stream = p->stream;
+  o->home = win_player_home();
+  o->notify = p->notify;
+  if (!p->software_only) o->mgr = win_player_get_dxgi_manager();
+  o->volume = p->volume;
+  o->rate = p->rate;
+  o->scrubbing = p->scrubbing;
+  o->muted = force_muted;
+  o->hold_mf();
+  p->opening = o;
   p->engine_started = true;
+  auto open = [o] {
+    if (o->state == WinEngineOpen::Opening) o->open();  // else let go of before its turn came
+    int was = WinEngineOpen::Opening;
+    if (!o->state.compare_exchange_strong(was, WinEngineOpen::Opened)) return o->finish();
+    auto *msg = new std::shared_ptr<WinEngineOpen>(o);
+    if (!win_player_post(o->home, win_player_opened_ui, msg)) delete msg;
+  };
+  if (!win_player_opening.run(open, false)) {
+    win_player_end_engine(v, p);
+    open();
+    win_player_fail(v, "no thread to open the video on", E_OUTOFMEMORY);
+  }
 }
 
 // Restart outside the event/render stack. The queued callback owns no View,
@@ -3842,7 +4073,7 @@ struct WinVideoRetry { int vid, gen; };
 static void win_player_retry_ui(void *arg) {
   WinVideoRetry retry = *(WinVideoRetry *)arg;
   delete (WinVideoRetry *)arg;
-  View *v = find(retry.vid);
+  View *v = win_player_view(retry.vid);
   if (!v || v->closed || v->failed || !v->player || v->player->gen != retry.gen) return;
   WinPlayer *p = v->player;
   if (!p->recovering) return;
@@ -3869,13 +4100,23 @@ static void win_player_video_error(View *v, const char *why, HRESULT hr) {
   p->engine->Pause();
   v->playing = v->buffering = 0;
   win_player_update_timer();
-  stood(v);
+  win_player_stood(v);
   auto *retry = new WinVideoRetry{v->vid, p->gen};
-  if (!mb_app_call(win_player_retry_ui, retry)) {
+  if (!win_player_post(win_player_home(), win_player_retry_ui, retry)) {
     delete retry;
     p->recovering = false;
     win_player_fail(v, why, hr);
   }
+}
+
+// An old manager on a new software device can keep ticking S_FALSE forever: the engine is made again in software. Asked
+// as a device is restored, and again once the engine says it has video: before that (still being made, or its
+// metadata not read) nothing could be told.
+static bool win_player_lost_decoder(View *v) {
+  WinPlayer *p = v->player;
+  if (!p->use_dxgi || win_player_dxgi().state >= 0 || !p->engine || !p->engine->HasVideo()) return false;
+  win_player_video_error(v, "the restored device cannot decode video", E_FAIL);
+  return p->recovering || v->failed;
 }
 
 // At the paused seek deadline, MF may still be seeking or have returned SEEKED with an empty video queue
@@ -3898,7 +4139,7 @@ static bool win_player_rebuild_wedged(View *v) {
        (int)io_blocked, (unsigned long long)blocked_ms, (unsigned)reads, (unsigned)waits, (int)p->scrub_decoding,
        (int)p->scrub_served, p->seek_retries, (int)(p->picture == WinPlayer::Picture::Landed));
   auto *retry = new WinVideoRetry{v->vid, p->gen};
-  if (!mb_app_call(win_player_retry_ui, retry)) {
+  if (!win_player_post(win_player_home(), win_player_retry_ui, retry)) {
     delete retry;
     return false;
   }
@@ -3913,7 +4154,7 @@ static bool win_player_rebuild_wedged(View *v) {
   p->io_paused = false;
   v->pos = p->pending_seek_ms;
   win_player_update_timer();
-  stood(v);
+  win_player_stood(v);
   return true;
 }
 
@@ -3997,7 +4238,7 @@ static void win_player_enter_start_wait(View *v) {
        v->ahead);
   win_player_refresh_state(v);
   win_player_update_timer();
-  stood(v);
+  win_player_stood(v);
 }
 
 static void win_player_read_timing(View *v);
@@ -4006,6 +4247,7 @@ static void win_player_take_timing(WinPlayer *p, WinFrameTiming &tmp) {
   if (p->timing.chunks.empty() && !tmp.chunks.empty()) p->timing.chunks = std::move(tmp.chunks);
   if (p->timing.audio_chunks.empty() && !tmp.audio_chunks.empty()) p->timing.audio_chunks = std::move(tmp.audio_chunks);
   if (p->timing.max_gap_ms <= 0.0 && tmp.max_gap_ms > 0.0) {  // a uniform timeline has no pts_ms
+    p->timing.each_ms = tmp.each_ms;
     p->timing.first_ms = tmp.first_ms;
     p->timing.last_ms = tmp.last_ms;
     p->timing.max_gap_ms = tmp.max_gap_ms;
@@ -4014,17 +4256,24 @@ static void win_player_take_timing(WinPlayer *p, WinFrameTiming &tmp) {
 }
 
 static void win_player_on_mf_event_ui(void *arg) {
-  WinMfEventMsg *m = (WinMfEventMsg *)arg;
-  int vid = m->vid, gen = m->gen;
-  DWORD ev = m->event;
-  DWORD_PTR p1 = m->p1;
-  DWORD p2 = m->p2;
-  LONG seek_id = m->seek_id;
-  delete m;
+  WinMfEventMsg m = *(WinMfEventMsg *)arg;
+  delete (WinMfEventMsg *)arg;
+  win_player_on_mf_event(m);
+}
 
-  View *v = find(vid);
-  if (!v || v->closed || v->failed || v->kind != 1 || !v->player || v->player->gen != gen || !v->player->engine) return;
+static void win_player_on_mf_event(const WinMfEventMsg &m) {
+  DWORD ev = m.event;
+  DWORD_PTR p1 = m.p1;
+  DWORD p2 = m.p2;
+  LONG seek_id = m.seek_id;
+  View *v = win_player_view(m.vid);
+  if (!v || v->closed || v->failed || v->kind != 1 || !v->player || v->player->gen != m.gen) return;
   WinPlayer *p = v->player;
+  if (p->opening) {
+    p->opening_events.push_back(m);
+    return;
+  }
+  if (!p->engine) return;
 
   if (p->recovering) return;
   if (ev == MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR) p->check_streams = true;
@@ -4052,6 +4301,7 @@ static void win_player_on_mf_event_ui(void *arg) {
     case MF_MEDIA_ENGINE_EVENT_CANPLAY:
     case MF_MEDIA_ENGINE_EVENT_CANPLAYTHROUGH: {
       p->video = p->engine->HasVideo() != FALSE;
+      if (!v->ready && win_player_lost_decoder(v)) return;
       win_player_refresh_state(v);
       if (v->ready && !win_player_layer_ok(v)) return;
       if (!v->ready && (ev != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA || !p->video || (v->vw > 0 && v->vh > 0))) {
@@ -4062,7 +4312,7 @@ static void win_player_on_mf_event_ui(void *arg) {
         v->loading = false;
         vlog("view %d: player ready (%.0f ms, %dx%d)", v->vid, v->dur, v->vw, v->vh);
         win_player_tell_stages(v, "ready");
-        if (!v->told) tell(v, 1);
+        if (!v->told) win_player_say_ready(v);
         if (p->cache && ((p->timing.chunks.empty() && p->timing.audio_chunks.empty()) || p->timing.pts_ms.empty())) {
           // What frames() would find, from the moov already cached: the chunks and the frame timeline (for the
           // progress limit and the starve period), before (or without) the app asking for frames(). From memory; a moov
@@ -4098,7 +4348,7 @@ static void win_player_on_mf_event_ui(void *arg) {
       }
       if (ev != MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA && (!p->holding_seek_frame() || !p->presented))
         win_player_render_frame(v, true);
-      stood(v);
+      win_player_stood(v);
       win_player_update_timer();
       break;
     }
@@ -4130,7 +4380,7 @@ static void win_player_on_mf_event_ui(void *arg) {
           ev == MF_MEDIA_ENGINE_EVENT_PROGRESS) {
         win_player_check_io_buffering(v);
       }
-      stood(v);
+      win_player_stood(v);
       win_player_arm_seek(v);
       break;
     case MF_MEDIA_ENGINE_EVENT_ERROR: {
@@ -4185,13 +4435,12 @@ struct WinGrabDone {
 
 static void win_player_grab_done_ui(void *arg) {
   WinGrabDone *d = (WinGrabDone *)arg;
-  View *v = find(d->vid);
+  View *v = win_player_view(d->vid);
   if (v && !v->closed && v->kind == 1 && v->player && v->player->grab_gen == d->grab_gen) {
     v->still.swap(d->png);
     v->still_state = v->still.empty() ? -1 : 2;
     vlog("view %d: frame %s", v->vid, v->still_state == 2 ? "grabbed" : "not grabbed");
-    grabs.push_back({v->vid, v->still_state == 2 ? 1 : -1});
-    mb_host_request_frame();
+    win_player_say_grab(v);
   }
   delete d;
 }
@@ -4200,10 +4449,11 @@ static void CALLBACK win_player_grab_worker(PTP_CALLBACK_INSTANCE, void *arg) {
   WinGrabJob *j = (WinGrabJob *)arg;
   std::vector<uint8_t> png;
   win_mf_grab_frame_png(j->cache, j->mime, j->ms, png);
+  std::shared_ptr<WinPlayerThread> home = j->cache->home;
   j->cache->release();
   WinGrabDone *done = new WinGrabDone{j->vid, j->grab_gen, std::move(png)};
   delete j;
-  mb_app_call(win_player_grab_done_ui, done);
+  if (!win_player_post(home, win_player_grab_done_ui, done)) delete done;
 }
 
 struct WinFramesJob {
@@ -4221,12 +4471,12 @@ struct WinFramesDone {
 
 static void win_player_frames_done_ui(void *arg) {
   WinFramesDone *d = (WinFramesDone *)arg;
-  View *v = find(d->vid);
+  View *v = win_player_view(d->vid);
   if (v && !v->closed && v->kind == 1 && v->player && d->timing_only) {
     win_player_take_timing(v->player, d->timing);
     if (v->ready && !v->failed && !v->player->recovering) {
       v->ahead = win_player_buffered_ms(v);
-      stood(v);
+      win_player_stood(v);
     }
   } else if (v && !v->closed && v->kind == 1 && v->player) {
     v->player->frames_running = false;
@@ -4244,9 +4494,9 @@ static void win_player_frames_done_ui(void *arg) {
     vlog("view %d: frames read (%d characters)", v->vid, (int)v->frames.size());
     if (v->ready && !v->failed && !v->player->recovering) {
       v->ahead = win_player_buffered_ms(v);
-      stood(v);
+      win_player_stood(v);
     }
-    mb_host_request_frame();
+    win_player_say_frames(v);
   }
   delete d;
 }
@@ -4255,10 +4505,11 @@ static void CALLBACK win_player_frames_worker(PTP_CALLBACK_INSTANCE, void *arg) 
   WinFramesJob *j = (WinFramesJob *)arg;
   WinFrameTiming timing;
   std::wstring out = win_mp4_parse_frames(j->cache, &timing, j->timing_only);
+  std::shared_ptr<WinPlayerThread> home = j->cache->home;
   j->cache->release();
   WinFramesDone *done = new WinFramesDone{j->vid, std::move(out), std::move(timing), j->timing_only};
   delete j;
-  if (!mb_app_call(win_player_frames_done_ui, done)) delete done;
+  if (!win_player_post(home, win_player_frames_done_ui, done)) delete done;
 }
 
 static void win_player_read_timing(View *v) {
@@ -4269,6 +4520,44 @@ static void win_player_read_timing(View *v) {
   cache->release();
   delete job;
 }
+
+struct WinBytesNews {
+  bool read_failed = false, empty_media = false, start_now = false;
+  bool changed = false;  // an end, a failure, the engine to start, a read it waited for, the last byte
+};
+
+// What the app's bytes, now in the cache, mean for the player. The app hands them over in small pieces (4 KB) many
+// times a frame: the view is told, and buffering looked at, when something changed, otherwise at most every 100 ms
+// (50 ms for buffering while stopped for bytes).
+static void win_player_bytes_came(View *v, const WinBytesNews &news) {
+  WinPlayer *p = v->player;
+  ULONGLONG now = GetTickCount64();
+  if (news.changed || now - p->last_read_ui_ms >= 100) {
+    p->last_read_ui_ms = now;
+    if (!news.read_failed && !news.empty_media && v->ready && !v->failed && !p->recovering) v->ahead = win_player_buffered_ms(v);
+    win_player_stood(v);
+  }
+  if (news.read_failed) {
+    win_player_fail(v, "its file could not be read", E_FAIL);
+  } else if (news.empty_media) {
+    v->player_failure = -4;
+    win_player_fail(v, "empty media", E_FAIL);
+  } else if (news.start_now) {
+    win_player_start_engine(v);
+  } else if (v->ready && !v->failed && !p->recovering &&
+             (news.changed || now - p->last_io_check_ms >= (p->io_paused ? 50u : 100u))) {
+    win_player_check_io_buffering(v);
+  }
+}
+
+static void win_player_close(View *v);
+static void win_player_set_visible(View *v, bool vis);
+static void win_player_device_lost(View *v);
+static void win_player_device_restored(View *v);
+static void win_player_control(View *v, int op, double value);
+static bool win_player_can_copy_frame(View *v);
+
+#include "win_player_thread.h"
 
 // ---------------------------------------------------------------------------
 // Public hooks called from win_views.cpp
@@ -4282,6 +4571,7 @@ static void win_player_create_layer(View *v) {
     release_view_visuals(v);
     p->pic.Reset();
   }
+  win_player_hang(v);
 }
 
 static bool win_player_init(View *v, const std::wstring &mime) {
@@ -4296,6 +4586,14 @@ static bool win_player_init(View *v, const std::wstring &mime) {
   p->cache = new WinMediaCache(v->vid);
   v->player = p;
   win_player_create_layer(v);
+  if (win_player_threaded && !win_player_link(v)) {
+    if (v->content && p->pic) v->content->RemoveVisual(p->pic.Get());
+    release_view_visuals(v);
+    v->player = NULL;
+    p->cache->release();
+    delete p;
+    return false;
+  }
   return true;
 }
 
@@ -4303,6 +4601,7 @@ static void win_player_close(View *v) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p) return;
   v->player = NULL;
+  std::shared_ptr<WinPlayerThread> link = std::move(p->link);
   win_scrub_reset(p);
   p->grab_gen++;
   if (p->cache) p->cache->close();
@@ -4320,6 +4619,7 @@ static void win_player_close(View *v) {
     p->cache = NULL;
   }
   delete p;
+  if (link) link->close();
   win_player_update_timer();
 }
 
@@ -4329,19 +4629,18 @@ static void win_player_placed(View *v, double pw, double ph) {
   p->place_w = pw;
   p->place_h = ph;
   win_player_layer_transform(p);
+  if (p->link) win_player_tell_layer(v);
 }
 
-// Keeps win_player_dxgi_mgr alive across TDR so live IMFMediaEngine instances switch seamlessly when
+// Keeps the manager alive across TDR so live IMFMediaEngine instances switch seamlessly when
 // win_player_device_restored_global() calls IMFDXGIDeviceManager::ResetDevice() on the new D3D11 device.
 static void win_player_device_lost_global(void) {
-  win_player_dxgi_state = 0;
+  win_player_dxgi_ui.state = 0;
 }
 
 static void win_player_device_restored_global(void) {
-  win_player_dxgi_state = 0;
-  if (win_player_dxgi_mgr) {
-    win_player_get_dxgi_manager();
-  }
+  win_player_dxgi_ui.state = 0;
+  if (win_player_dxgi_ui.mgr) win_player_get_dxgi_manager();
 }
 
 static void win_player_device_lost(View *v) {
@@ -4358,26 +4657,42 @@ static void win_player_device_lost(View *v) {
   p->presented = p->layer_failed = p->layer_waiting = false;
   p->observations = 0;
   v->drawn = 0;
-  stood(v);
+  win_player_stood(v);
+  if (p->link) {
+    win_player_tell_layer(v);
+    int gen = ++p->link->layer_gen;
+    p->link->send([gen](View *own) {
+      win_player_here->own_layer_gen = gen;
+      win_player_device_lost(own);
+    });
+  }
   win_player_update_timer();
 }
 
 static void win_player_device_restored(View *v) {
   WinPlayer *p = v ? v->player : NULL;
-  if (!p || v->failed || !mb_render_device()) return;
+  if (!p || v->failed || !win_player_device()) return;
   p->device_removed = false;
   p->observations = 0;
-  if (p->layer_waiting) return;
-  IDCompositionDevice *dc = (IDCompositionDevice *)mb_render_dcomp();
-  if (!p->pic && (!dc || !v->content || FAILED(dc->CreateVisual(&p->pic)) || !p->pic ||
-                 FAILED(v->content->AddVisual(p->pic.Get(), FALSE, NULL)))) {
-    p->pic.Reset();
-    p->layer_failed = true;
+  if (p->layer_waiting) {
+    if (p->link) win_player_tell_layer(v);
+    return;
+  }
+  IDCompositionDevice *dc = win_player_here ? NULL : (IDCompositionDevice *)mb_render_dcomp();
+  if (!win_player_here && !p->pic) {
+    if (!dc || !v->content || FAILED(dc->CreateVisual(&p->pic)) || !p->pic ||
+        FAILED(v->content->AddVisual(p->pic.Get(), FALSE, NULL))) {
+      p->pic.Reset();
+      p->layer_failed = true;
+    }
+    win_player_hang(v);
   }
   if (!win_player_layer_ok(v) || p->layer_failed) return;
-  // An old manager on a new software device can keep ticking S_FALSE forever.
-  if (p->use_dxgi && win_player_dxgi_state < 0 && p->engine && p->engine->HasVideo())
-    return win_player_video_error(v, "the restored device cannot decode video", E_FAIL);
+  if (p->link) {
+    p->link->restored();
+    return;
+  }
+  if (win_player_lost_decoder(v)) return;
   win_player_layer_transform(p);
   if (p->scrub_served && p->scrub_frames && p->scrub_shown_ms >= 0.0) {
     win_scrub_show(v, p->scrub_shown_ms);
@@ -4392,6 +4707,10 @@ static void win_player_set_visible(View *v, bool vis) {
   if (!p) return;
   bool was = p->visible;
   p->visible = vis;
+  if (p->link) {
+    win_player_tell_layer(v);
+    return;
+  }
   if (!vis) {
     p->observations = 0;
     // Hidden playback advances without Present. Never rewind to the last
@@ -4420,8 +4739,7 @@ static void win_player_grab_shown(View *v, double side) {
   v->still.clear();
   if (!win_player_can_copy_frame(v)) {
     v->still_state = -1;
-    grabs.push_back({v->vid, -1});
-    mb_host_request_frame();
+    win_player_say_grab(v);
     return;
   }
   double longest = (double)(v->vw > v->vh ? v->vw : v->vh);
@@ -4439,11 +4757,14 @@ static void win_player_grab_shown(View *v, double side) {
   }
   v->still_state = v->still.empty() ? -1 : 2;
   vlog("view %d: frame %s", v->vid, v->still_state == 2 ? "grabbed" : "not grabbed");
-  grabs.push_back({v->vid, v->still_state == 2 ? 1 : -1});
-  mb_host_request_frame();
+  win_player_say_grab(v);
 }
 
 static void win_player_snap(View *v) {
+  if (v->player && v->player->link) {
+    win_player_ask_snap(v);
+    return;
+  }
   if (!win_player_can_copy_frame(v) || !v->shown || !v->placed) return;
   WinPlayer *p = v->player;
   std::vector<uint8_t> bgra;
@@ -4466,11 +4787,11 @@ static void win_player_seek_to(View *v, double ms, bool approximate) {
       p->has_pending_seek = false;
       p->pending_seek_ms = v->pos = ms;
       p->pending_seek_near = approximate;
-      stood(v);
+      win_player_stood(v);
     } else if (!p->seeking && !p->presented && p->frame_current) {
       p->scrub_landing = false;
       v->pos = ms;
-      stood(v);
+      win_player_stood(v);
       win_player_render_frame(v, true);
     }
     win_player_resume_if_paused(v);
@@ -4484,7 +4805,7 @@ static void win_player_seek_to(View *v, double ms, bool approximate) {
   p->pending_seek_near = approximate;
   if (!v->ready || p->seeking || p->recovering) {
     v->pos = ms;
-    stood(v);
+    win_player_stood(v);
   } else {
     win_player_do_seek(v, replacing);
   }
@@ -4493,6 +4814,7 @@ static void win_player_seek_to(View *v, double ms, bool approximate) {
 static void win_player_control(View *v, int op, double value) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p || (v->failed && op <= 11)) return;
+  if (p->link) return win_player_ask(v, op, value);
   switch (op) {
     case 1: {  // play
       double resume_ms = -1.0;
@@ -4546,7 +4868,7 @@ static void win_player_control(View *v, int op, double value) {
       else if (p->engine) p->engine->Pause();
       v->playing = v->buffering = 0;
       v->buf_since = 0;
-      stood(v);
+      win_player_stood(v);
       win_player_arm_seek(v);
       break;
     case 3:   // exact seek
@@ -4565,7 +4887,7 @@ static void win_player_control(View *v, int op, double value) {
           }
           v->pos = ms;
           v->ended = 0;
-          stood(v);
+          win_player_stood(v);
           return;
         }
       }
@@ -4582,7 +4904,7 @@ static void win_player_control(View *v, int op, double value) {
         p->rate = value;
         v->rate = value;
         if (p->engine && !p->recovering && !p->seek_drive) win_player_set_rate(p, value);
-        stood(v);
+        win_player_stood(v);
       }
       break;
     case 10:  // volume
@@ -4600,7 +4922,7 @@ static void win_player_control(View *v, int op, double value) {
           delete job;
           v->frames.clear();
           v->frames_said = true;
-          mb_host_request_frame();
+          win_player_say_frames(v);
         }
       }
       break;
@@ -4614,8 +4936,7 @@ static void win_player_control(View *v, int op, double value) {
         p->cache->release();
         delete job;
         v->still_state = -1;
-        grabs.push_back({v->vid, -1});
-        mb_host_request_frame();
+        win_player_say_grab(v);
       }
       break;
     }
@@ -4654,14 +4975,14 @@ static int32_t win_player_read_next(View *v, double *out) {
   return res;
 }
 
+// The app's bytes go into the cache on the UI thread, whatever the player is doing: its engine may be waiting for them.
 static void win_player_read_answer(View *v, int32_t req, const uint8_t *data, int32_t n, double total_arg, int32_t more) {
   WinPlayer *p = v ? v->player : NULL;
   if (!p || !p->cache) return;
   WinMediaCache *c = p->cache;
-  std::vector<ComPtr<IMFAsyncResult>> to_invoke;
-  bool read_failed = false;
-  bool empty_media = false;
-  bool start_now = false;
+  std::vector<WinMediaCache::ReadyRead> to_invoke;
+  WinBytesNews news;
+  bool &read_failed = news.read_failed, &empty_media = news.empty_media, &start_now = news.start_now;
   bool need_notify = false;
   bool had_all = p->all_bytes;
 
@@ -4718,25 +5039,7 @@ static void win_player_read_answer(View *v, int32_t req, const uint8_t *data, in
   if (need_notify) c->schedule_notify();
   bool woke = !to_invoke.empty();
   c->invoke_ready(to_invoke);
-  // The app hands bytes over in small pieces (4 KB) many times a frame. Tell the view, and look at buffering, when
-  // something changed (an end, a failure, the engine to start, a read it waited for, the last byte), otherwise at most
-  // every 100 ms (50 ms for buffering while stopped for bytes).
-  ULONGLONG now = GetTickCount64();
-  bool changed = read_failed || empty_media || start_now || !more || woke || (p->all_bytes && !had_all);
-  if (changed || now - p->last_read_ui_ms >= 100) {
-    p->last_read_ui_ms = now;
-    if (!read_failed && !empty_media && v->ready && !v->failed && !p->recovering) v->ahead = win_player_buffered_ms(v);
-    stood(v);
-  }
-  if (read_failed) {
-    win_player_fail(v, "its file could not be read", E_FAIL);
-  } else if (empty_media) {
-    v->player_failure = -4;
-    win_player_fail(v, "empty media", E_FAIL);
-  } else if (start_now) {
-    win_player_start_engine(v);
-  } else if (v->ready && !v->failed && !p->recovering &&
-             (changed || now - p->last_io_check_ms >= (p->io_paused ? 50u : 100u))) {
-    win_player_check_io_buffering(v);
-  }
+  news.changed = read_failed || empty_media || start_now || !more || woke || (p->all_bytes && !had_all);
+  if (p->link) win_player_tell_bytes(v, news);
+  else win_player_bytes_came(v, news);
 }

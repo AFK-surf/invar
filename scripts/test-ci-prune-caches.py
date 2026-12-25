@@ -69,6 +69,7 @@ class Retention(unittest.TestCase):
         linux_apt = "linux-apt-debs-v5-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache-gst"
         webkit = "linux-apt-debs-webkit-v1-ubuntu26-webkit6-xvfb-atspi"
         for key in (linux_apt, webkit, "invar-webview2-v1-" + DIGEST,
+                    f"invar-win-embed-sources-v1-{DIGEST}-{PIN}", "invar-gpu-native-v1-" + PIN,
                     "android-compile-jars-v1-" + DIGEST, "win-shaders-baked-ok-v1-" + DIGEST):
             self.assertTrue(p.is_managed(key), key)
             self.assertFalse(eligible(item(4, key)), key)
@@ -209,6 +210,7 @@ class Retention(unittest.TestCase):
         for key in ("mesa-shader-v2-" + TAIL, "mesa-shader-v3-" + TAIL, "mesa-shader-v3-" + TAIL + "-x64",
                     "win-shaders-bin-v4-" + ENV + "-" + DIGEST,
                     "linux-apt-debs-v3-" + apt, "linux-apt-debs-v4-" + apt + "-ccache",
+                    "linux-apt-debs-webkit-v1-ubuntu26-webkit6-xvfb",
                     "native-host-v4-" + linux + DIGEST, "native-host-v3-" + mac + "ios18.5--mac15.5--" + DIGEST,
                     "pion-v6-linux-x86_64-" + HEAD, "pion-v6-macos-arm64-" + HEAD,
                     "pion-v5-linux-x86_64-" + HEAD, "pion-v5-macos-arm64-" + HEAD,

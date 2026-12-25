@@ -11,7 +11,7 @@
 #   bash android/browser-e2e/e2e.sh serve &               # the loopback server, port 8765
 #   bash android/browser-e2e/e2e.sh seq write read:a=acct-a,b=acct-b drop_active read:a=,b=acct-b idle \
 #       read:a=,b=acct-b write drop_cold read:a=,b=acct-b drop_early read:a=,b=acct-b
-#   bash android/browser-e2e/e2e.sh seq features prepare_stop
+#   bash android/browser-e2e/e2e.sh seq features prepare_stop address
 #   bash android/browser-e2e/e2e.sh seq tmp tmpread       # a run's own profile: nothing of the run before's
 #
 # Needs ANDROID_HOME (default ~/Library/Android/sdk) with build-tools 36.0.0, android-36 and an NDK, a JDK, python3,

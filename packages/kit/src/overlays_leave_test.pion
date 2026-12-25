@@ -1,0 +1,226 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+// Each overlay of overlays.pion closed by hand in a window that moves only for a cause (a Tester's, as ui::run's): it
+// goes over the time it says, whatever its owner wraps its own change in (motion::shown_in_transition), and what else
+// the owner changes with it does not.
+
+/// How `words` are drawn now: as see-through as they are, their top; none where they are not.
+fn ovl_leave_seen(t : ui::Tester, words : String) -> Option[(Double, Double)] {
+  match collections::arr_iter(t.drawn_words_found()).find_first(fn(w) { w.0.words.contains(words) }) {
+    Some(w) => Some((w.0.alpha, w.0.y))
+    None => None
+  }
+}
+
+/// `t`, where `words` show at rest, as `close` closes them: they go out over `ms` a little each frame (never up again,
+/// none of it by `most` points or more a frame), and nothing said to leave was cut.
+fn ovl_leave_plays(t : ui::Tester, words : String, ms : Double, close : () -> Unit, label~ : String, most~ : Double = 4.0) -> Unit {
+  guard ovl_leave_seen(t, words) is Some(first) else { panic("\{label}: \{words} shown at first") }
+  debug_assert(first.0 > 0.99, "\{label}: at rest, wholly there: \{first.0}")
+  close()
+  let mut was = first
+  let mut on = 0
+  let mut gone = false
+  let said : Array[String] = []
+  for _ in 0..<((ms / 16.0).to_int() + 4) {
+    match ovl_leave_seen(t, words) {
+      Some(now) => {
+        said.push("\{now.0}@\{now.1}")
+        debug_assert(!gone, "\{label}: gone, then there again: \{said.join(" ")}")
+        debug_assert(now.0 <= was.0 + 0.001 && was.0 - now.0 < 0.5, "\{label}: out a little a frame: \{said.join(" ")}")
+        debug_assert((now.1 - was.1).abs() < most, "\{label}: no jump: \{said.join(" ")}")
+        was = now
+        on += 1
+      }
+      None => gone = true
+    }
+    t.frame(ms=16.0)
+  }
+  debug_assert(on.to_double() * 16.0 >= ms * 0.7, "\{label}: seen going over \{ms}: \{on} frames, \{said.join(" ")}")
+  debug_assert(gone, "\{label}: gone once its time is over: \{said.join(" ")}")
+  t.assert_leaves_play(label~)
+}
+
+fn ovl_leave_dialog(open : signals::Signal[Bool]) -> ui::Tester {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    button(root, "Turn", fn() { open.set(!open.get()) }) |> ignore
+    dialog(root, fn() { open.get() }, fn() { open.set(false) }, title="Confirm", fn(p) {
+      button(p, "OK", fn() { open.set(false) }) |> ignore
+    }) |> ignore
+  }, w=400.0, h=400.0)
+  t.run_for(500.0)
+  t
+}
+
+test "overlay leave: a dialog closed by Escape, a press outside, its own button" {
+  for how in ["escape", "outside", "button"] {
+    let t = ovl_leave_dialog(signals::signal(true))
+    ovl_leave_plays(t, "Confirm", 100.0, label="dialog, \{how}", fn() {
+      match how {
+        "escape" => t.key(ui::key_escape)
+        "outside" => t.tap(390.0, 390.0)
+        _ => t.tap_text("OK")
+      }
+    })
+    t.dispose()
+  }
+}
+
+test "overlay leave: a popover closed by Escape and a press outside" {
+  for how in ["escape", "outside"] {
+    let open = signals::signal(true)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(400.0)
+      popover(root, fn() { open.get() }, fn() { open.set(false) }, fn(p) { p.width(160.0).height(60.0).words("Panel") |> ignore }) |> ignore
+    }, w=400.0, h=400.0)
+    t.run_for(500.0)
+    ovl_leave_plays(t, "Panel", 100.0, label="popover, \{how}", fn() {
+      if how == "escape" { t.key(ui::key_escape) } else { t.tap(390.0, 390.0) }
+    })
+    t.dispose()
+  }
+}
+
+test "overlay leave: a menu closed by a pick, by keys, a press outside" {
+  for how in ["pick", "keys", "escape", "outside"] {
+    let open = signals::signal(true)
+    let picked = ui::ref_new("")
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(400.0)
+      dropdown_menu(root, [menu_item("copy", "Copy"), menu_radio("dark", "Dark")], fn() { open.get() }, fn(id) { picked.v = id }, fn() {
+        open.set(false)
+      }) |> ignore
+    }, w=400.0, h=400.0)
+    t.run_for(500.0)
+    ovl_leave_plays(t, "Dark", 100.0, label="menu, \{how}", fn() {
+      match how {
+        "pick" => t.tap_text("Copy")
+        "keys" => {
+          t.key(ui::key_code_down)
+          t.key(ui::key_code_enter)
+        }
+        "escape" => t.key(ui::key_escape)
+        _ => t.tap(390.0, 390.0)
+      }
+    })
+    debug_assert(!open.get(), "menu, \{how}: told closed")
+    debug_assert(picked.v == (if how == "pick" || how == "keys" { "copy" } else { "" }), "menu, \{how}: picked \{picked.v}")
+    t.dispose()
+  }
+}
+
+test "overlay leave: a tooltip as the pointer goes and by Escape" {
+  for how in ["pointer", "escape"] {
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(400.0)
+      tooltip(root, "Tip", fn(trig) { button(trig, "Tools", fn() {}) |> ignore }) |> ignore
+    }, w=400.0, h=400.0)
+    guard t.drawn_by_name("Tools") is Some(d) else { panic("Tools") }
+    t.move_to(d.x + d.w / 2.0, d.y + d.h / 2.0)
+    t.run_for(1500.0)
+    ovl_leave_plays(t, "Tip", 100.0, label="tooltip, \{how}", fn() {
+      if how == "escape" { t.key(ui::key_escape) } else { t.move_to(390.0, 390.0) }
+    })
+    t.dispose()
+  }
+}
+
+test "overlay leave: a hover card closed by a press outside" {
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    hover_card(root, fn(trig) { button(trig, "Profile", fn() {}) |> ignore }, fn(c) { c.width(140.0).height(60.0).words("Bio") |> ignore }) |> ignore
+  }, w=400.0, h=400.0)
+  guard t.drawn_by_name("Profile") is Some(d) else { panic("Profile") }
+  t.move_to(d.x + d.w / 2.0, d.y + d.h / 2.0)
+  t.run_for(1000.0)
+  ovl_leave_plays(t, "Bio", 100.0, label="hover card", fn() { t.tap(390.0, 390.0) })
+  t.dispose()
+}
+
+test "overlay leave: a sheet goes down all its height, its scrim with it" {
+  for how in ["escape", "outside", "button"] {
+    let open = signals::signal(true)
+    let t = ui::Tester::tree(fn(root : view::View) {
+      root.width(400.0).height(400.0)
+      sheet(root, "leave-sheet", fn() { open.get() }, fn() { open.set(false) }, height=200.0, fn(s) {
+        button(s, "Done", fn() { open.set(false) }) |> ignore
+      }) |> ignore
+    }, w=400.0, h=400.0)
+    t.run_for(800.0)
+    let scrim = fn() {
+      match collections::arr_iter(t.drawn_rects()).find_first(fn(r) { r.2 >= 400.0 && r.3 >= 400.0 && r.1 == 0.0 && (r.4 & 0xFFL) < 0xFFL }) {
+        Some(r) => (r.4 & 0xFFL).to_int()
+        None => 0
+      }
+    }
+    debug_assert(scrim() == 100, "sheet, \{how}: its scrim: \{scrim()}")
+    match how {
+      "escape" => t.key(ui::key_escape)
+      "outside" => t.tap(200.0, 20.0)
+      _ => t.tap_text("Done")
+    }
+    let mut was = scrim()
+    let mut top = 200.0
+    let mut frames = 0
+    while t.find("Done") is Some(_) && frames < 100 {
+      let now = scrim()
+      debug_assert(now <= was && was - now < 25, "sheet, \{how}: its scrim out a little a frame: \{was} to \{now}")
+      debug_assert(sheet_top("leave-sheet") - (top - 200.0) < 50.0, "sheet, \{how}: down a little a frame")
+      top = 200.0 + sheet_top("leave-sheet")
+      was = now
+      frames += 1
+      t.frame(ms=16.0)
+    }
+    debug_assert(top > 399.0 && was <= 1, "sheet, \{how}: all the way down as it went: \{top}, scrim \{was}, \{frames} frames")
+    t.assert_leaves_play(label="sheet, \{how}")
+    t.dispose()
+  }
+}
+
+test "overlay leave: opened again half out it goes back in from where it is, tapped over and over too" {
+  let open = signals::signal(true)
+  let t = ovl_leave_dialog(open)
+  let mut was = 1.0
+  let mut low = 1.0
+  let said : Array[String] = []
+  let step = fn(ms : Double) {
+    for _ in 0..<((ms / 8.0).to_int()) {
+      let now = match ovl_leave_seen(t, "Confirm") { Some(s) => s.0; None => 0.0 }
+      said.push("\{now}")
+      debug_assert((now - was).abs() < 0.3, "no jump: \{said.join(" ")}")
+      was = now
+      if now < low { low = now }
+      t.frame(ms=8.0)
+    }
+  }
+  // (it holds what is in it a while as its ground goes: pop_out's ground_first)
+  t.key(ui::key_escape)
+  step(80.0)
+  debug_assert(low < 0.9 && low > 0.05, "half out: \{low}")
+  for i in 0..<5 {
+    open.set(i % 2 == 0)
+    step(24.0)
+  }
+  step(500.0)
+  debug_assert(was > 0.99, "wholly in at the end: \{was}")
+  t.assert_leaves_play(label="over and over")
+  t.dispose()
+}
+
+test "overlay leave: what else its owner changes as it closes is there at once" {
+  let open = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.width(400.0).height(400.0)
+    root.show(fn() { open.get() }, leave=300.0, fn(p) { p.width(200.0).height(20.0).words("Beside") |> ignore })
+    dialog(root, fn() { open.get() }, fn() { open.set(false) }, title="Confirm", fn(_p) {}) |> ignore
+  }, w=400.0, h=400.0)
+  t.run_for(500.0)
+  t.key(ui::key_escape)
+  debug_assert(ovl_leave_seen(t, "Confirm") is Some(_), "the dialog on its way")
+  debug_assert(ovl_leave_seen(t, "Beside") is None, "what is beside it, not")
+  t.dispose()
+}

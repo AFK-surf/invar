@@ -725,6 +725,11 @@ pub let gpu3d_err_full : Int = 1
 pub let gpu3d_err_invalid : Int = 2
 pub let gpu3d_err_lost : Int = 3
 
+/// Of `gpu3d_pass_run` alone: nothing is against the pass but a pipeline still compiled, or compiled once more for a
+/// texture it is first used with. The host says so in the refusal itself, and asks for a frame once that is over; `ui`
+/// keeps the pass until then. A host that takes a pass whose pipeline is still compiled never says it.
+pub let gpu3d_err_waits : Int = 4
+
 /// Installs the active microphone amplitude & frequency-band hooks alongside `HostExt`.
 pub fn set_mic_hooks(
   start : (Int) -> Bool,
@@ -5149,6 +5154,9 @@ pub fn gpu3d_pipeline_destroy(id : Int) -> Unit {
 /// A host that installs the hook answers from what it knows, without waiting, and asks for a frame when a pending
 /// pipeline becomes ready or fails: `ui` asks again only as a frame begins. A pipeline whose result can no longer
 /// arrive must be reported failed unless a GPU reset is certain to follow. An id the host does not know is failed.
+///
+/// One that was ready may be pending again after a pass was refused for it (`gpu3d_err_waits`): the host compiles another
+/// version of it, for a texture it is first used with.
 pub fn gpu3d_pipeline_status(id : Int) -> Int {
   if id <= 0 {
     return gpu3d_pipeline_failed

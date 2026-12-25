@@ -1,0 +1,64 @@
+import "signals"
+import "view"
+
+// Whose word it is that digits are all one width: the node's own (View::words_tabular) before its style's
+// (style_words), its style's before the theme's.
+
+test "style_words: digits all one width by the node's word, else the style's, else the theme's" {
+  let size = TextSize::Exact(20.0, 24.0)
+  let on = signals::signal(false)
+  let theme_tab = signals::signal(false)
+  let says : Array[(String, Option[Bool], Option[Bool])] = [
+    ("1", None, None),
+    ("2", None, Some(true)),
+    ("3", None, Some(false)),
+    ("4", Some(false), Some(true)),
+    ("5", Some(true), Some(false)),
+    ("6", Some(true), None),
+  ]
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { on.get() }, fn(b : view::View) {
+        b.row(true)
+        for s in says {
+          let (name, node, style) = s
+          b.box(fn(w : view::View) {
+            w.words(name).words_look(fn() { style_words(match style {
+              Some(v) => text_style(size~, tabular=v)
+              None => text_style(size~)
+            }) })
+            match node {
+              Some(v) => {
+                w.words_tabular(Some(v))
+              }
+              None => ()
+            }
+          })
+        }
+      })
+    },
+    theme=fn() { Theme::{ ..Theme::light(), tabular: theme_tab.get() } },
+  )
+  t.tabular_wider(0.5)
+  on.set(true)
+  t.frame(ms=16.0)
+  let width = fn(name : String) -> Double {
+    for d in t.drawn() {
+      if d.words == name {
+        return d.w
+      }
+    }
+    -1.0
+  }
+  let plain = width("3")
+  let wide = plain + 10.0
+  let near = fn(a : Double, b : Double) -> Bool { (a - b).abs() < 0.01 }
+  let said = fn() -> String { "\{width("1")} \{width("2")} \{width("3")} \{width("4")} \{width("5")} \{width("6")}" }
+  debug_assert(near(width("1"), plain) && near(width("2"), wide), "nothing said: the theme's; the style's word: \{said()}")
+  debug_assert(near(width("4"), plain) && near(width("5"), wide) && near(width("6"), wide), "the node's word before the style's: \{said()}")
+  theme_tab.set(true)
+  t.frame(ms=16.0)
+  debug_assert(near(width("1"), wide), "nothing said: still the theme's as it changes: \{said()}")
+  debug_assert(near(width("2"), wide) && near(width("3"), plain) && near(width("4"), plain) && near(width("5"), wide), "what is said stays: \{said()}")
+  t.dispose()
+}

@@ -1,0 +1,575 @@
+// Fills of 256 × 256 pixels and more: drawn from a picture of their own, made where they stand, each pixel covered as far
+// as the shape covers it. A few of the atlas's plots are theirs; past those a fill is drawn as quads, as one never faded is.
+
+import "collections"
+import "hostapi"
+import "view"
+
+///|
+/// The least area, in pixels, of a fill drawn as quads where it has no picture of its own.
+let big_fill_least : Double = 65536.0
+
+///|
+/// The phases of a picture made by exact area are said from here on: 1/256 of a pixel each (below: 1/4 of one, 0 to 3).
+let shape_exact_phase : Int = 4
+
+///|
+let shape_exact_phases : Int = 256
+
+///|
+/// How far past a whole pixel phase `q` is.
+fn shape_phase_of(q : Int) -> Double {
+  if q < shape_exact_phase { q.to_double() * 0.25 } else { (q - shape_exact_phase).to_double() / shape_exact_phases.to_double() }
+}
+
+///|
+/// The whole pixel at or before `g`, and how far past it `g` is, as a phase of a picture made by exact area.
+fn shape_exact_phase_at(g : Double) -> (Int, Int) {
+  let n = shape_exact_phases.to_double()
+  let q = (g * n + 0.5).floor()
+  let i = (q / n).floor()
+  (i.to_int(), shape_exact_phase + (q - i * n).to_int())
+}
+
+///|
+/// A big fill of a node, by its place among what the node draws.
+struct BigFill {
+  mut content : Int
+  mut sc : Double
+  // (what it takes of the atlas, in 64ths of a plot; 0: none to be had, drawn as quads)
+  mut room : Int
+  // (where it was last drawn, and the phase its picture was made at)
+  mut x : Double
+  mut y : Double
+  mut px : Int
+  mut py : Int
+  // (drawn by a picture made at another phase, as it moves)
+  mut late : Bool
+  mut shelf : Int
+  // (the paint it was last drawn in: big_fill_paints; when it last moved, and changed its shape)
+  mut seen : Int
+  mut moved_at : Double
+  mut changed_at : Double
+  // (moved by steps of its own: at rest once it has stood still a while, whatever frames are drawn till then)
+  mut steps : Bool
+  // (its shape changing from paint to paint: quads until it stays one)
+  mut changing : Bool
+}
+
+///|
+let big_fill_never : Double = -1.0e9
+
+///|
+fn BigFill::new() -> BigFill {
+  BigFill::{ content: -1, sc: 0.0, room: 0, x: 0.0, y: 0.0, px: -1, py: -1, late: false, shelf: -1, seen: -1, moved_at: big_fill_never, changed_at: big_fill_never, steps: false, changing: false }
+}
+
+///|
+/// A window's paint begins (none that only looks): Ctx::view_paint.
+fn big_fills_paint() -> Unit {
+  if !big_fill_looks() {
+    big_fill_paints.v += 1
+  }
+}
+
+///|
+/// Whether what is drawn now is not what the window shows: a picture taken, a paint done again to check it.
+fn big_fill_looks() -> Bool {
+  looks_ref_pass.v || shooting.v || dry_run_glyphs.v
+}
+
+///|
+fn big_fill_sized(content : ShapeContent, sc : Double) -> Bool {
+  !content.empty && content.fill && content.bw * sc * content.bh * sc >= big_fill_least
+}
+
+///|
+/// What `w` × `h` pixels take of the atlas, in 64ths of a plot: as many as lie beside each other in one share it.
+fn big_fill_tile_room(w : Int, h : Int) -> Int {
+  let n = hostapi::atlas_plot
+  let across = imax(1, imin(8, n / imax(1, w + 1)))
+  let down = imax(1, imin(8, n / imax(1, h + 1)))
+  imax(1, 64 / (across * down))
+}
+
+///|
+/// The most `content` may take: all its tiles, but of many those within it, drawn from a pixel (shape_mask_patches).
+fn big_fill_room(content : ShapeContent, sc : Double, lim : Int) -> Int {
+  let w = (content.bw * sc).ceil().to_int() + 3
+  let h = (content.bh * sc).ceil().to_int() + 3
+  let nx = (w + lim - 1) / lim
+  let ny = (h + lim - 1) / lim
+  if nx * ny == 1 { return big_fill_tile_room(w, h) }
+  64 * (if nx > 2 && ny > 2 { 2 * (nx + ny) - 4 } else { nx * ny })
+}
+
+///|
+/// The fills' part of the atlas, in 64ths of a plot: two pages of it, no more than a quarter of what it may grow to.
+fn big_fill_most(atlas : hostapi::PagedAtlas) -> Int {
+  64 * imin(2 * atlas.page_plots(), atlas.most_plots() / 4)
+}
+
+///|
+/// What the fills besides `but` take, those of one picture once.
+fn big_fills_taken(but : BigFill) -> Int {
+  let seen : collections::OrderedMap[Int64, Int] = collections::ordered_map_new()
+  let mut sum = 0
+  view_big_fills.each(fn(_, l) {
+    for f in l {
+      if f.room > 0 && !physical_equal(f, but) {
+        let k = f.content.to_int64() * 0x100000L + f.px.to_int64() * 1024L + f.py.to_int64()
+        if !seen.contains(k) {
+          seen.set(k, 0)
+          sum += f.room
+        }
+      }
+    }
+  })
+  sum
+}
+
+///|
+/// The room of the fills drawn no more (scrolled off, covered, faded out) given back: once a paint, only when it is asked
+/// for. What a kept row draws is drawn without its nodes gone through: it says so of its shelves (glyphs_held_drawn).
+fn big_fills_sweep(atlas : hostapi::PagedAtlas) -> Unit {
+  if big_fill_swept.v == big_fill_paints.v { return }
+  big_fill_swept.v = big_fill_paints.v
+  glyphs_held_drawn()
+  view_big_fills.each(fn(_, l) {
+    for f in l {
+      if f.room > 0 && f.seen < big_fill_paints.v - 1 && !(f.shelf >= 0 && atlas.drawn_now(f.shelf)) {
+        f.room = 0
+        f.content = -1
+        f.px = -1
+      }
+    }
+  })
+}
+
+///|
+/// Room asked for `f`: had, or not.
+fn BigFill::ask(self : BigFill, content : ShapeContent, x : Double, y : Double) -> Bool {
+  let (atlas, _) = atlas_for(false)
+  self.room = 0
+  self.late = false
+  self.seen = big_fill_paints.v
+  self.moved_at = big_fill_never
+  self.steps = false
+  self.changing = false
+  self.x = x
+  self.y = y
+  if !atlas.sized() { return false }
+  self.px = shape_exact_phase_at((x + content.bx0) * self.sc - 1.0).1
+  self.py = shape_exact_phase_at((y + content.by0) * self.sc - 1.0).1
+  let want = big_fill_room(content, self.sc, shape_atlas_tile_limit(atlas))
+  let most = big_fill_most(atlas)
+  if want > most { return false }
+  let fits = fn() -> Bool {
+    let mut shared = false
+    view_big_fills.each(fn(_, l) {
+      for f in l { if f.room > 0 && !physical_equal(f, self) && f.content == self.content && f.px == self.px && f.py == self.py { shared = true } }
+    })
+    shared || big_fills_taken(self) + want <= most
+  }
+  if !fits() {
+    big_fills_sweep(atlas)
+    if !fits() { return false }
+  }
+  self.room = want
+  true
+}
+
+///|
+/// Whether what moved or changed at `at` has not stood still a while yet (view_slide_still): by the clock alone, so a
+/// frame drawn till then for anything else draws it as it was.
+fn big_fill_waits(at : Double, now : Double) -> Bool {
+  now - at < view_slide_still - due_hair
+}
+
+///|
+/// The frame asked for in which what moved or changed at `at` will have stood still so long: nothing else may ask for one.
+fn big_fill_settles(at : Double) -> Unit {
+  ride_spoil()
+  list_slide_deferred()
+  g().wake_at_time(at + view_slide_still)
+}
+
+///|
+/// Whether fill `k` of node `id`, drawn at (`x`, `y`) at `sc`, is drawn from a picture of its own. What it is drawn as
+/// changes only as it moves or changes its shape: one with no room asks for it again once it has moved and stands still.
+fn big_fill_pictured(id : view::NodeId, k : Int, content : ShapeContent, sc : Double, x : Double, y : Double, now : Double) -> Bool {
+  let n = big_fill_paints.v
+  let looks = big_fill_looks()
+  let l = match view_big_fills.get(id) {
+    Some(l) => l
+    Option::None => {
+      if looks { return false }
+      let l : Array[BigFill] = []
+      view_big_fills.put(id, l)
+      l
+    }
+  }
+  if looks {
+    if k >= l.length() { return false }
+    let f = l[k]
+    // (a paint done again to check it asks for what it owes again: nothing kept of what the one before asked)
+    if looks_ref_pass.v && f.room == 0 {
+      if f.changing { big_fill_settles(f.changed_at) } else if f.steps { big_fill_settles(f.moved_at) }
+    }
+    return f.room > 0 && f.content == content.id && f.sc == sc
+  }
+  while l.length() <= k { l.push(BigFill::new()) }
+  let f = l[k]
+  if f.content != content.id || f.sc != sc {
+    let first = f.content < 0
+    let on = !first && big_fill_waits(f.changed_at, now)
+    f.content = content.id
+    f.sc = sc
+    f.changed_at = if first { big_fill_never } else { now }
+    if !on { return f.ask(content, x, y) }
+    f.room = 0
+    f.changing = true
+    f.seen = n
+    big_fill_settles(now)
+    return false
+  }
+  if f.changing {
+    if !big_fill_waits(f.changed_at, now) { return f.ask(content, x, y) }
+    big_fill_settles(f.changed_at)
+    return false
+  }
+  if f.room > 0 { return true }
+  if f.x != x || f.y != y {
+    f.x = x
+    f.y = y
+    f.moved_at = now
+    f.steps = true
+    big_fill_settles(now)
+    return false
+  }
+  if !f.steps { return false }
+  if !big_fill_waits(f.moved_at, now) { return f.ask(content, x, y) }
+  big_fill_settles(f.moved_at)
+  false
+}
+
+///|
+/// Whether each fill of node `id` drawn from a picture has its room still (one never seen is no big fill: a small one
+/// before it).
+fn big_fills_held(id : view::NodeId) -> Bool {
+  match view_big_fills.get(id) {
+    Some(l) => {
+      let mut any = false
+      for f in l { if f.room > 0 { any = true } else if f.content < 0 && f.seen >= 0 { return false } }
+      any
+    }
+    Option::None => false
+  }
+}
+
+///|
+/// Whether the fills of node `id` drawn with no picture of their own stay so, as it is drawn at (`x`, `y`): none is
+/// waiting to stand still, none has moved since it asked for room, none has lost what it was told. `pictured`: another
+/// of them has one; where none has, what has room was drawn so only for an effect over it.
+fn big_fills_settled(id : view::NodeId, x : Double, y : Double, pictured : Bool) -> Bool {
+  match view_big_fills.get(id) {
+    Some(l) => {
+      for f in l {
+        if f.room > 0 {
+          if !pictured { return false }
+        } else if f.seen >= 0 && (f.content < 0 || f.changing || f.steps || f.x != x || f.y != y) { return false }
+      }
+      true
+    }
+    Option::None => false
+  }
+}
+
+///|
+/// `f` drawn by the picture it had, on its way: the frame that makes it anew where it stands asked for.
+fn Ctx::big_fill_owes(self : Ctx, f : BigFill) -> Unit {
+  if view_slide_clock.v && !f.steps {
+    ride_spoil()
+    list_slide_deferred()
+    view_slide_wake_clock(self.clock)
+  } else {
+    if view_slide_moving.v { view_slide_hand_owed.v = true }
+    big_fill_settles(f.moved_at)
+  }
+}
+
+///|
+/// Where the picture of fill `k` of node `id` is drawn, in pixels, and its phase: made where the fill stands; while it
+/// moves, the one it had, drawn between the pixels, and made anew where it comes to rest.
+fn Ctx::big_fill_place(self : Ctx, id : view::NodeId, k : Int, content : ShapeContent, x : Double, y : Double, sc : Double) -> (Double, Double, Int, Int) {
+  let gx = (x + content.bx0) * sc - 1.0
+  let gy = (y + content.by0) * sc - 1.0
+  let (ix, qx) = shape_exact_phase_at(gx)
+  let (iy, qy) = shape_exact_phase_at(gy)
+  let here = (ix.to_double(), iy.to_double(), qx, qy)
+  let f = match view_big_fills.get(id) {
+    Some(l) if k < l.length() => l[k]
+    _ => return here
+  }
+  let slid = fn() { (gx - shape_phase_of(f.px), gy - shape_phase_of(f.py), f.px, f.py) }
+  if big_fill_looks() {
+    if !(f.late && f.x == x && f.y == y) { return here }
+    if looks_ref_pass.v { self.big_fill_owes(f) }
+    return slid()
+  }
+  let n = big_fill_paints.v
+  let stepped = f.px >= 0 && (f.x != x || f.y != y)
+  let moves = !rec_whole.v &&
+  (if stepped { view_slide_moving.v || big_fill_waits(f.moved_at, self.clock) } else { f.late && (view_slide_moving.v || f.steps) && big_fill_waits(f.moved_at, self.clock) }) &&
+  // (nor moved down by its list alone as that scrolls: made where it is, as all the list scrolls is (Ctx::list_sets))
+  !(ride_whole(x - f.x, sc) && self.list_sets(id))
+  if stepped {
+    f.moved_at = self.clock
+    f.steps = !view_slide_moving.v
+  }
+  f.x = x
+  f.y = y
+  f.seen = n
+  f.late = moves && (qx != f.px || qy != f.py)
+  if !f.late {
+    f.steps = false
+    f.px = qx
+    f.py = qy
+    return here
+  }
+  self.big_fill_owes(f)
+  slid()
+}
+
+///|
+/// What fill `k` of node `id` was drawn from said: the room it takes, or, some of it not to be had, that it has none.
+fn big_fill_drawn(id : view::NodeId, k : Int, tiles : Array[(Int, Int, Int, Int, Glyph)], short : Bool, sc : Double) -> Unit {
+  if big_fill_looks() { return }
+  match view_big_fills.get(id) {
+    Some(l) if k < l.length() => {
+      let f = l[k]
+      let mut room = 0
+      for t in tiles { room += big_fill_tile_room((t.4.gw * sc).round().to_int(), (t.4.gh * sc).round().to_int()) }
+      f.room = if short { 0 } else { imax(1, room) }
+      if !tiles.is_empty() { f.shelf = tiles[0].4.plot }
+    }
+    _ => ()
+  }
+}
+
+///|
+/// What closes `content`'s fill, its outer rings one way round and the holes in them the other, so the areas they go round
+/// add up to 1 within it and 0 without; None where that is not sure (rings that cross or touch themselves or each other).
+fn shape_area_rings(content : ShapeContent) -> Option[Array[FillRing]] {
+  match content.rings.v {
+    Some(r) => return r
+    Option::None => ()
+  }
+  let out = match fill_rings(0.0, 0.0, content.outlines, content.even_odd) {
+    Some(rings) => {
+      let kept : Array[FillRing] = []
+      for r in rings {
+        if r.outside_empty(content.even_odd) {
+          r.orient(true)
+          kept.push(r)
+        } else if r.inside_empty(content.even_odd) {
+          r.orient(false)
+          kept.push(r)
+        }
+      }
+      if kept.is_empty() { Option::None } else { Some(kept) }
+    }
+    Option::None => Option::None
+  }
+  content.rings.v = Some(out)
+  out
+}
+
+///|
+/// A side's part of a row: `d` of the row's height (down +, up -), from `xa` to `xb` across; how much of each pixel from
+/// there to the right it covers told to `acc` as the change from the one before; the pixels it changes to `spans`.
+fn area_side(acc : FixedArray[Double], spans : Array[Int], xa : Double, xb : Double, d : Double, w : Int) -> Unit {
+  let mut l = dmin(xa, xb)
+  let mut r = dmax(xa, xb)
+  let mut d = d
+  let wd = w.to_double()
+  if l >= wd { return }
+  if r > wd {
+    d = d * (wd - l) / (r - l)
+    r = wd
+  }
+  if l < 0.0 {
+    let out = if r <= 0.0 { d } else { d * -l / (r - l) }
+    acc[0] += out
+    spans.push(0)
+    spans.push(0)
+    if r <= 0.0 { return }
+    d -= out
+    l = 0.0
+  }
+  let li = l.to_int()
+  let ri = r.ceil().to_int()
+  spans.push(li)
+  if ri <= li + 1 {
+    let part = d * (li.to_double() + 1.0 - (l + r) * 0.5)
+    acc[li] += part
+    acc[li + 1] += d - part
+    spans.push(li + 1)
+    return
+  }
+  let per = d / (r - l)
+  let mut crossed = 0.0
+  let mut last = 0.0
+  for c in li..<ri {
+    let cx = c.to_double()
+    let u = dmax(l, cx)
+    let v = dmin(r, cx + 1.0)
+    let went = (v - u) * per
+    let cover = crossed + went * (cx + 1.0 - (u + v) * 0.5)
+    acc[c] += cover - last
+    last = cover
+    crossed += went
+  }
+  acc[ri] += d - last
+  spans.push(ri)
+}
+
+///|
+fn area_byte(cover : Double) -> Byte {
+  (dmin(1.0, cover.abs()) * 255.0 + 0.5).to_int().to_byte()
+}
+
+///|
+/// How much of each pixel of `w` × `h` the `rings` cover, `sc` pixels a point, (`ox`, `oy`) where their origin is; `rows`
+/// (if it has any) told the row each is the same as, from there down to it.
+fn shape_area_cover(rings : Array[FillRing], sc : Double, ox : Double, oy : Double, w : Int, h : Int, rows~ : FixedArray[Int] = empty_shape_rows) -> FixedArray[Byte] {
+  let out = FixedArray::make(w * h, 0.to_byte())
+  // (the sides by the row they begin in: from top to bottom, how far across a pixel down, which way)
+  let x0 : Array[Double] = []
+  let y0 : Array[Double] = []
+  let y1 : Array[Double] = []
+  let slope : Array[Double] = []
+  let way : Array[Double] = []
+  let next : Array[Int] = []
+  let first = FixedArray::make(h, -1)
+  let hd = h.to_double()
+  for r in rings {
+    let n = r.xs.length()
+    let mut ax = r.xs[n - 1] * sc + ox
+    let mut ay = r.ys[n - 1] * sc + oy
+    for i in 0..<n {
+      let bx = r.xs[i] * sc + ox
+      let by = r.ys[i] * sc + oy
+      if ay != by && dmax(ay, by) > 0.0 && dmin(ay, by) < hd {
+        let down = ay < by
+        let top = if down { ay } else { by }
+        x0.push(if down { ax } else { bx })
+        y0.push(top)
+        y1.push(if down { by } else { ay })
+        slope.push((bx - ax) / (by - ay))
+        way.push(if down { 1.0 } else { -1.0 })
+        let row = if top <= 0.0 { 0 } else { top.to_int() }
+        next.push(first[row])
+        first[row] = next.length() - 1
+      }
+      ax = bx
+      ay = by
+    }
+  }
+  let acc : FixedArray[Double] = FixedArray::make(w + 2, 0.0)
+  let act : Array[Int] = []
+  let spans : Array[Int] = []
+  // (a row the same sides go straight down through, from its top to its foot, is the one above it again)
+  let mut again = false
+  let mut blank = false
+  let told = rows.length() > 0
+  for y in 0..<h {
+    let top = y.to_double()
+    let foot = top + 1.0
+    let mut e = first[y]
+    if e >= 0 { again = false }
+    while e >= 0 {
+      act.push(e)
+      e = next[e]
+    }
+    if act.is_empty() {
+      if told { rows[y] = if blank { rows[y - 1] } else { y } }
+      blank = true
+      again = false
+      continue
+    }
+    blank = false
+    let row = y * w
+    let mut straight = true
+    for a in act {
+      if slope[a] != 0.0 || y0[a] > top || y1[a] < foot {
+        straight = false
+        break
+      }
+    }
+    if told { rows[y] = if again && straight { rows[y - 1] } else { y } }
+    if again && straight {
+      out.blit_to(out, len=w, src_offset=row - w, dst_offset=row)
+    } else {
+      spans.clear()
+      for a in act {
+        let ya = dmax(top, y0[a])
+        let yb = dmin(foot, y1[a])
+        if yb > ya {
+          area_side(acc, spans, x0[a] + (ya - y0[a]) * slope[a], x0[a] + (yb - y0[a]) * slope[a], way[a] * (yb - ya), w)
+        }
+      }
+      // (by where they begin: few, and nearly so already)
+      let mut i = 2
+      while i < spans.length() {
+        let lo = spans[i]
+        let hi = spans[i + 1]
+        let mut j = i - 2
+        while j >= 0 && spans[j] > lo {
+          spans[j + 2] = spans[j]
+          spans[j + 3] = spans[j + 1]
+          j -= 2
+        }
+        spans[j + 2] = lo
+        spans[j + 3] = hi
+        i += 2
+      }
+      let mut sum = 0.0
+      let mut x = 0
+      let mut s = 0
+      while s < spans.length() {
+        let lo = spans[s]
+        if lo > x {
+          let b = area_byte(sum)
+          if b != 0.to_byte() { for q in (row + x)..<(row + lo) { out[q] = b } }
+          x = lo
+        }
+        let hi = imin(spans[s + 1] + 1, w)
+        while x < hi {
+          sum += acc[x]
+          acc[x] = 0.0
+          out[row + x] = area_byte(sum)
+          x += 1
+        }
+        s += 2
+      }
+      acc[w] = 0.0
+      acc[w + 1] = 0.0
+      let b = area_byte(sum)
+      if x < w && b != 0.to_byte() { for q in (row + x)..<(row + w) { out[q] = b } }
+    }
+    again = straight
+    let mut m = 0
+    for i in 0..<act.length() {
+      if y1[act[i]] > foot {
+        act[m] = act[i]
+        m += 1
+      }
+    }
+    if m < act.length() {
+      act.truncate(m)
+      again = false
+    }
+  }
+  out
+}

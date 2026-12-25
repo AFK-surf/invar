@@ -2119,7 +2119,7 @@ pub fn liquid_popover_node(
   close_on_escape~ : Bool = true,
   loc~ : String = "",
 ) -> view::View {
-  let shown_open = ovl_transitioned_bool(parent, open, within=host)
+  let shown_open = motion::shown_in_transition(parent, open, within=host)
   let set_open_tx = fn(v : Bool) -> Unit { view::transition(within=host, fn() { set_open(v) }) }
   let pop = headless::Popover::new(
     shown_open,
@@ -2492,7 +2492,7 @@ pub fn liquid_tooltip_node(
     trigger_look(t)
     grp.trigger(t, key, within=true)
   })
-  let tip_open = ovl_transitioned_bool(trigger, fn() { grp.is_open(key) && tip() != "" }, within=host)
+  let tip_open = motion::shown_in_transition(trigger, fn() { grp.is_open(key) && tip() != "" }, within=host)
   host.show(
     tip_open,
     leave=motion::tip_out_ms,
@@ -2520,5 +2520,5 @@ pub fn liquid_tooltip_node(
 /// Wraps a boolean signal in a `view::transition`-aware reactive getter so overlays/routes
 /// mounted via `View::show(..., leave=...)` animate smoothly across enter and exit.
 pub fn transitioned_bool(parent : view::View, open : () -> Bool, within~ : view::View = parent) -> () -> Bool {
-  ovl_transitioned_bool(parent, open, within=within)
+  motion::shown_in_transition(parent, open, within=within)
 }

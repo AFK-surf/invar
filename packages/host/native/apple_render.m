@@ -15,6 +15,7 @@
 // deadlocks `present_q` or triggers iOS SpringBoard Watchdog (`0x8badf00d`) on the main thread.
 // Native tests define `MB_RENDER_TEST_HOOKS` to override timeouts/backoff and inject Metal OOM.
 #ifdef MB_RENDER_TEST_HOOKS
+#include <os/lock.h>
 static int inflight_wait_frame_ms = 500;
 static int inflight_wait_tx_ms = 150;
 static int inflight_wait_drain_ms = 500;
@@ -26,6 +27,19 @@ static atomic_int mb_test_fail_alloc;
 static atomic_int mb_test_cb_fail;
 // (frames given no drawable, as nextDrawable's 1 s timeout leaves one on a loaded machine: counted down)
 static atomic_int mb_test_no_drawable;
+// (why each frame was asked again since `mb_test_why_n` was last 0, a line each: a test that finds one it did not expect
+// prints them)
+static os_unfair_lock mb_test_why_mu = OS_UNFAIR_LOCK_INIT;
+static char mb_test_why[2048];
+static int mb_test_why_n;
+#define MB_TEST_WHY(...)                                                                                      \
+  do {                                                                                                        \
+    os_unfair_lock_lock(&mb_test_why_mu);                                                                     \
+    int room = (int)sizeof mb_test_why - mb_test_why_n;                                                       \
+    int put = snprintf(mb_test_why + mb_test_why_n, (size_t)room, __VA_ARGS__);                               \
+    if (put > 0) mb_test_why_n += put < room ? put : room - 1;                                                \
+    os_unfair_lock_unlock(&mb_test_why_mu);                                                                   \
+  } while (0)
 // (3D passes that complete taken as failed: counted down)
 static atomic_int mb_test_gpu3d_fail;
 // (3D passes committed and not over: the GPU done with each, and its failure, if it failed, told on the main thread)
@@ -49,6 +63,7 @@ typedef int (*cb_gate_fn)(int wid, int done);
 static _Atomic(cb_gate_fn) cb_record_test_gate;
 #else
 #define MB_TEST_AT(at) ((void)0)
+#define MB_TEST_WHY(...) ((void)0)
 static const int inflight_wait_frame_ms = 500;
 static const int inflight_wait_tx_ms = 150;
 static const int inflight_wait_drain_ms = 500;
@@ -2284,6 +2299,8 @@ static void glass_free_out_of_memory(const MBRenderWin *failed) {
 // on subsequent partial redraws, optionally frees transient caches on OOM, returns the held `inflight` permit when
 // `release_permit` is set, and schedules a host redraw so even an idle app recovers automatically.
 static int drop_frame(MBRenderWin *w, int release_permit, int oom, int why) {
+  MB_TEST_WHY("  window %d: dropped, %s%s\n", (int)(w - render_wins), why == DROP_BUSY ? "busy" : "no resource",
+              oom ? ", out of memory" : "");
   if (oom) {
     glass_free_out_of_memory(w);
     glass_idle_frames = 0;
@@ -2623,6 +2640,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     if (drawable && !direct && w->cv) copy_to_drawable(pcb, w->cv, drawable.texture);
   }
   if (frame_degraded) {
+    MB_TEST_WHY("  window %d: drawn without some of its glass\n", (int)(w - render_wins));
     w->cv_ok = 0;
     slots_invalidate();
     atomic_store(&w->missed, 1);
@@ -2630,6 +2648,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     gpu_mark_unhealthy();
     gpu_schedule_retry(w, gpu_backoff_delay_ms(ds));
   } else if (!drawable) {
+    MB_TEST_WHY("  window %d: no drawable after %.1f ms\n", (int)(w - render_wins), (p3 - p2) * 1e3);
     if (single_cb_partial) w->cv_ok = 0;
     slots_invalidate();
     atomic_store(&w->missed, 1);
@@ -2669,7 +2688,12 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     int cb_failed = done.status != MTLCommandBufferStatusCompleted ||
                     (ccb && ccb.status != MTLCommandBufferStatusCompleted);
 #ifdef MB_RENDER_TEST_HOOKS
-    if (!cb_failed && atomic_load(&mb_test_cb_fail) > 0) cb_failed = atomic_fetch_sub(&mb_test_cb_fail, 1) > 0;
+    int by_test = !cb_failed && atomic_load(&mb_test_cb_fail) > 0 && atomic_fetch_sub(&mb_test_cb_fail, 1) > 0;
+    if (cb_failed || by_test)
+      MB_TEST_WHY("  window %d: commands failed%s, status %d (%s), its canvas's %d (%s)\n", cb_wid,
+                  by_test ? " as the test asked" : "", (int)done.status, done.error.localizedDescription.UTF8String ?: "-",
+                  ccb ? (int)ccb.status : -1, ccb.error.localizedDescription.UTF8String ?: "-");
+    cb_failed |= by_test;
 #endif
 #ifdef MB_RENDER_TEST_HOOKS
     cb_gate_fn test_gate = slot_alive ? atomic_load_explicit(&cb_record_test_gate, memory_order_acquire) : NULL;
@@ -4826,8 +4850,10 @@ __attribute__((weak)) int mb_host_quitting(void) {
 }
 
 // Layer `layer_id` told as lost (@hostapi.outside_layer_lost): its picture is not what the app drew, which draws it
-// again. Every pass so far is settled by it; one the app draws after, failing too, is told of anew.
+// again. Every pass so far is settled by it; one the app draws after, failing too, is told of anew. What the target's own
+// depth and samples hold is let go of with it.
 static void gpu3d_tell_lost(int32_t layer_id, MBPassLayer *l) {
+  mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
   l->settled = l->passes;
   l->owed = atomic_load(&render_bg);
   if (!l->owed && !mb_host_quitting()) mb_host_outside(MB_OUTSIDE_LAYER_LOST, layer_id, 0);
@@ -4835,10 +4861,9 @@ static void gpu3d_tell_lost(int32_t layer_id, MBPassLayer *l) {
 
 // Pass `n` into layer `layer_id` failed on the GPU (main thread, after). Nothing where the layer was destroyed since or
 // everything 3D reset (`l` no longer its), or everything in it replaced; a pass drawn over what this one left is no such
-// thing. What the target's own depth and samples hold is let go of with it.
+// thing.
 static void gpu3d_pass_lost(int32_t layer_id, MBPassLayer *l, uint64_t n) {
   if (pass_layers[@(layer_id)] != l || n <= l->settled) return;
-  mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
   gpu3d_tell_lost(layer_id, l);
 }
 
@@ -4852,7 +4877,7 @@ static void gpu3d_tell_owed(void) {
   }
 }
 
-// of the last pass: no error for one that only waits for its pipelines
+// of the last pass (MB_GPU3D_ERR_*)
 static int32_t gpu3d_last_err;
 
 int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
@@ -4879,7 +4904,7 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
     int waits = mb_gpu3d_exec_pass_waits(&gpu3d_exec, pass_bytes, pass_len, phys_w, phys_h, depth_fmt, samples,
                                          MB_LAYER_TEX + target_layer_id, apple_gpu3d_lookup_tex, NULL);
     if (waits) {
-      if (waits > 0) gpu3d_last_err = MB_GPU3D_ERR_NONE;
+      if (waits > 0) gpu3d_last_err = MB_GPU3D_ERR_WAITS;
       return 0;
     }
 
@@ -4920,7 +4945,8 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
     }
     if (!allocated_new) layer_keep_for_frames(dst);
     dst.label = nil;
-    // (its first word: whether it clears the picture first; the pass was read whole above)
+    // (its first word: whether it clears the picture first; the pass was read whole above. Its depth it always clears: one
+    // that does not is refused there)
     int32_t clears = 0;
     memcpy(&clears, pass_bytes, sizeof clears);
     if (allocated_new || clears) layer_replaced(target_layer_id);

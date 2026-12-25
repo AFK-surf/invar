@@ -42,7 +42,8 @@ import "signals"
 // what it holds: there and back is that way's; its top and its sizes are, and its left edge once it is over.
 //
 // What is laid in the middle of what holds it stops, or sets out, in the frame the room round it runs out or comes back:
-// the layout's own stop, no fault where that room alone tells it (centred_room.pion).
+// the layout's own stop, no fault where that room alone tells it (centred_room.pion). So with a column in the middle, its
+// edge or its size, in the frame it comes to be as long as its room lets it, or no longer, as that room goes.
 
 ///|
 struct SizesScratch {
@@ -1312,14 +1313,18 @@ fn sizes_check_measure(
       let judge = fn(seen : Array[(Double, Double, Double)]) {
         sizes_steady_fault(seen, period, turned=turned, set_out=scratch.set_out[i], reversed=scratch.rev_at[i], corner_clamp~, crest_own_turn~, crest_carry_turn~, unasked=ns.first_unasked[slot], px=px_val, actions=ns.seen_seq, first=base, node=i, measure=m_kind)
       }
-      if next && sizes_steady.centres.explains(i, m_kind == MEASURE_TOP, seen_arr, judge) {
+      let down = !measure_across(m_kind)
+      let sizes = !measure_place(m_kind)
+      if next && room_aside_holds(ns, slot, sizes_steady.centres.explains(i, down, sizes, seen_arr, judge)) {
         room_aside_explained(ns, slot)
         next = false
       }
       let mut set_aside = Option::None
+      let mut told_by = 0
       let (fault, turn) = match judge(seen_arr) {
-        // (a stop, or a step into one, where the room round what is laid in the middle ran out: centred_room.pion)
-        (Some(f), _) if measure_place(m_kind) && flen >= 4 && (f.starts_with("stopped dead") || f.starts_with("went ")) && sizes_steady.centres.explains(i, m_kind == MEASURE_TOP, seen_arr, judge) => {
+        // (a stop, or a step into one, where the room round what is laid in the middle ran out, or that is only as long
+        // as its room lets it from here on: centred_room.pion)
+        (Some(f), _) if flen >= 4 && (f.starts_with("stopped dead") || f.starts_with("went ")) && { told_by = sizes_steady.centres.explains(i, down, sizes, seen_arr, judge); told_by != 0 } => {
           set_aside = Some(f)
           // (its turning back judged all the same, as sizes_steady_fault's last)
           let off = flen - 4
@@ -1346,7 +1351,7 @@ fn sizes_check_measure(
         _ => if in_row_i { "its place in its row " } else { "its place " }
       }
       if set_aside is Some(f) && fault is Option::None {
-        room_aside_put(ns, slot, measure_across(m_kind), i, went, said + f)
+        room_aside_put(ns, slot, measure_across(m_kind), i, went, told_by, said + f)
       }
       match fault {
         Some(f) => {

@@ -338,8 +338,8 @@ enum { IVO_G3D_PIPELINE_FAILED = -1, IVO_G3D_PIPELINE_PENDING = 0, IVO_G3D_PIPEL
 // What the device has said of the pipeline so far. A pending pipeline becomes ready or failed only in ivo_report,
 // which asks for a frame when it does.
 int ivo_gpu3d_pipeline_status(int id);
-// With a device that compiles pipelines late, a pass whose pipeline is still compiling is refused for no error
-// (MB_GPU3D_ERR_NONE): ui keeps it and draws it later.
+// With a device that compiles pipelines late, a pass whose pipeline is still compiling is refused as one that
+// waits (MB_GPU3D_ERR_WAITS): ui keeps it and draws it later.
 int ivo_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
                        const uint8_t *pass_bytes, int pass_len);
 void ivo_gpu3d_reset(int wid);

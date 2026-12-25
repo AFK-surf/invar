@@ -315,6 +315,7 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
       @"icon" : v.pageIcon ?: @"",
       @"error" : v.pageError ?: @"",
       @"error_kind" : browser_error_kind_str(v.pageErrorKind),
+      @"error_url" : v.pageErrorURL ?: @"",
       @"progress" : @(v.web.estimatedProgress)
     };
     NSData *d = [NSJSONSerialization dataWithJSONObject:st options:0 error:nil];

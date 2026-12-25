@@ -545,15 +545,15 @@ static void test_background_pipelines(void) {
     double ran[2], runs[2];
     mb_host_gpu3d_last_timing(ran);
     CHECK_EQ(draw_solid(82, 82), 0);  // a new target
-    CHECK_EQ(mb_host_gpu3d_last_error(), MB_GPU3D_ERR_NONE);  // (that is all there is against it)
+    CHECK_EQ(mb_host_gpu3d_last_error(), MB_GPU3D_ERR_WAITS);  // (that is all there is against it)
     CHECK_EQ(layer_mid(82), -1);
     CHECK_EQ(draw_solid(80, 82), 0);  // one that has a picture
     CHECK_EQ(layer_mid(80), 0xFF0000);
-    CHECK_EQ(mb_host_gpu3d_last_error(), MB_GPU3D_ERR_NONE);
+    CHECK_EQ(mb_host_gpu3d_last_error(), MB_GPU3D_ERR_WAITS);
     // What else is against it is said while it compiles: a buffer or a layer that is not there, its own target.
     CHECK_EQ(mb_host_gpu3d_sampler_create(80, 0, 0, 0, 0, 0), 1);
     const struct { int32_t layer, buf, tid, err; } odd[] = {
-        {82, 80, MB_LAYER_TEX + 80, MB_GPU3D_ERR_NONE}, {82, 99, 0, MB_GPU3D_ERR_INVALID},
+        {82, 80, MB_LAYER_TEX + 80, MB_GPU3D_ERR_WAITS}, {82, 99, 0, MB_GPU3D_ERR_INVALID},
         {82, 80, MB_LAYER_TEX + 99, MB_GPU3D_ERR_INVALID}, {80, 80, MB_LAYER_TEX + 80, MB_GPU3D_ERR_INVALID},
         {0, 80, 0, MB_GPU3D_ERR_INVALID}};
     for (const auto &o : odd) {

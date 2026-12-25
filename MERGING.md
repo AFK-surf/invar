@@ -3,7 +3,8 @@
 The rules of AGENTS.md 1.7 for merging a pull request, kept here to keep AGENTS.md under 16 KB.
 
 - **Parallel pull requests are allowed; each merge to `main` is cleared by the maintainer.** Before you merge a pull request:
-  1. Leave a comment on it that starts `Ready for main:` and says what it changes and which evidence below it brings,
+  1. Leave a comment on it whose first line is exactly `Ready for main: <full 40-character SHA of the current head>`, and
+     which says from the next line on what it changes and which evidence below it brings (a new head needs a new comment),
      and add the label `ci:macos`. **Both `macos-arm64` and `macos-smoke` must pass on the head being cleared.**
      A non-draft pull request runs both on every push that touches macOS inputs (`scripts/ci-macos-relevant.py`); pull requests still in draft when the gate checks defer both until labelled `ci:macos`.
      The label runs both on the current head and every push after. If either job was skipped on an in-repo pull request, the
@@ -11,6 +12,9 @@ The rules of AGENTS.md 1.7 for merging a pull request, kept here to keep AGENTS.
      150s for an in-progress run to end before re-running. If the run is still going after 150s, or on a pull request from a
      fork (which gets a read-only token), the maintainer re-runs `macos-gate` on the run's page.
      `macos-native` still runs only for Apple native or Web shader inputs, regardless of the label.
+     On a pull request `macos-native`, `linux-native` and `linux-static-js-java` are skipped when an earlier run of the same
+     pull request passed them within 2 hours and none of their inputs, `main`'s included, changed since
+     (`scripts/ci-pr-reuse.py`; the gate's log names that run). A re-run always runs them.
      A green `ci-wait.sh` with either required job skipped is insufficient.
   2. Wait for the maintainer's comment that starts `Maintainer: ok to merge` and names the head commit, and for the status `maintainer-ok` the maintainer sets on that head: `main` requires that status, and without it the pull request does not merge. A different head is not cleared: a head that changes is cleared anew.
   3. Read the pull request's comments once more before you merge. After a change to `PION_SHA`, core packages, or host inputs merges, wait for its `main` cache to warm before pushing a pull request that depends on it.

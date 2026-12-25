@@ -14,7 +14,6 @@ fn arc_frame(progress : Double) -> (FixedArray[Float], Int) {
       v.over_xy(0.0, 0.0).size(120.0, 80.0).lines([
         ring(30.5 / 3.0, progress), ring(90.5 / 3.0, 0.9),
         paint::arc_line(24.0, 54.0, 16.0, from=0.0, sweep=2.0 * pi, width=4.0, color=0xFFFFFF80L),
-        paint::line(paint::arc(72.0, 54.0, 16.0, from=0.0, sweep=2.0 * pi), width=4.0, color=0xFFFFFF80L),
         paint::arc_line(52.0, 16.0, 8.0, from=0.0, sweep=-pi * 0.5, width=2.0, color=0xFFFFFFFFL),
         paint::arc_line(76.0, 16.0, 8.0, from=0.0, sweep=0.0, width=2.0, color=0xFFFFFFFFL),
       ])
@@ -67,7 +66,6 @@ test "analytic arc pixels at triple scale and partial repaint match a fresh fram
       }
     }
   }
-  debug_assert(red(264, 162) >= 188, "overlapping polyline caps brighten the seam")
   let (diff, _) = png_diff(partial, cold)
   debug_assert(diff == 0, "partial repaint differs at \{diff} pixels")
 }

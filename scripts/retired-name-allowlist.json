@@ -295,6 +295,21 @@
       "file": "packages/host/native/invar_env.h",
       "text": "if (strcmp(name, \"INVAR_APP_NAME\") == 0) return \"MBUI_APP_NAME\";",
       "why": "the app's identity on Linux under its old name, read only where the new one is not set: a build from before the rename that updates itself starts the new build with its own environment, which its launcher gave only the old names, so that first run would have no app id (the new installer rewrites the launcher for later runs); remove once no install updates straight from a build before 2026-12-16 (TODO in invar_env.h)"
+    },
+    {
+      "file": "packages/hostapi/native/wake_bridge.c",
+      "text": "if (!v && strcmp(name, \"INVAR_APP_ID\") == 0) return getenv(\"MBUI_APP_ID\");",
+      "why": "the app's identity on Linux under its old name for hostapi::process_env, as invar_env.h reads it for the host (hostapi includes no header of host: INVAR_E027); goes when invar_env.h's does"
+    },
+    {
+      "file": "packages/hostapi/native/wake_bridge.c",
+      "text": "if (!v && strcmp(name, \"INVAR_APP_NAME\") == 0) return getenv(\"MBUI_APP_NAME\");",
+      "why": "the app's identity on Linux under its old name for hostapi::process_env, as invar_env.h reads it for the host (hostapi includes no header of host: INVAR_E027); goes when invar_env.h's does"
+    },
+    {
+      "file": "scripts/ci-win-updater.ps1",
+      "text": "$one = \"Local\\mbui dev.invar.update-probe.$($c.Name)\"",
+      "why": "the single-instance mutex name (win_life.h), which the updater's rollback case holds"
     }
   ]
 }

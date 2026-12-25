@@ -307,6 +307,19 @@ static PView *new_box(void) {
   if (@available(macOS 14.0, *)) v.clipsToBounds = YES;
   return v;
 }
+// A system glass piece's box (kind 8): takes no mouse input, and clips only when an ancestor clips the piece.
+@interface MBGlassBoxView : MBFlipView
+@end
+@implementation MBGlassBoxView
+- (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
+@end
+static PView *new_glass_box(void) {
+  MBGlassBoxView *v = [[MBGlassBoxView alloc] initWithFrame:NSZeroRect];
+  v.wantsLayer = YES;
+  v.layer.masksToBounds = NO;
+  if (@available(macOS 14.0, *)) v.clipsToBounds = NO;
+  return v;
+}
 static CGColorRef black_color(void) { return NSColor.blackColor.CGColor; }
 #else
 @interface MBPlayerView : UIView
@@ -535,6 +548,10 @@ void mb_views_forget(int wid) {
 @property(nonatomic, copy) NSString *frames;
 @property(nonatomic) BOOL framesAsked;
 @property(nonatomic) BOOL told;      // its readiness told to the app (mb_host_outside)
+// a system glass piece's (kind 8): last applied alpha (0..1), appearance code (0/1/2), and packed RGBA tint (0 = none)
+@property(nonatomic) double glassAlpha;
+@property(nonatomic) int glassLook;
+@property(nonatomic) uint32_t glassTint;
 // how it stands (mb_host_view_info) as the app was last told (stood); a player's clock's observer (stood as it plays)
 @property(nonatomic) BOOL stoodTold;
 @property(nonatomic) int32_t stoodState;
@@ -1538,10 +1555,45 @@ static void detach_views_of_window(int wid) {
   }
 }
 
+#if TARGET_OS_OSX
+static MBNative *open_glass(int32_t vid, NSString *arg) {
+  NSInteger style = -1;
+  if ([arg isEqualToString:@"regular"]) style = 0;
+  else if ([arg isEqualToString:@"clear"]) style = 1;
+  else return nil;
+  Class cls = mb_mac_glass_effect_class();
+  if (!cls) return nil;
+  NSView *g = [[cls alloc] initWithFrame:NSZeroRect];
+  if (!g) return nil;
+  if ([g respondsToSelector:NSSelectorFromString(@"setStyle:")]) {
+    [g setValue:@(style) forKey:@"style"];
+  }
+  g.autoresizingMask = NSViewNotSizable;
+  MBNative *v = [MBNative new];
+  v.content = g;
+  v.glassAlpha = 1.0;
+  v.glassLook = 0;
+  v.glassTint = 0;
+  vlog(@"view %d: open system glass (%@)", vid, arg);
+  return v;
+}
+#endif
+
+int32_t mb_host_system_glass_supported(void) {
+#if TARGET_OS_OSX
+  return mb_mac_glass_effect_class() != Nil ? 1 : 0;
+#else
+  return 0;
+#endif
+}
+
 int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
-  if (kind < 1 || kind > 7) return 0;
+  if (kind < 1 || kind > 8) return 0;
 #if !MB_CAMERA
   if (kind == 6) return 0;
+#endif
+#if !TARGET_OS_OSX
+  if (kind == 8) return 0;
 #endif
   if (!views) views = [NSMutableDictionary new];
   NSString *a = mb_ns_from_string(arg);
@@ -1551,6 +1603,9 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
 #if MB_CAMERA
               : kind == 6 ? open_camera(next_vid + 1, a)
 #endif
+#if TARGET_OS_OSX
+              : kind == 8 ? open_glass(next_vid + 1, a)
+#endif
                           : open_stream_view(next_vid + 1, a.intValue);
   if (!v) return 0;
   int32_t vid = ++next_vid;
@@ -1558,7 +1613,11 @@ int32_t mb_host_view_open(int32_t kind, moonbit_string_t arg) {
   v.kind = kind == 7 ? 2 : kind;  // (a page with settings: a page from here on)
   v.wid = -1;
   v.z = ++next_z;
+#if TARGET_OS_OSX
+  v.box = (kind == 8) ? new_glass_box() : new_box();
+#else
   v.box = new_box();
+#endif
   // (a web view's backing first, under its web view: its page's colour in its hole from its first frame)
   if (is_page(v)) {
     v.bg = new_bg_view();
@@ -1811,7 +1870,22 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
   // (in a window now, whose orientation it follows)
   if (v.kind == 6) [v.camera followScene];
 #endif
-  // its corners round (as the hole the app paints for it): its own layer cut to them, what it holds with it
+  // its corners round (as the hole the app paints for it): a system glass piece uses NSGlassEffectView's own
+  // cornerRadius (no CAShapeLayer mask that would clip its rim highlight/refraction) and unclips its box when
+  // no ancestor clips it.
+#if TARGET_OS_OSX
+  if (v.kind == 8) {
+    BOOL clipped = (cx0 > x + 0.01) || (cy0 > y + 0.01) || (cx1 < x + w - 0.01) || (cy1 < y + h - 0.01);
+    v.box.layer.masksToBounds = clipped;
+    if (@available(macOS 14.0, *)) v.box.clipsToBounds = clipped;
+    double maxr = fmax(fmax(fabs(r0), fabs(r1)), fmax(fabs(r2), fabs(r3)));
+    double cap = fmin(fmax(0.0, w), fmax(0.0, h)) * 0.5;
+    double cr = (isfinite(maxr) && maxr > 0.0) ? fmin(maxr, cap) : 0.0;
+    if ([v.content respondsToSelector:NSSelectorFromString(@"setCornerRadius:")]) {
+      [v.content setValue:@(cr) forKey:@"cornerRadius"];
+    }
+  } else
+#endif
   if (r0 != 0 || r1 != 0 || r2 != 0 || r3 != 0 || v.r0 != 0 || v.r1 != 0 || v.r2 != 0 || v.r3 != 0) {
 #if TARGET_OS_OSX
     v.content.wantsLayer = YES;
@@ -1839,9 +1913,21 @@ void mb_host_view_place(int32_t vid, double x, double y, double w, double h, dou
 #endif
     CGRect b = v.box.frame, c = v.content.frame;
     // (its corners as put: the layer's, else its mask's, as told)
-    BOOL masked = [v.content.layer.mask isKindOfClass:CAShapeLayer.class];
-    double k0 = masked ? fabs(v.r0) : v.content.layer.cornerRadius, k1 = masked ? fabs(v.r1) : k0,
-           k2 = masked ? fabs(v.r2) : k0, k3 = masked ? fabs(v.r3) : k0;
+    double k0, k1, k2, k3;
+#if TARGET_OS_OSX
+    if (v.kind == 8) {
+      double cr = [v.content respondsToSelector:NSSelectorFromString(@"cornerRadius")]
+                      ? [[v.content valueForKey:@"cornerRadius"] doubleValue] : 0.0;
+      k0 = k1 = k2 = k3 = cr;
+    } else
+#endif
+    {
+      BOOL masked = [v.content.layer.mask isKindOfClass:CAShapeLayer.class];
+      k0 = masked ? fabs(v.r0) : v.content.layer.cornerRadius;
+      k1 = masked ? fabs(v.r1) : k0;
+      k2 = masked ? fabs(v.r2) : k0;
+      k3 = masked ? fabs(v.r3) : k0;
+    }
     vlog(@"VIEWAT %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f", vid,
          (b.origin.x + c.origin.x) * px, (b.origin.y + c.origin.y) * px, c.size.width * px, c.size.height * px,
          b.origin.x * px, b.origin.y * px, (b.origin.x + b.size.width) * px, (b.origin.y + b.size.height) * px,
@@ -1950,6 +2036,8 @@ void mb_host_view_close(int32_t vid) {
     [v.camera close];
     vlog(@"view %d: closed", vid);
 #endif
+  } else if (v.kind == 8) {
+    vlog(@"view %d: closed", vid);
   } else {
 #if TARGET_OS_OSX
     v.pendingFocus = NO;
@@ -2074,6 +2162,59 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
 #if MB_CAMERA
   if (v && v.kind == 6) {
     camera_control(v, op, value);
+    return;
+  }
+#endif
+#if TARGET_OS_OSX
+  if (v && v.kind == 8) {
+    BOOL changed = NO;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    switch (op) {
+      case 50: {  // view_op_glass_alpha
+        double a = isfinite(value) ? fmax(0.0, fmin(1.0, value)) : 1.0;
+        if (a != v.glassAlpha) {
+          v.glassAlpha = a;
+          v.content.alphaValue = (CGFloat)a;
+          changed = YES;
+        }
+        break;
+      }
+      case 51: {  // view_op_glass_appearance
+        int code = isfinite(value) ? (int)llround(value) : 0;
+        if (code != 1 && code != 2) code = 0;
+        if (code != v.glassLook) {
+          v.glassLook = code;
+          NSAppearance *app = nil;
+          if (code == 1) app = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+          else if (code == 2) app = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+          v.content.appearance = app;
+          changed = YES;
+        }
+        break;
+      }
+      case 52: {  // view_op_glass_tint
+        uint32_t c = (isfinite(value) && value > 0.0 && value <= 4294967295.0) ? (uint32_t)llround(value) : 0;
+        if (c != v.glassTint) {
+          v.glassTint = c;
+          NSColor *tint = nil;
+          if (c != 0) {
+            CGFloat r = ((c >> 24) & 0xFF) / 255.0;
+            CGFloat g = ((c >> 16) & 0xFF) / 255.0;
+            CGFloat b = ((c >> 8) & 0xFF) / 255.0;
+            CGFloat a = (c & 0xFF) / 255.0;
+            tint = [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
+          }
+          if ([v.content respondsToSelector:NSSelectorFromString(@"setTintColor:")]) {
+            [v.content setValue:tint forKey:@"tintColor"];
+          }
+          changed = YES;
+        }
+        break;
+      }
+    }
+    [CATransaction commit];
+    if (changed && v.box.superview && !v.box.hidden) mark_views_moved(v.wid);
     return;
   }
 #endif
@@ -2205,7 +2346,7 @@ int32_t mb_host_view_info(int32_t vid, double *out) {
     out[6] = v.loaded ? 1 : 0;
     return v.loaded || v.pageError.length ? 1 : 0;
   }
-  if (v.kind == 4) return 1;
+  if (v.kind == 4 || v.kind == 8) return 1;
 #if MB_CAMERA
   if (v.kind == 6) {
     out[3] = v.camera.width;
@@ -2869,7 +3010,7 @@ void mb_views_draw_under(CGContextRef ctx, double scale) {
     return a.z < b.z ? NSOrderedAscending : a.z > b.z ? NSOrderedDescending : NSOrderedSame;
   }];
   for (MBNative *v in order) {
-    if (!v.shown || !v.placed || v.w <= 0 || v.h <= 0) continue;
+    if (!v.shown || !v.placed || v.w <= 0 || v.h <= 0 || v.kind == 8) continue;
     CGContextSaveGState(ctx);
     // the app's coordinates: points from the top left
     CGContextTranslateCTM(ctx, 0, H);

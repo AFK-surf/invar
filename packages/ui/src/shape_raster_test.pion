@@ -790,7 +790,10 @@ test "shape_raster: dynamic multi-segment stroke and concave fill under View::sp
     w=220.0,
     h=220.0,
     scale=2.0,
+    time=0.0,
   )
+  // (part way through its reveal, which is over 865 ms from its start: from then on it is drawn as one never revealed)
+  t.run_for(400.0)
   shift.set(4.0)
   t.draw()
   shift.set(8.0)
@@ -2137,6 +2140,7 @@ test "shape_raster: persistent cache bills geometry key bytes, evicts, and skips
     bh: 4.0,
     geom_hash: 1,
     empty: false,
+    rings: signals::ref_new(Option::None),
   }
   debug_assert(
     shape_persist_entry_bytes(36L, huge_content) is Option::None,

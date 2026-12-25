@@ -389,7 +389,7 @@ let glide_look : view::WordsLook = view::WordsLook::{
   balance: false,
   max_lines: 0,
   tabular: None,
-  diagonal_fractions: false,
+  diagonal_fractions: false, pretty: false,
 }
 
 // A list of words (30 paragraphs 40pt apart, Scroll::list) the finger picks in, in a 390 × 500 window at 3× on iOS:

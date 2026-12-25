@@ -182,8 +182,10 @@ struct WebView {
   std::string html;    // a page's
   std::wstring start;  // a site's first path; a browser's first address
   std::wstring error;          // a browser's (kind 5): why its last page did not load (empty: none)
+  unsigned long browser_pid = 0;  // one's kept on the device: its browser process (win_web_kept.h), once made
   bool browser_ended = false;  // its browser process ended: its web view answers nothing any more (win_web_cookies.h)
   int error_kind = 0;          // 0 none, 1 load_failed, 2 renderer_unresponsive, 3 renderer_exited, 4 browser_exited
+  std::wstring error_url;      // the address `error` is about (empty: none)
   std::wstring committed_url;  // a browser's (kind 5): the address of the document on screen (browser_settle_url)
   UINT64 content_nav = 0;      // the navigation whose document is on screen, and whether that is an error page of the
   bool content_error = false;  // browser's own (its address one that did not load: ContentLoading)
@@ -261,6 +263,7 @@ struct WebView {
   double last_input_ms = 0;
   bool has_input = false;
   std::map<UINT64, bool> nav_gestures;
+  std::map<UINT64, std::wstring> nav_urls;  // a browser's navigations under way: where each is going (a redirect's own)
   int html_len = 0;
   ComPtr<ICoreWebView2CompositionController> comp;
   ComPtr<ICoreWebView2Controller> ctl;
@@ -276,6 +279,10 @@ struct WebView {
   int next_req = 0;
   double zoom = 1;
   bool snapping = false;
+  // its window being made ready to be shown (mb_views_prepare): a frame of its page asked for (1) and drawn (2) since,
+  // or since the document changed; which ask that is
+  int drawn_state = 0;
+  unsigned drawn_gen = 0;
   HCURSOR cursor = NULL;
   // a page's and a site's: the scripts the app sent (view_tell 1), waiting for the page there (loaded, or said
   // something since it started); who takes the mouse on it (view_tell 2); a page grabbed (PNG; still_state 1 grabbing,

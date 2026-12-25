@@ -1838,7 +1838,7 @@ static void e2e_g3d_on_reset(void) {
   e2e_g3d_reset_state.waits =
       ivr_gpu3d_pass_run(w, e2e_g3d_reset_state.target_layer, 16, 16, 0, e2e_g3d_reset_state.pass_bytes,
                          e2e_g3d_reset_state.pass_len) == 0 &&
-      ivr_gpu3d_last_error() == MB_GPU3D_ERR_NONE;
+      ivr_gpu3d_last_error() == MB_GPU3D_ERR_WAITS;
 }
 
 static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) {
@@ -2039,9 +2039,9 @@ static void run_v2_g3d(D3D_DRIVER_TYPE type, const char *label, uint64_t epoch) 
     CHECK(ivr_gpu3d_pipeline_create(id, p_inst, pipe_inst.p, (int)pipe_inst.len) == 1);
     const int pipes[3] = {p_solid, p_tex, p_inst};
     for (int p : pipes) CHECK(ivr_gpu3d_pipeline_status(p) == 0);  // pending
-    // They are compiled on another thread: until one is, a pass with it is for later, which is no error.
+    // They are compiled on another thread: until one is, a pass with it is for later, and said to be.
     CHECK(ivr_gpu3d_pass_run(id, l_s0, 16, 16, 0, pass_s0.p, (int)pass_s0.len) == 0);
-    CHECK(ivr_gpu3d_last_error() == MB_GPU3D_ERR_NONE);
+    CHECK(ivr_gpu3d_last_error() == MB_GPU3D_ERR_WAITS);
 
     auto pump_g3d = [&]() {
       for (int step = 0; step < 6; ++step) {

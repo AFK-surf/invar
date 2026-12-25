@@ -33,7 +33,8 @@ RETIRED = re.compile(
     rf"|mesa-shader-v3-{PLATFORM}-{HASH}{RUN}(?:-x64)?"
     rf"|win-shaders-bin-v4-{WIN}-{HASH}"
     r"|linux-apt-debs-(?:v3-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld"
-    r"|v4-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache)"
+    r"|v4-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache"
+    r"|webkit-v1-ubuntu26-webkit6-xvfb)"
     rf"|native-host-(?:v4-{LINUX}|v3-{MAC}{SDK})-{HASH}"
     rf"|pion-v6-(?:linux-x86_64|macos-arm64)-{SHA}"
     rf"|pion-v5-(?:linux-x86_64|macos-arm64)-{SHA}"
@@ -46,6 +47,8 @@ MANAGED_ACTIVE = re.compile(
     r"linux-apt-debs-v5-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache-gst"
     r"|linux-apt-debs-webkit-v1-ubuntu26-webkit6-xvfb-atspi"
     rf"|invar-webview2-v1-{HASH}"
+    rf"|invar-win-embed-sources-v1-{HASH}-{SHA}"
+    rf"|invar-gpu-native-v1-{SHA}"
     rf"|android-compile-jars-v1-{HASH}"
     rf"|win-shaders-baked-ok-v1-{HASH}"
 )

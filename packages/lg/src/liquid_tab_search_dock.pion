@@ -60,12 +60,6 @@ pub fn liquid_tab_search_dock_node(
     }
     stage.reacts(at_start=false, search_open, sync_morph)
 
-    let cur_h = fn(n : view::View) -> Double {
-      let p = clamp(morph_way.shown(n), 0.0, 1.0)
-      lerp(height, search_h, p)
-    }
-    let cur_dy = fn(n : view::View) -> Double { height - cur_h(n) }
-
     // ── LEFT ISLAND: ONE single Liquid Glass BottomTabs pill + ONE Visual Anchor active icon (ZERO crossfade!) ──
     stage.box(fn(left_slot : view::View) -> Unit {
       left_slot
@@ -90,6 +84,7 @@ pub fn liquid_tab_search_dock_node(
           faces?=faces,
           anchor_icons?=active_icons,
           collapse=fn(v : view::View) -> Double { morph_way.shown(v) },
+          collapse_way=morph_way,
           collapsed_size=search_h,
           loc=loc,
         )
@@ -97,7 +92,7 @@ pub fn liquid_tab_search_dock_node(
 
       // Transparent hit-only Return button over the collapsed 48x48pt orb (ZERO duplicate glass or icon!)
       left_slot.show(
-        search_open,
+        motion::shown_in_transition(left_slot, search_open, within=stage),
         fn(ret_hit : view::View) -> Unit {
           ret_hit
           .over(view::Live::Is(true))
@@ -131,22 +126,25 @@ pub fn liquid_tab_search_dock_node(
 
       let search_bounds = fn(p : Double) -> (Double, Double, Double, Double) {
         let sx0 = lerp(rest_orb_x0, exp_search_x0, p)
-        let sx1 = lerp(width, exp_search_x1, clamp(p * 1.5, 0.0, 1.0))
+        // (its right end goes ahead, to make room for the close orb, and comes to rest slowing: never cut short on the way)
+        let sx1 = lerp(width, exp_search_x1, p * (2.0 - p))
         let sw = dmax(search_h, sx1 - sx0)
         let vh = lerp(height, search_h, p)
         (sx0, sx1, sw, vh)
       }
 
-      let search_shape = fn(n : view::View) -> view::GroundShape {
-        let p = clamp(morph_way.shown(n), 0.0, 1.0)
+      let search_shape_at = fn(p : Double) -> view::GroundShape {
         let (sx0, _, sw, vh) = search_bounds(p)
         let dy = height - vh
         let cr = vh * 0.5
         view::GroundShape::{ dx: sx0, dy, dw: sw - width, dh: vh - height, corners: Some((cr, cr, cr, cr)) }
       }
 
+      let search_shape = fn(n : view::View) -> view::GroundShape { search_shape_at(clamp(morph_way.shown(n), 0.0, 1.0)) }
+
       // Morphing Search Liquid Glass capsule
       search_slot.box(fn(sg : view::View) -> Unit {
+        way_drives_ground(morph_way, sg, search_shape_at)
         let _ = sg
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(width)))
@@ -164,6 +162,12 @@ pub fn liquid_tab_search_dock_node(
 
       // Magnifying glass icon gliding cleanly from orb center -> left inside expanded search pill
       search_slot.box(fn(mag : view::View) -> Unit {
+        let mag_at = fn(p : Double) -> (Double, Double) {
+          let sx0 = lerp(rest_orb_x0, exp_search_x0, p)
+          let vh = lerp(height, search_h, p)
+          (sx0 + lerp((height - 20.0) * 0.5, 15.0, p), (height - vh) + (vh - 20.0) * 0.5)
+        }
+        way_drives_offset(morph_way, mag, mag_at)
         mag
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(20.0)))
@@ -171,13 +175,7 @@ pub fn liquid_tab_search_dock_node(
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
         .points(view::Live::Is(false))
-        .offset(view::Live::By(fn() {
-          let p = clamp(morph_way.shown(mag), 0.0, 1.0)
-          let sx0 = lerp(rest_orb_x0, exp_search_x0, p)
-          let vh = lerp(height, search_h, p)
-          let dy = (height - vh) + (vh - 20.0) * 0.5
-          (sx0 + lerp((height - 20.0) * 0.5, 15.0, p), dy)
-        }))
+        .offset(view::Live::By(fn() { mag_at(clamp(morph_way.shown(mag), 0.0, 1.0)) }))
         .scale(
           view::Live::By(fn() {
             let p = clamp(morph_way.shown(mag), 0.0, 1.0)
@@ -198,7 +196,7 @@ pub fn liquid_tab_search_dock_node(
       })
 
       // Collapsed Search Orb hit target (right 60x60pt)
-      let shown_orb = ovl_transitioned_bool(search_slot, fn() { !search_open() }, within=stage)
+      let shown_orb = motion::shown_in_transition(search_slot, fn() { !search_open() }, within=stage)
       search_slot.show(
         shown_orb,
         fn(orb_hit : view::View) -> Unit {
@@ -227,10 +225,17 @@ pub fn liquid_tab_search_dock_node(
       )
 
       // Expanded sleek 48pt Search input row (ZERO caret-on-placeholder collision; clear x ONLY when text > 0!)
-      let shown_exp = ovl_transitioned_bool(search_slot, search_open, within=stage)
+      let shown_exp = motion::shown_in_transition(search_slot, search_open, within=stage)
       search_slot.show(
         shown_exp,
         fn(exp_row : view::View) -> Unit {
+          let row_at = fn(p : Double) -> (Double, Double) {
+            let (sx0, _, _, vh) = search_bounds(p)
+            (sx0, height - vh)
+          }
+          way_drives_offset(morph_way, exp_row, row_at)
+          morph_way.drives(exp_row, view::WayAxis::OwnWidth, place=fn(v) { search_bounds(clamp(v, 0.0, 1.0)).2 })
+          morph_way.drives(exp_row, view::WayAxis::OwnHeight, place=fn(v) { search_bounds(clamp(v, 0.0, 1.0)).3 })
           exp_row
           .over(view::Live::Is(true))
           .width(view::Live::By(fn() {
@@ -241,10 +246,7 @@ pub fn liquid_tab_search_dock_node(
             let (_, _, _, vh) = search_bounds(clamp(morph_way.shown(exp_row), 0.0, 1.0))
             Some(vh)
           }))
-          .offset(view::Live::By(fn() {
-            let (sx0, _, _, vh) = search_bounds(clamp(morph_way.shown(exp_row), 0.0, 1.0))
-            (sx0, height - vh)
-          }))
+          .offset(view::Live::By(fn() { row_at(clamp(morph_way.shown(exp_row), 0.0, 1.0)) }))
           .clips(view::Live::Is(true))
           .row(view::Live::Is(true))
           .padding(view::Live::Is((40.0, 0.0, 12.0, 0.0)))
@@ -345,18 +347,17 @@ pub fn liquid_tab_search_dock_node(
     })
 
     // ── RIGHT CANCEL ORB (48x48pt): Authentic iOS 26/27 separate circular Liquid Glass (x) Cancel button! ──
-    let shown_cancel = ovl_transitioned_bool(stage, search_open, within=stage)
+    let shown_cancel = motion::shown_in_transition(stage, search_open, within=stage)
     stage.show(
       shown_cancel,
       fn(cancel_host : view::View) -> Unit {
+        let cancel_at = fn(p : Double) -> (Double, Double) { (exp_cancel_x0 + lerp(8.0, 0.0, p), height - lerp(height, search_h, p)) }
+        way_drives_offset(morph_way, cancel_host, cancel_at)
         cancel_host
         .over(view::Live::Is(true))
         .width(view::Live::Is(Some(search_h)))
         .height(view::Live::Is(Some(search_h)))
-        .offset(view::Live::By(fn() {
-          let p = clamp(morph_way.shown(cancel_host), 0.0, 1.0)
-          (exp_cancel_x0 + lerp(8.0, 0.0, p), cur_dy(cancel_host))
-        }))
+        .offset(view::Live::By(fn() { cancel_at(clamp(morph_way.shown(cancel_host), 0.0, 1.0)) }))
         .alpha(view::Live::By(fn() { ctab_smoothstep(0.70, 0.96, morph_way.shown(cancel_host)) }))
         .scale(
           view::Live::By(fn() {

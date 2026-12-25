@@ -510,6 +510,17 @@ let vb_dense_plain_glyphs : Int64 = 0x10000L
 // (its runs draw a texture of their own (`drawing_image`): each marked used as the block is composed, view_blit)
 let vb_has_inline_images : Int64 = 0x20000L
 let vb_y_sorted_glyphs : Int64 = 0x40000L
+// (lines of its drawn as their pieces, or each blended once, told by how faint they were drawn: Ctx::emit_lines)
+let vb_lines_apart : Int64 = 0x80000L
+let vb_lines_whole : Int64 = 0x100000L
+// (a big fill of it has a picture of its own: made anew where it has it no more, or may have none (BigFill))
+let vb_big_fill : Int64 = 0x200000L
+// (a big fill of it with none drawn from the atlas, the block made where none may be split (view_made's
+// no_split_shapes): made anew where they may again)
+let vb_fill_unsplit : Int64 = 0x400000L
+// (a big fill of it has no picture of its own and is drawn from the atlas otherwise: made anew once one may be due it,
+// big_fills_settled)
+let vb_big_fill_none : Int64 = 0x800000L
 // (the three a sliding block's phases clear at once)
 let vb_slide_marks : Int64 = 0x1C0L
 // (ring_at + 1 in bits 36..49, ring_count in 50..62)
@@ -1562,6 +1573,7 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   edge_sets.clear()
   line_sets.clear()
   view_shape_motion.clear()
+  view_big_fills.clear()
   ride_let_go_all()
   stretch_painted.clear()
   island_watches_clear()
@@ -1651,7 +1663,7 @@ fn view_words_measure_set(words : String, look : view::WordsLook, kept : Bool, w
   let style = view_words_style_for(tabular, look, face=face)
   let size = view_sp(scale, look.size)
   // (as layout_words lays them out, with no layout made where they stand on one line: words_measured)
-  let m = words_measured(view_words_set(words, look, kept), size, look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, line=view_line(scale, look), spacing=view_spacing(scale, look), style=style, max_lines=look.max_lines, capped=capped)
+  let m = words_measured(view_words_set(words, look, kept), size, look.weight, if width < 0.0 { 1.0e9 } else { width }, look.wrap, balance=look.balance, pretty=look.pretty, line=view_line(scale, look), spacing=view_spacing(scale, look), style=style, max_lines=look.max_lines, capped=capped)
   match words_trimmed_lines(trim, look, m.lines, size, style) {
     Some((trim_h, base)) => {
       // (its baseline as far under its trimmed box's top as it is drawn, its middle the box's: view_baseline.pion)
@@ -1751,7 +1763,7 @@ pub fn words_ahead(words : String, look : view::WordsLook, origin_x : Double, sc
     view_spacing(scale, look),
   )
   let tl = if width < 0.0 {
-    layout_words(text, size, look.weight, 1.0e9, look.wrap, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines)
+    layout_words(text, size, look.weight, 1.0e9, look.wrap, balance=look.balance, pretty=look.pretty, line=line, style=style, spacing=spacing, max_lines=look.max_lines)
   } else {
     view_line_layout(text, look, size, line, style, spacing, width, false)
   }
@@ -1782,7 +1794,7 @@ fn view_words_drawn_layout(shown : String, look : view::WordsLook, scale : Doubl
 /// shaped afresh with the requested style, including a bare marker.
 fn view_line_layout(words : String, look : view::WordsLook, size : Double, line : Double, style : Int, spacing : Double, tw : Double, rtl : Bool) -> TextLayout {
   if look.wrap {
-    return layout_words(words, size, look.weight, tw, true, balance=look.balance, line=line, style=style, spacing=spacing, max_lines=look.max_lines, rtl=rtl)
+    return layout_words(words, size, look.weight, tw, true, balance=look.balance, pretty=look.pretty, line=line, style=style, spacing=spacing, max_lines=look.max_lines, rtl=rtl)
   }
   let lay = fn(s : String) {
     layout_text(s, size, look.weight, 1.0e9, false, line=line, style=style, spacing=spacing, rtl=rtl)
@@ -2196,7 +2208,6 @@ fn view_rich_in(runs : Array[text::Run], look : view::WordsLook, set : view::Run
     line: view_line(scale, look),
     trim: false,
     wrap: look.wrap,
-    balance: look.balance,
     link_color: set.link,
     pressed_bg: set.pressed,
     code_color: set.code_ink,
@@ -2211,6 +2222,8 @@ fn view_rich_in(runs : Array[text::Run], look : view::WordsLook, set : view::Run
     cjk_override: set.cjk,
     code_cjk_override: set.code_cjk,
     rtl: rtl,
+    balance: look.balance,
+    pretty: look.pretty && !look.balance,
   }
 }
 
@@ -2680,6 +2693,7 @@ fn view_changes_taken(tree : view::Tree) -> Bool {
     ride_unkept.remove_at(at, gen)
     island_watch_gone(id)
     view_shape_motion.remove_at(at, gen)
+    view_big_fills.remove_at(at, gen)
     view_pictures.remove_at(at, gen)
     if !inst_owners.tree_words.is_empty() {
       inst_owners.tree_words.remove(id)
@@ -4311,6 +4325,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   edge_sets_scaled(self.scale)
   view_slide_spent.v = 0
   view_slide_clock.v = tree.clock_read()
+  big_fills_paint()
   view_slide_moving.v = view_slide_clock.v || self.down || view_dragging()
   // (a paint drawn again to count what it would draw (dry_run_glyphs) or check looks (looks_ref_pass) leaves what the frame's own owed)
   if !dry_run_glyphs.v && !looks_ref_pass.v {
@@ -6120,6 +6135,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if view_shape_motion.count != 0 {
         view_shape_motion.remove_at(cat, cgen)
       }
+      if view_big_fills.count != 0 {
+        view_big_fills.remove_at(cat, cgen)
+      }
       if !is_hits && !perspective_strip_nodes.is_empty() {
         self.emit_view_perspective_strips(tree_phys_id, cid, x, y, cw * s, ch * s, a_eff)
       }
@@ -6210,8 +6228,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
         }
       }
+      // (its own reveal, while that runs; one of what holds it is rm_unveiling)
       let no_split_shapes = in_fade ||
-      reveals ||
+      (reveals && tree.spatial_reveal_of(cid, self.clock) is Some(_)) ||
       (st.rare_open & (rm_unveiling | rm_stretching | rm_particling | rm_blurring | rm_perspectiving | rm_lifting)) != 0
       let ancestor_post_xform = (st.rare_open & (rm_lifting | rm_perspectiving | rm_stretching | rm_particling)) != 0
       let prev_round = self.corners_round
@@ -7320,6 +7339,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     view_blocks.remove_at(cat, cgen)
     view_pictures.remove_at(cat, cgen)
     view_shape_motion.remove_at(cat, cgen)
+    view_big_fills.remove_at(cat, cgen)
     return no_view_rings
   }
   // (its edge after what it holds and what it draws of its own over its ground (its picture, its words, its shapes, its
@@ -7385,8 +7405,13 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
       view_paint_work.copied = view_paint_work.copied + 1
       return no_view_rings
     }
+    let lines_not = if a < line_solid_alpha || no_split_shapes { vb_lines_apart } else { vb_lines_whole }
+    // (a big fill moved, turned or grown after it is drawn, by a look or a cycle too, has no picture of its own: BigFill)
+    let fills_pictured = s == 1.0 && turn == 0.0 && !has_turn && !ancestor_post_xform &&
+    !(tree.node_looks_n > 0 && tree.has_node_look(cat) && !tree.node_look_alpha_only(cat)) &&
+    !(!view_cycle_looks.is_empty() && view_cycle_looks.get(tree.phys_id()) is Some(nodes) && nodes.get(cid) is Some(Some(_)))
     let block = match kept_block {
-      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok, id=cid))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
+      Option::Some(b) if (!has_glass || (b.solid() == glass_drawn_solid_at(tree, node_at, true) && b.extra.glass_material == paint_glass_material() && b.glass_contrast() == paint_glass_contrast())) && (!has_picture || b.scale == self.scale) && ((b.bits & vb_edge_after) != 0L) == edge_after && ((b.bits & vb_edge_dashed) != 0L) == edge_dashed && (b.bits & lines_not) == 0L && ((b.bits & vb_big_fill) == 0L || (fills_pictured && big_fills_held(cid))) && ((b.bits & vb_big_fill_none) == 0L || !fills_pictured || big_fills_settled(cid, x, y, (b.bits & vb_big_fill) != 0L)) && ((b.bits & vb_fill_unsplit) == 0L || no_split_shapes) && view_block_ring_seam_matches(b, ring_seam) && (!inst_owners_kept() || !physical_equal(b.extra.cell_x0, empty_cell_xs)) && (b.glyphs.is_empty() || (b.scale == self.scale && (b.zoom - words_zoom.v).abs() < 1.0e-6 && self.view_glyph_phase_ok(b, origin_x, origin_y, prev_scale, plain_glyphs, rigid_glyphs, glyph_scale, glyph_zoom, slide_ok, id=cid))) && (b.kept.is_empty() || glyphs_still(b.kept, prev_scale)) => {
         block_hit = true
         b
       }
@@ -7427,7 +7452,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
         if needs_content && content_cache is Option::None {
           content_cache = Some(tree.paint_content_at(node_at))
         }
-        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom, alpha=a, no_split_shapes=no_split_shapes, base_scale=prev_scale, ring_seam=ring_seam)
+        let b = self.view_made(tree, p, content_cache, edge_after=edge_after, edge_dashed=edge_dashed, glyph_scale=glyph_scale, glyph_zoom=glyph_zoom, alpha=a, no_split_shapes=no_split_shapes, base_scale=prev_scale, ring_seam=ring_seam, fills_at=if fills_pictured { Some((x, y)) } else { Option::None })
         let dropped_glyph = paint_faults.v.short
         paint_faults.v.short = short_before || dropped_glyph
         glass_paint.ink_r = saved_ink_r
@@ -9179,7 +9204,7 @@ fn Ctx::emit_drop_shadows(self : Ctx, tree : view::Tree, cid : view::NodeId, cw 
 /// guarantees `p.bones == 0L`, `!p.has_glass`, `p.shadow_blur <= 0.0`, `!p.has_shadow`, `!p.has_runs`, `!p.has_picture`,
 /// `!p.has_extra_draw`, and `p.halo_w <= 0.0`, so plain boxes and plain-text nodes build their `ViewBlock` without
 /// materializing a 512 B `view::Content`.
-fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, glyph_scale~ : Double, glyph_zoom~ : Double, alpha~ : Double = 1.0, no_split_shapes~ : Bool = false, base_scale~ : Double = 0.0, ring_seam~ : (Double, Double) = (0.0, 0.0)) -> ViewBlock {
+fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : Option[view::Content], edge_after~ : Bool = false, edge_dashed~ : Bool = false, glyph_scale~ : Double, glyph_zoom~ : Double, alpha~ : Double = 1.0, no_split_shapes~ : Bool = false, base_scale~ : Double = 0.0, ring_seam~ : (Double, Double) = (0.0, 0.0), fills_at~ : Option[(Double, Double)] = Option::None) -> ViewBlock {
   guard content is Some(_) ||
   (p.bones == 0L && !p.has_glass && p.shadow_blur <= 0.0 && !p.has_shadow && !p.has_runs && !p.has_picture && !p.has_extra_draw && p.halo_w <= 0.0) else {
     halt::saying(
@@ -9603,7 +9628,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           let k = pw_look
           let (size, line, style, spacing) = (view_sp(words_scale, k.size), view_line(words_scale, k), view_words_style_for(pw_tabular, k, face=pw_face), view_spacing(words_scale, k))
           let words = view_words_set(shown, k, pw_breaks)
-          let tl = layout_words(words, size, k.weight, if k.wrap { tw } else { 1.0e9 }, k.wrap, balance=k.balance, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
+          let tl = layout_words(words, size, k.weight, if k.wrap { tw } else { 1.0e9 }, k.wrap, balance=k.balance, pretty=k.pretty, line=line, style=style, spacing=spacing, max_lines=k.max_lines)
           let tl = if !k.wrap && tl.w > tw + 0.5 {
             ellipsized(words, tl, tw, fn(s) { layout_text(s, size, k.weight, 1.0e9, false, line=line, style=style, spacing=spacing) }, dots=k.ellipsis())
           } else {
@@ -9990,6 +10015,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   // (its rounded rects under its shapes and lines: native kind 0 instances, no path banding)
   let mut shape_marks : Array[(Int, Int, Int)] = empty_shape_marks
   let mut dynamic_shapes = false
+  let mut lines_drawn = 0L
+  let mut big_fills = 0L
   let mut lines_at = -1
   match content {
     Some(c) => {
@@ -10051,6 +10078,16 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                 let eff_grad = shape_effective_fill_gradient(Some(g), sc_content)
                 match eff_grad {
                   Some(gr) => {
+                    let big = big_fill_sized(sc_content, self.scale)
+                    let pictured = big && (match fills_at {
+                      Some(at) => big_fill_pictured(cid, k, sc_content, self.scale, at.0, at.1, self.clock)
+                      Option::None => false
+                    })
+                    if pictured {
+                      big_fills = big_fills | vb_big_fill
+                    } else if big {
+                      big_fills = big_fills | vb_big_fill_none
+                    }
                     if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
                       unplaced_shapes = []
                     }
@@ -10098,11 +10135,23 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                       mark: mark,
                       snap_phase: false,
                       fill_gradient: Some(gr),
+                      big: if pictured { k } else { -1 },
                     })
                   }
                   Option::None =>
                   if (g.from & 0xFFL) != 0L {
-                    let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale, immediate=(s.stroke == 0L || s.width <= 0.0) && !no_split_shapes)
+                    let at_once = s.stroke == 0L || s.width <= 0.0
+                    let big = at_once && big_fill_sized(sc_content, self.scale)
+                    let pictured = big && (match fills_at {
+                      Some(at) => big_fill_pictured(cid, k, sc_content, self.scale, at.0, at.1, self.clock)
+                      Option::None => false
+                    })
+                    if pictured {
+                      big_fills = big_fills | vb_big_fill
+                    } else if big && no_split_shapes {
+                      big_fills = big_fills | vb_fill_unsplit | vb_big_fill_none
+                    }
+                    let use_gpu = !pictured && shape_should_use_gpu(Some(cid), sc_content, self.scale, immediate=at_once && !no_split_shapes)
                     if use_gpu {
                       dynamic_shapes = true
                     }
@@ -10145,6 +10194,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                         mark: mark,
                         snap_phase: false,
                         fill_gradient: Option::None,
+                        big: if pictured { k } else { -1 },
                       })
                     }
                   }
@@ -10157,7 +10207,18 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
               if (fc & 0xFFL) != 0L {
                 let sc_content = shape_content_intern(s.outlines, true, 0.0, s.even_odd)
                 if !sc_content.empty {
-                  let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale, immediate=(s.stroke == 0L || s.width <= 0.0) && !no_split_shapes)
+                  let at_once = s.stroke == 0L || s.width <= 0.0
+                  let big = at_once && big_fill_sized(sc_content, self.scale)
+                  let pictured = big && (match fills_at {
+                    Some(at) => big_fill_pictured(cid, k, sc_content, self.scale, at.0, at.1, self.clock)
+                    Option::None => false
+                  })
+                  if pictured {
+                    big_fills = big_fills | vb_big_fill
+                  } else if big && no_split_shapes {
+                    big_fills = big_fills | vb_fill_unsplit | vb_big_fill_none
+                  }
+                  let use_gpu = !pictured && shape_should_use_gpu(Some(cid), sc_content, self.scale, immediate=at_once && !no_split_shapes)
                   if use_gpu {
                     dynamic_shapes = true
                   }
@@ -10200,6 +10261,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                       mark: mark,
                       snap_phase: false,
                       fill_gradient: Option::None,
+                      big: if pictured { k } else { -1 },
                     })
                   }
                 }
@@ -10255,6 +10317,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                     mark: mark,
                     snap_phase: false,
                     fill_gradient: Option::None,
+                    big: -1,
                   })
                 }
               }
@@ -10262,12 +10325,19 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
           }
           shape_marks.push((piece_from - start, self.ninst - start, mark))
         }
-      } else if !view_shape_motion.is_empty() {
-        view_shape_motion.remove(cid)
+      } else {
+        if !view_shape_motion.is_empty() { view_shape_motion.remove(cid) }
+        if !view_big_fills.is_empty() { view_big_fills.remove(cid) }
       }
       // (its lines over them, as an old view's box draws its own: Ctx::lines)
       if bones == 0L && !c.lines.is_empty() {
-        self.emit_lines(0.0, 0.0, c.lines, 1.0)
+        let faint = alpha < line_solid_alpha || no_split_shapes
+        if physical_equal(unplaced_shapes, empty_unplaced_shapes) {
+          unplaced_shapes = []
+        }
+        if self.emit_lines(0.0, 0.0, c.lines, 1.0, faint, defer_into=unplaced_shapes, block_start=start) {
+          lines_drawn = if faint { vb_lines_whole } else { vb_lines_apart }
+        }
       }
     }
     Option::None => {
@@ -10276,6 +10346,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       }
       if !view_shape_motion.is_empty() {
         view_shape_motion.remove(cid)
+      }
+      if !view_big_fills.is_empty() {
+        view_big_fills.remove(cid)
       }
     }
   }
@@ -10342,10 +10415,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let ux = glyph_origin_x.v - glyphs_carried[0]
   // (its bits as vb_bits_of tells them, and whether it needs an extra part as vb_extra_wanted does, worked out here
   // where every block is made, no call for either)
-  let mut bits = 0L
+  let mut bits = lines_drawn
   if dynamic_shapes {
     bits = bits | vb_dynamic_shapes
   }
+  bits = bits | big_fills
   if shares {
     bits = bits | vb_shares
   }
@@ -16144,8 +16218,8 @@ fn view_old_pointed(at : Option[(Double, Double)]) -> Unit {
 /// As a frame begins, the tree laid out as it has it (view_frame): what a still pointer is over where the old frame's
 /// layer over it changed or what it yields (by what it last drew, as the old views' own pointing is), before anything of
 /// the frame is built or drawn. What of the tree's a point hits is not looked at again here: the hand is worked out at
-/// an input (view_pointed), in a change and at the end of a way that may move something under it, at their moments
-/// (view_hand_at), never on a frame as something goes; what decides where a node takes it (View::takes) is followed by
+/// an input (view_pointed), in a change, as the tree draws something elsewhere and at the end of a way that may move
+/// something under it, at their moments (view_hand_at); what decides where a node takes it (View::takes) is followed by
 /// the tree itself (Tree::point_at).
 fn view_pointed_again() -> Unit {
   let owed = view_point_owed.v
@@ -18201,8 +18275,8 @@ fn view_scroll_key(c : Ctx, code : Int) -> Bool {
 /// What a still pointer is over worked out again at `at` (Tree::on_hand: a change's moment, or a way's end that may have
 /// moved something under it), where what a point hits changed since it was last told: as an event of that moment, what
 /// it tells told so. A finger points at nothing. The hand is found at an input (view_pointed), here, and nowhere else:
-/// a drag is inputs, each found once; a wheel's notches each one; the glide after a fling is let go a way, found at its
-/// end, not on the frames it goes by.
+/// a drag is inputs, each found once; a wheel's notches each one; what moves under it (a glide, an animation) is found in
+/// the frames that draw it elsewhere, once each at most (Tree::hand_as_moved), and at its end.
 fn view_hand_at(tree : view::Tree, at : Double) -> Unit {
   // (told as a change is, maybe inside a node's making (View::stacked's places told, the flush it runs, the sights told,
   // the hand owed): whether a finger points is its own to know, followed by nothing it is in)

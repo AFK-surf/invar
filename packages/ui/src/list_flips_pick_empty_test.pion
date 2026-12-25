@@ -1,0 +1,270 @@
+// A block of a page's list said `flips` holding, under its label, a pick told to leave over a time (View::pick's
+// `leave`) that goes to a side that makes nothing: what it showed is seen going to its end, over the blocks closing up
+// under it, before its place is laid out nowhere; pressed as it goes it does nothing; gone back to as it goes, it comes
+// back with neither a frame of both nor any of it left over.
+
+import "signals"
+import "view"
+
+///|
+let lfpe_row_h : Double = 56.0
+
+///|
+let lfpe_foot_h : Double = 40.0
+
+///|
+let lfpe_gap : Double = 6.0
+
+///|
+let lfpe_ink : Int64 = 0xC04020FFL
+
+///|
+/// Blocks 0 to 5 of a list 300 wide, 600 tall, said `flips`; block 2 its label and, `lfpe_gap` under it, a pick: a
+/// button 40 tall (`side` 1), 24 tall (`side` 2) or nothing (`side` 0).
+fn lfpe_list(side : signals::Signal[Int], pressed : signals::Signal[Int], scroll? : view::Scroll) -> Tester {
+  let scroll = scroll.unwrap_or(view::Scroll::list())
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(300.0).height(600.0)
+        p.scrolls_window(scroll, fn() { [0, 1, 2, 3, 4, 5] }, fn(slot : view::View, k : Int) {
+          slot.box(fn(b : view::View) {
+            b.gap(lfpe_gap) |> ignore
+            b.box(fn(l : view::View) {
+              l.width(200.0).height(lfpe_row_h).says(view::said(view::Role::Button, label="row\{k}")) |> ignore
+            }) |> ignore
+            if k == 2 {
+              b.pick(fn() { side.get() }, fn(x : view::View, s : Int) {
+                if s != 0 {
+                  x.box(fn(f : view::View) {
+                    f.width(120.0).height(if s == 1 { lfpe_foot_h } else { 24.0 }).bg(lfpe_ink)
+                    f.on_press(fn() { pressed.set(pressed.get() + 1) }).says(view::said(view::Role::Button, label="foot"))
+                  }) |> ignore
+                }
+              }, leave=200.0) |> ignore
+            }
+          }) |> ignore
+        }, est=lfpe_row_h, flips=true) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=600.0,
+  )
+}
+
+///|
+/// Where the pick's button stands under block 2's label.
+let lfpe_at : Double = 2.0 * lfpe_row_h + lfpe_row_h + lfpe_gap
+
+///|
+/// Every button of the pick's drawn in the last frame: where, how big, how opaque (1 to 255).
+fn lfpe_seen(t : Tester) -> Array[(Double, Double, Double, Double, Int)] {
+  let out : Array[(Double, Double, Double, Double, Int)] = []
+  for s in t.drawn_rects() {
+    let a = (s.4 & 0xFFL).to_int()
+    if (s.4 >> 8) == (lfpe_ink >> 8) && a > 0 { out.push((s.0, s.1, s.2, s.3, a)) }
+  }
+  out
+}
+
+///|
+fn lfpe_held(holds : Bool, why : String) -> Unit {
+  if !holds { panic(why) }
+}
+
+///|
+/// The one button drawn in the last frame, `tall` tall at its place: how opaque, 0 where none is.
+fn lfpe_alpha(t : Tester, tall : Double, label : String) -> Int {
+  let seen = lfpe_seen(t)
+  lfpe_held(seen.length() < 2, "\{label}: \{seen.length()} buttons drawn at once")
+  if seen.length() == 0 { return 0 }
+  let (x, y, w, h, a) = seen[0]
+  lfpe_held(
+    x.abs() < 0.01 && (y - lfpe_at).abs() < 0.01 && (w - 120.0).abs() < 0.01 && (h - tall).abs() < 0.01,
+    "\{label}: at \{x}, \{y}, \{w} × \{h}, not where it stood",
+  )
+  a
+}
+
+///|
+test "flips pick: gone to a side that makes nothing, what it showed is seen going to its end before its place is gone" {
+  let side = signals::signal(1)
+  let t = lfpe_list(side, signals::signal(0))
+  lfrg_frames(t, 10)
+  lfpe_held(lfpe_alpha(t, lfpe_foot_h, "at rest") == 255, "at rest: whole")
+  let from = lfpe_at + lfpe_foot_h
+  let to = 3.0 * lfpe_row_h
+  lfpe_held(lfrg_y(t, 3) == from, "block 3 under it: \{lfrg_y(t, 3)}")
+  view::transition(fn() { side.set(0) })
+  let mut was = 255
+  let mut y = from
+  let mut going = 0
+  for i in 0..<40 {
+    t.frame(ms=16.0)
+    let a = lfpe_alpha(t, lfpe_foot_h, "frame \{i}")
+    lfpe_held(a < was || a == 0, "frame \{i}: \{was} → \{a}, never seen more again")
+    if a > 0 { going = going + 1 }
+    was = a
+    let now = lfrg_y(t, 3)
+    lfpe_held(now <= y && now >= to && (i > 0 || now < from && now > to), "frame \{i}: block 3 closes up on the list's way: \{y} → \{now}")
+    y = now
+  }
+  lfpe_held(going >= 3, "seen going in \{going} frames")
+  lfpe_held(was == 0 && y == to, "gone, no gap of it left: \{was}, block 3 at \{y}")
+  let faults = t.scroll_faults()
+  lfpe_held(faults.length() == 0, faults.join("; "))
+  t.dispose()
+}
+
+///|
+test "flips pick: gone back to as it goes, what it showed comes back from where it is, neither gone in between nor left over" {
+  for n in [1, 2, 3, 4, 5, 8] {
+    let label = "back after \{n} frames"
+    let side = signals::signal(1)
+    let pressed = signals::signal(0)
+    let t = lfpe_list(side, pressed)
+    lfrg_frames(t, 10)
+    view::transition(fn() { side.set(0) })
+    lfrg_frames(t, n)
+    let mut was = lfpe_alpha(t, lfpe_foot_h, label)
+    let mut y = lfrg_y(t, 3)
+    view::transition(fn() { side.set(1) })
+    for i in 0..<40 {
+      t.frame(ms=16.0)
+      let a = lfpe_alpha(t, lfpe_foot_h, "\{label}, frame \{i}")
+      lfpe_held(a >= was, "\{label}, frame \{i}: \{was} → \{a}, never seen less again")
+      was = a
+      let now = lfrg_y(t, 3)
+      lfpe_held(now >= y, "\{label}, frame \{i}: block 3 only back down: \{y} → \{now}")
+      y = now
+    }
+    lfpe_held(was == 255 && y == lfpe_at + lfpe_foot_h, "\{label}: whole at the end: \{was}, block 3 at \{y}")
+    t.tap(60.0, lfpe_at + 20.0)
+    lfpe_held(pressed.untracked() == 1, "\{label}: pressed again as ever: \{pressed.untracked()}")
+    // (and gone and come once more, as the first time)
+    view::transition(fn() { side.set(0) })
+    lfrg_frames(t, 40)
+    lfpe_held(lfpe_seen(t).length() == 0 && lfrg_y(t, 3) == 3.0 * lfpe_row_h, "\{label}: gone again, nothing left over")
+    view::transition(fn() { side.set(1) })
+    lfrg_frames(t, 40)
+    lfpe_held(lfpe_alpha(t, lfpe_foot_h, label) == 255 && lfrg_y(t, 3) == lfpe_at + lfpe_foot_h, "\{label}: come again")
+    let faults = t.scroll_faults()
+    lfpe_held(faults.length() == 0, "\{label}: " + faults.join("; "))
+    t.dispose()
+  }
+}
+
+///|
+test "flips pick: gone and back time after time as it goes, how much of it is seen never jumps" {
+  let side = signals::signal(1)
+  let t = lfpe_list(side, signals::signal(0))
+  lfrg_frames(t, 10)
+  let mut was = 255
+  for k in 0..<12 {
+    let on = k % 2 == 1
+    view::transition(fn() { side.set(if on { 1 } else { 0 }) })
+    for i in 0..<2 {
+      t.frame(ms=16.0)
+      let a = lfpe_alpha(t, lfpe_foot_h, "change \{k}, frame \{i}")
+      lfpe_held(if on { a >= was } else { a <= was }, "change \{k}, frame \{i}: \{was} → \{a}")
+      lfpe_held((a - was).abs() < 90, "change \{k}, frame \{i}: \{was} → \{a} in one frame")
+      was = a
+    }
+  }
+  lfrg_frames(t, 40)
+  lfpe_held(lfpe_alpha(t, lfpe_foot_h, "at the end") == 255 && lfrg_y(t, 3) == lfpe_at + lfpe_foot_h, "whole at the end")
+  t.dispose()
+}
+
+///|
+test "flips pick: gone to another side as what it showed goes, the two are never both seen" {
+  for n in [1, 2, 3, 4, 8] {
+    let label = "to another after \{n} frames"
+    let side = signals::signal(1)
+    let t = lfpe_list(side, signals::signal(0))
+    lfrg_frames(t, 10)
+    view::transition(fn() { side.set(0) })
+    lfrg_frames(t, n)
+    view::transition(fn() { side.set(2) })
+    for i in 0..<40 {
+      t.frame(ms=16.0)
+      lfpe_held(lfpe_seen(t).length() < 2, "\{label}, frame \{i}: both drawn")
+    }
+    lfpe_held(lfpe_alpha(t, 24.0, label) == 255 && lfrg_y(t, 3) == lfpe_at + 24.0, "\{label}: the other whole at the end")
+    t.dispose()
+  }
+}
+
+///|
+test "flips pick: what it showed, going, is not pressed" {
+  let side = signals::signal(1)
+  let pressed = signals::signal(0)
+  let t = lfpe_list(side, pressed)
+  lfrg_frames(t, 10)
+  t.tap(60.0, lfpe_at + 20.0)
+  lfpe_held(pressed.untracked() == 1, "at rest: pressed")
+  view::transition(fn() { side.set(0) })
+  let mut going = 0
+  for i in 0..<20 {
+    t.frame(ms=16.0)
+    if lfpe_seen(t).length() > 0 { going = going + 1 }
+    t.tap(60.0, lfpe_at + 20.0)
+    lfpe_held(pressed.untracked() == 1, "frame \{i}: pressed as it goes")
+  }
+  lfpe_held(going >= 3, "seen going in \{going} frames")
+  t.dispose()
+}
+
+///|
+test "flips pick: in a padded box of its block, along a row or down a column, what it showed goes where it stood" {
+  for across in [false, true] {
+    let label = if across { "along a row" } else { "down a column" }
+    let on = signals::signal(true)
+    let above = signals::signal(true)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.box(fn(p : view::View) {
+          p.width(300.0).height(600.0)
+          p.scrolls_window(view::Scroll::list(), fn() { [0, 1, 2, 3] }, fn(slot : view::View, k : Int) {
+            slot.box(fn(b : view::View) {
+              if k == 1 {
+                b.show(fn() { above.get() }, fn(x : view::View) { x.height(30.0) |> ignore })
+                b.box(fn(c : view::View) {
+                  c.row(across).gap(8.0).padding((10.0, 10.0, 10.0, 10.0)) |> ignore
+                  c.box(fn(x : view::View) { x.width(50.0).height(20.0) |> ignore }) |> ignore
+                  c.pick(fn() { on.get() }, fn(x : view::View, s : Bool) {
+                    if s { x.box(fn(f : view::View) { f.width(120.0).height(lfpe_foot_h).bg(lfpe_ink) |> ignore }) |> ignore }
+                  }, leave=200.0) |> ignore
+                }) |> ignore
+              } else {
+                b.box(fn(x : view::View) { x.width(200.0).height(lfpe_row_h) |> ignore }) |> ignore
+              }
+            }) |> ignore
+          }, est=lfpe_row_h, flips=true) |> ignore
+        }) |> ignore
+      },
+      w=300.0,
+      h=600.0,
+    )
+    lfrg_frames(t, 10)
+    let seen = lfpe_seen(t)
+    lfpe_held(seen.length() == 1, "\{label}: at rest, one drawn")
+    let (x, y, _, _, _) = seen[0]
+    lfpe_held(x == (if across { 68.0 } else { 10.0 }) && y == lfpe_row_h + 30.0 + (if across { 10.0 } else { 38.0 }), "\{label}: at \{x}, \{y}")
+    // (what is over its box in the block goes in the same change: it goes where it stood in its box)
+    view::transition(fn() {
+      above.set(false)
+      on.set(false)
+    })
+    let mut going = 0
+    for i in 0..<30 {
+      t.frame(ms=16.0)
+      for s in lfpe_seen(t) {
+        going = going + 1
+        lfpe_held((s.0 - x).abs() < 0.01 && s.1 <= y + 0.01 && s.1 >= y - 30.01 && s.3 == lfpe_foot_h, "\{label}, frame \{i}: at \{s.0}, \{s.1}, \{s.3} tall; it stood at \{x}, \{y}")
+      }
+    }
+    lfpe_held(going >= 3 && lfpe_seen(t).length() == 0, "\{label}: seen going in \{going} frames, then gone")
+    t.dispose()
+  }
+}

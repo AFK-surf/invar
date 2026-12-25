@@ -17,4 +17,36 @@ static const COPYDATASTRUCT *mb_win_handover_of(const COPYDATASTRUCT *cd) {
   return cd && cd->dwData == MB_HANDED ? cd : NULL;
 }
 
+// The app's one run is the one that made the mutex `name`; the event `up` is set while its window is there. Whether it
+// is: asked holding neither.
+static int mb_win_window_up(const WCHAR *up) {
+  HANDLE h = OpenEventW(SYNCHRONIZE, FALSE, up);
+  int there = h && WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+  if (h) CloseHandle(h);
+  return there;
+}
+
+// This start becomes the app's one run (1, `*run` and `*window_up` its own from here on), or `hand` handed what it was
+// started with to the one that runs (0), or that one had no window for `most_ms` (-1). `hand`: 1 done, 0 no window found.
+// A run on its way out (it crashed, it quits) holds the mutex until its process is all gone, which is after its exit
+// code can be read. So a start that waits keeps no handle of its own between two looks: holding one, two starts would
+// each take the other for the run that is gone, and both wait for its window. Nor is the event of such a run believed
+// without a window to go with it.
+static int mb_win_single(const WCHAR *name, const WCHAR *up, DWORD most_ms, int (*hand)(void), HANDLE *run,
+                         HANDLE *window_up) {
+  for (ULONGLONG began = GetTickCount64();; Sleep(20)) {
+    HANDLE m = CreateMutexW(NULL, FALSE, name);
+    if (!m || GetLastError() != ERROR_ALREADY_EXISTS) {
+      *run = m;
+      *window_up = CreateEventW(NULL, TRUE, FALSE, up);
+      if (*window_up) ResetEvent(*window_up);
+      return 1;
+    }
+    CloseHandle(m);
+    int last = GetTickCount64() - began >= most_ms;
+    if ((last || mb_win_window_up(up)) && hand()) return 0;
+    if (last) return -1;
+  }
+}
+
 #endif

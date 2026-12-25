@@ -160,6 +160,13 @@ pub fn Tester::cameras_here(self : Tester, on : Bool) -> Unit {
 }
 
 ///|
+/// Whether the fake host opens system glass pieces (`NativeView::system_glass`, kind 8) from now on: none at first,
+/// keeping offscreen pictures byte-identical unless a test opts in.
+pub fn Tester::glass_here(self : Tester, on : Bool) -> Unit {
+  self.fake.glass_here = on
+}
+
+///|
 /// Camera view `view` as its host would have it stand from the next frame (NativeView::camera_state, natural): `Ready`
 /// showing a picture of `natural` (1280 × 720 by default), `Denied` refused, `Unavailable` none to be had,
 /// `Requesting` asking again (`Unsupported`, a view's state no host gives, read as `Unavailable`); `mirrored` as the

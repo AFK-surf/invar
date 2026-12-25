@@ -17,8 +17,7 @@ pub struct Arc {
 ///|
 /// A line through `points` (from the top left of the box it is drawn in), `width` wide, its ends and joins round, in
 /// `color` (RRGGBBAA), drawn as far along its length as `upto` (a share of it, 0 … 1: a line as it is being drawn).
-/// Its pieces' round ends lie over each other where they join: a colour that lets what is under it show (its alpha
-/// under 1) shows darker there.
+/// Its colour is blended once, where its pieces join too, also where it is translucent or faded.
 
 #derive(Eq)
 pub struct Line {

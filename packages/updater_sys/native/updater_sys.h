@@ -172,7 +172,10 @@ int32_t up_mac_verify_bundle(
 //   > 0 : launched process PID (checked in cleanly)
 //     0 : launch issued, completion callback still pending past timeout_ms (caller should keep
 //         waiting for health receipt by nonce and call up_mac_terminate_bundle on rollback)
-//   < 0 : LaunchServices explicitly rejected the launch (err_buf populated)
+//   < 0 : the app does not run (err_buf holds the domain and code of each error, or that there was none).
+//         LaunchServices answers this alike for a process the system would not let run and for one that
+//         crashed as it started, so `out_end` tells them apart: the wait status of the process seen to
+//         start from `app_path` and end meanwhile, -1 where none was seen.
 int64_t up_mac_open_app(
     const char *app_path,
     const char *nonce,
@@ -180,6 +183,7 @@ int64_t up_mac_open_app(
     const char *state_dir,
     const char *env_prefix,
     int64_t timeout_ms,
+    int64_t *out_end,
     char *err_buf,
     int64_t err_cap);
 

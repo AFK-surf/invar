@@ -1,0 +1,267 @@
+import "text"
+// How wrapped lines are broken otherwise than each as full as it goes (WordsLook's `balance` and `pretty`): where they
+// come out even (balanced in layout.pion, rich_balanced), or with no paragraph ending on a line of one short word
+// (runt_start, unrunted, rich_lines).
+
+///|
+/// Where the last line of a paragraph starts instead of at `start` where that leaves it one short word (a runt), or -1
+/// where it stays: words of the line before it (from `floor`, its clusters `x0` along, less what the first of them
+/// leaves out there) come down until it is no runt.
+/// A runt: under a third of the line before, and one word or under two and a half of the words' `size` (two ideographs,
+/// or one and a full stop). Words come down whole, never where the last line would then reach past the one before
+/// it, so nothing comes to more lines or is wider than it was. `parts(i)`: a line may break before cluster `i`.
+///
+/// Told of what both lines hold and not of the width they are laid out in: the same in every width that gives them.
+fn runt_start(
+  adv : Array[Double],
+  cu : (Int) -> Int,
+  parts : (Int) -> Bool,
+  floor : Int,
+  start : Int,
+  end : Int,
+  x0 : Double,
+  hang : Double,
+  size : Double,
+) -> Int {
+  // (what clusters [a, b) measure without the blanks they end in)
+  let inked = fn(a : Int, b : Int) {
+    let mut e = b
+    while e > a && (cu(e - 1) == 32 || is_nl(cu(e - 1))) {
+      e = e - 1
+    }
+    let mut w = 0.0
+    for c in a..<e {
+      w = w + adv[c]
+    }
+    w
+  }
+  // (between two words, not within one, after a hyphen or a slash)
+  let between = fn(i : Int) {
+    (cu(i - 1) == 32 || cu(i - 1) >= 0x2E80 || cu(i) >= 0x2E80) && parts(i)
+  }
+  let before = inked(floor, start)
+  let mut last = inked(start, end)
+  if last <= 0.0 || last * 3.0 >= before {
+    return -1
+  }
+  let mut one = true
+  for i in (start + 1)..<end {
+    if between(i) {
+      one = false
+      break
+    }
+  }
+  let mut at = start
+  while one || last < size * 2.5 {
+    let mut b = at - 1
+    while b > floor && !between(b) {
+      b = b - 1
+    }
+    if b <= floor {
+      break
+    }
+    let mut w = last
+    for c in b..<at {
+      w = w + adv[c]
+    }
+    if hang + w > x0 + inked(floor, b) {
+      break
+    }
+    at = b
+    last = w
+    one = false
+  }
+  if at < start { at } else { -1 }
+}
+
+///|
+/// How narrow lines laid out may come without a word cut in it that is whole on its line now: the widest of what lies
+/// between two places a line may break (`parts(i)`: before cluster `i`) and stands on one line, the blanks it ends in
+/// and the room its last cluster leaves out at a line's end (`trail`) left out, `hang(i)` in from the line's start. One
+/// that is cut already asks for nothing. `adv(i)`: as laid out.
+fn whole_least(n : Int, parts : (Int) -> Bool, cu : (Int) -> Int, adv : (Int) -> Double, line_of : (Int) -> Int, trail : Array[Double], hang : (Int) -> Double) -> Double {
+  let mut widest = 0.0
+  let mut from = 0
+  let mut w = 0.0
+  let mut inked = 0.0
+  let mut last = 0
+  for i in 0..=n {
+    if i == n || i == 0 || parts(i) || is_nl(cu(i - 1)) {
+      if inked > 0.0 && line_of(from) == line_of(last) {
+        widest = dmax(widest, hang(from) + inked)
+      }
+      if i == n {
+        break
+      }
+      from = i
+      w = 0.0
+      inked = 0.0
+    }
+    w = w + adv(i)
+    if cu(i) != 32 && !is_nl(cu(i)) {
+      inked = w - sparse_at(trail, i)
+      last = i
+    }
+  }
+  widest
+}
+
+///|
+/// How narrow `tl` may be laid out again with every word that is whole in it whole still (whole_least).
+fn TextLayout::whole_least(self : TextLayout) -> Double {
+  let s = self.shaped
+  let brk = s.breaks(s.text)
+  let lead = self.lead()
+  whole_least(s.count(), fn(i) { brk[i] != 0 }, fn(i) { s.cu_at(i) }, fn(i) { s.adv[i] - sparse_at(lead, i) }, fn(i) { self.line_of_at(i) }, s.extra.trail, fn(_i) { 0.0 })
+}
+
+///|
+/// How far in line `l` of `lay` starts: past 0 where it hangs after what leads its paragraph (rich_lines). Of words left
+/// to right alone: a line with any right to left is put in its visual order from 0.
+fn rich_hang(lay : RichLayout, l : Int) -> Double {
+  let line = lay.lines[l]
+  if line.start < line.end { lay.xs[line.start] } else { 0.0 }
+}
+
+///|
+/// Words of `size` laid out as `tl` in `max_w`, no paragraph of them ending on one short word (runt_start): `tl` where
+/// none does; else each such paragraph's last line and the one before it broken elsewhere, all else as it was, as wide
+/// as `tl` says too (in any narrower the lines above would break elsewhere).
+fn unrunted(tl : TextLayout, size : Double, max_w : Double) -> TextLayout {
+  let lines = tl.line_count()
+  if lines < 2 {
+    return tl
+  }
+  let s = tl.shaped
+  let mut out = tl
+  for l in 1..<lines {
+    let from = tl.line_start_of(l - 1)
+    let start = tl.line_start_of(l)
+    let end = tl.line_end_of(l)
+    // (a paragraph's last line, going on from the one before it)
+    if s.hard_end(start - 1) || (l + 1 < lines && !s.hard_end(end - 1)) {
+      continue
+    }
+    let brk = s.breaks(s.text)
+    if brk[start] == 0 {
+      continue
+    }
+    let b = runt_start(s.adv, fn(i) { s.cu_at(i) }, fn(i) { brk[i] != 0 }, from, start, end, -sparse_at(tl.lead(), from), 0.0, size)
+    if b < 0 {
+      continue
+    }
+    if physical_equal(out, tl) {
+      let k = tl.lines
+      out = TextLayout::{
+        ..tl,
+        xs_raw: tl.xs_raw.copy(),
+        lines: TextLayoutLines::{
+          line_start: k.line_start.copy(),
+          line_end: k.line_end.copy(),
+          line_w: k.line_w.copy(),
+          line_of: k.line_of.copy(),
+          lv: if k.lv.is_empty() { k.lv } else { k.lv.copy() },
+          // (its own wherever a line may leave room out at its start: line_set puts it)
+          lead: if s.extra.lead.is_empty() { k.lead } else { k.lead.copy() },
+        },
+      }
+    }
+    out.line_set(l - 1, from, b, max_w, true)
+    out.line_set(l, b, end, max_w, false)
+  }
+  if !physical_equal(out, tl) {
+    laid_ahead_layout(s.keys, out)
+  }
+  out
+}
+
+///|
+/// Line `l` of a layout of its own arrays (unrunted's) set to the clusters [start, end), as break_text_lines and
+/// layout_text_made set a line at no indent.
+fn TextLayout::line_set(self : TextLayout, l : Int, start : Int, end : Int, max_w : Double, wraps : Bool) -> Unit {
+  let s = self.shaped
+  let k = self.lines
+  let mut x = 0.0
+  for i in start..<end {
+    // (an opening mark starting a wrapped line: its empty first half left out, there alone)
+    let lead = if i == start && start > 0 && !s.hard_end(start - 1) && s.bidi() is Option::None {
+      sparse_at(s.extra.lead, i)
+    } else {
+      0.0
+    }
+    if sparse_at(k.lead, i) != lead {
+      sparse_put(k.lead, i, lead)
+    }
+    self.xs_raw[i] = x
+    k.line_of[i] = l
+    x = x + s.adv[i] - lead
+  }
+  let w : Array[Double] = []
+  finish_text_line(s, s.count(), self.xs_raw, k.lead, max_w, true, [], [], w, start, end, wraps)
+  k.line_start[l] = start
+  k.line_end[l] = end
+  k.line_w[l] = w[0]
+  if s.bidi() is Some(b) {
+    bidi_text_line(s, b, s.starts_all(), s.lens_all(), self.xs_raw, k.lv, start, end, 0.0)
+  }
+}
+
+///|
+/// Paragraph `r` (`p`: what of it any width shares) laid out as `full` in `max_w`, each line as full as it goes, laid out
+/// again in the narrowest width found that keeps as many lines, as balanced does plain words: no word or label on a
+/// ground of its own cut for it, no capsule's title, and what hangs after what leads its line hanging as it did. As it
+/// was on one line, on more lines than it is drawn on (cut after them), with a capsule cut already, or where something
+/// leads words with any right to left in them.
+fn rich_balanced(r : Rich, p : RichPrep, full : RichLayout, max_w : Double) -> RichLayout {
+  let lines = full.lines.length()
+  if lines < 2 || (r.max_lines > 0 && runs_past(r, full, max_w)) || !physical_equal(full.keys, p.keys) {
+    return full
+  }
+  let brk = p.breaks()
+  let mut leads = false
+  for run in r.runs {
+    leads = leads || run.leads()
+  }
+  if leads && p.bidi() is Some(_) {
+    return full
+  }
+  let mut hung = 0.0
+  if leads {
+    for l in 0..<lines {
+      hung = dmax(hung, rich_hang(full, l))
+    }
+  }
+  // (a line hangs under half the width alone, rich_lines: so in the width it measures too)
+  let hangs_so = fn(lay : RichLayout) {
+    if !leads {
+      return true
+    }
+    for l in 0..<lines {
+      if (rich_hang(lay, l) - rich_hang(full, l)).abs() > 1.0e-6 {
+        return false
+      }
+    }
+    hung == 0.0 || hung < lay.w / 2.0
+  }
+  let least = fn(parts : (Int) -> Bool) {
+    whole_least(p.starts.length(), parts, fn(i) { p.cu[i] }, fn(i) { full.adv[i] }, fn(i) { full.line_of_at(i) }, p.trail(), fn(i) { if hung == 0.0 { 0.0 } else { rich_hang(full, full.line_of_at(i)) } })
+  }
+  // (what lies on a ground whole, where it is, and each word of what is cut there)
+  let mut lo = dmax(full.w / lines.to_double(), dmax(least(fn(i) { brk[i] != 0 }), least(fn(i) { brk[i] != 0 && !rich_within_ground(r, p, i) })))
+  let mut hi = full.w
+  let mut best = full
+  for _ in 0..<balance_steps {
+    if hi - lo < 0.5 {
+      break
+    }
+    let mid = (lo + hi) / 2.0
+    let lay = rich_lines(r, p, mid)
+    if lay.lines.length() == lines && physical_equal(lay.keys, p.keys) && hangs_so(lay) {
+      hi = mid
+      best = lay
+    } else {
+      lo = mid
+    }
+  }
+  best
+}

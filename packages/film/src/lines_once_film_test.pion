@@ -1,0 +1,79 @@
+// View::lines on Metal/EGL: a line of several pieces blended once where it shows what is under it, its corners and its
+// curves no darker than its straight parts; whichever path draws it, faded from the start or later.
+
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+fn once_lines(color : Int64) -> Array[paint::Line] {
+  let curve : Array[(Double, Double)] = []
+  for k in 0..<90 {
+    let u = k.to_double()
+    curve.push((60.0 + u, 20.0 + 11.0 * (u * 0.13).sin()))
+  }
+  [
+    paint::line([(6.0, 33.0), (20.0, 8.0), (34.0, 33.0), (48.0, 20.0)], width=3.0, color=color),
+    paint::line(curve, width=3.0, color=color, upto=0.9),
+    // (its points on the middles of pixels)
+    paint::line([(8.5, 37.5), (20.5, 37.5), (30.5, 37.5), (40.5, 37.5)], width=3.0, color=color),
+    // (it cannot be cut into pieces side by side)
+    paint::line([(60.0, 37.0), (90.0, 37.0), (61.0, 37.5), (90.0, 38.0)], width=3.0, color=color),
+    // (its two ends over each other)
+    paint::line(paint::arc(176.0, 20.0, 12.0, from=0.0, sweep=2.0 * 3.141592653589793), width=3.0, color=color),
+  ]
+}
+
+test "lines: one that shows what is under it is blended once, corners and curves too" {
+  if !is_supported() {
+    return
+  }
+  let at = film_test_tmp("lines_once_\{process_id()}.png")
+  let ways = ["a node", "an old view", "faded by what holds it", "faded after it was drawn still"]
+  let mut faults = ""
+  // (black at 20%, then opaque black faded to a half: over white 204 and 128)
+  for look in [(0x00000033L, 1.0, 204), (0x000000FFL, 0.5, 128)] {
+    let (color, alpha, once) = look
+    let later = signals::signal(1.0)
+    let ok = picture(fn(root : view::View) -> Unit {
+      root.fill().ground(0xFFFFFFFFL)
+      for w in 0..<4 {
+        root.box(fn(h : view::View) -> Unit {
+          h.over_xy(0.0, w.to_double() * 40.0).size(200.0, 40.0)
+          if w == 1 {
+            ui::old(h, fn(c : ui::Ctx) -> Unit {
+              c.box(style=ui::css(""), w=ui::Size::Px(200.0), h=ui::Size::Px(40.0), opacity=alpha, fn() -> Unit {
+                c.lines(once_lines(color), w=ui::Size::Px(200.0), h=ui::Size::Px(40.0)) |> ignore
+              }) |> ignore
+            }).size(200.0, 40.0) |> ignore
+          } else {
+            if w == 2 { h.alpha(alpha) }
+            if w == 3 { h.alpha(fn() { later.get() }).on_press(fn() { later.set(alpha) }) }
+            h.box(fn(v : view::View) -> Unit {
+              v.size(200.0, 40.0).lines(once_lines(color))
+              if w == 0 { v.alpha(alpha) }
+            })
+          }
+        })
+      }
+    }, path=at, w=200.0, h=160.0, scale=3.0, prepare="wait 500\ntapxy 80 140\nwait 34")
+    halo_check(ok, "the picture is made")
+    let (pw, _, px) = halo_load_rgba(at)
+    for w in 0..<4 {
+      let mut least = 255
+      let mut full = 0
+      for y in (w * 120)..<(w * 120 + 120) {
+        for x in 0..<pw {
+          let v = px[(y * pw + x) * 4].to_int()
+          least = if v < least { v } else { least }
+          if (v - once).abs() <= 3 { full = full + 1 }
+        }
+      }
+      if least < once - 3 || full < 2000 {
+        faults = faults + "\n  \{ways[w]}, \{once}: darkest \{least}, \{full} pixels of its colour once"
+      }
+    }
+  }
+  let _ = remove_file(at)
+  halo_check(faults == "", "each line blended once:" + faults)
+}

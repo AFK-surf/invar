@@ -94,6 +94,8 @@ extern "C" moonbit_string_t mb_host_view_site_state(int32_t vid) {
     jstr(e, v->error.c_str());
     e += L",\"error_kind\":";
     jstr(e, browser_error_kind_name(v->error_kind));
+    e += L",\"error_url\":";
+    jstr(e, v->error_url.c_str());
     // (in 0..1, none that is no number, in ten-thousandths: written as JSON has it whatever the locale's decimal
     // point)
     double pr = v->loading ? v->progress : 1.0;
@@ -123,6 +125,8 @@ extern "C" void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
     // (none made yet, or its first page held for its document-start scripts: asked for as its first)
     if (!v->web || !v->gate.fired) {
       v->start = u;
+      // (its browser still waits for what the last one left, past its limit: said as before)
+      if (kept_late(v)) kept_say_late(v);
       return;
     }
     resume_view(v);

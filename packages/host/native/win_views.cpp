@@ -20,8 +20,8 @@
 // site name>.invalid, its requests taken by WebResourceRequested), as Android's WebView does: a page's HTML from here,
 // a site's from the app.
 //
-// Threads: UI thread owns View state, WebView2 events, and DComp presentation; Media Foundation callbacks and
-// background workers in win_player.h marshal back to the UI thread via mb_app_call.
+// Threads: UI thread owns View state, WebView2 events, and DComp presentation. A player (win_player.h) runs on a thread
+// of its own, which tells the UI thread how it stands via mb_app_call.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
@@ -38,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <tlhelp32.h>
 #include <wctype.h>
 #include <algorithm>
 #include <climits>
@@ -122,6 +123,7 @@ struct View : WebView {
 };
 
 static std::map<int, bool> win_hidden;  // windows currently hidden or minimized, by wid
+static std::set<int> win_preparing;     // windows out of sight being made ready to be shown, by wid (mb_views_prepare)
 static int next_vid;
 static long long next_z;  // the z the next view opened or raised takes: over all the others
 static std::deque<std::pair<int, int>> told;  // (id, state) for the app (mb_views_tell)
@@ -244,6 +246,7 @@ static void stack(View *v) {
     if (v->player) v->player->layer_failed = FAILED(hr);
   }
   if (reattaching && !v->player->layer_waiting) win_player_device_restored(v);
+  if (v->player && v->player->link) win_player_tell_layer(v);
 }
 
 // Media is black before the first picture. Match WebView2's default background for pages (0xRRGGBBFF),
@@ -385,11 +388,11 @@ static bool win_is_visible(int wid) {
   return it == win_hidden.end() || !it->second;
 }
 
-// Whether WebView2 should keep its controller visible: a view on screen in a visible window, or one whose frame or
-// snapshot is being captured.
+// Whether WebView2 should keep its controller visible: a view on screen in a visible window, or in one about to be
+// (mb_views_prepare), or one whose frame or snapshot is being captured.
 static bool should_be_visible(const View *v) {
   if (v->wid < 0) return false;
-  bool on_screen = v->shown && v->placed && win_is_visible(v->wid);
+  bool on_screen = v->shown && v->placed && (win_is_visible(v->wid) || win_preparing.count(v->wid));
   if (v->snapping || v->still_state == 1) return true;
   return on_screen;
 }
@@ -440,7 +443,8 @@ static void apply_visibility(View *v) {
       if (!target || !IsWindow(target) || !IsWindowVisible(target) || FAILED(v->ctl->put_ParentWindow(target))) {
         // (kept in its hidden parent, unseen and without the focus, till a later try)
         handoff_later(v);
-        if (v->is_visible) {
+        // (its window made ready: its page kept drawing there, it is in the window's visuals all the same)
+        if (v->is_visible && !win_preparing.count(v->wid)) {
           v->ctl->put_IsVisible(FALSE);
           v->is_visible = false;
         }
@@ -867,12 +871,6 @@ extern "C" void mb_host_view_close(int32_t vid) {
   v->audio_playing = false;
   if (v->web) v->muted = true;
   deny_pending_media(v, false);
-  if (v->kind == 5 && v->opts.persistent && v->ctl) {
-    std::string vhex = kept_hex(v->partition);
-    if (!kept_deleting.count(vhex) && !kept_open_hex(vhex)) {
-      win_cookie_begin_drain(vhex);
-    }
-  }
   if (v->ctl) v->ctl->Close();
   destroy_hidden_parent(v);
   // (a stream's layer taken off it first)
@@ -1514,6 +1512,7 @@ extern "C" void mb_views_draw_under(uint8_t *out, int w, int h, double scale) {
 // window showed) or another window's frames place it.
 extern "C" void mb_views_forget(int wid) {
   win_hidden.erase(wid);
+  win_preparing.erase(wid);
   IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(wid);
   for (auto &kv : views) {
     View *v = kv.second;
@@ -1550,6 +1549,59 @@ extern "C" void mb_views_window_visible(int wid, int visible) {
     v->handoff_tries = 0;
     apply_visibility(v);
   }
+}
+
+extern "C" void mb_views_prepare(int wid, int on) {
+  if (wid < 0) return;
+  if (on) win_preparing.insert(wid);
+  else if (!win_preparing.erase(wid)) return;
+  std::vector<int> here;
+  for (auto &kv : views)
+    if (kv.second->wid == wid && is_web(kv.second)) here.push_back(kv.first);
+  for (int vid : here) {
+    View *v = find(vid);
+    if (!v) continue;
+    page_undrawn(v);
+    apply_visibility(v);
+  }
+}
+
+// A frame of page `v` asked for: a picture of it, let go of, is WebView2's one word that it has drawn since it was told
+// it shows. One that fails (its page left meanwhile) is asked again as it is next looked at.
+static void ask_drawn(View *v) {
+  ComPtr<IStream> st;
+  if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &st))) return;
+  int vid = v->vid;
+  unsigned gen = v->drawn_gen;
+  v->drawn_state = 1;
+  HRESULT hr = v->web->CapturePreview(
+      COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, st.Get(),
+      Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, gen, st](HRESULT r) -> HRESULT {
+        View *v = find(vid);
+        if (!v || v->closed || v->drawn_gen != gen || v->drawn_state != 1) return S_OK;
+        v->drawn_state = SUCCEEDED(r) ? 2 : 0;
+        if (v->drawn_state == 2) mb_app_prepared_look();
+        return S_OK;
+      }).Get());
+  if (FAILED(hr) && (v = find(vid)) != NULL && v->drawn_gen == gen && v->drawn_state == 1) v->drawn_state = 0;
+}
+
+extern "C" int mb_views_prepared(int wid) {
+  int all = 1;
+  std::vector<int> here;
+  for (auto &kv : views)
+    if (kv.second->wid == wid && is_web(kv.second)) here.push_back(kv.first);
+  for (int vid : here) {
+    View *v = find(vid);
+    // (nothing of it to come: put away by the app, of no size, or its web view, page or browser process gone)
+    if (!v || v->closed || put_away(v) || v->w <= 0 || v->h <= 0 || v->failed || v->browser_ended || v->error_kind == 3)
+      continue;
+    if (v->drawn_state == 2) continue;
+    all = 0;
+    // (its web view still being made, or its first page still on its way: nothing of its own to draw yet)
+    if (v->drawn_state == 0 && v->web && v->is_visible && (v->loaded || !v->loading)) ask_drawn(v);
+  }
+  return all;
 }
 
 extern "C" int mb_views_stream_of(int vid) {
@@ -1655,6 +1707,7 @@ extern "C" void mb_views_shutdown(void) {
     if (h) DestroyWindow(h);
     if (!j->finished) win_cookie_finish_err(j, "shutdown");
   }
+  while (!win_kept_anchors.empty()) win_kept_anchor_close(std::string(win_kept_anchors.begin()->first), "");
   while (!win_cookie_pending_closes.empty()) {
     std::vector<WinCookieDeferredClose *> pending_closes(
         win_cookie_pending_closes.begin(), win_cookie_pending_closes.end());
@@ -1673,13 +1726,6 @@ extern "C" void mb_views_shutdown(void) {
     }
   }
   kept_cookie_ops_active.clear();
-  for (auto &kv : kept_cookie_draining) {
-    if (kv.second.timer_id) KillTimer(NULL, kv.second.timer_id);
-    ComPtr<ICoreWebView2Environment5> e5;
-    if (kv.second.env && SUCCEEDED(kv.second.env.As(&e5)) && e5) e5->remove_BrowserProcessExited(kv.second.tok);
-  }
-  kept_cookie_draining.clear();
-  kept_cookie_drain_timers.clear();
   for (auto &kv : win_ephemeral_anchors) kv.second.close();
   win_ephemeral_anchors.clear();
   for (auto &kv : kept_dying) {
@@ -1687,6 +1733,9 @@ extern "C" void mb_views_shutdown(void) {
     if (kv.second.env && SUCCEEDED(kv.second.env.As(&e5)) && e5) e5->remove_BrowserProcessExited(kv.second.tok);
   }
   kept_dying.clear();
+  while (!kept_procs.empty()) kept_proc_take(std::string(kept_procs.begin()->first));
+  kept_shared.clear();
+  kept_freed.clear();
   kept_envs.clear();
   unbridged_env.Reset();
   unbridged_env_state = 0;

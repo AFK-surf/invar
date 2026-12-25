@@ -171,7 +171,7 @@ pub fn liquid_dialog_node(
 ) -> view::View {
   parent.box(loc=loc, fn(h : view::View) -> Unit {
     h.over(view::Live::Is(true))
-    let shown_open = ovl_transitioned_bool(h, open)
+    let shown_open = motion::shown_in_transition(h, open)
     h.show(shown_open, leave=motion::dialog_out_ms, fn(s : view::View) -> Unit {
       let (look, live) = motion::overlay_presence(s, enter=motion::dialog_in, exit=motion::dialog_out)
       s.over(view::Live::Is(true)).points(view::Live::By(live)).lines_up(view::Live::Is(Some(view::Along::Middle))).lies_along(view::Live::Is(view::Lies::Middle))

@@ -74,6 +74,10 @@ fn perf_touch_submitted(at : Double) -> Unit {
 /// as they were and those where they were (layout.pion's commit); the instances it drew; how long the window's tree
 /// took to be brought before it (its nodes made, bound and laid out: view_frame), how long its builds, its layout and
 /// its paint took (ms, by work_now); how many times it was built (a layout read back that moved builds it again).
+///
+/// **`laid` is not `tree_laid`.** `laid` (`placed`, `same` and `nodes` with it) counts the old `ui` builder's nodes alone:
+/// always 0 in a window that is all `view::Tree` (`Tester::tree`), whatever was laid out there. What a `view::Tree` laid
+/// out anew is `tree_laid`: a test that nothing was asks for that one.
 
 pub struct FramePerf {
   pub nodes : Int

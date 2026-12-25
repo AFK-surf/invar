@@ -3829,6 +3829,14 @@ let old_bars : Array[BarAt] = []
 
 let view_shape_motion : ByNode[ShapeMotion] = ByNode::new()
 
+// invar-process-global: immutable shared empty sentinel
+let empty_shape_rows : FixedArray[Int] = FixedArray::make(0, 0)
+
+let view_big_fills : ByNode[Array[BigFill]] = ByNode::new()
+// (the paints counted, and the one the fills drawn no more were last looked for in: big_fills_sweep)
+let big_fill_paints : signals::Ref[Int] = signals::ref_new(0)
+let big_fill_swept : signals::Ref[Int] = signals::ref_new(-1)
+
 let view_pictures : ByNode[ViewPicture] = ByNode::new()
 
 let view_pictures_cut : signals::Ref[Int] = signals::ref_new(0)

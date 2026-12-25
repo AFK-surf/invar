@@ -64,7 +64,6 @@ fn lazy_rich(runs : Array[text::Run], code_bg? : Int64) -> Rich {
     line: 0.0,
     trim: false,
     wrap: true,
-    balance: false,
     link_color: 0xFF0000FFL,
     pressed_bg: 0L,
     code_color: 0L,
@@ -79,6 +78,8 @@ fn lazy_rich(runs : Array[text::Run], code_bg? : Int64) -> Rich {
     cjk_override: Option::None,
     code_cjk_override: Option::None,
     rtl: false,
+    balance: false,
+    pretty: false,
   }
 }
 

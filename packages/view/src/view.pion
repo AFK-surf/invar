@@ -707,6 +707,10 @@ pub struct Tree {
   mut binding_running : Int
   mut bound_by_clock : Bool
   mut hand_owed : Bool
+  // (placed or drawn elsewhere since what is under the pointer was last worked out; and whether this frame has worked it
+  // out already, which it does once at most: Tree::brought)
+  priv mut hand_moved : Bool
+  priv mut hand_ran : Bool
   mut hand_owed_at : Double
   sight_tellers : collections::OrderedMap[Int, () -> Unit]
   mut sight_owed : Bool
@@ -1504,6 +1508,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     binding_running: 0,
     bound_by_clock: false,
     hand_owed: false,
+    hand_moved: false,
+    hand_ran: false,
     hand_owed_at: -1.0,
     sight_tellers: collections::ordered_map_new(),
     sight_owed: true,
@@ -7013,7 +7019,6 @@ fn apply_clips(tree : Tree, at : Int, on : Bool, down : Bool) -> Unit {
   n.set_clips_said(on)
   n.set_clips_down(down)
   n.set_look_clips(tree, at, on || (n.coming() && !n.interact.motion.come_uncut))
-  tree.soft_min_applied(at)
 }
 
 ///|
@@ -8484,7 +8489,7 @@ fn View::move_worked(self : View) -> Unit {
   // View::on_layout writes, read by `f` as it stands then)
   self.laid_size_told() |> ignore
   let tree = self.tree
-  // (a move's end: what is under a still pointer worked out again then, not as it goes;
+  // (a move's end: what is under a still pointer worked out again then, whatever frames were drawn as it went;
   // owned by (node, 0) so replacing, resizing to a new end, settling, or unmounting cancels it)
   let end_t = ends(m.w, m.h)
   // (the same end as it was last asked: owned already, or passed)
@@ -9295,6 +9300,7 @@ pub fn View::drawn_off(self : View, into d : Live[(Double, Double)], exact? : Bo
     }
     n.set_look_drawn_off(d)
     tree.places_rev = tree.places_rev + 1
+    tree.hand_moved = true
   })
   self
 }
@@ -19681,12 +19687,16 @@ fn Tree::frame_once(self : Tree, w : Double, h : Double, now? : Double) -> Bool 
   // run frame inside with_tree_room and keep paired self.room signal updated
   let was_in_frame = self.in_frame
   self.in_frame = true
+  self.hand_ran = false
   let drawn = with_tree_room(self.room, fn() {
     if self.rooming < 0 {
       self.flush_deferred_fills() |> ignore
     }
     self.room_of(w, h, now=upto)
     self.brought(upto)
+    if !self.perf.hand_opening.is_empty() {
+      self.openings_rested(upto)
+    }
     let drawn = self.drawn_due
     self.drawn_due = false
     if self.telling_due {
@@ -19975,7 +19985,11 @@ fn Tree::brought(self : Tree, upto : Double, via? : Int) -> Unit {
   self.settling_unsettled = settling_was
   self.laying = laying_was
   self.layout_finished(upto)
-  if self.hand_owed { self.hand_laid_out(upto) }
+  if self.hand_moved && self.in_frame && !self.hand_ran {
+    self.hand_as_moved(upto)
+  } else if self.hand_owed {
+    self.hand_laid_out(upto)
+  }
   if self.observe is Some(book) && book.after is Some(_) {
     self.after_layout_now(book, upto)
   }
@@ -20031,6 +20045,62 @@ fn Tree::layout_finished(self : Tree, upto : Double) -> Unit {
 }
 
 ///|
+/// Something placed or drawn elsewhere by the frame being drawn: what a still pointer is over worked out again as it is
+/// drawn there, what leaves it and what comes under it alike, so that a hover follows what is seen while it moves and
+/// not only once it has come to rest (Tree::hand_at_end). Once a frame at most, in a frame drawn anyway: none asked for.
+/// Nothing with no pointer (a finger's window has none), nothing while one is held down: what it holds stays held, and
+/// what is under it is worked out as it is let go (Tree::held_to); nor while something opens there (View::opens_steady).
+fn Tree::hand_as_moved(self : Tree, upto : Double) -> Unit {
+  if self.in_change() || self.handing {
+    // (told by that change or hand as it ends; what moved kept for the next frame)
+    if self.hand_owed { self.hand_laid_out(upto) }
+    return
+  }
+  self.hand_moved = false
+  let by_motion = !self.hand_owed && self.pointer_x >= 0.0 && self.held is Option::None && self.perf.hand_backs < hand_backs_most &&
+  (self.perf.hand_opening.is_empty() || !self.hand_opens(self.logic))
+  if by_motion {
+    self.hand_owed = true
+    self.hand_owed_at = dmax(self.hand_owed_at, self.logic)
+  }
+  if self.hand_owed {
+    let was = self.pointed
+    self.hand_laid_out(upto)
+    if by_motion && was != self.pointed {
+      self.hand_turned(was)
+    }
+  }
+}
+
+///|
+/// How many times one thing may leave a still pointer and come back under it by moving before what the pointer is over is
+/// worked out at the end of what moves alone (Tree::hand_turned).
+let hand_backs_most : Int = 2
+
+///|
+/// What a still pointer is over changed from `was` by something moving. A hover may itself move what says it out from
+/// under the pointer, which then lets it come back: left to every frame, that would turn as fast as frames are drawn. So
+/// what has left and come back `hand_backs_most` times, the pointer neither moved, pressed nor let go meanwhile
+/// (Tree::hand_steadied), is no longer followed as it moves: found at the end of its way, as it settles.
+fn Tree::hand_turned(self : Tree, was : Option[NodeId]) -> Unit {
+  let aux = self.perf
+  if self.pointed is Some(_) && self.pointed == aux.hand_left {
+    aux.hand_backs = aux.hand_backs + 1
+  } else if was is Some(_) && was != aux.hand_left {
+    aux.hand_left = was
+    aux.hand_backs = 0
+  }
+}
+
+///|
+/// The pointer moved, pressed or let go: what comes and goes under it counted anew (Tree::hand_turned).
+fn Tree::hand_steadied(self : Tree) -> Unit {
+  let aux = self.perf
+  aux.hand_left = Option::None
+  aux.hand_backs = 0
+}
+
+///|
 /// A host can call bring_to again to hit-test a still pointer. Its work
 /// counts towards the same pass limit as the layout that requested it.
 fn Tree::hand_laid_out(self : Tree, upto : Double) -> Unit {
@@ -20039,6 +20109,8 @@ fn Tree::hand_laid_out(self : Tree, upto : Double) -> Unit {
   self.laid_passes < laid_passes_most {
     self.laid_more(upto)
   }
+  // (what the hover itself moved: found as the next frame moves it on, not again in this one)
+  self.hand_moved = false
 }
 
 ///|
@@ -21190,8 +21262,12 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
 ///|
 /// Last-resort soft minimum width for node `at` (@flex.Style.soft_min):
 /// - `>= 0.0`: one-line text leaf floor width (padding + border or explicit min_width)
-/// - `-1.0`: ordinary unclipped container eligible to participate recursively in `last_resort`
-/// - `NaN`: ineligible (control, clipped, scrolling, fixed width, wrapped text, measured leaf, absolute, etc.)
+/// - `-1.0`: ordinary container eligible to participate recursively in `last_resort`
+/// - `NaN`: ineligible (control, scrolling, fixed width, wrapped text, measured leaf, absolute, etc.)
+///
+/// What `View::clips` cuts is no reason: how it is drawn only, it lays nothing out, on or off. (An overflow of the
+/// layout's own, `absolute_dropping_or_clipped`, is.) A control is one by what it is said to be, not by what it takes at
+/// the moment: a press while it takes none (View::presses), the focus while it is followed and says no (View::focusable).
 fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   let df = n.draw_flags
@@ -21208,13 +21284,12 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   st.absolute_dropping_or_clipped() ||
   n.interact.motion.min_w_within() ||
   n.interact.input.has_on_press() ||
-  n.interact.input.bit(input_focusable) ||
+  n.interact.input.bit(input_focus_said) ||
   (df & node_hosted) != 0L ||
   (p >= 0 && {
     let pn = self.nodes[p]
-    pn.interact.input.has_on_press() || pn.interact.input.bit(input_focusable)
+    pn.interact.input.has_on_press() || pn.interact.input.bit(input_focus_said)
   }) ||
-  n.interact.motion.clips_said ||
   n.scroll_held() >= 0 ||
   (p >= 0 && self.nodes[p].interact.motion.scroll_across()) ||
   !(st.width_kind() == flex::LEN_AUTO || (st.grow > 0.0 && st.min_held()))
@@ -21896,6 +21971,10 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
     s != n_ls ||
     px != n_lpx ||
     py != n_lpy
+    // (what a point hits: moved or as big otherwise, never for being only fainter)
+    if moved || sized {
+      self.hand_moved = true
+    }
     self.marked_up(at, true, came, moved, came, false, drawn_self=!pure_place_shift, said=moved || sized)
   }
   if went {
@@ -26902,6 +26981,7 @@ fn Tree::held_to(self : Tree, h : Option[NodeId], immediate? : Bool) -> Unit {
 
   let was = self.held
   self.held = h
+  self.hand_steadied()
   // (held by another, or by none: what a still hold of the one before was to hand on, no more)
   match self.through {
     Some(th) if h != Some(th.cover) => self.through = Option::None
@@ -27171,6 +27251,8 @@ pub fn View::on_pointer_moved(self : View, f : () -> Unit) -> View {
 /// none (x or y below 0: nothing told, nothing followed), or the tree is let go. What is where, as the layout or the
 /// order changes, is followed by being said again (Tree::hits_said).
 pub fn Tree::follow_point(self : Tree, x : Double, y : Double, then : (Target) -> Unit) -> Unit {
+  // (found as all is placed now)
+  self.hand_moved = false
   self.follow_point_once(x, y, then)
   self.gone_again()
 }
@@ -27383,6 +27465,10 @@ fn Tree::pointer_now(self : Tree, x : Double, y : Double) -> Bool {
     Option::None => 0
   }
   self.pointer_still = Option::None
+  self.hand_steadied()
+  if !self.perf.hand_opening.is_empty() {
+    self.perf_aux().hand_opening.clear()
+  }
   self.pointer_x = px
   self.pointer_y = py
   if self.withins_passing {
@@ -28227,8 +28313,8 @@ fn Tree::made_none(self : Tree, at : Int, said : Int) -> Bool {
 ///|
 /// What a point hits may have changed: told so (Tree::hits_said); in a change (an event, a moment's change, a binding a
 /// change told, not the clock), what is under a still pointer owed to be worked out again at that change's moment
-/// (Tree::hand_now). As a way goes, nothing: what moves under a still pointer is worked out once, at its end
-/// (Tree::hand_at_end).
+/// (Tree::hand_now). As a way goes, nothing here: what moves under a still pointer is worked out in the frames that draw
+/// it elsewhere (Tree::hand_as_moved) and at its end (Tree::hand_at_end).
 fn Tree::hits_bump(self : Tree, covers~ : Bool = true) -> Unit {
   self.hits = self.hits + 1
   if covers {
@@ -28252,7 +28338,7 @@ fn Tree::hits_bump(self : Tree, covers~ : Bool = true) -> Unit {
 ///|
 /// A moment `at` a way that may move something under a still pointer ends (View::drawn_past's, a structure's way in or
 /// out, a glide, a Way read as it goes): what is under it worked out again then, a moment of the timeline, once for each
-/// moment, whatever frames are drawn; where another said ends later, at that one instead (once all of it is at rest).
+/// moment, whatever frames are drawn (those drawn on its way find it too: Tree::hand_as_moved); where another said ends later, at that one instead (once all of it is at rest).
 pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
   ignore(self.hand_at_end_off(at))
 }
@@ -28433,6 +28519,8 @@ fn Tree::hand_now(self : Tree, in_layout~ : Bool = false) -> Unit {
     return
   }
   self.hand_owed = false
+  self.hand_moved = false
+  self.hand_ran = true
   let at = self.hand_owed_at
   self.hand_owed_at = -1.0
   self.handing = true
@@ -28451,7 +28539,8 @@ pub fn Tree::brought_at(self : Tree) -> Double {
 
 ///|
 /// What hosts the tree is told as what a still pointer is over may have changed, at the moment it did (a change's, a
-/// way's end): the hand worked out there, nowhere else but at an input (Tree::point_at, what hosts the tree).
+/// way's end, a frame that drew something elsewhere): the hand worked out there, nowhere else but at an input
+/// (Tree::point_at, what hosts the tree).
 pub fn Tree::on_hand(self : Tree, hand : (Double) -> Unit) -> Unit {
   self.by_host.hand = hand
 }

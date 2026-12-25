@@ -1,0 +1,64 @@
+// Words wrapped onto lines are squeezed where a word breaks inside itself, or, where they break anywhere (Chinese,
+// Japanese, Korean), where a line holds less than four of them. Words that break only between them, one whole word a
+// line, are not. Over the fake host; every check goes through `halt::saying`, so they run in `--release` too.
+
+import "collections"
+import "halt"
+import "view"
+
+///|
+/// What Tester::squeeze_faults says of `words` (16 high) wrapped in a box `width` across: those about words wrapped.
+fn sww_said(words : String, width : Double) -> Array[String] {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) { b.width(width).words(words) |> ignore }) |> ignore
+  }, w=600.0, h=800.0)
+  let said = collections::arr_filter(t.squeeze_faults(), fn(f) { f.contains("its words wrapped") })
+  t.dispose()
+  said
+}
+
+///|
+fn sww_check(words : String, width : Double, squeezed : Bool) -> Unit {
+  let said = sww_said(words, width)
+  if (said.length() > 0) != squeezed {
+    halt::saying("squeeze_wrap_words_test: \{words} in \{width}: expected squeezed=\{squeezed}, said \{said.join("; ")}")
+  }
+}
+
+///|
+/// How wide `words` are on one line, as a box that hugs them is laid.
+fn sww_across(words : String) -> Double {
+  let t = Tester::tree(fn(root : view::View) {
+    root.row(true)
+    root.box(fn(b : view::View) { b.shrink(0.0).words(words) |> ignore }) |> ignore
+  }, w=600.0, h=800.0)
+  let across = collections::arr_iter(t.words()).map(fn(w) { w.3 }).fold(fn(a, b) { if a > b { a } else { b } }, init=0.0)
+  t.dispose()
+  if across <= 0.0 { halt::saying("squeeze_wrap_words_test: \{words} laid out with no width") }
+  across
+}
+
+///|
+test "whole Latin words, one a line, are not squeezed" {
+  let longest = collections::arr_iter(["sit", "big", "cat"]).map(sww_across).fold(fn(a, b) { if a > b { a } else { b } }, init=0.0)
+  sww_check("sit big cat", longest + 4.0, false)
+}
+
+///|
+test "Latin words in less than their longest word are squeezed: it breaks inside itself" {
+  sww_check("Show recent photos", sww_across("recent") - 8.0, true)
+}
+
+///|
+test "Chinese, one or two characters a line, is squeezed; four a line is not" {
+  let one = sww_across("永")
+  sww_check("最近的照片都在这里", one * 2.0 + 1.0, true)
+  sww_check("最近的照片都在这里", one * 4.0 + 1.0, false)
+}
+
+///|
+test "Latin words among Chinese still ask for four characters a line" {
+  let one = sww_across("永")
+  sww_check("看 cat 的照片都在这里", one * 2.0 + 1.0, true)
+  sww_check("看 cat 的照片都在这里", one * 4.0 + 1.0, false)
+}

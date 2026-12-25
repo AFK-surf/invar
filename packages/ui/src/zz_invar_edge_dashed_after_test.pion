@@ -156,11 +156,12 @@ test "view_host edge_dashed under edge_after: clipped card with child replays da
 
 test "tree_shot_paint and view_paint replay edge_after dash bands in forward order matching leaf dashed geometry" {
   // 1. Capture canonical forward (x, y) order from a leaf dashed capsule of identical geometry.
+  // (182 wide: two of its dashes go from a side onto a corner)
   let t_leaf = Tester::tree(
     fn(root : view::View) {
       let _ = root.box(fn(leaf : view::View) {
         let _ = leaf
-          .width(view::Live::Is(Some(180.0)))
+          .width(view::Live::Is(Some(182.0)))
           .height(view::Live::Is(Some(44.0)))
           .radius(view::Live::Is(22.0))
           .ground(view::Live::Is(0xFFFFFFFFL))
@@ -184,14 +185,14 @@ test "tree_shot_paint and view_paint replay edge_after dash bands in forward ord
   }
   debug_assert(leaf_xy.length() > 1, "leaf dashed capsule must emit multiple kind=10 segments")
   let mut bent = 0
-  for d in paint::frame_dashes(178.0, 42.0, 21.0, 2.0) {
+  for d in paint::frame_dashes(180.0, 42.0, 21.0, 2.0) {
     if d is paint::Dash::Bent(_) { bent = bent + 1 }
   }
   let mut shapes = 0
   for i in 0..<c_leaf.ninst {
     if c_leaf.inst[i * inst_size + 5] == 11.0f { shapes = shapes + 1 }
   }
-  debug_assert(bent > 0 && shapes == bent && leaf_xy.length() + bent == paint::frame_dashes(178.0, 42.0, 21.0, 2.0).length(), "each dash is one piece")
+  debug_assert(bent > 0 && shapes == bent && leaf_xy.length() + bent == paint::frame_dashes(180.0, 42.0, 21.0, 2.0).length(), "each dash is one piece")
   t_leaf.dispose()
 
   // 2. Build an edge_after dashed capsule (with words) at the exact same position/size.
@@ -199,7 +200,7 @@ test "tree_shot_paint and view_paint replay edge_after dash bands in forward ord
     fn(root : view::View) {
       let _ = root.box(fn(pill : view::View) {
         let _ = pill
-          .width(view::Live::Is(Some(180.0)))
+          .width(view::Live::Is(Some(182.0)))
           .height(view::Live::Is(Some(44.0)))
           .radius(view::Live::Is(22.0))
           .ground(view::Live::Is(0xFFFFFFFFL))

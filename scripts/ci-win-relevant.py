@@ -129,6 +129,7 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_passwords.c",
     "packages/host/native/win_place.h",
     "packages/host/native/win_player.h",
+    "packages/host/native/win_player_thread.h",
     "packages/host/native/win_pointer_route.h",
     "packages/host/native/win_put_away.h",
     "packages/host/native/win_quit.h",
@@ -245,6 +246,7 @@ INPUTS = {
     "shaders": COMMON_ALL + TEST_SCRIPTS + SHADER_TESTS + IMPORT_FIXTURE + REMOTE_D3D11 + REMOTE_E2E + (
         "packages/host_gpu3d/pion.toml",
         "pion.lock",
+        "packages/host/remote/fetch_gpu_native.sh",
     ),
     # Include the shared C tests and the media files win_player_test reads at run time.
     "host": COMMON_ALL + HOST_AND_EMBED + TEST_SCRIPTS + (
@@ -260,6 +262,7 @@ INPUTS = {
     # win-embed-smoke, while limiting `.pion` inputs to the exact transitive
     # `[dependencies]` closure (excluding test files and nested sub-packages).
     "embed": COMMON_ALL + HOST_AND_EMBED + IMPORT_FIXTURE + REMOTE_E2E + (
+        "packages/host/remote/fetch_gpu_native.sh",
         "packages/host/remote/iv_d3d11.cpp",
         "packages/host/remote/iv_g3d_late.h",
         "packages/host/remote/iv_gpu.h",
@@ -589,7 +592,7 @@ CASES = {
     ("shaders", "embed"): (
         "packages/host/native/win_render.cpp", "packages/host/native/win_gpu3d_jobs.h",
         "packages/host/remote/iv_d3d11.cpp", "packages/host/remote/iv_g3d_late.h",
-        "pion.lock",
+        "pion.lock", "packages/host/remote/fetch_gpu_native.sh",
     ),
     ("shaders-bake", "shaders", "host"): (
         "scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1",
@@ -625,6 +628,7 @@ CASES = {
         "packages/host/tests/win_idle_test.c", "packages/host/tests/win_clipboard_files_test.h",
         "packages/host/tests/fixtures/playcheck-hold.mp4", "packages/host/tests/first_window_test.c",
         "packages/host/tests/embed_flags_test.c", "packages/host/tests/wake_slots_test.c",
+        "packages/host/tests/embed_prepare_test.c",
         "packages/film/native/film_bridge.c", "packages/film/native/film_bridge.h",
         "packages/film/tests/win_film_bridge_test.c",
         "packages/host_remote/tests/remote_common_test.c",
@@ -738,6 +742,7 @@ def self_test():
             "packages/host/tests/locale_parse_test.c",
             "packages/host/tests/embed_flags_test.c",
             "packages/host/tests/wake_slots_test.c",
+            "packages/host/tests/embed_prepare_test.c",
             "packages/host_remote/tests/remote_common_test.c",
             "packages/host_remote/native/remote_ops.c",
             "packages/host_remote/tests/remote_ops_test.c",

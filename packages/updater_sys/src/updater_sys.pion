@@ -95,6 +95,7 @@ extern "C" fn up_mac_open_app(
   state_dir : Ptr,
   env_prefix : Ptr,
   timeout_ms : Int64,
+  out_end : Ptr,
   err_buf : Ptr,
   err_cap : Int64,
 ) -> Int64
@@ -602,8 +603,86 @@ pub fn mac_verify_bundle(
   }
 }
 
+/// How opening a macOS app went (`mac_open`).
+pub enum MacOpen {
+  /// The app runs, as this process.
+  Running(Int64)
+  /// Asked for, and not answered in time: it may still come up, or run already.
+  Pending
+  /// The system did not get it to run, for this reason (the errors' domains and codes, or the signal the kernel ended
+  /// it with). It says nothing of the app itself: asking again may well open it.
+  Refused(String)
+  /// It ran, and ended by itself before it was up (a crash as it starts): how.
+  Ended(String)
+}
+
+/// How a process that ended with the wait status `end` ended by itself, none where it did not. SIGKILL is the kernel's
+/// (Gatekeeper, code signing, memory) or another process's, never a crash.
+fn ended_by_itself(end : Int64) -> Option[String] {
+  let signal = end & 0x7FL
+  if end < 0L || signal == 9L {
+    None
+  } else if signal == 0L {
+    Some("exit " + ((end >> 8) & 0xFFL).to_string())
+  } else {
+    Some("signal " + signal.to_string())
+  }
+}
+
+/// What an answer of `up_mac_open_app` says: its result, the wait status it saw, and the words it left.
+fn mac_open_said(pid : Int64, end : Int64, why : String) -> MacOpen {
+  if pid > 0L {
+    MacOpen::Running(pid)
+  } else if pid == 0L {
+    MacOpen::Pending
+  } else {
+    match ended_by_itself(end) {
+      Some(how) => MacOpen::Ended(how)
+      None => MacOpen::Refused(if end >= 0L { why + "; killed as it started" } else { why })
+    }
+  }
+}
+
 /// The app is opened with `<env_prefix>_NONCE`, `<env_prefix>_BUILD` and `<env_prefix>_STATE_DIR` set ("" is the
-/// default prefix; Err where it is malformed).
+/// default prefix; Refused where it is malformed).
+pub fn mac_open(
+  app_path : String,
+  nonce : String = "",
+  build : Int64 = 0L,
+  state_dir : String = "",
+  timeout_ms : Int64 = 8000L,
+  env_prefix : String = DEFAULT_ENV_PREFIX,
+) -> MacOpen {
+  if holds_nul(env_prefix) { return MacOpen::Refused("invalid env prefix") }
+  let err_cap = 256
+  let err_buf = unsafe { ptr_alloc(err_cap.to_int64()) }
+  unsafe { ptr_write_i64(err_buf, 0L, 0L) }
+  let end_buf = unsafe { ptr_alloc(8L) }
+  unsafe { ptr_write_i64(end_buf, 0L, -1L) }
+  let cpid = unsafe { up_mac_open_app(
+    app_path.as_cstr(),
+    nonce.as_cstr(),
+    build,
+    state_dir.as_cstr(),
+    env_prefix.as_cstr(),
+    timeout_ms,
+    end_buf,
+    err_buf,
+    err_cap.to_int64(),
+  ) }
+  let _ = app_path.length()
+  let _ = nonce.length()
+  let _ = state_dir.length()
+  let _ = env_prefix.length()
+  let end = unsafe { ptr_read_i64(end_buf, 0L) }
+  let msg = unsafe { read_cstr(err_buf, err_cap) }
+  unsafe { up_free(end_buf) }
+  unsafe { up_free(err_buf) }
+  mac_open_said(cpid, end, if msg.length() > 0 { msg } else { "mac_open failed" })
+}
+
+/// `mac_open`, for a caller that tells only an app that runs (its process, 0 where not answered in time) from one that
+/// does not.
 pub fn mac_open_app(
   app_path : String,
   nonce : String = "",
@@ -612,31 +691,11 @@ pub fn mac_open_app(
   timeout_ms : Int64 = 8000L,
   env_prefix : String = DEFAULT_ENV_PREFIX,
 ) -> Result[Int64, String] {
-  if holds_nul(env_prefix) { return Err("invalid env prefix") }
-  let err_cap = 256
-  let err_buf = unsafe { ptr_alloc(err_cap.to_int64()) }
-  unsafe { ptr_write_i64(err_buf, 0L, 0L) }
-  let cpid = unsafe { up_mac_open_app(
-    app_path.as_cstr(),
-    nonce.as_cstr(),
-    build,
-    state_dir.as_cstr(),
-    env_prefix.as_cstr(),
-    timeout_ms,
-    err_buf,
-    err_cap.to_int64(),
-  ) }
-  let _ = app_path.length()
-  let _ = nonce.length()
-  let _ = state_dir.length()
-  let _ = env_prefix.length()
-  if cpid < 0L {
-    let msg = unsafe { read_cstr(err_buf, err_cap) }
-    unsafe { up_free(err_buf) }
-    Err(if msg.length() > 0 { msg } else { "mac_open_app failed" })
-  } else {
-    unsafe { up_free(err_buf) }
-    Ok(cpid)
+  match mac_open(app_path, nonce=nonce, build=build, state_dir=state_dir, timeout_ms=timeout_ms, env_prefix=env_prefix) {
+    MacOpen::Running(pid) => Ok(pid)
+    MacOpen::Pending => Ok(0L)
+    MacOpen::Refused(why) => Err(why)
+    MacOpen::Ended(how) => Err("ended as it started: " + how)
   }
 }
 
@@ -682,8 +741,9 @@ pub fn mac_ls_unregister(path : String) -> Bool {
 }
 
 /// Whether the staged macOS bundle at `app_path` bundles a configured updater helper (`InvarUpdaterHelper`, defaulting
-/// to the host's default helper path) whose `--version` advertises `caps:non-app-bundles`, meaning it can recover
-/// non-`.app` staged and backup bundle paths (`next.bundle` / `prev.bundle`). False off macOS.
+/// to the host's default helper path) that lists `caps:non-app-bundles`, meaning it can recover non-`.app` staged and
+/// backup bundle paths (`next.bundle` / `prev.bundle`). The words are looked for in the helper's file, which is not run:
+/// a helper must hold them in one piece, as a string it prints does. False off macOS.
 pub fn mac_bundle_supports_non_app_names(app_path : String) -> Bool {
   let r = unsafe { up_mac_bundle_supports_non_app_names(app_path.as_cstr()) }
   let _ = app_path.length()

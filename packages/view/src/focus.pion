@@ -47,6 +47,13 @@ pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bo
   }
   n.prop_stop(self.tree, Prop::Focusable.ord())
   n.set_input_bit(input_keeps_focus, keeps)
+  // (how it gives way in a crowded row is what it is, not whether it takes the focus now: told here, never as that turns)
+  n.set_input_bit(input_focus_said, match on {
+    Live::Is(v) => v
+    Live::By(_) => true
+  })
+  self.tree.soft_min_applied(self.at)
+  self.tree.soft_min_applied_kids(self.at)
   // (its `tab` the last said of Tab's stop on it: View::tab_stop said before let go of)
   n.prop_stop(self.tree, Prop::TabStop.ord())
   if (n.interact.input.bits & input_tab_by_stop) != 0L { n.set_input_bit(input_tab_by_stop, false) }
@@ -56,8 +63,6 @@ pub fn View::focusable(self : View, into on : Live[Bool], keys? : Int, tab? : Bo
     guard self.live() is Some(n) else { return }
     let was = (n.interact.input.bit(input_focusable), n.interact.input.focus_keys(), n.interact.input.bit(input_focus_tab))
     n.set_focusable(on)
-    self.tree.soft_min_applied(self.at)
-    self.tree.soft_min_applied_kids(self.at)
     self.tree.said_marked(self.at, words=false, state=true)
     n.set_focus_keys(keys)
     // (Tab's stop on it View::tab_stop's where that was said after this: not undone as whether it takes the focus

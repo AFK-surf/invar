@@ -35,8 +35,6 @@ struct Rich {
   line : Double
   trim : Bool
   wrap : Bool
-  // (wrapped, its lines evened as plain words' are: rich_balanced)
-  balance : Bool
   link_color : Int64
   pressed_bg : Int64
   code_color : Int64
@@ -52,6 +50,9 @@ struct Rich {
   code_cjk_override : Option[view::CjkOverride]
   // (read as a paragraph right to left: its levels from a paragraph that runs so, View::dir)
   rtl : Bool
+  // (how its wrapped lines are broken: WordsLook's, `pretty` only where not `balance`)
+  balance : Bool
+  pretty : Bool
 }
 
 ///|
@@ -858,12 +859,13 @@ fn layout_rich(r : Rich, max_w : Double) -> RichLayout {
       return lay
     }
   }
-  let lay = rich_lines(r, k.prep, max_w)
-  let lay = if r.balance && r.wrap { rich_balanced(r, k.prep, lay) } else { lay }
+  let full = rich_lines(r, k.prep, max_w)
+  let lay = if r.balance && r.wrap { rich_balanced(r, k.prep, full, max_w) } else { full }
   // (its glyphs not drawn yet, at the phases its lines put them at: drawn ahead so, text.pion glyphs_ahead)
   let complete = laid_ahead_rich(lay.keys, lay.xs, lay.pre)
   collections::arr_insert(k.lays, 0, KeptRichLay::{
     made: max_w,
+    least: full.w,
     lay: lay,
     ahead_known: complete && measuring_origin_known.v && paint_phase.v != 1,
     ahead_ox: measuring_origin_x.v,
@@ -891,7 +893,7 @@ fn rich_kept_of(r : Rich) -> RichKept {
         rich_kept_thin()
       }
       // (its runs as they are now: what it was given may be changed in place after)
-      let k = RichKept::{ r: { let base_1 : Rich = r; Rich::{ runs: r.runs.copy(), size: base_1.size, weight: base_1.weight, color: base_1.color, line: base_1.line, trim: base_1.trim, wrap: base_1.wrap, balance: base_1.balance, link_color: base_1.link_color, pressed_bg: base_1.pressed_bg, code_color: base_1.code_color, code_bg: base_1.code_bg, code_scale: base_1.code_scale, spacing: base_1.spacing, base: base_1.base, select: base_1.select, max_lines: base_1.max_lines, faces: base_1.faces, shaped_in: base_1.shaped_in, cjk_override: base_1.cjk_override, code_cjk_override: base_1.code_cjk_override, rtl: base_1.rtl } }, sc: sc, web: web, gen: gen, prep: rich_prep(r), lays: [], used: 0 }
+      let k = RichKept::{ r: { let base_1 : Rich = r; Rich::{ runs: r.runs.copy(), size: base_1.size, weight: base_1.weight, color: base_1.color, line: base_1.line, trim: base_1.trim, wrap: base_1.wrap, link_color: base_1.link_color, pressed_bg: base_1.pressed_bg, code_color: base_1.code_color, code_bg: base_1.code_bg, code_scale: base_1.code_scale, spacing: base_1.spacing, base: base_1.base, select: base_1.select, max_lines: base_1.max_lines, faces: base_1.faces, shaped_in: base_1.shaped_in, cjk_override: base_1.cjk_override, code_cjk_override: base_1.code_cjk_override, rtl: base_1.rtl, balance: base_1.balance, pretty: base_1.pretty } }, sc: sc, web: web, gen: gen, prep: rich_prep(r), lays: [], used: 0 }
       rich_kept.set(key, k)
       k
     }
@@ -906,6 +908,8 @@ fn rich_kept_of(r : Rich) -> RichKept {
 /// ground of its own (a file's chip) is one piece, as rich_lines keeps it whole: an inline block's min-content.
 fn rich_least_w(r : Rich) -> Double {
   let p = rich_kept_of(r).prep
+  let brk = p.breaks()
+  let n = p.starts.length()
   // (a capsule as narrow as its title cut to one cluster and an ellipsis lets it be: rich_pill_cut's, in no width)
   let adv = if r.wrap {
     let mut cut : Option[Array[Double]] = None
@@ -933,15 +937,6 @@ fn rich_least_w(r : Rich) -> Double {
   } else {
     p.adv
   }
-  rich_widest_piece(r, p, adv)
-}
-
-///|
-/// The widest of what lies between two places the lines of paragraph `r` may break, its clusters as wide as `adv` says
-/// (rich_least_w).
-fn rich_widest_piece(r : Rich, p : RichPrep, adv : Array[Double]) -> Double {
-  let brk = p.breaks()
-  let n = p.starts.length()
   let mut widest = 0.0
   let mut w = 0.0
   // (the piece so far without the blanks it ends in)
@@ -958,48 +953,6 @@ fn rich_widest_piece(r : Rich, p : RichPrep, adv : Array[Double]) -> Double {
     }
   }
   dmax(widest, inked)
-}
-
-///|
-/// Paragraph `r` laid out greedily as `lay`, laid out again with its lines evened, as plain words' are (balanced): in the
-/// narrowest width found that keeps as many lines, no narrower than the longest of its words and capsules, whole.
-/// One of them wider than a line, and so cut in this width already, or more lines than it is drawn on (cut after the
-/// last of them, cut_rich): as it is.
-fn rich_balanced(r : Rich, p : RichPrep, lay : RichLayout) -> RichLayout {
-  let lines = lay.lines.length()
-  if lines < 2 || (r.max_lines > 0 && lines > r.max_lines) {
-    return lay
-  }
-  let mut out = lay
-  let mut lo = dmax(lay.w / lines.to_double(), rich_widest_piece(r, p, p.adv))
-  let mut hi = lay.w
-  for _ in 0..<balance_steps {
-    if hi - lo < 0.5 {
-      break
-    }
-    let mid = (lo + hi) / 2.0
-    let at = rich_lines(r, p, mid)
-    if at.lines.length() == lines && !rich_cuts_word(p, at) {
-      hi = mid
-      out = at
-    } else {
-      lo = mid
-    }
-  }
-  out
-}
-
-///|
-/// Whether a line of `lay` starts within a word: one with less room than its line is wide, a mark leading it (Run::leads).
-fn rich_cuts_word(p : RichPrep, lay : RichLayout) -> Bool {
-  let brk = p.breaks()
-  for l in 1..<lay.lines.length() {
-    let c = lay.lines[l].start
-    if c < brk.length() && brk[c] == 0 {
-      return true
-    }
-  }
-  false
 }
 
 ///|
@@ -1205,6 +1158,8 @@ fn RichPrep::breaks(self : RichPrep) -> Array[Int] {
 ///|
 struct KeptRichLay {
   made : Double
+  // (the narrowest width as full lines come out the same in: its widest line's before it was balanced)
+  least : Double
   lay : RichLayout
   mut ahead_known : Bool
   mut ahead_ox : Double
@@ -1216,7 +1171,7 @@ struct KeptRichLay {
 /// Even an overflowing cluster gives the same lines at the original width.
 /// Greedy wrapping also keeps them down to the width of the widest line.
 fn KeptRichLay::reusable_at(self : KeptRichLay, w : Double, wrap : Bool) -> Bool {
-  !wrap || w == self.made || (self.lay.w <= w + 0.01 && w <= self.made)
+  !wrap || w == self.made || (self.least <= w + 0.01 && w <= self.made)
 }
 
 ///|
@@ -1278,8 +1233,9 @@ fn rich_geom_eq(a : Rich, b : Rich) -> Bool {
     return true
   }
   if a.size != b.size || a.weight != b.weight || a.line != b.line || a.trim != b.trim ||
-  a.wrap != b.wrap || a.balance != b.balance || a.code_scale != b.code_scale || a.spacing != b.spacing ||
+  a.wrap != b.wrap || a.code_scale != b.code_scale || a.spacing != b.spacing ||
   a.max_lines != b.max_lines || a.faces != b.faces || a.shaped_in != b.shaped_in || a.rtl != b.rtl ||
+  a.balance != b.balance || a.pretty != b.pretty ||
   !cjk_ov_eq(a.cjk_override, b.cjk_override) || !cjk_ov_eq(a.code_cjk_override, b.code_cjk_override) ||
   a.runs.length() != b.runs.length() {
     return false
@@ -1308,14 +1264,14 @@ fn rich_key(r : Rich) -> Int64 {
   let mut h = r.size.reinterpret_as_int64()
   h = mix(h, r.weight.to_int64())
   h = mix(h, r.line.reinterpret_as_int64())
-  h = mix(h, (if r.wrap { 1L } else { 0L }) | (if r.balance { 2L } else { 0L }))
+  h = mix(h, if r.wrap { 1L } else { 0L })
   h = mix(h, if r.trim { 1L } else { 0L })
   h = mix(h, r.code_scale.reinterpret_as_int64())
   h = mix(h, r.max_lines.to_int64())
   h = mix(h, r.spacing.reinterpret_as_int64())
   h = mix(h, r.faces.to_int64())
   h = mix(h, r.shaped_in.to_int64())
-  h = mix(h, if r.rtl { 1L } else { 0L })
+  h = mix(h, (if r.rtl { 1L } else { 0L }) | (if r.balance { 2L } else { 0L }) | (if r.pretty { 4L } else { 0L }))
   match r.cjk_override {
     Some(ov) => {
       h = mix(h, ov.face.to_int64() + 1L)
@@ -2477,6 +2433,57 @@ fn rich_lines(r : Rich, p : RichPrep, max_w : Double) -> RichLayout {
   if ls < n || lines.length() == 0 || (n > 0 && rich_hard_end(cu, n - 1)) {
     finish(ls, n, false)
   }
+  // no paragraph ending on a line of one short word where they say so: words of the line before come down to it
+  // (runt_start), but where they are cut after fewer lines
+  if r.pretty && !r.balance && r.wrap && lines.length() > 1 && !(r.max_lines > 0 && lines.length() > r.max_lines) {
+    let brk = p.breaks()
+    for l in 1..<lines.length() {
+      let from = lines[l - 1].start
+      let start = lines[l].start
+      let end = lines[l].end
+      if start >= end || rich_hard_end(cu, start - 1) || (l + 1 < lines.length() && !rich_hard_end(cu, end - 1)) || brk[start] == 0 {
+        continue
+      }
+      // (what leads the line before stays on it: the last line hangs after it)
+      let mut floor = from
+      for h in hang_at {
+        if h > floor && h < start {
+          floor = h
+        }
+      }
+      let hung = xs[start]
+      let b = runt_start(adv, fn(i) { cu[i] }, fn(i) { brk[i] != 0 && !rich_within_ground(r, p, i) }, floor, start, end, xs[floor] + adv_laid[floor] - adv[floor], hung, r.size)
+      if b < 0 {
+        continue
+      }
+      // (an opening mark's empty first half left out where it starts a wrapped line, there alone)
+      let ld = if hung == 0.0 && bidi is Option::None { sparse_at(lead, b) } else { 0.0 }
+      if ld != 0.0 && !own_adv {
+        adv_laid = adv.copy()
+        pre_laid = if pre.is_empty() { Array::make(n, 0.0) } else { pre.copy() }
+        own_adv = true
+      }
+      if own_adv {
+        let was = adv[start] - adv_laid[start]
+        adv_laid[start] = adv[start]
+        pre_laid[start] = pre_laid[start] + was
+        adv_laid[b] = adv[b] - ld
+        pre_laid[b] = pre_laid[b] - ld
+      }
+      let mut x = hung
+      for c in b..<end {
+        xs[c] = x
+        line_of[c] = l
+        x = x + adv_laid[c]
+      }
+      finish(from, b, true)
+      finish(b, end, false)
+      lines[l] = lines[lines.length() - 1]
+      lines[l - 1] = lines[lines.length() - 2]
+      lines.pop() |> ignore
+      lines.pop() |> ignore
+    }
+  }
   // right to left: each line's clusters in their visual order
   let lv : Array[Int] = match bidi {
     Some(_) => Array::make(n, 0)
@@ -2702,9 +2709,17 @@ pub fn RichLayout::offset_at(self : RichLayout, x : Double, y : Double) -> Int {
 /// Where a caret at `off` would be: x, the top of its line, the line's
 /// height.
 pub fn RichLayout::caret(self : RichLayout, off : Int) -> (Double, Double, Double) {
+  let (x, l, _) = self.caret_on(off)
+  if l < self.lines.length() { (x, self.lines[l].y, self.lines[l].h) } else { (x, 0.0, 0.0) }
+}
+
+///|
+/// Where a caret at `off` is: x, its line, and the cluster of words it is beside on that line (the one before it, else
+/// the one after; -1 none: an empty line, a drawing's side).
+fn RichLayout::caret_on(self : RichLayout, off : Int) -> (Double, Int, Int) {
   let n = self.prep.starts.length()
   if n == 0 {
-    return (0.0, 0.0, if self.lines.length() > 0 { self.lines[0].h } else { 0.0 })
+    return (0.0, 0, -1)
   }
   let mut c = 0
   // (a mark trailing what is before it (a link's ↗) stays before a caret at its offset)
@@ -2713,17 +2728,19 @@ pub fn RichLayout::caret(self : RichLayout, off : Int) -> (Double, Double, Doubl
     (self.prep.starts[c] == off && rich_trails(self.prep, c))) {
     c = c + 1
   }
+  let words_on = fn(i : Int, l : Int) {
+    i >= 0 && i < n && self.line_of_at(i) == l && !is_nl(self.prep.cu[i]) && self.keys[i] != -2
+  }
   if c >= n {
     let last = n - 1
-    let l = self.lines.length() - 1
     if self.hard_end(last) {
-      return (0.0, self.lines[l].y, self.lines[l].h)
+      return (0.0, self.lines.length() - 1, -1)
     }
-    let ll = self.line_of_at(last)
-    (caret_after(self.xs, self.adv, self.lv, last), self.lines[ll].y, self.lines[ll].h)
+    let l = self.line_of_at(last)
+    (caret_after(self.xs, self.adv, self.lv, last), l, if words_on(last, l) { last } else { -1 })
   } else {
     let l = self.line_of_at(c)
-    (caret_before(self.xs, self.adv, self.lv, c), self.lines[l].y, self.lines[l].h)
+    (caret_before(self.xs, self.adv, self.lv, c), l, if words_on(c - 1, l) { c - 1 } else if words_on(c, l) { c } else { -1 })
   }
 }
 
@@ -3161,7 +3178,6 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
     line: line,
     trim: trim,
     wrap: wrap,
-    balance: st.balance.unwrap_or(false),
     link_color: link_color,
     pressed_bg: pressed_bg,
     code_color: code_color,
@@ -3184,6 +3200,8 @@ pub fn Ctx::rich(self : Ctx, runs : Array[text::Run], key? : String, style? : Te
     cjk_override: Option::None,
     code_cjk_override: Option::None,
     rtl: false,
+    balance: false,
+    pretty: false,
   }
   n.color = rich.color
   n.rich = Some(rich)
@@ -3329,8 +3347,8 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double, ready? : (Rich) -> Bool) -> 
     if dots {
       runs.push(text::Run::{ ..last, text: "…", link: "", drawing: Option::None, drawing_image: Option::None, drawing_strokes: [] })
     }
-    // (cut, its lines as they were filled: plain words cut so are not evened either)
-    Rich::{ ..r, runs, balance: false }
+    // (each line as full as it goes, as plain words cut are: layout_words_cut's)
+    Rich::{ ..r, runs, balance: false, pretty: false }
   }
   if dots && lay.can_split_at(split) && rich_pill_span(r, lay, split + 1) is None {
     let start = lay.prep.starts[split]

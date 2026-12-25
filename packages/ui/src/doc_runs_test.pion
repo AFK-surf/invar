@@ -1,0 +1,358 @@
+// ui::doc_block's `runs` laid out and drawn as View::words_runs draws the same runs: every field of a run counts, and
+// the caret, what is picked, presses and an input method's words are where that layout says.
+
+///|
+struct DocRunsCase {
+  runs : signals::Signal[Array[text::Run]]
+  sel : signals::Signal[Option[DocSelection]]
+  ds : DocSurface
+  t : Tester
+  node : signals::Ref[Option[view::View]]
+}
+
+fn doc_runs_case(rs : Array[text::Run], w~ : Double = 420.0, words? : String, finger~ : Bool = false) -> DocRunsCase {
+  let runs = signals::signal(rs)
+  let sel = signals::signal(Some(DocSelection::caret("b0", 0)))
+  let shown = fn() {
+    match words {
+      Some(s) => s
+      Option::None => {
+        let mut s = ""
+        for r in runs.get() { s = s + r.text }
+        s
+      }
+    }
+  }
+  let ds = DocSurface::new(DocModel::new(
+    block_keys=fn() { ["b0"] },
+    block_text=fn(_k) { shown() },
+    selection=fn() { sel.get() },
+    on_select=fn(s) { sel.set(Some(s)) },
+    on_insert=fn(_s) { () },
+    on_delete=fn(_d) { () },
+    on_split=fn() { () },
+    on_paste=fn(_p, _h, _f) { () },
+  ))
+  let node : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((16.0, 16.0, 16.0, 16.0))
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds) |> ignore
+        doc.box(fn(b : view::View) -> Unit {
+          node.v = Some(b)
+          doc_block(b, ds, "b0", shown, runs=fn() { runs.get() }, font_size=fn() { 14.0 }, line=fn() { 22.0 }) |> ignore
+        })
+      })
+    },
+    w=w,
+    h=300.0,
+    pointing=if finger { Pointing::Finger } else { Pointing::Mouse },
+  )
+  t.draw()
+  DocRunsCase::{ runs, sel, ds, t, node }
+}
+
+///|
+/// The same runs in a node's words in pieces, in the same place.
+fn node_runs_case(rs : Array[text::Run], w~ : Double) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((16.0, 16.0, 16.0, 16.0))
+      root.box(fn(doc : view::View) -> Unit {
+        doc.box(fn(b : view::View) -> Unit {
+          b
+          .words_runs(.Is(rs), look=view::WordsLook::{ ..view::words_plain, size: 14.0, line: 22.0 })
+          .runs_look(.Is(view::RunsLook::{ ..view::runs_plain, words: true }))
+          .words_breaks(true)
+          |> ignore
+        })
+      })
+    },
+    w=w,
+    h=300.0,
+  )
+  t.draw()
+  t
+}
+
+///|
+/// What the last frame draws: each instance's place, kind, ink and corners (not where the atlas keeps its picture, nor
+/// its clip: a block is cut to its box, words are not).
+fn doc_runs_drawn() -> Array[Array[Double]] {
+  let c = g()
+  let out : Array[Array[Double]] = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    let one : Array[Double] = []
+    for i in 0..<12 { one.push(c.inst[b + i].to_double()) }
+    for i in 36..<40 { one.push(c.inst[b + i].to_double()) }
+    out.push(one)
+  }
+  out
+}
+
+fn doc_runs_said(a : Array[Double]) -> String {
+  let mut s = ""
+  for x in a { s = s + x.to_string() + " " }
+  s
+}
+
+///|
+/// Whether two instances are the same but for the last bits of adding a node's and a block's place up in another order.
+fn doc_runs_alike(a : Array[Double], b : Array[Double]) -> Bool {
+  for i, x in a { if (x - b[i]).abs() > 1.0e-4 { return false } }
+  true
+}
+
+fn doc_code(s : String) -> text::Run {
+  text::Run::{ ..text::plain(s), mono: true, bg: 0xEEEEEEFFL, scale: 0.9, ground: Some(text::Ground::{ room: 4.0 / 12.6, height: 1.35, corner: 4.0 / 12.6, after: 0.0 }) }
+}
+
+fn doc_drawing(s : String) -> text::Run {
+  text::Run::{
+    ..text::plain(s),
+    drawing: Some(text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [[([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0], true)]], words: [] }),
+    color: 0x2266CCFFL,
+  }
+}
+
+test "doc_block draws a code run at its scale, with its ground's room" {
+  let k = doc_runs_case([text::plain("use "), doc_code("code"), text::plain(" now")])
+  let rects = k.t.drawn_rects()
+  let (_, _, w, h, _) = rects[0]
+  k.t.dispose()
+  // 4 letters * 12.6 * 0.6 + 2 * 4
+  debug_assert(w > 38.0 && w < 38.5, "the code's ground is 38.24 wide, drawn \{w}")
+  debug_assert((h - 12.6 * 1.35).abs() < 0.1, "and as high as it says, drawn \{h}")
+}
+
+test "doc_block draws its runs as a node's words in pieces" {
+  let pill = Some(text::Ground::{ room: 0.4, height: 1.3, corner: 0.6, after: 0.3 })
+  let cases : Array[(String, Double, Array[text::Run])] = [
+    ("plain", 420.0, [text::plain("only words here")]),
+    ("one code run", 420.0, [doc_code("let x = 1")]),
+    ("sizes", 420.0, [text::plain("small "), text::Run::{ ..text::plain("Big"), scale: 1.8 }, text::plain(" tiny"), text::Run::{ ..text::plain("er"), scale: 0.6 }]),
+    ("ground", 420.0, [text::plain("use "), doc_code("code"), text::plain(" now")]),
+    ("ground wrapped", 130.0, [text::plain("use "), doc_code("a long piece of code here"), text::plain(" now and then")]),
+    ("theme code", 420.0, [text::plain("a "), text::code("code"), text::plain(" b")]),
+    ("lines", 420.0, [text::Run::{ ..text::plain("under"), underline: true }, text::plain(" and "), text::Run::{ ..text::plain("struck 中文"), strike: true, color: 0xCC2244FFL }]),
+    ("link", 420.0, [text::plain("see "), text::link("the page", "https://example.com"), text::plain(".")]),
+    (
+      "link capsule",
+      420.0,
+      [
+        text::plain("see "),
+        text::Run::{ ..doc_drawing(""), link: "https://example.com", bg: 0xDDEEFFFFL, ground: pill },
+        text::Run::{ ..text::plain(" page"), link: "https://example.com", bg: 0xDDEEFFFFL, ground: pill },
+        text::plain(" now"),
+      ],
+    ),
+    ("drawing", 420.0, [text::plain("a "), doc_drawing("\u{FFFC}"), text::plain(" b")]),
+    ("faces", 420.0, [text::bold("bold"), text::italic(" slanted"), text::Run::{ ..text::plain(" 123"), tabular: Some(true) }]),
+    ("breaks", 420.0, [text::plain("one\ntwo "), doc_code("x"), text::plain("\n\nfour\n")]),
+    ("right to left", 420.0, [text::plain("say \u{5E9}\u{5DC}\u{5D5}\u{5DD} "), doc_code("ab"), text::plain(" \u{5E2}\u{5D5}\u{5DC}\u{5DD}")]),
+  ]
+  for one in cases {
+    let k = doc_runs_case(one.2, w=one.1)
+    let doc = doc_runs_drawn()
+    // (kept, and drawn again as it was kept)
+    k.t.frame()
+    let again = doc_runs_drawn()
+    let (_, _, _, high) = collections::opt_unwrap(k.ds.block_rect("b0"))
+    k.t.dispose()
+    let t = node_runs_case(one.2, w=one.1)
+    let node = doc_runs_drawn()
+    t.dispose()
+    debug_assert(node.length() > 0 && doc.length() == node.length(), "\{one.0}: a node draws \{node.length()} instances, a block \{doc.length()}")
+    for i, s in node {
+      debug_assert(doc_runs_alike(doc[i], s), "\{one.0}: instance \{i} is\n\{doc_runs_said(s)} in a node,\n\{doc_runs_said(doc[i])} in a block")
+      debug_assert(again.length() == doc.length() && doc_runs_alike(again[i], s), "\{one.0}: instance \{i} drawn again as kept is\n\{doc_runs_said(again[i])}, not\n\{doc_runs_said(s)}")
+    }
+    debug_assert(high >= 22.0, "\{one.0}: \{high} high")
+  }
+}
+
+test "doc_block's caret, presses and picking follow runs of several sizes" {
+  let rs = [text::plain("small "), text::Run::{ ..text::plain("Big"), scale: 2.0 }, text::plain(" end\nnext line")]
+  let k = doc_runs_case(rs)
+  k.ds.focus()
+  let at = fn(off : Int) {
+    k.sel.set(Some(DocSelection::caret("b0", off)))
+    k.t.draw()
+    collections::opt_unwrap(k.ds.caret_rect())
+  }
+  let (x_small, y_small, _, h_small) = at(3)
+  let (x_big, y_big, _, h_big) = at(8)
+  let (_, y_end, _, h_end) = at(12)
+  let (_, y_next, _, h_next) = at(16)
+  debug_assert((h_small - 22.0).abs() < 0.01 && (h_end - 22.0).abs() < 0.01, "beside small words as high as their line: \{h_small}, \{h_end}")
+  debug_assert((h_big - 44.0).abs() < 0.6, "beside words twice as big twice as high: \{h_big}")
+  debug_assert(y_small > y_big + 5.0 && (y_small - y_end).abs() < 0.01, "on their baseline, under the big ones' top: \{y_small}, \{y_big}, \{y_end}")
+  debug_assert(y_small + h_small < y_big + h_big, "and over their foot")
+  debug_assert((y_next - (y_big + h_big)).abs() < 1.0 && (h_next - 22.0).abs() < 0.01, "the next line starts where the big one ends: \{y_next}")
+  // each offset pressed where its caret stands
+  for off in [0, 3, 6, 7, 8, 9, 12, 14, 16, 20] {
+    let (x, y, _, h) = at(off)
+    debug_assert(k.ds.block_offset_at("b0", x + 0.2, y + h / 2.0) == Some(off), "\{off} pressed at \{x}, \{y}: \{k.ds.block_offset_at("b0", x + 0.2, y + h / 2.0).unwrap_or(-1)}")
+  }
+  // on the big line's lower part, past where a line of 22 would end
+  debug_assert(k.ds.block_offset_at("b0", x_big, y_big + 40.0) == Some(8), "a press low on the big line is on it")
+  // up and down
+  at(3) |> ignore
+  k.t.key(key_down)
+  let down = collections::opt_unwrap(k.sel.untracked()).focus.offset
+  debug_assert(down >= 14, "down from the first line is on the next: \{down}")
+  k.t.key(key_up)
+  debug_assert(collections::opt_unwrap(k.sel.untracked()).focus.offset == 3, "and up again where it was")
+  // twice pressed: the word
+  k.t.frame(ms=1000.0)
+  for _ in 0..<2 {
+    on_pointer(0, x_big, y_big + 30.0, 0)
+    on_pointer(2, x_big, y_big + 30.0, 0)
+  }
+  let word = collections::opt_unwrap(k.sel.untracked())
+  debug_assert(word.anchor.offset == 6 && word.focus.offset == 9, "the big word: \{word.anchor.offset}, \{word.focus.offset}")
+  // what is picked is as high as the line, from its first letter to its last
+  k.sel.set(Some(DocSelection::range(DocPos::new("b0", 3), DocPos::new("b0", 16))))
+  k.t.draw()
+  let rects = k.t.drawn_rects()
+  let (x0, y0, _, h0, _) = rects[0]
+  let (x1, y1, w1, h1, _) = rects[1]
+  debug_assert((x0 - x_small).abs() < 0.01 && (h0 - (y_next - y0)).abs() < 0.01 && h0 > 43.0, "the first line's: \{x0}, \{h0}")
+  debug_assert((x1 - 16.0).abs() < 0.01 && (y1 - y_next).abs() < 0.01 && (h1 - 22.0).abs() < 0.01 && w1 > 8.0, "the second's: \{x1}, \{y1}, \{w1}, \{h1}")
+  k.t.dispose()
+}
+
+test "doc_block's touch handles and loupe are on a tall line of runs" {
+  for feel in [2, 1] {
+    let k = doc_runs_case([text::plain("small "), text::Run::{ ..text::plain("Big"), scale: 2.0 }, text::plain(" end")], finger=true)
+    feel_as(feel)
+    k.t.draw()
+    let (x, y, _, high) = collections::opt_unwrap(k.ds.block_rect("b0"))
+    debug_assert(high > 43.0, "its line is as high as its big words: \{high}")
+    // held on the big word: it is picked
+    on_pointer(0, x + 60.0, y + high * 0.7, 0)
+    for _ in 0..<35 { k.t.frame(ms=16.0) }
+    let sel = collections::opt_unwrap(k.sel.untracked())
+    debug_assert(sel.anchor.offset == 6 && sel.focus.offset == 9, "feel=\{feel}: the big word: \{sel.anchor.offset}, \{sel.focus.offset}")
+    debug_assert(finger_reads() is Some((_, ly)) && (ly - y - high / 2.0).abs() < 1.0, "feel=\{feel}: the loupe reads the middle of it")
+    on_pointer(2, x + 60.0, y + high * 0.7, 0)
+    k.t.draw()
+    debug_assert(k.ds.sel_a_frame == k.t.ctx().frame_no && k.ds.sel_b_frame == k.t.ctx().frame_no, "feel=\{feel}: both handles drawn")
+    debug_assert((k.ds.sel_a_lh - high).abs() < 0.1 && (k.ds.sel_ay - y - high).abs() < 0.1, "feel=\{feel}: as high as what is picked: \{k.ds.sel_a_lh}, at its foot: \{k.ds.sel_ay}")
+    feel_as(-1)
+    k.t.dispose()
+  }
+}
+
+test "doc_block's code run broken across lines is torn on each" {
+  let k = doc_runs_case([text::plain("use "), doc_code("a long piece of code here"), text::plain(" now")], w=130.0)
+  let c = g()
+  let torn : Array[(Double, Double)] = []
+  for i in 0..<c.ninst {
+    let b = i * inst_size
+    // (a shape, in its ground's ink: the words are darker)
+    if c.inst[b + 5] != 0.0f && c.inst[b + 8] > 0.9f && c.inst[b + 2] > 20.0f { torn.push((c.inst[b + 1].to_double(), c.inst[b + 2].to_double())) }
+  }
+  let (_, _, _, high) = collections::opt_unwrap(k.ds.block_rect("b0"))
+  k.t.dispose()
+  debug_assert(high >= 65.0, "wrapped on three lines or more: \{high}")
+  debug_assert(torn.length() >= 2 && torn[1].0 > torn[0].0 + 20.0, "a torn ground on each line: \{torn.length()}")
+}
+
+test "doc_block's code run stays one ground round what is composed in it" {
+  let k = doc_runs_case([text::plain("use "), doc_code("code"), text::plain(" now")])
+  k.ds.focus()
+  k.sel.set(Some(DocSelection::caret("b0", 6)))
+  k.t.draw()
+  let (x0, _, _, _) = collections::opt_unwrap(k.ds.caret_rect())
+  k.t.compose("ni")
+  k.t.draw()
+  let grounds = collections::arr_filter(k.t.drawn_rects(), fn(r) { r.4 == 0xEEEEEEFFL })
+  let (x1, y1, _, h1) = collections::opt_unwrap(k.ds.caret_rect())
+  let (ix, iy, _, ih) = k.t.ime_rect()
+  debug_assert(grounds.length() == 1 && (grounds[0].2 - (6.0 * 7.56 + 8.0)).abs() < 0.3, "one ground, six letters wide: \{grounds.length()}, \{grounds[0].2}")
+  debug_assert((x1 - x0 - 2.0 * 7.56).abs() < 0.1, "the caret two of its letters on, at its size: \{x1 - x0}")
+  debug_assert((ix - x1).abs() < 0.1 && (iy - y1).abs() < 0.1 && (ih - h1).abs() < 0.1, "the input method told that place: \{ix}, \{iy}, \{ih}")
+  // where the code ends and plain words start: plain, the ground as it was
+  k.t.compose("")
+  k.sel.set(Some(DocSelection::caret("b0", 8)))
+  k.t.compose("ni")
+  k.t.draw()
+  let grounds = collections::arr_filter(k.t.drawn_rects(), fn(r) { r.4 == 0xEEEEEEFFL })
+  debug_assert(grounds.length() == 1 && (grounds[0].2 - 38.24).abs() < 0.3, "at its end, not in it: \{grounds[0].2}")
+  k.t.dispose()
+}
+
+test "doc_block is laid out again as only a run's scale, room or link changes" {
+  let run = text::plain("word")
+  let k = doc_runs_case([text::plain("a "), run, text::plain(" b")])
+  let ground = fn(room : Double) { Some(text::Ground::{ room, height: 1.2, corner: 0.2, after: 0.0 }) }
+  let end_x = fn() {
+    k.t.draw()
+    k.sel.set(Some(DocSelection::caret("b0", 8)))
+    collections::opt_unwrap(k.ds.caret_rect()).0
+  }
+  let x0 = end_x()
+  k.runs.set([text::plain("a "), text::Run::{ ..run, scale: 3.0 }, text::plain(" b")])
+  let x1 = end_x()
+  let (_, _, _, high) = collections::opt_unwrap(k.ds.block_rect("b0"))
+  debug_assert(x1 > x0 + 40.0 && high > 60.0, "three times as big: \{x0} to \{x1}, \{high} high")
+  k.runs.set([text::plain("a "), text::Run::{ ..run, bg: 0xEEEEEEFFL, ground: ground(0.5) }, text::plain(" b")])
+  let x2 = end_x()
+  k.runs.set([text::plain("a "), text::Run::{ ..run, bg: 0xEEEEEEFFL, ground: ground(1.0) }, text::plain(" b")])
+  let x3 = end_x()
+  debug_assert((x3 - x2 - 14.0).abs() < 0.1, "half an em more room either side: \{x2} to \{x3}")
+  // only its ink changes (a link's): drawn again, not as kept
+  k.runs.set([text::plain("a "), run, text::plain(" b")])
+  k.t.draw()
+  k.runs.set([text::plain("a "), text::Run::{ ..run, link: "https://example.com" }, text::plain(" b")])
+  k.t.draw()
+  let mut linked = 0
+  for q in k.t.drawn_glyphs() { if q.2 == view::runs_plain.link { linked = linked + 1 } }
+  k.t.dispose()
+  debug_assert(linked == 4, "the link's four letters in its ink: \{linked}")
+}
+
+test "doc_block's runs behind its text cover the stretches they say" {
+  let k = doc_runs_case([text::plain("use "), doc_code("code"), text::plain(" now")], words="use code now and then")
+  k.sel.set(Some(DocSelection::caret("b0", 21)))
+  k.t.draw()
+  let w = k.t.drawn_rects()[0].2
+  let (x, _, _, _) = collections::opt_unwrap(k.ds.caret_rect())
+  let glyphs = k.t.drawn_glyphs().length()
+  k.t.dispose()
+  debug_assert((w - 38.24).abs() < 0.3, "its code's ground as it was: \{w}")
+  debug_assert(glyphs >= 17 && x > 16.0 + 38.0 + 90.0, "all of the text shown, the caret at its end: \{glyphs}, \{x}")
+}
+
+test "doc_block's drawing in its words is a character the caret steps over" {
+  let two = text::InlineDrawing::{ width: 2.0, height: 1.0, baseline: 0.8, paths: [], words: [] }
+  let k = doc_runs_case([text::plain("a"), text::Run::{ ..doc_drawing("\u{FFFC}"), drawing: Some(two) }, text::plain("b")])
+  k.ds.focus()
+  let at = fn(off : Int) {
+    k.sel.set(Some(DocSelection::caret("b0", off)))
+    k.t.draw()
+    collections::opt_unwrap(k.ds.caret_rect())
+  }
+  let (x1, _, _, h1) = at(1)
+  let (x2, _, _, _) = at(2)
+  k.t.dispose()
+  debug_assert((x2 - x1 - 28.0).abs() < 0.01 && (h1 - 22.0).abs() < 0.01, "as wide as it is drawn, the caret as high as the words': \{x2 - x1}, \{h1}")
+}
+
+test "doc_block keeps its runs laid out as they are, not as they were a letter ago" {
+  let k = doc_runs_case([text::plain("use "), doc_code("code")])
+  k.t.draw()
+  let before = rich_kept.length()
+  let mut typed = ""
+  for _ in 0..<20 {
+    typed = typed + "x"
+    k.runs.set([text::plain("use " + typed), doc_code("code")])
+    k.t.draw()
+  }
+  let after = rich_kept.length()
+  k.t.dispose()
+  debug_assert(after == before, "20 letters on, \{after} paragraphs kept, \{before} before")
+}

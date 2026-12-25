@@ -13,7 +13,6 @@ fn opt_kept_rich(runs : Array[text::Run]) -> Rich {
     line: 0.0,
     trim: false,
     wrap: true,
-    balance: false,
     link_color: 0xFF0000FFL,
     pressed_bg: 0L,
     code_color: 0L,
@@ -28,6 +27,8 @@ fn opt_kept_rich(runs : Array[text::Run]) -> Rich {
     cjk_override: Option::None,
     code_cjk_override: Option::None,
     rtl: false,
+    balance: false,
+    pretty: false,
   }
 }
 
@@ -178,12 +179,9 @@ test "counting lines during balance matches laying out every probe" {
       let mut best = greedy
       let lines = greedy.line_count()
       if lines >= 2 {
-        let mut lo = dmax(greedy.w / lines.to_double(), words_least_w(greedy.shaped, greedy.text()))
+        let mut lo = dmax(greedy.w / lines.to_double(), greedy.whole_least())
         let mut hi = greedy.w
         for _ in 0..<balance_steps {
-          if hi - lo < 0.5 {
-            break
-          }
           let mid = (lo + hi) / 2.0
           let probe = laid(mid)
           if probe.line_count() == lines {
@@ -191,6 +189,9 @@ test "counting lines during balance matches laying out every probe" {
             best = probe
           } else {
             lo = mid
+          }
+          if hi - lo < 0.5 {
+            break
           }
         }
       }

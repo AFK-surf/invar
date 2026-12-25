@@ -368,13 +368,23 @@ PY
 echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 }
 
-# Runs one test program (bounded by RUN_JOBS), or nothing under --build-only.
-run_t() {
+# Runs one test program (bounded by RUN_JOBS), or nothing under --build-only. Says how long one of 3 s or more
+# took, and when in this script it ended.
+run_t() { run_timed slot "$@"; }
+# As run_t, at once and in no slot: for a program that hardly computes and waits for longer than the others take.
+run_waiting() { run_timed now "$@"; }
+run_timed() {
+  local when="$1" NATIVE_SLOT_START=$SECONDS rc=0 took
+  shift
   if [ "$BUILD_ONLY" = "1" ]; then
-    echo "  BUILT  ${1##*/} (not run: --build-only)"
+    echo "  BUILT  ${*##*/} (not run: --build-only)"
     return 0
   fi
-  native_with_slot 8 "$@"
+  if [ "$when" = now ]; then "$@" 7<&- 8<&- || rc=$?; else native_with_slot 8 "$@" || rc=$?; fi
+  took=$((SECONDS - NATIVE_SLOT_START))
+  # (stderr: some callers read what the program says)
+  if [ "$took" -ge 3 ]; then echo "  RUN    ${*##*/} (${took}s, done at ${SECONDS}s)" >&2; fi
+  return "$rc"
 }
 
 IOS_ARCHIVE_LOG="$OUT_DIR/ios-archive.log"
@@ -393,7 +403,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   echo "==> Building (-j$CC_JOBS) & running (-j$RUN_JOBS) Apple native tests in parallel"
 
   # apple_render_batch_test is the longest (a few seconds to build, then ~95s of Metal runs on a fraction of a core)
-  # and reads nothing the iOS archive makes: it takes the first compile slot, then the archive and the other
+  # and reads nothing the iOS archive makes: it takes the first compile slot, then apple_views_test, the archive and the other
   # tests share the slots while it runs. Heavy Metal/AppKit/WebKit/CoreText/MIDI tests follow so RUN_JOBS slots
   # never stall on a late tail.
   (
@@ -405,6 +415,26 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/apple_render_batch_test"
   ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
   PID_BATCH=$!
+
+  # apple_views_test waits (web pages, sound, cameras) for longer than any other runs, on a tenth of a core: built among the
+  # first, its two halves run at the same time (each check in one of them: its table, `checks`) and in no slot, where they
+  # stood behind the cached tests that need the cores. They take the focus from no other test: a program with no activation
+  # policy of its own is never the active one.
+  (
+    set -euo pipefail
+    build_one apple_views_test "$OUT_DIR/apple_views_test" \
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m \
+      -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
+      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
+      -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
+    run_waiting "$OUT_DIR/apple_views_test" --part 2 > "$SLOT_DIR/apple-views-2.log" 2>&1 &
+    rc=0
+    run_waiting "$OUT_DIR/apple_views_test" --part 1 || rc=1
+    wait "$!" || rc=1
+    cat "$SLOT_DIR/apple-views-2.log"
+    exit "$rc"
+  ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
+  PID_VIEWS=$!
 
   ( set -euo pipefail; ios_archive ) > "$IOS_ARCHIVE_LOG" 2>&1 &
   PID_IOS_ARCHIVE=$!
@@ -421,17 +451,6 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
-    build_one apple_views_test "$OUT_DIR/apple_views_test" \
-      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_views_test.m \
-      -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
-      -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
-      -framework JavaScriptCore -o "$OUT_DIR/apple_views_test"
-    run_t "$OUT_DIR/apple_views_test"
-  ) > "$TEST_LOG_DIR/apple-views.log" 2>&1 &
-  PID_VIEWS=$!
-
-  (
-    set -euo pipefail
     build_one mac_tray_panel_test "$OUT_DIR/mac_tray_panel_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_tray_panel_test.m \
@@ -440,6 +459,18 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/mac_tray_panel_test"
   ) > "$TEST_LOG_DIR/mac-tray-panel.log" 2>&1 &
   PID_MAC_TRAY_PANEL=$!
+
+  (
+    set -euo pipefail
+    build_one mac_glass_view_test "$OUT_DIR/mac_glass_view_test" \
+      cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/mac_glass_view_test.m \
+      -framework Cocoa -framework QuartzCore -framework Metal -framework AVFoundation -framework CoreMedia -framework CoreVideo \
+      -framework WebKit -framework UniformTypeIdentifiers -framework Network -framework ImageIO -framework CoreText \
+      -framework VideoToolbox -o "$OUT_DIR/mac_glass_view_test"
+    run_t "$OUT_DIR/mac_glass_view_test"
+  ) > "$TEST_LOG_DIR/mac-glass-view.log" 2>&1 &
+  PID_MAC_GLASS_VIEW=$!
 
   # The executor fuzz loop needs ten CPU seconds. Start it independently
   # of the short C tests so it can overlap the window and Metal checks.
@@ -882,6 +913,15 @@ PY
 
   (
     set -euo pipefail
+    build_one embed_prepare_test "$OUT_DIR/embed_prepare_test" \
+      cc -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/embed_prepare_test.c \
+      -o "$OUT_DIR/embed_prepare_test"
+    run_t "$OUT_DIR/embed_prepare_test"
+  ) > "$TEST_LOG_DIR/embed-prepare.log" 2>&1 &
+  PID_EMBED_PREPARE=$!
+
+  (
+    set -euo pipefail
     build_one embed_flags_test "$OUT_DIR/embed_flags_test" \
       cc -std=c99 -Wall -Wextra -Wcomment -Werror -O2 -Ipackages/host/native packages/host/tests/embed_flags_test.c \
       -o "$OUT_DIR/embed_flags_test"
@@ -966,10 +1006,12 @@ PY
   wait "$PID_APP_CALLS" || AN_FAIL=1
   wait "$PID_BANDS" || AN_FAIL=1
   wait "$PID_EMBED_RECEIPT" || AN_FAIL=1
+  wait "$PID_EMBED_PREPARE" || AN_FAIL=1
   wait "$PID_EMBED_FLAGS" || AN_FAIL=1
   wait "$PID_MAC_UPDATER" || AN_FAIL=1
   wait "$PID_UPDATE_DELTA" || AN_FAIL=1
   wait "$PID_MAC_TRAY_PANEL" || AN_FAIL=1
+  wait "$PID_MAC_GLASS_VIEW" || AN_FAIL=1
   wait "$PID_MAC_BEFORE_QUIT" || AN_FAIL=1
   wait "$PID_MAC_LINK_WATCHDOG" || AN_FAIL=1
   wait "$PID_MAC_PAGE_KEYS" || AN_FAIL=1
@@ -986,7 +1028,7 @@ PY
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-color-gamut.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-retry.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
-    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-page-keys.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
+    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-page-keys.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-glass-view.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-link-watchdog.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
   BUILD_LOGS=("$TEST_LOG_DIR"/*.log)
   if [ -d "$OUT_DIR/cc-logs" ]; then BUILD_LOGS+=("$OUT_DIR"/cc-logs/*.log); fi
   echo "==> Native targets: $(cat "${BUILD_LOGS[@]}" | grep -c '^  REBUILD ' || true) rebuilt," \

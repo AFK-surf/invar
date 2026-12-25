@@ -2307,16 +2307,17 @@ static void test_late_pipeline_status(void) {
   assert(ivo_gpu3d_pipeline_status(7) == IVO_G3D_PIPELINE_READY);
 }
 
-// Reads ivo_gpu3d_last_error after each way a call is refused: ui draws a pass again only if it was refused for no error.
+// Reads ivo_gpu3d_last_error after each way a call is refused: ui draws a pass again only if it was refused as one that
+// waits.
 static void test_late_pipeline_pass(void) {
   const uint8_t desc[16] = {1}, vertices[16] = {0};
   late_start();
   assert(ivo_gpu3d_buffer_create(1, 2, 0, vertices, 16) == 1);  // op 1
   assert(ivo_gpu3d_pipeline_create(1, 4, desc, 16) == 1);       // op 2
   size_t queued = ivo_g.unacked_ops.count;
-  assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_NONE);  // not sent yet
+  assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_WAITS);  // not sent yet
   send_report(1, 10, 2, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
-  assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_NONE);  // compiling
+  assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_WAITS);  // compiling
   assert(queued == 2 && ivo_g.unacked_ops.count == 0);                      // nothing of it is sent
 
   // Whatever else is wrong with the pass comes first: waiting would not mend it.
@@ -2349,7 +2350,7 @@ static void test_late_pipeline_pass(void) {
 
   // Defined again: compiling again, and what it was before is no longer drawn with.
   assert(ivo_gpu3d_pipeline_create(1, 4, desc, 16) == 1);
-  assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_NONE);
+  assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_WAITS);
   uint32_t seq = (uint32_t)ivo_g.next_op_seq;
   send_late(seq, 2, IV_OP_FAIL_G3D_OBJECT_CONTENT, seq, 4);
   assert(run_pass(4) == 0 && ivo_gpu3d_last_error() == MB_GPU3D_ERR_INVALID);

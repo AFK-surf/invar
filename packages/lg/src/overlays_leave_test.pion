@@ -1,0 +1,211 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+// What of lg goes over a time, closed by hand in a window that moves only for a cause (a Tester's, as ui::run's): none
+// of it gone in one frame (Tester::assert_leaves_play), its owner telling its change in no transition of its own.
+
+/// How see-through `words` are drawn now, 0 where they are not.
+fn lv_seen(t : ui::Tester, words : String) -> Double {
+  match collections::arr_iter(t.drawn_words_found()).find_first(fn(w) { w.0.words.contains(words) || w.3.contains(words) }) {
+    Some(w) => w.0.alpha
+    None => 0.0
+  }
+}
+
+/// `words`, wholly there, go out as `close` closes what holds them: seen `least` frames more, a little less each.
+fn lv_goes(t : ui::Tester, words : String, close : () -> Unit, label~ : String, least~ : Int = 3) -> Unit {
+  let mut was = lv_seen(t, words)
+  debug_assert(was > 0.99, "\{label}: \{words} wholly there: \{was}")
+  close()
+  let mut on = 0
+  let said : Array[String] = []
+  for _ in 0..<60 {
+    let now = lv_seen(t, words)
+    said.push("\{now}")
+    debug_assert(now <= was + 0.001 && was - now < 0.5, "\{label}: out a little a frame: \{said.join(" ")}")
+    was = now
+    if now > 0.0 { on += 1 }
+    t.frame(ms=16.0)
+  }
+  debug_assert(on >= least && was == 0.0, "\{label}: seen going, then gone: \{said.join(" ")}")
+  t.assert_leaves_play(label~)
+}
+
+fn lv_tester(make : (view::View) -> Unit) -> ui::Tester {
+  let t = ui::Tester::tree(fn(root) {
+    root.fill().ground(fn() { surface().canvas }).pad(24.0)
+    make(root)
+  }, w=420.0, h=460.0, theme=ui_theme)
+  t.run_for(1200.0)
+  t
+}
+
+test "leaves: a search bar cancelled, and opened again" {
+  let field = ui::Field::new()
+  let open = signals::signal(true)
+  let t = lv_tester(fn(root) { liquid_search_morph_node(root, field, fn() { open.get() }, fn(on) { open.set(on) }, placeholder="Find a place") |> ignore })
+  lv_goes(t, "Find a place", fn() { t.click(view::Role::Button, label="Cancel Search") }, label="search bar")
+  t.click(view::Role::Button, label="Search")
+  t.assert_leaves_play(label="search bar opened")
+  t.run_for(1200.0)
+  debug_assert(lv_seen(t, "Find a place") > 0.99, "there again")
+  t.dispose()
+}
+
+test "leaves: tabs made small by a press, and big again" {
+  let small = signals::signal(false)
+  let t = lv_tester(fn(root) {
+    liquid_collapsible_tabs_node(root, ["Home", "Files", "Me"], fn() { 0 }, fn(_) {}, fn() { small.get() }, fn() { small.set(false) }, fn() { small.set(true) }) |> ignore
+  })
+  lv_goes(t, "Files", fn() { t.click(view::Role::Button, label="Search") }, label="tabs small")
+  t.click(view::Role::Button, label="Expand Home")
+  t.assert_leaves_play(label="tabs big")
+  t.run_for(1200.0)
+  debug_assert(lv_seen(t, "Files") > 0.99, "there again")
+  t.dispose()
+}
+
+test "leaves: labels show no further than the tabs' capsule reaches, made small and big" {
+  let small = signals::signal(false)
+  let t = lv_tester(fn(root) {
+    liquid_collapsible_tabs_node(root, ["Home", "Files", "Me"], fn() { 0 }, fn(_) {}, fn() { small.get() }, fn() { small.set(false) }, fn() { small.set(true) }) |> ignore
+  })
+  for which in ["Search", "Expand Home"] {
+    t.click(view::Role::Button, label=which)
+    let mut some = 0
+    for i in 0..<40 {
+      // (the capsule: the glass furthest left)
+      let mut left = 1.0e9
+      let mut end = 0.0
+      for g in t.drawn_glass() {
+        if g.0 < left {
+          left = g.0
+          end = g.0 + g.2
+        }
+      }
+      for g in t.glyphs_shown() {
+        some += 1
+        debug_assert(g.2 <= end + 0.5, "\{which}, frame \{i}: a letter to \{g.2}, the capsule to \{end}")
+      }
+      t.frame(ms=16.0)
+    }
+    debug_assert(some > 0, "\{which}: letters looked at")
+    t.run_for(800.0)
+  }
+  t.dispose()
+}
+
+test "leaves: a tab bar's search closed either way" {
+  for how in ["Close Search", "Return to Tabs"] {
+    let field = ui::Field::new()
+    let open = signals::signal(false)
+    let t = lv_tester(fn(root) {
+      liquid_tab_search_dock_node(root, ["Home", "Files", "Me"], fn() { 0 }, fn(_) {}, field, fn() { open.get() }, fn(on) { open.set(on) }, placeholder="Find a place") |> ignore
+    })
+    t.click(view::Role::Button, label="Search")
+    t.run_for(1200.0)
+    lv_goes(t, "Find a place", fn() { t.click(view::Role::Button, label=how) }, label="dock, \{how}")
+    t.dispose()
+  }
+}
+
+test "leaves: the same three tapped over and over go on from where they are" {
+  for which in ["bar", "tabs", "dock"] {
+    let field = ui::Field::new()
+    let on = signals::signal(true)
+    let words = if which == "tabs" { "Files" } else { "Find a place" }
+    let t = lv_tester(fn(root) {
+      match which {
+        "bar" => liquid_search_morph_node(root, field, fn() { on.get() }, fn(v) { on.set(v) }, placeholder="Find a place") |> ignore
+        "tabs" => liquid_collapsible_tabs_node(root, ["Home", "Files", "Me"], fn() { 0 }, fn(_) {}, fn() { !on.get() }, fn() { on.set(true) }, fn() { on.set(false) }) |> ignore
+        _ => liquid_tab_search_dock_node(root, ["Home", "Files", "Me"], fn() { 0 }, fn(_) {}, field, fn() { on.get() }, fn(v) { on.set(v) }, placeholder="Find a place") |> ignore
+      }
+    })
+    let mut was = lv_seen(t, words)
+    let said : Array[String] = []
+    for i in 0..<9 {
+      t.click(view::Role::Button, label=match (which, i % 2 == 1) {
+        ("bar", false) => "Cancel Search"
+        ("tabs", true) => "Expand Home"
+        ("dock", false) => "Close Search"
+        _ => "Search"
+      })
+      for _ in 0..<(4 + 2 * i) {
+        t.frame(ms=8.0)
+        let now = lv_seen(t, words)
+        said.push("\{now}")
+        debug_assert((now - was).abs() < 0.35, "\{which}, \{i}: no jump: \{said.join(" ")}")
+        was = now
+      }
+    }
+    t.click(view::Role::Button, label=if which == "tabs" { "Expand Home" } else { "Search" })
+    t.run_for(1500.0)
+    debug_assert(lv_seen(t, words) > 0.99, "\{which}: there at the end")
+    t.assert_leaves_play(label=which)
+    t.dispose()
+  }
+}
+
+test "leaves: a dialog, a sheet, a drawer by Escape" {
+  for which in ["dialog", "sheet", "drawer"] {
+    let open = signals::signal(true)
+    let close = fn() { open.set(false) }
+    let body = fn(b : view::View) { b.box(fn(w) { w.words("Inside", look=words_at(13.0)) |> ignore }) |> ignore }
+    let t = lv_tester(fn(root) {
+      match which {
+        "dialog" => liquid_dialog_node(root, fn() { open.get() }, close, fn() { "Title" }, fn() { "Inside" }) |> ignore
+        "sheet" => liquid_sheet_node(root, fn() { open.get() }, close, fn() { "Title" }, body) |> ignore
+        _ => liquid_drawer_node(root, fn() { open.get() }, close, fn() { "Title" }, body) |> ignore
+      }
+    })
+    if which == "drawer" {
+      t.key(ui::key_escape)
+      debug_assert(lv_seen(t, "Inside") > 0.0, "drawer: still there, on its way")
+      t.run_for(1000.0)
+      debug_assert(lv_seen(t, "Inside") == 0.0, "drawer: gone")
+      t.assert_leaves_play(label=which)
+    } else {
+      lv_goes(t, "Inside", fn() { t.key(ui::key_escape) }, label=which)
+    }
+    t.dispose()
+  }
+}
+
+test "leaves: a menu, a popover, a toast, a page pushed" {
+  for which in ["menu", "popover", "toast", "page"] {
+    let open = signals::signal(false)
+    let t = lv_tester(fn(root) {
+      match which {
+        "menu" => liquid_menu_button_node(root, root, fn() { open.get() }, fn(v) { open.set(v) }, fn() { "Actions" }, fn() {
+          [LiquidMenuEntry::item(label="Inside", on_select=fn() {}), LiquidMenuEntry::item(label="Other", on_select=fn() {})]
+        }) |> ignore
+        "popover" => liquid_popover_button_node(root, root, fn() { open.get() }, fn(v) { open.set(v) }, fn() { "Filters" }, fn(b) {
+          b.box(fn(w) { w.words("Inside", look=words_at(13.0)) |> ignore }) |> ignore
+        }) |> ignore
+        "toast" => liquid_toast_node(root, fn() { open.get() }, fn() { "Inside" }, on_dismiss=fn() { open.set(false) }) |> ignore
+        _ => liquid_nav_push_node(root, fn() { open.get() }, fn(b) { b.fill() |> ignore }, fn(d) {
+          d.fill()
+          d.box(fn(w) { w.words("Inside", look=words_at(13.0)) |> ignore }) |> ignore
+          d.box(fn(w) { w.width(80.0).height(44.0).words("Pop").on_press(fn() { open.set(false) }) |> ignore }) |> ignore
+        }) |> ignore
+      }
+    })
+    open.set(true)
+    t.run_for(1200.0)
+    debug_assert(lv_seen(t, "Inside") > 0.0, "\{which}: open")
+    match which {
+      "menu" => t.tap_text("Inside")
+      "popover" => t.tap(410.0, 450.0)
+      "toast" => t.click(view::Role::Button, has="ismiss")
+      _ => t.tap_text("Pop")
+    }
+    debug_assert(!open.get(), "\{which}: told closed")
+    debug_assert(lv_seen(t, "Inside") > 0.0, "\{which}: still there, on its way")
+    t.run_for(1500.0)
+    debug_assert(lv_seen(t, "Inside") == 0.0, "\{which}: gone")
+    t.assert_leaves_play(label=which)
+    t.dispose()
+  }
+}

@@ -1,0 +1,77 @@
+// A menu that opens over a still pointer: the item found under the pointer as it opens stays lit while the menu
+// unfolds past it, and what is there once it has unfolded is lit then (headless's overlays and menus:
+// View::opens_steady). None is lit in between.
+
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// The items the still pointer at (290, `y`) is over, each named once as it changes, as the menu opens: with a submenu
+/// among them where `sub`.
+fn still_menu_lit(sub : Bool, y : Double) -> Array[String] {
+  let open = signals::signal(false)
+  let held : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
+  let item = fn(label : String) { LiquidMenuEntry::item(label~, on_select=fn() { () }) }
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      held.v = Some(root.tree)
+      root.fill()
+      root.box(fn(slot : view::View) {
+        slot.over(true, edges=(None, Some(32.0), Some(30.0), None))
+        liquid_menu_button_node(slot, root, fn() { open.get() }, fn(v) { open.set(v) }, fn() { "Name" }, fn() {
+          let items = [item("Rename"), item("Date modified"), item("Size")]
+          if sub {
+            items.push(LiquidMenuEntry::submenu(label="More", entries=fn() { [item("Copy")] }))
+          }
+          items
+        }, height=32.0, min_width=212.0, placement=.BelowEnd, chevron=true)
+      })
+    },
+    w=360.0,
+    h=300.0,
+    theme=ui_theme,
+  )
+  t.check_looks(false)
+  t.run_shown(400.0)
+  t.move_to(290.0, y)
+  t.run_shown(300.0)
+  t.by_hand(fn() { open.set(true) })
+  let lit : Array[String] = []
+  for _ in 0..<70 {
+    t.frame(ms=1000.0 / 60.0)
+    let now = match held.v {
+      Some(tree) =>
+      match tree.pointed_now() {
+        Some(id) => tree.said_label(id)
+        None => ""
+      }
+      None => ""
+    }
+    if lit.is_empty() || lit[lit.length() - 1] != now { lit.push(now) }
+  }
+  t.dispose()
+  lit
+}
+
+test "lg menu: opened over a still pointer, the item lit as it opens stays lit till it has unfolded" {
+  ui::set_glass_solid(Some(false))
+  ui::set_reduced_motion(Some(false))
+  for y in [40.0, 50.0] {
+    let lit = still_menu_lit(false, y)
+    debug_assert(lit == ["Date modified", "Rename"], "at \{y}: \{lit.join(" > ")}")
+  }
+  let lit = still_menu_lit(false, 80.0)
+  debug_assert(lit == ["Size", "Date modified"], "at 80: \{lit.join(" > ")}")
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg menu: with a submenu among its items, opened over a still pointer, the lit item stays lit till it has unfolded" {
+  ui::set_glass_solid(Some(false))
+  ui::set_reduced_motion(Some(false))
+  let lit = still_menu_lit(true, 52.0)
+  debug_assert(lit == ["Size", "Rename"], "at 52: \{lit.join(" > ")}")
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}

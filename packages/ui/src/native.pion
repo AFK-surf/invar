@@ -74,7 +74,9 @@ pub struct NativeView {
   priv mut icon : String
   priv mut error : String
   priv mut error_kind : hostapi::BrowserErrorKind
+  priv mut error_url : String
   priv mut refused : String
+  priv mut refused_url : String
   priv mut scale : Double
   priv mut told_zoom : Double
   priv mut told_page_scale : Double
@@ -129,6 +131,10 @@ pub struct NativeView {
   priv front : signals::Signal[Bool]
   // (whether a frame of its brightness is asked for and not taken yet: request_luma)
   priv mut luma_asked : Bool
+  // a system glass piece's (kind 8): last opacity, dark override and tint told to its host
+  priv mut told_glass_alpha : Double
+  priv mut told_glass_dark : Option[Bool]
+  priv mut told_glass_tint : Int64
 }
 
 ///|
@@ -325,6 +331,9 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     zones: [],
     front: signals::signal(kind == hostapi::view_kind_camera && arg == hostapi::view_camera_arg(true)),
     luma_asked: false,
+    told_glass_alpha: 1.0,
+    told_glass_dark: Option::None,
+    told_glass_tint: 0L,
     id: if refused != "" { 0 } else { match page_settings.unwrap_or(None) { Some(set) => h_view_open(hostapi::view_kind_page_set, set + "\n" + arg), None => h_view_open(kind, arg) } },
     kind: kind,
     said: said,
@@ -352,7 +361,9 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     icon: "",
     error: "",
     error_kind: hostapi::BrowserErrorKind::None,
+    error_url: "",
     refused: refused,
+    refused_url: "",
     scale: 1.0,
     told_zoom: 1.0,
     told_page_scale: 1.0,
@@ -384,8 +395,10 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     v.loading = false
   } else {
     open_views.push(v)
-    // (how it stands as it opens; from now on, as its host says it changes)
-    v.stood()
+    // (how it stands as it opens; from now on, as its host says it changes; a glass piece has no state)
+    if kind != hostapi::view_kind_glass {
+      v.stood()
+    }
     // a site's host told how long a request waits for its head and how much of an answer may wait to be read
     if kind == 3 {
       h_view_tell(v.id, 3, codec::Json::object(({ let pairs_1 = [("head_wait_ms", codec::Json::number(site_head_wait_ms)), ("backlog", codec::Json::number(site_backlog_max.to_double()))]; collections::ordered_map_from_array(pairs_1) })).stringify())
@@ -411,6 +424,80 @@ pub fn NativeView::video(type_ : String, read : (Double, Int, (Bytes, Double, Bo
     h_view_tell(v.id, 6, direct)
   }
   v
+}
+
+///|
+/// Visual style of a native system glass piece (`NativeView::system_glass`).
+#derive(Eq)
+pub enum GlassStyle {
+  Regular
+  Clear
+}
+
+///|
+/// Whether this host can open system glass pieces (macOS 26+ `NSGlassEffectView`). False on other hosts, during
+/// offscreen shots (`shooting`), and in `Tester` unless opted in via `Tester::glass_here(true)`.
+pub fn system_glass_here() -> Bool {
+  !shooting.v && hostapi::system_glass_supported()
+}
+
+///|
+/// A native system glass piece laid under the canvas and over the window's system backdrop (`hostapi::view_kind_glass`);
+/// mount it in the tree with `ui::native(parent, piece, corners=…)`.
+/// It sits behind the canvas and shows through a hole (`destination-out`): it blurs what is behind the window, and
+/// erases whatever the canvas drew earlier under it, which it cannot refract. Use it only where nothing drawn earlier
+/// has to show through; where canvas content passes underneath (a scrolling list, a floating card), use `packages/lg`.
+/// Overlapping pieces are sibling `NSGlassEffectView`s, each on its own, not grouped in an `NSGlassEffectContainerView`.
+/// `dark`: `None` follows system appearance, `Some(true)` forces dark, `Some(false)` forces light.
+/// `tint`: packed `0xRRGGBBAA` colour; `0` applies no tint.
+pub fn NativeView::system_glass(style~ : GlassStyle = GlassStyle::Regular, dark? : Bool, tint? : Int64) -> NativeView {
+  let arg = match style {
+    GlassStyle::Regular => hostapi::view_glass_arg(false)
+    GlassStyle::Clear => hostapi::view_glass_arg(true)
+  }
+  let v = if shooting.v {
+    NativeView::make(hostapi::view_kind_glass, arg, Option::None, refused="shot")
+  } else {
+    NativeView::make(hostapi::view_kind_glass, arg, Option::None)
+  }
+  if v.id != 0 {
+    if dark is Some(_) {
+      v.glass_dark(dark)
+    }
+    match tint {
+      Some(t) if t != 0L => v.glass_tint(t)
+      _ => ()
+    }
+  }
+  v
+}
+
+///|
+/// Set a system glass piece's appearance override: `None` follows system, `Some(false)` light, `Some(true)` dark.
+/// No-op on non-glass views, closed views, or when unchanged.
+pub fn NativeView::glass_dark(self : NativeView, dark : Option[Bool]) -> Unit {
+  if self.kind != hostapi::view_kind_glass || self.id == 0 || self.closed || self.told_glass_dark == dark {
+    return
+  }
+  self.told_glass_dark = dark
+  let code = match dark {
+    Option::None => 0.0
+    Some(false) => 1.0
+    Some(true) => 2.0
+  }
+  h_view_control(self.id, hostapi::view_op_glass_appearance, code)
+}
+
+///|
+/// Set a system glass piece's tint colour (packed `0xRRGGBBAA`; `0` clears tint).
+/// No-op on non-glass views, closed views, or when unchanged.
+pub fn NativeView::glass_tint(self : NativeView, tint : Int64) -> Unit {
+  let t = if tint > 0L { tint & 0xFFFFFFFFL } else { 0L }
+  if self.kind != hostapi::view_kind_glass || self.id == 0 || self.closed || self.told_glass_tint == t {
+    return
+  }
+  self.told_glass_tint = t
+  h_view_control(self.id, hostapi::view_op_glass_tint, t.to_double())
 }
 
 ///|
@@ -838,7 +925,7 @@ fn site_start_ok(start : String) -> Bool {
 /// browser of the default partition keeps its with the app's sites' (one store for an app), and one of any other
 /// partition loads no page at all (fail-closed: `page_error` says why); where they have profiles but cannot clear one
 /// whole, none loads a page, the default partition's neither. Where it is, its title, whether it loads and can go back
-/// or forward: `page_at`; why its last page did not load (offline, a certificate, refused): `page_error`. Driven as a site is: `go_back`,
+/// or forward: `page_at`; why its last page did not load (offline, a certificate, refused): `page_error`, of which address: `page_error_url`. Driven as a site is: `go_back`,
 /// `go_forward`, `reload`, `load` (`load` of an address not allowed changes nothing but `page_error`). Kept whole as it
 /// moves between the windows of a run (the same web view: its page, history and scroll as they were). A host with no
 /// such view (the browser's, whose frames most sites refuse; Windows without WebView2; Linux without WebKitGTK 6.0)
@@ -935,11 +1022,11 @@ fn site_start_ok(start : String) -> Bool {
 /// registration failures degrade cleanly (no-op mute / no audio callback) without failing view creation.
 /// `page_at()`'s URL is that of the document on screen, from its commit (its other resources may load still) and through
 /// its own same-document changes (`pushState`, a hash), never that of a navigation under way or an optimistic `load()`
-/// write; one that fails, is stopped or refused changes nothing. (On iOS an address the old document gives itself while
+/// write; one that fails, is stopped or refused changes nothing. (On iOS and Linux an address the old document gives itself while
 /// another navigation is under way shows once that navigation is over.) It starts as `""` until the first commit
 /// (callers using `page_at()` as an address bar should keep the requested URL separately if they want to display it
-/// pre-commit). Initial implicit `about:blank` before the first real commit is ignored on Windows; Linux and Android
-/// navigation reporting is unchanged.
+/// pre-commit; `page_error_url()` says which address failed). The initial implicit `about:blank` before the first real
+/// commit is ignored on Windows and Android, and is no page of the other hosts'. The same on every host with browsers.
 /// With either given, `script` runs in its main frame as in a page's (`script`, its order, waiting for the page
 /// there): where neither is, `script` still runs nothing. Nothing else of the app's is added: no audio hook, no other
 /// handler.
@@ -973,6 +1060,9 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
   }
   let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload }
   let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path="", open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, on_focus=on_focus, on_fullscreen=on_fullscreen, on_audio_playing=on_audio_playing, background=background, bridged=bridged)
+  if refused != "" {
+    v.refused_url = url
+  }
   for z in leave_zones {
     v.zones.push(z)
   }
@@ -1955,7 +2045,7 @@ pub fn NativeView::tell_frame(self : NativeView, message : String) -> Unit {
 ///|
 /// Who takes a finger on this page's view from now on (`Touch`; `All` at first).
 pub fn NativeView::touch(self : NativeView, mode : Touch) -> Unit {
-  if self.id != 0 && !self.closed && mode != self.touch {
+  if self.kind != hostapi::view_kind_glass && self.id != 0 && !self.closed && mode != self.touch {
     self.touch = mode
     h_view_tell(self.id, 2, "\{touch_name(mode)} \{(touch_slop() * window_zoom_drawn.v).to_string()}")
   }
@@ -2124,6 +2214,7 @@ pub fn NativeView::user_activated(self : NativeView, window_ms~ : Double = 5000.
 fn NativeView::navigates(self : NativeView) -> Unit {
   if self.kind == 5 && self.refused != "" {
     self.refused = ""
+    self.refused_url = ""
     self.page_told.set(self.page_told.untracked() + 1)
   }
 }
@@ -2134,6 +2225,7 @@ fn NativeView::navigates(self : NativeView) -> Unit {
 pub fn NativeView::load(self : NativeView, path : String) -> Unit {
   if self.kind == 5 && self.id != 0 && !self.closed && !browser_url_allowed(path) {
     self.refused = browser_refused(path)
+    self.refused_url = path
     self.page_told.set(self.page_told.untracked() + 1)
     return
   }
@@ -2250,6 +2342,22 @@ pub fn NativeView::page_error(self : NativeView) -> String {
     self.refused
   } else {
     self.error
+  }
+}
+
+///|
+/// The address `page_error()` is about ("" where there is no error), updated atomically with it on `page_told`: the one
+/// that did not load, a redirect's own where one was followed, or was not let go to (`browser_url_allowed`; as it was
+/// given); for a page whose process ended or stopped answering, the page's own (the one asked for where none had
+/// committed yet). `page_at()` stays at the page on screen meanwhile, so an app that shows "could not open ..." or tries
+/// again (`load(page_error_url())`) takes the address from here. As untrusted as `page_at()`'s, and it may carry a
+/// query's tokens: not one to log.
+pub fn NativeView::page_error_url(self : NativeView) -> String {
+  self.page_told.get()
+  if self.refused != "" {
+    self.refused_url
+  } else {
+    self.error_url
   }
 }
 
@@ -2901,21 +3009,40 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
     // (shown where this frame draws its hole, wherever that was painted: a row kept and drawn again copies it, its
     // paint not run; a paint of the frame alone, its build the last one's, that did not come to it (scrolled out of
     // its clip, its node put by) has none: not where an earlier paint of the same build had it)
-    let shown = self.hole_seen(holes.get(v.id))
+    let hole_at = holes.get(v.id)
+    let shown = self.hole_seen(hole_at)
     let z = window_zoom_drawn.v
-    if z != v.told_zoom && v.touch != Touch::All {
+    if v.kind != hostapi::view_kind_glass && z != v.told_zoom && v.touch != Touch::All {
       h_view_tell(v.id, 2, "\{touch_name(v.touch)} \{(touch_slop() * z).to_string()}")
     }
     if (v.kind == 2 || v.kind == 3 || v.kind == 5) && v.told_page_scale != v.scale * z {
       v.told_page_scale = v.scale * z
       h_view_control(v.id, 8, v.told_page_scale)
     }
-    // (told while its hole is cut by nothing too: a frame of looks alone, which tells none, may show it again)
-    if holes.contains(v.id) {
+    // (told while its hole is cut by nothing too: a frame of looks alone, which tells none, may show it again;
+    // a glass piece takes no input, so its host needs no covers)
+    if v.kind != hostapi::view_kind_glass && holes.contains(v.id) {
       v.tell_covers(self)
     }
     v.tell_place(self, shown, z)
-    v.take_reads()
+    v.tell_glass_alpha(self, hole_at, shown)
+    if v.kind != hostapi::view_kind_glass {
+      v.take_reads()
+    }
+  }
+}
+
+///|
+/// Forward the painted hole's final opacity to a system glass piece when it moved past 0.002 (or snapped back to 1.0).
+fn NativeView::tell_glass_alpha(self : NativeView, c : Ctx, at : Option[Int], shown : Bool) -> Unit {
+  if self.kind != hostapi::view_kind_glass || !shown {
+    return
+  }
+  guard at is Some(b) else { return }
+  let a = dmax(0.0, dmin(1.0, c.inst[b + 11].to_double()))
+  if (a - self.told_glass_alpha).abs() > 0.002 || (a == 1.0 && self.told_glass_alpha != 1.0) {
+    self.told_glass_alpha = a
+    h_view_control(self.id, hostapi::view_op_glass_alpha, a)
   }
 }
 
@@ -2953,7 +3080,10 @@ fn Ctx::sync_views_looked(self : Ctx) -> Unit {
   self.follow_holes(holes)
   for v in open_views.copy() {
     if !v.closed && v.wid == window_now.now && holes.contains(v.id) {
-      v.tell_place(self, self.hole_seen(holes.get(v.id)), window_zoom_drawn.v)
+      let hole_at = holes.get(v.id)
+      let shown = self.hole_seen(hole_at)
+      v.tell_place(self, shown, window_zoom_drawn.v)
+      v.tell_glass_alpha(self, hole_at, shown)
     }
   }
 }
@@ -3715,7 +3845,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     match (match codec::parse_json(st) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) => {
         let flag = fn(k : String) { m.get(k) is Option::Some(.True) }
-        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.progress)
+        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.error_url, v.progress)
         match m.get("path") {
           Option::Some(String(p)) if v.kind == 5 || p != "" => v.path = p
           _ => ()
@@ -3738,8 +3868,8 @@ fn NativeView::take_site(self : NativeView) -> Unit {
           v.icon = if ic == "" || (utf16::len(ic) <= 2048 && browser_url_allowed(ic)) { ic } else { "" }
           _ => ()
         }
-        // (a browser's error message and classified error kind updated together so page_error() and
-        // page_error_kind() never expose an intermediate mismatch; refused client-side errors stay apart)
+        // (a browser's error message, its kind and its address updated together so page_error(),
+        // page_error_kind() and page_error_url() never expose an intermediate mismatch; refused client-side errors stay apart)
         if v.kind == 5 {
           match (m.get("error"), m.get("error_kind")) {
             (Option::Some(String(e)), Option::Some(String(ek))) => {
@@ -3752,12 +3882,17 @@ fn NativeView::take_site(self : NativeView) -> Unit {
             }
             _ => ()
           }
+          v.error_url = match m.get("error_url") {
+            Option::Some(String(u)) if v.error != "" => u
+            _ => ""
+          }
         }
         if v.kind == 5 && v.refused != "" && was.0 != v.path {
           v.refused = ""
+          v.refused_url = ""
           v.page_told.set(v.page_told.untracked() + 1)
         }
-        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.progress) {
+        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.error_url, v.progress) {
           g().read_changed("view \{v.id}'s page (where it is, its title, whether it loads)")
           v.page_told.set(v.page_told.untracked() + 1)
         }

@@ -1,0 +1,79 @@
+import "signals"
+import "ui"
+import "view"
+
+// The panel of a popover, a menu, a tooltip, a hover card is as tall as what is in it, though what it lies over is not.
+
+/// The panel (the last ground drawn 200 wide: x, y, w, h), every letter drawn in it from its top to its foot.
+fn oph_panel(t : ui::Tester, label : String) -> (Double, Double, Double, Double) {
+  let mut panel = (0.0, 0.0, 0.0, 0.0)
+  for r in t.drawn_rects() {
+    if (r.2 - 200.0).abs() < 1.0 { panel = (r.0, r.1, r.2, r.3) }
+  }
+  let letters = t.glyphs_shown()
+  debug_assert(letters.length() > 3, "\{label}: letters drawn")
+  for g in letters {
+    debug_assert(
+      g.0 >= panel.0 && g.1 >= panel.1 && g.2 <= panel.0 + panel.2 && g.3 <= panel.1 + panel.3,
+      "\{label}: a letter \{g.0}, \{g.1} to \{g.2}, \{g.3}, the panel \{panel.0}, \{panel.1}, \{panel.2} by \{panel.3}",
+    )
+  }
+  panel
+}
+
+fn oph_lines(c : view::View) -> Unit {
+  for s in ["First", "Second", "Third", "Last"] { c.box(fn(w) { w.words(s) |> ignore }) |> ignore }
+}
+
+fn oph_tester(make : (view::View) -> Unit) -> ui::Tester {
+  let t = ui::Tester::tree(fn(root) {
+    root.fill().pad(40.0)
+    root.box(fn(b) { b.width(200.0); make(b) }) |> ignore
+  }, w=400.0, h=400.0)
+  t.run_for(600.0)
+  t
+}
+
+test "panel height: a popover's holds what is in it, its holder given no height" {
+  let open = signals::signal(true)
+  let t = oph_tester(fn(b) { popover(b, fn() { open.get() }, fn() { open.set(false) }, oph_lines) |> ignore })
+  oph_panel(t, "popover") |> ignore
+  t.dispose()
+}
+
+test "panel height: a popover's fills a holder given more height, as before" {
+  let open = signals::signal(true)
+  let t = oph_tester(fn(b) { popover(b, fn() { open.get() }, fn() { open.set(false) }, oph_lines).height(180.0) |> ignore })
+  let p = oph_panel(t, "popover")
+  debug_assert((p.3 - 180.0).abs() < 1.0, "as tall as its holder: \{p.3}")
+  t.dispose()
+}
+
+test "panel height: a menu's holds its last item" {
+  let open = signals::signal(true)
+  let t = oph_tester(fn(b) {
+    dropdown_menu(b, [menu_label("First"), menu_item("a", "Copy"), menu_separator(), menu_item("b", "Last")], fn() { open.get() }, fn(_) {}, fn() { open.set(false) }) |> ignore
+  })
+  oph_panel(t, "menu") |> ignore
+  // (what lies in the panel past its holder is its own to press)
+  t.tap_text("Last")
+  debug_assert(!open.get(), "picked")
+  t.dispose()
+}
+
+test "panel height: a hover card's holds what is in it, over a lower trigger" {
+  let t = oph_tester(fn(b) { hover_card(b, fn(tr) { button(tr, "Lin", fn() {}) |> ignore }, oph_lines) |> ignore })
+  t.move_to(60.0, 50.0)
+  t.run_for(1200.0)
+  oph_panel(t, "hover card") |> ignore
+  t.dispose()
+}
+
+test "panel height: a tooltip's holds all its lines, over a lower trigger" {
+  let said = "First of a good many words that go on over more than one line of it and to the last"
+  let t = oph_tester(fn(b) { tooltip(b, said, fn(tr) { button(tr, "Tools", fn() {}) |> ignore }) |> ignore })
+  t.move_to(60.0, 50.0)
+  t.run_for(1500.0)
+  oph_panel(t, "tooltip") |> ignore
+  t.dispose()
+}

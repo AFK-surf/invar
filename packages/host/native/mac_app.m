@@ -3834,31 +3834,8 @@ static int mac_apply_backdrop(int wid, int kind) {
 }
 @end
 
-static NSView *mac_backdrop_glass_hit_test(id self, SEL _cmd, NSPoint point) {
-  (void)self;
-  (void)_cmd;
-  (void)point;
-  return nil;
-}
-
 static Class mac_backdrop_glass_class(void) {
-  static Class cls = Nil;
-  static dispatch_once_t once;
-  dispatch_once(&once, ^{
-    Class base = NSClassFromString(@"NSGlassEffectView");
-    if (!base) return;
-    Class sub = objc_allocateClassPair(base, "MBBackdropGlassEffectView", 0);
-    if (!sub) {
-      cls = NSClassFromString(@"MBBackdropGlassEffectView") ?: base;
-      return;
-    }
-    Method m = class_getInstanceMethod([NSView class], @selector(hitTest:));
-    const char *types = m ? method_getTypeEncoding(m) : "@@:{CGPoint=dd}";
-    class_addMethod(sub, @selector(hitTest:), (IMP)mac_backdrop_glass_hit_test, types);
-    objc_registerClassPair(sub);
-    cls = sub;
-  });
-  return cls;
+  return mb_mac_glass_effect_class();
 }
 
 static NSImage *mac_backdrop_rect_mask_image(CGFloat radius) {

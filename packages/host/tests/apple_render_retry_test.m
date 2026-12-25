@@ -134,6 +134,10 @@ static void open_windows(void) {
   pump(0.02);
   asked_all = 0;
   memset(asked, 0, sizeof asked);
+  os_unfair_lock_lock(&mb_test_why_mu);
+  mb_test_why_n = 0;
+  mb_test_why[0] = 0;
+  os_unfair_lock_unlock(&mb_test_why_mu);
 }
 
 static void test_failed_window_alone(void) {
@@ -153,9 +157,12 @@ static void test_failed_window_alone(void) {
       else present(wid, &s);
       pump_until(5, ^BOOL { return asked[wid] > 0 || asked_all > 0; });
       pump(0.1);
-      if (asked_all || asked[1 - wid])
-        fprintf(stderr, "%s in window %d: every window asked %d times, the other alone %d\n", what[k], wid, asked_all,
-                asked[1 - wid]);
+      if (asked_all || asked[1 - wid] || asked[wid] != 1) {
+        os_unfair_lock_lock(&mb_test_why_mu);
+        fprintf(stderr, "%s in window %d: it was asked %d times, every window %d, the other alone %d; since both opened:\n%s",
+                what[k], wid, asked[wid], asked_all, asked[1 - wid], mb_test_why);
+        os_unfair_lock_unlock(&mb_test_why_mu);
+      }
       CHECK(asked[wid] == 1 && asked[1 - wid] == 0 && asked_all == 0);
       // (glass back in every window; a drawable alone says nothing of the GPU's health)
       if (k == 0) continue;

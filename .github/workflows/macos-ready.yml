@@ -6,7 +6,9 @@ name: macOS on Ready
 # taken up here: this re-runs the macos-gate job of the head's CI run, which then sees the label and runs macos-arm64 and macos-smoke
 # in that same run. The re-run includes dependent jobs: macos-native still follows changed files alone.
 # Linux results on that head stay as they are. A run can be re-run only once it has ended, so:
-#   - labelled while an in-repo PR's CI run is going: wait in this job (up to 150s inside the 3m cap) for it to end, then re-run;
+#   - labelled while an in-repo PR's CI run is going and it runs both macOS jobs already: leave at once, nothing to re-run;
+#   - labelled while an in-repo PR's CI run is going otherwise: wait in this job (up to 150s inside the 3m cap) for it to
+#     end, then re-run if either macOS job was skipped;
 #   - labelled after it ended: re-run now;
 #   - labelled while a fork PR's CI run is going, or still running after 150s: warn for a manual re-run on the run's page.
 # Removing workflow_run drops the Ubuntu runner fired on every completed PR CI run (~97% no-ops).
@@ -75,6 +77,24 @@ jobs:
               --jq '.workflow_runs | sort_by(.run_number) | last | select(. != null) | "\(.id) \(.status) \(.conclusion // "none") \(.run_attempt // 1)"'
           }
 
+          # True only when run $1's macos-gate passed and macos-arm64 and macos-smoke have both started: a job that
+          # started was not skipped. A missing, duplicate, queued, skipped or cancelled job, a gate that did not pass
+          # or an unreadable list is false, so the caller keeps waiting for the run to end.
+          macos_started() {
+            local limit=$(( $(date +%s) + 10 )) list
+            if [ "$limit" -gt "$poll_deadline" ]; then limit=$poll_deadline; fi
+            list=$(gh_bounded "$limit" api "repos/$REPO/actions/runs/$1/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "macos-gate" or .name == "macos-arm64" or .name == "macos-smoke") | {name, status, conclusion}]' 2>/dev/null) || return 1
+            jq -e '
+              (map(.name) | sort) == ["macos-arm64", "macos-gate", "macos-smoke"]
+              and all(.[];
+                if .name == "macos-gate" then .status == "completed" and .conclusion == "success"
+                else (.status == "in_progress" and .conclusion == null)
+                  or (.status == "completed" and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out"))
+                end)
+            ' <<< "$list" >/dev/null 2>&1
+          }
+
           check_pr_current() {
             local state pr_state rest pr_head has_label rc=0
             state=$(gh_bounded "$api_deadline" api "repos/$REPO/pulls/$pr_num" \
@@ -119,6 +139,9 @@ jobs:
               echo "::warning::a pull request from a fork cannot re-run jobs: a maintainer re-runs macos-gate of CI run $id (https://github.com/$REPO/actions/runs/$id) once it finishes, or pushes again"; exit 0
             fi
             while [ "$status" != completed ]; do
+              if macos_started "$id"; then
+                echo "macos-arm64 and macos-smoke already run in CI run $id: nothing to re-run"; exit 0
+              fi
               now=$(date +%s)
               if [ "$now" -ge "$poll_deadline" ]; then
                 # One final status check uses api_deadline so a run finishing near 150s is still caught.

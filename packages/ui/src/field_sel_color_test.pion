@@ -1,0 +1,121 @@
+// The colour under what is picked in a field: its own where said (`sel_color`), followed as it changes, else the
+// caret's colour at a quarter, as ever. The words picked keep their colour either way.
+
+import "view"
+
+///|
+fn fsc_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("field_sel_color_test: " + msg, loc="field_sel_color_test.pion")
+  }
+}
+
+///|
+/// How many rects the last frame drew in `color`.
+fn fsc_rects(t : Tester, color : Int64) -> Int {
+  let mut n = 0
+  for r in t.drawn_rects() {
+    if r.4 == color {
+      n = n + 1
+    }
+  }
+  n
+}
+
+///|
+/// The colours of the letters the last frame drew (kind 1), one after another.
+fn fsc_ink(t : Tester) -> Array[(Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double)] = []
+  for i in t.drawn_instances() {
+    if i[5] == 1.0 {
+      out.push((i[8], i[9], i[10], i[11]))
+    }
+  }
+  out
+}
+
+///|
+/// A field of "12.50", focused, made by `make`.
+fn fsc_tester(f : Field, make : (view::View) -> Unit) -> Tester {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(Some(320.0)).height(Some(120.0)) |> ignore
+      make(col)
+    }) |> ignore
+  })
+  f.focus()
+  t.run_as_host(200.0, skip_unasked=true)
+  t
+}
+
+///|
+test "field sel_color: not said, what is picked is on the caret's colour at a quarter" {
+  let f = Field::new(text="12.50")
+  let t = fsc_tester(f, fn(col) { field(col, f, label="Amount", max_lines=1, caret_color=0x34C759FFL) |> ignore })
+  f.pick(0, 5)
+  t.frame(ms=16.0)
+  fsc_check(fsc_rects(t, 0x34C75940L) >= 1, "on the caret's colour at a quarter")
+  t.dispose()
+  // (its caret's colour followed: the same of it)
+  let dark = signals::signal(false)
+  let f = Field::new(text="12.50")
+  let t = fsc_tester(f, fn(col) {
+    field(col, f, label="Amount", max_lines=1, colors_by=fn() {
+      (0x111111FFL, 0x888888FFL, if dark.get() { 0xFF9F0AFFL } else { 0x34C759FFL })
+    })
+    |> ignore
+  })
+  f.pick(0, 5)
+  t.frame(ms=16.0)
+  fsc_check(fsc_rects(t, 0x34C75940L) >= 1, "colors_by: on its caret's colour at a quarter")
+  dark.set(true)
+  t.frame(ms=16.0)
+  fsc_check(fsc_rects(t, 0xFF9F0A40L) >= 1 && fsc_rects(t, 0x34C75940L) == 0, "colors_by changed: on the new one's")
+  t.dispose()
+}
+
+///|
+/// A field given its own colour, with `colors_by` or not: drawn on it, on the new one in the frame after it changes,
+/// nothing laid out for it, and the words' own colour as it was before they were picked.
+fn fsc_own(by : Bool) -> Unit {
+  let what = if by { "with colors_by" } else { "alone" }
+  let light : Int64 = 0xFFD60A66L
+  let night : Int64 = 0x5E5CE680L
+  let dark = signals::signal(false)
+  let sel = fn() { if dark.get() { night } else { light } }
+  let f = Field::new(text="12.50")
+  let t = fsc_tester(f, fn(col) {
+    if by {
+      field(col, f, label="Amount", max_lines=1, colors_by=fn() { (0x111111FFL, 0x888888FFL, 0x34C759FFL) }, sel_color=sel) |> ignore
+    } else {
+      field(col, f, label="Amount", max_lines=1, color=0x111111FFL, caret_color=0x34C759FFL, sel_color=sel) |> ignore
+    }
+  })
+  let ink = fsc_ink(t)
+  fsc_check(ink.length() >= 5, what + ": its letters drawn")
+  f.pick(0, 5)
+  t.frame(ms=16.0)
+  fsc_check(fsc_rects(t, light) >= 1, what + ": what is picked on its own colour")
+  fsc_check(fsc_rects(t, 0x34C75940L) == 0, what + ": none on the caret's")
+  fsc_check(fsc_ink(t) == ink, what + ": the words' colour as it was")
+  t.tree_frames_from_now()
+  dark.set(true)
+  t.frame_as_host() |> ignore
+  fsc_check(fsc_rects(t, night) >= 1 && fsc_rects(t, light) == 0, what + ": on the new one in the frame after it changed")
+  let mut laid = 0
+  for fr in t.tree_frames() {
+    laid = laid + fr.laid
+  }
+  fsc_check(laid == 0, "\{what}: nothing laid out for it: \{laid}")
+  // (the caret, and nothing else, keeps its own colour)
+  f.pick(5, 5)
+  t.frame(ms=16.0)
+  fsc_check(fsc_rects(t, 0x34C759FFL) == 1 && fsc_rects(t, night) == 0, what + ": the caret in its own colour")
+  t.dispose()
+}
+
+///|
+test "field sel_color: said, what is picked is on it, followed as it changes, the words' colour kept" {
+  fsc_own(false)
+  fsc_own(true)
+}

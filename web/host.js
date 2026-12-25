@@ -12730,8 +12730,8 @@ void main() {
           glLayerDropFlip(L);
           if (L.fb) gl.deleteFramebuffer(L.fb);
           if (L.tex) gl.deleteTexture(L.tex);
-          slotsForget(LAYER_TEX + targetLayerId);
-          slotsInvalidateLayer(LAYER_TEX + targetLayerId);
+          if (winsOpen) invalidatePopupImage(LAYER_TEX + targetLayerId);
+          else slotsInvalidateLayer(LAYER_TEX + targetLayerId);
         }
         L = { tex, fb, w: physW, h: physH, isF16: wantF16, mipmaps, mips: levels, f16Oom: false, topDown: false };
         layers.set(targetLayerId, L);
@@ -12904,8 +12904,8 @@ void main() {
     if (!ok) return 0;
     L.topDown = true;
     L.gamutP3 = undefined;
-    slotsForget(LAYER_TEX + targetLayerId);
-    slotsInvalidateLayer(LAYER_TEX + targetLayerId);
+    if (winsOpen) invalidatePopupImage(LAYER_TEX + targetLayerId);
+    else slotsInvalidateLayer(LAYER_TEX + targetLayerId);
     cvOk = false;
     return 1;
   }
@@ -13027,7 +13027,7 @@ void main() {
     }
     return activeBackendKind === 'pending' ? -1 : glGpu3dPipelineStatus(id | 0);
   }) ?? -1;
-  // Of the last pass: none (0) for one that only waits for its pipelines, else what refuses it is `invalid` (2).
+  // Of the last pass: none (0) where it ran, `waits` (4) for one that only waits for its pipelines, else `invalid` (2).
   let gpu3dLastErr = 0;
   H.gpu3dLastError = () => gpu3dLastErr;
   H.gpu3dPassRun = (targetLayerId, physW, physH, targetFlags, passBytes) => {
@@ -13039,7 +13039,7 @@ void main() {
       if (activeBackendKind === 'pending') return 0;
       return glGpu3dPassRun(targetLayerId | 0, physW | 0, physH | 0, targetFlags | 0, passBytes);
     });
-    gpu3dLastErr = ran ? 0 : 2;
+    gpu3dLastErr = ran === GPU3D_PASS_WAITS ? 4 : ran ? 0 : 2;
     return ran && ran !== GPU3D_PASS_WAITS ? 1 : 0;
   };
   // What WebGPU finds wrong after the call that asked for it has answered (WebGL2 says it in the call). A resource's:
@@ -21801,6 +21801,46 @@ void main() {
   };
   H.surfaceGamut = () => surfaceGamutP3 ? 1 : 0;
 
+  // Event-invalidated cache for document root font-size scale (avoids per-frame getComputedStyle in mb_web_font_scale).
+  let fontScaleVal = null;
+  let fontScaleDpr = null;
+  let fontScaleRoot = null;
+  const fontScaleUnsubs = [];
+  const invalidateFontScale = () => { fontScaleVal = null; };
+  const clearFontScaleCache = () => {
+    for (const unsub of fontScaleUnsubs) { try { unsub(); } catch {} }
+    fontScaleUnsubs.length = 0;
+    fontScaleVal = null;
+    fontScaleDpr = null;
+    fontScaleRoot = null;
+  };
+  const armFontScaleWatches = (root) => {
+    if (fontScaleRoot === root) return fontScaleUnsubs.length > 0;
+    clearFontScaleCache();
+    fontScaleRoot = root;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', invalidateFontScale, { passive: true });
+      fontScaleUnsubs.push(() => { try { window.removeEventListener('resize', invalidateFontScale); } catch {} });
+      const vv = window.visualViewport;
+      if (vv && typeof vv.addEventListener === 'function') {
+        vv.addEventListener('resize', invalidateFontScale, { passive: true });
+        fontScaleUnsubs.push(() => { try { vv.removeEventListener('resize', invalidateFontScale); } catch {} });
+      }
+    }
+    if (typeof MutationObserver === 'function' && root) {
+      try {
+        const mo = new MutationObserver(invalidateFontScale);
+        mo.observe(root, { attributes: true, attributeFilter: ['style', 'class'] });
+        fontScaleUnsubs.push(() => { try { mo.disconnect(); } catch {} });
+      } catch {}
+    }
+    if (typeof document !== 'undefined' && document.fonts && typeof document.fonts.addEventListener === 'function') {
+      document.fonts.addEventListener('loadingdone', invalidateFontScale);
+      fontScaleUnsubs.push(() => { try { document.fonts.removeEventListener('loadingdone', invalidateFontScale); } catch {} });
+    }
+    return fontScaleUnsubs.length > 0;
+  };
+
   const mediaList = (q) => {
     if (typeof window === 'undefined' || !window.matchMedia) return null;
     let mq = mediaLists.get(q);
@@ -21810,6 +21850,7 @@ void main() {
       if (mq) {
         const onChange = (e) => {
           mediaVals.set(q, !!(e && 'matches' in e ? e.matches : mq.matches));
+          invalidateFontScale();
           H.requestFrame();
         };
         if (typeof mq.addEventListener === 'function') {
@@ -21830,11 +21871,29 @@ void main() {
     mediaUnsubs.length = 0;
     mediaLists.clear();
     mediaVals.clear();
+    clearFontScaleCache();
     unbindAllP3Watches();
     colorGamutRequested = 0;
     surfaceGamutP3 = 0;
     glGamutApplied = false;
     wgpuGamutApplied = false;
+  };
+  H.fontScale = () => {
+    if (typeof window === 'undefined' || typeof document === 'undefined' || !document.documentElement) return 1.0;
+    const root = document.documentElement;
+    const dpr = window.devicePixelRatio || 1;
+    if (fontScaleVal !== null && fontScaleRoot === root && fontScaleDpr === dpr) return fontScaleVal;
+    const canCache = armFontScaleWatches(root);
+    let scale = 1.0;
+    try {
+      const px = parseFloat(window.getComputedStyle(root).fontSize);
+      if (Number.isFinite(px) && px > 4 && px < 128) scale = px / 16.0;
+    } catch {}
+    if (canCache) {
+      fontScaleVal = scale;
+      fontScaleDpr = dpr;
+    }
+    return scale;
   };
   H.mediaMatches = (q) => {
     if (mediaVals.has(q)) return mediaVals.get(q);

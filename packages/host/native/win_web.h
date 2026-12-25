@@ -89,6 +89,12 @@ static void run_scripts(View *v);
 static void resume_view(View *v);
 static void maybe_suspend(View *v);
 
+// Another document in it: what was drawn of the one before is no frame of its (mb_views_prepared).
+static void page_undrawn(View *v) {
+  v->drawn_state = 0;
+  v->drawn_gen++;
+}
+
 static std::wstring new_audio_token(void) {
   GUID g = {};
   CoCreateGuid(&g);
@@ -331,9 +337,13 @@ static const wchar_t *browser_error_kind_name(int kind) {
   }
 }
 
-static void set_browser_error(View *v, const std::wstring &msg, int kind) {
+// Why a browser's page is not there (empty: it is), its kind and the address that is about: `url`, or where none is given
+// the page it had, else the first it was to have.
+static void set_browser_error(View *v, const std::wstring &msg, int kind, const std::wstring &url = std::wstring()) {
   v->error = msg;
   v->error_kind = msg.empty() ? 0 : kind;
+  if (msg.empty()) v->error_url.clear();
+  else v->error_url = !url.empty() ? url : !v->committed_url.empty() ? v->committed_url : v->start;
 }
 
 // The address of the document on screen (page_at), the one place it is taken: `Source` at the moments it is that
@@ -779,7 +789,8 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
     }
     ok = rule == 'g';
     if (rule == 'l') leave_by(v, u.c_str(), gesture);
-    if (!ok && have_nav) v->nav_gestures.erase(nav);
+    if (have_nav) v->nav_urls[nav] = u;
+    if (!ok && have_nav) v->nav_gestures.erase(nav), v->nav_urls.erase(nav);
     if (!ok) vlog("view %d: browser navigation to a %s address stopped", v->vid, rule == 'f' ? "file" : "refused");
     else set_browser_error(v, L"", 0);
   } else if (v->kind == 3) {
@@ -874,7 +885,15 @@ static std::wstring web_error_words(COREWEBVIEW2_WEB_ERROR_STATUS st) {
 
 static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   UINT64 nav = 0;
-  if (SUCCEEDED(a->get_NavigationId(&nav))) v->nav_gestures.erase(nav);
+  std::wstring going;
+  if (SUCCEEDED(a->get_NavigationId(&nav))) {
+    v->nav_gestures.erase(nav);
+    auto it = v->nav_urls.find(nav);
+    if (it != v->nav_urls.end()) {
+      going = std::move(it->second);
+      v->nav_urls.erase(it);
+    }
+  }
   BOOL ok = FALSE;
   a->get_IsSuccess(&ok);
   COREWEBVIEW2_WEB_ERROR_STATUS st = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
@@ -883,8 +902,11 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   ComPtr<ICoreWebView2NavigationCompletedEventArgs2> a2;
   int code = 0;
   if (!ok && SUCCEEDED(a->QueryInterface(IID_PPV_ARGS(&a2)))) a2->get_HttpStatusCode(&code);
+  // (a redirect to an address that then failed has the redirect's own status: no page, the browser's error page shown)
+  if (code / 100 == 3 && v->content_error && nav == v->content_nav) code = 0;
   v->loading = false;
   v->progress = 1;
+  page_undrawn(v);
   mb_host_request_frame();
   if (v->closed) return;
   if (ok || code > 0) {
@@ -924,7 +946,7 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   // a browser's: said (offline, a certificate refused, a host not found), the view kept for the next
   if (v->kind == 5) {
     v->icon.clear();
-    set_browser_error(v, web_error_words(st), 1);
+    set_browser_error(v, web_error_words(st), 1, going);
     vlog("view %d: browser page failed: %s (web error status %d, navigation %llu)", v->vid, utf8(v->error.c_str()).c_str(),
          (int)st, (unsigned long long)nav);
     tell(v, 1);
@@ -935,7 +957,6 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
 }
 
 static void set_web_background(View *v, unsigned long rgba);
-static void win_cookie_finish_drain_partition(const std::string &partition);
 
 // A camera or microphone request of a site's (kind 3) or a browser's (kind 5) web view, from its main frame (`frame`
 // 1, told `main_frame:true`), one of its iframes (0, told `main_frame:false`) or either, which cannot be told (-1, told
@@ -1325,6 +1346,13 @@ static void configure_webview_core(View *v) {
   }
 }
 
+static std::string kept_hex(const std::string &partition);
+static bool kept_made(const std::string &hex, ICoreWebView2 *web, DWORD *pid);
+static void win_kept_anchor_close(const std::string &hex, const std::string &next);
+static bool kept_late(View *v);
+static void kept_say_late(View *v);
+static void kept_proc_ended(const std::string &hex, DWORD pid);
+
 static void made(View *v, ICoreWebView2CompositionController *cc) {
   v->comp = cc;
   // (its visuals made as it opened, its backing placed since: made here only where they could not be then)
@@ -1339,6 +1367,21 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     mb_render_commit();
     fail(v, "its web view could not be made", E_FAIL);
     return;
+  }
+  if (v->kind == 5 && v->opts.persistent) {
+    DWORD pid;
+    bool astray = kept_made(kept_hex(v->partition), v->web.Get(), &pid);
+    v->browser_pid = astray ? 0 : pid;
+    if (astray) {
+      v->ctl->Close();
+      destroy_hidden_parent(v);
+      v->ctl.Reset();
+      v->comp.Reset();
+      v->web.Reset();
+      if (kept_late(v)) kept_say_late(v);
+      return;
+    }
+    win_kept_anchor_close(kept_hex(v->partition), "");  // (its cookies are this one's now)
   }
   cc->put_RootVisualTarget(v->content.Get());
   // (made with the first window as its own: its window the one it is in, if another; keep hidden_parent_hwnd until
@@ -1531,12 +1574,14 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  if (v->kind == 3) {
-    // (a site's new document cancels its pending media prompts, as a browser's)
+  if (v->kind == 2 || v->kind == 3) {
+    // (a new document: what was drawn is the one's before. A site's cancels its pending media prompts, as a browser's)
     v->web->add_ContentLoading(Callback<ICoreWebView2ContentLoadingEventHandler>(
                                    [vid](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *) -> HRESULT {
                                      View *v = find(vid);
-                                     if (v && !v->closed) deny_pending_media(v, true);
+                                     if (!v || v->closed) return S_OK;
+                                     page_undrawn(v);
+                                     if (v->kind == 3) deny_pending_media(v, true);
                                      return S_OK;
                                    }).Get(),
                                &tok);
@@ -1653,6 +1698,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                                        BOOL error_page = FALSE;
                                        if (a) a->get_IsErrorPage(&error_page), a->get_NavigationId(&v->content_nav);
                                        v->content_error = error_page != FALSE;
+                                       page_undrawn(v);
                                        browser_settle_url(v);
                                        browser_clear_unresponsive(v);
                                        dismiss_dialogs(v, true);
@@ -1754,6 +1800,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 mb_host_request_frame();
               } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
                 bv->browser_ended = true;
+                if (bv->opts.persistent) kept_proc_ended(kept_hex(bv->partition), bv->browser_pid);
                 bv->icon.clear();
                 browser_page_gone(bv, true);
                 set_browser_error(bv, L"the browser's process ended: close the view and open it again", 4);
@@ -1804,9 +1851,6 @@ static void first_navigate(View *v) {
   vlog("view %d: first page asked for", v->vid);
   HRESULT hr = v->web->Navigate(url.c_str());
   if (FAILED(hr)) fail(v, "its page could not be asked for", hr);
-  if (v->kind == 5 && v->opts.persistent && !v->failed) {
-    win_cookie_finish_drain_partition(v->partition);
-  }
 }
 
 // What is done as view `vid`'s web view is made (or is not): made, or let go of where the view closed or its partition

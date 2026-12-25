@@ -964,6 +964,9 @@ PY
   # 3i. INVAR_E002: all 5 GPU renderers (WebGPU included) in lockstep, a missing or drifted one caught
   python3 -B "$ROOT/scripts/test_renderer_lockstep_audit.py"
   echo "OK: renderer lockstep guard E002 over 5 renderers"
+  # 3j. INVAR_E027: a package's native code includes no header outside its package
+  python3 -B "$ROOT/scripts/test_native_include_audit.py"
+  echo "OK: native include guard E027"
 ) > "$TMP/log_s1_3.txt" 2>&1 &
 PID_S1_3=$!
 

@@ -83,3 +83,34 @@ test "a dashed border's dash is blended once: on a side, a corner and across bot
   let _ = remove_file(at)
   halo_check(faults == "", "each dash blended once:" + faults)
 }
+
+test "a dashed border's dash is seen three of its widths long, and the gap after it two" {
+  if !is_supported() {
+    return
+  }
+  let at = film_test_tmp("dashed_share_\{process_id()}.png")
+  let mut faults = ""
+  for line in [1.0, 2.0] {
+    let ok = picture(fn(root : view::View) -> Unit {
+      root.fill().ground(0xFFFFFFFFL)
+      for p in 0..<3 { dash_box(root, 8.0 + p.to_double() * 60.0, 304.0, line, 0x000000FFL, 1.0, p) }
+    }, path=at, w=320.0, h=196.0, scale=3.0)
+    halo_check(ok, "the picture is made")
+    let (pw, _, px) = halo_load_rgba(at)
+    for p in 0..<3 {
+      // (along the middle of the top, whole dashes with their gaps: from where the second starts to where the last does)
+      let y = ((8.0 + p.to_double() * 60.0 + line / 2.0) * 3.0).floor().to_int()
+      let ink = fn(x : Int) -> Bool { px[(y * pw + x) * 4].to_int() < 128 }
+      let starts : Array[Int] = []
+      for x in 66..<(294 * 3) { if ink(x) && !ink(x - 1) { starts.push(x) } }
+      halo_check(starts.length() > 20, "dashes along the top: \{starts.length()}")
+      let (from, upto) = (starts[0], starts[starts.length() - 1])
+      let mut inked = 0
+      for x in from..<upto { if ink(x) { inked += 1 } }
+      let share = inked.to_double() / (upto - from).to_double()
+      if (share - 0.6).abs() > 0.03 { faults = faults + "\n  \{["a leaf", "over what it holds", "an old view"][p]}, \{line}pt: \{share} of it is dash" }
+    }
+  }
+  let _ = remove_file(at)
+  halo_check(faults == "", "three fifths of the line is dash:" + faults)
+}

@@ -12757,12 +12757,21 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       return rec.failed ? null : rec;
     }
 
-    // 1: can be drawn with. 0: it, or another of its batch, is still compiled. -1: failed, released, or never made.
-    function wgpuGpu3dPipelineStatus(id) {
+    // Of the pipeline as it was asked for. 1: can be drawn with. 0: it, or another of its batch, is still compiled.
+    // -1: failed, released, or never made.
+    function wgpuGpu3dBaseStatus(id) {
       const rec = wgpuGpu3dPipelines.get(id);
       if (!rec || rec.failed || rec.gen !== B.deviceGen || rec.resetGen !== wgpuGpu3dResetGen) return -1;
       if (rec.batch.compiling && !rec.batch.settled) return 0;
       return rec.pipe ? 1 : -1;
+    }
+
+    // What the app is told: 0 again too while a variant a pass asked for is compiled (it drew nothing, and is run again).
+    function wgpuGpu3dPipelineStatus(id) {
+      const status = wgpuGpu3dBaseStatus(id);
+      const variants = status === 1 ? wgpuGpu3dPipelines.get(id).variants : null;
+      if (variants) for (const v of variants.values()) if (v.compiling) return 0;
+      return status;
     }
 
     function wgpuGpu3dPipelineCreate(id, bytes) {
@@ -12930,7 +12939,7 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
       for (let d = 0; d < pass.draws.length; d++) {
         const dr = pass.draws[d];
         const rec = wgpuGpu3dPipelines.get(dr.pipeId);
-        const status = wgpuGpu3dPipelineStatus(dr.pipeId);
+        const status = wgpuGpu3dBaseStatus(dr.pipeId);
         if (status < 0) return fail();
         if (status === 0) waits = true;
         const pd = rec.desc;
@@ -13049,7 +13058,8 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
         }
         rd.bgl = rd.rec.bgl;
         rd.pipe = rd.rec.pipe;
-        if (unfiltMask !== 0 && !waits) {
+        // (not while the pipeline itself is compiled: this comes after it)
+        if (unfiltMask !== 0 && wgpuGpu3dBaseStatus(rd.dr.pipeId) === 1) {
           for (const tb of rd.rec.desc.textureBindings) {
             if ((nfSampMask & (1 << tb.sampSlot)) !== 0) {
               const samp = sMap.get(tb.sampSlot);
@@ -13079,36 +13089,46 @@ fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLe
               const effSamp = ((nfSampMask & (1 << ss)) !== 0 && sType !== 'comparison') ? 'non-filtering' : sType;
               entries.push({ binding: 32 + ss, visibility: vis, sampler: { type: effSamp } });
             }
-            let vp = false;
-            v = { bgl: null, pipe: null, failed: false, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen };
+            const vc = v = { bgl: null, pipe: null, failed: false, compiling: false, gen: B.deviceGen, resetGen: wgpuGpu3dResetGen };
+            const live = () => !st.lost && B.deviceGen === vc.gen && wgpuGpu3dResetGen === vc.resetGen;
+            const failed = (err) => {
+              if (vc.failed || !live()) return;
+              vc.failed = true;
+              vc.pipe = null;
+              H.log('invar webgpu gpu3d unfilterable variant error: ' + ((err && err.message) || err));
+            };
+            let scoped = false, made = null;
             try {
               pushScopes();
-              vp = customScopes;
-              v.bgl = device.createBindGroupLayout({ entries });
-              const layout = device.createPipelineLayout({ bindGroupLayouts: [v.bgl] });
+              scoped = customScopes;
+              vc.bgl = device.createBindGroupLayout({ entries });
+              const layout = device.createPipelineLayout({ bindGroupLayouts: [vc.bgl] });
               const pdv = Object.assign({}, rd.rec.pipeDescBase, { layout });
-              v.pipe = device.createRenderPipeline(pdv);
+              // (a shot's frames are drawn with what is there: as with the pipeline itself)
+              if (shotAt >= 0 || globalThis.__mbrender || typeof device.createRenderPipelineAsync !== 'function') {
+                vc.pipe = device.createRenderPipeline(pdv);
+              } else {
+                vc.compiling = true;
+                made = device.createRenderPipelineAsync(pdv);
+              }
             } catch (err) {
-              v.failed = true;
-              H.log('invar webgpu gpu3d unfilterable variant error: ' + err);
+              vc.compiling = false;
+              failed(err);
             }
-            if (vp) {
-              const vc = v;
-              popScopesAll().then((errs) => {
-                if (errs.find(Boolean) && B.deviceGen === vc.gen && wgpuGpu3dResetGen === vc.resetGen) {
-                  vc.failed = true;
-                  vc.pipe = null;
-                }
-              }, () => {
-                if (!st.lost && B.deviceGen === vc.gen && wgpuGpu3dResetGen === vc.resetGen) {
-                  vc.failed = true;
-                  vc.pipe = null;
-                }
+            const checked = scoped ? popScopesAll().then((errs) => { const hit = errs.find(Boolean); if (hit) failed(hit); }, failed) : null;
+            if (made) {
+              Promise.all([made.then((pipe) => { vc.pipe = pipe; }, failed), checked]).then(() => {
+                vc.compiling = false;
+                if (live()) H.requestFrame();
               });
             }
             rd.rec.variants.set(key, v);
           }
-          if (!v || v.failed || !v.pipe || !v.bgl) return fail();
+          if (v.compiling) {
+            waits = true;
+            continue;
+          }
+          if (v.failed || !v.pipe || !v.bgl) return fail();
           rd.bgl = v.bgl;
           rd.pipe = v.pipe;
         }

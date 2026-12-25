@@ -314,6 +314,94 @@ public class BrowserE2E extends Activity {
                 + files(android.os.Environment.getExternalStoragePublicDirectory("Download"));
     }
 
+    /** Browser `key` told at `want` within 20 s, and at each look until then nowhere but at `before`. */
+    void at(String key, String before, String want) {
+        long[] until = {0};
+        steps.add(() -> {
+            if (until[0] == 0) until[0] = SystemClock.uptimeMillis() + 20000;
+            String now = br(key).doc.url;
+            if (now.equals(before) && !before.equals(want) && SystemClock.uptimeMillis() < until[0]) return false;
+            check(now.equals(want), "told at " + now + ", not " + want + " (after " + before + ")");
+            out("told at " + now);
+            return true;
+        });
+    }
+
+    /** Browser `key` told at `want` at each look for `ms`. */
+    void stays(String key, String want, long ms) {
+        long[] until = {0};
+        steps.add(() -> {
+            if (until[0] == 0) until[0] = SystemClock.uptimeMillis() + ms;
+            if (!check(br(key).doc.url.equals(want), "told at " + br(key).doc.url + ", not still " + want)) return true;
+            return SystemClock.uptimeMillis() >= until[0];
+        });
+    }
+
+    /** The failure failedAt saw last: it stands till the next load has begun, and is no word of that one. */
+    PageError seen = PageError.NONE;
+
+    /** Browser `key`'s load failed within 20 s, `url` told with it as the address that did, its page's still `at`. */
+    void failedAt(String key, String url, String at) {
+        long[] until = {0};
+        steps.add(() -> {
+            if (until[0] == 0) until[0] = SystemClock.uptimeMillis() + 20000;
+            NativeViews.Browser b = br(key);
+            if (!check(b.doc.url.equals(at), "told at " + b.doc.url + ", not still " + at)) return true;
+            PageError e = b.doc.error;
+            if ((e == PageError.NONE || e == seen) && SystemClock.uptimeMillis() < until[0]) return false;
+            out("failed: " + state(key));
+            check(e != seen && "load_failed".equals(e.kind) && e.url.equals(url), "failed at " + e.url + ", not " + url);
+            seen = e;
+            return true;
+        });
+    }
+
+    /**
+     * The address told (`path`) is that of the document on screen, whatever its load or another navigation is at; one
+     * that fails is told with its error (`error_url`) alone.
+     */
+    void address() {
+        String down = "http://localhost:8766";
+        open("v", BASE + "/read", "{\"partition\":\"at\"}");
+        that("no address before the first page", () -> br("v").doc.url.isEmpty());
+        at("v", "", BASE + "/read");
+        loaded("v", "read ");
+        run(() -> br("v").web.evaluateJavascript("history.pushState({},'','/pushed')", null));
+        at("v", BASE + "/read", BASE + "/pushed");
+        // away to one never answered: not told, nor once it is stopped; the page's own changes still are
+        run(() -> NativeViews.siteLoad(ids.get("v"), BASE + "/held"));
+        stays("v", BASE + "/pushed", 1500);
+        run(() -> NativeViews.control(ids.get("v"), 12, 0));
+        stays("v", BASE + "/pushed", 500);
+        run(() -> br("v").web.evaluateJavascript("history.pushState({},'','/pushed-2')", null));
+        at("v", BASE + "/pushed", BASE + "/pushed-2");
+        // a redirect: where it ends alone; drawn as it still loads: its address at once
+        run(() -> NativeViews.siteLoad(ids.get("v"), BASE + "/redir?to=/slow"));
+        at("v", BASE + "/pushed-2", BASE + "/slow");
+        that("told as it still loads", () -> br("v").loading);
+        // failures: a refused address, a redirect to one, one refused with its page on screen the WebView's own error page
+        run(() -> NativeViews.siteLoad(ids.get("v"), down + "/one"));
+        failedAt("v", down + "/one", BASE + "/slow");
+        stays("v", BASE + "/slow", 1500);
+        run(() -> NativeViews.siteLoad(ids.get("v"), BASE + "/redir?to=" + down + "/two"));
+        failedAt("v", down + "/two", BASE + "/slow");
+        stays("v", BASE + "/slow", 1500);
+        // a page again: its address, no error; back over the ones that failed, one more
+        run(() -> NativeViews.siteLoad(ids.get("v"), BASE + "/read?2"));
+        at("v", BASE + "/slow", BASE + "/read?2");
+        that("no error left", () -> br("v").doc.error == PageError.NONE && state("v").contains("\"error_url\":\"\""));
+        loaded("v", "read ");
+        run(() -> NativeViews.control(ids.get("v"), 5, 0));
+        failedAt("v", down + "/two", BASE + "/read?2");
+        stays("v", BASE + "/read?2", 1500);
+        close("v");
+        // the first page failing: no address at all
+        open("f", down + "/first", "{\"partition\":\"at\"}");
+        failedAt("f", down + "/first", "");
+        stays("f", "", 1500);
+        close("f");
+    }
+
     /** A read of acct-a (`a`) and acct-b (`b`), each kept on the device, against `expect`. */
     void readBoth() {
         open("a", BASE + "/read", KEEP_A);
@@ -431,7 +519,7 @@ public class BrowserE2E extends Activity {
                 sleep(2000);
                 that("dropped before its first load: refused", () -> {
                     NativeViews.Browser b = br("d");
-                    return b != null && b.error.why.contains("dropped") && (b.web == null || b.web.getUrl() == null);
+                    return b != null && b.doc.error.why.contains("dropped") && (b.web == null || b.web.getUrl() == null);
                 });
                 log("d state", () -> state("d"));
                 // an address asked of it after, and a reload: shown, its refusal said still, nothing loaded
@@ -441,10 +529,13 @@ public class BrowserE2E extends Activity {
                 sleep(500);
                 that("refused still after an address and a reload", () -> {
                     NativeViews.Browser b = br("d");
-                    return b != null && b.error.why.contains("dropped") && b.url.endsWith("/read?again") && b.pending == null
+                    return b != null && b.doc.error.why.contains("dropped") && b.doc.error.url.endsWith("/read?again") && b.doc.url.isEmpty() && b.pending == null
                             && (b.web == null || b.web.getUrl() == null);
                 });
                 log("d state after", () -> state("d"));
+                break;
+            case "address":
+                address();
                 break;
             case "features":
                 features();

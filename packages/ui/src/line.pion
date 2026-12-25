@@ -20,12 +20,21 @@ pub fn Ctx::lines(self : Ctx, lines : Array[paint::Line], w~ : Size, h~ : Size) 
 ///|
 /// A node's lines painted, each as far along it as it is drawn.
 fn Ctx::paint_lines(self : Ctx, n : Node, alpha : Double) -> Unit {
-  self.emit_lines(n.x, n.y, n.lines, alpha)
+  self.emit_lines(n.x, n.y, n.lines, alpha, alpha < line_solid_alpha) |> ignore
 }
 
 ///|
+/// Under this a line shows what is under it: its pieces drawn apart would show where their round ends lie over each other.
+let line_solid_alpha : Double = 0.999
+
+///|
 /// `lines` drawn from (`ox`, `oy`) (an old view's box's, a node of the window's tree's), each as far along it as it says.
-fn Ctx::emit_lines(self : Ctx, ox : Double, oy : Double, lines : Array[paint::Line], alpha : Double) -> Unit {
+/// One of several pieces is drawn as those pieces while it hides what is under it; else, its colour translucent or it
+/// drawn `faint` (its alpha under 1, or faded after it is drawn), so that its colour is blended once: as quads side by
+/// side (emit_line_strip), or where it cannot be cut into them as one stroke, a shape (put in `defer_into` in a block,
+/// as `emit_shape_or_defer` does). Whether one of them is told by `faint` alone.
+fn Ctx::emit_lines(self : Ctx, ox : Double, oy : Double, lines : Array[paint::Line], alpha : Double, faint : Bool, defer_into? : Array[UnplacedShape], block_start? : Int) -> Bool {
+  let mut by_faint = false
   for ln in lines {
     match ln.arc {
       Some(a) => {
@@ -65,6 +74,29 @@ fn Ctx::emit_lines(self : Ctx, ox : Double, oy : Double, lines : Array[paint::Li
       continue
     }
     let mut left = total * dmin(ln.upto, 1.0)
+    let solid = (ln.color & 0xFFL).to_double() >= 255.0 * line_solid_alpha
+    if pts.length() > 2 && (faint || !solid) {
+      by_faint = by_faint || solid
+      let run : Array[Double] = [pts[0].0, pts[0].1]
+      for k in 1..<pts.length() {
+        let (ax, ay) = pts[k - 1]
+        let (bx, by) = pts[k]
+        let d = dist(pts[k - 1], pts[k])
+        if d >= left {
+          let t = if d > 0.0 { left / d } else { 0.0 }
+          run.push(ax + (bx - ax) * t)
+          run.push(ay + (by - ay) * t)
+          break
+        }
+        run.push(bx)
+        run.push(by)
+        left = left - d
+      }
+      if self.emit_line_strip(ox, oy, run, hw, ln.color, alpha) { continue }
+      self.emit_shape_or_defer(ox, oy, [(run, false)], false, hw, false, ln.color, alpha, defer_into, block_start.unwrap_or(0))
+      continue
+    }
+    by_faint = by_faint || pts.length() > 2
     for k in 1..<pts.length() {
       let (ax, ay) = pts[k - 1]
       let (bx, by) = pts[k]
@@ -78,6 +110,7 @@ fn Ctx::emit_lines(self : Ctx, ox : Double, oy : Double, lines : Array[paint::Li
       left = left - d
     }
   }
+  by_faint
 }
 
 ///|

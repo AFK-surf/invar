@@ -1,0 +1,515 @@
+// A pointer held still while an animation moves things under it: what it points at follows what is drawn there, as
+// things leave it and as they come under it, not only once the animation has come to rest.
+
+import "signals"
+import "view"
+
+///|
+/// How the block that moves is moved: what lays it out again (Padding), or what only places it (the rest).
+
+#derive(Eq)
+enum StillBy {
+  Padding
+  Offset
+  DrawnOff
+  MovedBy
+}
+
+///|
+struct StillPage {
+  go : signals::Signal[Double]
+  from : signals::Ref[Double]
+  start : signals::Ref[Double]
+  node : signals::Ref[Option[view::View]]
+  hovered : signals::Signal[Bool]
+  told : Array[Bool]
+  moved : signals::Ref[Int]
+}
+
+///|
+let still_ms : Double = 400.0
+
+///|
+fn still_page() -> StillPage {
+  StillPage::{
+    go: signals::signal(0.0),
+    from: signals::ref_new(0.0),
+    start: signals::ref_new(-1.0),
+    node: signals::ref_new(Option::None),
+    hovered: signals::signal(false),
+    told: [],
+    moved: signals::ref_new(0),
+  }
+}
+
+///|
+/// Set going to `to` from where it rests, over `still_ms`.
+fn StillPage::send(self : StillPage, t : Tester, to : Double) -> Unit {
+  self.from.v = self.go.untracked()
+  self.start.v = t.time()
+  self.go.set(to)
+}
+
+///|
+fn StillPage::at(self : StillPage, to : Double, t : Double) -> Double {
+  if self.start.v < 0.0 { return to }
+  let p = dclamp((t - self.start.v) / still_ms, 0.0, 1.0)
+  self.from.v + (to - self.from.v) * p
+}
+
+///|
+/// Where it is as `v` draws it now, its end told as a Way tells it (Way::motion_on).
+fn StillPage::drawn(self : StillPage, v : view::View) -> Double {
+  let to = self.go.get()
+  let end = self.start.v + still_ms
+  let at = v.drawn_while(fn(now) { self.start.v >= 0.0 && now < end })
+  if at == Double::from_bits(0x7ff0000000000000L) {
+    v.cancel_hand_at_end(7)
+    to
+  } else {
+    v.own_hand_at_end(7, end)
+    self.at(to, at)
+  }
+}
+
+///|
+/// A 100 × 40 button at (0, `top`) moved down by the page's animation.
+fn still_tree(p : StillPage, by : StillBy, top~ : Double = 0.0, pointing? : Pointing) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(hold : view::View) {
+        hold.over(true, edges=(Some(0.0), Some(top), Option::None, Option::None))
+        if by == Padding {
+          hold.padding(view::Live::By(fn() { (0.0, p.drawn(hold), 0.0, 0.0) }))
+        }
+        hold.box(fn(b : view::View) {
+          b.width(100.0).height(40.0).on_press(fn() { () }).cursor(view::Cursor::Hand).on_pointer_moved(fn() { p.moved.v += 1 })
+          b.says(Some(view::said(view::Role::Button, label="Moving")))
+          match by {
+            Padding => ()
+            Offset => { b.offset(view::Live::By(fn() { (0.0, p.drawn(b)) })) |> ignore }
+            DrawnOff => { b.drawn_off(view::Live::By(fn() { (0.0, p.drawn(b)) })) |> ignore }
+            MovedBy => {
+              b.moved_by(
+                fn(_w, _h, at) { (0.0, p.at(p.go.get(), at)) },
+                fn(_w, _h) { let _ = p.go.get(); if p.start.v < 0.0 { -1.0 } else { p.start.v + still_ms } },
+              )
+              |> ignore
+            }
+          }
+          b.reacts(fn() { b.pointed() }, fn(on : Bool) { p.told.push(on); p.hovered.set(on) }, at_start=false)
+          p.node.v = Some(b)
+        })
+      })
+    },
+    w=300.0,
+    h=300.0,
+    pointing?=pointing,
+  )
+  t.frame(ms=16.0)
+  t
+}
+
+///|
+/// Whether the button is drawn under (50, `y`).
+fn still_under(p : StillPage, t : Tester, y : Double) -> Bool {
+  match (p.node.v, t.drawn_by_name("Moving", role=view::Role::Button)) {
+    (Some(_), Some(d)) => y >= d.y && y < d.y + d.h
+    _ => false
+  }
+}
+
+///|
+fn still_each(f : (StillBy, String) -> Unit) -> Unit {
+  f(Padding, "padding")
+  f(Offset, "offset")
+  f(DrawnOff, "drawn_off")
+  f(MovedBy, "moved_by")
+}
+
+test "still pointer: pushed out from under it, no longer pointed at in the frame that draws it away" {
+  still_each(fn(by, name) {
+    let p = still_page()
+    let t = still_tree(p, by)
+    t.move_to(50.0, 20.0)
+    debug_assert(p.hovered.untracked() && t.cursor() == .Hand, "\{name}: pointed at first")
+    p.send(t, 200.0)
+    let mut left = false
+    for f in 0..<20 {
+      t.frame(ms=16.0)
+      let under = still_under(p, t, 20.0)
+      left = left || !under
+      debug_assert(p.hovered.untracked() == under, "\{name}: frame \{f}: drawn under the pointer \{under}, pointed at \{p.hovered.untracked()}")
+      debug_assert((t.cursor() == .Hand) == under, "\{name}: frame \{f}: the pointer's shape")
+    }
+    debug_assert(left && t.time() < p.start.v + still_ms, "\{name}: away before its end")
+    debug_assert(p.told == [true, false], "\{name}: told once each way")
+    debug_assert(p.moved.v == 1, "\{name}: no motion of the pointer's told: \{p.moved.v}")
+    t.dispose()
+  })
+}
+
+test "still pointer: brought under it, pointed at in the frame that draws it there" {
+  still_each(fn(by, name) {
+    let p = still_page()
+    let t = still_tree(p, by)
+    t.move_to(50.0, 180.0)
+    debug_assert(!p.hovered.untracked(), "\{name}: away at first")
+    p.send(t, 200.0)
+    let mut came = false
+    for f in 0..<24 {
+      t.frame(ms=16.0)
+      let under = still_under(p, t, 180.0)
+      came = came || under
+      debug_assert(p.hovered.untracked() == under, "\{name}: frame \{f}: drawn under the pointer \{under}, pointed at \{p.hovered.untracked()}")
+    }
+    debug_assert(came && t.time() < p.start.v + still_ms, "\{name}: there before its end")
+    debug_assert(p.moved.v == 0, "\{name}: no motion of the pointer's told: \{p.moved.v}")
+    t.dispose()
+  })
+}
+
+test "still pointer: a finger points at nothing as things move" {
+  still_each(fn(by, name) {
+    let p = still_page()
+    let t = still_tree(p, by, pointing=Pointing::Finger)
+    p.send(t, 200.0)
+    for _ in 0..<30 { t.frame(ms=16.0) }
+    debug_assert(p.told.is_empty(), "\{name}: told of a pointer")
+    t.dispose()
+  })
+}
+
+test "still pointer: held down, what it holds stays held as it is moved away" {
+  still_each(fn(by, name) {
+    let p = still_page()
+    let t = still_tree(p, by)
+    t.press_at(50.0, 20.0)
+    let held = fn() { match p.node.v { Some(b) => signals::untracked(fn() { b.pressed() }); Option::None => false } }
+    debug_assert(held(), "\{name}: held")
+    p.send(t, 200.0)
+    for f in 0..<20 {
+      t.frame(ms=16.0)
+      debug_assert(held(), "\{name}: frame \{f}: held no more")
+    }
+    t.release(50.0, 20.0)
+    debug_assert(!p.hovered.untracked(), "\{name}: let go, nothing under it")
+    t.dispose()
+  })
+}
+
+test "still pointer: no more frames with one than with none" {
+  still_each(fn(by, name) {
+    let drawn : Array[Int] = []
+    for with_pointer in [false, true] {
+      let p = still_page()
+      let t = still_tree(p, by)
+      if with_pointer { t.move_to(250.0, 280.0) }
+      t.frame(ms=16.0)
+      p.send(t, 200.0)
+      let mut n = 0
+      let end = t.time() + 2000.0
+      while t.time() < end {
+        if t.frame_as_host() { n += 1 }
+      }
+      drawn.push(n)
+      t.dispose()
+    }
+    debug_assert(drawn[0] == drawn[1], "\{name}: \{drawn[0]} frames with no pointer, \{drawn[1]} with one")
+  })
+}
+
+///|
+/// A 100 × 40 block brought up and down by `at` (how far down it is drawn at a moment), over and over, no end said;
+/// `inside` makes what it holds.
+fn still_loop(at : (Double) -> Double, on : () -> Unit, told : Array[Bool]) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over(true, edges=(Some(0.0), Some(0.0), Option::None, Option::None)).width(100.0).height(40.0)
+        b.on_press(on).says(Some(view::said(view::Role::Button, label="Loop")))
+        b.offset(view::Live::By(fn() { (0.0, at(b.drawn_while(fn(_) { true }))) })) |> ignore
+        b.reacts(fn() { b.pointed() }, fn(on : Bool) { told.push(on) }, at_start=false)
+      })
+    },
+    w=300.0,
+    h=300.0,
+  )
+  t
+}
+
+test "still pointer: what leaves it and comes back twice is no longer followed as it moves, till the pointer moves, presses or lets go" {
+  // (a square wave: under (50, 20) for 100 ms, away for 100)
+  let told : Array[Bool] = []
+  let t = still_loop(fn(at) { if (at / 100.0).floor().to_int() % 2 == 0 { 0.0 } else { 200.0 } }, fn() { () }, told)
+  t.frame(ms=16.0)
+  while (t.time() / 100.0).floor().to_int() % 2 != 0 { t.frame(ms=16.0) }
+  let run = fn() { for _ in 0..<100 { t.frame(ms=16.0) } }
+  let settle = fn() {
+    while (t.time() / 100.0).floor().to_int() % 2 != 0 || t.time() % 100.0 > 20.0 { t.frame(ms=4.0) }
+  }
+  t.move_to(50.0, 20.0)
+  debug_assert(told == [true], "pointed at first")
+  run()
+  debug_assert(told == [true, false, true, false, true], "left and back twice, no more: \{told.length()}")
+  settle()
+  told.clear()
+  t.move_to(51.0, 20.0)
+  run()
+  debug_assert(told.length() == 4, "the pointer moved: followed anew, \{told.length()}")
+  settle()
+  told.clear()
+  t.press_at(51.0, 20.0)
+  t.release(51.0, 20.0)
+  run()
+  debug_assert(told.length() == 4, "pressed and let go: followed anew, \{told.length()}")
+  t.dispose()
+}
+
+test "still pointer: things passing under it one after another are each pointed at, however many" {
+  let hit : Array[Int] = []
+  let start = signals::ref_new(1.0e9)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(strip : view::View) {
+        strip.over(true, edges=(Some(0.0), Some(0.0), Option::None, Option::None))
+        strip.offset(view::Live::By(fn() { (0.0, -dclamp(strip.drawn_while(fn(at) { at < start.v + 1600.0 }) - start.v, 0.0, 1600.0) * 0.25) })) |> ignore
+        for i in 0..<12 {
+          strip.box(fn(b : view::View) {
+            b.width(100.0).height(40.0).shrink(0.0).on_press(fn() { () }).says(Some(view::said(view::Role::Button, label="Row \{i}")))
+            b.reacts(fn() { b.pointed() }, fn(on : Bool) { if on { hit.push(i) } }, at_start=false)
+          })
+        }
+      })
+    },
+    w=300.0,
+    h=300.0,
+  )
+  t.frame(ms=16.0)
+  t.move_to(50.0, 20.0)
+  start.v = t.time()
+  for _ in 0..<110 { t.frame(ms=16.0) }
+  debug_assert(hit.length() >= 9, "each in turn: \{hit.length()}")
+  for i in 1..<hit.length() { debug_assert(hit[i] == hit[i - 1] + 1, "in turn at \{i}") }
+  t.dispose()
+}
+
+test "still pointer: only fainter or another colour, what is under it is not looked for again" {
+  let k = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.width(100.0).height(40.0).on_press(fn() { () }).says(Some(view::said(view::Role::Button, label="Faint")))
+        b.alpha(view::Live::By(fn() { 1.0 - b.drawn_while(fn(at) { at < 400.0 }).min(400.0) / 800.0 }))
+        b.ground(view::Live::By(fn() { if k.get() > 0.5 { 0xFF0000FFL } else { 0x00FF00FFL } })) |> ignore
+      })
+    },
+    w=300.0,
+    h=300.0,
+  )
+  t.frame(ms=16.0)
+  t.move_to(50.0, 20.0)
+  let walked = fn() { match view_app.v { Some(tree) => tree.work().found_walked; Option::None => -1 } }
+  let was = walked()
+  for f in 0..<20 { k.set((f % 2).to_double()); t.frame(ms=16.0) }
+  debug_assert(was > 0 && walked() == was, "looked for again \{walked() - was} nodes")
+  t.dispose()
+}
+
+test "still pointer: the system's tip follows what moves under it" {
+  let p = still_page()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.over(true, edges=(Some(0.0), Some(0.0), Option::None, Option::None)).width(100.0).height(40.0).system_tip(Some("Moving"))
+        b.offset(view::Live::By(fn() { (0.0, p.drawn(b)) })) |> ignore
+      })
+    },
+    w=300.0,
+    h=300.0,
+  )
+  t.frame(ms=16.0)
+  t.move_to(50.0, 180.0)
+  debug_assert(t.system_tip() is Option::None, "none at first")
+  p.send(t, 200.0)
+  let mut came = false
+  for f in 0..<30 {
+    t.frame(ms=16.0)
+    let y = p.at(200.0, t.time())
+    // (within a point of its edges either)
+    if (y - 180.0).abs() < 1.0 || (y + 40.0 - 180.0).abs() < 1.0 { continue }
+    let under = y <= 180.0 && 180.0 < y + 40.0
+    came = came || under
+    debug_assert((t.system_tip() is Some(_)) == under, "frame \{f}: drawn at \{y}, a tip \{t.system_tip() is Some(_)}")
+  }
+  debug_assert(came, "came under it")
+  t.dispose()
+}
+
+test "still pointer: what holds what moves under it is told with it" {
+  let p = still_page()
+  let outer : Array[Bool] = []
+  let inner : Array[Bool] = []
+  let same = signals::ref_new(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(hold : view::View) {
+        hold.over(true, edges=(Some(0.0), Some(0.0), Option::None, Option::None)).width(100.0).height(40.0)
+        hold.offset(view::Live::By(fn() { (0.0, p.drawn(hold)) })) |> ignore
+        hold.reacts(fn() { hold.pointed_in() }, fn(on : Bool) { outer.push(on) }, at_start=false)
+        hold.box(fn(b : view::View) {
+          b.width(100.0).height(40.0).on_press(fn() { () }).says(Some(view::said(view::Role::Button, label="Inner")))
+          b.reacts(fn() { b.pointed() }, fn(on : Bool) { inner.push(on) }, at_start=false)
+          b.reacts(fn() { (b.pointed(), hold.pointed_in()) }, fn(v : (Bool, Bool)) { if v.0 != v.1 { same.v = false } }, at_start=false)
+        })
+      })
+    },
+    w=300.0,
+    h=300.0,
+  )
+  t.frame(ms=16.0)
+  t.move_to(50.0, 100.0)
+  p.send(t, 200.0)
+  for _ in 0..<22 { t.frame(ms=16.0) }
+  debug_assert(outer == [true, false] && inner == [true, false], "each told once each way: \{outer.length()} \{inner.length()}")
+  debug_assert(same.v, "both at once")
+  t.dispose()
+}
+
+test "still pointer: what is leaving is not pointed at as it moves under it, what is coming is as it does" {
+  let shown = signals::signal(true)
+  let there = signals::signal(false)
+  let told : Array[String] = []
+  let start = signals::ref_new(1.0e9)
+  let down = fn(v : view::View, from : Double, to : Double) {
+    if !there.get() { return from }
+    let at = v.drawn_while(fn(now) { now < start.v + 400.0 }).min(start.v + 400.0)
+    from + (to - from) * dclamp((at - start.v) / 400.0, 0.0, 1.0)
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let one = fn(v : view::View, name : String, from : Double, to : Double) {
+        v.over(true, edges=(Some(0.0), Some(0.0), Option::None, Option::None)).width(100.0).height(40.0)
+        v.on_press(fn() { () }).says(Some(view::said(view::Role::Button, label=name)))
+        v.offset(view::Live::By(fn() { (0.0, down(v, from, to)) })) |> ignore
+        v.reacts(fn() { v.pointed() }, fn(on : Bool) { told.push("\{name} \{on}") }, at_start=false)
+      }
+      root.show(fn() { shown.get() }, fn(v : view::View) { one(v, "going", 0.0, 90.0) }, leave=1000.0)
+      root.show(fn() { there.get() }, fn(v : view::View) { one(v, "coming", 200.0, 60.0) })
+    },
+    w=400.0,
+    h=400.0,
+  )
+  t.frame(ms=16.0)
+  t.move_to(50.0, 100.0)
+  start.v = t.time()
+  t.by_hand(fn() { shown.set(false); there.set(true) })
+  for _ in 0..<22 { t.frame(ms=16.0) }
+  debug_assert(t.time() < start.v + 400.0, "not yet at rest")
+  debug_assert(told == ["coming true"], "told \{told.join(", ")}")
+  t.dispose()
+}
+
+test "still pointer: each window's own" {
+  let here = still_page()
+  let side = still_page()
+  let page = fn(root : view::View, p : StillPage) {
+    root.box(fn(b : view::View) {
+      b.over(true, edges=(Some(0.0), Some(0.0), Option::None, Option::None)).width(100.0).height(40.0)
+      b.on_press(fn() { () }).says(Some(view::said(view::Role::Button, label="Moving")))
+      b.offset(view::Live::By(fn() { (0.0, p.drawn(b)) })) |> ignore
+      b.reacts(fn() { b.pointed() }, fn(on : Bool) { p.told.push(on) }, at_start=false)
+    })
+  }
+  let t = Tester::tree(fn(root : view::View) { page(root, here) }, w=300.0, h=300.0, windows_beside=true)
+  set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(root : view::View) { page(root, side) } })
+  t.draw()
+  let wid = window_open_here("side")
+  t.draw()
+  let _ = window_frame(wid, 300.0, 300.0, 2.0, t.time() + 1.0)
+  t.move_to(50.0, 20.0)
+  as_window(wid, fn() { on_pointer(1, 50.0, 20.0, 0) })
+  debug_assert(here.told == [true], "the first window's pointed at: \{here.told.length()}")
+  let beside = side.told.length()
+  // (only the first window's moves: the one beside is told nothing)
+  here.send(t, 200.0)
+  for _ in 0..<15 {
+    t.frame(ms=16.0)
+    let _ = window_frame(wid, 300.0, 300.0, 2.0, t.time())
+  }
+  debug_assert(here.told == [true, false], "the first window's left behind")
+  debug_assert(side.told.length() == beside, "nothing told beside")
+  t.dispose()
+}
+
+///|
+/// A page's button that opens as `open` says, moved as it does so (View::opens_steady).
+fn still_opening(p : StillPage, open : signals::Signal[Bool]) -> Tester {
+  let t = still_tree(p, Offset)
+  match p.node.v {
+    Some(b) => b.opens_steady(fn() { open.get() })
+    Option::None => ()
+  }
+  t
+}
+
+test "still pointer: what opens under it is not followed on its way in, but once it is there, and as it moves later" {
+  let p = still_page()
+  let open = signals::signal(false)
+  let t = still_opening(p, open)
+  t.move_to(50.0, 20.0)
+  open.set(true)
+  p.send(t, 200.0)
+  while t.time() + 16.0 < p.start.v + still_ms {
+    t.frame(ms=16.0)
+    debug_assert(p.told == [true], "as it opens: \{p.told.length()} told")
+  }
+  debug_assert(!still_under(p, t, 20.0), "drawn away before its end")
+  for _ in 0..<3 { t.frame(ms=16.0) }
+  debug_assert(p.told == [true, false], "there: found at its end")
+  // (open and at rest, moved again: followed)
+  p.send(t, 0.0)
+  for f in 0..<20 {
+    t.frame(ms=16.0)
+    let under = still_under(p, t, 20.0)
+    debug_assert(p.hovered.untracked() == under, "opened, moved later: frame \{f}")
+  }
+  t.dispose()
+}
+
+test "still pointer: moved while something opens, it is over what is drawn there from then on" {
+  let p = still_page()
+  let open = signals::signal(false)
+  let t = still_opening(p, open)
+  t.move_to(50.0, 20.0)
+  open.set(true)
+  p.send(t, 200.0)
+  for _ in 0..<8 { t.frame(ms=16.0) }
+  debug_assert(p.hovered.untracked() && !still_under(p, t, 20.0), "kept as it opens")
+  t.move_to(51.0, 20.0)
+  debug_assert(!p.hovered.untracked(), "moved: found at once")
+  t.move_to(50.0, 180.0)
+  let mut came = false
+  while t.time() + 16.0 < p.start.v + still_ms {
+    t.frame(ms=16.0)
+    let under = still_under(p, t, 180.0)
+    came = came || under
+    debug_assert(p.hovered.untracked() == under, "followed for the rest of its way")
+  }
+  debug_assert(came, "under it before its end")
+  t.dispose()
+}
+
+test "still pointer: closed again on its way in, it is followed as it goes" {
+  let p = still_page()
+  let open = signals::signal(false)
+  let t = still_opening(p, open)
+  t.move_to(50.0, 20.0)
+  open.set(true)
+  p.send(t, 200.0)
+  for _ in 0..<8 { t.frame(ms=16.0) }
+  open.set(false)
+  t.frame(ms=16.0)
+  debug_assert(!p.hovered.untracked() && t.time() < p.start.v + still_ms, "no opening any more")
+  t.dispose()
+}

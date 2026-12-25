@@ -2,6 +2,8 @@
 // window minimized and a panel of the same class kept hidden above it (topmost, as a tray or floating panel is).
 // FindWindowW, as the app started again uses it, finds the panel, not the first window; the handover sent there is
 // still taken (what the host's window procedure does for every window of the run), and any other WM_COPYDATA is not.
+// And which start is the app's one run (mb_win_single), its threads for the processes: two that come while a run is on
+// its way out, which holds its mutex still and has no window any more.
 
 #include <stdio.h>
 #include <string.h>
@@ -44,7 +46,68 @@ static LRESULT send_data(HWND to, ULONG_PTR mark, const WCHAR *s) {
   return (LRESULT)r;
 }
 
+// ---- the one run ----
+
+static WCHAR run_name[80], up_name[80];
+static volatile LONG window_there, handed_runs, looked;
+
+static int hand(void) {
+  InterlockedIncrement(&looked);
+  if (!window_there) return 0;
+  InterlockedIncrement(&handed_runs);
+  return 1;
+}
+
+typedef struct {
+  HANDLE thread, run, up;
+  int is;
+} a_start;
+
+static DWORD WINAPI start_main(LPVOID p) {
+  a_start *s = (a_start *)p;
+  s->is = mb_win_single(run_name, up_name, 20000, hand, &s->run, &s->up);
+  return 0;
+}
+
+static int over(a_start *s, DWORD ms) { return WaitForSingleObject(s->thread, ms) == WAIT_OBJECT_0; }
+
+static void one_run(void) {
+  _snwprintf(run_name, 80, L"Local\\invar handover test %lu", GetCurrentProcessId());
+  _snwprintf(up_name, 80, L"%ls window", run_name);
+  HANDLE going = NULL, going_up = NULL;
+  expect("the first start is the run", mb_win_single(run_name, up_name, 0, hand, &going, &going_up) == 1);
+  expect("no window said yet", going && going_up && !mb_win_window_up(up_name));
+  HANDLE none = NULL, none_up = NULL;
+  expect("a second one, none to hand to in its time", mb_win_single(run_name, up_name, 60, hand, &none, &none_up) == -1);
+  expect("it looked for a window, and holds nothing", looked == 1 && !none && !none_up);
+
+  // on its way out: its window was there, and is not any more
+  SetEvent(going_up);
+  a_start s[2];
+  memset(s, 0, sizeof s);
+  for (int i = 0; i < 2; i++) s[i].thread = CreateThread(NULL, 0, start_main, &s[i], 0, NULL);
+  expect("two starts wait for it", !over(&s[0], 200) && !over(&s[1], 0) && looked > 2);
+  CloseHandle(going);
+  CloseHandle(going_up);
+  HANDLE both[2] = {s[0].thread, s[1].thread};
+  DWORD first = WaitForMultipleObjects(2, both, FALSE, 10000);
+  expect("it gone, one of them goes on", first <= WAIT_OBJECT_0 + 1);
+  if (first <= WAIT_OBJECT_0 + 1) {
+    a_start *is = &s[first - WAIT_OBJECT_0], *waits = &s[1 - (first - WAIT_OBJECT_0)];
+    expect("as the one run", is->is == 1 && is->run && is->up);
+    expect("its window not there yet, whatever the last one said", !mb_win_window_up(up_name));
+    expect("the other still waits", !over(waits, 200));
+    window_there = 1;
+    SetEvent(is->up);
+    expect("and hands over once its window is there", over(waits, 10000) && waits->is == 0 && handed_runs == 1);
+    CloseHandle(is->run);
+    CloseHandle(is->up);
+  }
+  for (int i = 0; i < 2; i++) CloseHandle(s[i].thread);
+}
+
 int main(void) {
+  one_run();
   // (a class of this test's own, so no other program's window is found)
   WCHAR cls[64];
   _snwprintf(cls, 64, L"invar handover test %lu", GetCurrentProcessId());

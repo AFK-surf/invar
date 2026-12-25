@@ -303,7 +303,7 @@ pub fn Way::motion_on(self : Way, n : view::View) -> (Double, Double) {
     n.cancel_hand_at_end(self.id)
     (self.target(), 0.0)
   } else {
-    // (what it moves, if under a still pointer, worked out again as it ends, not as it goes;
+    // (what it moves, if under a still pointer, worked out again as it ends, whatever frames were drawn;
     // owned by (node, self.id) so interrupting, reversing, settling, or unmounting cancels it)
     n.own_hand_at_end(self.id, self.end())
     self.at(t)
