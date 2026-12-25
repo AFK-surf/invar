@@ -376,6 +376,8 @@ echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
 run_t() { run_timed slot "$@"; }
 # Runs one Metal GPU test program (bounded by GPU_JOBS and RUN_JOBS).
 run_gpu_t() { run_timed gpu "$@"; }
+# Runs one Metal GPU test program holding all GPU_JOBS tokens plus one RUN_JOBS token.
+run_gpu_exclusive_t() { run_timed gpu_exclusive "$@"; }
 # As run_t, at once and in no slot: for a program that hardly computes and waits for longer than the others take.
 run_waiting() { run_timed now "$@"; }
 run_timed() {
@@ -385,7 +387,7 @@ run_timed() {
     echo "  BUILT  ${*##*/} (not run: --build-only)"
     return 0
   fi
-  if [ "$when" = "gpu" ] && [ -n "${INVAR_GPU_WAIT_FILE:-}" ]; then
+  if { [ "$when" = "gpu" ] || [ "$when" = "gpu_exclusive" ]; } && [ -n "${INVAR_GPU_WAIT_FILE:-}" ]; then
     local wait_start=$SECONDS wait_limit="${INVAR_GPU_WAIT_TIMEOUT:-150}"
     while [ ! -e "$INVAR_GPU_WAIT_FILE" ]; do
       if [ $((SECONDS - wait_start)) -ge "$wait_limit" ]; then
@@ -398,6 +400,7 @@ run_timed() {
   case "$when" in
     now) "$@" 7<&- 8<&- 9<&- || rc=$? ;;
     gpu) native_with_two_slots 9 8 "$@" || rc=$? ;;
+    gpu_exclusive) native_with_all_and_slot 9 "$GPU_JOBS" 8 "$@" || rc=$? ;;
     *) native_with_slot 8 "$@" || rc=$? ;;
   esac
   took=$((SECONDS - NATIVE_SLOT_START))
@@ -431,7 +434,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -O2 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_render_batch_test.m \
       -framework Foundation -framework QuartzCore -framework Metal -framework CoreGraphics -framework ImageIO -lz \
       -o "$OUT_DIR/apple_render_batch_test"
-    run_gpu_t "$OUT_DIR/apple_render_batch_test"
+    run_gpu_exclusive_t "$OUT_DIR/apple_render_batch_test"
   ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
   PID_BATCH=$!
 

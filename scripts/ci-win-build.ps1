@@ -484,6 +484,7 @@ $buildsOver = $false
 $buildFailed = $false
 if ($OverlapTests) {
   $testsRan = $true
+  $maxWebView = 2
   while ($pendingBuilds.Count -gt 0 -or $pendingTests.Count -gt 0 -or $running.Count -gt 0) {
     # Fail closed: drop any pending test whose dependency build has already failed.
     for ($ti = $pendingTests.Count - 1; $ti -ge 0; $ti--) {
@@ -496,6 +497,7 @@ if ($OverlapTests) {
       }
     }
     $desktopBusy = @($running | Where-Object { $_.Kind -eq 'test' -and $_.Desktop }).Count -gt 0
+    $webViewRunning = @($running | Where-Object { $_.Kind -eq 'test' -and $_.WebView }).Count
     # The Desktop tests run one at a time, so each of them weighs what is left of them all.
     $desktopEst = 0.0
     foreach ($spec in $pendingTests) {
@@ -519,6 +521,8 @@ if ($OverlapTests) {
         if ($full -and (Test-TakesPlace $spec)) { continue }
         $desk = $spec.ContainsKey('Desktop') -and $spec.Desktop
         if ($desk -and $desktopBusy) { continue }
+        $wv = $spec.ContainsKey('WebView') -and $spec.WebView
+        if ($wv -and $webViewRunning -ge $maxWebView) { continue }
         if (-not (Test-AfterOpen $spec $pendingTests $running $jobName)) { continue }
         $depsReady = $true
         foreach ($dep in $spec.Deps) {
@@ -543,6 +547,7 @@ if ($OverlapTests) {
         $r = Start-TestProc $spec $jobName $root $BuildDir $stepSw
         $running.Add($r)
         if ($r.Desktop) { $desktopBusy = $true }
+        if ($r.WebView) { $webViewRunning++ }
       }
     }
     if ($running.Count -eq 0 -and ($pendingBuilds.Count -gt 0 -or $pendingTests.Count -gt 0)) {

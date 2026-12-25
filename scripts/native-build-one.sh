@@ -53,6 +53,32 @@ native_with_two_slots() {
   return "$rc"
 }
 
+# Acquire all n1 tokens from fd1, then one token from fd2, in fixed order
+# (never nesting native_with_slot, which closes the other slot fds before running
+# the command) and release them in reverse order. Only one caller may use this
+# helper on a given fd1 at a time (otherwise two callers can each hold part of fd1).
+native_with_all_and_slot() {
+  local fd1="$1" n1="$2" fd2="$3" token rc=0 got=0 i
+  shift 3
+  [ "$n1" -gt 0 ] || return 1
+  while [ "$got" -lt "$n1" ]; do
+    if ! IFS= read -r -n 1 -u "$fd1" token; then
+      for ((i=0; i<got; i++)); do printf '\n' >&"$fd1" || true; done
+      return 1
+    fi
+    got=$((got + 1))
+  done
+  if ! IFS= read -r -n 1 -u "$fd2" token; then
+    for ((i=0; i<got; i++)); do printf '\n' >&"$fd1" || true; done
+    return 1
+  fi
+  NATIVE_SLOT_START=$SECONDS
+  "$@" 7<&- 8<&- 9<&- || rc=$?
+  printf '\n' >&"$fd2" || rc=1
+  for ((i=0; i<got; i++)); do printf '\n' >&"$fd1" || rc=1; done
+  return "$rc"
+}
+
 # Whether one run of this command, with -MD, can list all it reads: one source of a kind known here, and besides it only
 # objects, archives and options (with their values). Of several sources, or one built for several architectures, each
 # list would overwrite the last; a syntax check writes none. Anything not known here is a no: `record` then asks the
