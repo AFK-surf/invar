@@ -13808,12 +13808,27 @@ static BOOL update_startup_check(void) {
 // First-frame Boot Commit: confirms health to the updater helper ONLY after the app explicitly confirmed
 // core/startup readiness (`mb_host_update_mark_ready`) and the first real frame rendered cleanly.
 // Zero helper spawns when no matching trial is active in `state.json`.
+// The updater writes `trial` down only after the swap, so a build its person opened in between may still read
+// `swapping` here: while the updater is at it (it holds the lock), the journal is read again a moment later, frame or
+// no frame. Said to nobody, the build would be taken for a sick one, rolled back and never installed again.
+// It lets the lock go only once `trial` is written: a lock found free after `swapping` was read is a reason to read
+// once more, and `swapping` still there then is an update cut off, which the start-up check settles.
 static void update_commit_health_once(void) {
   if (update_health_sent || !update_app_ready || settle || record_dir || script || update_is_child_window()) return;
   int32_t cur = mb_host_app_version();
   if (cur <= 0) return;
   update_health_sent = YES;
   NSDictionary *j = update_read_journal();
+  if ([j[@"phase"] isEqual:@"swapping"]) {
+    if (update_helper_lock_held()) {
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        update_health_sent = NO;
+        update_commit_health_once();
+      });
+      return;
+    }
+    j = update_read_journal();
+  }
   if (!j) return;
   NSString *phase = [j[@"phase"] isKindOfClass:NSString.class] ? j[@"phase"] : @"";
   long long trialBuild = [j[@"trialBuild"] isKindOfClass:NSNumber.class] ? [j[@"trialBuild"] longLongValue] : 0;
