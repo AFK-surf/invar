@@ -3,7 +3,7 @@
 // (100: rows 10..49, 101: rows 11..50) drawn in turn, each row a header (its row's box, a group of its own) followed by
 // six instances the list holds itself (an icon at each end, four glyphs between: 240 of them). Every frame takes the
 // list scroll path (`Damage::list_diff_rows`) and pairs the list's own instances across the shift
-// (`Damage::list_own_pair`).
+// (`Damage::own_carried`).
 //   1. `damage_list_own_scroll_3x`: plain box icons (kind 0) and glyphs (kind 1); nothing but the scroll changes.
 //   2. `damage_list_tinted_image_scroll_3x`: template-tinted pictures (kind 4: uv 0,0,1,1, texture below
 //      `damage::stream_tex_base`, pad.z -1) at each end; two visible rows of list 101 draw their left icon and glyphs

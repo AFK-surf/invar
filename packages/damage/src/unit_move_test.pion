@@ -1,0 +1,84 @@
+// How far most of what changed moved (unit_move.pion): a page most of which stays says no shift, whatever a few of it
+// did; one that moved says it at any scale; and no pair is looked for where none can save anything.
+
+/// A page of boxes, each unlike the others, `cols` across and 60 down, each where `by` moves it (column, row) in points;
+/// under them all, in one cut, a card `card` high.
+fn um_page(cols : Int, by : (Int, Int) -> (Double, Double), card~ : Double = 0.0) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let win = (0.0, 0.0, sp_w, sp_h)
+  let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, win)
+  if card > 0.0 {
+    let _ = f.put(0, 4.0, 4.0, sp_w - 8.0, card, 0.9, win)
+  }
+  let w = sp_w / cols.to_double()
+  for r in 0..<60 {
+    for c in 0..<cols {
+      let (dx, dy) = by(c, r)
+      let k = f.put(0, c.to_double() * w + dx, r.to_double() * 10.0 + dy, w - 4.0, 6.0, 0.1 + 0.01 * r.to_double(), win)
+      f.set(k, 9, c.to_double() / 64.0)
+    }
+  }
+  f.done()
+}
+
+test "units moved: a few moved alike at both ends of a page that stays are drawn again alone, and they alone asked" {
+  for cols in [4, 40] {
+    let d = Damage::new()
+    let _ = sp_next(d, um_page(cols, fn(_, _) { (0.0, 0.0) }), 2.0)
+    // (the first two of the first row and the last two of the last, 2 points down)
+    let parts = sp_next(d, um_page(cols, fn(c, r) { if (r == 0 && c < 2) || (r == 59 && c >= cols - 2) { (0.0, 2.0) } else { (0.0, 0.0) } }), 2.0)
+    debug_assert(d.shift() is None, "\{cols} across: no shift")
+    debug_assert(!sp_whole(parts) && sp_share(parts) < 0.1, "\{cols} across: \{sp_share(parts)} drawn again")
+    debug_assert(movers_now.at.length() == 4, "\{cols} across: \{movers_now.at.length()} asked")
+  }
+}
+
+test "units moved: rows each moved by its own way are drawn again where they were and where they are, by no shift" {
+  let d = Damage::new()
+  let a = um_page(4, fn(_, _) { (0.0, 0.0) })
+  let b = um_page(4, fn(_, r) { if r % 3 == 0 { ((r % 7).to_double() + 1.0, 0.0) } else { (0.0, 0.0) } })
+  let _ = sp_next(d, a, 2.0)
+  let parts = sp_next(d, b, 2.0)
+  debug_assert(d.shift() is None, "no shift")
+  debug_assert(sp_kept_differs(a, b, parts, None, 2.0, Map::new()) == 0, "drawn to the pixel")
+}
+
+test "units moved: a page moved whole is one shift at any scale, wherever its places lie on the pixels" {
+  for scale in [1.0, 1.25, 2.0, 2.625, 3.0] {
+    // (its rows 10 apart: at thirds and eighths of a pixel, on its middle and on its edge)
+    for at in [0.0, 1.0 / 6.0, 0.125, 0.5, 1.0 / 3.0] {
+      let px = 7
+      let d = Damage::new()
+      let _ = sp_next(d, um_page(4, fn(_, _) { (0.0, at) }), scale)
+      let parts = sp_next(d, um_page(4, fn(_, _) { (0.0, at - px.to_double() / scale) }), scale)
+      guard d.shift() is Some(sh) else { panic("no shift at \{scale}x from \{at}: \{d.whole_reason()}") }
+      debug_assert(sh.dx_px == 0 && sh.dy_px == -px, "at \{scale}x from \{at}: \{sh.dx_px}, \{sh.dy_px}")
+      debug_assert(sp_share(parts) < 0.2, "at \{scale}x from \{at}: \{sp_share(parts)} drawn again")
+    }
+  }
+}
+
+test "units moved: two places as many whole pixels apart are as many in whole pixels" {
+  for scale in [1.0, 1.25, 1.5, 2.0, 2.625, 3.0, 3.5] {
+    for q in 0..<48 {
+      for n in [-211, -8, -1, 1, 3, 64, 1777] {
+        let was = 100.0 + q.to_double() / 48.0
+        let now = was + n.to_double() / scale
+        let apart = whole_px(now.to_float().to_double() * scale) - whole_px(was.to_float().to_double() * scale)
+        debug_assert(apart == n, "\{was} to \{now} at \{scale}x: \{apart}")
+      }
+    }
+  }
+}
+
+test "units moved: where the card they all stand on has grown, no move of them is looked for" {
+  let up = fn(_ : Int, _ : Int) { (0.0, -8.0) }
+  for grown in [false, true] {
+    let d = Damage::new()
+    let _ = sp_next(d, um_page(4, fn(_, _) { (0.0, 0.0) }, card=600.0), 2.0)
+    move_tally.begin()
+    let parts = sp_next(d, um_page(4, up, card=if grown { 601.0 } else { 600.0 }), 2.0)
+    debug_assert((d.shift() is None) == grown && sp_whole(parts) == grown, "grown \{grown}: drawn whole \{sp_whole(parts)}")
+    debug_assert((move_tally.all == 0) == grown, "grown \{grown}: \{move_tally.all} asked how far")
+  }
+}

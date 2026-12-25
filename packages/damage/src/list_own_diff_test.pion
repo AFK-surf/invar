@@ -208,7 +208,7 @@ test "list own diff: one of its own moved, or changed past what its hash reads a
   od_check(lr_clear(parts, 90.0, 190.0, 140.0, 230.0) && lr_clear(parts, 0.0, 0.0, 400.0, 30.0), "the rest left")
 }
 
-test "list own diff: two of its own swapped draw both again" {
+test "list own diff: two of its own swapped draw again where they lie over each other" {
   let d = Damage::new()
   od_rows(d, 2)
   let a = od_own(od_box(20.0, 300.0, 60.0, 60.0, 0.2))
@@ -218,7 +218,7 @@ test "list own diff: two of its own swapped draw both again" {
   let n = od_list(d, 100, [od_row(10, 0.0), od_row(11, 70.0), b, a])
   let parts = od_next(d, od_frame(100, n))
   od_check(!lr_whole(parts), "not the whole")
-  od_check(lr_holds(parts, 20.0, 300.0, 80.0, 360.0) && lr_holds(parts, 50.0, 330.0, 110.0, 390.0), "both drawn again")
+  od_check(lr_holds(parts, 50.0, 330.0, 80.0, 360.0), "what both cover drawn again")
   od_check(lr_clear(parts, 0.0, 0.0, 400.0, 140.0), "the rows left")
 }
 
@@ -409,8 +409,7 @@ fn od_drawn(items : Array[OdItem], rows : Map[Int, FixedArray[Float]]) -> Array[
       if m.empty() {
         continue
       }
-      let h = (inst_hash(a, k) ^ dx.to_float().reinterpret_as_int().to_int64()) * fnv_prime_val
-      out.push((m, (h ^ dy.to_float().reinterpret_as_int().to_int64()) * fnv_prime_val))
+      out.push((m, hash_with(inst_hash(a, k), two_ints(dx.to_float().reinterpret_as_int(), dy.to_float().reinterpret_as_int()))))
     }
   }
   out
@@ -433,7 +432,7 @@ fn od_first(edge : Double, count : Int) -> Int {
 
 /// Accumulate each half-open rectangle over just its samples, in draw order.
 fn od_grid(drawn : Array[(Rect, Int64)]) -> FixedArray[Int64] {
-  let grid = FixedArray::make(200 * 300, fnv_offset_val)
+  let grid = FixedArray::make(200 * 300, 0L)
   for e in drawn {
     let (r, id) = e
     if !(r.x0 < r.x1 && r.y0 < r.y1) {
@@ -444,7 +443,7 @@ fn od_grid(drawn : Array[(Rect, Int64)]) -> FixedArray[Int64] {
     for row in od_first(r.y0, 300)..<od_first(r.y1, 300) {
       let base = row * 200
       for i in (base + left)..<(base + right) {
-        grid[i] = (grid[i] ^ id) * fnv_prime_val
+        grid[i] = hash_with(grid[i], id)
       }
     }
   }

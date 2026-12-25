@@ -321,7 +321,7 @@ fn idle_prewarm_damage_grouped() -> damage::Damage {
   let _ = d_exp.next(f_plain, 1 + gn2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
   let _ = d_exp.next(f_grp, 2, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
 
-  // Part C: shifted span with a differing leading card (span_gram_votes, span_gram_key).
+  // Part C: shifted span with a differing leading card (damage: moved_most).
   let d_gram = damage::Damage::new()
   let (g_a, n_a) = idle_prewarm_span_frame(0.0)
   let (g_b, n_b) = idle_prewarm_span_frame(-16.0)

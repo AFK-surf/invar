@@ -76,22 +76,17 @@ test "leaf list: rows moved apart are not said as a shift" {
   debug_assert(d.shift() is None, "no shift")
 }
 
-test "leaf list: a header drawing a part of a group, or it faded, makes nothing the size of the group" {
+test "leaf list: a header drawing a part of a group, or it faded, says no shift" {
   for what in ["part", "faded", "whole"] {
     let d = Damage::new()
     let n = ll_set(d, 101, 0, 20, 0.0)
     let _ = ll_set(d, 102, 0, 20, -20.0)
-    // (each header moved, so that what it draws is not as the group holds it)
     let frame = fn(id : Int) -> FixedArray[Float] {
       lo_frame(id, if what == "part" { 10 } else { n }, y=-4.0, fade=if what == "faded" { 0.5 } else { 0.0 })
     }
-    list_scratch.own_a = FixedArray::make(0, 0.0f)
-    list_scratch.own_b = FixedArray::make(0, 0.0f)
     let _ = lo_next(d, frame(101), 2.0)
     let _ = lo_next(d, frame(102), 2.0)
-    let made = list_scratch.own_a.length() + list_scratch.own_b.length()
-    debug_assert((made > 0) == (what == "whole"), "\{what}: \{made} numbers made")
-    debug_assert(what == "whole" || d.shift() is None, "\{what}: no shift")
+    debug_assert((d.shift() is Some(_)) == (what == "whole"), "\{what}: shifted \{d.shift() is Some(_)}")
   }
 }
 
@@ -178,7 +173,7 @@ test "leaf list: rows come, gone, put in, taken out, changed or sized as it scro
   }
 }
 
-/// Repeated-glyph leaf list group (every shape repeats >= 2 times) so `span_pairs` falls back to `span_gram_votes`.
+/// Repeated-glyph leaf list group (every shape repeats >= 2 times), so that three glyphs in a row say how far it moved.
 fn ll_kgram_group(lines : Int, off : Double) -> FixedArray[Float] {
   let f = SpFrame::new()
   let far = (-10000.0, -10000.0, 10000.0, 10000.0)
@@ -195,7 +190,7 @@ fn ll_kgram_group(lines : Int, off : Double) -> FixedArray[Float] {
   f.done()
 }
 
-/// Leaf list frame with non-zero header offset and clip so `own_raw_ready` returns `false`.
+/// Leaf list frame whose header moves and cuts its group, so that no instance is drawn as the group holds it.
 fn ll_moved_frame(id : Int, n : Int, hx : Double, hy : Double, clip : (Double, Double, Double, Double)) -> FixedArray[Float] {
   let f = SpFrame::new()
   let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
@@ -229,12 +224,8 @@ test "leaf list: moved clipping header with repeated-glyph 3-gram path matches p
     let d = Damage::new()
     d.group_set(801, ga, na, moves=FixedArray::make(na, 15), frozen=true)
     d.group_set(802, gb, nb, moves=FixedArray::make(nb, 15), frozen=true)
-    debug_assert(!own_raw_ready(ga, na, fa, inst_size, true), "header moves and clips so own_raw_ready is false")
     let _ = sp_next(d, fa, scale)
-    list_scratch.own_a = FixedArray::make(0, 0.0f)
-    list_scratch.own_b = FixedArray::make(0, 0.0f)
     let parts = sp_next(d, fb, scale)
-    debug_assert(list_scratch.own_a.length() >= na * inst_size && list_scratch.own_b.length() >= nb * inst_size, "own_a/own_b materialized at \{scale}x")
     let differ = sp_kept_differs(fa, fb, parts, d.shift(), scale, groups)
     debug_assert(differ == 0, "kgram leaf list: \{differ} pixels differ at \{scale}x")
     guard d.shift() is Some(sh) else { panic("kgram leaf list: no shift at \{scale}x: \{d.whole_reason()}") }
@@ -243,7 +234,7 @@ test "leaf list: moved clipping header with repeated-glyph 3-gram path matches p
   }
 }
 
-test "leaf list: n > 4096 keeps own_a/own_b across reset_keep_own and shrinks after list_diff_try" {
+test "leaf list: of four thousand rows scrolled only those that show are asked how far they moved" {
   let n = 4100
   let make_big = fn(off : Double, extra_shift : Double) -> FixedArray[Float] {
     let g = FixedArray::make(n * inst_size, 0.0f)
@@ -270,25 +261,13 @@ test "leaf list: n > 4096 keeps own_a/own_b across reset_keep_own and shrinks af
   let win = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
   let fa = lo_frame(901, n, y=2.0)
   let fb = lo_frame(902, n, y=2.0)
-  // Verify reset_keep_own preserves > 4096 * inst_size buffers while clearing other scratch fields.
-  let _ = list_own_drawn(ga, Some(FixedArray::make(n, 15)), n, fa, inst_size, true, true)
-  let _ = list_own_drawn(gb, Some(FixedArray::make(n, 15)), n, fb, inst_size, true, false)
-  list_scratch.pair_old.push(1)
-  list_scratch.votes.push(2)
-  list_scratch.run_old.push(3)
-  list_scratch.by_id.set(7, 9)
-  list_scratch.reset_keep_own()
-  debug_assert(list_scratch.own_a.length() == n * inst_size, "own_a retained by reset_keep_own")
-  debug_assert(list_scratch.own_b.length() == n * inst_size, "own_b retained by reset_keep_own")
-  debug_assert(list_scratch.pair_old.is_empty() && list_scratch.votes.is_empty() && list_scratch.run_old.is_empty() && list_scratch.by_id.length() == 0, "other scratch cleared by reset_keep_own")
-  // Verify full list_diff_try succeeds and shrinks own_a/own_b on return.
   let parts : Array[Rect] = []
   let orders : Array[Int] = []
   let ok = d.list_diff_try(fa, 1 + n, 1 + n, fb, 1 + n, 1 + n, 1, 2.0, win, parts, orders, [], 1, true)
-  debug_assert(ok, "n > 4096 list_diff_try shifted")
-  guard d.shift() is Some(sh) else { panic("n > 4096 missing shift") }
-  debug_assert(sh.dx_px == 0 && sh.dy_px == -32, "n > 4096 shift delta")
-  debug_assert(list_scratch.own_a.length() == 0 && list_scratch.own_b.length() == 0, "own_a/own_b shrunk after list_diff_try")
+  guard ok && d.shift() is Some(sh) else { panic("no shift") }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -32, "how far: \{sh.dx_px}, \{sh.dy_px}")
+  // (75 rows of 8 in the clip's 600, and those its reach is grown by)
+  debug_assert(movers_was.at.length() < 80 && movers_now.at.length() < 80, "\{movers_was.at.length()} and \{movers_now.at.length()} asked")
 }
 
 /// Reference loop implementation of `raw_inst_out` for bit-exact regression checks.
@@ -449,7 +428,7 @@ test "raw_inst_out: unrolled mask dispatch is bit-exact across all mask groups, 
   }
 }
 
-test "span_pairs and own_ht: collisions, duplicate -1 sentinel, stamp wrap, need_run=false, and non-power-of-two scales" {
+test "the move of most: colliding hashes, the table's stamp wrapped, units drawn twice, at scales that are no power of two" {
   // 1. Direct open-addressed table collision + duplicate -1 + stamp wrap checks.
   list_scratch.reset()
   let (keys, vals, gen, stamp, mask) = own_ht_begin(4)
@@ -496,31 +475,14 @@ test "span_pairs and own_ht: collisions, duplicate -1 sentinel, stamp wrap, need
   }
   let a = dup_frame(0.0, 0.0, true)
   let b = dup_frame(40.0, -16.0, false)
-  let d = Damage::new()
   for scale in [2.625, 2.75, 3.25] {
-    let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
-    list_scratch.reset()
-    let w_no_run = d.span_pairs(a, b, 1, a.length() / inst_size, b.length() / inst_size, scale, exact, true, need_run=false)
-    debug_assert(list_scratch.run_old.is_empty() && list_scratch.run_new.is_empty(), "need_run=false skips run build")
-    list_scratch.reset()
-    let w_run = d.span_pairs(a, b, 1, a.length() / inst_size, b.length() / inst_size, scale, exact, true, need_run=true)
-    debug_assert(w_no_run == w_run, "need_run=false matches need_run=true at \{scale}x")
-    debug_assert(w_no_run == Some((0, (-16.0 * scale).round().to_int())), "duplicate key -1 skipped at \{scale}x")
-    debug_assert(!list_scratch.run_old.is_empty(), "need_run=true builds run at \{scale}x")
+    debug_assert(kg_pairs(a, b, scale) == Some((0, (-16.0 * scale).round().to_int())), "one drawn twice says nothing at \{scale}x")
   }
-  // 3. Repeated-glyph 3-gram path matches between need_run=false and need_run=true at non-power-of-two scales.
+  // 3. Glyphs each drawn in many places, told by three in a row.
   for scale in [2.625, 2.75, 3.25] {
-    let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
-    let ka = kg_frame(0.0)
-    let kb = kg_frame(-24.0)
-    list_scratch.reset()
-    let w_no_run = d.span_pairs(ka, kb, 1, ka.length() / inst_size, kb.length() / inst_size, scale, exact, true, need_run=false)
-    debug_assert(list_scratch.run_old.is_empty() && list_scratch.run_new.is_empty(), "kgram need_run=false skips run build")
-    list_scratch.reset()
-    let w_run = d.span_pairs(ka, kb, 1, ka.length() / inst_size, kb.length() / inst_size, scale, exact, true, need_run=true)
-    debug_assert(w_no_run == w_run && w_no_run == Some((0, (-24.0 * scale).round().to_int())), "kgram need_run parity at \{scale}x")
+    debug_assert(kg_pairs(kg_frame(0.0), kg_frame(-24.0), scale) == Some((0, (-24.0 * scale).round().to_int())), "three in a row at \{scale}x")
   }
-  // 4. Duplicate 3-grams at conflicting offsets are dropped (-1), returning None.
+  // 4. Three in a row drawn twice say nothing.
   let two_blocks = fn(off0 : Double, off1 : Double, both_same_off : Bool) -> FixedArray[Float] {
     let f = SpFrame::new()
     let cut = (0.0, 0.0, sp_w, sp_h)
@@ -536,11 +498,10 @@ test "span_pairs and own_ht: collisions, duplicate -1 sentinel, stamp wrap, need
   }
   let g0 = two_blocks(0.0, 0.0, true)
   let g1 = two_blocks(24.0, -24.0, false)
-  list_scratch.reset()
-  debug_assert(d.span_pairs(g0, g1, 1, g0.length() / inst_size, g1.length() / inst_size, 2.75, false, true, need_run=false) is None, "duplicate 3-grams dropped")
+  debug_assert(kg_pairs(g0, g1, 2.75) is None, "three in a row drawn twice")
 }
 
-test "leaf list: identical-position triple AAA shifts via list_own_pair dups while need_run=true returns None" {
+test "leaf list: three alike in one place are matched in their order" {
   let full = (0.0, 0.0, sp_w, sp_h)
   let make_aaa = fn(y : Double) -> FixedArray[Float] {
     let f = SpFrame::new()
@@ -552,10 +513,7 @@ test "leaf list: identical-position triple AAA shifts via list_own_pair dups whi
   let ga = make_aaa(100.0)
   let gb = make_aaa(84.0)
   let d = Damage::new()
-  list_scratch.reset()
-  debug_assert(d.span_pairs(ga, gb, 0, 3, 3, 1.0, true, true, need_run=true) is None, "need_run=true drops AAA via unique placed key")
-  list_scratch.reset()
-  debug_assert(d.span_pairs(ga, gb, 0, 3, 3, 1.0, true, true, need_run=false) == Some((0, -16)), "need_run=false returns (0, -16) for AAA")
+  debug_assert(kg_pairs(ga, gb, 1.0, from=0) == Some((0, -16)), "the move said")
   let fa = ll_moved_frame(911, 3, 0.0, 0.0, full)
   let fb = ll_moved_frame(912, 3, 0.0, 0.0, full)
   let groups : Map[Int, FixedArray[Float]] = Map::new()
@@ -565,9 +523,9 @@ test "leaf list: identical-position triple AAA shifts via list_own_pair dups whi
   d.group_set(912, gb, 3, moves=FixedArray::make(3, 15), frozen=true)
   let _ = sp_next(d, fa, 1.0)
   let parts = sp_next(d, fb, 1.0)
-  guard d.shift() is Some(sh) else { panic("AAA leaf list: no shift: \{d.whole_reason()}") }
-  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "AAA leaf list shift: got \{sh.dx_px},\{sh.dy_px}")
+  guard d.shift() is Some(sh) else { panic("three alike: no shift: \{d.whole_reason()}") }
+  debug_assert(sh.dx_px == 0 && sh.dy_px == -16, "three alike shift: got \{sh.dx_px},\{sh.dy_px}")
   let differ = sp_kept_differs(fa, fb, parts, d.shift(), 1.0, groups)
-  debug_assert(differ == 0, "AAA leaf list: \{differ} pixels differ")
-  debug_assert(!sp_whole(parts), "AAA leaf list repaints partially")
+  debug_assert(differ == 0, "three alike: \{differ} pixels differ")
+  debug_assert(!sp_whole(parts), "three alike repaints partially")
 }

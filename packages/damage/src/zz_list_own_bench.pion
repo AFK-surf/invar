@@ -1,7 +1,7 @@
 // List scroll benchmark (`pionc bench packages/damage`): one `bench_loop` iteration is one frame of a list of 40 rows
 // at 3x scrolled a row and back (Damage::list_diff_rows), each row's header followed by six instances the list holds
 // of its own (an icon at each end, four glyphs between: 240 of them), each paired across the shift and carried by it
-// (Damage::list_own_pair).
+// (Damage::own_carried).
 
 let zl_w : Double = 400.0
 let zl_h : Double = 600.0

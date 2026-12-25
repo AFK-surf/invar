@@ -1,5 +1,5 @@
 // A page of text drawn glyph by glyph, scrolled as lines come and go: every glyph is one of a few shapes, each drawn
-// in many places, so no glyph alone says how far the page moved (Damage::span_pairs). Three in a row, each placed from
+// in many places, so no glyph alone says how far the page moved (moved_most). Three in a row, each placed from
 // the one before, seldom repeat: they say it, and the shift so said draws, to the pixel, what the frame drawn whole
 // draws.
 
@@ -57,12 +57,19 @@ fn kg_check(a : FixedArray[Float], b : FixedArray[Float], scale : Double, dx : D
   debug_assert(sp_share(parts) < share, "\{label}: drawn again at \{scale}x: \{sp_share(parts)}")
 }
 
-/// The pair said of frames `a` and `b` (by place, as lines come and go) at `scale`.
-fn kg_pairs(a : FixedArray[Float], b : FixedArray[Float], scale : Double) -> Option[(Int, Int)] {
+/// How far most units of frames `a` and `b` from `from` on moved (by place, as lines come and go) at `scale`.
+fn kg_pairs(a : FixedArray[Float], b : FixedArray[Float], scale : Double, from~ : Int = 1) -> Option[(Int, Int)] {
   let d = Damage::new()
-  list_scratch.reset()
   let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
-  let win = d.span_pairs(a, b, 1, a.length() / inst_size, b.length() / inst_size, scale, exact, true)
+  list_scratch.reset()
+  d.span_movers(movers_was, a, sp_units(a, from), scale, exact)
+  d.span_movers(movers_now, b, sp_units(b, from), scale, exact)
+  let win = d.moved_as_one(a, b, scale, exact, false)
+  for p in 0..<list_scratch.run_old.length() {
+    let i = list_scratch.run_old[p]
+    let j = list_scratch.run_new[p]
+    debug_assert(look_hash(a, i) == look_hash(b, j) && (p == 0 || (list_scratch.run_old[p - 1] < i && list_scratch.run_new[p - 1] < j)), "each with its like, in order")
+  }
   list_scratch.reset()
   win
 }
@@ -76,7 +83,7 @@ test "span shift kgram: text whose every glyph is drawn in many places, scrolled
   for i in 1..<n {
     let mut again = 0
     for j in 1..<n {
-      if span_base_hash(a, j) == span_base_hash(a, i) {
+      if look_hash(a, j) == look_hash(a, i) {
         again += 1
       }
     }

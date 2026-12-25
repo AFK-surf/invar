@@ -273,19 +273,18 @@ test "perf93: shown_put copying runs of shown units matches copying them one by 
   }
 }
 
-test "perf93: hashes_into gives inst_hash of each, cached across frames and grown on demand" {
+test "perf93: hashes_into gives inst_hash of each" {
   let a = d93_page(50, 0)
   let count = a.length() / 64
-  let d = Damage::new()
   let out : Array[Int64] = []
   for from in [0, 3, 50] {
-    d.hashes_into(false, a, from, count - from, out)
+    hashes_into(a, from, count - from, out)
     d93_check(out.length() == count - from, "length")
     for i in 0..<out.length() {
       d93_check(out[i] == inst_hash(a, from + i), "hash " + (from + i).to_string())
     }
   }
-  d.hashes_into(true, a, 0, 0, out)
+  hashes_into(a, 0, 0, out)
   d93_check(out.length() == 0, "none asked: none")
 }
 

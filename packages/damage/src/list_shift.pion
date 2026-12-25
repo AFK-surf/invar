@@ -299,459 +299,6 @@ fn Damage::group_glass_at(self : Damage, head : GroupAt, k : Int, out : Array[Gl
   self.group_glass_walk(head, k, out, old, 0)
 }
 
-/// As far as any pixel of own instance `i` of `a` (a list's own, GroupInfo::own_inst; `m` its bits) reaches where `at`
-/// draws it, put in `into`: as own_reach has it of all of them (group_info's own, local_rot and fixed_rot, of one).
-fn own_inst_reach(a : FixedArray[Float], i : Int, m : Int, at : GroupAt, into : Rect) -> Unit {
-  let o = i * inst_size
-  let kind = a[o + 5].to_int()
-  if kind == 12 || kind == 13 {
-    return
-  }
-  let turned = a[o + 32] != f0
-  if kind == 0 || kind == 1 {
-    let grow = reach_grow(a, o, kind)
-    let ax = a[o].to_double()
-    let ay = a[o + 1].to_double()
-    let ux0 = ax - grow
-    let uy0 = ay - grow
-    let ux1 = ax + a[o + 2].to_double() + grow
-    let uy1 = ay + a[o + 3].to_double() + grow
-    let r = Rect::{ x0: ux0, y0: uy0, x1: ux1, y1: uy1 }
-    if turned {
-      let px = a[o + 33].to_double()
-      let py = a[o + 34].to_double()
-      let dx = dmax((ux0 - px).abs(), (ux1 - px).abs())
-      let dy = dmax((uy0 - py).abs(), (uy1 - py).abs())
-      let rr = (dx * dx + dy * dy).sqrt()
-      r.x0 = px - rr
-      r.y0 = py - rr
-      r.x1 = px + rr
-      r.y1 = py + rr
-      if (m & 256) == 0 && ux1 > ux0 && uy1 > uy0 {
-        at.add_fixed_rot(FixedPivotRot::{ x0: ux0, y0: uy0, x1: ux1, y1: uy1, px, py, screen_clip: a[o + 35] > f_half }, into)
-      }
-    }
-    if r.x1 > r.x0 && r.y1 > r.y0 {
-      at.add(r, into)
-      if turned && (m & 256) != 0 && a[o + 35] <= f_half {
-        at.add(r, into, cut=false)
-      }
-    }
-    return
-  }
-  let r = Rect::none()
-  reach(a, i, r, cut=false)
-  at.add(r, into)
-  if kind != 17 && turned {
-    if (m & 256) != 0 {
-      if a[o + 35] <= f_half {
-        at.add(r, into, cut=false)
-      }
-    } else {
-      match fixed_pivot_rot_of(a, i, o, kind) {
-        Some(fr) => at.add_fixed_rot(fr, into)
-        None => ()
-      }
-    }
-  }
-}
-
-/// How many instances group `g` holds of its own (not its headers).
-fn own_count(g : GroupInfo) -> Int {
-  g.n - g.heads.length()
-}
-
-/// The bits of instance `i` by `moves` (none known, or past them: 0).
-fn own_bits(moves : Option[FixedArray[Int]], i : Int) -> Int {
-  match moves {
-    Some(b) => if i < b.length() { b[i] } else { 0 }
-    None => 0
-  }
-}
-
-/// How many rows kept come before instance `i` of `seg` (how many headers before each), by `before` (kept_before);
-/// none told (a row's own, no headers among them): 0.
-fn own_bucket(seg : FixedArray[Int], before : FixedArray[Int], i : Int) -> Int {
-  if seg.length() == 0 { 0 } else { before[seg[i]] }
-}
-
-/// How many of `kept` are so before each place (one place more than it has).
-fn kept_before(kept : FixedArray[Bool]) -> FixedArray[Int] {
-  let out = FixedArray::make(kept.length() + 1, 0)
-  for i in 0..<kept.length() {
-    out[i + 1] = out[i] + (if kept[i] { 1 } else { 0 })
-  }
-  out
-}
-
-/// What own instance `i` of `a` is (inst_hash), with its bits `m` and how many rows kept come before it, `bucket`.
-fn own_hash(a : FixedArray[Float], i : Int, m : Int, bucket : Int) -> Int64 {
-  let h = (inst_hash(a, i) ^ bucket.to_int64()) * fnv_prime_val
-  (h ^ m.to_int64()) * fnv_prime_val
-}
-
-/// Whether two of a list's own instances (`ia` of `a`, `ib` of `b`, their bits `ma` and `mb`, after as many rows kept
-/// as `ba` and `bb`), drawn by `at` in both frames, draw the same pixels: the same numbers but for cuts that take nothing
-/// of them (idle_cuts), bits and place among the rows kept, and nothing drawn from a picture that changes as its
-/// numbers stay.
-fn Damage::own_same(
-  self : Damage,
-  a : FixedArray[Float],
-  ia : Int,
-  ma : Int,
-  ba : Int,
-  b : FixedArray[Float],
-  ib : Int,
-  mb : Int,
-  bb : Int,
-  at : GroupAt,
-) -> Bool {
-  if ba != bb || ma != mb {
-    return false
-  }
-  let tf = b[ib * inst_size + 20]
-  if tf >= f_stream_tex_base &&
-  (tf < f_view_tex_base || (self.dirty_tids.length() > 0 && is_dirty_tex(self.dirty_tids, tf.to_double()))) {
-    return false
-  }
-  let diff = same_pair_diff(a, ia, b, ib)
-  diff < 0 || idle_cuts(a, ia, b, ib, diff, m=ma, dx=at.dx, dy=at.dy)
-}
-
-/// Whether list headers `a` and `b` draw their group's own alike: the same place, to the bit, and clip.
-fn own_still(a : GroupAt, b : GroupAt) -> Bool {
-  a.dx.to_float().reinterpret_as_int() == b.dx.to_float().reinterpret_as_int() &&
-  a.dy.to_float().reinterpret_as_int() == b.dy.to_float().reinterpret_as_int() &&
-  a.dx == b.dx &&
-  a.dy == b.dy &&
-  a.cut == b.cut &&
-  (!a.cut || (a.clip_x0 == b.clip_x0 && a.clip_y0 == b.clip_y0 && a.clip_x1 == b.clip_x1 && a.clip_y1 == b.clip_y1))
-}
-
-/// The kept frame's list `g_old` (as `h_old` draws it, its rows `rows_old`, those kept `kept_old`: kept, or said
-/// instance by instance, Damage::leaf_row_diff_try) and this frame's `g_new` (`h_new`, `rows_new`, `kept_new`), the
-/// rows kept drawn where they were: what of the list's own is drawn again,
-/// added to `more` (each at `order`). Where the list is drawn as it was (the same place and clip, all of it), nothing of
-/// its own is drawn from a picture that changes as its numbers stay and each frame's own are known
-/// (GroupInfo::own_inst), they are compared one by one, in order: those that differ, come, go or are drawn among other
-/// rows kept are drawn again where they were and where they are, the rest left. Else all of its own, of either frame,
-/// drawn again (own_reach).
-fn Damage::own_diff(
-  self : Damage,
-  g_old : GroupInfo,
-  h_old : GroupAt,
-  rows_old : Array[GroupAt],
-  kept_old : FixedArray[Bool],
-  g_new : GroupInfo,
-  h_new : GroupAt,
-  rows_new : Array[GroupAt],
-  kept_new : FixedArray[Bool],
-  window : Rect,
-  more : Array[Rect],
-  more_at : Array[Int],
-  order : Int,
-) -> Unit {
-  let n_a = own_count(g_old)
-  let n_b = own_count(g_new)
-  let (da0, da1) = g_old.drawn(h_old)
-  let (db0, db1) = g_new.drawn(h_new)
-  if (n_a > 0 && g_old.own_inst is None) ||
-  (n_b > 0 && g_new.own_inst is None) ||
-  !own_still(h_old, h_new) ||
-  da0 != 0 ||
-  da1 != g_old.n ||
-  db0 != 0 ||
-  db1 != g_new.n ||
-  g_old.fixed.live ||
-  g_new.fixed.live ||
-  rows_old.length() != g_old.heads.length() ||
-  rows_new.length() != g_new.heads.length() {
-    let r = Rect::none()
-    if has_own(g_old) {
-      own_reach(g_old, h_old, r)
-      r.cut_to(window)
-      if !r.empty() {
-        more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
-        more_at.push(order)
-      }
-    }
-    if has_own(g_new) {
-      r.clear()
-      own_reach(g_new, h_new, r)
-      r.cut_to(window)
-      if !r.empty() {
-        more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
-        more_at.push(order)
-      }
-    }
-    return
-  }
-  let a = match g_old.own_inst {
-    Some(x) => x
-    None => FixedArray::make(0, f0)
-  }
-  let b = match g_new.own_inst {
-    Some(x) => x
-    None => FixedArray::make(0, f0)
-  }
-  let seg_a = match g_old.own_seg {
-    Some(x) => x
-    None => FixedArray::make(0, 0)
-  }
-  let seg_b = match g_new.own_seg {
-    Some(x) => x
-    None => FixedArray::make(0, 0)
-  }
-  let before_a = kept_before(kept_old)
-  let before_b = kept_before(kept_new)
-  let _ = self.own_compare(a, g_old.own_moves, n_a, seg_a, before_a, b, g_new.own_moves, n_b, seg_b, before_b, h_old)
-  self.own_redraw(a, g_old.own_moves, n_a, seg_a, before_a, h_old, b, g_new.own_moves, n_b, seg_b, before_b, h_new, window, more, more_at, order)
-}
-
-// The two reaches are live together. Only copies escape to the damage list.
-let own_was : Rect = Rect::none()
-let own_now : Rect = Rect::none()
-
-/// `r` cut to `window` added to `more`, at `order`: joined to the last put there where the two make one part.
-fn put_own(
-  window : Rect,
-  more : Array[Rect],
-  more_at : Array[Int],
-  order : Int,
-  r : Rect,
-) -> Unit {
-  r.cut_to(window)
-  if r.empty() {
-    return
-  }
-  let n = more.length()
-  if n > 0 && more_at[n - 1] == order && more[n - 1].near(r) && compact_pair(more[n - 1], r) {
-    more[n - 1].add(r.x0, r.y0, r.x1, r.y1)
-  } else {
-    more.push(Rect::{ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 })
-    more_at.push(order)
-  }
-}
-
-fn redraw_own(
-  a : FixedArray[Float],
-  moves_a : Option[FixedArray[Int]],
-  at_a : GroupAt,
-  b : FixedArray[Float],
-  moves_b : Option[FixedArray[Int]],
-  at_b : GroupAt,
-  window : Rect,
-  more : Array[Rect],
-  more_at : Array[Int],
-  order : Int,
-  ia : Int, ib : Int,
-) -> Unit {
-  let was = own_was
-  let now = own_now
-  was.clear()
-  now.clear()
-  if ia >= 0 {
-    own_inst_reach(a, ia, own_bits(moves_a, ia), at_a, was)
-    was.cut_to(window)
-  }
-  if ib >= 0 {
-    own_inst_reach(b, ib, own_bits(moves_b, ib), at_b, now)
-    now.cut_to(window)
-  }
-  if !was.empty() && !now.empty() && was.near(now) {
-    was.add(now.x0, now.y0, now.x1, now.y1)
-    put_own(window, more, more_at, order, was)
-  } else {
-    put_own(window, more, more_at, order, was)
-    put_own(window, more, more_at, order, now)
-  }
-}
-
-fn Damage::same_own_pair(
-  self : Damage,
-  a : FixedArray[Float],
-  moves_a : Option[FixedArray[Int]],
-  seg_a : FixedArray[Int],
-  before_a : FixedArray[Int],
-  b : FixedArray[Float],
-  moves_b : Option[FixedArray[Int]],
-  seg_b : FixedArray[Int],
-  before_b : FixedArray[Int],
-  ia : Int, ib : Int,
-  at : GroupAt,
-) -> Bool {
-  self.own_same(
-    a,
-    ia,
-    own_bits(moves_a, ia),
-    own_bucket(seg_a, before_a, ia),
-    b,
-    ib,
-    own_bits(moves_b, ib),
-    own_bucket(seg_b, before_b, ib),
-    at,
-  )
-}
-
-/// Two runs of own instances compared where they are (Damage::own_ends): which differ, of as many in both; else how many
-/// are the same at the first and at the last.
-struct OwnEnds {
-  differ : Array[Int]
-  mut head : Int
-  mut tail : Int
-}
-
-// kept across runs: rooms of the comparing, filled anew by Damage::own_ends and read before it is asked again
-let own_ends : OwnEnds = OwnEnds::{ differ: [], head: 0, tail: 0 }
-
-/// Instances `a` (`n_a` of them, their bits `moves_a`) and `b` (`n_b`, `moves_b`), drawn by `at` in both frames, each
-/// after as many rows kept as `seg_*` and `before_*` say (own_bucket), compared where they are into `own_ends`: how many
-/// differ, or lie between the same first and last.
-fn Damage::own_compare(
-  self : Damage,
-  a : FixedArray[Float],
-  moves_a : Option[FixedArray[Int]],
-  n_a : Int,
-  seg_a : FixedArray[Int],
-  before_a : FixedArray[Int],
-  b : FixedArray[Float],
-  moves_b : Option[FixedArray[Int]],
-  n_b : Int,
-  seg_b : FixedArray[Int],
-  before_b : FixedArray[Int],
-  at : GroupAt,
-) -> Int {
-  let ends = own_ends
-  ends.differ.clear()
-  ends.head = 0
-  ends.tail = 0
-  if n_a == n_b {
-    for i in 0..<n_a {
-      if !self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, i, i, at) {
-        ends.differ.push(i)
-      }
-    }
-    return ends.differ.length()
-  }
-  let least = if n_a < n_b { n_a } else { n_b }
-  let mut head = 0
-  while head < least && self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, head, head, at) {
-    head += 1
-  }
-  let mut tail = 0
-  while tail < least - head && self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, n_a - 1 - tail, n_b - 1 - tail, at) {
-    tail += 1
-  }
-  ends.head = head
-  ends.tail = tail
-  n_a + n_b - least - head - tail
-}
-
-/// Those same instances, compared (Damage::own_compare), drawn by `at_a` and `at_b`: those that differ, come, go or are
-/// drawn among other rows kept drawn again where they were and where they are, added to `more` (each at `order`), those
-/// between the same first and last matched by what they are, as Damage::changed matches units; the rest left. Of a
-/// list's own (Damage::own_diff), of a row drawn now by another group than it was (Damage::leaf_row_diff_try) and of a
-/// list kept as one group (Damage::leaf_list_diff_try).
-fn Damage::own_redraw(
-  self : Damage,
-  a : FixedArray[Float],
-  moves_a : Option[FixedArray[Int]],
-  n_a : Int,
-  seg_a : FixedArray[Int],
-  before_a : FixedArray[Int],
-  at_a : GroupAt,
-  b : FixedArray[Float],
-  moves_b : Option[FixedArray[Int]],
-  n_b : Int,
-  seg_b : FixedArray[Int],
-  before_b : FixedArray[Int],
-  at_b : GroupAt,
-  window : Rect,
-  more : Array[Rect],
-  more_at : Array[Int],
-  order : Int,
-) -> Unit {
-  if n_a == n_b {
-    for i in own_ends.differ {
-      redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order, i, i)
-    }
-    return
-  }
-  let head = own_ends.head
-  let tail = own_ends.tail
-  let ha = self.scratch_ha
-  ha.clear()
-  for i in head..<(n_a - tail) {
-    ha.push(own_hash(a, i, own_bits(moves_a, i), own_bucket(seg_a, before_a, i)))
-  }
-  let hb = self.scratch_hb
-  hb.clear()
-  for j in head..<(n_b - tail) {
-    hb.push(own_hash(b, j, own_bits(moves_b, j), own_bucket(seg_b, before_b, j)))
-  }
-  match_runs(ha, hb, fn(i, j, n) {
-    if i < 0 || j < 0 || !self.same_own_pair(a, moves_a, seg_a, before_a, b, moves_b, seg_b, before_b, head + i, head + j, at_a) {
-      for q in 0..<n {
-        redraw_own(a, moves_a, at_a, b, moves_b, at_b, window, more, more_at, order,
-          if i < 0 { -1 } else { head + i + q }, if j < 0 { -1 } else { head + j + q })
-      }
-    }
-    true
-  })
-}
-
-/// Row `ro` of the kept frame and row `rn` of this frame, neither kept, in the same place among the rows kept (between
-/// the same two of them, as many before it): where each draws a group holding no headers, all of it, in the same place
-/// and clip, and both groups' instances are known (GroupInfo::own_inst, of a group set frozen), its instances compared
-/// one by one (Damage::own_compare), what differs added to `more`; else none (false), the rows to be drawn again
-/// whole. Rows drawn so have no glass (none is known of a group with glass).
-fn Damage::leaf_row_diff_try(
-  self : Damage,
-  ro : GroupAt,
-  rn : GroupAt,
-  window : Rect,
-  more : Array[Rect],
-  more_at : Array[Int],
-  order : Int,
-) -> Bool {
-  if !own_still(ro, rn) {
-    return false
-  }
-  let g_o = match self.info(ro.id, true) {
-    Some(g) => g
-    None => return false
-  }
-  let g_n = match self.info(rn.id, false) {
-    Some(g) => g
-    None => return false
-  }
-  if g_o.heads.length() > 0 || g_n.heads.length() > 0 || g_o.fixed.live || g_n.fixed.live {
-    return false
-  }
-  let (da0, da1) = g_o.drawn(ro)
-  let (db0, db1) = g_n.drawn(rn)
-  if da0 != 0 || da1 != g_o.n || db0 != 0 || db1 != g_n.n {
-    return false
-  }
-  let a = match g_o.own_inst {
-    Some(x) => x
-    None => if g_o.n > 0 { return false } else { FixedArray::make(0, f0) }
-  }
-  let b = match g_n.own_inst {
-    Some(x) => x
-    None => if g_n.n > 0 { return false } else { FixedArray::make(0, f0) }
-  }
-  let none : FixedArray[Int] = FixedArray::make(0, 0)
-  let _ = self.own_compare(a, g_o.own_moves, g_o.n, none, none, b, g_n.own_moves, g_n.n, none, none, ro)
-  self.own_redraw(a, g_o.own_moves, g_o.n, none, none, ro, b, g_n.own_moves, g_n.n, none, none, rn, window, more, more_at, order)
-  true
-}
-
-/// Whether group `g` draws anything of its own (not its rows').
-fn has_own(g : GroupInfo) -> Bool {
-  !g.own.empty() || !g.local_rot.empty() || g.fixed_rot.length() > 0
-}
-
 // Only list_diff_try uses this scratch. It runs synchronously, with no
 // callbacks into another frame. Release oversized buffers even on rejection.
 struct ListScratch {
@@ -762,8 +309,6 @@ struct ListScratch {
   mut dup_rows : Array[Array[Int]]
   mut pair_old : Array[Int]
   mut pair_new : Array[Int]
-  mut prev_hash : Array[Int64]
-  mut new_hash : Array[Int64]
   mut pair_key : Array[Int]
   mut keys_x : Array[Int]
   mut keys_y : Array[Int]
@@ -773,34 +318,17 @@ struct ListScratch {
   mut run_new : Array[Int]
   mut tails : Array[Int]
   mut back : Array[Int]
-  /// What a span's shift draws again as any change is (Damage::span_shift_try): the kept frame's unit, this one's (-1:
-  /// none) and how they differ.
+  /// What a span's shift draws again as any change is (Damage::span_find): the kept frame's unit, this one's (-1: none)
+  /// and how they differ.
   mut chg_old : Array[Int]
   mut chg_new : Array[Int]
   mut chg_diff : Array[Int]
-  /// The list's own instances of the kept frame and of this one as their header draws them (raw_inst_out; only where
-  /// the header moves or cuts them, own_raw_ready), and which of each a list's shift carries (Damage::list_own_pair).
-  mut own_a : FixedArray[Float]
-  mut own_b : FixedArray[Float]
-  mut own_kept_a : Array[Bool]
-  mut own_kept_b : Array[Bool]
-  /// The kept frame's own by what they are and where (Damage::list_own_pair): an open table of `own_ht_keys` to
-  /// `own_ht_vals`, a slot held where its `own_ht_gen` is `own_ht_stamp` (one more for each list asked, so none cleared).
+  /// An open table of hashes (own_ht_begin, own_ht_find) of `own_ht_keys` to `own_ht_vals`, a slot held where its
+  /// `own_ht_gen` is `own_ht_stamp` (one more each time it is asked, so none cleared).
   mut own_ht_keys : FixedArray[Int]
   mut own_ht_vals : FixedArray[Int]
   mut own_ht_gen : FixedArray[Int]
   mut own_ht_stamp : Int
-  /// Each pair of `run_old` and `run_new` the shift carries (Damage::list_own_pair): its corners and fades as
-  /// span_loose_fits told them (ShiftKeep's round and clean).
-  mut own_run_round : Array[Double]
-  mut own_run_cx0 : Array[Double]
-  mut own_run_cy0 : Array[Double]
-  mut own_run_cx1 : Array[Double]
-  mut own_run_cy1 : Array[Double]
-  /// The places one own of this frame asks (Damage::list_own_pair), each a table value (an index, or `-1 -` which list
-  /// of `dup_rows`), and how far down each is taken.
-  mut own_probe_v : Array[Int]
-  mut own_probe_at : Array[Int]
 }
 
 let list_scratch : ListScratch = ListScratch::{
@@ -811,8 +339,6 @@ let list_scratch : ListScratch = ListScratch::{
   dup_rows: [],
   pair_old: [],
   pair_new: [],
-  prev_hash: [],
-  new_hash: [],
   pair_key: [],
   keys_x: [],
   keys_y: [],
@@ -825,24 +351,13 @@ let list_scratch : ListScratch = ListScratch::{
   chg_old: [],
   chg_new: [],
   chg_diff: [],
-  own_a: FixedArray::make(0, f0),
-  own_b: FixedArray::make(0, f0),
-  own_kept_a: [],
-  own_kept_b: [],
   own_ht_keys: FixedArray::make(0, 0),
   own_ht_vals: FixedArray::make(0, 0),
   own_ht_gen: FixedArray::make(0, 0),
   own_ht_stamp: 0,
-  own_run_round: [],
-  own_run_cx0: [],
-  own_run_cy0: [],
-  own_run_cx1: [],
-  own_run_cy1: [],
-  own_probe_v: [],
-  own_probe_at: [],
 }
 
-fn ListScratch::reset_keep_own(self : ListScratch) -> Unit {
+fn ListScratch::reset(self : ListScratch) -> Unit {
   if self.glass.length() > 1024 { self.glass = [] } else { self.glass.clear() }
   if self.rows_old.length() > 1024 { self.rows_old = [] } else { self.rows_old.clear() }
   if self.rows_new.length() > 1024 { self.rows_new = [] } else { self.rows_new.clear() }
@@ -850,8 +365,6 @@ fn ListScratch::reset_keep_own(self : ListScratch) -> Unit {
   if self.dup_rows.length() > 1024 { self.dup_rows = [] } else { self.dup_rows.clear() }
   if self.pair_old.length() > 1024 { self.pair_old = [] } else { self.pair_old.clear() }
   if self.pair_new.length() > 1024 { self.pair_new = [] } else { self.pair_new.clear() }
-  if self.prev_hash.length() > 1024 { self.prev_hash = [] } else { self.prev_hash.clear() }
-  if self.new_hash.length() > 1024 { self.new_hash = [] } else { self.new_hash.clear() }
   if self.pair_key.length() > 1024 { self.pair_key = [] } else { self.pair_key.clear() }
   if self.keys_x.length() > 1024 { self.keys_x = [] } else { self.keys_x.clear() }
   if self.keys_y.length() > 1024 { self.keys_y = [] } else { self.keys_y.clear() }
@@ -864,26 +377,11 @@ fn ListScratch::reset_keep_own(self : ListScratch) -> Unit {
   if self.chg_old.length() > 1024 { self.chg_old = [] } else { self.chg_old.clear() }
   if self.chg_new.length() > 1024 { self.chg_new = [] } else { self.chg_new.clear() }
   if self.chg_diff.length() > 1024 { self.chg_diff = [] } else { self.chg_diff.clear() }
-  if self.own_kept_a.length() > 4096 { self.own_kept_a = [] } else { self.own_kept_a.clear() }
-  if self.own_kept_b.length() > 4096 { self.own_kept_b = [] } else { self.own_kept_b.clear() }
   if self.own_ht_keys.length() > 8192 {
     self.own_ht_keys = FixedArray::make(0, 0)
     self.own_ht_vals = FixedArray::make(0, 0)
     self.own_ht_gen = FixedArray::make(0, 0)
   }
-  if self.own_run_round.length() > 1024 { self.own_run_round = [] } else { self.own_run_round.clear() }
-  if self.own_run_cx0.length() > 1024 { self.own_run_cx0 = [] } else { self.own_run_cx0.clear() }
-  if self.own_run_cy0.length() > 1024 { self.own_run_cy0 = [] } else { self.own_run_cy0.clear() }
-  if self.own_run_cx1.length() > 1024 { self.own_run_cx1 = [] } else { self.own_run_cx1.clear() }
-  if self.own_run_cy1.length() > 1024 { self.own_run_cy1 = [] } else { self.own_run_cy1.clear() }
-  self.own_probe_v.clear()
-  self.own_probe_at.clear()
-}
-
-fn ListScratch::reset(self : ListScratch) -> Unit {
-  self.reset_keep_own()
-  if self.own_a.length() > 4096 * inst_size { self.own_a = FixedArray::make(0, f0) }
-  if self.own_b.length() > 4096 * inst_size { self.own_b = FixedArray::make(0, f0) }
 }
 
 /// The kept frame's header unit `k` (of `prev`, shapes up to `seg_old`) and this frame's unit `k` (of `inst`, shapes up
@@ -919,9 +417,9 @@ fn Damage::list_diff_try(
 }
 
 /// As Damage::list_diff_try for a list kept as one group holding no headers (Damage::is_leaf_list_pair), set again as
-/// another or moved where a shift of all of it is refused. Drawn where it was, its instances are compared one by one
-/// where they are, and what differs of them is drawn again; a shift is asked (`shift_ok`) only where more of them differ
-/// than stay, as one moves all there is in the clip.
+/// another or moved where a shift of all of it is refused. Drawn where it was, its instances that show are matched where
+/// they are (Damage::own_match), and what differs of them is drawn again; a shift is asked (`shift_ok`) only where more
+/// of them differ than stay, as one moves all there is in the clip.
 fn Damage::leaf_list_diff_try(
   self : Damage,
   prev : FixedArray[Float],
@@ -938,34 +436,37 @@ fn Damage::leaf_list_diff_try(
 ) -> Bool {
   let h_old = group_at(prev, k)
   let h_new = group_at(inst, k)
-  if !own_still(h_old, h_new) {
-    return shift_ok && self.leaf_list_shift_try(prev, seg_old, inst, seg, k, scale, window, parts, orders, order)
-  }
   let (g_old, g_new) = match (self.info(h_old.id, true), self.info(h_new.id, false)) {
     (Some(a), Some(b)) => (a, b)
     _ => return false
   }
-  let (a, b) = match (g_old.own_inst, g_new.own_inst) {
-    (Some(a), Some(b)) => (a, b)
-    _ => return false
+  let was = OwnSide::of(g_old, h_old, own_no_kept, window)
+  let now = OwnSide::of(g_new, h_new, own_no_kept, window)
+  let still = own_still(h_old, h_new)
+  if still {
+    self.own_match(was, now)
+  } else {
+    was.all_differ()
+    now.all_differ()
   }
-  let none = list_own_no_seg
-  let differ = self.own_compare(a, g_old.own_moves, g_old.n, none, none, b, g_new.own_moves, g_new.n, none, none, h_old)
-  if shift_ok && differ * 2 > (if g_old.n > g_new.n { g_old.n } else { g_new.n }) &&
-  self.leaf_list_shift_try(prev, seg_old, inst, seg, k, scale, window, parts, orders, order) {
+  if shift_ok && was.differ.length() * 2 > (if still { was.seen.length() + now.seen.length() } else { 0 }) &&
+  self.leaf_list_shift_try(prev, seg_old, inst, seg, k, was, now, scale, window, parts, orders, order) {
     return true
+  }
+  if !still {
+    return false
   }
   let more : Array[Rect] = []
   let more_at : Array[Int] = []
-  self.own_redraw(a, g_old.own_moves, g_old.n, none, none, h_old, b, g_new.own_moves, g_new.n, none, none, h_new, window, more, more_at, order)
+  own_redraw(was, now, window, more, more_at, order)
   add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
   true
 }
 
-/// How far most of such a list's instances moved, by whole pixels of the window (as a span's loose units tell it,
-/// Damage::span_pairs), said as a shift of its clip, those the shift does not carry drawn again where they were moved to
-/// and where they are (Damage::list_own_pair, as a list's own beside its rows). Not so (none moved, none carried):
-/// nothing added.
+/// How far most of such a list's instances that differ (`was` and `now`) moved, by whole pixels of the window
+/// (moved_most), said as a shift of its clip, those the shift does not carry drawn again where they were moved to and
+/// where they are (Damage::own_carried, as a list's own beside its rows). Not so (none moved, none carried): nothing
+/// added.
 fn Damage::leaf_list_shift_try(
   self : Damage,
   prev : FixedArray[Float],
@@ -973,6 +474,8 @@ fn Damage::leaf_list_shift_try(
   inst : FixedArray[Float],
   seg : Int,
   k : Int,
+  was : OwnSide,
+  now : OwnSide,
   scale : Double,
   window : Rect,
   parts : Array[Rect],
@@ -982,32 +485,24 @@ fn Damage::leaf_list_shift_try(
   if scale <= 0.0 {
     return false
   }
-  let h_old = group_at(prev, k)
-  let h_new = group_at(inst, k)
-  let (g_old, g_new) = match (self.info(h_old.id, true), self.info(h_new.id, false)) {
-    (Some(a), Some(b)) => (a, b)
-    _ => return false
-  }
-  let (raw_old, raw_new) = match (g_old.own_inst, g_new.own_inst) {
-    (Some(a), Some(b)) => (a, b)
-    _ => return false
-  }
   let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
-  let ko = k * inst_size
-  let n_old = own_count(g_old)
-  let n_new = own_count(g_new)
-  let was = list_own_drawn(raw_old, g_old.own_moves, n_old, prev, ko, h_old.cut, true)
-  let now = list_own_drawn(raw_new, g_new.own_moves, n_new, inst, ko, h_new.cut, false)
-  let (win_x, win_y) = match self.span_pairs(was, now, 0, n_old, n_new, scale, exact, true, need_run=false) {
+  self.own_movers(movers_was, was, was.differ, scale, exact)
+  self.own_movers(movers_now, now, now.differ, scale, exact)
+  let covers = fn(i : Int) -> Double {
+    let r = own_now
+    r.clear()
+    own_seen_reach(now, i, r)
+    r.cut_to(window)
+    r.area()
+  }
+  if lone_covers(movers_was, now.inst, movers_now, whole_share * window.area(), covers) {
+    return false
+  }
+  let (win_x, win_y) = match moved_most(was.inst, movers_was, now.inst, movers_now, scale, exact) {
     Some(w) => w
     None => return false
   }
-  // Keep `own_a`/`own_b` alive so `list_own_pair` reuses `was`/`now`; `list_diff_try` calls full `reset()` on exit.
-  list_scratch.reset_keep_own()
-  if win_x == 0 && win_y == 0 {
-    return false
-  }
-  let clip = h_new.clip_within(shift_canvas_bounds(window, scale))
+  let clip = now.at.clip_within(shift_canvas_bounds(window, scale))
   if clip.empty() {
     return false
   }
@@ -1024,13 +519,8 @@ fn Damage::leaf_list_shift_try(
   let dx = dx_px / scale
   let dy = dy_px / scale
   let keep = ShiftKeep::new()
-  let no_rows : Array[GroupAt] = []
-  let none_kept = FixedArray::make(0, false)
-  // `group_at`'s `cut` (Double != 0.0) matches `list_own_pair`'s clip-nonzero check (Float != 0.0f) for every float32.
-  if self.list_own_pair(
-    prev, inst, k, g_old, h_old, no_rows, none_kept, g_new, h_new, no_rows, none_kept, clean, dx, dy, dx_px, dy_px,
-    win_x, win_y, scale, exact, keep, drawn_a=Some(was), drawn_b=Some(now),
-  ) != 2 || !list_scratch.own_kept_b.contains(true) {
+  self.own_carried(prev, inst, k, was, now, clean, dx, dy, dx_px, dy_px, win_x, win_y, scale, exact, keep)
+  if now.carried.is_empty() {
     return false
   }
   let more : Array[Rect] = []
@@ -1039,8 +529,8 @@ fn Damage::leaf_list_shift_try(
     return false
   }
   add_excluded_strips(clip, clean, more, more_at)
-  list_own_left(g_old, h_old, list_scratch.own_kept_a, true, clean, dx, dy, window, more, more_at, order)
-  list_own_left(g_new, h_new, list_scratch.own_kept_b, false, clean, dx, dy, window, more, more_at, order)
+  own_left(was, true, clean, dx, dy, window, more, more_at, order)
+  own_left(now, false, clean, dx, dy, window, more, more_at, order)
   self.list_told(inst, k, more.length())
   add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
   self.shift_now = Some(ScrollShift::{
@@ -1380,10 +870,14 @@ fn Damage::list_diff_rows(
   }
   // (the list's own, each carried by the shift as a span's loose unit is, its corners and fades taken in before the
   // pixels moved are told; else all of either frame's drawn again)
-  let own_mode = self.list_own_pair(
-    prev, inst, k, g_old, h_old, rows_old, kept_old, g_new, h_new, rows_new, kept_new, clean, dx, dy, dx_px, dy_px,
-    win_x, win_y, scale, exact_scale, keep,
-  )
+  let was = OwnSide::of(g_old, h_old, kept_old, window)
+  let now = OwnSide::of(g_new, h_new, kept_new, window)
+  let told = own_told(g_old, h_old, n_a) && own_told(g_new, h_new, n_b) && prev[k * inst_size + 11] == f0 && inst[k * inst_size + 11] == f0
+  if told {
+    self.own_movers(movers_was, was, was.seen, scale, exact_scale)
+    self.own_movers(movers_now, now, now.seen, scale, exact_scale)
+    self.own_carried(prev, inst, k, was, now, clean, dx, dy, dx_px, dy_px, win_x, win_y, scale, exact_scale, keep)
+  }
   if !self.shift_parts(prev, seg_old, inst, seg, k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
     return false
   }
@@ -1408,10 +902,10 @@ fn Damage::list_diff_rows(
       }
     }
   }
-  if own_mode == 2 {
-    list_own_left(g_old, h_old, list_scratch.own_kept_a, true, clean, dx, dy, window, more, more_at, order)
-    list_own_left(g_new, h_new, list_scratch.own_kept_b, false, clean, dx, dy, window, more, more_at, order)
-  } else if own_mode == 1 {
+  if told {
+    own_left(was, true, clean, dx, dy, window, more, more_at, order)
+    own_left(now, false, clean, dx, dy, window, more, more_at, order)
+  } else {
     if has_own(g_old) {
       r.clear()
       own_reach(g_old, h_old, r)
@@ -1443,353 +937,8 @@ fn Damage::list_diff_rows(
   true
 }
 
-// One own pair's corners and fades (span_loose_fits sets it back for each pair asked).
-let list_own_keep : ShiftKeep = ShiftKeep::new()
-let list_own_none : FixedArray[Float] = FixedArray::make(0, f0)
-let list_own_no_seg : FixedArray[Int] = FixedArray::make(0, 0)
-
-/// The kept frame's list `g_old` (header unit `k` of `prev`, as `h_old` draws it, its rows `rows_old`, those kept
-/// `kept_old`) and this frame's `g_new` (of `inst`, `h_new`, `rows_new`, `kept_new`), its clip shifted `dx_px`, `dy_px`
-/// pixels (`win_x`, `win_y`; `dx`, `dy` points) over `clean`: what of the list's own the shift carries. 0: neither holds
-/// any; 1: not told one by one (each frame's own not known, the list not drawn whole, its header fading, or something
-/// of it drawn from a picture that changes as its numbers stay), all of either drawn again (own_reach); 2: each frame's
-/// own put as its header draws it (raw_inst_out, as the hosts do), paired as a span's loose units are (span_alike, moved
-/// by the shift's pixels, span_loose_fits, among the same rows kept: own_bucket), the longest run in the order of both
-/// frames kept (list_scratch's `own_kept_a`, `own_kept_b`), their corners and fades taken into `keep`. Header moves
-/// alone across frames (the kept frame's list moved by its header, this one's set again) are paired as any.
-fn Damage::list_own_pair(
-  self : Damage,
-  prev : FixedArray[Float],
-  inst : FixedArray[Float],
-  k : Int,
-  g_old : GroupInfo,
-  h_old : GroupAt,
-  rows_old : Array[GroupAt],
-  kept_old : FixedArray[Bool],
-  g_new : GroupInfo,
-  h_new : GroupAt,
-  rows_new : Array[GroupAt],
-  kept_new : FixedArray[Bool],
-  clean : Rect,
-  dx : Double,
-  dy : Double,
-  dx_px : Double,
-  dy_px : Double,
-  win_x : Int,
-  win_y : Int,
-  scale : Double,
-  exact : Bool,
-  keep : ShiftKeep,
-  drawn_a~ : Option[FixedArray[Float]] = None,
-  drawn_b~ : Option[FixedArray[Float]] = None,
-) -> Int {
-  if !has_own(g_old) && !has_own(g_new) {
-    return 0
-  }
-  let n_a = own_count(g_old)
-  let n_b = own_count(g_new)
-  let ko = k * inst_size
-  if (n_a > 0 && g_old.own_inst is None) ||
-  (n_b > 0 && g_new.own_inst is None) ||
-  !own_all_drawn(g_old, h_old, prev, ko) ||
-  !own_all_drawn(g_new, h_new, inst, ko) ||
-  rows_old.length() != g_old.heads.length() ||
-  rows_new.length() != g_new.heads.length() {
-    return 1
-  }
-  let raw_a = match g_old.own_inst {
-    Some(x) => x
-    None => list_own_none
-  }
-  let raw_b = match g_new.own_inst {
-    Some(x) => x
-    None => list_own_none
-  }
-  let seg_a = match g_old.own_seg {
-    Some(x) => x
-    None => list_own_no_seg
-  }
-  let seg_b = match g_new.own_seg {
-    Some(x) => x
-    None => list_own_no_seg
-  }
-  // (each as its header draws it, as the hosts put it: groups.h mb_group_inst_moved; where the header neither moves nor
-  // cuts any of them, as they are kept)
-  let own_a = match drawn_a {
-    Some(a) => a
-    None => {
-      let cut_old = !(prev[ko + 16] == f0 && prev[ko + 17] == f0 && prev[ko + 18] == f0 && prev[ko + 19] == f0)
-      list_own_drawn(raw_a, g_old.own_moves, n_a, prev, ko, cut_old, true)
-    }
-  }
-  let own_b = match drawn_b {
-    Some(b) => b
-    None => {
-      let cut_new = !(inst[ko + 16] == f0 && inst[ko + 17] == f0 && inst[ko + 18] == f0 && inst[ko + 19] == f0)
-      list_own_drawn(raw_b, g_new.own_moves, n_b, inst, ko, cut_new, false)
-    }
-  }
-  let kept_a = list_scratch.own_kept_a
-  let kept_b = list_scratch.own_kept_b
-  for _ in 0..<n_a {
-    kept_a.push(false)
-  }
-  for _ in 0..<n_b {
-    kept_b.push(false)
-  }
-  if n_a == 0 || n_b == 0 {
-    return 2
-  }
-  let before_a = kept_before(kept_old)
-  let before_b = kept_before(kept_new)
-  let dirty_tids = self.dirty_tids
-  let has_dirty_tids = !dirty_tids.is_empty()
-  // (the kept frame's own by what they are, among which rows kept, and where they were, to the pixel: those alike in one
-  // place each in the table, else each of them in a list of `dup_rows`, in order)
-  let (keys, vals, gen, stamp, mask) = own_ht_begin(n_a)
-  let dups = list_scratch.dup_rows
-  dups.clear()
-  for i in 0..<n_a {
-    if !span_can_pair(own_a, i, exact, dirty_tids, has_dirty_tids) {
-      continue
-    }
-    let o = i * inst_size
-    let bh = own_base_hash(own_a, i, own_bucket(seg_a, before_a, i))
-    let px = (own_a[o].to_double() * scale + 0.5).floor().to_int()
-    let py = (own_a[o + 1].to_double() * scale + 0.5).floor().to_int()
-    let key = span_placed_key(bh, px, py)
-    let at = own_ht_find(keys, gen, stamp, mask, key)
-    if gen[at] == stamp {
-      let v = vals[at]
-      if v >= 0 {
-        dups.push([v, i])
-        vals[at] = -dups.length()
-      } else {
-        dups[-v - 1].push(i)
-      }
-    } else {
-      gen[at] = stamp
-      keys[at] = key
-      vals[at] = i
-    }
-  }
-  // (this frame's each where it was once moved back by the shift: at a scale not a power of two a place within a
-  // fiftieth of a pixel of a pixel's edge may round either way across the shift (shift_delta_fits allows a thousandth),
-  // the pixel beyond that edge asked too, along each way it nears one and across both at once; those alike and carried
-  // by the shift paired, each one's kept frame's own from the last back, so that one of them at most is kept in order.
-  // Past `budget` pairs asked (many alike in one place), not told one by one)
-  let run_a = list_scratch.run_old
-  let run_b = list_scratch.run_new
-  run_a.clear()
-  run_b.clear()
-  list_scratch.own_run_round.clear()
-  list_scratch.own_run_cx0.clear()
-  list_scratch.own_run_cy0.clear()
-  list_scratch.own_run_cx1.clear()
-  list_scratch.own_run_cy1.clear()
-  let probe_v = list_scratch.own_probe_v
-  let probe_at = list_scratch.own_probe_at
-  let own_keep = list_own_keep
-  let budget = own_pair_budget + 4 * (n_a + n_b)
-  let mut asked = 0
-  for j in 0..<n_b {
-    if !span_can_pair(own_b, j, exact, dirty_tids, has_dirty_tids) {
-      continue
-    }
-    let o = j * inst_size
-    let bucket = own_bucket(seg_b, before_b, j)
-    let bh = own_base_hash(own_b, j, bucket)
-    let sx = own_b[o].to_double() * scale + 0.5
-    let sy = own_b[o + 1].to_double() * scale + 0.5
-    let px0 = sx.floor().to_int()
-    let py0 = sy.floor().to_int()
-    let mut ex1 = 0
-    let mut ey1 = 0
-    if !exact && win_x != 0 {
-      let fx = sx - px0.to_double()
-      ex1 = if fx < own_edge_near { 1 } else if fx > 1.0 - own_edge_near { -1 } else { 0 }
-    }
-    if !exact && win_y != 0 {
-      let fy = sy - py0.to_double()
-      ey1 = if fy < own_edge_near { 1 } else if fy > 1.0 - own_edge_near { -1 } else { 0 }
-    }
-    let qx = px0 - win_x
-    let qy = py0 - win_y
-    if ex1 == 0 && ey1 == 0 {
-      // (one place asked: its own in order already, each once)
-      let at = own_ht_find(keys, gen, stamp, mask, span_placed_key(bh, qx, qy))
-      if gen[at] != stamp {
-        continue
-      }
-      let v = vals[at]
-      if v >= 0 {
-        asked += 1
-        if asked > budget {
-          return 1
-        }
-        list_own_try(own_a, v, own_b, j, bucket, seg_a, before_a, exact, dirty_tids, has_dirty_tids, clean, dx, dy, dx_px, dy_px, win_x, win_y, scale, own_keep)
-      } else {
-        let olds = dups[-v - 1]
-        asked += olds.length()
-        if asked > budget {
-          return 1
-        }
-        let mut c = olds.length() - 1
-        while c >= 0 {
-          list_own_try(own_a, olds[c], own_b, j, bucket, seg_a, before_a, exact, dirty_tids, has_dirty_tids, clean, dx, dy, dx_px, dy_px, win_x, win_y, scale, own_keep)
-          c -= 1
-        }
-      }
-      continue
-    }
-    // (more places asked: each one's kept frame's own rising, merged from the last back, each once)
-    probe_v.clear()
-    probe_at.clear()
-    for q in 0..<4 {
-      let ex = if q == 1 || q == 3 { ex1 } else { 0 }
-      let ey = if q == 2 || q == 3 { ey1 } else { 0 }
-      if q > 0 && ex == 0 && ey == 0 {
-        continue
-      }
-      if q == 3 && (ex == 0 || ey == 0) {
-        continue
-      }
-      let at = own_ht_find(keys, gen, stamp, mask, span_placed_key(bh, qx - ex, qy - ey))
-      if gen[at] != stamp {
-        continue
-      }
-      let v = vals[at]
-      let n = if v >= 0 { 1 } else { dups[-v - 1].length() }
-      asked += n
-      probe_v.push(v)
-      probe_at.push(n - 1)
-    }
-    if asked > budget {
-      return 1
-    }
-    while true {
-      let mut best = -1
-      for b in 0..<probe_v.length() {
-        if probe_at[b] >= 0 {
-          let i = own_probe_item(dups, probe_v[b], probe_at[b])
-          if i > best {
-            best = i
-          }
-        }
-      }
-      if best < 0 {
-        break
-      }
-      for b in 0..<probe_v.length() {
-        if probe_at[b] >= 0 && own_probe_item(dups, probe_v[b], probe_at[b]) == best {
-          probe_at[b] -= 1
-        }
-      }
-      list_own_try(own_a, best, own_b, j, bucket, seg_a, before_a, exact, dirty_tids, has_dirty_tids, clean, dx, dy, dx_px, dy_px, win_x, win_y, scale, own_keep)
-    }
-  }
-  if run_a.is_empty() {
-    return 2
-  }
-  let tails = list_scratch.tails
-  let back = list_scratch.back
-  tails.clear()
-  back.clear()
-  longest_run(run_a, tails, back)
-  // (those kept alone: their corners and fades as each was told, none of those left out)
-  let rounds = list_scratch.own_run_round
-  let cx0 = list_scratch.own_run_cx0
-  let cy0 = list_scratch.own_run_cy0
-  let cx1 = list_scratch.own_run_cx1
-  let cy1 = list_scratch.own_run_cy1
-  let mut p = tails[tails.length() - 1]
-  while p >= 0 {
-    kept_a[run_a[p]] = true
-    kept_b[run_b[p]] = true
-    keep.round = dmax(keep.round, rounds[p])
-    keep.clean.x0 = dmax(keep.clean.x0, cx0[p])
-    keep.clean.y0 = dmax(keep.clean.y0, cy0[p])
-    keep.clean.x1 = dmin(keep.clean.x1, cx1[p])
-    keep.clean.y1 = dmin(keep.clean.y1, cy1[p])
-    p = back[p]
-  }
-  2
-}
-
-/// At most how many pairs of a list's own Damage::list_own_pair asks, past four for each of either frame's own (many
-/// alike in one place pair each with each): past it, all of either drawn again (own_reach).
-let own_pair_budget : Int = 4096
-
-/// How near a pixel's edge (a fraction of it) a place of this frame's own is asked across that edge too
-/// (Damage::list_own_pair): over the furthest a place moved by whole pixels may stray (shift_delta_fits: a thousandth).
-let own_edge_near : Double = 0.02
-
 /// When list_scratch's table is set back (each of its slots let go) rather than its stamp counted on.
 let own_ht_stamp_max : Int = 0x3FFFFFFF
-
-/// The `n` own instances of `raw` (each with its bits of `moves`) as their header (of `hv` at `ho`) draws them, those of
-/// the kept frame's list (`old`) or this one's: `raw` itself where the header neither moves nor cuts any of them, else
-/// put in list_scratch's room for that frame.
-fn list_own_drawn(raw : FixedArray[Float], moves : Option[FixedArray[Int]], n : Int, hv : FixedArray[Float], ho : Int, cut : Bool, old : Bool) -> FixedArray[Float] {
-  if own_raw_ready(raw, n, hv, ho, cut) {
-    return raw
-  }
-  let had = if old { list_scratch.own_a } else { list_scratch.own_b }
-  let out = if had.length() < n * inst_size { FixedArray::make(n * inst_size, f0) } else { had }
-  if old {
-    list_scratch.own_a = out
-  } else {
-    list_scratch.own_b = out
-  }
-  for i in 0..<n {
-    raw_inst_out(out, i, raw, moves, i, hv, ho, cut)
-  }
-  out
-}
-
-/// Whether `n` own instances of `raw` are as their header (of `hv` at `ho`) draws them (raw_inst_out) already: the
-/// header not moved and, where it cuts them (`cut`), none of them reaching past its clip.
-fn own_raw_ready(raw : FixedArray[Float], n : Int, hv : FixedArray[Float], ho : Int, cut : Bool) -> Bool {
-  if hv[ho] != f0 || hv[ho + 1] != f0 {
-    return false
-  }
-  if !cut {
-    return true
-  }
-  let hx0 = hv[ho + 16]
-  let hy0 = hv[ho + 17]
-  let hx1 = hv[ho + 18]
-  let hy1 = hv[ho + 19]
-  for i in 0..<n {
-    let o = i * inst_size
-    if raw[o + 16] < hx0 || raw[o + 17] < hy0 || raw[o + 18] > hx1 || raw[o + 19] > hy1 {
-      return false
-    }
-  }
-  true
-}
-
-/// What own instance `k` of `a` is, as span_alike asks (among the rows kept `bucket`), by the numbers that tell most
-/// apart: its size, kind, colour, picture place and picture (a header: span_base_hash). Those alike share it; those
-/// sharing it are compared whole (span_alike).
-fn own_base_hash(a : FixedArray[Float], k : Int, bucket : Int) -> Int64 {
-  let o = k * inst_size
-  if a[o + 5] == f13 {
-    return (span_base_hash(a, k) ^ bucket.to_int64()) * fnv_prime_val
-  }
-  let mut h = fnv_offset_val
-  h = (h ^ a[o + 2].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 3].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 5].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 8].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 9].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 10].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 11].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 12].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 13].reinterpret_as_int().to_int64()) * fnv_prime_val
-  h = (h ^ a[o + 20].reinterpret_as_int().to_int64()) * fnv_prime_val
-  (h ^ bucket.to_int64()) * fnv_prime_val
-}
 
 /// Prepare `list_scratch`'s generational open-addressed Int->Int table for at least `need` distinct entries
 /// (load factor <= 0.5), bumping `own_ht_stamp` (clearing `gen` only on wrap). Returns `(keys, vals, gen, stamp, mask)`.
@@ -1824,126 +973,6 @@ fn own_ht_find(keys : FixedArray[Int], gen : FixedArray[Int], stamp : Int, mask 
     at = (at + 1) & mask
   }
   at
-}
-
-/// Own instance `j` of this frame (`own_b`, after `bucket` rows kept) and `i` of the kept frame (`own_a`): where alike
-/// (span_alike), among the same rows kept, moved by the shift's pixels and carried by it (span_loose_fits), the pair put
-/// in list_scratch's run with its corners and fades. Its pixels checked first, as Damage::span_delta tells them: along
-/// a way the shift does not move, span_loose_fits asks it stay to the bit.
-fn list_own_try(
-  own_a : FixedArray[Float],
-  i : Int,
-  own_b : FixedArray[Float],
-  j : Int,
-  bucket : Int,
-  seg_a : FixedArray[Int],
-  before_a : FixedArray[Int],
-  exact : Bool,
-  dirty_tids : Array[Double],
-  has_dirty_tids : Bool,
-  clean : Rect,
-  dx : Double,
-  dy : Double,
-  dx_px : Double,
-  dy_px : Double,
-  win_x : Int,
-  win_y : Int,
-  scale : Double,
-  own_keep : ShiftKeep,
-) -> Unit {
-  let oa = i * inst_size
-  let ob = j * inst_size
-  if own_bucket(seg_a, before_a, i) != bucket {
-    return
-  }
-  // (a place along a way the shift does not move finite, as span_delta has it; span_loose_fits asks it stay to the bit)
-  if win_x == 0 {
-    if own_a[oa] - own_a[oa] != f0 {
-      return
-    }
-  } else if !shift_delta_fits(own_a[oa], own_b[ob], own_b[ob].to_double() - own_a[oa].to_double(), dx_px, scale, exact) {
-    return
-  }
-  if win_y == 0 {
-    if own_a[oa + 1] - own_a[oa + 1] != f0 {
-      return
-    }
-  } else if !shift_delta_fits(own_a[oa + 1], own_b[ob + 1], own_b[ob + 1].to_double() - own_a[oa + 1].to_double(), dy_px, scale, exact) {
-    return
-  }
-  if !span_alike(own_a, i, own_b, j, exact, dirty_tids, has_dirty_tids) ||
-  !span_loose_fits(own_a, i, own_b, j, clean, dx, dy, dx_px, dy_px, scale, exact, own_keep) {
-    return
-  }
-  list_scratch.run_old.push(i)
-  list_scratch.run_new.push(j)
-  list_scratch.own_run_round.push(own_keep.round)
-  list_scratch.own_run_cx0.push(own_keep.clean.x0)
-  list_scratch.own_run_cy0.push(own_keep.clean.y0)
-  list_scratch.own_run_cx1.push(own_keep.clean.x1)
-  list_scratch.own_run_cy1.push(own_keep.clean.y1)
-}
-
-/// The kept frame's own `at` of the place asked whose table value is `v` (an index alone, or `-1 -` which list of
-/// `dups`).
-fn own_probe_item(dups : Array[Array[Int]], v : Int, at : Int) -> Int {
-  if v >= 0 { v } else { dups[-v - 1][at] }
-}
-
-/// The own instances of list `g` (as `h` draws it; `old`: of the kept frame) the shift does not carry (`kept` false):
-/// each drawn again where the shift moved it to and where it was outside the pixels moved (`old`, list_moved_from), or
-/// where it is (list_now_at); those of them near each other in order told as one, so a row's glyphs make one part and
-/// rows far apart (the clip's top and foot) stay apart.
-fn list_own_left(
-  g : GroupInfo,
-  h : GroupAt,
-  kept : Array[Bool],
-  old : Bool,
-  clean : Rect,
-  dx : Double,
-  dy : Double,
-  window : Rect,
-  more : Array[Rect],
-  more_at : Array[Int],
-  order : Int,
-) -> Unit {
-  let a = match g.own_inst {
-    Some(x) => x
-    None => return
-  }
-  let pending = own_was
-  let r = own_now
-  pending.clear()
-  for i in 0..<kept.length() {
-    if kept[i] {
-      continue
-    }
-    r.clear()
-    own_inst_reach(a, i, own_bits(g.own_moves, i), h, r)
-    if r.empty() {
-      continue
-    }
-    if pending.empty() {
-      pending.add(r.x0, r.y0, r.x1, r.y1)
-    } else if pending.near(r) {
-      pending.add(r.x0, r.y0, r.x1, r.y1)
-    } else {
-      list_own_put(pending, old, clean, dx, dy, window, more, more_at, order)
-      pending.clear()
-      pending.add(r.x0, r.y0, r.x1, r.y1)
-    }
-  }
-  if !pending.empty() {
-    list_own_put(pending, old, clean, dx, dy, window, more, more_at, order)
-  }
-}
-
-fn list_own_put(r : Rect, old : Bool, clean : Rect, dx : Double, dy : Double, window : Rect, more : Array[Rect], more_at : Array[Int], order : Int) -> Unit {
-  if old {
-    list_moved_from(r, clean, dx, dy, window, more, more_at, order)
-  } else {
-    list_now_at(r, window, more, more_at, order)
-  }
 }
 
 /// Whether row `b` of the frame (list `list` holding it), drawn at `ax`, `ay` in the kept frame and moved `dx`, `dy`

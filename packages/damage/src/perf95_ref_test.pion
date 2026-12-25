@@ -25,7 +25,6 @@ fn Damage::ref_next(
   self.heads_at = []
   let (inst, count) = if groups { self.units_of(inst, count) } else { (inst, count) }
   self.given_n = given
-  self.stamp += 1
   let same_frame = self.has &&
   w == self.w &&
   h == self.h &&
@@ -94,13 +93,6 @@ fn Damage::ref_keep(
     blit_floats(inst, 0, self.prev, 0, len)
   }
   self.diff_whole = false
-  let was_hash = self.prev_hash
-  let was_at = self.prev_at
-  self.prev_hash = self.cur_hash
-  self.prev_at = self.cur_at
-  self.cur_hash = was_hash
-  self.cur_at = was_at
-  self.prev_stamp = self.stamp
   self.kept_read = false
   self.kept_seg = self.seg_now
   self.n = count
@@ -380,9 +372,9 @@ fn Damage::ref_changed(
       tail += 1
     }
     let ha = self.scratch_ha
-    self.hashes_into(true, prev, head, seg_old - tail - head, ha)
+    hashes_into(prev, head, seg_old - tail - head, ha)
     let hb = self.scratch_hb
-    self.hashes_into(false, inst, head, seg - tail - head, hb)
+    hashes_into(inst, head, seg - tail - head, hb)
     if !whole[0] {
       match_runs(ha, hb, fn(i, j, n) {
         for q in 0..<n {

@@ -150,10 +150,6 @@ fn make_bools(n : Int, v : Bool) -> Array[Bool] {
   Array::make(n, v)
 }
 
-fn make_i64s(n : Int, v : Int64) -> Array[Int64] {
-  Array::make(n, v)
-}
-
 fn blit_floats(src : FixedArray[Float], src_offset : Int, dst : FixedArray[Float], dst_offset : Int, len : Int) -> Unit {
   if len > 0 {
     src.blit_to(dst, len=len, src_offset=src_offset, dst_offset=dst_offset)
@@ -222,12 +218,6 @@ pub struct Damage {
   mut occ_clip_r : Array[Float]
   occ_cover_tmp : FixedArray[Float]
   mut units : FixedArray[Float]
-  mut prev_hash : Array[Int64]
-  mut prev_at : Array[Int]
-  mut cur_hash : Array[Int64]
-  mut cur_at : Array[Int]
-  mut stamp : Int
-  mut prev_stamp : Int
   mut given_n : Int
   mut prev_grouped : Bool
   mut heads_at : Array[(Int, Int)]
@@ -351,12 +341,6 @@ pub fn Damage::new() -> Damage {
     occ_clip_r: [],
     occ_cover_tmp: make_floats(inst_size, f0),
     units: make_floats(0, f0),
-    prev_hash: [],
-    prev_at: [],
-    cur_hash: [],
-    cur_at: [],
-    stamp: 0,
-    prev_stamp: -1,
     given_n: -1,
     prev_grouped: false,
     heads_at: [],
@@ -490,7 +474,6 @@ pub fn Damage::next(
     (inst, count, step_skip)
   }
   self.given_n = given
-  self.stamp += 1
   let same_frame = self.has &&
   w == self.w &&
   h == self.h &&
@@ -852,7 +835,6 @@ pub fn Damage::moved(
   }
   let shifted = shift_val is Some(_)
   let was_bound = if rebinds { Some(self.binds_of(prev, self.kept_seg, true)) } else { None }
-  self.stamp += 1
   self.why = 0
   if !self.seen.is_empty() {
     self.seen.clear()
@@ -914,9 +896,6 @@ pub fn Damage::moved(
         self.header_layers(prev, u, layers_were, spans_were, true)
       }
       blit_floats(inst, k * inst_size, prev, u * inst_size, inst_size)
-      if u < self.prev_at.length() {
-        self.prev_at[u] = -1
-      }
       if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 4 }
       add_parts_batch(parts, more, orders, more_at, limit=most_area)
       if whole_sub == 0 && parts_area(parts) > most_area { whole_sub = 5 }
@@ -931,9 +910,6 @@ pub fn Damage::moved(
       self.header_layers(prev, u, layers_were, spans_were, true)
     }
     blit_floats(inst, k * inst_size, prev, u * inst_size, inst_size)
-    if u < self.prev_at.length() {
-      self.prev_at[u] = -1
-    }
     self.reach_of(prev, u, now)
     now.cut_to(window)
     if !was.empty() && !now.empty() && was.near(now) {
@@ -1307,13 +1283,6 @@ fn Damage::keep(
   }
   self.diff_whole = false
   self.diff_shapes = false
-  let was_hash = self.prev_hash
-  let was_at = self.prev_at
-  self.prev_hash = self.cur_hash
-  self.prev_at = self.cur_at
-  self.cur_hash = was_hash
-  self.cur_at = was_at
-  self.prev_stamp = self.stamp
   self.kept_read = false
   self.kept_seg = self.seg_now
   self.n = count
@@ -1940,88 +1909,51 @@ fn same_pieces(
   true
 }
 
-let fnv_offset_val : Int64 = (0xCBF2.to_int64() << 48) | (0x9CE4.to_int64() << 32) | (0x8422.to_int64() << 16) | 0x2325.to_int64()
-let fnv_prime_val : Int64 = (0x0100.to_int64() << 32) | 0x01B3.to_int64()
-let fnv_seed1 : Int64 = fnv_offset_val ^ ((0x9E37.to_int64() << 48) | (0x79B9.to_int64() << 32) | (0x7F4A.to_int64() << 16) | 0x7C15.to_int64())
-let fnv_seed2 : Int64 = fnv_offset_val ^ ((0x517C.to_int64() << 48) | (0xC1B7.to_int64() << 32) | (0x2722.to_int64() << 16) | 0x0A95.to_int64())
-let fnv_seed3 : Int64 = fnv_offset_val ^ ((0x2545.to_int64() << 48) | (0xF491.to_int64() << 32) | (0x4F6C.to_int64() << 16) | 0xDD1D.to_int64())
+/// `v` taken into hash `h`: of one `h`, no two `v` alike.
+fn hash_with(h : Int64, v : Int64) -> Int64 {
+  let x = (h ^ v) * hash_by
+  x ^ ((x >> 32) & 0xFFFFFFFFL)
+}
 
-/// Four-lane FNV-1a fingerprint over 20 of an instance's slots (`0..15`: rect, radius, kind, style/border/glyphs, fill
-/// color, border/atlas/band slots; `20..23`: texture/ink). What `Damage::changed` pairs units by where their number
-/// changed (match_runs): one that differs in its cuts or its last slots alone pairs with what it was, and each pair is
-/// compared whole after (`Damage::unit_diff`).
-fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
+let hash_by : Int64 = 0x2545F4914F6CDD1DL
+
+/// What instance `k` of `a` is but for where it is and what cuts and fades it: a hash of its slots 2 to 15 (size, radius,
+/// kind, colours, place in the atlas) and 20 to 23 (picture, ink), two at a time. What units moved are found by
+/// (unit_move.pion); two alike by it are compared whole after.
+fn look_hash(a : FixedArray[Float], k : Int) -> Int64 {
   guard k >= 0 && k < a.length() / inst_size else {
-    halt::saying("damage: an instance past its frame", loc="damage.pion:inst_hash")
+    halt::saying("damage: an instance past its frame", loc="damage.pion:look_hash")
   }
-  let prime = fnv_prime_val
-  let mut h0 = fnv_offset_val
-  let mut h1 = fnv_seed1
-  let mut h2 = fnv_seed2
-  let mut h3 = fnv_seed3
-  let p = unsafe { fixed_array_data_ptr(a) }
-  let mut off = k.to_int64() * 256L
-  let cut = off + 64L
-  let end = off + 96L
-  while off < end {
-    h0 = (h0 ^ unsafe { ptr_read_i32(p, off) }.to_int64()) * prime
-    h1 = (h1 ^ unsafe { ptr_read_i32(p, off + 4L) }.to_int64()) * prime
-    h2 = (h2 ^ unsafe { ptr_read_i32(p, off + 8L) }.to_int64()) * prime
-    h3 = (h3 ^ unsafe { ptr_read_i32(p, off + 12L) }.to_int64()) * prime
-    off += 16L
-    if off == cut { off += 16L }
+  let by = hash_by
+  unsafe {
+    let p = ptr_offset(fixed_array_data_ptr(a), k.to_int64() * 256L)
+    let mut h = ptr_read_i64(p, 8L) * by
+    h = (h + ptr_read_i64(p, 16L)) * by
+    h = (h + ptr_read_i64(p, 24L)) * by
+    h = (h + ptr_read_i64(p, 32L)) * by
+    h = (h + ptr_read_i64(p, 40L)) * by
+    h = (h + ptr_read_i64(p, 48L)) * by
+    h = (h + ptr_read_i64(p, 56L)) * by
+    h = (h + ptr_read_i64(p, 80L)) * by
+    h = (h + ptr_read_i64(p, 88L)) * by
+    h ^ ((h >> 32) & 0xFFFFFFFFL)
   }
-  let mut h = (h0 ^ h1) * prime
-  h = (h ^ h2) * prime
-  (h ^ h3) * prime
 }
 
-/// The hashes (inst_hash) of instances `from` to `from + n` of `inst`, the kept frame's where `prev`, into `out` (emptied
-/// first): each worked out once a frame and kept for the next (`prev_hash`/`cur_hash` by `prev_at`/`cur_at` stamps).
-fn Damage::hashes_into(self : Damage, prev : Bool, inst : FixedArray[Float], from : Int, n : Int, out : Array[Int64]) -> Unit {
+/// What instance `k` of `a` is and where (look_hash, its place taken in): what units of unlike number are matched by
+/// (match_runs). One that differs in its cuts or its last slots alone pairs with what it was, and each pair is compared
+/// whole after (`Damage::unit_diff`).
+fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
+  let look = look_hash(a, k)
+  hash_with(look, unsafe { ptr_read_i64(fixed_array_data_ptr(a), k.to_int64() * 256L) })
+}
+
+/// The hashes (inst_hash) of instances `from` to `from + n` of `inst`, put in `out` (emptied first).
+fn hashes_into(inst : FixedArray[Float], from : Int, n : Int, out : Array[Int64]) -> Unit {
   out.clear()
-  if n <= 0 {
-    return
+  for k in from..<(from + n) {
+    out.push(inst_hash(inst, k))
   }
-  let last = from + n - 1
-  if prev {
-    if last >= self.prev_at.length() {
-      self.prev_at = grown_at(self.prev_at, last)
-      self.prev_hash = grown_hash(self.prev_hash, last)
-    }
-  } else if last >= self.cur_at.length() {
-    self.cur_at = grown_at(self.cur_at, last)
-    self.cur_hash = grown_hash(self.cur_hash, last)
-  }
-  let stamp = if prev { self.prev_stamp } else { self.stamp }
-  let at = if prev { self.prev_at } else { self.cur_at }
-  let hs = if prev { self.prev_hash } else { self.cur_hash }
-  for k in from..=last {
-    if at[k] == stamp {
-      out.push(hs[k])
-    } else {
-      let h = inst_hash(inst, k)
-      hs[k] = h
-      at[k] = stamp
-      out.push(h)
-    }
-  }
-}
-
-fn grown_at(a : Array[Int], k : Int) -> Array[Int] {
-  let b = make_ints((k + 1) * 2, -1)
-  for i in 0..<a.length() {
-    b[i] = a[i]
-  }
-  b
-}
-
-fn grown_hash(a : Array[Int64], k : Int) -> Array[Int64] {
-  let b = make_i64s((k + 1) * 2, 0.to_int64())
-  for i in 0..<a.length() {
-    b[i] = a[i]
-  }
-  b
 }
 
 fn kind_at(a : FixedArray[Float], k : Int) -> Int {
@@ -2757,13 +2689,18 @@ fn Damage::changed(
   let mut any_head_old = false
   let list_diffs = self.scratch_lists
   list_diffs.clear()
-  // (units moved, where a shift may be said: the first unit that differs, and how many moved (their first numbers
-  // differing: a header's place or a box's, glyph's or picture's), two or more asking whether they move as one,
-  // Damage::span_shift_try)
+  // (units moved, where a shift may be said: the first unit that differs and the end of the last, those that differ in
+  // each frame, and how many moved (their first numbers differing: a header's place or a box's, glyph's or picture's),
+  // two or more asking whether they move as one, Damage::span_find)
   let span_ok = shift_ok && scale > 0.0
   let mut span_first = -1
+  let mut span_end = 0
   let mut span_moves = 0
   let mut spanned = false
+  let olds = span_olds
+  olds.clear()
+  let news = span_news
+  news.clear()
   if seg == seg_old {
     let complete = seg > 0 && seg <= prev.length() / inst_size && seg <= inst.length() / inst_size
     let pa = unsafe { fixed_array_data_ptr(prev) }
@@ -2771,7 +2708,9 @@ fn Damage::changed(
     let mut off = 0L
     let mut o = 0
     for k in 0..<seg {
-      if self.scratch_whole {
+      // (known drawn whole: gone on with only where units moved, as they may move as one; the first is often the ground
+      // of a card, more than half the window by itself)
+      if self.scratch_whole && (!span_ok || span_moves == 0) {
         break
       }
       let mut bits_moved = false
@@ -2847,8 +2786,17 @@ fn Damage::changed(
         if span_first < 0 {
           span_first = k
         }
-        if span_ok && diff >= 0 && diff < 8 && (kv < f4_5 || kv == f13) {
-          span_moves += 1
+        span_end = k + 1
+        if span_ok && (kv < f4_5 || kv == f13) {
+          news.push(k)
+          if diff >= 0 && diff < 8 {
+            span_moves += 1
+          }
+        }
+        if self.scratch_whole {
+          o += inst_size
+          off += 256L
+          continue
         }
         let pk = prev[o + 5]
         if pk >= f4_5 {
@@ -2925,50 +2873,55 @@ fn Damage::changed(
     self.unit_diff(prev, seg_old - 1 - tail, inst, seg - 1 - tail, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids) == -2 {
       tail += 1
     }
-    // (the units from the first that differs, none said by their list nor a shift of their own yet, moved as one:
-    // said as one shift before they are matched one by one)
-    spanned = span_ok &&
-    (head == common_prefix || shift_k == common_prefix) &&
-    self.span_shift_try(prev, seg_old, n_old, inst, seg, count, common_prefix, tail, scale, window, most_area, step_skip)
+    span_first = common_prefix
+    span_end = seg - tail
+    if shift_k >= 0 {
+      olds.push(shift_k)
+      news.push(shift_k)
+    }
     // Pair only at the common edit boundary, before the position hash
     // can split a translation into a deletion and an insertion. No unit
     // matched later can cross this pair in either drawing order.
-    while !spanned && !self.scratch_whole && head < least - tail && paper_pair(prev, inst, head * inst_size) {
+    while !self.scratch_whole && head < least - tail && paper_pair(prev, inst, head * inst_size) {
       self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, head, head, 0)
       head += 1
     }
     let n_a = seg_old - tail - head
     let n_b = seg - tail - head
-    let (handled, before, after) = if !spanned && n_a > 0 && n_b > 0 {
+    let (handled, before, after) = if n_a > 0 && n_b > 0 {
       self.try_expanded_diff(prev, inst, count, seg_old, step_skip, head, n_a, n_b, common_prefix, most_area, dirty_tids, has_dirty_tids)
     } else { (false, common_prefix, common_prefix) }
     old_prefix = before
     new_prefix = after
-    if spanned {
-      shift_k = -1
-    } else if !handled && !self.scratch_whole {
+    if handled {
+      for i in 0..<n_a { olds.push(head + i) }
+      for j in 0..<n_b { news.push(head + j) }
+    } else if span_ok || !self.scratch_whole {
       let ha = self.scratch_ha
-      self.hashes_into(true, prev, head, n_a, ha)
+      hashes_into(prev, head, n_a, ha)
       let hb = self.scratch_hb
-      self.hashes_into(false, inst, head, n_b, hb)
+      hashes_into(inst, head, n_b, hb)
       match_runs(ha, hb, fn(i, j, n) {
         if j < 0 {
+          if span_ok { for q in 0..<n { olds.push(head + i + q) } }
           self.alone_changed(prev, head + i, n, true, common_prefix, most_area, fn(k) {
             self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, k, -1, 0)
           })
         } else if i < 0 {
+          if span_ok { for q in 0..<n { news.push(head + j + q) } }
           self.alone_changed(inst, head + j, n, false, common_prefix, most_area, fn(k) {
             self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, -1, k, 0)
           })
-        } else {
+        } else if !self.scratch_whole {
           let diff = self.unit_diff(prev, head + i, inst, head + j, seg_old, n_old, seg, count, dirty_tids, has_dirty_tids)
           if diff != -2 {
             self.next_changed_far(inst, count, seg_old, common_prefix, most_area, step_skip, head + i, head + j, diff)
           }
         }
-        !self.scratch_whole
+        span_ok || !self.scratch_whole
       })
     }
+    span_moves = if olds.length() < news.length() { olds.length() } else { news.length() }
   }
   self.runs_end(most_area)
   if shift_k >= 0 && !self.scratch_whole {
@@ -3017,16 +2970,16 @@ fn Damage::changed(
     }
   }
   self.runs_end(most_area)
-  // (units moved where no shift is said, or the shift said one unit's of them drawn whole: whether they move as one; of
-  // a frame known drawn whole no unit past that one was compared, so one moved asks it as two do: the first is often the
-  // ground of a card, more than half the window by itself)
-  if seg == seg_old && (span_moves >= 2 || (span_moves == 1 && self.scratch_whole)) && (self.scratch_whole || self.shift_now is None) {
-    // As in span_shift_try, but inspect the winning pairs before reset.
-    // span_moves already requires a positive scale and a changed unit.
-    spanned = self.span_find(prev, seg_old, n_old, inst, seg, count, span_first, -1, scale, window, most_area, step_skip)
-    if spanned && !self.scratch_whole &&
-    span_order_kept(prev, inst, span_first, seg, list_scratch.run_old, list_scratch.run_new) {
-      span_first = seg
+  // (units moved where no shift is said, or the shift said one unit's of them drawn whole: whether they move as one)
+  if span_ok && span_moves >= 2 && (self.scratch_whole || self.shift_now is None) {
+    spanned = self.span_find(prev, seg_old, n_old, inst, seg, count, span_first, span_end, scale, window, most_area, step_skip)
+    if spanned {
+      if seg != seg_old {
+        old_prefix = common_prefix
+        new_prefix = common_prefix
+      } else if !self.scratch_whole && span_order_kept(prev, inst, span_first, seg, list_scratch.run_old, list_scratch.run_new) {
+        span_first = seg
+      }
     }
     list_scratch.reset()
   }
@@ -3717,12 +3670,6 @@ fn Damage::clone_state(self : Damage) -> Damage {
     occ_clip_r: if self.occ_clip_r.is_empty() { [] } else { self.occ_clip_r.copy() },
     occ_cover_tmp: make_floats(inst_size, f0),
     units: self.units,
-    prev_hash: self.prev_hash,
-    prev_at: self.prev_at,
-    cur_hash: self.cur_hash,
-    cur_at: self.cur_at,
-    stamp: self.stamp,
-    prev_stamp: self.prev_stamp,
     given_n: self.given_n,
     prev_grouped: self.prev_grouped,
     heads_at: if self.heads_at.is_empty() { [] } else { self.heads_at.copy() },
@@ -3831,12 +3778,6 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.occ_clip_u = o.occ_clip_u
   self.occ_clip_r = o.occ_clip_r
   self.units = o.units
-  self.prev_hash = o.prev_hash
-  self.prev_at = o.prev_at
-  self.cur_hash = o.cur_hash
-  self.cur_at = o.cur_at
-  self.stamp = o.stamp
-  self.prev_stamp = o.prev_stamp
   self.given_n = o.given_n
   self.prev_grouped = o.prev_grouped
   self.heads_at = o.heads_at

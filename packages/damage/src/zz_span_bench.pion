@@ -1,6 +1,6 @@
 // Scroll benchmarks (`pionc bench packages/damage`): one `bench_loop` iteration is one frame of a phone-sized list
 // scrolled 6 points and back compared (`Damage::next` with `shift_ok`): drawn unit by unit (30 rows' headers, their
-// words loose, a turning mark in every fourth row, then a thumb and glass over its ends: Damage::span_shift_try), and
+// words loose, a turning mark in every fourth row, then a thumb and glass over its ends: Damage::span_find), and
 // kept whole by one header (Damage::shift_try).
 
 let zs_w : Double = 390.0

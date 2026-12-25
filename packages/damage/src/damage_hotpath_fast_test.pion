@@ -59,9 +59,6 @@ test "instance diff matches a scalar scan of 4096 random pairs" {
       b[128 + slot] = -0.0
     }
     check_hot_pair(a, b)
-    if inst_hash(a, 1) != perf91_ref_inst_hash(a, 1) {
-      abort("instance hash disagrees with the four-lane reference")
-    }
   }
 }
 
