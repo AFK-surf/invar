@@ -102,6 +102,8 @@ void mb_render_trim_window(void);
 // preserving CAMetalLayer's last valid full-size drawable for the App Switcher, then force a fresh whole frame on resume
 void mb_render_background(void);
 void mb_render_foreground(void);
+// Whether the app is quitting (main thread; the app's: mac_app.m, ios_app.m): no layer is told as lost any more.
+int mb_host_quitting(void);
 void mb_render_memory_warning(void);
 // 1 while Metal is recovering from recent command-buffer errors or repeated OOM/drawable starvation (forces frame-1
 // solid-glass keep-alive via mb_host_thermal_throttled() and clears automatically on clean Metal completion).
@@ -298,6 +300,8 @@ enum {
   MB_OUTSIDE_NOTICE = 24,
   MB_OUTSIDE_MIDI = 25,
   MB_OUTSIDE_CLIP_WRITE = 26,
+  // a write of layer id the renderer took failed on the GPU after (@hostapi.outside_layer_lost)
+  MB_OUTSIDE_LAYER_LOST = 27,
   // window id's widgets asked for between frames, by what waits for the answer: told now (mb_host_a11y_tree), before
   // it returns, or not at all
   MB_OUTSIDE_A11Y = 29,

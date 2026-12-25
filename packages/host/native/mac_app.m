@@ -11706,6 +11706,8 @@ void mb_host_exit(int32_t code) {
   exit(0);
 }
 
+int mb_host_quitting(void) { return mac_quitting; }
+
 void mb_host_set_back(mb_back_fn f) { back_cb = f; }
 void mb_host_back_enabled(int32_t on) {
   MBWinSlot *slot = slot_now();
