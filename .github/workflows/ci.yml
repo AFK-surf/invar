@@ -4259,7 +4259,7 @@ jobs:
 
       - name: Start WebKit probe apt install (background)
         # Main apt just released the dpkg lock; install libwebkitgtk-6.0-4, xvfb and at-spi2-core in the background so it overlaps
-        # with linux-native-build. linux_grab_page_test deterministic tests use fake hooks and skip the live probe when
+        # with the build. linux_grab_page_test deterministic tests use fake hooks and skip the live probe when
         # DISPLAY is unset, so installing these packages early does not alter check-linux-host.sh.
         if: steps.host.outputs.run == 'true' && steps.scope.outputs.webkit_probe == 'true'
         run: |
@@ -4395,8 +4395,6 @@ jobs:
           if [ "${{ github.event_name }}" = pull_request ] && [ "$GLES_RENDER" = false ]; then
             args+=(--skip-gles)
           fi
-          NON_GLES_DIR="$RUNNER_TEMP/non-gles-done"
-          rm -rf "$NON_GLES_DIR"
           # Seed ccache on main even on an archive hit when no compiler cache exists.
           if [ "$NATIVE_CACHE_HIT" = true ] &&
              { [ "$GITHUB_REF" != refs/heads/main ] || [ -n "$CCACHE_MATCHED" ]; }; then
@@ -4406,18 +4404,8 @@ jobs:
               CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=200M
             mkdir -p "$CCACHE_DIR"
             ccache --zero-stats > /dev/null || true
-            # Run non-GLES test groups alongside gles_render_test.c compilation so cores 2-4 do not idle during --build-only,
-            # leaving gles_render_test shards running uncontended in the --reuse-archive pass.
-            if [ "$GLES_RENDER" != false ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ "$WEBKIT_PROBE" = true ]; }; then
-              INVAR_PRE_APT_DONE_DIR="$PRE_DIR" INVAR_LINUX_RUN_NON_GLES_WITH_BUILD=1 \
-                INVAR_LINUX_NON_GLES_DONE_DIR="$NON_GLES_DIR" INVAR_LINUX_GRAB_READY_FILE="$GRAB_READY" \
-                bash scripts/check-linux-host.sh --build-only "${args[@]}"
-              echo "linux-native-build ${SECONDS}s rc=0" >> "$RUNNER_TEMP/timings.txt"
-              args+=(--reuse-archive)
-            fi
           fi
-          INVAR_PRE_APT_DONE_DIR="$PRE_DIR" INVAR_LINUX_NON_GLES_DONE_DIR="$NON_GLES_DIR" \
-            INVAR_LINUX_GRAB_READY_FILE="$GRAB_READY" INVAR_GLES_LP_NUM_THREADS=0 \
+          INVAR_PRE_APT_DONE_DIR="$PRE_DIR" INVAR_LINUX_GRAB_READY_FILE="$GRAB_READY" INVAR_GLES_LP_NUM_THREADS=0 \
             bash scripts/check-linux-host.sh "${args[@]}"
           if [ -n "${CCACHE_DIR:-}" ]; then bash scripts/ci-ccache-stats.sh linux-host-build; fi
 
@@ -4485,7 +4473,7 @@ jobs:
 
       - name: Save native host cache (Linux archive + native C test binaries)
         id: native-save
-        # main only (PRs restore main's): runs on success or cancel once --build-only wrote .build-ok.
+        # main only (PRs restore main's): runs on success or cancel once every program was built (.build-ok).
         if: ${{ !failure() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' && steps.native-build-ready.outputs.ready == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -4495,7 +4483,7 @@ jobs:
           key: ${{ steps.native-env.outputs.native_host_key }}
 
       - name: Save compiler cache
-        # main only, saved alongside native-host-v5 once --build-only wrote .build-ok.
+        # main only, saved alongside native-host-v5 once every program was built (.build-ok).
         id: ccache-save
         if: ${{ !failure() && github.ref == 'refs/heads/main' && steps.ccache-cache.outputs.cache-hit != 'true' && steps.native-build-ready.outputs.ready == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4

@@ -27,7 +27,7 @@ for arg in "$@"; do
 done
 
 # --build-only builds the archive and every native test program but runs none of them (nor the pionc
-# parity/workspace tests): CI builds and saves them before its test step, which then runs with --reuse-archive.
+# parity/workspace tests): a later --reuse-archive runs them.
 if [ "$BUILD_ONLY" = "1" ]; then
   SKIP_WS_PION_TESTS=1
   SKIP_DAMAGE_PARITY=1
@@ -40,12 +40,10 @@ if [ "$SKIP_GLES" = "1" ] && [ "$BUILD_ONLY" = "1" ]; then
   echo "NOTE: --skip-gles is ignored with --build-only (the build always includes gles_render_test)"
   SKIP_GLES=0
 fi
-RUN_NON_GLES_WITH_BUILD="${INVAR_LINUX_RUN_NON_GLES_WITH_BUILD:-0}"
 PRE_APT_DONE_DIR="${INVAR_PRE_APT_DONE_DIR:-}"
-NON_GLES_DONE_DIR="${INVAR_LINUX_NON_GLES_DONE_DIR:-}"
 GRAB_READY_FILE="${INVAR_LINUX_GRAB_READY_FILE:-}"
 run_t() {
-  if [ "$BUILD_ONLY" = "1" ] && [ "$RUN_NON_GLES_WITH_BUILD" != "1" ]; then
+  if [ "$BUILD_ONLY" = "1" ]; then
     echo "  BUILT  (not run: --build-only) $*"
     return 0
   fi
@@ -59,6 +57,7 @@ TEST_OBJ_DIR="$OUT_DIR/.test-obj"
 LIB="$OUT_DIR/libinvar_host_linux.a"
 CACHE_META="$OUT_DIR/cache-meta.txt"
 BUILD_OK="$OUT_DIR/.build-ok"
+GLES_BUILT="$OUT_DIR/.gles-built"
 
 LD_FAST_FLAGS=()
 
@@ -202,7 +201,7 @@ case "$GLES_SHARDS" in
     ;;
 esac
 if [ "$REUSE_OK" -ne 1 ]; then
-  rm -rf "$TEST_OBJ_DIR"
+  rm -rf "$TEST_OBJ_DIR" "$GLES_BUILT"
   mkdir -p "$TEST_OBJ_DIR"
   EPOXY_ZLIB_CFLAGS="$(pkg-config --cflags epoxy zlib)"
   EPOXY_ZLIB_LIBS="$(pkg-config --libs epoxy zlib)"
@@ -244,6 +243,7 @@ fi
       -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
       -DMB_TEST_GPU3D -I"$gpu" -Ipackages/host/compat -Ipackages/host/native $EPOXY_ZLIB_CFLAGS \
       -- "$TEST_OBJ_DIR/pion_gpu.o" "$TEST_OBJ_DIR/pion_gpu_gles3.o" $EPOXY_ZLIB_LIBS -ldl -lpthread -lm
+    : > "$GLES_BUILT"
   fi
   if [ "$BUILD_ONLY" = "1" ]; then
     echo "  BUILT  (not run: --build-only) $OUT_DIR/gles_render_test (--part=1..$GLES_SHARDS/$GLES_SHARDS)"
@@ -807,7 +807,7 @@ linux_away_test() {
       -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
       -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
-  if [ "$BUILD_ONLY" = "1" ] && [ "$RUN_NON_GLES_WITH_BUILD" != "1" ]; then
+  if [ "$BUILD_ONLY" = "1" ]; then
     run_t "$OUT_DIR/linux_before_quit_test"
   else
     lbq_out="$(run_t "$OUT_DIR/linux_before_quit_test")"
@@ -913,14 +913,8 @@ linux_single_instance_test() {
 
 app_calls_post_utf8_test() {
   echo "==> Pure-UTF-8 app_calls & post (app_calls_api.h / post.h) unit test"
-  if [ -z "$NON_GLES_DONE_DIR" ] || [ ! -f "$NON_GLES_DONE_DIR/app_calls_hdr_check.ok" ]; then
-    printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
-      | $CC -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
-    if [ -n "$NON_GLES_DONE_DIR" ]; then
-      printf 'ok\n' > "$NON_GLES_DONE_DIR/app_calls_hdr_check.ok.tmp"
-      mv -f "$NON_GLES_DONE_DIR/app_calls_hdr_check.ok.tmp" "$NON_GLES_DONE_DIR/app_calls_hdr_check.ok"
-    fi
-  fi
+  printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
+    | $CC -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/app_calls_post_utf8_test.c "$OUT_DIR/app_calls_post_utf8_test" \
       -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -1008,7 +1002,7 @@ pace_launch_test() {
     readelf -d "$OUT_DIR/linux_stream_test" | grep 'NEEDED' >&2
     exit 1
   fi
-  if { [ -z "$NON_GLES_DONE_DIR" ] || [ ! -f "$NON_GLES_DONE_DIR/libsoup_abi_check.ok" ]; } && pkg-config --exists libsoup-3.0 2>/dev/null; then
+  if pkg-config --exists libsoup-3.0 2>/dev/null; then
     $CC -x c -std=c11 -Wall -Wextra -Werror -Werror=incompatible-pointer-types -Wno-unused-function \
       -Ipackages/host/native $(pkg-config --cflags glib-2.0 gio-2.0 libsoup-3.0) -fsyntax-only - << 'EOF'
 #include <libsoup/soup.h>
@@ -1056,10 +1050,6 @@ void invar_soup_abi_check(void) {
   (void)a; (void)fn_status; (void)fn_hdrs_new; (void)fn_iter_init; (void)fn_iter_next; (void)fn_same_site; (void)fn_get_same_site;
 }
 EOF
-    if [ -n "$NON_GLES_DONE_DIR" ]; then
-      printf 'ok\n' > "$NON_GLES_DONE_DIR/libsoup_abi_check.ok.tmp"
-      mv -f "$NON_GLES_DONE_DIR/libsoup_abi_check.ok.tmp" "$NON_GLES_DONE_DIR/libsoup_abi_check.ok"
-    fi
   fi
   run_t "$OUT_DIR/linux_launch_test"
   LDCONFIG_BIN="$(command -v ldconfig || command -v /sbin/ldconfig || command -v /usr/sbin/ldconfig || true)"
@@ -1092,11 +1082,8 @@ EOF
 C_TEST_FAIL=0
 TEST_LOGS=()
 declare -A TEST_PIDS=()
-if [ -n "$NON_GLES_DONE_DIR" ]; then
-  mkdir -p "$NON_GLES_DONE_DIR"
-fi
 wait_test() {
-  local pid="" rc=0 grp=""
+  local pid="" rc=0
   if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
     wait -n -p pid "${!TEST_PIDS[@]}" || rc=$?
   fi
@@ -1106,29 +1093,13 @@ wait_test() {
     rc=0
     wait "$pid" || rc=$?
   fi
-  grp="${TEST_PIDS[$pid]}"
   unset "TEST_PIDS[$pid]"
-  if [ "$rc" -ne 0 ]; then
-    C_TEST_FAIL=1
-  elif [ "$BUILD_ONLY" = "1" ] && [ "$RUN_NON_GLES_WITH_BUILD" = "1" ] && [ -n "$NON_GLES_DONE_DIR" ]; then
-    cp -f "$TEST_LOG_DIR/$grp.log" "$NON_GLES_DONE_DIR/$grp.log"
-    printf 'ok\n' > "$NON_GLES_DONE_DIR/$grp.ok"
-  fi
+  [ "$rc" -eq 0 ] || C_TEST_FAIL=1
 }
 
 for group in linux_role_size_test linux_frame_sni_test linux_away_test pace_launch_test \
     linux_single_instance_test compat_int32_stride_test linux_env_test raw_premul_test \
     groups_test app_calls_post_utf8_test linux_text_test linux_image_test; do
-  if [ "$REUSE_OK" -eq 1 ] && [ -n "$NON_GLES_DONE_DIR" ] && [ -f "$NON_GLES_DONE_DIR/$group.ok" ]; then
-    log="$TEST_LOG_DIR/$group.log"
-    TEST_LOGS+=("$log")
-    if [ -f "$NON_GLES_DONE_DIR/$group.log" ]; then
-      cp -f "$NON_GLES_DONE_DIR/$group.log" "$log"
-    else
-      printf '==> %s (already passed during build)\n' "$group" > "$log"
-    fi
-    continue
-  fi
   if [ "${INVAR_LINUX_CC_JOBS:-0}" -gt 0 ] && [ "${#TEST_PIDS[@]}" -ge "$INVAR_LINUX_CC_JOBS" ]; then
     wait_test
   fi
@@ -1138,17 +1109,23 @@ for group in linux_role_size_test linux_frame_sni_test linux_away_test pace_laun
   TEST_PIDS[$!]=$group
 done
 while [ "${#TEST_PIDS[@]}" -gt 0 ]; do wait_test; done
+# Every other program is built and passed: once gles_render_test is linked too, the build is whole and may be saved,
+# whether or not this run lives to see gles_render_test's end (it is the last to end by far).
+if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ] && [ "$SKIP_GLES" != "1" ]; then
+  while [ ! -f "$GLES_BUILT" ] && kill -0 "$PID_GLES" 2>/dev/null; do sleep 0.1; done
+  if [ -f "$GLES_BUILT" ]; then
+    rm -rf "$TEST_OBJ_DIR" "$GLES_BUILT"
+    printf '%s\n' "$CURRENT_META" > "$CACHE_META.tmp"
+    mv -f "$CACHE_META.tmp" "$CACHE_META"
+    printf 'ok\n' > "$BUILD_OK.tmp"
+    mv -f "$BUILD_OK.tmp" "$BUILD_OK"
+    echo "  [timing] every program built, all but gles_render_test passed: ${SECONDS}s"
+  fi
+fi
 wait "$PID_GLES" || C_TEST_FAIL=1
 GLES_WAITED=1
 cat "${TEST_LOGS[@]}" "$TEST_LOG_DIR/gles_render_test.log"
 
-if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ] && [ "$SKIP_GLES" != "1" ]; then
-  rm -rf "$TEST_OBJ_DIR"
-  printf '%s\n' "$CURRENT_META" > "$CACHE_META.tmp"
-  mv -f "$CACHE_META.tmp" "$CACHE_META"
-  printf 'ok\n' > "$BUILD_OK.tmp"
-  mv -f "$BUILD_OK.tmp" "$BUILD_OK"
-fi
 
 PARITY_FAIL=0
 if [ -n "$PID_PARITY" ]; then
