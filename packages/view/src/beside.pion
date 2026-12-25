@@ -486,7 +486,9 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> Option[(Double
     _ => rect
   }
   let on = if b.holds_side || b.lock_side { n.interact.motion.went } else { None }
-  let (x, y, _) = place_beside(rect, self.laid_width_of(at), n.flex.height, self.last_w, self.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset, padding=b.padding, flip=b.flip, rtl=self.beside_rtl(at, b), clear=self.clear.untracked(), away?=self.away)
+  let rest_side = self.beside_rest_side(at, b, rect, self.laid_width_of(at), n.flex.height, 1.0, on, self.clear.untracked(), laid=true)
+  let on = match rest_side { Some(_) => rest_side, Option::None => on }
+  let (x, y, _) = place_beside(rect, self.laid_width_of(at), n.flex.height, self.last_w, self.last_h, side=b.side, on?=on, lock_side=b.lock_side || rest_side is Some(_), along=b.along, offset=b.offset, along_offset=b.along_offset, padding=b.padding, flip=b.flip, rtl=self.beside_rtl(at, b), clear=self.clear.untracked(), away?=self.away)
   Some((x, y))
 }
 
@@ -613,6 +615,75 @@ fn Tree::beside_narrowed(self : Tree, at : Int, own : Bool) -> Unit {
   if own {
     self.nodes[at].flex.set_style_width(.Auto)
   }
+}
+
+///|
+/// The side node `at` goes on beside its anchor as `b` says, `w` by `h` and drawn at `scale`, while what holds the anchor
+/// (or it) is on a way not at its end yet (View::moved_by: a page sliding in): by where the anchor comes to rest, that
+/// way alone taken out of `rect`, where it is drawn now (scrolled, laid out anew, the window made another size, its
+/// bars (`clear`) come up: in it as ever, the side worked out again by them), so that it is on that side from its first
+/// frame and never crosses over its anchor in the middle of the way. Where it goes on that side follows the anchor as
+/// it is drawn. An anchor that comes to rest out of the window (its page going) tells no side: it stays `on` the one it
+/// is on, none where it is on none. None where no way moves the anchor, or it goes beside the pointer: placed by `rect`.
+/// `laid`: `rect` is where the layout under way has it, not placed yet (Tree::beside_laid's): what is left of the way is
+/// worked out in its terms too (Tree::laid_to_rest), not of where the last frame placed it.
+fn Tree::beside_rest_side(self : Tree, at : Int, b : Beside, rect : (Double, Double, Double, Double), w : Double, h : Double, scale : Double, on : Option[Side], clear : (Double, Double, Double, Double), laid~ : Bool = false) -> Option[Side] {
+  if b.at_pointer {
+    return Option::None
+  }
+  // (looked for up its holders before anything is projected: at rest, nothing more is worked out)
+  let mut i = b.anchor.at
+  let mut moving = false
+  while i >= 0 && !moving {
+    let m = self.nodes[i]
+    if m.interact.motion.moved_by is Some(_) && m.interact.motion.moved_ends is Some(ends) {
+      moving = signals::untracked(fn() { ends(m.flex.width, m.flex.height) > self.clock.untracked() })
+    }
+    i = m.parent()
+  }
+  guard moving else { return Option::None }
+  let (dx, dy) = if laid {
+    self.laid_to_rest(b.anchor.at)
+  } else {
+    let (x, y, _, _) = self.projected(b.anchor.at, for_beside=true)
+    let (rx, ry, _, _) = self.projected(b.anchor.at, for_beside=true, settled=true)
+    (rx - x, ry - y)
+  }
+  let rest = (rect.0 + dx, rect.1 + dy, rect.2, rect.3)
+  if rest.0 >= self.last_w || rest.1 >= self.last_h || rest.0 + rest.2 <= 0.0 || rest.1 + rest.3 <= 0.0 {
+    return self.nodes[at].interact.motion.went
+  }
+  let (_, _, side) = place_beside(rest, w, h, self.last_w, self.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset * scale, padding=b.padding, flip=b.flip, rtl=self.beside_rtl(at, b), clear=clear, away?=self.away)
+  Some(side)
+}
+
+///|
+/// How far node `at` still is from where the ways of what holds it (View::moved_by) leave it, as of the layout under
+/// way, at the moment drawn (Tree::laid_window_at's terms, no scale in them): each way's end less where it is now. What
+/// goes beside another is not moved by its own way (Tree::beside_laid), only by those of what holds it, as
+/// Tree::projected's `settled` has it.
+fn Tree::laid_to_rest(self : Tree, at : Int) -> (Double, Double) {
+  let mut x = 0.0
+  let mut y = 0.0
+  let mut i = at
+  while i >= 0 {
+    let m = self.nodes[i]
+    if !m.slot() && m.interact.motion.moved_by is Some(by) && m.interact.motion.moved_ends is Some(ends) && m.interact.input.extra.beside is None {
+      let (w, h) = (m.flex.width, m.flex.height)
+      signals::untracked(fn() {
+        let now = self.clock.untracked()
+        let end = ends(w, h)
+        if end > now {
+          let (x0, y0) = (by.f)(w, h, now)
+          let (x1, y1) = (by.f)(w, h, end)
+          x += x1 - x0
+          y += y1 - y0
+        }
+      })
+    }
+    i = m.parent()
+  }
+  (x, y)
 }
 
 ///|
@@ -1239,7 +1310,9 @@ fn tree_besides_placed_place_one(refused_cap : (Int) -> Unit, self_cap : Tree, s
   } else {
     (ct, cr, cb, cl)
   }
-  let (x, y, went) = place_beside(rect, n.lw * hs, n.lh * hs, self_cap.last_w, self_cap.last_h, side=b.side, on?=on, lock_side=b.lock_side, along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, rtl=self_cap.beside_rtl(at, b), clear=beside_clear, away?=self_cap.away)
+  let rest_side = self_cap.beside_rest_side(at, b, rect, n.lw * hs, n.lh * hs, hs, on, beside_clear)
+  let on = match rest_side { Some(_) => rest_side, Option::None => on }
+  let (x, y, went) = place_beside(rect, n.lw * hs, n.lh * hs, self_cap.last_w, self_cap.last_h, side=b.side, on?=on, lock_side=b.lock_side || rest_side is Some(_), along=b.along, offset=b.offset, along_offset=b.along_offset * hs, padding=b.padding, flip=b.flip, rtl=self_cap.beside_rtl(at, b), clear=beside_clear, away?=self_cap.away)
   let (x, y) = match n.interact.input.extra.beside_slide {
     Some(f) =>
     match signals::untracked(f) {
