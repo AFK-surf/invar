@@ -399,8 +399,7 @@ fn Tree::each_drawn_found_nodes_raw(
 ///|
 /// Whether anything of the tree is on a flight's way or hides a staying shared end now (the walk then draws each node on
 /// it where its flight has it or hides the staying end: `Tree::each_drawn_in_order`'s `flying` and
-/// `has_hidden_stays`). What passes over whole what lies past its clip as it paints (ui's viewport skip) passes over
-/// nothing while this holds, as a flight begun changes no count of changes (`Tree::drawn_rev`) of what holds it.
+/// `has_hidden_stays`).
 pub fn Tree::flies_now(self : Tree) -> Bool {
   self.flights.length() > 0 || self.shared_stays_hidden_ids > 0
 }

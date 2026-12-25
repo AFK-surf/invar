@@ -1123,6 +1123,7 @@ fn ride_heads_held(k : RideKept, id : view::NodeId) -> Unit {
 ///|
 /// Every row kept let go, each with its group (ride_let_go), what the walks over them know left as it is.
 fn ride_let_go_kept() -> Unit {
+  last_paint_let_go()
   for id in ride_kept.keys() {
     ride_let_go(id)
   }
@@ -1131,6 +1132,7 @@ fn ride_let_go_kept() -> Unit {
 ///|
 /// All the rows kept let go (view_forget).
 fn ride_let_go_all() -> Unit {
+  last_paint_let_go()
   ride_walked.v = RideWalks::new()
   ride_unkept.clear()
   { let iter_1 = collections::ordered_map_iter_lazy(ride_groups); while true { match (iter_1.next)() { Some((g, _)) => {
@@ -2811,11 +2813,12 @@ fn Ctx::ride_spot(self : Ctx, c : view::Content, x : Double, y : Double, s : Dou
   let riding = riding_now()
   picture_last[6] = -1
   picture_last[7] = -1
+  let at = self.ninst
   if riding is Option::None && list_riding.v is Option::None {
     self.ride_draw(c, x, y, s, a, seen, ux=ux, uy=uy, allow_snap=allow_snap)
+    self.last_paint_picture(at, c, x, y, s, a, seen, ux, uy)
     return
   }
-  let at = self.ninst
   let k = clip_top()
   self.ride_draw(c, x, y, s, a, seen, ux=ux, uy=uy, allow_snap=allow_snap)
   let spot = RideSpot::{
@@ -3738,9 +3741,18 @@ fn ride_put(k : RideKept, i0 : Int, n : Int, s : FixedArray[Float], at : Int, dx
 }
 
 ///|
-/// What is drawn now draws what moving it would not draw again: the innermost being drawn to be kept not kept, nor what
-/// holds it (ride_into_outer).
+/// What is drawn now is drawn otherwise with nothing the tree marks as changed (by the clock, a finger, what lies under
+/// it): the innermost being drawn to be kept not kept, nor what holds it (ride_into_outer), it and each that holds it
+/// gone through in every paint (last_paint_leans).
 fn ride_spoil() -> Unit {
+  last_paint_leans(-1)
+  ride_spoil_moved()
+}
+
+///|
+/// What is drawn now draws what moving it would not draw again: the innermost being drawn to be kept, and moved, not
+/// kept, nor what holds it. Where it lies still it draws what it drew.
+fn ride_spoil_moved() -> Unit {
   match riding_now() {
     Some(r) => r.spoiled = true
     Option::None => ()

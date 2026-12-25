@@ -752,13 +752,13 @@ fn Node::walk_scroll_offsets(
 fn Node::skip_draw(
   self : Node,
   t : Tree,
-  skip : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
-  ord : Int, flags : Int, at : Int, x : Double, y : Double, a : Double, s : Double,
+  skip : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool,
+  ord : Int, flags : Int, at : Int, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double,
 ) -> Bool {
   if self.content(t, at) is Some(c) {
-    return skip(ord, flags, at, self.gen(), x, y, c.w, c.h, a, s)
+    return skip(ord, flags, at, self.gen(), x, y, c.w, c.h, a, s, ux, uy)
   }
-  skip(ord, flags, at, self.gen(), x, y, self.lw, self.lh, a, s)
+  skip(ord, flags, at, self.gen(), x, y, self.lw, self.lh, a, s, ux, uy)
 }
 
 fn Node::content_size(self : Node, t : Tree, at : Int) -> (Double, Double) {

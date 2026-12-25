@@ -1204,6 +1204,9 @@ fn Tree::node_paint_flags_fast(
     motion.flip_across.1 != 0.0 || motion.flip_round is Some(_) {
       flags = flags | PAINT_GROUND_DRAWN
     }
+    if motion.overlay_ground_drawn_fn is Some(_) {
+      flags = flags | PAINT_GROUND_ASKED
+    }
     has_lift = flying && motion.lift is Some(_)
     if has_lift {
       flags = flags | PAINT_LIFT

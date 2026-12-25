@@ -126,7 +126,7 @@ fn words_region_of(tree : view::Tree) -> Option[WordsRegion] {
   // Anything on a flight's way is drawn where its flight has it (Tree::each_drawn_in_order's `flying`): in the order of
   // a node that does not hold it (the column of the end that stays, FlightRoute's `in_stays`), cut as that alone cuts it.
   // What holds nothing picked, or cuts it away, may then draw what is: nothing passed over while anything flies, as the
-  // viewport's skip passes over nothing then (zz_invar_view_skip.pion), but all once one is found.
+  // viewport's skip passes over nothing then (last_paint.pion), but all once one is found.
   if tree.flies_now() {
     return Some(WordsRegion::{ tree: tree, lenders: lenders, marks: None, inside_until: 0x7FFFFFFF, flying: true })
   }

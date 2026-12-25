@@ -2782,7 +2782,7 @@ fn Ctx::emit_shape_content(
       Option::None
     }
   }
-  let track_ride = glyphs_kept.v is Option::None && (!ridings.is_empty() || list_riding.v is Some(_))
+  let track_ride = glyphs_kept.v is Option::None && (!ridings.is_empty() || list_riding.v is Some(_) || last_paint.v.on)
   let was_kept = glyphs_kept.v
   let ride_kept = if track_ride {
     let k = KeptGlyphs::new()
@@ -2795,7 +2795,10 @@ fn Ctx::emit_shape_content(
   if track_ride {
     glyphs_kept.v = was_kept
     match ride_kept {
-      Some(k) => ride_glyphs_kept(k)
+      Some(k) => {
+        ride_glyphs_kept(k)
+        last_paint_tiles(k)
+      }
       Option::None => ()
     }
   }
@@ -3058,7 +3061,7 @@ fn Ctx::view_blit_shapes(
   post_unclip~ : Bool = false,
 ) -> Unit {
   let eff_sc = if sc > 0.0 { sc } else { 1.0 }
-  let track_ride = glyphs_kept.v is Option::None && (!ridings.is_empty() || list_riding.v is Some(_))
+  let track_ride = glyphs_kept.v is Option::None && (!ridings.is_empty() || list_riding.v is Some(_) || last_paint.v.on)
   let was_kept = glyphs_kept.v
   let ride_kept = if track_ride {
     let k = KeptGlyphs::new()
@@ -3238,7 +3241,10 @@ fn Ctx::view_blit_shapes(
   if track_ride {
     glyphs_kept.v = was_kept
     match ride_kept {
-      Some(k) => ride_glyphs_kept(k)
+      Some(k) => {
+        ride_glyphs_kept(k)
+        last_paint_tiles(k)
+      }
       Option::None => ()
     }
   }

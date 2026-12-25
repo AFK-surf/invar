@@ -73,6 +73,7 @@ pub fn View::drawn_clear_while(self : View, by : View, into on : Live[Bool]) -> 
     if n.interact.input.extra.drawn_clear != now {
       self.tree.drawn_clear_set(n, now)
       // (drawn otherwise: painted again)
+      self.tree.touched(self.at, words=false, said=false)
       self.tree.draws_rev = self.tree.draws_rev + 1
       self.tree.draws_any_rev = self.tree.draws_any_rev + 1
       self.tree.drawn_due = true

@@ -2390,6 +2390,9 @@ pub let PAINT_RIDES_SCROLL : Int = 2048
 pub let PAINT_GROUP_ALPHA : Int = 4096
 pub let PAINT_CORNERS_ROUND : Int = 8192
 pub let PAINT_SATURATION : Int = 16384
+/// Its ground is asked of a function as it is painted (View::morph_overlay): it may be drawn otherwise with nothing of
+/// it marked changed (Tree::drawn_rev).
+pub let PAINT_GROUND_ASKED : Int = 32768
 
 ///|
 /// Whether the live node at this slot and generation draws its corners as circular arcs (View::circular_corners).
@@ -2505,8 +2508,8 @@ pub fn Tree::each_drawn_laid_or_past_ord(
 /// directly from the already-loaded `Node` and `Look` without per-node `paint_flags_of` calls.
 /// A paint visit contributes toward snapshot cache admission. `draws_at` has the same precedence and revision rules.
 /// `offsets_at(at, gen)` takes precedence over `offsets`. Both are called only for scroll offsets on committed nodes.
-/// The read-only `skip_at(ord, pflags, at, gen, x, y, w, h, a, s)` returns true to skip the whole subtree before
-/// delivering or admitting its content. Its rectangle uses the same committed dimensions the visitor would receive.
+/// The read-only `skip_at(ord, pflags, at, gen, x, y, w, h, a, s, ux, uy)` returns true to skip the whole subtree before
+/// delivering or admitting its content. It is told the same committed dimensions and place the visitor would receive.
 pub fn Tree::each_drawn_paint_ord(
   self : Tree,
   f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
@@ -2515,7 +2518,7 @@ pub fn Tree::each_drawn_paint_ord(
   draws_rev? : Int,
   draws_at? : (Int, Int, Bool) -> Bool,
   offsets_at? : (Int, Int) -> Bool,
-  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool,
 ) -> Unit {
   let draws_rev = draws_rev.unwrap_or(-1)
   self.each_drawn_in_order(
@@ -2884,7 +2887,7 @@ pub fn Tree::each_drawn_paint_nodes_ord(
   draws_rev? : Int,
   draws_at? : (Int, Int, Bool) -> Bool,
   offsets_at? : (Int, Int) -> Bool,
-  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool,
 ) -> Unit {
   let draws_rev = draws_rev.unwrap_or(-1)
   let p = PaintNode::new()

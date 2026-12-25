@@ -7487,6 +7487,8 @@ pub fn View::drawn_clear_of(self : View, by : View) -> View {
   guard self.live() is Some(n) else { return self }
   // counted (zz_invar_hit_hot.pion)
   self.tree.drawn_clear_set(n, Some(by.id()))
+  // (drawn otherwise in its place: none of what holds it is what it drew, Tree::drawn_rev)
+  self.tree.touched(self.at, words=false, said=false)
   self.tree.marked()
   self
 }
@@ -22872,7 +22874,7 @@ let noop_drawn_content : (Int, Int, Content, Double, Double, Double, Double, Dou
 let empty_fixed_int : FixedArray[Int] = []
 
 ///|
-fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev~ : Int = -1, inputs_only~ : Bool = false, want_flags~ : Bool = false, wheels~ : Bool = false, has_point~ : Bool = false, px~ : Double = 0.0, py~ : Double = 0.0, draws_at? : (Int, Int, Bool) -> Bool, offsets_at? : (Int, Int) -> Bool, skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool, admit~ : Bool = false) -> Unit {
+fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev~ : Int = -1, inputs_only~ : Bool = false, want_flags~ : Bool = false, wheels~ : Bool = false, has_point~ : Bool = false, px~ : Double = 0.0, py~ : Double = 0.0, draws_at? : (Int, Int, Bool) -> Bool, offsets_at? : (Int, Int) -> Bool, skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool, admit~ : Bool = false) -> Unit {
   self.each_drawn_walk_dispatch(
     false,
     noop_drawn_node,
@@ -22895,7 +22897,7 @@ fn Tree::each_drawn_in_order(self : Tree, f : (Int, Int, Content, Double, Double
 
 ///|
 /// Node-index twin of `Tree::each_drawn_in_order` that delivers `node_at : Int` directly without materializing `Content`.
-fn Tree::each_drawn_nodes_in_order(self : Tree, f : (Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev~ : Int = -1, inputs_only~ : Bool = false, want_flags~ : Bool = false, wheels~ : Bool = false, has_point~ : Bool = false, px~ : Double = 0.0, py~ : Double = 0.0, draws_at? : (Int, Int, Bool) -> Bool, offsets_at? : (Int, Int) -> Bool, skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool) -> Unit {
+fn Tree::each_drawn_nodes_in_order(self : Tree, f : (Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool, drawing? : (Content) -> Bool, offsets? : (Content) -> Bool, drawing_rev~ : Int = -1, inputs_only~ : Bool = false, want_flags~ : Bool = false, wheels~ : Bool = false, has_point~ : Bool = false, px~ : Double = 0.0, py~ : Double = 0.0, draws_at? : (Int, Int, Bool) -> Bool, offsets_at? : (Int, Int) -> Bool, skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool) -> Unit {
   self.each_drawn_walk_dispatch(
     true,
     f,
@@ -22934,7 +22936,7 @@ fn Tree::each_drawn_walk_dispatch(
   py~ : Double = 0.0,
   draws_at? : (Int, Int, Bool) -> Bool,
   offsets_at? : (Int, Int) -> Bool,
-  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool,
 ) -> Unit {
   let mut wmarks = empty_wheel_marks
   let mut wepoch = -1
@@ -23211,7 +23213,7 @@ fn Tree::each_drawn_walk_fast(
   admit : Bool,
   offsets : Option[(Content) -> Bool],
   offsets_at : Option[(Int, Int) -> Bool],
-  skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool],
+  skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool],
   w : Walk,
   nd : FixedArray[Int],
   passing : Bool,
@@ -23410,8 +23412,8 @@ fn Tree::each_drawn_walk_fast(
         0
       }
       if skip_at is Some(skip) && (if (n.draw_flags & content_cached) == 0L {
-        skip(i, pflags, node_at, (n.gen_parent >> 32).to_int(), x, y, n.lw, n.lh, a, s)
-      } else { n.skip_draw(self, skip, i, pflags, node_at, x, y, a, s) }) {
+        skip(i, pflags, node_at, (n.gen_parent >> 32).to_int(), x, y, n.lw, n.lh, a, s, lx, ly)
+      } else { n.skip_draw(self, skip, i, pflags, node_at, x, y, a, s, lx, ly) }) {
         i = order_end[i]
         continue
       }
@@ -23458,7 +23460,7 @@ fn Tree::each_drawn_walk_full(
   admit : Bool,
   offsets : Option[(Content) -> Bool],
   offsets_at : Option[(Int, Int) -> Bool],
-  skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool],
+  skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool],
   wx : FixedArray[Double],
   wy : FixedArray[Double],
   wa : FixedArray[Double],
@@ -23682,7 +23684,7 @@ fn Tree::each_drawn_walk_full(
       } else {
         0
       }
-      if skip_at is Some(skip) && n.skip_draw(self, skip, i, pflags, node_at, x, y, a, s) {
+      if skip_at is Some(skip) && n.skip_draw(self, skip, i, pflags, node_at, x, y, a, s, lx, ly) {
         i = order_end[i]
         continue
       }
@@ -24704,7 +24706,7 @@ fn Tree::laid_held_toward_at(self : Tree, wanted_at : (Int) -> Bool) -> Array[(D
     at_out[i] = out.length()
     out.push((self.unfolded(c, lx, ly, a, 1.0), if h >= 0 { at_out[h] } else { -1 }, self.presses_said(c.id.at)))
     false
-  }, skip_at=fn(i, _, at, _, x, y, w, h, _, _) {
+  }, skip_at=fn(i, _, at, _, x, y, w, h, _, _, _, _) {
     if keep[i] { return false }
     let holder = self.order_holder[i]
     // No selected descendant, and no emitted holder to share a rectangle with.
@@ -28621,6 +28623,11 @@ fn Tree::raise_in_list(self : Tree, list : Int, bs : Array[NodeId]) -> Unit {
   }
   if was != bs {
     // (drawn in another order: painted again)
+    for b in bs {
+      if self.alive_id(b) {
+        self.touched(b.at, words=false, said=false)
+      }
+    }
     self.draws_rev = self.draws_rev + 1
     self.draws_any_rev = self.draws_any_rev + 1
     self.drawn_due = true

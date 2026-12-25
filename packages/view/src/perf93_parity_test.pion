@@ -38,7 +38,7 @@ fn v93_collect(
   offsets? : (Content) -> Bool,
   draws_rev? : Int,
   skip_children_of? : Int,
-  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double) -> Bool,
+  skip_at? : (Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool,
   full~ : Bool = false,
 ) -> Array[V93Sample] {
   let skip_children_of = match skip_children_of {
@@ -338,7 +338,7 @@ test "perf93: each_drawn_walk_fast matches each_drawn_walk_full bit-for-bit acro
 
   let prune = fn(
     _ : Int, _ : Int, at : Int, gen : Int,
-    _ : Double, _ : Double, _ : Double, _ : Double, _ : Double, _ : Double,
+    _ : Double, _ : Double, _ : Double, _ : Double, _ : Double, _ : Double, _ : Double, _ : Double,
   ) {
     at == skip_wrap_id.at && gen == skip_wrap_id.gen
   }
