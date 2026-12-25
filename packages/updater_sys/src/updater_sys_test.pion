@@ -83,3 +83,22 @@ test "updater_sys basic filesystem, atomic write, sha256, lock, and env roundtri
 
   debug_assert(rm_rf(tmp), "cleanup tmp dir")
 }
+
+test "an app the system did not let run is told from one that crashed as it started" {
+  // LaunchServices answers alike for both ("no error, no process"): the wait status says which.
+  let said = fn(end : Int64) -> String {
+    match mac_open_said(-5L, end, "no error, no process") {
+      MacOpen::Refused(why) => "refused: " + why
+      MacOpen::Ended(how) => "ended: " + how
+      _ => "runs"
+    }
+  }
+  debug_assert(said(-1L) == "refused: no error, no process", "refused: no error, no process")
+  debug_assert(said(9L) == "refused: no error, no process; killed as it started", "refused: no error, no process; killed as it started")
+  debug_assert(said(6L) == "ended: signal 6", "ended: signal 6")
+  debug_assert(said(0x86L) == "ended: signal 6", "ended: signal 6")
+  debug_assert(said(0x100L) == "ended: exit 1", "ended: exit 1")
+  debug_assert(said(0L) == "ended: exit 0", "ended: exit 0")
+  debug_assert(mac_open_said(42L, -1L, "") is MacOpen::Running(42L), "a process that runs is the app's")
+  debug_assert(mac_open_said(0L, -1L, "") is MacOpen::Pending, "no answer in time")
+}
