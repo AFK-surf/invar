@@ -708,8 +708,11 @@ fn ground_kind_own(a : FixedArray[Float], j : Int, px : Double, py : Double, own
       -1.0
     }
   } else if kind == 11.0 {
-    if a[b + 4] == 0.0f && a[b + 11].to_double() > 0.002 && in_inst(a, b, px, py) && inst_owner(j) != own {
-      a[b + 11].to_double()
+    if a[b + 4] == 0.0f && a[b + 11].to_double() > 0.002 && in_inst(a, b, px, py) {
+      // (a big fill's picture is told as its quads would be, kind 18: where it has ink, and whose it is)
+      let cover = big_fill_cover_at(a, b, px, py)
+      let another = inst_owner(j) != own || (cover >= 0.0 && own < 0 && (foreground < 0 || inst_by(j) != inst_by(foreground)))
+      if another && (cover < 0.0 || cover >= 0.5) { a[b + 11].to_double() } else { -1.0 }
     } else {
       -1.0
     }

@@ -371,6 +371,7 @@ test "shape_translation: pixel, gradient, subpixel phase, sparse contour, and L1
 }
 
 test "shape_translation: GPU fill, gradient-fallback fill, and GPU stroke draw at current outlines on cache hit" {
+  // (turned by next to nothing: one not turned is drawn from a picture)
   // 1) Immediate GPU fill (area >= 65536 physical px): frame 0 at (10, 10), frame 1 translated at (180, 140).
   let big_base = [stn_rect(10.0, 10.0, 140.0, 140.0)]
   let big_tr = stn_translate(big_base, 170.0, 130.0)
@@ -378,7 +379,7 @@ test "shape_translation: GPU fill, gradient-fallback fill, and GPU stroke draw a
   let moved_big = signals::signal(false)
   let t_gpu = Tester::tree(fn(root : view::View) {
     root.box(fn(v : view::View) {
-      v.size(400.0, 400.0).shapes(view::Live::By(fn() {
+      v.size(400.0, 400.0).turn(1.0e-9).shapes(view::Live::By(fn() {
         [paint::shape_of(if moved_big.get() { big_tr } else { big_base }, fill=0x3366CCFFL)]
       }))
     })
@@ -398,7 +399,7 @@ test "shape_translation: GPU fill, gradient-fallback fill, and GPU stroke draw a
   let moved_gfb = signals::signal(false)
   let t_gfb = Tester::tree(fn(root : view::View) {
     root.box(fn(v : view::View) {
-      v.size(400.0, 400.0).shapes(view::Live::By(fn() {
+      v.size(400.0, 400.0).turn(1.0e-9).shapes(view::Live::By(fn() {
         [paint::shape_of(if moved_gfb.get() { big_tr } else { big_base }, fill_gradient=Some(same_grad))]
       }))
     })

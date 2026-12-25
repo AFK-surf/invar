@@ -112,7 +112,7 @@ test "shape slide: snapped and captured placements keep quarter-pixel masks" {
     shooting.v = i == 0
     rec_whole.v = i == 1
     dry_run_glyphs.v = i == 2
-    let us = UnplacedShape::{inst_idx: 0, ox: 0.0, oy: 0.0, scale_mult: 1.0, content, hw: 0.0, has_ink_center: false, ink_cx: 0.0, ink_cy: 0.0, mark: 0, snap_phase: i == 3, fill_gradient: Option::None}
+    let us = UnplacedShape::{inst_idx: 0, ox: 0.0, oy: 0.0, scale_mult: 1.0, content, hw: 0.0, has_ink_center: false, ink_cx: 0.0, ink_cy: 0.0, mark: 0, snap_phase: i == 3, fill_gradient: Option::None, big: -1}
     let block = view_block_new(inst=c.inst, shapes=[us], scale=1.0, zoom=1.0, ux=0.0, w=24.0, h=24.0, glyphs=empty_unplaced_glyphs, kept=KeptGlyphs::new())
     c.view_blit_shapes(view::NodeId::{at: 1, gen: 0}, 0, block, 0.25, 0.5, 1.0)
     debug_assert(c.inst[0] == 1.0f && c.inst[1] == 1.0f && c.inst[12] == glyph.u.to_float() && c.inst[13] == glyph.v.to_float(), "same origin and atlas tile as at rest")
