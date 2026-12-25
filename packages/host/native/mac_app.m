@@ -5837,6 +5837,39 @@ static BOOL mac_primary_screen_unchanged(const MbPlaceRect *bounds, const MbPlac
   return NO;
 }
 
+// How far `f` stands out of `work` past each edge (left, bottom, right, top), 0 where it does not.
+static void mac_primary_stands_out(NSRect f, MbPlaceRect work, double out[4]) {
+  out[0] = fmax(0.0, work.x - NSMinX(f));
+  out[1] = fmax(0.0, work.y - NSMinY(f));
+  out[2] = fmax(0.0, NSMaxX(f) - (work.x + work.w));
+  out[3] = fmax(0.0, NSMaxY(f) - (work.y + work.h));
+}
+
+// YES when the screens now said give AppKit no cause to move this window: its own is as it was, or only that screen's
+// work area changed (the Dock grows and shrinks as apps come and go) and the frame last saved stands no further out of
+// it than before. A frame other than that one is then the person's, to be saved, never one AppKit put the window at.
+// The new work area is taken as the one known.
+static BOOL mac_primary_screen_moves_nothing(MBWinSlot *slot, const MbPlaceRect *bounds, const MbPlaceRect *works,
+                                             const uint32_t *display_ids, int n) {
+  if (mac_primary_screen_unchanged(bounds, works, display_ids, n)) return YES;
+  if (!primary_last_screen_valid || !bounds || !works || primary_is_zoomed || slot.win.isZoomed ||
+      slot.fullScreenOn || slot.fullScreenEntering || slot.fullScreenExiting || window_is_full_screen(slot.win) ||
+      NSIsEmptyRect(slot.normalFrame))
+    return NO;
+  for (int i = 0; i < n; i++) {
+    if (primary_last_screen_display_id != 0 && display_ids && display_ids[i] != primary_last_screen_display_id) continue;
+    if (!mac_place_rect_eq(bounds[i], primary_last_screen_bounds) || !mb_place_rect_ok_finite(works[i])) continue;
+    double was[4], now[4];
+    mac_primary_stands_out(slot.normalFrame, primary_last_screen_work, was);
+    mac_primary_stands_out(slot.normalFrame, works[i], now);
+    for (int e = 0; e < 4; e++)
+      if (now[e] > was[e]) return NO;
+    primary_last_screen_work = works[i];
+    return YES;
+  }
+  return NO;
+}
+
 __attribute__((unused)) static void mac_primary_reset_state(NSString *frame_key, NSString *state_key) {
   mac_primary_cancel_timer();
   primary_restoring = NO;
@@ -5943,7 +5976,7 @@ static void mac_primary_handle_screen_parameters_changed_with_screens_ids(MBWinS
     return;
   }
   if (!primary_preserve_unmoved && !primary_awaiting_relocation &&
-      mac_primary_screen_unchanged(bounds, works, display_ids, n)) {
+      mac_primary_screen_moves_nothing(slot, bounds, works, display_ids, n)) {
     return;
   }
   mac_primary_cancel_timer();
@@ -6168,7 +6201,7 @@ static BOOL mac_primary_snapshot(MBWinSlot *slot) {
     MbPlaceRect *live_w = NULL;
     uint32_t *live_ids = NULL;
     int live_n = mac_primary_copy_live_screens(stack_b, stack_w, stack_ids, &live_b, &live_w, &live_ids);
-    BOOL unchanged = (live_n > 0) ? mac_primary_screen_unchanged(live_b, live_w, live_ids, live_n) : YES;
+    BOOL unchanged = (live_n > 0) ? mac_primary_screen_moves_nothing(slot, live_b, live_w, live_ids, live_n) : YES;
     if (!unchanged) {
       mac_primary_handle_screen_parameters_changed_with_screens_ids(slot, live_b, live_w, live_ids, live_n);
       if (live_b && live_b != stack_b) free(live_b);
