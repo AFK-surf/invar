@@ -935,13 +935,15 @@ fn view_measure_origin(tree : view::Tree, known : Bool) -> Double {
 ///|
 /// Whether the glyphs of the words `tree` now measures are asked for ahead once they are placed (view_exact_ahead), not
 /// as they are measured: where they will stand is a guess till then, and one wrong by a quarter of a pixel (centred, in
-/// a box drawn smaller, at no whole pixel) has them drawn at another phase, for nothing.
+/// a box drawn smaller, at no whole pixel) has them drawn at another phase, for nothing. Not so where the host draws
+/// every phase (glyphs_ahead_all_phases): asked as they are measured, its threads drawing them while the rest is laid
+/// out, and placed all the same, the phase they are drawn at then moved ahead of the others not drawn yet.
 fn view_words_later(tree : view::Tree) -> Bool {
   let id = tree.perf.own_words
   if id.at < 0 || !laid_ahead_enabled() || paint_ahead_able() { return false }
   if !tree.perf.words_pending.is_empty() { tree.perf.words_pending.remove(id.at) }
   tree.perf.words_shaped.set(id.at, id)
-  true
+  !glyphs_ahead_all_phases()
 }
 
 ///|
