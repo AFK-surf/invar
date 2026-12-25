@@ -5534,8 +5534,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return pend.ready;
   }
   // The GPU process makes a pipeline at its first draw, so it may be far behind after a frame drawn with programs new to
-  // it, and the first question about a program compiled meanwhile waits for all of that. Such a program is taken once a
-  // fence after that frame is reached (main window, with KHR_parallel_shader_compile; else a link's own fence is it).
+  // it (or a layer drawn just before one), and the first question about a program compiled meanwhile waits for all of
+  // that. Such a program is taken once a fence after it is reached (main window, with KHR_parallel_shader_compile; else
+  // a link's own fence is it).
   let firstUsed = false, firstUseFence = null;
   function fenceFirstUse() {
     if (!firstUsed || winActive !== 0) return;
@@ -9926,6 +9927,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       progGen++;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
+    // (what is asked for next, the frame's own programs among it, waits no less for this than for a frame before)
+    fenceFirstUse();
     L.gamutP3 = surfaceGamutP3 ? 1 : 0;
     L.topDown = false;
     glGpu3dDestroyAttachments(L);
