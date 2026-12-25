@@ -2324,6 +2324,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
         st.room_h = h
         st.centered = centered
         st.rtl = c.rtl
+        st.wrap = c.wrap
         st.center_w = dmax(w - c.pad_x * 2.0, 0.0)
         if keep_runs && !c.runs.is_empty() {
           let rdx = ux - c.ux
