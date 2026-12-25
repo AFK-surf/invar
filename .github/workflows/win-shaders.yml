@@ -595,6 +595,7 @@ jobs:
           /scripts/ci-win-build.ps1
           /scripts/ci-win-run.ps1
           /scripts/ci-win-vcvars.py
+          /packages/host/remote/fetch_gpu_native.sh
           /packages/host/pion.toml
           /packages/host_gpu3d/pion.toml
           /packages/host/compat/**
@@ -742,26 +743,32 @@ jobs:
           path: ${{ runner.temp }}/vcvars-env
           key: ${{ steps.vcvars-key.outputs.vcvars_key }}
 
-      - name: Fetch pinned gpu native sources for win_gpu3d_test
+      - name: Restore pinned gpu native sources
+        # Of one commit, so never stale: kept per pin.
+        id: gpu-native-cache
         if: steps.bin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build_win_shaders/gpu_native
+          key: invar-gpu-native-v1-${{ steps.gpu-rev.outputs.rev }}
+
+      - name: Fetch pinned gpu native sources
+        id: gpu-native-fetch
+        if: steps.bin-cache.outputs.cache-hit != 'true' && steps.gpu-native-cache.outputs.cache-hit != 'true'
         env:
           GPU_REV: ${{ steps.gpu-rev.outputs.rev }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-          echo "Fetching AFK-surf/pion-native packages/gpu/native @ $GPU_REV"
-          mkdir -p build_win_shaders/gpu_native
-          pids=()
-          for f in pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_d3d11.c; do
-            curl -fsSL --retry 3 --retry-all-errors "https://raw.githubusercontent.com/AFK-surf/pion-native/${GPU_REV}/packages/gpu/native/${f}" \
-              -o "build_win_shaders/gpu_native/${f}" &
-            pids+=($!)
-          done
-          rc=0
-          for pid in "${pids[@]}"; do
-            wait "$pid" || rc=1
-          done
-          exit "$rc"
+        run: bash packages/host/remote/fetch_gpu_native.sh "$GPU_REV" build_win_shaders/gpu_native pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_d3d11.c
+
+      - name: Save pinned gpu native sources
+        if: github.ref == 'refs/heads/main' && steps.gpu-native-fetch.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build_win_shaders/gpu_native
+          key: invar-gpu-native-v1-${{ steps.gpu-rev.outputs.rev }}
 
       - name: Build changed Windows binaries (incremental, parallel)
         id: win-build
@@ -1197,7 +1204,7 @@ jobs:
           }
           Write-Host "Defender rtp=$rtp; excluded $excluded dirs; configured in $($sw.ElapsedMilliseconds) ms (set=$setVia/${setMs}ms status=$statVia/${statMs}ms add=$addVia/${addMs}ms)"
 
-      - name: Start checkout and gpu_native fetch (background)
+      - name: Start checkout (background)
         env:
           REPO: ${{ github.repository }}
           REF: ${{ github.ref }}
@@ -1209,9 +1216,7 @@ jobs:
             "$RUNNER_TEMP/early-checkout.launched" "$RUNNER_TEMP/early-checkout.launched.tmp" \
             "$RUNNER_TEMP/early-checkout.rc" "$RUNNER_TEMP/early-checkout.rc.tmp" \
             "$RUNNER_TEMP/early-checkout.pid" "$RUNNER_TEMP/early-checkout.pid.tmp" \
-            "$RUNNER_TEMP/early-checkout.log" "$RUNNER_TEMP/early-checkout.launch.log" \
-            "$RUNNER_TEMP/early-gpu-native.rc" "$RUNNER_TEMP/early-gpu-native.rc.tmp" \
-            "$RUNNER_TEMP/early-gpu-native.log" "$RUNNER_TEMP/gpu-rev.txt" "$RUNNER_TEMP/gpu-rev.txt.tmp"
+            "$RUNNER_TEMP/early-checkout.log" "$RUNNER_TEMP/early-checkout.launch.log"
           cat > "$RUNNER_TEMP/early-checkout.sh" << 'EOF'
           #!/usr/bin/env bash
           set -euo pipefail
@@ -1219,22 +1224,14 @@ jobs:
           SHA="$2"
           REF="$3"
           checkout_done=0
-          gpu_done=0
-          pids=()
           write_atomic() {
             local dst="$1" val="$2" tmp="${1}.tmp"
             printf '%s\n' "$val" > "$tmp" && mv -f "$tmp" "$dst"
           }
           on_exit() {
             local rc=$?
-            for p in "${pids[@]:-}"; do
-              if [ -n "$p" ]; then kill -TERM "$p" 2>/dev/null || true; fi
-            done
             if [ "$checkout_done" -eq 0 ]; then
               write_atomic "$RUNNER_TEMP/early-checkout.rc" "$rc" || true
-              write_atomic "$RUNNER_TEMP/early-gpu-native.rc" "$rc" || true
-            elif [ "$gpu_done" -eq 0 ]; then
-              write_atomic "$RUNNER_TEMP/early-gpu-native.rc" "$rc" || true
             fi
           }
           trap on_exit EXIT
@@ -1284,6 +1281,7 @@ jobs:
           !/packages/host/native/scroll_phase.h
           /packages/host/compat/**
           /packages/host/tools/fetch-webview2.sh
+          /packages/host/remote/fetch_gpu_native.sh
           /packages/host/remote/iv_d3d11.cpp
           /packages/host/remote/iv_g3d_late.h
           /packages/host/remote/iv_host.c
@@ -1355,37 +1353,6 @@ jobs:
           } > "$RUNNER_TEMP/early-checkout.log" 2>&1
           write_atomic "$RUNNER_TEMP/early-checkout.rc" "0" || exit 1
           checkout_done=1
-          {
-            tg=$SECONDS
-            GPU_REV=$(awk '
-              /^\[\[package\]\]/ { in_gpu = 0; next }
-              /^name = "gpu"$/ { in_gpu = 1; next }
-              in_gpu && /^rev = "/ { gsub(/^rev = "|"$/, ""); print; exit }
-            ' pion.lock)
-            if ! [[ "$GPU_REV" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "ERROR: could not extract 40-char gpu commit SHA from pion.lock (got: '$GPU_REV')" >&2
-              exit 1
-            fi
-            write_atomic "$RUNNER_TEMP/gpu-rev.txt" "$GPU_REV" || exit 1
-            echo "Fetching AFK-surf/pion-native packages/gpu/native @ $GPU_REV"
-            mkdir -p build_win_embed/gpu_native
-            for f in pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_d3d11.c; do
-              curl -fsSL --retry 3 --retry-all-errors "https://raw.githubusercontent.com/AFK-surf/pion-native/${GPU_REV}/packages/gpu/native/${f}" \
-                -o "build_win_embed/gpu_native/${f}" &
-              pids+=($!)
-            done
-            rc=0
-            for pid in "${pids[@]}"; do
-              wait "$pid" || rc=1
-            done
-            pids=()
-            if [ "$rc" -ne 0 ]; then
-              exit "$rc"
-            fi
-            echo "Fetched gpu_native in $((SECONDS - tg))s"
-          } > "$RUNNER_TEMP/early-gpu-native.log" 2>&1
-          write_atomic "$RUNNER_TEMP/early-gpu-native.rc" "0" || exit 1
-          gpu_done=1
           EOF
           printf 'launched\n' > "$RUNNER_TEMP/early-checkout.launched.tmp"
           mv -f "$RUNNER_TEMP/early-checkout.launched.tmp" "$RUNNER_TEMP/early-checkout.launched"
@@ -1459,6 +1426,7 @@ jobs:
           key: invar-pion-windows-x64-${{ env.PION_SHA }}
 
       - name: Wait for background checkout
+        id: checkout
         shell: bash
         run: |
           set -euo pipefail
@@ -1496,28 +1464,52 @@ jobs:
             cat "$RUNNER_TEMP/early-checkout.launch.log" 2>/dev/null || true
             exit 1
           fi
+          GPU_REV=$(awk '
+            /^\[\[package\]\]/ { in_gpu = 0; next }
+            /^name = "gpu"$/ { in_gpu = 1; next }
+            in_gpu && /^rev = "/ { gsub(/^rev = "|"$/, ""); print; exit }
+          ' pion.lock)
+          if ! [[ "$GPU_REV" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::could not extract 40-char gpu commit SHA from pion.lock (got: '$GPU_REV')"
+            exit 1
+          fi
+          echo "gpu_rev=$GPU_REV" >> "$GITHUB_OUTPUT"
 
-      - name: Restore WebView2 SDK cache
-        # The SDK is pinned (V= in fetch-webview2.sh, hashed into the key): an immutable NuGet download, kept per pin.
-        id: webview2-cache
+      - name: Restore WebView2 SDK and gpu native sources cache
+        # Both are pinned (V= in fetch-webview2.sh, hashed into the key; the gpu commit in pion.lock), so never stale:
+        # kept per pair of pins, in one entry because each restore costs about a second.
+        id: sources-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: packages/host/native/webview2
-          key: invar-webview2-v1-${{ hashFiles('packages/host/tools/fetch-webview2.sh') }}
+          path: |
+            packages/host/native/webview2
+            build_win_embed/gpu_native
+          key: invar-win-embed-sources-v1-${{ hashFiles('packages/host/tools/fetch-webview2.sh') }}-${{ steps.checkout.outputs.gpu_rev }}
 
-      - name: Fetch WebView2 SDK header
-        if: steps.webview2-cache.outputs.cache-hit != 'true'
+      - name: Fetch WebView2 SDK header and gpu native sources
+        id: sources-fetch
+        if: steps.sources-cache.outputs.cache-hit != 'true'
+        env:
+          GPU_REV: ${{ steps.checkout.outputs.gpu_rev }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: sh packages/host/tools/fetch-webview2.sh
+        run: |
+          set -euo pipefail
+          bash packages/host/remote/fetch_gpu_native.sh "$GPU_REV" build_win_embed/gpu_native pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_d3d11.c &
+          gpu=$!
+          env -u GH_TOKEN sh packages/host/tools/fetch-webview2.sh
+          wait "$gpu"
 
-      - name: Save WebView2 SDK cache
-        if: github.ref == 'refs/heads/main' && steps.webview2-cache.outputs.cache-hit != 'true'
+      - name: Save WebView2 SDK and gpu native sources cache
+        if: github.ref == 'refs/heads/main' && steps.sources-fetch.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: packages/host/native/webview2
-          key: invar-webview2-v1-${{ hashFiles('packages/host/tools/fetch-webview2.sh') }}
+          path: |
+            packages/host/native/webview2
+            build_win_embed/gpu_native
+          key: invar-win-embed-sources-v1-${{ hashFiles('packages/host/tools/fetch-webview2.sh') }}-${{ steps.checkout.outputs.gpu_rev }}
 
       # Official prebuilt toolchain (AFK-surf/pion ci-toolchains-<first hex>): ~3 s instead of a ~80 s
       # MSYS2 source bootstrap. Fails open (hit=false) so the bootstrap below still runs on any miss.
@@ -2107,22 +2099,9 @@ jobs:
           $smoke = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c scripts\ci-win-embed.cmd --skip-gate9-pump1' -NoNewWindow -PassThru -RedirectStandardOutput $hostOut -RedirectStandardError $hostErr
           try {
             $tFg = [System.Diagnostics.Stopwatch]::StartNew()
-            $gpuRcPath = Join-Path $env:RUNNER_TEMP 'early-gpu-native.rc'
-            $gpuLogPath = Join-Path $env:RUNNER_TEMP 'early-gpu-native.log'
-            $gpuDeadline = [DateTimeOffset]::UtcNow.AddSeconds(60)
-            while (-not (Test-Path $gpuRcPath)) {
-              if ([DateTimeOffset]::UtcNow -ge $gpuDeadline) {
-                if (Test-Path $gpuLogPath) { Get-Content $gpuLogPath }
-                throw 'Timed out waiting for background gpu_native fetch'
-              }
-              Start-Sleep -Milliseconds 100
-            }
-            if (Test-Path $gpuLogPath) { Get-Content $gpuLogPath }
-            $gpuRc = (Get-Content -Raw $gpuRcPath).Trim()
-            if ($gpuRc -ne '0') { throw "Background gpu_native fetch failed (rc=$gpuRc)" }
             foreach ($gf in @('pion_gpu.h', 'pion_gpu_host.h', 'pion_gpu_backend.h', 'pion_gpu.c', 'pion_gpu_d3d11.c')) {
               if (-not (Test-Path (Join-Path $root "build_win_embed\gpu_native\$gf") -PathType Leaf)) {
-                throw "Missing fetched gpu_native file: $gf"
+                throw "Missing gpu_native file: $gf"
               }
             }
 
@@ -2674,7 +2653,7 @@ jobs:
             ' || echo "::warning::fallback process scan failed for $label"
           }
           CHECKOUT_WIN="$(cygpath -w "$RUNNER_TEMP/early-checkout.sh" 2>/dev/null || printf '%s' "$RUNNER_TEMP/early-checkout.sh")"
-          if [ ! -f "$RUNNER_TEMP/early-gpu-native.rc" ]; then
+          if [ ! -f "$RUNNER_TEMP/early-checkout.rc" ]; then
             need_checkout_scan=0
             if [ -f "$RUNNER_TEMP/early-checkout.pid" ]; then
               PID="$(tr -d '[:space:]' < "$RUNNER_TEMP/early-checkout.pid" 2>/dev/null || true)"
@@ -2718,9 +2697,7 @@ jobs:
             "$RUNNER_TEMP/early-checkout.sh" \
             "$RUNNER_TEMP/early-checkout.launched" "$RUNNER_TEMP/early-checkout.launched.tmp" \
             "$RUNNER_TEMP/early-checkout.pid" "$RUNNER_TEMP/early-checkout.pid.tmp" \
-            "$RUNNER_TEMP/early-checkout.rc" "$RUNNER_TEMP/early-checkout.rc.tmp" \
-            "$RUNNER_TEMP/early-gpu-native.rc" "$RUNNER_TEMP/early-gpu-native.rc.tmp" \
-            "$RUNNER_TEMP/gpu-rev.txt" "$RUNNER_TEMP/gpu-rev.txt.tmp"
+            "$RUNNER_TEMP/early-checkout.rc" "$RUNNER_TEMP/early-checkout.rc.tmp"
           SUP_WIN="$(cygpath -w "$RUNNER_TEMP/early_host_build.py" 2>/dev/null || printf '%s' "$RUNNER_TEMP/early_host_build.py")"
           if [ ! -f "$RUNNER_TEMP/early-host-build.rc" ]; then
             need_host_scan=0

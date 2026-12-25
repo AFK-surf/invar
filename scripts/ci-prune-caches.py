@@ -47,6 +47,8 @@ MANAGED_ACTIVE = re.compile(
     r"linux-apt-debs-v5-ubuntu26-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache-gst"
     r"|linux-apt-debs-webkit-v1-ubuntu26-webkit6-xvfb-atspi"
     rf"|invar-webview2-v1-{HASH}"
+    rf"|invar-win-embed-sources-v1-{HASH}-{SHA}"
+    rf"|invar-gpu-native-v1-{SHA}"
     rf"|android-compile-jars-v1-{HASH}"
     rf"|win-shaders-baked-ok-v1-{HASH}"
 )
