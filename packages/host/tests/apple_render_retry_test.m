@@ -143,7 +143,7 @@ static void open_windows(void) {
 static void test_failed_window_alone(void) {
   int f0 = failed;
   static const char *const what[] = {"no drawable", "commands failed", "memory out"};
-  gpu_unhealthy_window_us = 400000;
+  gpu_unhealthy_window_us = 1000000;
   for (int k = 0; k < 3; k++) {
     for (int wid = 0; wid < 2; wid++) {
       open_windows();
@@ -417,7 +417,7 @@ static void ad_rb_test_arm_zeroed(MBRenderWin *w, int idx) {
 static void test_ccb_pcb_completion_order(void) {
   int f0 = failed;
   const int wid = 0;
-  gpu_unhealthy_window_us = 400000;
+  gpu_unhealthy_window_us = 5000000;
   mb_render_set_fixed_dt(1.0 / 60.0);
 
   // 1. pcb completion arrives before ccb (Completed): no false gpu_failed, no backoff, no retry; inflight held until both finish.

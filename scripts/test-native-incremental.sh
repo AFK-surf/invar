@@ -101,6 +101,7 @@ cat > "$WORK/gpu-hold" <<'HOLD'
 set -eu
 if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
 echo "$$" > "$3"
+trap 'rm -f "$3"' EXIT
 printf 'ready\n' > "$1"
 IFS= read -r -t 10 line < "$2"
 [ "$line" = go ]
@@ -109,6 +110,7 @@ cat > "$WORK/run-join" <<'JOIN'
 set -eu
 if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
 echo "$$" > "$3"
+trap 'rm -f "$3"' EXIT
 IFS= read -r -t 10 line < "$1"
 [ "$line" = ready ]
 printf 'go\n' > "$2"
