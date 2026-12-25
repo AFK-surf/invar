@@ -41,11 +41,11 @@ static BOOL mac_menu_closes(NSMenu *menu) {
   if (kv.window.firstResponder == kv && !(code == 1000 + 'w' && mods == 8)) return NO;
   if (!code) return NO;
   __block BOOL taken = NO;
-  MB_IN_KEY_WINDOW(taken = window_key(wid_, code, mods) != 0);
+  MB_IN_KEY_WINDOW(taken = mac_ask_window_key(wid_, e.keyCode, code, mods) != 0);
   // (⌘W on the canvas closes the window where the menu has the system's item: the last it can be asked. Else it comes
   // to the canvas as a key, asked of there.)
   if (!taken && kv.window.firstResponder == kv && mac_menu_closes(NSApp.mainMenu))
-    MB_IN_KEY_WINDOW(taken = window_key(wid_, code, mods | MB_KEY_LEFT_OVER) != 0);
+    MB_IN_KEY_WINDOW(taken = mac_ask_window_key(wid_, e.keyCode, code, mods | MB_KEY_LEFT_OVER) != 0);
   return taken;
 }
 @end
