@@ -94,9 +94,13 @@ awk '
 ' "$WORK/events-gpu" || { echo "FAIL: gpu two-slot concurrency" >&2; exit 1; }
 # Verify a plain slot-8 worker runs concurrently while a two-slot (9+8) holder waits on it.
 mkfifo "$WORK/sync-a" "$WORK/sync-b"
+FIFO_SYNC_TIMEOUT=15
+FIFO_SYNC_TIMED_OUT="$WORK/fifo-sync.timeout"
+rm -f "$FIFO_SYNC_TIMED_OUT" "$WORK/gpu-hold.pid" "$WORK/run-join.pid"
 cat > "$WORK/gpu-hold" <<'HOLD'
 set -eu
 if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+echo "$$" > "$3"
 printf 'ready\n' > "$1"
 IFS= read -r -t 10 line < "$2"
 [ "$line" = go ]
@@ -104,23 +108,52 @@ HOLD
 cat > "$WORK/run-join" <<'JOIN'
 set -eu
 if [ -p /dev/fd/7 ] || [ -p /dev/fd/8 ] || [ -p /dev/fd/9 ]; then exit 90; fi
+echo "$$" > "$3"
 IFS= read -r -t 10 line < "$1"
 [ "$line" = ready ]
 printf 'go\n' > "$2"
 JOIN
 (
   read() { builtin read -t 10 "$@"; }
-  native_with_two_slots 9 8 "$BASH" "$WORK/gpu-hold" "$WORK/sync-a" "$WORK/sync-b"
+  native_with_two_slots 9 8 "$BASH" "$WORK/gpu-hold" "$WORK/sync-a" "$WORK/sync-b" "$WORK/gpu-hold.pid"
 ) &
 PID_GPU_HOLD=$!
 (
   read() { builtin read -t 10 "$@"; }
-  native_with_slot 8 "$BASH" "$WORK/run-join" "$WORK/sync-a" "$WORK/sync-b"
+  native_with_slot 8 "$BASH" "$WORK/run-join" "$WORK/sync-a" "$WORK/sync-b" "$WORK/run-join.pid"
 ) &
 PID_RUN_JOIN=$!
-wait "$PID_GPU_HOLD"
-wait "$PID_RUN_JOIN"
-rm -f "$WORK/sync-a" "$WORK/sync-b"
+(
+  sleep_pid=""
+  trap '[ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null || true; [ -n "$sleep_pid" ] && wait "$sleep_pid" 2>/dev/null || true; exit 0' TERM
+  sleep "$FIFO_SYNC_TIMEOUT" &
+  sleep_pid=$!
+  wait "$sleep_pid" 2>/dev/null || exit 0
+  : > "$FIFO_SYNC_TIMED_OUT"
+  for pf in "$WORK/gpu-hold.pid" "$WORK/run-join.pid"; do
+    if [ -f "$pf" ]; then
+      p="$(cat "$pf" 2>/dev/null || true)"
+      case "$p" in ''|*[!0-9]*|0) ;; *) kill "$p" 2>/dev/null || true ;; esac
+    fi
+  done
+  kill "$PID_GPU_HOLD" "$PID_RUN_JOIN" 2>/dev/null || true
+) 7<&- 8<&- 9<&- &
+PID_FIFO_WATCHDOG=$!
+RC_GPU_HOLD=0
+RC_RUN_JOIN=0
+wait "$PID_GPU_HOLD" || RC_GPU_HOLD=$?
+wait "$PID_RUN_JOIN" || RC_RUN_JOIN=$?
+kill "$PID_FIFO_WATCHDOG" 2>/dev/null || true
+wait "$PID_FIFO_WATCHDOG" 2>/dev/null || true
+rm -f "$WORK/sync-a" "$WORK/sync-b" "$WORK/gpu-hold.pid" "$WORK/run-join.pid"
+if [ -e "$FIFO_SYNC_TIMED_OUT" ]; then
+  echo "FAIL: gpu/run FIFO sync timed out after ${FIFO_SYNC_TIMEOUT}s" >&2
+  exit 1
+fi
+if [ "$RC_GPU_HOLD" -ne 0 ] || [ "$RC_RUN_JOIN" -ne 0 ]; then
+  echo "FAIL: gpu/run FIFO sync failed (gpu-hold rc=$RC_GPU_HOLD, run-join rc=$RC_RUN_JOIN)" >&2
+  exit 1
+fi
 IFS= read -r -n 1 -t 5 -u 9 token || { echo "FAIL: lost slot 9" >&2; exit 1; }
 printf '\n' >&9
 echo "OK: compile, test, and gpu slots bound concurrency and survive failed commands"
@@ -328,8 +361,14 @@ PID_G1=$!
   expect FRESH "  then unchanged"
   # Not an enumeration: in a random directory the stamp covers, a file with a random name nothing looks up leaves it
   # fresh, and one named as a random name it looks up (in random case) rebuilds, and so does its removal.
-  mapfile -t DIRS < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["dirs"]))' "$STAMP_DIR/own")
-  mapfile -t NAMES < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["names"]))' \
+  DIRS=()
+  while IFS= read -r line; do
+    [ -n "$line" ] && DIRS+=("$line")
+  done < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["dirs"]))' "$STAMP_DIR/own")
+  NAMES=()
+  while IFS= read -r line; do
+    [ -n "$line" ] && NAMES+=("$line")
+  done < <(python3 -c 'import json,sys; print("\n".join(json.load(open(sys.argv[1]))["names"]))' \
     "$STAMP_DIR/own")
   SUFFIXES=("" ".h" ".c" ".H" ".inc" ".bin" ".dat")
   for i in $(seq 1 12); do
