@@ -290,6 +290,17 @@ function Test-InvarWinSpecPostCheck($r, $suite, $jobName, $pass2CacheDir) {
       return $false
     }
   }
+  if ($r.Name -eq 'win_views_cookie_test') {
+    # A test written and neither put in the table nor called by one that is would never run, and be missed by no one.
+    $code = [regex]::Replace([IO.File]::ReadAllText("$PSScriptRoot\..\packages\host\tests\win_views_cookie_test.cpp"), '//[^\n]*', '')
+    $tests = @([regex]::Matches($code, '(?m)^static void (test_\w+)\(void\)\s*\{') | ForEach-Object { $_.Groups[1].Value })
+    $unrun = @($tests | Where-Object { [regex]::Matches($code, "(?<!static void )\b$_\b").Count -eq 0 })
+    Write-Host "${jobName}: win_views_cookie_test.cpp: $($tests.Count) tests written, $($unrun.Count) never run"
+    if ($tests.Count -eq 0 -or $unrun.Count -gt 0) {
+      Write-Host "${jobName}: FAIL: not in kTests, nor called by a test that is: $($unrun -join ', ')"
+      return $false
+    }
+  }
   return $true
 }
 

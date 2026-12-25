@@ -202,10 +202,11 @@ static void wait_for_ui_event(DWORD max_ms) {
   MsgWaitForMultipleObjects(0, NULL, FALSE, max_ms, QS_ALLINPUT);
 }
 
-static bool wait_for_msg(const std::string &needle, DWORD timeout_ms, std::string &out) {
+// (`failed`: false as soon as it says so, what is waited for never coming)
+static bool wait_for_msg(const std::string &needle, DWORD timeout_ms, std::string &out, const HRESULT *failed = NULL) {
   out.clear();
   ULONGLONG deadline = GetTickCount64() + timeout_ms;
-  while (GetTickCount64() < deadline) {
+  while (GetTickCount64() < deadline && !(failed && FAILED(*failed))) {
     drain_calls_and_messages();
     for (const auto &s : g_posted_system) {
       if (s.find(needle) != std::string::npos) {
@@ -1164,14 +1165,50 @@ static bool live_runtime_here(void) {
   return here;
 }
 
+// How the last environment to fail did, of those made under WatchedEnvs (S_OK: none has).
+static HRESULT g_env_failed = S_OK;
+
+// (win_create_env's own, its answer looked at on its way)
+static HRESULT watched_create_env(const wchar_t *dir, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *cb) {
+  ComPtr<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler> then(cb);
+  ComPtr<ICoreWebView2EnvironmentOptions> opts = win_test_env_options ? win_test_env_options() : nullptr;
+  HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
+      runtime_dir(), dir, opts.Get(),
+      Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+          [then](HRESULT r, ICoreWebView2Environment *e) -> HRESULT {
+            if (FAILED(r) || !e) g_env_failed = FAILED(r) ? r : E_POINTER;
+            return then->Invoke(r, e);
+          }).Get());
+  if (FAILED(hr)) g_env_failed = hr;
+  return hr;
+}
+
+struct WatchedEnvs {
+  WatchedEnvs() {
+    g_env_failed = S_OK;
+    win_test_create_env = watched_create_env;
+  }
+  ~WatchedEnvs() { win_test_create_env = NULL; }
+};
+
+// Whether an environment failed: said with its error, as what it is, before whatever waits on it fails for it.
+static bool env_failed_said(void) {
+  if (SUCCEEDED(g_env_failed)) return false;
+  fprintf(stderr, "win_views_cookie_test: no WebView2 environment: 0x%08lx\n", (unsigned long)g_env_failed);
+  CHECK(!"a WebView2 environment failed");
+  return true;
+}
+
 // The default environment made for the live tests after it, which do nothing without one.
 static void test_live_env(void) {
   if (!live_runtime_here()) return;
+  WatchedEnvs watched;
   if (env_state == 0) make_env();
   for (ULONGLONG dl = GetTickCount64() + 30000; env_state == 1 && GetTickCount64() < dl;) {
     drain_calls_and_messages();
     wait_for_ui_event(10);
   }
+  if (env_failed_said()) return;
   CHECK(env_state == 2 && env != NULL);
 }
 
@@ -1186,6 +1223,7 @@ static void test_live_webview2_e2e(void) {
     TestEnvOptsGuard() { win_test_env_options = make_cookie_test_env_options; }
     ~TestEnvOptsGuard() { win_test_env_options = NULL; }
   } test_env_opts_guard;
+  WatchedEnvs watched;
 
   // Overlap default WebView2 environment creation (used by ephemeral, unbridged, and secondary-window
   // checks below) with the first persistent partition write, instead of spinning up and tearing down a
@@ -1210,9 +1248,10 @@ static void test_live_webview2_e2e(void) {
   CHECK(set1 > 0);
   std::string m_set1;
   ULONGLONG t_set1 = GetTickCount64();
-  bool got_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 120000, m_set1);
+  bool got_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 120000, m_set1, &g_env_failed);
   printf("  live set1 (%llu ms, env_args_reads=%d): %s\n", GetTickCount64() - t_set1,
          g_cookie_test_env_args_reads, m_set1.c_str());
+  if (env_failed_said()) return;
   CHECK(got_set1 && m_set1.find("\"ok\":true") != std::string::npos &&
         m_set1.find("\"written\":2") != std::string::npos && m_set1.find("\"failed\":0") != std::string::npos &&
         m_set1.find("SECRET_HOST") == std::string::npos);
@@ -1313,6 +1352,7 @@ static void test_live_webview2_e2e(void) {
   // D. 0-tab ephemeral InPrivate anchor: write executes real WebView2 setters + readback -> legacy sync
   //    write while only anchor is alive commits immediately (not lost when visible tab opens) ->
   //    get sees BOTH -> drop clears both.
+  if (env_failed_said()) return;  // (the default environment, made meanwhile)
   std::string epart = "win-e2e-eph-" + std::to_string((unsigned)GetCurrentProcessId());
   U16Arg epu(epart);
   std::string eseed =
@@ -1494,6 +1534,7 @@ static void test_live_webview2_e2e(void) {
     CHECK(site_hwnd != NULL);
     // (an unbridged site's web view is of the production offline environment: OfflineEnvOptions, a folder of its own)
     win_test_env_options = NULL;
+    win_test_create_env = NULL;
     ULONGLONG t_uenv = GetTickCount64();
     ensure_unbridged_env();
     ULONGLONG env_dl = GetTickCount64() + 30000;
@@ -6683,6 +6724,7 @@ static void test_live_cookie_unsaid_and_ended(void) {
 // Every test, in order, and the part it runs in: CI runs the parts beside each other (`--part=1` to `--part=3`), and with
 // no part said all run in one process. The keys sent to a page go to the window in front, one on the whole desktop: a
 // part of their own, which CI runs beside no other test that takes the front (Desktop in scripts/ci-win-run.ps1).
+// A test written and not put here would never run: CI fails for it (Test-InvarWinSpecPostCheck there).
 #define TEST(name, part) {#name, name, part}
 static const struct {
   const char *name;
