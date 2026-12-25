@@ -1319,3 +1319,81 @@ test "last paint: a card that grows into its place has none of its rows far past
   let many = lpt_grown_gone_through(1000)
   lpt_check(few == many, "\{few} nodes with 100 rows, \{many} with 1000")
 }
+
+///|
+/// `n` marks in a page cut past the window's foot, beside them one that pulses, one coloured by `at`, and lines of words
+/// moved down by `low`: those of them off the window are left out once the frame is drawn.
+fn lpt_marks(n : Int, at : signals::Signal[Int], low : signals::Signal[Double]) -> Tester {
+  Tester::tree(fn(v) {
+    v.fill()
+    v.box(fn(page) {
+      page.over_xy(0.0, 0.0).size(240.0, 400.0).clips(true)
+      page.box(fn(held) {
+        held.over_xy(0.0, 0.0).size(240.0, 100.0)
+        for i in 0..<n {
+          held.box(fn(mark) { mark.over_xy((i % 40).to_double() * 6.0, (i / 40 % 16).to_double() * 6.0).size(5.0, 5.0).ground(0x2266CCFFL) })
+        }
+      })
+      page.box(fn(mark) {
+        mark.over_xy(10.0, 110.0).size(8.0, 8.0).ground(0xAA2200FFL)
+        cycle_look(mark, 800.0, fn(p) { look(alpha=p) })
+      })
+      page.box(fn(mark) { mark.over_xy(30.0, 110.0).size(8.0, 8.0).ground(fn() { if at.get() % 2 == 0 { 0x22AA66FFL } else { 0x222222FFL } }) })
+      page.box(fn(words) { words.over_xy(50.0, 60.0).size(60.0, 90.0).offset(fn() { (0.0, low.get()) }).words("One line after another of a few words") })
+    })
+  }, w=240.0, h=160.0, scale=2.0, time=0.0)
+}
+
+///|
+/// How many instances a frame in which one mark of `n` changes colour looks through for what lies off the window, and
+/// how many it goes through to draw the one that pulses.
+fn lpt_marks_looked(n : Int) -> (Int, Int) {
+  let at = signals::signal(0)
+  let t = lpt_marks(n, at, signals::signal(0.0))
+  t.check_looks(false)
+  let mut looked = 0
+  let mut gone = 0
+  for i in 1..<6 {
+    at.set(i)
+    let before = (view_drop_looked.v, cycle_looks_gone.v)
+    t.frame_at(16.0 * i.to_double())
+    looked = view_drop_looked.v - before.0
+    gone = cycle_looks_gone.v - before.1
+  }
+  t.dispose()
+  (looked, gone)
+}
+
+test "last paint: what a paint copied is not looked through again for what lies off the window, nor for what pulses" {
+  let few = lpt_marks_looked(40)
+  let many = lpt_marks_looked(600)
+  lpt_check(few == many && few.0 > 0 && few.1 > 0, "\{few.0} and \{few.1} instances of 40 marks, \{many.0} and \{many.1} of 600")
+}
+
+test "last paint: what lies off the window is left out as it comes there, while it stays there and as the window shrinks" {
+  let at = signals::signal(0)
+  let low = signals::signal(0.0)
+  let t = lpt_marks(80, at, low)
+  let mut i = 0
+  let mut said = ""
+  let next = fn() {
+    i += 1
+    at.set(i)
+    let before = view_insts_dropped.v
+    t.frame_at(16.0 * i.to_double())
+    said = said + (if view_insts_dropped.v > before { " some" } else { " none" })
+  }
+  t.check_looks(false)
+  for _ in 0..<3 { next() }
+  low.set(60.0)
+  for _ in 0..<3 { next() }
+  low.set(0.0)
+  for _ in 0..<3 { next() }
+  // (the window's foot above the last lines, then below them again)
+  t.resize(240.0, 90.0)
+  for _ in 0..<2 { next() }
+  t.resize(240.0, 160.0)
+  for _ in 0..<2 { next() }
+  t.dispose()
+  lpt_check(said == " none none none some some some none none none some some none none", "left out frame by frame:\{said}")
+}

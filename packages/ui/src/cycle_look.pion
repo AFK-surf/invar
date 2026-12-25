@@ -758,6 +758,8 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool, apply_wakes~ : Bool = false) -> 
   // how deep in blur layers (kinds 14, 15) each spinner's first instance is
   let blur_in : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
   let mut blur_depth = 0
+  // the instances with a tag, in their order: what the looks are applied to (cycle_looks_apply)
+  let tagged : Array[Int] = []
   let mut q = 0
   while q < self.ninst {
     let b = q * inst_size
@@ -772,6 +774,7 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool, apply_wakes~ : Bool = false) -> 
     if tag == 0 {
       continue
     }
+    tagged.push(at)
     match cycle_frame.get(tag) {
       Some(cy) => {
         if cy.tag_co is Some(_) {
@@ -913,7 +916,7 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool, apply_wakes~ : Bool = false) -> 
     }
   }, None => break } } }
   // every look but the spinners' that may be handed over applied first, its tag let go
-  self.cycle_looks_apply(boxes, looks, turned, cand_reach, false, has_tag_co)
+  self.cycle_looks_apply(tagged, boxes, looks, turned, cand_reach, false, has_tag_co)
   for c in cands {
     let (tag, cy, bounds, l, qs) = c
     if self.spin_look(tag, cy, bounds, l, qs, cand_reach) {
@@ -923,7 +926,7 @@ fn Ctx::cycle_looks_on(self : Ctx, spin : Bool, apply_wakes~ : Bool = false) -> 
     }
   }
   if !cands.is_empty() {
-    self.cycle_looks_apply(boxes, looks, turned, cand_reach, true, has_tag_co)
+    self.cycle_looks_apply(tagged, boxes, looks, turned, cand_reach, true, has_tag_co)
   }
 }
 
@@ -944,15 +947,20 @@ fn Ctx::cycle_wake(self : Ctx, next : Double, min_hz~ : Double = 0.0) -> Unit {
 }
 
 ///|
-/// Each tagged instance drawn with its look, its tag let go: the spinners that may be handed over (`cands`) alone, or
-/// all but them. One the compositor turns (`turned`) drawn as nothing here.
-fn Ctx::cycle_looks_apply(self : Ctx, boxes : collections::OrderedMap[Int, CycleBounds], looks : collections::OrderedMap[Int, Look], turned : collections::OrderedMap[Int, Bool], cands : collections::OrderedMap[Int, (Double, Double, Double)], of_cands : Bool, has_tag_co : Bool) -> Unit {
+/// How many instances cycle_looks_apply went through (tests: those with a tag, however many the frame has).
+// invar-process-global: test-visible counter
+let cycle_looks_gone : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// Each tagged instance (`tagged`, in their order) drawn with its look, its tag let go: the spinners that may be handed
+/// over (`cands`) alone, or all but them. One the compositor turns (`turned`) drawn as nothing here.
+fn Ctx::cycle_looks_apply(self : Ctx, tagged : Array[Int], boxes : collections::OrderedMap[Int, CycleBounds], looks : collections::OrderedMap[Int, Look], turned : collections::OrderedMap[Int, Bool], cands : collections::OrderedMap[Int, (Double, Double, Double)], of_cands : Bool, has_tag_co : Bool) -> Unit {
   let a = self.inst
-  let mut q = 0
-  while q < self.ninst {
+  cycle_looks_gone.v = cycle_looks_gone.v + tagged.length()
+  for q in tagged {
     let b = q * inst_size
+    // (0: let go already, as the spinners' are asked after the rest)
     let tag = cycle_tag_of(a, b)
-    q = inst_after(a, q)
     if tag == 0 || cands.contains(tag) != of_cands {
       continue
     }

@@ -687,7 +687,11 @@ fn view_loose_past_band(s : FixedArray[Float], b : Int, w : Double, h : Double, 
 /// or a lens or blur scopes them. A frame that passed over what a full-window cover hides (zz_invar_overlay_occlude.pion)
 /// is asked as any other once its walk has ended: what it left out names none of its instances, so it may leave out
 /// what the same frame walked whole keeps (the Tester compares what each draws in the window: looks_glass_off_groups).
-fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double) -> Unit {
+///
+/// `kept`: the frame is the paint just kept as the last one (last_paint.pion), what it copied standing where it put it.
+/// Copied from a paint all of which was found plain and in the window, that is as it was found: the same instances, the
+/// same window. The rest alone is looked through.
+fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double, kept~ : Bool = false) -> Unit {
   let n = self.ninst
   if !(w > 0.0 && h > 0.0) || n <= n0 || view_compact_held_n(self) != 0 {
     return
@@ -700,8 +704,18 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double)
   let heads_here = view_list_heads_in(n0, n)
   let mut glassy = false
   let mut first = -1
+  let last = last_paint.v
+  let runs = last.runs
+  let mut run = if kept && last.was_plain && !heads_here { 0 } else { runs.length() }
+  let mut looked = 0
   let mut q = n0
   while q < n {
+    if run < runs.length() && q == n0 + runs[run].at {
+      q += runs[run].n
+      run += 1
+      continue
+    }
+    looked += 1
     let b = q * inst_size
     let kind = s[b + 5]
     if kind == 8.0f || kind == 14.0f || kind == 15.0f {
@@ -716,11 +730,15 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double)
     }
     q += span
   }
+  view_drop_looked.v = view_drop_looked.v + looked
   let n0 = if glassy || heads_here {
     n0
   } else if first >= 0 {
     first
   } else {
+    if kept {
+      last.plain = true
+    }
     return
   }
   // (kept from pass to pass, emptied first: none of them read once it ends)
@@ -932,6 +950,12 @@ let view_drop_remap : Array[Int] = []
 /// window never asks it).
 // invar-process-global: test-only count of the window's edge's passes over a frame
 let view_drop_passes : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// How many instances those passes looked at to find what to leave out (tests: a frame looks at what it drew anew, not
+/// at what it copied).
+// invar-process-global: test-visible counter
+let view_drop_looked : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
 /// How many instances view_drop_off_window_insts left out since the trees were last let go (tests).

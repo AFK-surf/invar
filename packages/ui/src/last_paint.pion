@@ -276,6 +276,11 @@ struct LastPaint {
   // one was, no glyph moved since
   mut numbers : Int
   mut since : Int
+  // whether all the last paint drew of the tree was looked through for what is left out of the frame once it is drawn,
+  // and held nothing that pass asks more of (view_drop_off_window_insts); whether what the paint under way copies of it
+  // is so (last_paint_begin), none of it to be looked through again
+  mut plain : Bool
+  mut was_plain : Bool
 }
 
 ///|
@@ -302,6 +307,8 @@ fn LastPaint::new() -> LastPaint {
     drew_on: false,
     numbers: 0,
     since: 0,
+    plain: false,
+    was_plain: false,
   }
 }
 
@@ -415,6 +422,8 @@ fn Ctx::last_paint_begin(self : Ctx, phys : Int, own : Bool, rev : Int, win_cut 
     last.runs.clear()
     last.pics_now = []
     last.come_at = -1
+    last.was_plain = last.stands && last.plain
+    last.plain = false
   }
   round
 }
@@ -1408,6 +1417,8 @@ fn LastPaint::copied(self : LastPaint, at : Int, then : Int, n : Int) -> Unit {
 /// This paint's `n` instances from `at` on are kept elsewhere, those of each in it with them (last_paint_elsewhere):
 /// none of them is asked of the last paint, none kept with it.
 fn LastPaint::elsewhere(self : LastPaint, at : Int, n : Int) -> Unit {
+  // (its run says where it stands, not that the last paint drew it)
+  self.was_plain = false
   while self.runs.length() > 0 && self.runs[self.runs.length() - 1].at >= at {
     self.runs.pop() |> ignore
   }

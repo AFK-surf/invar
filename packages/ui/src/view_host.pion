@@ -4834,6 +4834,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     win_cut,
   )
   let last = last_paint.v
+  let kept_paint = last.on
   let skip_at : Option[(Int, Int, Int, Int, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool] =
   if passes_over && last.tree == tree_phys_id && (dr.mode == 0 || is_hits) {
     Some(fn(ord, pflags, at, gen, x, y, w, h, a, s, ux, uy) {
@@ -6906,7 +6907,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (what lies wholly off the window, every glass capture and merge found, every instance where it is drawn: left out
   // of the frame as drawn, view_drop_off_window_insts)
   if win_w > 0.0 && (saw_past[0] || view_list_left_past.v || glass_paint.run != glass_run_at) {
-    self.view_drop_off_window_insts(n0, win_w, win_h)
+    // (what is copied stands where the paint put it, but where glass was merged)
+    self.view_drop_off_window_insts(n0, win_w, win_h, kept=kept_paint && last.stands && glass_slots.length() < 2)
   }
   view_paint_work.handed = view_paint_work.handed + (self.ninst - n0)
   view_paint_return(st)
