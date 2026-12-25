@@ -1782,6 +1782,72 @@ static void check_delivery_timing() {
   CHECK(!stalled(0) && !stalled(500) && !stalled(1999) && stalled(2000));
 }
 
+// Once a shown video's last picture of a known timeline is taken before the media's end the engine is not asked for
+// another; hidden, a seek, its clock back at the start, or past the end with no end told, has it asked again.
+static void check_last_picture_asks() {
+  struct Engine : NoSeekDrive {
+    double seconds = 0;
+    LONGLONG sample = -1;
+    int asked = 0;
+    BOOL HasVideo() { return TRUE; }
+    BOOL IsSeeking() { return FALSE; }
+    BOOL IsEnded() { return FALSE; }
+    USHORT GetReadyState() { return MF_MEDIA_ENGINE_READY_HAVE_ENOUGH_DATA; }
+    double GetCurrentTime() { return seconds; }
+    HRESULT SetCurrentTime(double) { return E_NOTIMPL; }
+    HRESULT OnVideoStreamTick(LONGLONG *pts) {
+      ++asked;
+      if (sample < 0) return S_FALSE;
+      *pts = sample;
+      sample = -1;
+      return S_OK;
+    }
+  };
+  std::vector<double> held;  // not uniform: the timeline keeps every time
+  for (int i = 0; i < 20; ++i) held.push_back(i * 100 + (i < 7 ? 0 : 1500));
+  WinFrameTiming uniform = {0, 1900, 100}, listed = WinFrameTiming::from_sorted(held);
+  CHECK(!listed.pts_ms.empty() && listed.last_ms == 3400);
+  for (const WinFrameTiming &timing : {uniform, listed, WinFrameTiming{}}) {
+    bool known = timing.max_gap_ms > 0;
+    int last = known ? (int)timing.last_ms : 1900;
+    View v;
+    WinPlayer p;
+    Engine e;
+    v.player = &p;
+    v.ready = 1;
+    v.dur = last + 100;
+    p.want_play = p.visible = true;
+    p.timing = timing;
+    auto take = [&](int ms) {
+      e.seconds = ms / 1000.0;
+      e.sample = ms * 10000LL;
+      return win_player_sample(&v, &e, false) && p.sample_pts == ms * 10000LL;
+    };
+    CHECK(take(last - 100) && e.asked == 1);
+    CHECK(!win_player_sample(&v, &e, false) && e.asked == 2);  // one more is to come
+    CHECK(take(last) && e.asked == 3);
+    e.seconds += 0.09;
+    CHECK(!win_player_sample(&v, &e, false) && win_player_sample(&v, &e, true));  // drawn again when forced
+    CHECK(e.asked == (known ? 3 : 5));
+    p.visible = false;  // hidden, it is asked on
+    CHECK(!win_player_sample(&v, &e, false) && e.asked == (known ? 4 : 6));
+    p.visible = true;
+    int before = e.asked;
+    e.seconds = (v.dur + 249) / 1000;
+    CHECK(!win_player_sample(&v, &e, false) && e.asked == before + !known);
+    e.seconds = (v.dur + 251) / 1000;  // it did not end by itself
+    CHECK(!win_player_sample(&v, &e, false) && e.asked == before + 1 + !known);
+    int asked = e.asked;
+    p.accept_seek(0.3, false);
+    CHECK(take(300) && e.asked == asked + 1);
+    CHECK(take(last) && e.asked == asked + 2);
+    CHECK(take(0) && take(100) && e.asked == asked + 4);  // started over with no seek of ours
+    e.seconds = (v.dur + 58) / 1000;  // the last one taken past the end: the engine ends only when asked again
+    e.sample = last * 10000LL;
+    CHECK(win_player_sample(&v, &e, false) && !win_player_sample(&v, &e, false) && e.asked == asked + 6);
+  }
+}
+
 static void check_playback(View *v, const std::vector<uint8_t> &mp4) {
   WinPlayer *p = v->player;
   if (!await_player(v, mp4, "hidden first sample", [&] { return p->frame_ready; })) return;
@@ -2365,6 +2431,88 @@ static void check_stream_loss() {
   streams.video = false;
   CHECK(!win_player_lost_video(&streams, false));  // audio only
   CHECK(win_player_lost_video(&streams, true));  // previously known picture size
+}
+
+// The clip played out twice, its last picture on the screen: the engine is asked for no picture past it, the last one
+// is drawn again on demand and as the view is shown again. Paused on it and played on it ends; a seek back from it, a
+// replay, a loop and a seek after the end show theirs.
+static void check_last_picture(View *v, const std::vector<uint8_t> &bytes) {
+  WinPlayer *p = v->player;
+  DeliveryProbe &d = v->probe;
+  const LONGLONG last = 19000000;
+  auto at_last = [&] { return p->presented && p->presented_pts >= last - 10000 && !p->seeking; };
+  auto scene_two = [&] { int red = red_at(v, 60, 12); return red >= 0 && red < 150; };
+  win_player_control(v, 3, 1500);
+  p->cache->start_probe();
+  win_player_placed(v, 64, 36);
+  win_player_set_visible(v, true);
+  if (!await_player(v, bytes, "last picture: start", [&] {
+        return v->ready && !p->seeking && !p->has_pending_seek && p->presented;
+      })) return;
+  REQUIRE(fabs(p->timing.last_ms - 1900) < 0.001);
+  for (int round = 0; round < 2; ++round) {
+    win_player_control(v, 1, 0);
+    if (round) {
+      if (!await_player(v, bytes, "last picture: replayed", [&] {
+            return !v->ended && p->presented && p->presented_pts >= 0 && p->presented_pts < 10000000;
+          })) return;
+      REQUIRE(red_at(v, 60, 12) > 185);
+      win_player_control(v, 3, 1500);
+    }
+    win_player_control(v, 4, 0.25);  // the last picture stays 400 ms: time to act on it before the end
+    if (!await_player(v, bytes, "last picture: on the screen", at_last)) return;
+    if (round) {  // back from it, not ended yet: asked again up to the last one
+      REQUIRE(!v->ended);
+      int before = d.ticks;
+      win_player_control(v, 3, 300);
+      if (!await_player(v, bytes, "last picture: back from it", [&] {
+            return !p->seeking && !p->has_pending_seek && p->presented && p->presented_pts >= 0 &&
+                   p->presented_pts < 10000000;
+          })) return;
+      REQUIRE(d.ticks > before && !v->ended && red_at(v, 60, 12) > 185);
+      win_player_control(v, 4, 1);
+      if (!await_player(v, bytes, "last picture: on the screen again", at_last)) return;
+    }
+    int asked = d.ticks;
+    if (!round) {  // paused on it and played on: it still ends
+      REQUIRE(!v->ended);
+      win_player_control(v, 2, 0);
+      pump_ui(v, &bytes, (double)bytes.size(), 0);
+      REQUIRE(!v->ended && !v->playing && at_last());
+      win_player_control(v, 1, 0);
+    }
+    win_player_control(v, 4, 1);
+    if (!await_player(v, bytes, "last picture: ended", [&] { return v->ended != 0; })) return;
+    REQUIRE(d.ticks == asked && at_last() && scene_two());
+    int drawn = d.successes;
+    win_player_render_frame(v, true);  // drawn again
+    REQUIRE(d.ticks == asked && d.successes == drawn + 1 && at_last() && scene_two());
+    win_player_set_visible(v, false);  // and as it is shown again at another size
+    win_player_placed(v, 128, 72);
+    win_player_set_visible(v, true);
+    REQUIRE(d.ticks == asked && d.successes == drawn + 2 && at_last() && scene_two());
+    win_player_device_lost(v);  // and by a new chain
+    win_player_device_restored(v);
+    REQUIRE(d.ticks == asked && d.successes == drawn + 3 && at_last() && scene_two());
+  }
+  // An app that loops plays it again as it ends, time after time.
+  for (int loop = 0; loop < 2; ++loop) {
+    int before = d.ticks;
+    win_player_control(v, 1, 0);
+    if (!await_player(v, bytes, "last picture: looped", [&] {
+          return !v->ended && p->presented && p->presented_pts >= 0 && p->presented_pts < 10000000;
+        })) return;
+    REQUIRE(d.ticks > before);
+    win_player_control(v, 3, 1500);
+    if (!await_player(v, bytes, "last picture: loop over", [&] { return v->ended != 0; })) return;
+    REQUIRE(at_last() && scene_two());
+  }
+  win_player_control(v, 2, 0);
+  win_player_control(v, 3, 300);
+  if (!await_player(v, bytes, "last picture: seek after the end", [&] {
+        return !p->seeking && !p->has_pending_seek && p->presented && !v->ended;
+      })) return;
+  REQUIRE(fabs(p->presented_pts / 10000.0 - 300.0) < 100.0 && red_at(v, 60, 12) > 185);
 }
 
 enum class DeliveryCase { Continuous, Resume, Close, Stall, Hold };
@@ -4632,6 +4780,20 @@ int main(void) {
       pump_ui(NULL, NULL, 0, 0);
       CHECK(!win_player_pacer_thread);
     }
+    {
+      View *v = new View;
+      v->vid = 21;
+      v->kind = 1;
+      CHECK(win_player_init(v, L"video/mp4"));
+      views[v->vid] = v;
+      check_last_picture(v, bytes);
+      views.erase(v->vid);
+      v->closed = true;
+      win_player_close(v);
+      delete v;
+      pump_ui(NULL, NULL, 0, 0);
+      CHECK(!win_player_pacer_thread);
+    }
     // Same packets as playcheck-bframes.mp4, remuxed at 600 ticks/s with
     // PTS and DTS from 700 ms shifted by 1500 ms. Frame seven lasts 1600 ms.
     std::vector<uint8_t> hold_bytes;
@@ -4699,6 +4861,7 @@ int main(void) {
   check_seek_samples();
   check_seek_order();
   check_delivery_timing();
+  check_last_picture_asks();
   {
     std::vector<uint8_t> bframes_mp4;
     CHECK(load_file("packages/host/tests/fixtures/playcheck-bframes.mp4", bframes_mp4));
