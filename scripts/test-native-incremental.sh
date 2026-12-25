@@ -76,6 +76,10 @@ expect() {
   elif [ "$TARGET" = link ]; then
     got="$(build_one link out/linkapp "$COMPILER" -Werror -Iinc linkapp.c -lm -o out/linkapp 2>/dev/null \
       | awk '{print $1}' || true)"
+  elif [ "$TARGET" = two ]; then
+    got="$(build_one two out/two "$COMPILER" -Iinc two_a.c two_b.c -o out/two 2>/dev/null | awk '{print $1}' || true)"
+  elif [ "$TARGET" = asm ]; then
+    got="$(build_one asm out/asm "$COMPILER" -Iinc asm_c.c asm_s.S -o out/asm 2>/dev/null | awk '{print $1}' || true)"
   elif [ "$TARGET" = main ]; then
     got="$(build_one main out/main.o "$COMPILER" -c -o out/main.o main.c "${FLAGS[@]}" -include inc/pre.h -Iinc -Ia -Ib \
       -iquote q -isystem sys 2>/dev/null | awk '{print $1}' || true)"
@@ -171,10 +175,19 @@ change() {
   printf 'not json' > "$STAMP_DIR/main"
   expect REBUILD "its stamp cannot be read"
   expect FRESH "  then unchanged"
-  # a compiler whose dependency pass (-M) fails: never stamped fresh
+  # a compiler that lists nothing as it compiles (-MD left out) and whose dependency pass (-M) fails: never stamped fresh
   cat > failm <<EOF
 #!/bin/sh
-for a in "\$@"; do [ "\$a" = -M ] && exit 1; done
+n=\$#
+while [ "\$n" -gt 0 ]; do
+  a="\$1"; shift; n=\$((n - 1))
+  case "\$a" in
+    -M) exit 1 ;;
+    -MD) ;;
+    -MF) shift; n=\$((n - 1)) ;;
+    *) set -- "\$@" "\$a" ;;
+  esac
+done
 exec "$CC" "\$@"
 EOF
   chmod +x failm
@@ -318,6 +331,34 @@ PID_G2=$!
   expect FRESH "  then unchanged"
   printf '/* changed */\n' >> inc/deep.h
   expect REBUILD "  a header it includes changed"
+
+  # Two sources in one call: a list from the compile would name the last one's headers only, so -M is asked.
+  w two_a.c '#include "deep.h"\nint two(void);\nint main(void) { return DEEP - two(); }\n'
+  w inc/deep2.h '#define DEEP2 1\n'
+  w two_b.c '#include "deep2.h"\nint two(void) { return DEEP2; }\n'
+  TARGET=two
+  expect REBUILD "first build of a program of two sources"
+  expect FRESH "  then unchanged"
+  change inc/deep.h "  a header of its first source changed"
+  change inc/deep2.h "  a header of its second source changed"
+  w asm_c.c '#include "deep.h"\nint main(void) { return DEEP - 1; }\n'
+  w asm_s.S '#include "deep2.h"\n'
+  TARGET=asm
+  expect REBUILD "first build of a program of a C and an assembly source"
+  expect FRESH "  then unchanged"
+  change inc/deep.h "  a header of its C source changed"
+  change inc/deep2.h "  a header of its assembly source changed"
+  # The compile's own list is taken only where it is known to be whole.
+  for args in "a.c" "-c -o a.o a.c" "-o a a.m b.o lib.a -framework Cocoa" "-arch arm64 a.mm"; do
+    # shellcheck disable=SC2086 # (words)
+    if native_lists_itself cc $args; then echo "OK: cc $args lists itself"; else
+      echo "FAIL: cc $args is asked with -M" >&2; FAILS=$((FAILS + 1)); fi
+  done
+  for args in "a.c b.c" "a.c asm_s.S" "a.c @args" "-x c a.c" "-xc a.c" "-arch arm64 -arch x86_64 a.c" "-fsyntax-only a.c" "b.o"; do
+    # shellcheck disable=SC2086
+    if native_lists_itself cc $args; then echo "FAIL: cc $args is taken to list itself" >&2; FAILS=$((FAILS + 1)); else
+      echo "OK: cc $args is asked with -M"; fi
+  done
 
   # #embed (C23): only where the compiler has it
   printf 'abc' > blob.bin

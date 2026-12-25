@@ -4,8 +4,9 @@
   native-fingerprint.py check  <stamp> <compiler-id> <command> [args...]   exit 0: fresh, 1: run it
   native-fingerprint.py record <stamp> <compiler-id> <command> [args...]   after a successful run: write the stamp
 
-The compiler names the files it reads: `record` runs the same command once more with `-M` (preprocess only, every
-header listed, `-o` dropped) and keeps each listed file under the repository with its content hash, plus every file
+The compiler names the files it reads: `record` takes the list the compile itself wrote (`-MD` into $NATIVE_DEPS), or
+runs the same command once more with `-M` (preprocess only, `-o` dropped) when there is none. Both list every header,
+the system's too. It keeps each listed file under the repository with its content hash, plus every file
 argument (sources, objects, archives). So any way a file gets in (quoted or angle includes, macro includes,
 `#include_next`, `-include`, `-iquote` / `-isystem` / `-I` directories, any suffix) is covered without guessing at it.
 
@@ -335,19 +336,32 @@ def parse_make_deps(text):
     return files
 
 
+def compiler_list():
+    """The list the compile itself wrote (-MD, into the file $NATIVE_DEPS names), or None: ask with -M."""
+    try:
+        with open(os.environ.get("NATIVE_DEPS") or "", errors="surrogateescape") as f:
+            text = f.read()
+    except OSError:
+        return None
+    return text if ":" in text else None
+
+
 def record(stamp, compiler_id, cmd, root):
     try:
         os.remove(stamp)
     except FileNotFoundError:
         pass
-    p = subprocess.run(dep_command(cmd), capture_output=True, text=True)
-    if p.returncode != 0 or ":" not in p.stdout:
-        sys.stderr.write(f"native-fingerprint: dependency pass failed ({p.returncode}); this target is rebuilt every run\n")
-        return 0
+    listed = compiler_list()
+    if listed is None:
+        p = subprocess.run(dep_command(cmd), capture_output=True, text=True)
+        if p.returncode != 0 or ":" not in p.stdout:
+            sys.stderr.write(f"native-fingerprint: dependency pass failed ({p.returncode}); this target is rebuilt every run\n")
+            return 0
+        listed = p.stdout
     files, read = set(), []
     # Every file the compiler read: the repository's are kept with their hash (system headers are covered by the
     # compiler identity); all of them name N and are scanned for __has_include.
-    for f in parse_make_deps(p.stdout):
+    for f in parse_make_deps(listed):
         ap = os.path.abspath(f)
         if os.path.isfile(ap):
             read.append(ap)
