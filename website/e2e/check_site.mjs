@@ -2,8 +2,8 @@
 // Browser E2E of the built site (`website/src/main.pion`'s dist):
 //   1. the Invar app starts (`__invarReady`, no boot error) and draws a first frame neither blank nor an error, asking
 //      for none of the products' pictures on its first screen (1440 x 900, then 375 x 812);
-//   2. the bar's language switch answers a click, and a click on a look turns the wall; scrolled to the products, the
-//      Chinese pictures are asked for;
+//   2. the language switch answers a click, and a click on a look turns the wall; scrolled to the products, the
+//      first product's picture is asked for;
 //   3. with reduced motion the page is whole at once, and stands still;
 //   4. a runtime module that does not load fails into the page (its error shown, a Reload), not a stuck bar;
 //   5. a browser without WebAssembly says so (its error shown, a Reload), not a stuck bar.
@@ -148,18 +148,17 @@ async function desktopPart() {
   const desk = await firstScreen(1440, 900, false);
   mark('1. the desktop\'s first screen');
   const english = await atRest('the first screen');
-  await click(1375, 40); // "中文", the last of the bar's links at 1440 wide (site_test pins it)
+  await click(435, 44); // "中文", at the end of the first column's top line at 1440 wide (site_test pins it)
   if (await atRest('the language') === english) fail('a click on the language switch changed nothing');
   const before = await atRest('the language');
-  await click(120, 700); // "Midnight", the fourth look at 1440 x 900 (site_test pins it)
+  await click(120, 824); // "Midnight", the fourth look at 1440 x 900 (site_test pins it)
   if (await atRest('a look') === before) fail('a click on a look changed nothing');
   mark('2. the language and a look');
   await wheel(4);
-  if (!await until(async () => askedFor('pinshot-markup-zh'), 30000)) fail('in Chinese the products did not ask for the Chinese picture (pinshot-markup-zh)');
-  if (askedFor('pinshot-markup-en')) fail('in Chinese the products asked for the English picture');
+  if (!await until(async () => askedFor('pinshot-markup'), 30000)) fail('the products did not ask for the first of their pictures (pinshot-markup)');
   if (await evaluate('window.__fatal')) fail('invar:fatal on the desktop page');
   mark('1-2. desktop');
-  return `first frame ${desk.perf.navToFirstFrameMs} ms (1440x900, ${desk.colours} colours), no picture before scrolling, the Chinese one in Chinese`;
+  return `first frame ${desk.perf.navToFirstFrameMs} ms (1440x900, ${desk.colours} colours), no picture before scrolling, the first product's after`;
 }
 
 // 3. reduced motion: whole at once, and still

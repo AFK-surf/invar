@@ -1,6 +1,5 @@
-// The page: a light sheet in one face, its words on two columns (a section's name, what it says) and its rules
-// hairlines; the first screen holds what Invar is beside a wall of components at work (`wall.pion`). Everything is the
-// tree's own: words, pictures and controls are drawn by the same retained GPU pipeline as an app's.
+// The page: a light sheet in one face on two columns: the index in the first (the mark, the ways on, each section's
+// name), what is said in the second. White space alone sets the sections apart. The first screen holds what Invar is beside a wall of components at work (`wall.pion`). Everything is the tree's own: words, pictures and controls are drawn by the same retained GPU pipeline as an app's.
 
 import "headless"
 import "motion"
@@ -26,7 +25,6 @@ let face_display : Int = 11
 /// How words are set, one step for each thing said: size and line (points), tracking (`em`).
 pub enum Type {
   Title(Double)
-  Lead
   Body
   Row
   Small
@@ -34,8 +32,7 @@ pub enum Type {
 
 fn Type::look(self : Type) -> (Double, Double, Double) {
   match self {
-    Type::Title(s) => (s, (s * 1.08).round(), -0.04)
-    Type::Lead => (19.0, 29.0, -0.014)
+    Type::Title(s) => (s, (s * 1.16).round(), -0.03)
     Type::Body => (17.0, 27.0, -0.011)
     Type::Row => (15.0, 22.0, -0.007)
     Type::Small => (13.0, 19.0, -0.002)
@@ -143,13 +140,7 @@ pub fn Site::turn_language(self : Site) -> Unit {
 }
 
 ///|
-/// The page's own margin at its sides.
-pub fn Site::side(self : Site) -> Double {
-  if self.roomy.get() { 48.0 } else { 20.0 }
-}
-
-///|
-/// The same margin, as a reader made once (what a reactive closure reads).
+/// The page's own margin at its sides, as a reader made once (what a reactive closure reads).
 pub fn Site::sides(self : Site) -> () -> Double {
   let roomy = self.roomy
   fn() { if roomy.get() { 48.0 } else { 20.0 } }
@@ -180,33 +171,62 @@ pub fn words(
   weight~ : Int = 400,
   tabular~ : Bool = false,
 ) -> view::View {
-  let (size, line, em) = kind.look()
-  let zh = site.zh
+  let (size, line, _) = kind.look()
   parent.box(fn(t : view::View) {
+    faced(t, kind)
     t.words(s, look=view::WordsLook::of(size, weight=weight, line=line, wrap=!one_line, max_lines=if one_line { 1 } else { 0 }, tabular=if tabular { Some(true) } else { None }))
-    t.words_look(fn() {
-      view::WordsLook::of(
-        size,
-        weight=weight,
-        line=if zh.get() && !one_line && kind is Type::Body { line + 3.0 } else { line },
-        wrap=!one_line,
-        max_lines=if one_line { 1 } else { 0 },
-        tracking=view::Spacing::Ems(if zh.get() { 0.0 } else { em }),
-        tabular=if tabular { Some(true) } else { None },
-      )
-    })
-    if kind is Type::Title(_) {
-      t.words_face(Some(face_display)) |> ignore
-    }
+    dress(site, t, kind, one_line, weight, tabular)
     t.ink(color)
   })
 }
 
 ///|
-/// Words in the code face: what is typed at a prompt, never a label.
-pub fn mono(parent : view::View, s : () -> String) -> view::View {
+/// The size, line and tracking words of `kind` are set in, for the language now read. Said after the words
+/// themselves, which bring a look of their own.
+fn dress(site : Site, t : view::View, kind : Type, one_line : Bool, weight : Int, tabular : Bool) -> Unit {
+  let (size, line, em) = kind.look()
+  let zh = site.zh
+  t.words_look(fn() {
+    view::WordsLook::of(
+      size,
+      weight=weight,
+      line=if zh.get() && !one_line && kind is Type::Body { line + 3.0 } else { line },
+      wrap=!one_line,
+      max_lines=if one_line { 1 } else { 0 },
+      tracking=view::Spacing::Ems(if zh.get() { 0.0 } else { em }),
+      tabular=if tabular { Some(true) } else { None },
+    )
+  })
+}
+
+///|
+/// The face a title is set in. Said before the words, which follow the face said over them only if one is by then.
+fn faced(t : view::View, kind : Type) -> Unit {
+  if kind is Type::Title(_) {
+    t.words_face(Some(face_display)) |> ignore
+  }
+}
+
+///|
+/// One paragraph in two inks: what it claims (`said`) in black, and what follows (`more`) in gray.
+pub fn claim(site : Site, parent : view::View, kind : Type, said : () -> String, more : () -> String) -> view::View {
+  let (size, line, _) = kind.look()
   parent.box(fn(t : view::View) {
-    t.words_runs(fn() { [text::Run::{ ..text::plain(s()), mono: true, weight: 400 }] }, look=view::WordsLook::of(14.0, weight=400, line=24.0, wrap=true, max_lines=0))
+    t.words_runs(fn() {
+      let (a, b) = (said(), more())
+      [text::Run::{ ..text::plain(if site.zh.get() { a } else { a + " " }), color: ink }, text::Run::{ ..text::plain(b), color: ink_2 }]
+    }, look=view::WordsLook::of(size, weight=400, line=line, wrap=true, max_lines=0))
+    dress(site, t, kind, false, 400, false)
+  })
+}
+
+///|
+/// Words in the code face: what is typed at a prompt, never a label. Smaller on a phone, where a command keeps to its line.
+pub fn mono(site : Site, parent : view::View, s : () -> String) -> view::View {
+  let look = fn(size : Double) -> view::WordsLook { view::WordsLook::of(size, weight=400, line=24.0, wrap=true, max_lines=0) }
+  parent.box(fn(t : view::View) {
+    t.words_runs(fn() { [text::Run::{ ..text::plain(s()), mono: true, weight: 400 }] }, look=look(14.0))
+    t.words_look(fn() { look(if site.roomy.get() { 14.0 } else { 12.5 }) })
     t.ink(fn() { ink })
   })
 }
@@ -332,13 +352,14 @@ pub fn build_site(root : view::View, cfg : SiteConfig) -> Site {
     site.anchor("body", body)
     let turned = shown_by(site.turning, body)
     body.width_share(1.0).group_alpha(fn() { turned() })
-    top_line(site, body)
+    body.show(fn() { !site.split.get() }, fn(at : view::View) { top_line(site, at) }, at_once=true, contents=true)
     hero(site, body)
     let made = site.made
     let parts : Array[(Site, view::View) -> Unit] = [what, apps, platforms, libraries, start, asked]
     body.box(fn(rest : view::View) {
       let (roomy, side) = (site.roomy, site.sides())
-      rest.width_share(1.0).padding(fn() { (side(), if roomy.get() { 144.0 } else { 88.0 }, side(), 0.0) }).gap(fn() { if roomy.get() { 144.0 } else { 88.0 } })
+      let apart = fn() -> Double { if roomy.get() { 144.0 } else { 88.0 } }
+      rest.width_share(1.0).padding(fn() { (side(), apart(), side(), 0.0) }).gap(apart)
       for i in 0..<parts.length() {
         rest.show(fn() { made.get() > i }, fn(slot : view::View) {
           slot.width_share(1.0)
@@ -367,31 +388,54 @@ fn Site::make_next(self : Site, body : view::View) -> Unit {
 }
 
 ///|
-/// The top line: the mark and the name, and the ways on.
+/// A way on, by name: gray under the pointer.
+fn nav(site : Site, at : view::View, key : String, label : () -> String, press : () -> Unit, tall~ : () -> Double = fn() { 36.0 }) -> Unit {
+  let b = headless::button(at, label, fn(_v : view::View) { press() }, fn(b : view::View, s : headless::Button) {
+    b.row(true).height(fn() { Some(tall()) }).lines_up(Some(view::Along::Middle)).lies_along(view::Lies::Start).shrink(0.0).cursor(Some(view::Cursor::Hand)).radius(4.0)
+    b.edge(fn() { if s.focus_shown() { (2.0, ink) } else { (0.0, none) } })
+    let over = motion::hover_fade(b, fn() { b.pointed_in() }, duration_ms=160.0)
+    words(site, b, Type::Row, label, one_line=true, color=fn() { mix(ink, ink_2, over()) }) |> ignore
+  })
+  site.anchor(key, b)
+}
+
+///|
+/// The top line of a narrow window: the mark, and the ways on.
 fn top_line(site : Site, doc : view::View) -> Unit {
   doc.box(fn(bar : view::View) {
     let (roomy, side) = (site.roomy, site.sides())
     bar.width_share(1.0).row(true).lines_up(Some(view::Along::Middle)).height(Some(80.0)).shrink(0.0).padding(fn() { (side(), 0.0, side(), 0.0) }).gap(fn() { if roomy.get() { 28.0 } else { 20.0 } })
     bar.box(fn(name : view::View) {
-      name.row(true).gap(9.0).lines_up(Some(view::Along::Middle)).grow(1.0)
-      mark(name, 20.0)
-      words(site, name, Type::Row, fn() { "Invar" }, one_line=true, weight=500) |> ignore
+      name.row(true).grow(1.0)
+      mark(name, 24.0)
     })
-    let nav = fn(at : view::View, key : String, label : () -> String, press : () -> Unit) {
-      let b = headless::button(at, label, fn(_v : view::View) { press() }, fn(b : view::View, s : headless::Button) {
-        b.row(true).height(Some(36.0)).lines_up(Some(view::Along::Middle)).shrink(0.0).cursor(Some(view::Cursor::Hand)).radius(4.0)
-        b.edge(fn() { if s.focus_shown() { (2.0, ink) } else { (0.0, none) } })
-        let over = motion::hover_fade(b, fn() { b.pointed_in() }, duration_ms=160.0)
-        words(site, b, Type::Row, label, one_line=true, color=fn() { mix(ink, ink_2, over()) }) |> ignore
-      })
-      site.anchor(key, b)
-    }
     bar.show(fn() { site.roomy.get() }, fn(more : view::View) {
-      nav(more, "nav:components", site.tr("Components", "组件"), fn() { site.open(url_ui) })
-      nav(more, "nav:pion", fn() { "Pion" }, fn() { site.open(site.cfg.pion_url) })
+      nav(site, more, "nav:components", site.tr("Components", "组件"), fn() { site.open(url_ui) })
+      nav(site, more, "nav:pion", fn() { "Pion" }, fn() { site.open(site.cfg.pion_url) })
     }, at_once=true, contents=true)
-    nav(bar, "nav:github", fn() { "GitHub" }, fn() { site.open(url_repo) })
-    nav(bar, "lang", site.tr("中文", "English"), fn() { site.turn_language() })
+    nav(site, bar, "nav:github", fn() { "GitHub" }, fn() { site.open(url_repo) })
+    nav(site, bar, "lang", site.tr("中文", "English"), fn() { site.turn_language() })
+  })
+}
+
+///|
+/// The same in the first column of a wide one: the mark and the language on a line, the ways on under them.
+fn index(site : Site, col : view::View) -> Unit {
+  col.box(fn(top : view::View) {
+    top.width_share(1.0).row(true).lines_up(Some(view::Along::Middle)).height(Some(24.0))
+    top.box(fn(m : view::View) {
+      m.row(true).grow(1.0)
+      mark(m, 24.0)
+    })
+    nav(site, top, "lang", site.tr("中文", "English"), fn() { site.turn_language() })
+  })
+  // (a finger's row is a finger high)
+  let tall = fn() { if ui::pointing() is ui::Pointing::Mouse { 28.0 } else { 44.0 } }
+  col.box(fn(list : view::View) {
+    list.padding((0.0, 28.0, 0.0, 0.0)).lines_up(Some(view::Along::Start))
+    nav(site, list, "nav:pion", fn() { "Pion" }, fn() { site.open(site.cfg.pion_url) }, tall~)
+    nav(site, list, "nav:github", fn() { "GitHub" }, fn() { site.open(url_repo) }, tall~)
+    nav(site, list, "nav:components", site.tr("Components", "组件"), fn() { site.open(url_ui) }, tall~)
   })
 }
 
@@ -401,7 +445,7 @@ pub let url_ui : String = "https://afk-surf.github.io/invar-ui/"
 ///|
 /// The title's size in a window `w` wide.
 pub fn title_size(w : Double) -> Double {
-  if w >= 1280.0 { 80.0 } else if w >= split_min { 68.0 } else if w >= roomy_min { 76.0 } else if w >= 360.0 { 60.0 } else { 50.0 }
+  if w >= 1680.0 { 46.0 } else if w >= 1280.0 { 36.0 } else if w >= split_min { 32.0 } else if w >= roomy_min { 42.0 } else { 31.0 }
 }
 
 ///|
@@ -414,7 +458,8 @@ fn hero(site : Site, doc : view::View) -> Unit {
     h.box(fn(col : view::View) {
       col.shrink(0.0).width(fn() { if site.split.get() { Some(second(root.window_w())) } else { None } })
       let (roomy, split, side) = (site.roomy, site.split, site.sides())
-      col.padding(fn() { (side(), if roomy.get() { 48.0 } else { 32.0 }, if split.get() { 40.0 } else { side() }, if split.get() { 40.0 } else { 0.0 }) })
+      col.padding(fn() { (side(), if split.get() { 32.0 } else if roomy.get() { 48.0 } else { 32.0 }, if split.get() { 40.0 } else { side() }, if split.get() { 27.0 } else { 0.0 }) })
+      col.show(fn() { split.get() }, fn(at : view::View) { index(site, at) }, at_once=true, contents=true)
       title(site, col)
       let k = motion::Eased::new(0.0)
       opens_with(site, col, k, 900.0, 220.0)
@@ -423,15 +468,16 @@ fn hero(site : Site, doc : view::View) -> Unit {
         let shown = shown_by(k, under)
         under.offset(fn() { (0.0, 14.0 * (1.0 - shown())) }).group_alpha(fn() { shown() })
         words(
-          site, under, Type::Lead,
+          site, under, Type::Body,
           site.tr(
             "Invar is a framework for building apps. It draws every pixel on the GPU itself, so one codebase looks and feels the same on six platforms.",
             "Invar 是一套做应用的界面框架。每个像素都由它自己在 GPU 上绘制，所以同一份代码在六个平台上样子一致，手感也一致。",
           ),
           color=fn() { ink_2 },
-        )
+        ) |> ignore
         link(site, under, "go:start", site.tr("Get started", "开始使用"), fn() { site.go_to("start") }, kind=Type::Body, arrow=true) |> ignore
       })
+      col.box(fn(room : view::View) { room.grow(1.0).points(false) })
       look_list(site, col, k)
     })
     wall(site, h)
@@ -455,31 +501,19 @@ pub fn opens_with(site : Site, v : view::View, k : motion::Eased, ms : Double, d
 }
 
 ///|
-/// The title, each line rising out of its own foot as the page opens.
+/// The title, settling as the page opens.
 fn title(site : Site, col : view::View) -> Unit {
   let root = site.root
-  let zh = site.zh
   col.box(fn(t : view::View) {
     site.anchor("title", t)
-    t.says(fn() { Some(view::said(view::Role::Heading, label=if zh.get() { "用 Pion 写界面" } else { "Interfaces in Pion" })) })
-    let lines = [site.tr("Interfaces", "用 Pion"), site.tr("in Pion", "写界面")]
-    t.pick(fn() { title_size(root.window_w()) }, fn(set : view::View, size : Double) {
-      for i in 0..<lines.length() {
-        let line = (size * 1.08).round()
-        set.box(fn(mask : view::View) {
-          // (its foot has room for a descender, given back by the line under it)
-          let foot_room = (size * 0.12).round()
-          mask.clips(true).height(Some(line + foot_room)).margin((-4.0, 0.0, 0.0, -foot_room)).padding((4.0, 0.0, 0.0, 0.0))
-          let k = motion::Eased::new(0.0)
-          opens_with(site, mask, k, 1000.0, 80.0 * i.to_double())
-          mask.box(fn(w : view::View) {
-            let shown = shown_by(k, w)
-            w.offset(fn() { (0.0, (line + foot_room) * (1.0 - shown())) })
-            words(site, w, Type::Title(size), lines[i], one_line=true, weight=450) |> ignore
-          })
-        })
-      }
-    }, at_once=true)
+    let said = site.tr("Interfaces in Pion", "用 Pion 写界面")
+    t.says(fn() { Some(view::said(view::Role::Heading, label=said())) })
+    t.padding(fn() { (0.0, if site.split.get() { 64.0 } else { 0.0 }, 0.0, 0.0) })
+    let k = motion::Eased::new(0.0)
+    opens_with(site, t, k, 900.0, 0.0)
+    let shown = shown_by(k, t)
+    t.offset(fn() { (0.0, 18.0 * (1.0 - shown())) }).group_alpha(fn() { shown() })
+    t.pick(fn() { title_size(root.window_w()) }, fn(set : view::View, size : Double) { site.anchor("title:words", words(site, set, Type::Title(size), said)) }, at_once=true)
   })
 }
 
@@ -492,7 +526,7 @@ fn look_list(site : Site, col : view::View, k : motion::Eased) -> Unit {
     list.padding(fn() { (0.0, if site.roomy.get() { 56.0 } else { 40.0 }, 0.0, 0.0) }).group_alpha(fn() { shown() }).offset(fn() { (0.0, 14.0 * (1.0 - shown())) })
     list.box(fn(h : view::View) {
       h.padding((0.0, 0.0, 0.0, 14.0))
-      words(site, h, Type::Row, site.tr("Same components, another look", "同一套组件，换一种风格"), one_line=true, weight=500) |> ignore
+      words(site, h, Type::Row, site.tr("Same components, another look", "同一套组件，换一种风格"), one_line=true) |> ignore
     })
     headless::radio_group(list, site.tr("Look", "风格"), fn() { site.look.get() }, fn(i : Int) { site.look.set(i) }, fn(g : view::View, rg : headless::RadioGroup[Int]) {
       for i in 0..<all.length() {

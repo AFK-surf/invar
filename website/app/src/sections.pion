@@ -30,20 +30,20 @@ fn section(site : Site, slot : view::View, key : String, name : () -> String, bo
 ///|
 fn what(site : Site, slot : view::View) -> Unit {
   section(site, slot, "what", site.tr("How it works", "它怎么工作"), fn(b : view::View) {
-    b.gap(18.0)
-    words(site, b, Type::Body, site.tr(
-      "The interface is a tree that stays in place, and its data are signals. When a value changes, only what reads it is drawn again.",
-      "界面是一棵常驻的树，数据是信号。一个值变了，只有读它的那一处重画。",
-    ))
-    words(site, b, Type::Body, site.tr(
-      "Try it on the wall above. Another look sends new colours and corners to every card, and nothing is built or laid out a second time.",
-      "上面那面墙就能试。换一种风格，新的颜色和圆角会送到每张卡片，没有任何东西被重建或重新排版。",
-    ))
-    words(site, b, Type::Body, site.tr(
-      "This page is an Invar app too. The letters you are reading are drawn by the same code that draws them in a window or on a phone.",
-      "这个网页本身也是一个 Invar 应用。你正在读的字，和它在桌面窗口、手机上的字，由同一份代码画出来。",
-    )) |> ignore
-  })
+    let root = site.root
+    // (three short columns where there is room for them)
+    let across = signals::computed(fn(_was) { root.window_w() >= 1200.0 })
+    b.row(fn() { across.get() }).gap(fn() { if across.get() { 24.0 } else { 18.0 } })
+    let say = fn(said : () -> String, more : () -> String) {
+      b.box(fn(p : view::View) {
+        p.min_width(Some(0.0)).max_width(Some(640.0)).grow(fn() { if across.get() { 1.0 } else { 0.0 } }).basis(fn() { if across.get() { Some(0.0) } else { None } })
+        claim(site, p, Type::Body, said, more) |> ignore
+      })
+    }
+    say(site.tr("The interface is a tree that stays in place, and its data are signals.", "界面是一棵常驻的树，数据是信号。"), site.tr("When a value changes, only what reads it is drawn again.", "一个值变了，只有读它的那一处重画。"))
+    say(site.tr("Try it on the wall above.", "上面那面墙就能试。"), site.tr("Another look sends new colours and corners to every card, and nothing is built or laid out a second time.", "换一种风格，新的颜色和圆角会送到每张卡片，没有任何东西被重建或重新排版。"))
+    say(site.tr("This page is an Invar app too.", "这个网页本身也是一个 Invar 应用。"), site.tr("The letters you are reading are drawn by the same code that draws them in a window or on a phone.", "你正在读的字，和它在桌面窗口、手机上的字，由同一份代码画出来。"))
+  }, most=1200.0)
 }
 
 // ── Shipped apps ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -59,22 +59,24 @@ pub struct Shipped {
   pub on_zh : String
   pub shot_en : String
   pub shot_zh : String
+  /// Which part of the picture a phone shows, across: 0 its left end, 1 its right one.
+  pub focus : Double
 }
 
 ///|
 pub fn shipped() -> Array[Shipped] {
-  let it = fn(name : String, href : String, en : String, zh : String, on_en : String, on_zh : String, shot_en : String, shot_zh : String) -> Shipped {
-    Shipped::{ name, href, en, zh, on_en, on_zh, shot_en, shot_zh }
+  let it = fn(name : String, href : String, en : String, zh : String, on_en : String, on_zh : String, shot_en : String, shot_zh : String, focus : Double) -> Shipped {
+    Shipped::{ name, href, en, zh, on_en, on_zh, shot_en, shot_zh, focus }
   }
   [
-    it("PinShot", "https://pin-shot.pages.dev", "Screenshots, markup, offline OCR and recording.", "截图、标注、离线 OCR 与录屏。", "Windows, macOS", "Windows、macOS", "pinshot-markup-en.webp", "pinshot-markup-zh.webp"),
-    it("ScreenReplay", "https://screenreplay.pages.dev", "Always-on screen replay: rewind, clip, share.", "常驻录屏回放：倒回、剪辑、分享。", "Windows, macOS", "Windows、macOS", "screenreplay-clips-en.webp", "screenreplay-clips-zh.webp"),
-    it("Mujica Studio", "https://mujica.studio", "Multitrack music, with a piano roll.", "多轨编曲，带钢琴卷帘。", "Windows, macOS, Linux, web", "Windows、macOS、Linux、网页", "mujica-daw.webp", "mujica-daw.webp"),
-    it("Kitebar", "https://github.com/AFK-surf/kitebar", "A keyboard launcher with a calculator and clipboard history.", "键盘启动器，带计算器和剪贴板历史。", "macOS, Windows", "macOS、Windows", "kitebar-poster.webp", "kitebar-poster.webp"),
-    it("Kozo", "https://github.com/AFK-surf/Kozo", "A quiet Markdown writing app.", "安静的 Markdown 写作应用。", "Web, Android, iOS", "网页、Android、iOS", "kozo-editor.webp", "kozo-editor.webp"),
-    it("PrismVR", "https://prismvr.pages.dev", "A cinema for 8K VR180, 3D and 2D film.", "8K VR180、3D 与 2D 影院播放器。", "Meta Quest 3", "Meta Quest 3", "prismvr-en.webp", "prismvr-zh.webp"),
-    it("Droppass", "https://github.com/AFK-surf/droppass", "A password vault that agents can use safely.", "agent 也能安全使用的密码库。", "Linux, Windows", "Linux、Windows", "droppass-agents.webp", "droppass-agents.webp"),
-    it("Glance", "https://github.com/pengx17/glance", "Select text and read its translation beside it.", "划词即译，译文就在旁边。", "Windows", "Windows", "glance-popup.webp", "glance-popup.webp"),
+    it("PinShot", "https://pin-shot.pages.dev", "Screenshots, markup, offline OCR and recording.", "截图、标注、离线 OCR 与录屏。", "Windows, macOS", "Windows、macOS", "pinshot-markup-en.webp", "pinshot-markup-en.webp", 0.5),
+    it("ScreenReplay", "https://screenreplay.pages.dev", "Always-on screen replay: rewind, clip, share.", "常驻录屏回放：倒回、剪辑、分享。", "Windows, macOS", "Windows、macOS", "screenreplay-clips-en.webp", "screenreplay-clips-zh.webp", 0.0),
+    it("Mujica Studio", "https://mujica.studio", "Multitrack music, with a piano roll.", "多轨编曲，带钢琴卷帘。", "Windows, macOS, Linux, web", "Windows、macOS、Linux、网页", "mujica-daw.webp", "mujica-daw.webp", 0.0),
+    it("Kitebar", "https://github.com/AFK-surf/kitebar", "A keyboard launcher with a calculator and clipboard history.", "键盘启动器，带计算器和剪贴板历史。", "macOS, Windows", "macOS、Windows", "kitebar-poster.webp", "kitebar-poster.webp", 0.0),
+    it("Kozo", "https://github.com/AFK-surf/Kozo", "A quiet Markdown writing app.", "安静的 Markdown 写作应用。", "Web, Android, iOS", "网页、Android、iOS", "kozo-editor.webp", "kozo-editor.webp", 0.5),
+    it("PrismVR", "https://prismvr.pages.dev", "A cinema for 8K VR180, 3D and 2D film.", "8K VR180、3D 与 2D 影院播放器。", "Meta Quest 3", "Meta Quest 3", "prismvr-en.webp", "prismvr-zh.webp", 0.0),
+    it("Droppass", "https://github.com/AFK-surf/droppass", "A password vault that agents can use safely.", "agent 也能安全使用的密码库。", "Linux, Windows", "Linux、Windows", "droppass-agents.webp", "droppass-agents.webp", 1.0),
+    it("Glance", "https://github.com/pengx17/glance", "Select text and read its translation beside it.", "划词即译，译文就在旁边。", "Windows", "Windows", "glance-popup.webp", "glance-popup.webp", 0.37),
   ]
 }
 
@@ -152,7 +154,8 @@ fn Site::ask(self : Site, v : view::View, app : Shipped) -> Unit {
 /// The picture shown: the new one wiped across the one before it, from the side its name lies on.
 fn stage(site : Site, parent : view::View, all : Array[Shipped]) -> Unit {
   parent.box(fn(st : view::View) {
-    st.width_share(1.0).aspect(1.6).radius(6.0).ground(well).clips(true).points(false)
+    // (square on a phone, filled by the part of the picture that says most: at its whole width nothing in it could be read)
+    st.width_share(1.0).aspect(fn() { if site.roomy.get() { 1.6 } else { 1.0 } }).radius(6.0).ground(well).clips(true).points(false)
     site.anchor("stage", st)
     let near = near_once(st)
     let before = signals::signal(site.app.untracked())
@@ -174,6 +177,7 @@ fn stage(site : Site, parent : view::View, all : Array[Shipped]) -> Unit {
       }
     }, at_start=false)
     let shot = fn(which : signals::Signal[Int]) -> () -> String { fn() { if site.zh.get() { all[which.get()].shot_zh } else { all[which.get()].shot_en } } }
+    let part = fn(which : signals::Signal[Int]) -> () -> Option[(Double, Double)] { fn() { Some((all[which.get()].focus, 0.5)) } }
     let layer = fn(which : signals::Signal[Int], over : Bool) {
       st.box(fn(cut : view::View) {
         cut.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0))).clips(true)
@@ -194,7 +198,7 @@ fn stage(site : Site, parent : view::View, all : Array[Shipped]) -> Unit {
             let way = if down() { 1.0 } else { -1.0 }
             if over { (way * 48.0 * (1.0 - t), 0.0) } else { (0.0 - way * 48.0 * t, 0.0) }
           })
-          picture(site, p, shot(which), 1.6, fn() { near.get() }, ground=well, fill=true) |> ignore
+          picture(site, p, shot(which), 1.6, fn() { near.get() }, ground=well, fill=true).image_covers_at(part(which)) |> ignore
         })
       })
     }
@@ -277,7 +281,7 @@ fn start(site : Site, slot : view::View) -> Unit {
       a.box(fn(code : view::View) {
         code.padding((0.0, 4.0, 0.0, 0.0))
         for l in cli {
-          mono(code, fn() { l })
+          mono(site, code, fn() { l })
         }
       })
       copy(site, a, "copy:cli", fn() { cli.join("\n") })
