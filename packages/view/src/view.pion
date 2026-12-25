@@ -7395,7 +7395,7 @@ pub fn Tree::claimers_at(self : Tree, x : Double, y : Double, from? : NodeId, th
           let n = self.nodes[id.at]
           let top = if n.hosted() {
             Hosted(id)
-          } else if n.interact.input.extra.on_drag is Some(_) && !n.interact.input.bit(input_points) {
+          } else if n.interact.input.extra.on_drag is Some(_) {
             Dragged(id)
           } else {
             Pressed(id)
@@ -12550,7 +12550,9 @@ pub struct Drag {
 /// nothing drawn over it smaller than its room from round where that is drawn (reach.pion). `captures`: while held, it
 /// alone is pointed at, and only while the pointer is over it (a slider's or a scrollbar's thumb: the controls the
 /// pointer passes over meanwhile take no hover, show no tip), as the web's setPointerCapture; not for what is dragged
-/// onto something that should answer it being over it (a file onto a folder).
+/// onto something that should answer it being over it (a file onto a folder). Compatible with `View::points(true)`
+/// (a direct-hit `on_drag` without `View::claims` still receives drags and occludes what is under it). Calling
+/// `on_drag` again replaces the previous callback and ends any finger held from the earlier saying.
 pub fn View::on_drag(self : View, f : (Drag) -> Unit, fingers? : Int, whole? : Bool, captures? : Bool) -> View {
   let fingers = fingers.unwrap_or(1)
   let whole = whole.unwrap_or(false)
@@ -25528,13 +25530,19 @@ fn Tree::inputs_own_said(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-/// Whether it is said to point (View::points) and takes no press of its own: no press nor direct-hit drag goes to it,
-/// what is under it takes them as were it not there. One said to point that has its own on_press acts as the same node
-/// without View::points for presses, cursor, near-touch reach, and hover that follows the press target (and hides what
-/// is under it from them); a plain direct-hit View::on_drag it takes not either way (an explicit View::claims takeover
-/// is unchanged).
+/// Whether it takes a direct-hit drag of its own (`View::on_drag` without an explicit `View::claims` takeover).
+fn Node::has_direct_drag(self : Node) -> Bool {
+  self.interact.input.extra.on_drag is Some(_) && self.interact.input.extra.claims is Option::None
+}
+
+///|
+/// Whether it is said to point (View::points) and takes neither a press nor a direct-hit drag of its own: no press nor
+/// direct-hit drag goes to it, what is under it takes them as were it not there. One said to point that has its own
+/// on_press or direct-hit on_drag acts as the same node without View::points for presses, drags, cursor, near-touch
+/// reach, and hover that follows the press target (and hides what is under it from them); an explicit View::claims
+/// takeover is unchanged.
 fn Node::points_only(self : Node) -> Bool {
-  self.interact.input.bit(input_points) && self.interact.input.lacks_on_press()
+  self.interact.input.bit(input_points) && self.interact.input.lacks_on_press() && !self.has_direct_drag()
 }
 
 ///|
@@ -25730,8 +25738,8 @@ fn Tree::target_in_core(self : Tree, x : Double, y : Double, tracked~ : Bool, wi
     }
     if on {
       // (one that takes over holds (View::claims) takes none at its own down: it is found as it moves; one said to
-      // point takes only its press: Node::points_only)
-      let t = if n.interact.input.extra.on_drag is Some(_) && n.interact.input.extra.claims is Option::None && !n.interact.input.bit(input_points) {
+      // point takes only its press or direct-hit drag: Node::points_only)
+      let t = if n.has_direct_drag() {
         Dragged(cid)
       } else if n.interact.input.has_on_press() {
         Pressed(cid)

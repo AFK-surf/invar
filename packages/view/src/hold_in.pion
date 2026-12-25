@@ -64,7 +64,7 @@ fn Tree::hold_found(self : Tree, x : Double, y : Double) -> Option[(NodeId, Doub
       match n.interact.input.extra.hold_only {
         Some((ms, slop)) => hold.v = Some((o, cid, ms, slop))
         Option::None =>
-        if (!n.interact.input.bit(input_points) && n.interact.input.extra.on_drag is Some(_) && n.interact.input.extra.claims is Option::None) ||
+        if n.has_direct_drag() ||
         n.interact.input.has_on_press() ||
         n.hosted() ||
         n.interact.input.bit(input_top_row) {
