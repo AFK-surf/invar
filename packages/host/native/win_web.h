@@ -942,7 +942,6 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
 }
 
 static void set_web_background(View *v, unsigned long rgba);
-static void win_cookie_finish_drain_partition(const std::string &partition);
 
 // A camera or microphone request of a site's (kind 3) or a browser's (kind 5) web view, from its main frame (`frame`
 // 1, told `main_frame:true`), one of its iframes (0, told `main_frame:false`) or either, which cannot be told (-1, told
@@ -1332,6 +1331,12 @@ static void configure_webview_core(View *v) {
   }
 }
 
+static std::string kept_hex(const std::string &partition);
+static bool kept_made(const std::string &hex, ICoreWebView2 *web, DWORD *pid);
+static bool kept_late(View *v);
+static void kept_say_late(View *v);
+static void kept_proc_ended(const std::string &hex, DWORD pid);
+
 static void made(View *v, ICoreWebView2CompositionController *cc) {
   v->comp = cc;
   // (its visuals made as it opened, its backing placed since: made here only where they could not be then)
@@ -1346,6 +1351,20 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
     mb_render_commit();
     fail(v, "its web view could not be made", E_FAIL);
     return;
+  }
+  if (v->kind == 5 && v->opts.persistent) {
+    DWORD pid;
+    bool astray = kept_made(kept_hex(v->partition), v->web.Get(), &pid);
+    v->browser_pid = astray ? 0 : pid;
+    if (astray) {
+      v->ctl->Close();
+      destroy_hidden_parent(v);
+      v->ctl.Reset();
+      v->comp.Reset();
+      v->web.Reset();
+      if (kept_late(v)) kept_say_late(v);
+      return;
+    }
   }
   cc->put_RootVisualTarget(v->content.Get());
   // (made with the first window as its own: its window the one it is in, if another; keep hidden_parent_hwnd until
@@ -1764,6 +1783,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                 mb_host_request_frame();
               } else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
                 bv->browser_ended = true;
+                if (bv->opts.persistent) kept_proc_ended(kept_hex(bv->partition), bv->browser_pid);
                 bv->icon.clear();
                 browser_page_gone(bv, true);
                 set_browser_error(bv, L"the browser's process ended: close the view and open it again", 4);
@@ -1814,9 +1834,6 @@ static void first_navigate(View *v) {
   vlog("view %d: first page asked for", v->vid);
   HRESULT hr = v->web->Navigate(url.c_str());
   if (FAILED(hr)) fail(v, "its page could not be asked for", hr);
-  if (v->kind == 5 && v->opts.persistent && !v->failed) {
-    win_cookie_finish_drain_partition(v->partition);
-  }
 }
 
 // What is done as view `vid`'s web view is made (or is not): made, or let go of where the view closed or its partition

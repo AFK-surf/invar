@@ -182,6 +182,7 @@ struct WebView {
   std::string html;    // a page's
   std::wstring start;  // a site's first path; a browser's first address
   std::wstring error;          // a browser's (kind 5): why its last page did not load (empty: none)
+  unsigned long browser_pid = 0;  // one's kept on the device: its browser process (win_web_kept.h), once made
   bool browser_ended = false;  // its browser process ended: its web view answers nothing any more (win_web_cookies.h)
   int error_kind = 0;          // 0 none, 1 load_failed, 2 renderer_unresponsive, 3 renderer_exited, 4 browser_exited
   std::wstring committed_url;  // a browser's (kind 5): the address of the document on screen (browser_settle_url)

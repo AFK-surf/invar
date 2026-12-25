@@ -38,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <tlhelp32.h>
 #include <wctype.h>
 #include <algorithm>
 #include <climits>
@@ -869,12 +870,6 @@ extern "C" void mb_host_view_close(int32_t vid) {
   v->audio_playing = false;
   if (v->web) v->muted = true;
   deny_pending_media(v, false);
-  if (v->kind == 5 && v->opts.persistent && v->ctl) {
-    std::string vhex = kept_hex(v->partition);
-    if (!kept_deleting.count(vhex) && !kept_open_hex(vhex)) {
-      win_cookie_begin_drain(vhex);
-    }
-  }
   if (v->ctl) v->ctl->Close();
   destroy_hidden_parent(v);
   // (a stream's layer taken off it first)
@@ -1729,13 +1724,6 @@ extern "C" void mb_views_shutdown(void) {
     }
   }
   kept_cookie_ops_active.clear();
-  for (auto &kv : kept_cookie_draining) {
-    if (kv.second.timer_id) KillTimer(NULL, kv.second.timer_id);
-    ComPtr<ICoreWebView2Environment5> e5;
-    if (kv.second.env && SUCCEEDED(kv.second.env.As(&e5)) && e5) e5->remove_BrowserProcessExited(kv.second.tok);
-  }
-  kept_cookie_draining.clear();
-  kept_cookie_drain_timers.clear();
   for (auto &kv : win_ephemeral_anchors) kv.second.close();
   win_ephemeral_anchors.clear();
   for (auto &kv : kept_dying) {
@@ -1743,6 +1731,9 @@ extern "C" void mb_views_shutdown(void) {
     if (kv.second.env && SUCCEEDED(kv.second.env.As(&e5)) && e5) e5->remove_BrowserProcessExited(kv.second.tok);
   }
   kept_dying.clear();
+  while (!kept_procs.empty()) kept_proc_take(std::string(kept_procs.begin()->first));
+  kept_shared.clear();
+  kept_freed.clear();
   kept_envs.clear();
   unbridged_env.Reset();
   unbridged_env_state = 0;
