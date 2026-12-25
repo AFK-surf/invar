@@ -1132,7 +1132,12 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   // (Ctx::read_changed: the focus given, a layer dismissed, a list scrolled, words laid out elsewhere): what is drawn
   // is what the view builds from the state as it is, never a frame of it as it was (frame_passes_most at most)
   let mut root = 0
+  // (each pass's build and its layout timed apart and summed, t_build and t_layout: a frame built again never says the
+  // passes' layouts before its last as its build)
+  let mut build_ms = 0.0
+  let mut layout_ms = 0.0
   let mut t1 = t0
+  let mut pass_t0 = t0
   let mut pass = 0
   c.layers_opened.clear()
   while true {
@@ -1141,6 +1146,8 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     // them otherwise, none kept, kept_nodes.pion; a row that shows only what it read too, as what it read of the layout
     // is no signal of its own: its words measured, a row that cuts them so built again)
     if pass > 1 {
+      pass_t0 = work_now()
+      layout_ms = layout_ms + (pass_t0 - t1)
       nodes_run.fresh = true
       // (but what changed a signal its parts follow alone, Ctx::read_followed_changed: what read it built again, what
       // did not kept)
@@ -1163,6 +1170,7 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
     perf_at[3] = perf_at[3] + 1
     let built_layers = c.layers.length()
     t1 = work_now()
+    build_ms = build_ms + (t1 - pass_t0)
     // laid out under a watch of its own: what only its layout reads (a list's place, its motions by the clock) lays
     // the next frame out again, its lists' rows kept where nothing they show changed (frame_watch.pion, kept_nodes.pion)
     laying.v = true
@@ -1324,8 +1332,8 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   // the runtime's fibers as the frame ends: what is ready runs at the next frame, a timer's wakes it (fx.pion)
   hostapi::work_part(fn() { "paint/fx" }, fn() { fx_frame_end(c) })
   let t3 = work_now()
-  c.t_build = t1 - t0
-  c.t_layout = t2 - t1
+  c.t_build = build_ms
+  c.t_layout = layout_ms + (t2 - t1)
   c.t_paint = t3 - t2
   t0
 }

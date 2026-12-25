@@ -310,3 +310,38 @@ test "work_untold_by: what a host kept is told as it is asked, through work_took
   work_noted_by(None)
   wt_assert(seen == [("gl_sync shader_run not begun", 12.0)], "told once, the short one not")
 }
+
+test "nav_bar: handed to the host it is a part of the build by name; unchanged, no clock is read and nothing told" {
+  let clock = collections::cell(0.0)
+  let reads = collections::cell(0)
+  let sent = collections::cell(0)
+  let seen : Array[(String, Double)] = []
+  let h = Host::noop()
+  h.nv_bar = fn(_spec : String) -> Int {
+    sent.v = sent.v + 1
+    clock.v = clock.v + 30.0
+    1
+  }
+  set_host(h)
+  work_noted_by(Some((
+    fn() {
+      reads.v = reads.v + 1
+      clock.v
+    },
+    fn(w, ms) { seen.push((w, ms)) },
+  )))
+  let bar = fn(selected : String) -> NavBar {
+    NavBar::{ floating: [], groups: [], selected, ink: 0L, chosen_ink: 0L, more_icon: "", bare: false, title: "" }
+  }
+  wt_assert(nav_bar(bar("place/a")), "the host shows them")
+  wt_assert(sent.v == 1 && seen == [("build/nav_bar", 30.0)], "handed once, its time told by name")
+  let reads_was = reads.v
+  for _i in 0..<5 {
+    wt_assert(nav_bar(bar("place/a")), "still shown")
+  }
+  wt_assert(sent.v == 1 && seen.length() == 1 && reads.v == reads_was, "unchanged: not handed, not timed")
+  wt_assert(nav_bar(bar("place/b")), "shown as changed")
+  wt_assert(sent.v == 2 && seen.length() == 2 && seen[1] == ("build/nav_bar", 30.0), "changed: handed and told again")
+  work_noted_by(None)
+  set_host(Host::noop())
+}
