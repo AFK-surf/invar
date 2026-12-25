@@ -233,9 +233,14 @@ static void test_win32_hwnd_probe(void) {
 // counted, as each is a wake of the app's.
 #define WM_LOOK (WM_APP + 9)
 static HWND w_under;
-static int w_occluded, w_looks, w_away;
+static int w_occluded, w_looks, w_away, w_heard;
 
 static void w_ask(void) { mb_win_occ_ask(w_under, WM_LOOK); }
+// Something told, of any window there is: other programs' too, as the tests run beside this one open and close theirs.
+static void w_event(void) {
+  w_heard++;
+  w_ask();
+}
 
 static void w_look(void) {
   w_looks++;
@@ -299,7 +304,7 @@ static void test_watch(void) {
   if (!w_under || !over) return;
   const UINT still = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
   MbWinOccWatch *w = &mb_win_occ_watch;
-  mb_win_occ_listen(w_ask);
+  mb_win_occ_listen(w_event);
   ShowWindow(w_under, SW_SHOWNOACTIVATE);
   w_ask();
   w_settle();
@@ -315,10 +320,19 @@ static void test_watch(void) {
   CHECK(SEEN(3000));
   w_settle();
   CHECK(!w->moves);
-  // moved back: not told, the pool's to find
-  SetWindowPos(over, NULL, 120, 120, 0, 0, still);
-  w_settle();
-  CHECK(w_occluded == 0);
+  // moved back: not told, the pool's to find (where another program's window had it looked at, it says nothing of ours:
+  // moved away and back again; told of its own move, it would be every time)
+  int told = 1;
+  for (int tries = 0; tries < 40 && told; tries++) {
+    SetWindowPos(over, NULL, 440, 120, 0, 0, still);
+    CHECK(SEEN(3000));
+    w_settle();
+    w_heard = 0;
+    SetWindowPos(over, NULL, 120, 120, 0, 0, still);
+    w_settle();
+    told = w_heard;
+  }
+  CHECK(!told && w_occluded == 0);
   w_pool(1);
   CHECK(COVERED(3000));
   w_settle();
@@ -335,7 +349,7 @@ static void test_watch(void) {
   CHECK(COVERED(3000));
   w_settle();
   CHECK(w_looks == 2);
-  w->on_event = w_ask;
+  w->on_event = w_event;
   // minimized
   ShowWindow(over, SW_SHOWMINNOACTIVE);
   CHECK(SEEN(3000));
@@ -370,7 +384,7 @@ static void test_watch(void) {
     CHECK(w->looks - before >= 2);
     CHECK(w_looks == 0);
   }
-  w->on_event = w_ask;
+  w->on_event = w_event;
 
   // Nothing to look at: the display off, the window minimized, no window left. Neither looks nor moves.
   ShowWindow(over, SW_SHOWNOACTIVATE);
