@@ -116,16 +116,17 @@ static char *cstr(moonbit_string_t s) {
   return g_utf16_to_utf8((const gunichar2 *)s, Moonbit_array_length(s), NULL, NULL, NULL);
 }
 
-// The first installed family fontconfig lists (by name, for a stable choice) of files Pango takes (Type 1 it does not),
-// or NULL.
+// The first installed family fontconfig lists (by name, for a stable choice) that a face takes (one of Type 1 files alone
+// Pango leaves out), or NULL.
 static char *some_family(void) {
-  FcPattern *pat = FcPatternBuild(NULL, FC_FONTFORMAT, FcTypeString, "TrueType", NULL);
+  FcPattern *pat = FcPatternCreate();
   FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, NULL);
   FcFontSet *fs = FcFontList(NULL, pat, os);
   char *best = NULL;
   for (int i = 0; fs && i < fs->nfont; i++) {
     FcChar8 *fam = NULL;
     if (FcPatternGetString(fs->fonts[i], FC_FAMILY, 0, &fam) != FcResultMatch || !fam || !*fam) continue;
+    if (!family_installed((char *)fam)) continue;
     if (!best || strcmp((const char *)fam, best) < 0) {
       g_free(best);
       best = g_strdup((const char *)fam);
@@ -203,15 +204,16 @@ static void face_slots(void) {
   printf("face_slots: %s\n", failures == before ? "ok" : "FAILED");
 }
 
-// The installed family fontconfig lists last by name other than `not` (another stable choice), or NULL.
+// The installed family fontconfig lists last by name other than `not` (another stable choice) that a face takes, or NULL.
 static char *other_family(const char *not) {
-  FcPattern *pat = FcPatternBuild(NULL, FC_FONTFORMAT, FcTypeString, "TrueType", NULL);
+  FcPattern *pat = FcPatternCreate();
   FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, NULL);
   FcFontSet *fs = FcFontList(NULL, pat, os);
   char *best = NULL;
   for (int i = 0; fs && i < fs->nfont; i++) {
     FcChar8 *fam = NULL;
     if (FcPatternGetString(fs->fonts[i], FC_FAMILY, 0, &fam) != FcResultMatch || !fam || !*fam) continue;
+    if (!family_installed((char *)fam)) continue;
     if (strcmp((const char *)fam, not) == 0 || strchr((const char *)fam, ',')) continue;
     if (!best || strcmp((const char *)fam, best) > 0) {
       g_free(best);
