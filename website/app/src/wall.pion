@@ -22,14 +22,12 @@ pub fn wall_columns(w : Double) -> Int {
 }
 
 ///|
-/// How tall the wall is in a window `w` by `h`: down to the window's foot beside the words, a little of each column
-/// under them. What does not fit is cut by its foot.
+/// How tall the wall is in a window `w` by `h`: the whole of it beside the words, a little of each column under them. What does not fit is cut by its foot.
 pub fn wall_height(w : Double, h : Double) -> Double {
   if w >= split_min {
-    let room = h - 80.0
-    if room < 640.0 { 640.0 } else if room > 820.0 { 820.0 } else { room }
+    if h < 912.0 { 912.0 } else if h > 1000.0 { 1000.0 } else { h }
   } else if w >= 580.0 {
-    720.0
+    736.0
   } else {
     760.0
   }
@@ -80,7 +78,7 @@ fn card(site : Site, col : view::View, nth : Int, body : (Card, view::View) -> U
     v.shadow(fn() { (14.0, 4.0, shade()) })
     let edge = skin.color(v, fn(l : Look) { l.rule })
     v.edge(fn() { (0.5, edge()) })
-    v.reacts(fn() { site.look.get() }, fn(i : Int) { skin.turn(v, all[i], turn_step_ms * (nth + 1).to_double(), (site.cfg.reduce_motion)()) }, at_start=false)
+    v.reacts(fn() { site.look.get() }, fn(i : Int) { skin.turn(v, all[i], turn_step_ms * nth.to_double(), (site.cfg.reduce_motion)()) }, at_start=false)
     body(c, v)
   })
 }

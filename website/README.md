@@ -5,9 +5,10 @@ there is none), the same retained GPU pipeline as the native hosts. No DOM widge
 
 ## Layout
 - `website/app/` — the site (`invar_site_app`), in the manner of [Invar UI](https://afk-surf.github.io/invar-ui/): one
-  white page, one sans (Inter, stock glyphs; its text end as face 1, its display end as face 11 for the title), a name
-  in the first column and its matter in the next. Less is more: no glass, no shader and no clip, so that a slow
-  machine draws it as easily as a fast one. What moves: the title and the wall come in once the page is seen, and a look
+  white page, one sans (Inter, stock glyphs; its text end as face 1, its display end as face 11 for the title), two
+  columns: the mark, the ways on and each section's name in the first, its matter in the next. White space alone sets the
+  sections apart. Less is more: no glass, no shader and no clip, so that a slow machine draws it as easily as a fast
+  one. What moves: the title and the wall come in once the page is seen, and a look
   chosen turns the wall's colours and corners a card after another, from one corner to the other, with nothing laid
   out again; none of it under reduced motion. Its `ui::Tester` suite audits the page from 320 to 1920 wide in both
   languages with `assert_ui_craft`, presses everything there is to press, and checks that the page rests.
@@ -51,6 +52,9 @@ sh website/run_e2e.sh pionc
 ```
 
 ## Fonts
+The site is built from this repository in Inter. invar.style itself is set in Suisse Int'l, a licensed typeface whose
+files are not in this repository: when it is deployed they take the place of `inter.woff2` and `inter-display.woff2`.
+
 `website/web/assets/inter.woff2` is a site-only subset of Inter 4.1 (`InterVariable.ttf`, `4.001;git-9221beed3`): Latin plus the `→` `↗` arrows the copy uses, only the OpenType features the page uses, weight axis limited to 400–700 (41 KB instead of the 90 KB general-purpose `web/inter.woff2`, which the live phone demo and Studio keep using). To regenerate it with [fontTools](https://github.com/fonttools/fonttools):
 ```sh
 pyftsubset InterVariable.ttf --output-file=inter-site.ttf --notdef-outline --name-IDs='*' \

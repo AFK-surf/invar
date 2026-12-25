@@ -126,7 +126,6 @@ pub fn site_font_files() -> Array[String] {
 pub fn site_media_files() -> Array[String] {
   [
     "pinshot-markup-en.webp",
-    "pinshot-markup-zh.webp",
     "screenreplay-clips-en.webp",
     "screenreplay-clips-zh.webp",
     "kitebar-poster.webp",

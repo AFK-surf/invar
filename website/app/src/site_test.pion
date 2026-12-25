@@ -111,7 +111,7 @@ test "a turn begun again half way goes on from what shows" {
     None => panic("no root") }
   let now = skin.color(v, fn(l : Look) { l.wall })
   skin.turn(v, all[3], 0.0, false)
-  frames(t, 12)
+  frames(t, 5)
   let half = signals::untracked(now)
   debug_assert(half != all[0].wall && half != all[3].wall, "the turn is not under way")
   skin.turn(v, all[1], 0.0, false)
@@ -282,10 +282,43 @@ test "a hand on the page during a glide keeps it where the hand left it" {
 
 test "the language and the fourth look are where website/e2e/check_site.mjs presses them" {
   let (t, site) = open_site(1440.0, 900.0, cfg())
-  t.tap(1375.0, 40.0)
+  t.tap(435.0, 44.0)
   frames(t, 4)
-  debug_assert(site.zh.untracked(), "the language is not at (1375, 40)")
-  t.tap(120.0, 700.0)
+  debug_assert(site.zh.untracked(), "the language is not at (435, 44)")
+  t.tap(120.0, 824.0)
   frames(t, 4)
-  debug_assert(site.look.untracked() == 3, "Midnight is not at (120, 700) in Chinese")
+  debug_assert(site.look.untracked() == 3, "Midnight is not at (120, 824) in Chinese")
+}
+
+test "the title is set in the title's face and read out once, in both layouts and across the change of one for the other" {
+  for zh in [false, true] {
+    let (t, site) = open_site(1440.0, 900.0, cfg(zh=zh))
+    for w in [1440.0, 900.0, 390.0, 1280.0] {
+      t.resize(w, 900.0)
+      frames(t, 6)
+      let title = node(site, "title")
+      let said = title.tree.said_label(title.id())
+      let words = if zh { "用 Pion 写界面" } else { "Interfaces in Pion" }
+      debug_assert(said == words, "\{w}: the title is read as " + said)
+      let mut times = 0
+      for n in title.tree.said_order(set=fn(s, _look) { s }) {
+        if n.said is Some(s) && s.label.contains(words) {
+          times += 1
+        }
+      }
+      debug_assert(times == 1, "\{w}: the title is read \{times} times")
+      let face = node(site, "title:words").words_face_said()
+      debug_assert(face == face_display, "\{w}: the title is in face \{face}")
+      t.assert_ui_craft(label="title \{w} zh=\{zh}")
+    }
+    t.dispose()
+  }
+}
+
+test "a product with a Chinese picture shows it in Chinese" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(zh=true))
+  site.app.set(1)
+  site.jump("apps")
+  frames(t, 4)
+  debug_assert(site.asked.contains("./assets/screenreplay-clips-zh.webp"), "asked for " + site.asked.join(", "))
 }

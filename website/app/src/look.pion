@@ -15,11 +15,12 @@ pub let ease_page : ui::Ease = ui::Ease::Bezier(0.65, 0.0, 0.35, 1.0)
 pub let ease_come : ui::Ease = ui::Ease::Bezier(0.22, 1.0, 0.36, 1.0)
 
 ///|
-/// How long a card takes from one look to another, and how much later the one after it sets out.
-pub let turn_ms : Double = 640.0
+/// How long a card takes from one look to another, and how much later the one after it sets out: the first answers the
+/// press at once and the last is there a third of a second after it.
+pub let turn_ms : Double = 240.0
 
 ///|
-pub let turn_step_ms : Double = 45.0
+pub let turn_step_ms : Double = 12.0
 
 ///|
 /// A look: its name and what it is in both languages, the wall's ground, a card's ground, words, quiet words and rules,
@@ -142,7 +143,7 @@ pub fn Skin::turn(self : Skin, v : view::View, look : Look, delay : Double, stil
     self.k.put(1.0)
   } else {
     self.k.put(0.0)
-    self.k.go(v, 1.0, turn_ms, ease=ease_page, delay=delay)
+    self.k.go(v, 1.0, turn_ms, ease=ease_come, delay=delay)
   }
   self.turns.set(self.turns.untracked() + 1)
 }
