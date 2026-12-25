@@ -1636,15 +1636,16 @@ static void page_pressed(View *v) {
 }
 
 // A press WebKit itself vouches for, in a page that needs one to sound: a screen reader's among them, which goes from the
-// accessibility bus to the page's own process and makes no event of GDK's. WebKit runs it as a mouse press whose events
-// are trusted (`isTrusted`); none a script makes is: its click(), a label's passed on, an event it dispatches, in the page
-// or run by the app. Heard in a world of the host's own, which the page's scripts neither see nor reach (its handler is
-// there alone), before the page's own listeners; listened for again as the page writes itself anew (document.open takes
-// every listener off its window).
+// accessibility bus to the page's own process and makes no event of GDK's. WebKit runs it as a mouse press, its `mousedown`
+// trusted (`isTrusted`); none a script makes is: an event it dispatches, in the page or run by the app, nor does its click()
+// make one. (The `click` is not asked: an older WebKit trusts the one a label passes on, whoever clicked the label. A key
+// that presses a button makes a `click` alone: GDK's event, on_event.) Heard in a world of the host's own, which the page's
+// scripts neither see nor reach (its handler is there alone), before the page's own listeners; listened for again as the
+// page writes itself anew (document.open takes every listener off its window).
 #define PRESS_WORLD "invar-press"
 static const char PRESS_JS[] =
     "(function(h){function f(e){if(e.isTrusted)h.postMessage('')}"
-    "function on(){window.addEventListener('mousedown',f,true);window.addEventListener('click',f,true)}"
+    "function on(){window.addEventListener('mousedown',f,true)}"
     "on();new MutationObserver(on).observe(document,{childList:true})})(window.webkit.messageHandlers.press);";
 static void on_trusted_press(void *ucm, void *value, gpointer data) {
   (void)ucm, (void)value;
