@@ -1983,6 +1983,10 @@ static void test_shared_glass_binding(int kind) {
     int before = blurs_made;
     draw_parts(cb, rw->cv, buf, s.n, 0.96, 0.96, 0.96, 1, partial, partial ? &part : &whole, -1, 0);
     [cb commit]; [cb waitUntilCompleted];
+    if (cb.status != MTLCommandBufferStatusCompleted) {
+      fprintf(stderr, "apple_render_batch_test: command buffer failed at line %d: status=%ld error=%s\n",
+              __LINE__, (long)cb.status, cb.error ? cb.error.description.UTF8String : "(null)");
+    }
     CHECK(cb.status == MTLCommandBufferStatusCompleted);
     CHECK(blurs_made - before == (kind == 4 ? 1 : 2) - partial);
     if (partial) {
@@ -2129,6 +2133,10 @@ static void test_partial_blur_layers(void) {
           watch_load_actions = mb_test_enc_plain = 0;
           CHECK(blurs_made - before == mixed);
           [cb commit]; [cb waitUntilCompleted];
+          if (cb.status != MTLCommandBufferStatusCompleted) {
+            fprintf(stderr, "apple_render_batch_test: command buffer failed at line %d: status=%ld error=%s\n",
+                    __LINE__, (long)cb.status, cb.error ? cb.error.description.UTF8String : "(null)");
+          }
           CHECK(cb.status == MTLCommandBufferStatusCompleted && !encode_degraded && !encode_missing);
         }
         px[mode] = read_texture(dst, &w, &h);
@@ -2445,6 +2453,10 @@ static uint8_t *enc_frame(const Scene *s, id<MTLTexture> target, int kept, const
   draw_parts(cb, target, buf, s->n, 0.96, 0.96, 0.97, 1.0, kept, d, -1, 0);
   [cb commit];
   [cb waitUntilCompleted];
+  if (cb.status != MTLCommandBufferStatusCompleted) {
+    fprintf(stderr, "apple_render_batch_test: enc_frame command buffer failed: status=%ld error=%s\n",
+            (long)cb.status, cb.error ? cb.error.description.UTF8String : "(null)");
+  }
   CHECK(cb.status == MTLCommandBufferStatusCompleted);
   if (c) {
     c->pipe = atomic_load(&mb_test_enc_pipe_sets);
@@ -3243,14 +3255,14 @@ static void retry_hook_count(int wid) {
   retry_hook_wid = wid;
 }
 static void main_queue_run(void) {
-  // (the frames handed over drawn, their commands completed (their completed handlers run: a buffer of the same queue
-  // committed after them completes after them), then the main queue's blocks queued by now run: one of ours queued
-  // after them comes back)
+  // (the frames handed over drawn, their commands completed, and every addCompletedHandler finished releasing its
+  // inflight permit and enqueueing its main-queue callback, then the main queue's blocks queued by now run: one of
+  // ours queued after them comes back)
   present_drain();
   id<MTLCommandBuffer> last = [queue commandBuffer];
   [last commit];
   [last waitUntilCompleted];
-  usleep(20000);
+  CHECK(inflight_drain_bounded(3, 3000) == 1);
   __block int back = 0;
   dispatch_async(dispatch_get_main_queue(), ^{ back = 1; });
   double end = CACurrentMediaTime() + 10.0;
