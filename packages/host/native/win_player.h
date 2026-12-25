@@ -1598,6 +1598,22 @@ struct WinFrameTiming {
   std::vector<double> pts_ms = {};
   std::vector<WinChunkSpan> chunks = {};  // the video track's chunks, sorted by byte
   std::vector<WinChunkSpan> audio_chunks = {};  // the first audio track's, sorted by byte
+  double each_ms = 0;  // between any two frames, where it is the same (but for times rounded to a millisecond)
+
+  // Whether the frame shown at `shown` ms is one before that of `asked`. MF may tell a time between two frames.
+  bool before(double shown, double asked) const {
+    double next;
+    if (!pts_ms.empty()) {
+      auto it = std::upper_bound(pts_ms.begin(), pts_ms.end(), shown + 1.0);
+      if (it == pts_ms.end()) return false;
+      next = *it;
+    } else {
+      if (each_ms <= 0 || shown + 1.0 >= last_ms) return false;
+      next = shown + 1.0 < first_ms ? first_ms
+                                    : first_ms + (floor((shown + 1.0 - first_ms) / each_ms) + 1.0) * each_ms;
+    }
+    return next <= asked + 0.01;
+  }
 
   static WinFrameTiming from_sorted(std::vector<double> ms) {
     if (ms.empty()) return {};
@@ -1612,6 +1628,8 @@ struct WinFrameTiming {
     // rounding differences smaller than one Media Foundation tick (100 ns).
     if (span.max_gap_ms > min_stall_ms / gap_count && span.max_gap_ms - min_gap_ms > 0.0001)
       span.pts_ms = std::move(ms);
+    else if (ms.size() > 1 && span.max_gap_ms - min_gap_ms <= 1.01)
+      span.each_ms = (span.last_ms - span.first_ms) / (double)(ms.size() - 1);
     return span;
   }
 };
@@ -2138,6 +2156,19 @@ struct WinPlayer {
   ULONGLONG seek_asked_ms = 0;  // when the first tick saw this ask still without a sample
   ULONGLONG seek_landed_ms = 0;  // when the first tick saw this request landed
   int seek_retries = 0;
+  // A sample new to this seek, but of a frame before the one asked for. MF lands an exact seek on it now and then, a
+  // long one most of all, at a time inside that frame (CI: 0.2 s -> 1.7 s, the picture of 1.6 s at 1.67 s), and
+  // brings no other by itself; asked again it does. So it is asked again as soon as it lands so, then as when nothing
+  // came: later retries, a rebuilt engine. The early frame is shown only once all that is spent.
+  bool seek_early = false;  // the last sample is one
+  LONGLONG seek_early_pts = INT64_MIN;
+  // MF may count from the first frame where the file's own times start later: every sample then looks early. Not
+  // judged once a sample came from before the file's first frame, nor after a rebuilt engine brought nothing else.
+  LONGLONG lowest_pts = INT64_MAX;
+  bool seek_early_off = false;
+  bool judges_early() const {
+    return !seek_early_off && !seek_near && (double)lowest_pts / 10000.0 >= timing.first_ms - 2.0;
+  }
   // A paused seek MF is still busy with when its budget runs out, every retry spent, has wedged the engine: it is
   // built again at the target, at most kSeekRebuilds times until a paused seek lands with its picture.
   static constexpr int kSeekRebuilds = 1;
@@ -2258,6 +2289,8 @@ struct WinPlayer {
     seeking = asynchronous;
     seek_asked_ms = seek_landed_ms = 0;
     seek_retries = 0;
+    seek_early = false;
+    seek_early_pts = INT64_MIN;
   }
 
   double seek_position(double landed) const { return seek_near ? landed : seek_seconds; }
@@ -2265,8 +2298,10 @@ struct WinPlayer {
   void land_seek(double landed) {
     // An old PTS can legitimately be the landing frame, but only if MF
     // actually offered it during this request.
-    if (has_seek_sample() || picture == Picture::AwaitingAckWithFrame ||
-        (picture == Picture::Preroll && sample_pts >= 0 && sample_pts == clock_pts(seek_position(landed))))
+    if (seek_early && picture != Picture::AwaitingAckWithFrame)
+      frame_current = false;
+    else if (has_seek_sample() || picture == Picture::AwaitingAckWithFrame ||
+             (picture == Picture::Preroll && sample_pts >= 0 && sample_pts == clock_pts(seek_position(landed))))
       frame_current = true;
     picture = Picture::Landed;
   }
@@ -2596,6 +2631,7 @@ static bool win_player_sample(View *v, Engine *engine, bool force, bool discard 
     win_player_video_error(v, "the player cannot decode a video frame", tick);
   if (tick == S_OK) {
     p->frame_ready = true;  // even preroll proves that this engine can decode
+    if (pts >= 0) p->lowest_pts = (std::min)(p->lowest_pts, pts);
     p->presented = false;
     p->frame_current = !drain;
     if (p->seeking && !discard) {
@@ -2611,6 +2647,10 @@ static bool win_player_sample(View *v, Engine *engine, bool force, bool discard 
                      pts == WinPlayer::clock_pts(p->seek_position(engine->GetCurrentTime()));
         bool usable = pts >= 0 && (match || (candidate && pts == p->sample_pts) ||
                                    (fresh && (!drain || reference)));
+        p->seek_early = (usable || pts == p->seek_early_pts) && p->judges_early() &&
+                        p->timing.before(pts / 10000.0, p->seek_seconds * 1000.0);
+        if (p->seek_early) p->seek_early_pts = pts;
+        if (p->seek_early && landed) usable = false;
         if (usable && drain) p->picture = engine->IsSeeking() ? Picture::Candidate : Picture::Latched;
         p->frame_current = usable && !drain;
         if (!p->frame_current) drain = true;
@@ -2771,11 +2811,13 @@ static bool win_player_retry_seek(View *v, Engine *engine, ULONGLONG now, bool i
   if (!p->seek_asked_ms) p->seek_asked_ms = now;
   if (landed && !p->seek_landed_ms) p->seek_landed_ms = now;
   ULONGLONG since = landed ? p->seek_landed_ms : p->seek_asked_ms;
+  ULONGLONG wait = landed && p->seek_early && !p->seek_retries ? 0 : WinPlayer::kSeekRetryMs << p->seek_retries;
   if (p->seek_retries >= WinPlayer::kSeekRetries || p->want_play || p->has_pending_seek || p->frame_current ||
-      p->has_seek_sample() || engine->IsEnded() || now - since < (WinPlayer::kSeekRetryMs << p->seek_retries) ||
+      p->has_seek_sample() || engine->IsEnded() || now - since < wait ||
       !win_player_seek_budget_left(p, now))
     return false;
   ++p->seek_retries;
+  p->seek_early = false;
   double seconds = landed ? p->seek_position(engine->GetCurrentTime()) : p->seek_seconds;
   HRESULT hr = engine->Pause();
   p->seek_drive_running = false;
@@ -2806,6 +2848,7 @@ static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool f
     win_player_sample(v, engine, force || landed);
   if (v->failed || p->recovering) return false;
   if (!ended && !last && !p->frame_current && win_player_retry_seek(v, engine, now, io_blocked)) return false;
+  bool fell_back = false;  // to an early frame: no picture that gives the rebuild back
   if (!ended && !last && (!landed || !p->frame_current)) {
     if (io_blocked && !p->has_pending_seek) {
       p->seek_deadline = now + 2000;
@@ -2821,6 +2864,10 @@ static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool f
       engine->Pause();
       return false;
     }
+    if (landed && p->seek_early) {
+      p->frame_current = fell_back = true;
+      if (p->seek_rebuilds >= WinPlayer::kSeekRebuilds) p->seek_early_off = true;
+    }
   }
   // An expired drive never restarts. A first matching ACK may still
   // settle this request once, using the cached sample or a single tick.
@@ -2830,7 +2877,7 @@ static bool win_player_seek_frame(View *v, Engine *engine, ULONGLONG now, bool f
   else
     p->picture = Picture::Held;
   p->frame_current = landed && p->frame_current && !p->has_pending_seek;
-  if (p->frame_current) p->seek_rebuilds = 0;
+  if (p->frame_current && !fell_back) p->seek_rebuilds = 0;
   p->seeking = false;
   p->seek_deadline = 0;
   if (!p->has_pending_seek) {
@@ -4105,6 +4152,7 @@ static void win_player_take_timing(WinPlayer *p, WinFrameTiming &tmp) {
   if (p->timing.chunks.empty() && !tmp.chunks.empty()) p->timing.chunks = std::move(tmp.chunks);
   if (p->timing.audio_chunks.empty() && !tmp.audio_chunks.empty()) p->timing.audio_chunks = std::move(tmp.audio_chunks);
   if (p->timing.max_gap_ms <= 0.0 && tmp.max_gap_ms > 0.0) {  // a uniform timeline has no pts_ms
+    p->timing.each_ms = tmp.each_ms;
     p->timing.first_ms = tmp.first_ms;
     p->timing.last_ms = tmp.last_ms;
     p->timing.max_gap_ms = tmp.max_gap_ms;
