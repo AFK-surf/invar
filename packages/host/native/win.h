@@ -589,3 +589,4 @@ int32_t mb_text_generation_now(void);
 #ifdef __cplusplus
 }
 #endif
+// Diagnostic only: a change to this file, to build what depends on it.

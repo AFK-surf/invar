@@ -499,7 +499,18 @@ if ($OverlapTests) {
     }
     $desktopBusy = @($running | Where-Object { $_.Kind -eq 'test' -and $_.Desktop }).Count -gt 0
     $buildsBusy = ($pendingBuilds.Count -gt 0) -or (@($running | Where-Object { $_.Kind -eq 'build' }).Count -gt 0)
-    while ($running.Count -lt $maxProcs) {
+    # A test that spends its time asleep (Sleeps) takes no place once the builds are over: it starts then, beside the
+    # four that work. While they build it stands in line like any other.
+    if (-not $buildsBusy) {
+      for ($ti = $pendingTests.Count - 1; $ti -ge 0; $ti--) {
+        $spec = $pendingTests[$ti]
+        if (-not ($spec.ContainsKey('Sleeps') -and $spec.Sleeps)) { continue }
+        if (@($spec.Deps | Where-Object { -not $readyTargets.Contains($_) }).Count -gt 0) { continue }
+        $pendingTests.RemoveAt($ti)
+        $running.Add((Start-TestProc $spec $jobName $root $BuildDir $stepSw))
+      }
+    }
+    while (@($running | Where-Object { $buildsBusy -or $_.Kind -ne 'test' -or -not $_.Sleeps }).Count -lt $maxProcs) {
       $bestKind = $null
       $bestIdx = -1
       $bestWeight = -1.0

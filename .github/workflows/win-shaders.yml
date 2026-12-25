@@ -825,6 +825,29 @@ jobs:
         run: |
           $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           "JOB_START_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          # Diagnostic: the machine once a second from here on, printed at the end.
+          @'
+          $prev = @{}
+          while ($true) {
+            $grew = @(); $cur = @{}
+            foreach ($p in Get-Process) {
+              if ($null -eq $p.CPU) { continue }
+              $id = "$($p.Id)"; $cur[$id] = $p.CPU
+              $d = $p.CPU - $(if ($prev.ContainsKey($id)) { $prev[$id] } else { 0.0 })
+              if ($prev.Count -gt 0 -and $d -gt 0.03) { $grew += [PSCustomObject]@{ N = $p.ProcessName; D = $d } }
+            }
+            $prev = $cur
+            $top = ($grew | Sort-Object D -Descending | Select-Object -First 8 | ForEach-Object { '{0} {1:N2}' -f $_.N, $_.D }) -join ', '
+            $made = ($cur.Count)
+            Add-Content -Path "$env:RUNNER_TEMP\early-procs.txt" -Value ("{0:HH:mm:ss.fff} procs={1} {2}" -f [DateTime]::UtcNow, $made, $top)
+            Start-Sleep -Milliseconds 1000
+          }
+          '@ | Set-Content -Path "$env:RUNNER_TEMP\early.ps1"
+          $null = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-File', "$env:RUNNER_TEMP\early.ps1") -WindowStyle Hidden -PassThru
+          @('\Processor(_Total)\% Processor Time', '\System\Processor Queue Length', '\Memory\Pages Input/sec', '\Memory\Available MBytes',
+            '\LogicalDisk(C:)\% Idle Time', '\LogicalDisk(C:)\Disk Reads/sec', '\LogicalDisk(C:)\Disk Read Bytes/sec', '\LogicalDisk(C:)\Avg. Disk sec/Read', '\LogicalDisk(C:)\Current Disk Queue Length', '\LogicalDisk(C:)\Disk Write Bytes/sec',
+            '\LogicalDisk(D:)\% Idle Time', '\LogicalDisk(D:)\Disk Reads/sec', '\LogicalDisk(D:)\Disk Read Bytes/sec', '\LogicalDisk(D:)\Avg. Disk sec/Read', '\LogicalDisk(D:)\Current Disk Queue Length', '\LogicalDisk(D:)\Disk Write Bytes/sec') | Set-Content -Path "$env:RUNNER_TEMP\early-counters.txt"
+          $null = Start-Process -FilePath typeperf.exe -ArgumentList @('-cf', "$env:RUNNER_TEMP\early-counters.txt", '-si', '1', '-o', "$env:RUNNER_TEMP\early.csv", '-y') -WindowStyle Hidden -PassThru
           # Throwaway runner: Defender's real-time scan sits in every file the checkout, cache restore/save and
           # compilers write and in every test .exe start. Call native CimCmdlets directly to avoid loading the
           # Defender CDXML/WinCompat module on pwsh, turn real-time monitoring off first, and only add path
@@ -1105,6 +1128,15 @@ jobs:
         if: steps.build.outputs.tests_ran != 'true'
         shell: pwsh
         run: ./scripts/ci-win-run.ps1 -Suite host -BuildDir build_win_host
+
+      - name: Print the machine once a second (diagnostic)
+        if: always()
+        shell: pwsh
+        run: |
+          Write-Host '=== early counters ==='
+          Get-Content "$env:RUNNER_TEMP\early.csv" -ErrorAction SilentlyContinue
+          Write-Host '=== early processes ==='
+          Get-Content "$env:RUNNER_TEMP\early-procs.txt" -ErrorAction SilentlyContinue
 
       - name: Check 60s duration target
         if: always()
