@@ -3562,16 +3562,31 @@ static void run_browser_focus_fullscreen_error(void) {
   mb_views_use(0);
 }
 
+// A page that said nothing in time: whether its process is there and at work, and once, where it stands (for the log of a
+// run that is red now and then: gone, stopped, waiting and busy each ask for something else).
+static void page_silent(MBNative *v, const char *what) {
+  int pid = [[v.web valueForKey:@"_webProcessIdentifier"] intValue];
+  fprintf(stderr, "page silent: %s: its process %d %s\n", what, pid, pid > 0 && !kill(pid, 0) ? "is there" : "is gone");
+  static int looked;
+  if (pid <= 0 || looked++) return;
+  char c[240], l[400];
+  snprintf(c, sizeof c, "ps -o stat,%%cpu,time -p %d; sample %d 1 -mayDie -file /dev/stdout 2>&1 | sed -n '/^Call graph/,$p' | head -60; ps axo %%cpu,stat,comm -r | head -8", pid, pid);
+  FILE *f = popen(c, "r");
+  while (f && fgets(l, sizeof l, f)) fprintf(stderr, "  %s", l);
+  if (f) pclose(f);
+}
 // A page's number read from it (NAN: it said none in 5 s).
 static double page_number(MBNative *v, NSString *js) {
   __block double got = NAN;
   __block BOOL done = NO;
   [v.web evaluateJavaScript:js completionHandler:^(id r, NSError *e) {
-    (void)e;
     if ([r isKindOfClass:NSNumber.class]) got = [r doubleValue];
+    // (gone, for one: a page that has none yet is asked again and again, and says no more than that)
+    if (e && e.code != WKErrorJavaScriptResultTypeIsUnsupported) fprintf(stderr, "page: no number: %s\n", e.localizedDescription.UTF8String);
     done = YES;
   }];
   for (int i = 0; i < 250 && !done; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  if (!done) page_silent(v, "a number asked of it, 5 s");
   return got;
 }
 // A browser's page loaded again (view_control 7): plainly, as its cache lets it; past the cache (1), the page and its
@@ -3693,7 +3708,11 @@ static int tap_until(MBNative *v, int n, int all) {
       if (at.location != NSNotFound) n = [e substringFromIndex:NSMaxRange(at)].intValue;
     }
     [v.said removeAllObjects];
-    if ((n & all) == all || CFAbsoluteTimeGetCurrent() - t0 > 20) return n;
+    if ((n & all) == all) return n;
+    if (CFAbsoluteTimeGetCurrent() - t0 > 20) {
+      page_silent(v, "what a press or its start does, 20 s");
+      return n;
+    }
   }
 }
 // (a press as the window hands one to its web view)
