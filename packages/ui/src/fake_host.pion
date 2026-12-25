@@ -2662,6 +2662,11 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
     self.views.push("refused open 6 \{arg}")
     return 0
   }
+  // (a system glass piece: none on a host without one (Tester::glass_here), nor an unknown style)
+  if kind == hostapi::view_kind_glass && (!self.glass_here || hostapi::view_glass_style(arg) is Option::None) {
+    self.views.push("refused open 8 \{arg}")
+    return 0
+  }
   if kind == 5 && !browser_url_allowed(arg) {
     self.views.push("refused open 5 \{arg}")
     return 0
@@ -5923,6 +5928,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.display_corner_at = Some(fn(a0) { self.display_corner_at(a0) })
   h.set_window_backdrop = Some(fn(a0) { self.set_window_backdrop(a0) })
   h.window_backdrop_supported = Some(fn() { self.window_backdrop_supported() })
+  h.system_glass_supported = Some(fn() { self.glass_here })
   h.set_color_gamut = Some(fn(a0) { self.set_color_gamut(a0) })
   h.surface_gamut = Some(fn() { self.surface_gamut() })
   h.nv_able = fn() { self.nv_able() }

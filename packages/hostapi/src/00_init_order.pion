@@ -172,6 +172,18 @@ pub let view_op_browser_focus : Int = 40
 /// `view_control`'s op setting a browser view's app-requested mute state (`value != 0.0` muted, `0.0` unmuted).
 pub let view_op_browser_mute : Int = 41
 
+/// `view_open`'s kind of a system glass piece (`arg` "regular" or "clear": view_glass_arg).
+pub let view_kind_glass : Int = 8
+
+/// `view_control`'s op setting a system glass piece's opacity (`value` clamped to 0..1).
+pub let view_op_glass_alpha : Int = 50
+
+/// `view_control`'s op setting a system glass piece's appearance (0 follow system, 1 light, 2 dark).
+pub let view_op_glass_appearance : Int = 51
+
+/// `view_control`'s op setting a system glass piece's tint colour (packed `0xRRGGBBAA` as Double; 0 = none).
+pub let view_op_glass_tint : Int = 52
+
 let nav_said : collections::Cell[Option[(NavBar, Bool)]] = collections::cell(Option::None)
 
 // Keep the optional tables together. Reads and clears before the first write

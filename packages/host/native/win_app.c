@@ -7830,6 +7830,8 @@ int32_t mb_host_window_backdrop_supported(void) {
   return win_backdrop_available(win_active);
 }
 
+int32_t mb_host_system_glass_supported(void) { return 0; }
+
 int32_t mb_host_set_window_backdrop(int32_t kind) {
   if (kind < 0 || kind > 5) return 0;
   if (win_slot_is_overlay(win_active)) return 0;
