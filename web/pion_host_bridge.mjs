@@ -113,12 +113,60 @@ export function attachHostBridge(rt, perfHooks = {}) {
   // entering it, answers still on their way are dropped where they arrive, and the page is told once
   // (`console.error` with the error and its stack; `invar:fatal` on `window`, its `detail.error` the error). Nothing
   // reloads it.
+  // Hot-path query caches & HANG log throttle state (reset on markStopped).
+  let keysPlatformNav = null;
+  let keysPlatformVal = null;
+  let bridgeFontScaleVal = null;
+  let bridgeFontScaleDpr = null;
+  let bridgeFontScaleRoot = null;
+  const bridgeFontScaleUnsubs = [];
+  const invalidateBridgeFontScale = () => { bridgeFontScaleVal = null; };
+  const clearBridgeFontScale = () => {
+    for (const off of bridgeFontScaleUnsubs) { try { off(); } catch {} }
+    bridgeFontScaleUnsubs.length = 0;
+    bridgeFontScaleVal = null;
+    bridgeFontScaleDpr = null;
+    bridgeFontScaleRoot = null;
+  };
+  const armBridgeFontScale = (root) => {
+    if (bridgeFontScaleRoot === root) return bridgeFontScaleUnsubs.length > 0;
+    clearBridgeFontScale();
+    bridgeFontScaleRoot = root;
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("resize", invalidateBridgeFontScale, { passive: true });
+      bridgeFontScaleUnsubs.push(() => { try { window.removeEventListener("resize", invalidateBridgeFontScale); } catch {} });
+      const vv = window.visualViewport;
+      if (vv && typeof vv.addEventListener === "function") {
+        vv.addEventListener("resize", invalidateBridgeFontScale, { passive: true });
+        bridgeFontScaleUnsubs.push(() => { try { vv.removeEventListener("resize", invalidateBridgeFontScale); } catch {} });
+      }
+    }
+    if (typeof MutationObserver === "function" && root) {
+      try {
+        const mo = new MutationObserver(invalidateBridgeFontScale);
+        mo.observe(root, { attributes: true, attributeFilter: ["style", "class"] });
+        bridgeFontScaleUnsubs.push(() => { try { mo.disconnect(); } catch {} });
+      } catch {}
+    }
+    if (typeof document !== "undefined" && document.fonts && typeof document.fonts.addEventListener === "function") {
+      document.fonts.addEventListener("loadingdone", invalidateBridgeFontScale);
+      bridgeFontScaleUnsubs.push(() => { try { document.fonts.removeEventListener("loadingdone", invalidateBridgeFontScale); } catch {} });
+    }
+    return bridgeFontScaleUnsubs.length > 0;
+  };
+  const HANG_LOG_MIN_INTERVAL_MS = 1000;
+  let lastHangLogMs = -Infinity;
+  let hangSuppressed = 0;
+
   let dead = null;
   let depth = 0;
   const guarded = new WeakMap();
   const markStopped = (error) => {
     if (!dead) dead = { error: error || new Error("host stopped") };
     try { clearClipImagePending(); } catch {}
+    try { clearBridgeFontScale(); } catch {}
+    lastHangLogMs = -Infinity;
+    hangSuppressed = 0;
   };
   const die = (error) => {
     if (dead) return;
@@ -1414,8 +1462,36 @@ export function attachHostBridge(rt, perfHooks = {}) {
       return 0n;
     },
     // Browser builds always forward `hostapi::log` directly to `H.log`/`console.log` (no wasm Tester).
+    // Repeated per-frame `HANG ` diagnostics (e.g. under CPU throttling) are rate-limited to 1/s while
+    // always delivering the first occurrence immediately, reporting suppressed counts on the next emission,
+    // and never throttling non-HANG logs or errors.
     invar_hostapi_call_native_log(sPtr, sLen) {
       const H = host();
+      const len = Number(sLen);
+      const mem = rt.getMemory && rt.getMemory();
+      const p = Number(sPtr);
+      const isHangPrefix =
+        len >= 5 && mem && p >= 0 && p + 5 <= mem.buffer.byteLength &&
+        (() => {
+          const b = new Uint8Array(mem.buffer, p, 5);
+          return b[0] === 72 && b[1] === 65 && b[2] === 78 && b[3] === 71 && b[4] === 32; // "HANG "
+        })();
+      if (isHangPrefix && !(H && H.env && H.env("INVAR_LOG_ALL_HANGS") === "1")) {
+        const now = typeof performance !== "undefined" && performance.now ? performance.now() : Date.now();
+        const dt = now - lastHangLogMs;
+        if (dt >= 0 && dt < HANG_LOG_MIN_INTERVAL_MS) {
+          hangSuppressed++;
+          return 1;
+        }
+        const dropped = hangSuppressed;
+        hangSuppressed = 0;
+        lastHangLogMs = now;
+        const base = rt.readUtf8(sPtr, sLen);
+        const s = dropped > 0 ? `${base} (+${dropped} suppressed)` : base;
+        if (H && H.log) H.log(s);
+        else console.log(s);
+        return 1;
+      }
       const s = rt.readUtf8(sPtr, sLen);
       if (H && H.log) H.log(s);
       else console.log(s);
@@ -1763,12 +1839,25 @@ export function attachHostBridge(rt, perfHooks = {}) {
       return 0;
     },
     mb_web_font_scale() {
+      const H = host();
+      if (H && typeof H.fontScale === "function") return H.fontScale();
       if (typeof window === "undefined" || typeof document === "undefined" || !document.documentElement) return 1.0;
+      const root = document.documentElement;
+      const dpr = window.devicePixelRatio || 1;
+      if (bridgeFontScaleVal !== null && bridgeFontScaleRoot === root && bridgeFontScaleDpr === dpr) {
+        return bridgeFontScaleVal;
+      }
+      const canCache = armBridgeFontScale(root);
+      let scale = 1.0;
       try {
-        const px = parseFloat(window.getComputedStyle(document.documentElement).fontSize);
-        if (Number.isFinite(px) && px > 4 && px < 128) return px / 16.0;
+        const px = parseFloat(window.getComputedStyle(root).fontSize);
+        if (Number.isFinite(px) && px > 4 && px < 128) scale = px / 16.0;
       } catch {}
-      return 1.0;
+      if (canCache) {
+        bridgeFontScaleVal = scale;
+        bridgeFontScaleDpr = dpr;
+      }
+      return scale;
     },
     mb_web_a11y_on() {
       const H = host();
@@ -3543,15 +3632,24 @@ export function attachHostBridge(rt, perfHooks = {}) {
       return mediaMatches("(prefers-contrast: more)") ? 1 : 0;
     },
     mb_web_keys_platform() {
-      if (typeof navigator === "undefined") return -1;
-      const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+      if (typeof navigator === "undefined") {
+        keysPlatformNav = null;
+        keysPlatformVal = null;
+        return -1;
+      }
+      if (navigator === keysPlatformNav && keysPlatformVal !== null) return keysPlatformVal;
+      const uad = navigator.userAgentData;
+      const p = (uad && uad.platform) || navigator.platform || "";
       const ua = navigator.userAgent || "";
-      if (/iphone|ipad|ipod|ios/i.test(p) || /iphone|ipad|ipod/i.test(ua) || (/mac/i.test(p) && (navigator.maxTouchPoints | 0) > 1)) return 1;
-      if (/mac/i.test(p)) return 0;
-      if (/android/i.test(p) || /android/i.test(ua)) return 2;
-      if (/win/i.test(p)) return 3;
-      if (/linux|cros|x11/i.test(p)) return 5;
-      return -1;
+      let out = -1;
+      if (/iphone|ipad|ipod|ios/i.test(p) || /iphone|ipad|ipod/i.test(ua) || (/mac/i.test(p) && (navigator.maxTouchPoints | 0) > 1)) out = 1;
+      else if (/mac/i.test(p)) out = 0;
+      else if (/android/i.test(p) || /android/i.test(ua)) out = 2;
+      else if (/win/i.test(p)) out = 3;
+      else if (/linux|cros|x11/i.test(p)) out = 5;
+      keysPlatformNav = navigator;
+      keysPlatformVal = out;
+      return out;
     },
     mb_web_native_pointing() {
       if (typeof matchMedia !== "function") return 0;

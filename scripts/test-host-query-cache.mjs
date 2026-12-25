@@ -6,12 +6,16 @@ import vm from 'node:vm';
 
 const HOST_SRC = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 
-function makeQueryHost({ search = '', withListeners = true } = {}) {
+function makeQueryHost({ search = '', withListeners = true, fontSize = '16px', withObserver = true } = {}) {
   const mqls = new Map();
   let matchMediaCalls = 0;
   let matchesGetterCalls = 0;
   let searchParamReads = 0;
   let rafRequests = 0;
+  let computedStyleCalls = 0;
+  let currentFontSize = fontSize;
+  const observers = [];
+  const vvListeners = new Map();
 
   class CountingURLSearchParams extends URLSearchParams {
     get(k) {
@@ -20,10 +24,14 @@ function makeQueryHost({ search = '', withListeners = true } = {}) {
     }
   }
 
-  const element = () => ({
-    style: {}, attributes: [], listeners: new Map(), setAttribute() {}, appendChild() {}, remove() {},
-    addEventListener(name, f) { this.listeners.set(name, [...(this.listeners.get(name) || []), f]); },
-  });
+  const element = () => {
+    const el = {
+      style: {}, attributes: [], listeners: new Map(), setAttribute() {}, appendChild() {}, remove() {},
+      addEventListener(name, f) { el.listeners.set(name, [...(el.listeners.get(name) || []), f]); },
+      removeEventListener(name, f) { el.listeners.set(name, (el.listeners.get(name) || []).filter((x) => x !== f)); },
+    };
+    return el;
+  };
   const canvas = { ...element(), width: 0, height: 0, getContext: () => null,
     getBoundingClientRect: () => ({ width: 360, height: 640, left: 0, top: 0 }) };
   const ime = element();
@@ -54,6 +62,16 @@ function makeQueryHost({ search = '', withListeners = true } = {}) {
   };
 
   const loc = { search };
+  const visualViewport = withListeners ? {
+    addEventListener(name, f) { vvListeners.set(name, [...(vvListeners.get(name) || []), f]); },
+    removeEventListener(name, f) { vvListeners.set(name, (vvListeners.get(name) || []).filter((x) => x !== f)); },
+  } : null;
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; this.connected = false; observers.push(this); }
+    observe() { this.connected = true; }
+    disconnect() { this.connected = false; }
+    _trigger() { if (this.connected) this.cb([]); }
+  }
   const win = {
     ...element(),
     document,
@@ -63,11 +81,16 @@ function makeQueryHost({ search = '', withListeners = true } = {}) {
     Intl,
     Blob,
     devicePixelRatio: 2,
+    visualViewport,
+    ...(withObserver ? { MutationObserver: FakeMutationObserver } : {}),
     performance: { now: () => 0 },
     queueMicrotask,
     requestAnimationFrame() { rafRequests++; return rafRequests; },
     cancelAnimationFrame() {},
-    getComputedStyle: () => ({ backgroundColor: '' }),
+    getComputedStyle: () => {
+      computedStyleCalls++;
+      return { backgroundColor: '', fontSize: currentFontSize };
+    },
     matchMedia(q) {
       matchMediaCalls++;
       let mq = mqls.get(q);
@@ -86,8 +109,13 @@ function makeQueryHost({ search = '', withListeners = true } = {}) {
     win,
     loc,
     mqls,
-    counts: () => ({ matchMediaCalls, matchesGetterCalls, searchParamReads, rafRequests }),
-    resetCounts: () => { matchMediaCalls = 0; matchesGetterCalls = 0; searchParamReads = 0; rafRequests = 0; },
+    observers,
+    vvListeners,
+    setFontSize: (s) => { currentFontSize = s; },
+    fireWin: (ev) => { for (const f of [...(win.listeners.get(ev) || [])]) f(); },
+    fireVv: (ev) => { for (const f of [...(vvListeners.get(ev) || [])]) f(); },
+    counts: () => ({ matchMediaCalls, matchesGetterCalls, searchParamReads, rafRequests, computedStyleCalls }),
+    resetCounts: () => { matchMediaCalls = 0; matchesGetterCalls = 0; searchParamReads = 0; rafRequests = 0; computedStyleCalls = 0; },
   };
 }
 
@@ -157,4 +185,67 @@ test('H.env caches lookups per location.search and falls back to startup paramet
   loc.search = '?INVAR_FOO=2';
   assert.equal(H.env('INVAR_FOO'), '2');
   assert.equal(H.env('INVAR_BAR'), 'yes', 'initial startup params remain fallback');
+});
+
+test('H.fontScale caches getComputedStyle, invalidates on resize/visualViewport/DPR/MutationObserver/matchMedia, and cleans up on H.stop', () => {
+  const { H, win, mqls, observers, vvListeners, setFontSize, fireWin, fireVv, counts, resetCounts } = makeQueryHost({ fontSize: '16px' });
+  resetCounts();
+
+  assert.equal(H.fontScale(), 1.0);
+  assert.equal(counts().computedStyleCalls, 1);
+  resetCounts();
+
+  for (let i = 0; i < 60; i++) assert.equal(H.fontScale(), 1.0);
+  assert.equal(counts().computedStyleCalls, 0, 'repeated H.fontScale reads must hit cache');
+
+  // Window resize invalidates cache.
+  setFontSize('20px');
+  fireWin('resize');
+  assert.equal(H.fontScale(), 1.25);
+  assert.equal(counts().computedStyleCalls, 1);
+  resetCounts();
+
+  // visualViewport resize invalidates cache.
+  setFontSize('24px');
+  fireVv('resize');
+  assert.equal(H.fontScale(), 1.5);
+  assert.equal(counts().computedStyleCalls, 1);
+  resetCounts();
+
+  // devicePixelRatio change (browser zoom) invalidates cache immediately without waiting for resize.
+  setFontSize('18px');
+  win.devicePixelRatio = 2.5;
+  assert.equal(H.fontScale(), 1.125);
+  assert.equal(counts().computedStyleCalls, 1);
+  resetCounts();
+
+  // Root element style/class mutation invalidates cache via MutationObserver.
+  setFontSize('14px');
+  assert.ok(observers.length >= 1 && observers.some((o) => o.connected));
+  for (const o of observers) o._trigger();
+  assert.equal(H.fontScale(), 0.875);
+  assert.equal(counts().computedStyleCalls, 1);
+  resetCounts();
+
+  // matchMedia change invalidates cache.
+  setFontSize('16px');
+  mqls.get('(prefers-contrast: more)')._set(true, true);
+  assert.equal(H.fontScale(), 1.0);
+  assert.equal(counts().computedStyleCalls, 1);
+
+  // H.stop removes resize/visualViewport listeners and disconnects MutationObserver.
+  H.stop();
+  assert.equal((win.listeners.get('resize') || []).length, 0, 'window resize listener removed on H.stop');
+  assert.equal((vvListeners.get('resize') || []).length, 0, 'visualViewport resize listener removed on H.stop');
+  assert.ok(observers.every((o) => !o.connected), 'MutationObserver disconnected on H.stop');
+});
+
+test('H.fontScale falls back to live getComputedStyle when neither listeners nor MutationObserver exist', () => {
+  const { H, win, setFontSize, counts, resetCounts } = makeQueryHost({ withListeners: false, withObserver: false, fontSize: '16px' });
+  win.addEventListener = undefined;
+  resetCounts();
+  assert.equal(H.fontScale(), 1.0);
+  setFontSize('20px');
+  assert.equal(H.fontScale(), 1.25);
+  assert.equal(counts().computedStyleCalls, 2);
 });
