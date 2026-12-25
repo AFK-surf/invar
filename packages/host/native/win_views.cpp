@@ -1709,6 +1709,15 @@ extern "C" void mb_views_shutdown(void) {
     if (h) DestroyWindow(h);
     if (!j->finished) win_cookie_finish_err(j, "shutdown");
   }
+  while (!win_cookie_delete_retries.empty()) {
+    auto it = win_cookie_delete_retries.begin();
+    UINT_PTR id = it->first;
+    auto job = it->second.job.lock();
+    KillTimer(NULL, id);
+    if (job && job->delete_retry_timer == id) job->delete_retry_timer = 0;
+    win_cookie_delete_retries.erase(it);
+    if (job && !job->finished) win_cookie_finish_err(job, "shutdown");
+  }
   while (!win_kept_anchors.empty()) win_kept_anchor_close(std::string(win_kept_anchors.begin()->first), "");
   while (!win_cookie_pending_closes.empty()) {
     std::vector<WinCookieDeferredClose *> pending_closes(
