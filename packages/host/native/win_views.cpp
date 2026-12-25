@@ -403,24 +403,25 @@ static bool should_be_visible(const View *v) {
 #define HANDOFF_RETRY_MS 50
 #define HANDOFF_TRIES 20
 static UINT_PTR handoff_timer;
+static void handoff_stop_if_idle() {
+  if (!handoff_timer) return;
+  for (auto &kv : views)
+    if (kv.second->handoff_due) return;
+  KillTimer(NULL, handoff_timer);
+  handoff_timer = 0;
+}
 static VOID CALLBACK handoff_timer_proc(HWND, UINT, UINT_PTR, DWORD) {
   std::vector<int> due;
   for (auto &kv : views)
     if (kv.second->handoff_due) due.push_back(kv.first);
-  bool left = false;
   for (int vid : due) {
     View *v = find(vid);
     if (!v) continue;
     v->handoff_due = false;
     if (++v->handoff_tries >= HANDOFF_TRIES) continue;
     apply_visibility(v);
-    v = find(vid);
-    if (v && v->handoff_due) left = true;
   }
-  if (!left && handoff_timer) {
-    KillTimer(NULL, handoff_timer);
-    handoff_timer = 0;
-  }
+  handoff_stop_if_idle();
 }
 static void handoff_later(View *v) {
   if (v->handoff_tries >= HANDOFF_TRIES) return;
@@ -453,6 +454,12 @@ static void apply_visibility(View *v) {
         return;
       }
       destroy_hidden_parent(v);
+      handoff_stop_if_idle();
+    }
+    if (v->handoff_due || v->handoff_tries) {
+      v->handoff_due = false;
+      v->handoff_tries = 0;
+      handoff_stop_if_idle();
     }
     resume_view(v);
     if (!on_screen) clear_hover_view(v);
@@ -472,6 +479,7 @@ static void apply_visibility(View *v) {
   if (!v->shown) v->focus_back = false;
   v->handoff_due = false;
   v->handoff_tries = 0;
+  handoff_stop_if_idle();
   clear_hover_view(v);
   if (captured == v->vid) {
     captured = 0;
@@ -814,6 +822,10 @@ extern "C" void mb_host_view_close(int32_t vid) {
   popup_settle(v, false);
   popups_drop(vid);
   views.erase(vid);
+  if (v->handoff_due) {
+    v->handoff_due = false;
+    handoff_stop_if_idle();
+  }
   v->closed = true;
   while (!v->downloads.empty()) download_end(v, v->downloads.begin()->first, false, true);
   v->grab_gen++;

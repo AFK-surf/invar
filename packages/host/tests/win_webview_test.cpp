@@ -88,6 +88,67 @@ static std::string at(const char *path) {
   return "http://127.0.0.1:" + std::to_string(g_port) + path;
 }
 
+static void handle_client(SOCKET c) {
+  DWORD rcv_to = 5000;
+  setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcv_to, sizeof rcv_to);
+  char req[4096] = {};
+  int n = recv(c, req, sizeof(req) - 1, 0);
+  if (n <= 0) {
+    closesocket(c);
+    return;
+  }
+  std::string r(req, (size_t)n);
+  std::string path = "/";
+  size_t sp1 = r.find(' ');
+  if (sp1 != std::string::npos) {
+    size_t sp2 = r.find(' ', sp1 + 1);
+    if (sp2 != std::string::npos) path = r.substr(sp1 + 1, sp2 - sp1 - 1);
+  }
+  std::string cookie_hdr = "none";
+  size_t ck = r.find("\r\nCookie: ");
+  if (ck != std::string::npos) {
+    size_t eol = r.find("\r\n", ck + 10);
+    cookie_hdr = r.substr(ck + 10, eol == std::string::npos ? std::string::npos : eol - (ck + 10));
+  }
+
+  std::string resp;
+  if (path == "/dl") {
+    std::string body = "hello-download-bytes";
+    resp = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+           "Content-Disposition: attachment; filename=\"sample.bin\"\r\nContent-Length: " +
+           std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+  } else if (path == "/redir") {
+    resp = "HTTP/1.1 302 Found\r\nLocation: /landed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+  } else if (path == "/dialog") {
+    std::string body =
+        "<!doctype html><title>dlg</title><script>"
+        "var a = confirm('ok?'); var p = prompt('ask', 'init'); document.title = 'res:' + a + ':' + p;"
+        "</script>";
+    resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
+           std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+  } else if (path == "/popup_host") {
+    std::string body =
+        "<!doctype html><title>host</title><script>"
+        "window.open('/popup_child', 'pop1', 'left=40,top=50,width=240,height=180');"
+        "</script>";
+    resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
+           std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+  } else if (path == "/popup_child") {
+    std::string body =
+        "<!doctype html><title>child</title><script>"
+        "setTimeout(function(){ window.close(); }, 150);"
+        "</script>";
+    resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
+           std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+  } else {
+    std::string body = "<!doctype html><title>" + path + "|" + cookie_hdr + "</title><body style='margin:0;background:#0000ff'>ok</body>";
+    resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
+           std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+  }
+  send(c, resp.data(), (int)resp.size(), 0);
+  closesocket(c);
+}
+
 static void server_loop(void) {
   while (!g_srv_stop.load()) {
     fd_set rfds;
@@ -97,63 +158,42 @@ static void server_loop(void) {
     if (select(0, &rfds, NULL, NULL, &tv) <= 0) continue;
     SOCKET c = accept(g_srv, NULL, NULL);
     if (c == INVALID_SOCKET) continue;
-    char req[4096] = {};
-    int n = recv(c, req, sizeof(req) - 1, 0);
-    if (n <= 0) {
-      closesocket(c);
-      continue;
-    }
-    std::string r(req, (size_t)n);
-    std::string path = "/";
-    size_t sp1 = r.find(' ');
-    if (sp1 != std::string::npos) {
-      size_t sp2 = r.find(' ', sp1 + 1);
-      if (sp2 != std::string::npos) path = r.substr(sp1 + 1, sp2 - sp1 - 1);
-    }
-    std::string cookie_hdr = "none";
-    size_t ck = r.find("\r\nCookie: ");
-    if (ck != std::string::npos) {
-      size_t eol = r.find("\r\n", ck + 10);
-      cookie_hdr = r.substr(ck + 10, eol == std::string::npos ? std::string::npos : eol - (ck + 10));
-    }
-
-    std::string resp;
-    if (path == "/dl") {
-      std::string body = "hello-download-bytes";
-      resp = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
-             "Content-Disposition: attachment; filename=\"sample.bin\"\r\nContent-Length: " +
-             std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-    } else if (path == "/redir") {
-      resp = "HTTP/1.1 302 Found\r\nLocation: /landed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    } else if (path == "/dialog") {
-      std::string body =
-          "<!doctype html><title>dlg</title><script>"
-          "var a = confirm('ok?'); var p = prompt('ask', 'init'); document.title = 'res:' + a + ':' + p;"
-          "</script>";
-      resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
-             std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-    } else if (path == "/popup_host") {
-      std::string body =
-          "<!doctype html><title>host</title><script>"
-          "window.open('/popup_child', 'pop1', 'left=40,top=50,width=240,height=180');"
-          "</script>";
-      resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
-             std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-    } else if (path == "/popup_child") {
-      std::string body =
-          "<!doctype html><title>child</title><script>"
-          "setTimeout(function(){ window.close(); }, 150);"
-          "</script>";
-      resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
-             std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-    } else {
-      std::string body = "<!doctype html><title>" + path + "|" + cookie_hdr + "</title><body style='margin:0;background:#0000ff'>ok</body>";
-      resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
-             std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-    }
-    send(c, resp.data(), (int)resp.size(), 0);
-    closesocket(c);
+    std::thread(handle_client, c).detach();
   }
+}
+
+static void check_server_idle_socket(void) {
+  sockaddr_in addr = {};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port = htons((u_short)g_port);
+
+  SOCKET idle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  CHECK(idle != INVALID_SOCKET);
+  CHECK(connect(idle, (sockaddr *)&addr, sizeof addr) == 0);
+  Sleep(30);
+
+  SOCKET req = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  CHECK(req != INVALID_SOCKET);
+  DWORD rcv_to = 2000;
+  setsockopt(req, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcv_to, sizeof rcv_to);
+  double t0 = now_ms();
+  CHECK(connect(req, (sockaddr *)&addr, sizeof addr) == 0);
+  const char *http = "GET /idle_probe HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+  CHECK(send(req, http, (int)strlen(http), 0) > 0);
+  std::string got;
+  char buf[1024];
+  for (;;) {
+    int n = recv(req, buf, sizeof buf, 0);
+    if (n <= 0) break;
+    got.append(buf, (size_t)n);
+  }
+  double elapsed = now_ms() - t0;
+  CHECK(got.find("200 OK") != std::string::npos);
+  CHECK(got.find("/idle_probe") != std::string::npos);
+  CHECK(elapsed < 2000.0);
+  closesocket(req);
+  closesocket(idle);
 }
 
 static void server_start(void) {
@@ -1133,6 +1173,7 @@ int main(int argc, char **argv) {
       {"cookies", check_cookies, 2},
       {"shutdown", check_shutdown, 2},
       {"place_and_reparent", check_place_and_reparent, 3},
+      {"server_idle_socket", check_server_idle_socket, 3},
       {"asks_and_popups", check_asks_and_popups, 3},
       {"processes", check_processes, 4},
   };

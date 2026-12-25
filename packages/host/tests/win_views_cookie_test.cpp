@@ -6617,10 +6617,75 @@ static void test_browser_mute_order_and_parent_handoff(void) {
     }
     CHECK(v->hidden_parent_hwnd == NULL && !IsWindow(hp) && ctl.last_parent == hw0);
     CHECK(v->is_visible && ctl.visible && !v->pending_focus);
+    CHECK(!handoff_timer && !v->handoff_due);
     CHECK(log.has_before("parent:hw0", "vis:1") && log.has_before("vis:1", "focus"));
     mb_host_view_close(vid);
-    pump(HANDOFF_RETRY_MS * 2);
     CHECK(!handoff_timer);
+  }
+
+  // E2. Closing or hiding views with handoff_due stops handoff_timer synchronously (no pump needed).
+  {
+    MuteEventLog log;
+    FakeWeb8 web; web.log = &log;
+    FakeCtrl ctl; ctl.log = &log; ctl.web = &web; ctl.hw0 = hw0; ctl.hw1 = hw1; ctl.fail_parent = true;
+    FakeCompCtrl comp; comp.ctl = &ctl; ctl.comp = &comp;
+    ShowWindow(hw0, SW_HIDE);
+    mb_views_window_visible(0, 0);
+    env_state = 1;
+    int32_t vid = mb_host_view_open(
+        5, U16Arg(std::string("https://example.invalid/handoff-close\n{\"background_playback\":true}")).ptr());
+    env_state = saved_env_state;
+    View *v = find(vid);
+    CHECK(v != NULL);
+    if (v) {
+      v->placed = v->shown = true;
+      HWND hp = browser_create_parent_hwnd(v);
+      CHECK(hp != NULL && v->hidden_parent_hwnd == hp);
+      made(v, &comp);
+      ShowWindow(hw0, SW_SHOWNA);
+      mb_views_window_visible(0, 1);
+      CHECK(handoff_timer != 0 && v->handoff_due);
+      mb_host_view_close(vid);
+      CHECK(!handoff_timer);
+    }
+  }
+  {
+    MuteEventLog log1, log2;
+    FakeWeb8 web1, web2; web1.log = &log1; web2.log = &log2;
+    FakeCtrl ctl1, ctl2;
+    ctl1.log = &log1; ctl1.web = &web1; ctl1.hw0 = hw0; ctl1.hw1 = hw1; ctl1.fail_parent = true;
+    ctl2.log = &log2; ctl2.web = &web2; ctl2.hw0 = hw0; ctl2.hw1 = hw1; ctl2.fail_parent = true;
+    FakeCompCtrl comp1, comp2;
+    comp1.ctl = &ctl1; ctl1.comp = &comp1;
+    comp2.ctl = &ctl2; ctl2.comp = &comp2;
+    ShowWindow(hw0, SW_HIDE);
+    mb_views_window_visible(0, 0);
+    env_state = 1;
+    int32_t vid1 = mb_host_view_open(
+        5, U16Arg(std::string("https://example.invalid/handoff-two-1\n{\"background_playback\":true}")).ptr());
+    int32_t vid2 = mb_host_view_open(
+        5, U16Arg(std::string("https://example.invalid/handoff-two-2\n{\"background_playback\":true}")).ptr());
+    env_state = saved_env_state;
+    View *v1 = find(vid1);
+    View *v2 = find(vid2);
+    CHECK(v1 != NULL && v2 != NULL);
+    if (v1 && v2) {
+      v1->placed = v1->shown = true;
+      v2->placed = v2->shown = true;
+      HWND hp1 = browser_create_parent_hwnd(v1);
+      HWND hp2 = browser_create_parent_hwnd(v2);
+      CHECK(hp1 != NULL && hp2 != NULL && v1->hidden_parent_hwnd == hp1 && v2->hidden_parent_hwnd == hp2);
+      made(v1, &comp1);
+      made(v2, &comp2);
+      ShowWindow(hw0, SW_SHOWNA);
+      mb_views_window_visible(0, 1);
+      CHECK(handoff_timer != 0 && v1->handoff_due && v2->handoff_due);
+      mb_host_view_close(vid1);
+      CHECK(handoff_timer != 0 && v2->handoff_due);
+      mb_host_view_place(vid2, 10, 10, 200, 150, 10, 10, 210, 160, 0, 0, 0, 0, 0);
+      CHECK(!handoff_timer && !v2->handoff_due);
+      mb_host_view_close(vid2);
+    }
   }
 
   // G. The focus asked for before its web view is made, the move then refused: kept, not spent on a web view out of
