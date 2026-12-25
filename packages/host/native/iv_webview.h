@@ -131,13 +131,19 @@ typedef struct {
   int32_t host_only, secure, http_only, same_site;
   double expires_unix;   // seconds; 0 for a session's
   iv_web_text name, value, domain, path;
+  // CHIPS partition key: canonical schemeful site (e.g. "https://example.test"); empty = unpartitioned.
+  // macOS: WebKit reads/writes StoragePartition; cross-site ancestor is not exposed by WebKit (0 on read).
+  // Windows: WebView2 reads/writes topLevelSite and hasCrossSiteAncestor via DevTools.
+  iv_web_text partition_site;
+  int32_t partition_cross_site_ancestor;
 } iv_web_cookie;
 
 // Each `done` comes once, unless iv_web_cancel or iv_web_shutdown came first; no view needs to be open.
 typedef void (*iv_web_done_fn)(void *context, iv_web_request request, iv_web_result result);
+// Walk `cookies` by `cookies->struct_size` if compiled against an older header.
 typedef void (*iv_web_cookies_fn)(void *context, iv_web_request request, iv_web_result result,
                                   const iv_web_cookie *cookies, size_t count);
-// The cookies a request for `url` would carry now, values included.
+// All cookies matching `url` (both unpartitioned and partitioned), values included.
 IV_WEB_API iv_web_result iv_web_cookies_for_url(iv_web_store store, iv_web_text url, iv_web_cookies_fn done,
                                                 void *context, iv_web_request *out);
 IV_WEB_API iv_web_result iv_web_cookies_set(iv_web_store store, const iv_web_cookie *cookies, size_t count,
@@ -145,6 +151,9 @@ IV_WEB_API iv_web_result iv_web_cookies_set(iv_web_store store, const iv_web_coo
 typedef struct {
   uint32_t struct_size;  // also the step from one of an array to the next
   iv_web_text name, domain, path;
+  // CHIPS partition key: canonical schemeful site (empty = unpartitioned only; never matches partitioned cookies).
+  iv_web_text partition_site;
+  int32_t partition_cross_site_ancestor;
 } iv_web_cookie_key;
 IV_WEB_API iv_web_result iv_web_cookies_delete(iv_web_store store, const iv_web_cookie_key *keys, size_t count,
                                                iv_web_done_fn done, void *context, iv_web_request *out);

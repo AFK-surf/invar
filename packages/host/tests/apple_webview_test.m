@@ -421,11 +421,16 @@ static void on_cookies(void *context, iv_web_request q, iv_web_result r, const i
   g->count = n;
   if (n) g->first = c[0];
   for (size_t i = 0; i < n; i++) {
-    char one[256], v[128];
+    char one[384], v[128], p[128];
     put(one, sizeof one, c[i].name);
     put(v, sizeof v, c[i].value);
+    put(p, sizeof p, c[i].partition_site);
     strlcat(one, "=", sizeof one);
     strlcat(one, v, sizeof one);
+    if (p[0]) {
+      strlcat(one, "@", sizeof one);
+      strlcat(one, p, sizeof one);
+    }
     strlcat(one, ";", sizeof one);
     strlcat(g->all, one, sizeof g->all);
   }
@@ -834,12 +839,86 @@ static void check_cookies(void) {
   CHECK(UNTIL(w.done, 10) && w.result == IV_WEB_OK);
   g = cookies_at(a, at("/x"));
   CHECK(g.count == 1 && !strstr(g.all, "first=1;") && strstr(g.all, "second=2;"));
-  // deleting a cookie not present is OK; invalid key is refused
+  // deleting a cookie not present is OK; invalid key / mixed stride / cross without partition_site are refused
   w = (Got){0};
   OK(iv_web_cookies_delete(a, &dk, 1, on_done, &w, NULL));
   CHECK(UNTIL(w.done, 10) && w.result == IV_WEB_OK);
   iv_web_cookie_key badk = {sizeof badk, T(""), T("127.0.0.1"), T("/")};
   CHECK(IN(iv_web_cookies_delete(a, &badk, 1, on_done, &w, NULL)) == IV_WEB_INVALID);
+  iv_web_cookie_key bad_cross = {sizeof bad_cross, T("x"), T("127.0.0.1"), T("/"), {0}, 1};
+  CHECK(IN(iv_web_cookies_delete(a, &bad_cross, 1, on_done, &w, NULL)) == IV_WEB_INVALID);
+  iv_web_cookie_key mixed_k[2] = {dk, dk};
+  mixed_k[1].struct_size = (uint32_t)(offsetof(iv_web_cookie_key, path) + sizeof(iv_web_text));
+  CHECK(IN(iv_web_cookies_delete(a, mixed_k, 2, on_done, &w, NULL)) == IV_WEB_INVALID);
+
+  // Old-size struct_size (omitting partition_site) remains accepted on input
+  typedef struct {
+    uint32_t struct_size;
+    iv_web_text name, domain, path;
+  } OldCookieKey;
+  OldCookieKey old_k = {sizeof old_k, T("second"), T("127.0.0.1"), T("/")};
+  w = (Got){0};
+  OK(iv_web_cookies_delete(a, (const iv_web_cookie_key *)&old_k, 1, on_done, &w, NULL));
+  CHECK(UNTIL(w.done, 10) && w.result == IV_WEB_OK && cookies_at(a, at("/x")).count == 0);
+
+  // CHIPS partitioned cookies: probe NSHTTPCookie StoragePartition support first so a broken write never silently skips
+  NSHTTPCookie *probe_ck = [NSHTTPCookie cookieWithProperties:@{
+    NSHTTPCookieName : @"p", NSHTTPCookieValue : @"1", NSHTTPCookieDomain : @"example.test",
+    NSHTTPCookiePath : @"/", NSHTTPCookieSecure : @"TRUE", @"StoragePartition" : @"https://top-a.test"
+  }];
+  BOOL os_chips = [probe_ck.properties[@"StoragePartition"] isEqual:@"https://top-a.test"];
+  printf("  chips: StoragePartition supported=%d\n", (int)os_chips);
+
+  iv_web_cookie pc_unpart = cookie("chip", "plain");
+  pc_unpart.domain = T("example.test"), pc_unpart.secure = 1, pc_unpart.same_site = IV_WEB_SAME_SITE_NONE;
+  iv_web_cookie pc_a = pc_unpart;
+  pc_a.value = T("partA"), pc_a.partition_site = T("https://top-a.test");
+  iv_web_cookie pc_b = pc_unpart;
+  pc_b.value = T("partB"), pc_b.partition_site = T("https://top-b.test");
+  w = (Got){0};
+  OK(iv_web_cookies_set(b, &pc_unpart, 1, on_done, &w, NULL));
+  CHECK(UNTIL(w.done, 10) && w.result == IV_WEB_OK);
+  w = (Got){0};
+  iv_web_result pr = IN(iv_web_cookies_set(b, &pc_a, 1, on_done, &w, NULL));
+  if (os_chips) {
+    // WebKit on this macOS retains StoragePartition: require full cross-partition read & isolated delete to pass
+    CHECK(pr == IV_WEB_OK && UNTIL(w.done, 10) && w.result == IV_WEB_OK);
+    w = (Got){0};
+    OK(iv_web_cookies_set(b, &pc_b, 1, on_done, &w, NULL));
+    CHECK(UNTIL(w.done, 10) && w.result == IV_WEB_OK);
+    g = cookies_at(b, "https://example.test/");
+    CHECK(g.count == 3 && strstr(g.all, "chip=plain;") && strstr(g.all, "chip=partA@https://top-a.test;") &&
+          strstr(g.all, "chip=partB@https://top-b.test;"));
+    // Deleting unpartitioned leaves both partitioned cookies intact
+    iv_web_cookie_key del_plain = {sizeof del_plain, T("chip"), T("example.test"), T("/")};
+    w = (Got){0};
+    OK(iv_web_cookies_delete(b, &del_plain, 1, on_done, &w, NULL));
+    CHECK(UNTIL(w.done, 10) && w.result == IV_WEB_OK);
+    g = cookies_at(b, "https://example.test/");
+    CHECK(g.count == 2 && !strstr(g.all, "chip=plain;") && strstr(g.all, "chip=partA@https://top-a.test;") &&
+          strstr(g.all, "chip=partB@https://top-b.test;"));
+    // Deleting top-a leaves top-b intact
+    iv_web_cookie_key del_a = {sizeof del_a, T("chip"), T("example.test"), T("/"), T("https://top-a.test"), 0};
+    w = (Got){0};
+    OK(iv_web_cookies_delete(b, &del_a, 1, on_done, &w, NULL));
+    CHECK(UNTIL(w.done, 10) && w.result == IV_WEB_OK);
+    g = cookies_at(b, "https://example.test/");
+    CHECK(g.count == 1 && !strstr(g.all, "chip=partA@") && strstr(g.all, "chip=partB@https://top-b.test;"));
+    // Deleting top-b clears the last one
+    iv_web_cookie_key del_b = {sizeof del_b, T("chip"), T("example.test"), T("/"), T("https://top-b.test"), 0};
+    w = (Got){0};
+    OK(iv_web_cookies_delete(b, &del_b, 1, on_done, &w, NULL));
+    CHECK(UNTIL(w.done, 10) && w.result == IV_WEB_OK && cookies_at(b, "https://example.test/").count == 0);
+  } else {
+    // Older macOS where NSHTTPCookie drops StoragePartition: must fail honestly and leave plain cookie untouched
+    CHECK(pr == IV_WEB_INVALID || (pr == IV_WEB_OK && UNTIL(w.done, 10) && w.result == IV_WEB_FAILED));
+    g = cookies_at(b, "https://example.test/");
+    CHECK(g.count == 1 && strstr(g.all, "chip=plain;"));
+  }
+  // Restore `second` in store `a` so the rest of check_cookies (cancel/clear) sees a non-empty store
+  w = (Got){0};
+  OK(iv_web_cookies_set(a, &c[1], 1, on_done, &w, NULL));
+  CHECK(UNTIL(w.done, 10) && w.result == IV_WEB_OK);
   // one cancelled is not answered
   Got no = {0};
   iv_web_request rq = 0;
