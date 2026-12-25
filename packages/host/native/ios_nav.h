@@ -540,6 +540,10 @@ API_AVAILABLE(ios(18.0))
 // kept here only (the chosen place itself while that is in the menu; the first of the menu's till one was chosen).
 @property(nonatomic, copy) NSString *overflowShownId;
 @property(nonatomic, copy) NSString *moreArtKey;
+// What the overflow slot's picture was last drawn for (refreshMoreTab): the place, whether it is chosen, the ink.
+@property(nonatomic, copy) NSDictionary *moreArtPlace;
+@property(nonatomic) BOOL moreArtInMenu;
+@property(nonatomic) uint64_t moreArtInk;
 @property(nonatomic, strong) UIImage *renderedMoreNormal;
 @property(nonatomic, strong) UIImage *renderedMoreSelected;
 @property(nonatomic, strong) UIView *moreTransitionView;
@@ -1186,8 +1190,9 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   }
   if (bare) {
     for (UIButton *button in self.floatingButtons.allValues) {
+      if (button.hidden) continue;
       [button.contextMenuInteraction dismissMenu];
-      if (!button.hidden) button.hidden = YES;
+      button.hidden = YES;
     }
     return;
   }
@@ -1560,7 +1565,11 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
     [self dismissOverflowMenu];
     self.moreArtKey = nil;
   }
-  [self refreshMoreTab];
+  // (unchanged, not worked out again: that may look through the bar's views for its side. Every caller goes on to
+  // selectWantedTab, which asks for the bar's side and looks too)
+  if (!mb_ios_nav_more_art_kept(self.moreArtKey, self.moreArtPlace, self.moreArtInMenu, self.moreArtInk,
+                                [self overflowShownPlace], [self isOverflowPlaceId:self.selectedPlaceId], self.appliedInkVal))
+    [self refreshMoreTab];
   [self syncOverflowMenu];
 #endif
   return tabsChanged;
