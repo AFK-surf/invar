@@ -5443,6 +5443,163 @@ static void test_mac_embed_flags(void) {
   win_use(saved_active);
 }
 
+@interface MBTestFlippedHostView : NSView
+@end
+@implementation MBTestFlippedHostView
+- (BOOL)isFlipped { return YES; }
+@end
+
+static void test_mac_embed_hit_rects(void) {
+  mb_pointer_fn saved_ptr = mb_cb.pointer;
+  BOOL saved_embed = embed_mode;
+  int saved_pass = test_views_pass_through_override;
+  int saved_active = win_active;
+  mb_cb.pointer = nav_test_pointer_cb;
+  test_views_pass_through_override = 0;
+  embed_mode = YES;
+
+  // 1. Cached before attaching to an NSWindow (no crash, no window-level monitors)
+  int32_t widPre = mb_embed_attach_ex(NULL, 1, 0);
+  CHECK(widPre > 0 && widPre < MB_WINS);
+  MBWinSlot *slotPre = win_slot_of(widPre);
+  CHECK(slotPre && slotPre.embedded && slotPre.win == nil);
+  double r1[4] = {24.0, 20.0, 80.0, 40.0};
+  mb_host_window_set_hit_rects(widPre, r1, 1);
+  CHECK(slotPre->hitRects.active == 1 && slotPre->hitRects.n == 1);
+  CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
+  mb_embed_detach(widPre);
+
+  // 2. Non-flipped parent with a sibling host NSView below the embedded surface
+  NSWindow *hw = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 240, 160)
+                                             styleMask:NSWindowStyleMaskTitled
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+  hw.releasedWhenClosed = NO;
+  NSView *parent = hw.contentView;
+  NSView *sibling = [[NSView alloc] initWithFrame:parent.bounds];
+  [parent addSubview:sibling];
+  int32_t wid = mb_embed_attach_ex((__bridge void *)parent, 1, 0);
+  CHECK(wid > 0 && wid < MB_WINS);
+  MBWinSlot *slot = win_slot_of(wid);
+  CHECK(slot && slot.embedded && slot.view && slot.box);
+  MBView *v = slot.view;
+  NSView *box = slot.box;
+
+  mb_host_window_set_hit_rects(wid, r1, 1);
+  CHECK(slot->hitRects.active == 1 && slot->hitRects.n == 1);
+  CHECK(hw.ignoresMouseEvents == NO);
+  CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
+  // Non-flipped 240x160: logical y_top in [20, 60) -> y_bottom in (100, 140].
+  CHECK([box hitTest:NSMakePoint(50.0, 120.0)] == v);
+  CHECK([parent hitTest:NSMakePoint(50.0, 120.0)] == v);
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  CHECK([parent hitTest:NSMakePoint(50.0, 40.0)] == sibling);
+  // Half-open edges x == 104 and y_top == 60 (y_bottom == 100) pass through.
+  CHECK([box hitTest:NSMakePoint(104.0, 120.0)] == nil);
+  CHECK([box hitTest:NSMakePoint(50.0, 100.0)] == nil);
+  // Active press via real mouse events keeps embedded surface clickable outside the rect until release.
+  NSEvent *leftDown = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown
+                                         location:NSMakePoint(50.0, 120.0)
+                                    modifierFlags:0
+                                        timestamp:1.0
+                                     windowNumber:hw.windowNumber
+                                          context:nil
+                                      eventNumber:1
+                                       clickCount:1
+                                         pressure:1.0];
+  NSEvent *leftUp = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp
+                                       location:NSMakePoint(50.0, 40.0)
+                                  modifierFlags:0
+                                      timestamp:1.1
+                                   windowNumber:hw.windowNumber
+                                        context:nil
+                                    eventNumber:2
+                                     clickCount:1
+                                       pressure:0.0];
+  [v mouseDown:leftDown];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == v);
+  [v mouseUp:leftUp];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  // Right button press/release and windowDidResignKey reset also clear drag state.
+  NSEvent *rightDown = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown
+                                          location:NSMakePoint(50.0, 120.0)
+                                     modifierFlags:0
+                                         timestamp:1.2
+                                      windowNumber:hw.windowNumber
+                                           context:nil
+                                       eventNumber:3
+                                        clickCount:1
+                                          pressure:1.0];
+  NSEvent *rightUp = [NSEvent mouseEventWithType:NSEventTypeRightMouseUp
+                                        location:NSMakePoint(50.0, 40.0)
+                                   modifierFlags:0
+                                       timestamp:1.3
+                                    windowNumber:hw.windowNumber
+                                         context:nil
+                                     eventNumber:4
+                                      clickCount:1
+                                        pressure:0.0];
+  [v rightMouseDown:rightDown];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == v);
+  [v rightMouseUp:rightUp];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  [v mouseDown:leftDown];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == v);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:hw];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  // Click-through enabled while pressed clears drag state.
+  [v mouseDown:leftDown];
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == v);
+  mb_embed_set_flags(wid, MB_EMBED_CLICK_THROUGH);
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  mb_embed_set_flags(wid, 0);
+  CHECK([box hitTest:NSMakePoint(50.0, 40.0)] == nil);
+  // Dynamic update shifts hit rect to a new region.
+  double r2[4] = {120.0, 80.0, 60.0, 40.0};
+  mb_host_window_set_hit_rects(wid, r2, 1);
+  CHECK([parent hitTest:NSMakePoint(50.0, 120.0)] == sibling);
+  CHECK([parent hitTest:NSMakePoint(140.0, 60.0)] == v);
+  CHECK(hw.ignoresMouseEvents == NO);
+  // Empty array restores full-surface hit-testing.
+  mb_host_window_set_hit_rects(wid, NULL, 0);
+  CHECK(slot->hitRects.active == 0);
+  CHECK([parent hitTest:NSMakePoint(50.0, 40.0)] == v);
+  mb_embed_detach(wid);
+  [hw close];
+
+  // 3. Flipped parent with a sibling host NSView below the embedded surface
+  NSWindow *hwF = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 240, 160)
+                                              styleMask:NSWindowStyleMaskTitled
+                                                backing:NSBackingStoreBuffered
+                                                  defer:NO];
+  hwF.releasedWhenClosed = NO;
+  MBTestFlippedHostView *fParent = [[MBTestFlippedHostView alloc] initWithFrame:hwF.contentView.bounds];
+  NSView *fSibling = [[NSView alloc] initWithFrame:fParent.bounds];
+  [fParent addSubview:fSibling];
+  [hwF.contentView addSubview:fParent];
+  int32_t widF = mb_embed_attach_ex((__bridge void *)fParent, 1, 0);
+  CHECK(widF > 0 && widF < MB_WINS);
+  MBWinSlot *slotF = win_slot_of(widF);
+  mb_host_window_set_hit_rects(widF, r1, 1);
+  CHECK(hwF.ignoresMouseEvents == NO);
+  CHECK(mac_hit_global_monitor == nil && mac_hit_local_monitor == nil);
+  // Flipped 240x160: logical [24, 20, 80, 40] -> inside (50, 40), outside (50, 120) in fParent coords.
+  // NSView -hitTest: takes points in the receiver's superview (hwF.contentView) coordinate space.
+  NSPoint fIn = [fParent convertPoint:NSMakePoint(50.0, 40.0) toView:fParent.superview];
+  NSPoint fOut = [fParent convertPoint:NSMakePoint(50.0, 120.0) toView:fParent.superview];
+  CHECK([fParent hitTest:fIn] == slotF.view);
+  CHECK([fParent hitTest:fOut] == fSibling);
+  mb_host_window_set_hit_rects(widF, NULL, 0);
+  CHECK([fParent hitTest:fOut] == slotF.view);
+  mb_embed_detach(widF);
+  [hwF close];
+
+  test_views_pass_through_override = saved_pass;
+  embed_mode = saved_embed;
+  mb_cb.pointer = saved_ptr;
+  win_use(saved_active);
+}
+
 static void test_mac_native_view_canvas_leave(MBView *v0, MBWinSlot *s0) {
   mb_pointer_fn saved_ptr = mb_cb.pointer;
   int saved_pass = test_views_pass_through_override;
@@ -14412,6 +14569,7 @@ int main(int argc, char **argv) {
       test_mac_embed_presented_receipt();
       test_mac_embed_unhandled_key_handler();
       test_mac_embed_flags();
+      test_mac_embed_hit_rects();
       test_mac_embed_prepresent();
       test_mac_native_view_canvas_leave(v0, s0);
       test_mac_host_exit_lifecycle();

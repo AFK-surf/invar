@@ -1526,6 +1526,71 @@ int main(int argc, const char **argv) {
            (int)KEYS, front_ms[0], front_ms[1], page_ms[0], page_ms[1]);
   }
   log_gate_ms("7b", &gate_t0);
+  // Gate 7c: declarative hit rects on a WS_CHILD embedded surface (WM_NCHITTEST returns HTCLIENT inside,
+  // HTTRANSPARENT outside, and HTCLIENT again after clearing with an empty array).
+  {
+    void (*set_hit_rect)(int32_t, double, double, double, double) =
+        (void (*)(int32_t, double, double, double, double))GetProcAddress(lib, "guest_embed_set_hit_rect");
+    if (!set_hit_rect) {
+      fprintf(stderr, "FAIL: Gate 7c guest_embed_set_hit_rect export missing\n");
+      return 1;
+    }
+    HWND winH = CreateWindowExW(0, wc.lpszClassName, L"Host H", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 80, 320, 240,
+                                NULL, NULL, wc.hInstance, NULL);
+    int widH = winH ? guest_attach((void *)winH, "HitRects", 1) : -1;
+    HWND childH = widH > 0 ? (HWND)guest_view(widH) : NULL;
+    if (widH <= 0 || !childH) {
+      fprintf(stderr, "FAIL: Gate 7c attach failed (wid=%d)\n", widH);
+      return 1;
+    }
+    pump_ms(30);
+    // Compute screen points scaled by the child window's DPI so the test passes at any scale factor.
+    UINT dpi = 96;
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    UINT (WINAPI *get_dpi)(HWND) = u32 ? (UINT (WINAPI *)(HWND))GetProcAddress(u32, "GetDpiForWindow") : NULL;
+    if (get_dpi) dpi = get_dpi(childH);
+    if (dpi == 0) dpi = 96;
+    double scale = (double)dpi / 96.0;
+    POINT pt_in = {(LONG)(50.0 * scale), (LONG)(40.0 * scale)};
+    POINT pt_out = {(LONG)(160.0 * scale), (LONG)(120.0 * scale)};
+    ClientToScreen(childH, &pt_in);
+    ClientToScreen(childH, &pt_out);
+    set_hit_rect(widH, 20.0, 20.0, 80.0, 60.0);
+    LRESULT h_in = SendMessageW(childH, WM_NCHITTEST, 0, MAKELPARAM(pt_in.x, pt_in.y));
+    LRESULT h_out = SendMessageW(childH, WM_NCHITTEST, 0, MAKELPARAM(pt_out.x, pt_out.y));
+    if (h_in != HTCLIENT || h_out != HTTRANSPARENT) {
+      fprintf(stderr, "FAIL: Gate 7c expected HTCLIENT/HTTRANSPARENT, got %lld/%lld\n", (long long)h_in,
+              (long long)h_out);
+      guest_detach(widH);
+      DestroyWindow(winH);
+      return 1;
+    }
+    // Right button held (no SetCapture): WM_NCHITTEST outside hit_rects must stay HTCLIENT so WM_RBUTTONUP arrives.
+    POINT c_in = {(LONG)(50.0 * scale), (LONG)(40.0 * scale)};
+    SendMessageW(childH, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(c_in.x, c_in.y));
+    LRESULT h_rdown = SendMessageW(childH, WM_NCHITTEST, 0, MAKELPARAM(pt_out.x, pt_out.y));
+    SendMessageW(childH, WM_RBUTTONUP, 0, MAKELPARAM(c_in.x, c_in.y));
+    LRESULT h_rup = SendMessageW(childH, WM_NCHITTEST, 0, MAKELPARAM(pt_out.x, pt_out.y));
+    if (h_rdown != HTCLIENT || h_rup != HTTRANSPARENT) {
+      fprintf(stderr, "FAIL: Gate 7c expected right-down HTCLIENT/up HTTRANSPARENT, got %lld/%lld\n",
+              (long long)h_rdown, (long long)h_rup);
+      guest_detach(widH);
+      DestroyWindow(winH);
+      return 1;
+    }
+    set_hit_rect(widH, 0.0, 0.0, 0.0, 0.0);
+    LRESULT h_clr = SendMessageW(childH, WM_NCHITTEST, 0, MAKELPARAM(pt_out.x, pt_out.y));
+    if (h_clr != HTCLIENT) {
+      fprintf(stderr, "FAIL: Gate 7c expected HTCLIENT after clear, got %lld\n", (long long)h_clr);
+      guest_detach(widH);
+      DestroyWindow(winH);
+      return 1;
+    }
+    guest_detach(widH);
+    DestroyWindow(winH);
+    printf("Gate 7c embedded WS_CHILD hit_rects WM_NCHITTEST ok\n");
+  }
+  log_gate_ms("7c", &gate_t0);
   // Gate 9: the host's receipt of a surface's next frame presented (mb_embed_request_presented), as a host that keeps a
   // control of its own over a surface till its content is presented uses it, with the library's own clock (its timer)
   // and with the host's (guest_embed_set_host_pump + guest_embed_tick every 16 ms), real presents only. Each

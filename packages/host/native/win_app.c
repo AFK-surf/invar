@@ -2955,6 +2955,14 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCHITTEST:
       // (a click-through embedded surface: the pointer the window's under it in the same thread, embed_flags.h)
       if (mb_embed_is_click_through(ws->is_embedded_child, ws->embed_flags)) return HTTRANSPARENT;
+      if (ws->is_embedded_child && ws->hit_rects.active && GetCapture() != h && ws->mouse_captured_mask == 0 &&
+          !ws->right_down) {
+        POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(h, &p);
+        double k = win_scale(h);
+        if (k <= 0.0) k = 1.0;
+        if (!mb_hit_rects_contains(&ws->hit_rects, p.x / k, p.y / k)) return HTTRANSPARENT;
+      }
       if (ws->inset && !ws->full_screen) {
         LRESULT hit = DefWindowProcW(h, msg, wp, lp);
         if (hit != HTCLIENT) return hit;
@@ -6631,7 +6639,10 @@ void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t coun
   }
   if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h || win_slots[wid].closing) return;
   WinSlot *s = &win_slots[wid];
-  if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
+  if (s->is_embedded_child || (GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) {
+    (void)mb_hit_rects_set(&s->hit_rects, rects, count);
+    return;
+  }
   (void)mb_hit_rects_set(&s->hit_rects, rects, count);
   win_hit_rects_refresh_slot(s);
   (void)win_sync_raw_mouse();

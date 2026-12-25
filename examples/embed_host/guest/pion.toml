@@ -65,6 +65,7 @@ flags = [
   "-Wl,/EXPORT:guest_embed_first_whole",
   "-Wl,/EXPORT:guest_embed_put_env",
   "-Wl,/EXPORT:guest_embed_set_host_pump",
+  "-Wl,/EXPORT:guest_embed_set_hit_rect",
   "-Wl,/EXPORT:mb_embed_set_presented_callback",
   "-Wl,/EXPORT:mb_embed_set_unhandled_key_handler",
   "-Wl,/EXPORT:mb_embed_request_presented",
