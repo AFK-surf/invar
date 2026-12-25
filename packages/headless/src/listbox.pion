@@ -38,9 +38,9 @@ pub struct Listbox[K] {
   priv multiple : Bool
   priv off : () -> Bool
   priv options : RovingFocus
-  priv mut entries : Array[ListboxEntry[K]]
+  priv entries : Members[ListboxEntry[K]]
   priv typeahead : Typeahead
-  priv selection : SelectionModel[view::NodeId]
+  priv selection : SelectionModel[MemberId]
 }
 
 ///|
@@ -113,47 +113,15 @@ pub fn ListOption::pressed(self : ListOption) -> Bool {
 // moved to 00_init_order.pion: listbox_key_select_all
 
 ///|
-/// Map a list of option NodeIds back to their caller keys in order.
-fn Listbox::keys_of[K](self : Listbox[K], ids : Array[view::NodeId]) -> Array[K] {
-  let out : Array[K] = []
-  for id in ids {
-    for let mut i = 0; i < self.entries.length(); i = i + 1 {
-      let e = self.entries[i]
-      if e.node.id() == id {
-        out.push(e.key)
-        break
-      }
-    }
-  }
-  out
+/// Map a list of options back to their caller keys in order.
+fn Listbox::keys_of[K](self : Listbox[K], ids : Array[MemberId]) -> Array[K] {
+  selection_keys(self.entries, ids, fn(e) { e.key })
 }
 
 ///|
-/// All living option NodeIds in visual tree order, currently selected IDs, and a disabled predicate on NodeId.
-fn Listbox::selection_inputs[K](self : Listbox[K]) -> (Array[view::NodeId], Array[view::NodeId], (view::NodeId) -> Bool) {
-  // sort listbox entries in visual tree order so Shift-range / Shift-click / Ctrl+A match display order.
-  sort_views_by_tree_order(self.entries, fn(e) { e.node })
-  let all_ids : Array[view::NodeId] = []
-  let cur_ids : Array[view::NodeId] = []
-  for e in self.entries {
-    if e.node.alive() && view_attached(e.node) {
-      let id = e.node.id()
-      all_ids.push(id)
-      if signals::untracked(fn() { (self.is_selected)(e.key) }) {
-        cur_ids.push(id)
-      }
-    }
-  }
-  let is_off = fn(id : view::NodeId) -> Bool {
-    for let mut i = 0; i < self.entries.length(); i = i + 1 {
-      let e = self.entries[i]
-      if e.node.id() == id {
-        return !e.node.takes_input() || signals::untracked(e.off)
-      }
-    }
-    true
-  }
-  (all_ids, cur_ids, is_off)
+/// All living options in visual tree order, the ones currently selected, and which are disabled.
+fn Listbox::selection_inputs[K](self : Listbox[K]) -> (Array[MemberId], Array[MemberId], (MemberId) -> Bool) {
+  selection_inputs(self.entries, fn(e) { (self.is_selected)(e.key) }, fn(e) { (e.off)() })
 }
 
 ///|
@@ -180,7 +148,7 @@ pub fn listbox[K](parent : view::View, label : () -> String, is_selected : (K) -
     multiple: multiple,
     off: disabled,
     options: RovingFocus::new(axis=GroupAxis::Vertical, roving=true, wraps=wraps),
-    entries: [],
+    entries: Members::new(fn(e) { e.node }),
     typeahead: Typeahead::new(window_ms=typeahead_ms),
     selection: SelectionModel::new(multiple=multiple),
   }
@@ -208,12 +176,12 @@ pub fn listbox[K](parent : view::View, label : () -> String, is_selected : (K) -
         (k.code == group_key_down || k.code == group_key_up || k.code == group_key_home || k.code == group_key_end) {
           if lb.selection.anchor() is Option::None {
             if v.tree.focused_now().0 is Some(f) {
-              lb.selection.set_anchor(Some(f))
+              lb.selection.set_anchor(Some(member_in(v, f)))
             }
           }
           if lb.options.step(k.code) is Some(target) {
             let (all_ids, cur_ids, is_off) = lb.selection_inputs()
-            let next_ids = lb.selection.select_range(all_ids, cur_ids, target.id(), disabled=is_off)
+            let next_ids = lb.selection.select_range(all_ids, cur_ids, member_id(target), disabled=is_off)
             many(lb.keys_of(next_ids))
             return true
           }
@@ -224,14 +192,10 @@ pub fn listbox[K](parent : view::View, label : () -> String, is_selected : (K) -
       }
       let live = lb.options.live()
       lb.typeahead.handle_key(k, live, fn(i) {
-        let id = live[i].id()
-        for let mut j = 0; j < lb.entries.length(); j = j + 1 {
-          let x = lb.entries[j]
-          if x.node.id() == id {
-            return (x.text)()
-          }
+        match lb.entries.get(member_id(live[i])) {
+          Some(e) => (e.text)()
+          None => ""
         }
-        ""
       })
     })
     |> ignore
@@ -251,26 +215,7 @@ pub fn Listbox::option[K](self : Listbox[K], parent : view::View, key : K, label
     let off = either_disabled(self.off, disabled)
     let able = negated(off)
     let on = fn() { (self.is_selected)(key) }
-    self.entries.push(ListboxEntry::{ node: v, key: key, off: off, text: text.unwrap_or(label) })
-    // keep listbox entries in visual tree order as dynamic options mount.
-    insert_last_by_tree_order(self.entries, fn(e) { e.node })
-    v.owns(fn() {
-      let mut write = 0
-      for let mut read = 0; read < self.entries.length(); read = read + 1 {
-        let e = self.entries[read]
-        if e.node.id() != v.id() {
-          if read != write {
-            self.entries[write] = e
-          }
-          write = write + 1
-        }
-      }
-      self.entries.truncate(write)
-      if self.entries.is_empty() {
-        self.entries = []
-      }
-    })
-    |> ignore
+    self.entries.add(ListboxEntry::{ node: v, key: key, off: off, text: text.unwrap_or(label) })
     bind_list_option(v, label, on, off, able, look)
     v
     .on_press(fn() {
@@ -279,11 +224,11 @@ pub fn Listbox::option[K](self : Listbox[K], parent : view::View, key : K, label
       }
       if self.multiple && self.on_select_many is Some(many) && (self.shift_held)() {
         let (all_ids, cur_ids, is_off) = self.selection_inputs()
-        let next_ids = self.selection.select_range(all_ids, cur_ids, v.id(), disabled=is_off)
+        let next_ids = self.selection.select_range(all_ids, cur_ids, member_id(v), disabled=is_off)
         many(self.keys_of(next_ids))
         return
       }
-      self.selection.set_anchor(Some(v.id()))
+      self.selection.set_anchor(Some(member_id(v)))
       if self.multiple || !on() {
         (self.pick)(key)
       }

@@ -1,5 +1,6 @@
 import "collections"
 import "signals"
+import "view"
 
 // Selection model: pure headless state transitions for single and multiple selection with anchor memory (toggle,
 // contiguous range selection skipping disabled items, select all, clear). Nothing here is drawn, laid out or read out.
@@ -120,4 +121,36 @@ pub fn SelectionModel::clear[K](self : SelectionModel[K]) -> Array[K] {
 
 fn selection_bounds(anchor : Int, target : Int) -> (Int, Int) {
   if anchor <= target { (anchor, target) } else { (target, anchor) }
+}
+
+///|
+/// What a `SelectionModel` is asked of a group's members with: those standing, in the order they are shown in; the ones
+/// of them `selected`; and whether one is not to be selected (`off`, taking no input, or gone).
+fn selection_inputs[E](members : Members[E], selected : (E) -> Bool, off : (E) -> Bool) -> (Array[MemberId], Array[MemberId], (MemberId) -> Bool) {
+  let all : Array[MemberId] = []
+  let current : Array[MemberId] = []
+  for e in members.shown() {
+    let v = (members.node_of)(e)
+    if view_attached(v) {
+      all.push(member_id(v))
+      if signals::untracked(fn() { selected(e) }) { current.push(member_id(v)) }
+    }
+  }
+  let disabled = fn(id : MemberId) -> Bool {
+    match members.get(id) {
+      Some(e) => !(members.node_of)(e).takes_input() || signals::untracked(fn() { off(e) })
+      None => true
+    }
+  }
+  (all, current, disabled)
+}
+
+///|
+/// The keys of members `ids`, in the order given.
+fn selection_keys[E, K](members : Members[E], ids : Array[MemberId], key : (E) -> K) -> Array[K] {
+  let out : Array[K] = Array::with_capacity(ids.length())
+  for id in ids {
+    if members.get(id) is Some(e) { out.push(key(e)) }
+  }
+  out
 }

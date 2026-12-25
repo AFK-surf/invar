@@ -14,13 +14,13 @@ fn matching_rows(prefer_second~ : Bool = false) -> (RovingFocus, view::Tree, vie
   let b = make_tree(build)
   a.frame(200.0, 100.0, now=0.0)
   b.frame(200.0, 100.0, now=0.0)
-  assert(group.items[0].node.id() == group.items[1].node.id(), "same local id")
+  assert(group.items.list()[0].node.id() == group.items.list()[1].node.id(), "same local id")
   (group, a, b)
 }
 
 test "same id: stale stop in closing tree" {
   let (group, a, b) = matching_rows()
-  let survivor = group.items[1].node
+  let survivor = group.items.list()[1].node
   signals::batch(fn() {
     a.dispose()
     assert(group.focus_stop(visible=false), "focus survivor")
@@ -31,8 +31,8 @@ test "same id: stale stop in closing tree" {
 
 test "same id: preference belongs to one tree" {
   let (group, a, b) = matching_rows(prefer_second=true)
-  assert(group.focus_stop() && group.items[1].node.focused(), "preferred focus")
-  assert(!group.items[0].node.focused(), "leave the other tree alone")
+  assert(group.focus_stop() && group.items.list()[1].node.focused(), "preferred focus")
+  assert(!group.items.list()[0].node.focused(), "leave the other tree alone")
   a.dispose()
   b.dispose()
 }
@@ -40,9 +40,9 @@ test "same id: preference belongs to one tree" {
 test "same id: only one tab stop, following the last focus" {
   let (group, a, b) = matching_rows()
   assert(a.focus_order().length() == 1 && b.focus_order().is_empty(), "first stop")
-  assert(group.items[1].node.ask_focus(visible=true), "focus second")
+  assert(group.items.list()[1].node.ask_focus(visible=true), "focus second")
   assert(a.focus_order().is_empty() && b.focus_order().length() == 1, "second stop")
-  assert(group.focus_stop() && !group.items[0].node.focused(), "remember the tree")
+  assert(group.focus_stop() && !group.items.list()[0].node.focused(), "remember the tree")
   a.dispose()
   b.dispose()
 }
@@ -61,11 +61,11 @@ test "same id: radio selection follows the tree" {
     root.box(fn(_) {})
     group.item(root, fn() { 2 }, fn() { "Second" }, fn(_, _) {})
   })
-  assert(group.items[0].node.id() == group.items[1].node.id(), "same local id")
+  assert(group.items.list()[0].node.id() == group.items.list()[1].node.id(), "same local id")
   assert(first.focus_order().is_empty() && second.focus_order().length() == 1, "second selected")
   chosen.set(1)
   assert(second.focus_order().is_empty() && first.focus_order().length() == 1, "first selected")
-  assert(group.items[0].node.ask_focus(visible=true), "start on first")
+  assert(group.items.list()[0].node.ask_focus(visible=true), "start on first")
   assert(first.key_at(group_key_end, 0, 16.0) && chosen.get() == 2, "choose the target in the second tree")
   second.dispose()
   first.dispose()

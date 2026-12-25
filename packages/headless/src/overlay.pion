@@ -53,12 +53,11 @@ struct OverlayEntry {
 }
 
 ///|
-/// A tree's stack of overlays, the lowest first; `changed` told as one joins or leaves; `down`: the last window press
-/// it decided (View::window_downs), so each is decided once whichever layer is told of it first.
+/// A tree's stack of overlays, the lowest first; `down`: the last window press it decided (View::window_downs), so each
+/// is decided once whichever layer is told of it first.
 struct OverlayStack {
   tree : view::Tree
-  mut entries : Array[OverlayEntry]
-  changed : signals::Signal[Int]
+  entries : Members[OverlayEntry]
   mut down : Int
   mut pending_touch : Option[(Int, view::NodeId)]
 }
@@ -75,54 +74,28 @@ fn overlay_stack(tree : view::Tree) -> OverlayStack {
       return s
     }
   }
-  let s = OverlayStack::{ tree: tree, entries: [], changed: signals::signal(0), down: -1, pending_touch: Option::None }
+  let entries : Members[OverlayEntry] = Members::new(fn(e) { e.node }, emptied=fn() { overlay_stack_end(tree) })
+  let s = OverlayStack::{ tree: tree, entries: entries, down: -1, pending_touch: Option::None }
   overlay_stacks.v.push(s)
   s
 }
 
 ///|
-/// Layer `id` taken out of the stack, and the stack let go of once it holds none.
-fn OverlayStack::drop(self : OverlayStack, id : view::NodeId) -> Unit {
-  match self.pending_touch {
-    Some((_, target_id)) if target_id == id => self.pending_touch = Option::None
-    _ => ()
-  }
-  for i, e in self.entries {
-    if e.id == id {
-      collections::arr_remove(self.entries, i) |> ignore
-      break
-    }
-  }
-  self.changed.set(self.changed.untracked() + 1)
-  if self.entries.is_empty() {
-    self.entries = []
-    self.pending_touch = Option::None
-    for i, s in overlay_stacks.v {
-      if physical_equal(s, self) {
-        collections::arr_remove(overlay_stacks.v, i) |> ignore
-        break
-      }
-    }
-    if overlay_stacks.v.is_empty() {
-      overlay_stacks.v = []
+/// `tree`'s stack let go of, as the last of its layers goes.
+fn overlay_stack_end(tree : view::Tree) -> Unit {
+  for i, s in overlay_stacks.v {
+    if physical_equal(s.tree, tree) {
+      collections::arr_remove(overlay_stacks.v, i) |> ignore
+      return
     }
   }
 }
 
 ///|
-/// Move layer `id` to the top of the stack (e.g. when a mounted overlay transitions from inert to live).
-fn OverlayStack::bring_to_top(self : OverlayStack, id : view::NodeId) -> Unit {
-  let last = self.entries.length() - 1
-  for i, e in self.entries {
-    if e.id == id {
-      if i < last {
-        let moved = collections::arr_remove(self.entries, i)
-        self.entries.push(moved)
-        self.changed.set(self.changed.untracked() + 1)
-      }
-      break
-    }
-  }
+/// Move layer `v` to the top of the stack (e.g. when a mounted overlay transitions from inert to live).
+fn OverlayStack::bring_to_top(self : OverlayStack, v : view::View) -> Unit {
+  let all = self.entries.list()
+  if !all.is_empty() && !all[all.length() - 1].node.same(v) { self.entries.come_last(v) }
 }
 
 ///|
@@ -146,17 +119,15 @@ fn overlay_join(v : view::View, on_dismiss : (OverlayDismiss) -> Unit, inert : (
     anchor: anchor,
     keeps: keeps,
   }
-  stack.entries.push(entry)
-  stack.changed.set(stack.changed.untracked() + 1)
+  stack.entries.add(entry)
   // A single watch orders active layers and tracks an outside press until release.
   let was : signals::Ref[Option[Bool]] = signals::ref_new(None)
   v.reacts(fn() { if off() { None } else { Some(outside && v.window_held()) } }, fn(now) {
     let before = was.v
     was.v = now
-    if before is None && now is Some(_) { stack.bring_to_top(entry.id) }
+    if before is None && now is Some(_) { stack.bring_to_top(v) }
     if before == Some(true) && now == Some(false) { stack.release(v) }
   })
-  v.owns(fn() { stack.drop(entry.id) }) |> ignore
   // (what it holds stays as lit as it is under a still pointer while it opens)
   v.opens_steady(fn() { !off() })
   (stack, entry)
@@ -180,25 +151,23 @@ fn overlay_wire_dismiss(v : view::View, stack : OverlayStack, entry : OverlayEnt
 }
 
 ///|
-/// Where the topmost layer that `takes` says of and is not inert is in the stack (-1: none).
-fn OverlayStack::top_where(self : OverlayStack, takes : (OverlayEntry) -> Bool) -> Int {
-  let mut i = self.entries.length() - 1
-  while i >= 0 {
-    let e = self.entries[i]
+/// The topmost layer that `takes` says of and is not inert, and those above it.
+fn OverlayStack::top_where(self : OverlayStack, takes : (OverlayEntry) -> Bool) -> Option[(OverlayEntry, Array[OverlayEntry])] {
+  let all = self.entries.list()
+  let above : Array[OverlayEntry] = []
+  while all.pop() is Some(e) {
     if takes(e) && !(e.inert)() {
-      return i
+      return Some((e, above))
     }
-    i = i - 1
+    above.push(e)
   }
-  -1
+  None
 }
 
 ///|
 /// Escape or back (`how`) decided: the topmost layer that takes them told. Whether one was.
 fn OverlayStack::escape(self : OverlayStack, how : OverlayDismiss) -> Bool {
-  let i = self.top_where(fn(e) { e.escape })
-  guard i >= 0 else { return false }
-  let top = self.entries[i]
+  guard self.top_where(fn(e) { e.escape }) is Some((top, _)) else { return false }
   if signals::untracked(fn() { (top.before_dismiss)(how) }) {
     return true
   }
@@ -228,16 +197,16 @@ fn OverlayStack::press(self : OverlayStack, count : Int, x : Double, y : Double,
   guard self.down != count else { return }
   self.down = count
   self.pending_touch = Option::None
-  let i = self.top_where(fn(e) { e.outside })
-  guard i >= 0 else { return }
-  let top = self.entries[i]
+  guard self.top_where(fn(e) { e.outside }) is Some((top, above)) else { return }
   // presses taken by higher layers (e.g. `View::over_all` window chrome) are not outside `top`.
   if top.node.tree.stack_takes(x, y) > top.node.tree.stack_of(top.id) {
     return
   }
-  for j in i..<self.entries.length() {
-    let e = self.entries[j]
-    if press_on(e.node, x, y) || (j > i && e.modal && !(e.inert)()) {
+  if press_on(top.node, x, y) {
+    return
+  }
+  for e in above {
+    if press_on(e.node, x, y) || (e.modal && !(e.inert)()) {
       return
     }
   }
@@ -272,14 +241,11 @@ fn OverlayStack::release(self : OverlayStack, v : view::View) -> Unit {
   if v.window_called_off() || v.window_up_moved() || self.down != count {
     return
   }
-  let i = self.top_where(fn(e) { e.outside })
-  guard i >= 0 else { return }
-  let top = self.entries[i]
+  guard self.top_where(fn(e) { e.outside }) is Some((top, above)) else { return }
   if top.id != target_id {
     return
   }
-  for j in (i + 1)..<self.entries.length() {
-    let e = self.entries[j]
+  for e in above {
     if e.modal && !(e.inert)() {
       return
     }
@@ -300,8 +266,8 @@ pub struct Overlay {
 ///|
 /// Where it is in its stack (0 the lowest; -1 once it is let go). Followed: as layers join and leave.
 pub fn Overlay::depth(self : Overlay) -> Int {
-  self.stack.changed.get() |> ignore
-  for i, e in self.stack.entries {
+  self.stack.entries.follow()
+  for i, e in self.stack.entries.list() {
     if e.id == self.entry.id {
       return i
     }
@@ -313,14 +279,8 @@ pub fn Overlay::depth(self : Overlay) -> Int {
 /// Whether it is the topmost of its stack that is not inert (itself not inert): what takes the keys and presses over
 /// all the others (a look dims what is under it by this). Followed.
 pub fn Overlay::is_top(self : Overlay) -> Bool {
-  let at = self.depth()
-  guard at >= 0 && !(self.entry.inert)() else { return false }
-  for j in (at + 1)..<self.stack.entries.length() {
-    if !(self.stack.entries[j].inert)() {
-      return false
-    }
-  }
-  true
+  self.stack.entries.follow()
+  self.stack.top_where(fn(_) { true }) is Some((top, _)) && top.id == self.entry.id
 }
 
 ///|
@@ -351,7 +311,7 @@ pub fn overlays_open(tree : view::Tree) -> Int {
   for s in overlay_stacks.v {
     if physical_equal(s.tree, tree) {
       let mut count = 0
-      for e in s.entries {
+      for e in s.entries.list() {
         if !signals::untracked(e.inert) {
           count = count + 1
         }

@@ -16,31 +16,15 @@ struct RoveEntry {
 }
 
 ///|
-// While compaction is pending, only a read can make another notification
-// necessary. A different tree may disappear without changing slot order.
-enum RovePrune {
-  Idle
-  Unread
-  Read
+/// Whether it takes the focus now: standing, taking input, not disabled.
+fn RoveEntry::takes_focus(self : RoveEntry) -> Bool {
+  view_attached(self.node) && self.node.takes_input() && !(self.off)()
 }
 
-// Node IDs are local to a tree. Keep the tree number without retaining
-// the tree when a member is removed.
-#derive(Eq)
-val struct RoveId {
-  tree : Int
-  at : Int
-  gen : Int
-}
-
-fn rove_id(v : view::View) -> RoveId {
-  let id = v.id()
-  RoveId::{ tree: v.tree_id(), at: id.at, gen: id.gen }
-}
-
-fn stop_id(node : Option[view::View]) -> Option[RoveId] {
+///|
+fn stop_id(node : Option[view::View]) -> Option[MemberId] {
   match node {
-    Some(v) => Some(rove_id(v))
+    Some(v) => Some(member_id(v))
     None => None
   }
 }
@@ -48,15 +32,17 @@ fn stop_id(node : Option[view::View]) -> Option[RoveId] {
 ///|
 /// Composable roving focus behavior for multi-item composite controls.
 pub struct RovingFocus {
-  priv mut items : Array[RoveEntry]
-  priv mut pruning : RovePrune
+  priv items : Members[RoveEntry]
   priv axis : GroupAxis
   priv roving : Bool
   priv wraps : Bool
   priv rtl : Option[Bool]
-  priv last : signals::Signal[Option[RoveId]]
-  priv made : signals::Signal[Int]
+  priv last : signals::Signal[Option[MemberId]]
+  priv stop : signals::Ref[Option[RoveStopEntry]]
   priv recovery : FocusRecovery
+  // (the member that had the focus last, and the order all stood in then: ids alone, a view held would keep what has
+  // been let go of)
+  priv left : signals::Ref[Option[(view::NodeId, Array[view::NodeId])]]
 }
 
 ///|
@@ -67,16 +53,17 @@ pub fn RovingFocus::new(axis? : GroupAxis, roving? : Bool, wraps? : Bool, rtl? :
   let axis = match axis { Some(v) => v, None => GroupAxis::Vertical }
   let roving = roving.unwrap_or(true)
   let wraps = wraps.unwrap_or(false)
+  let stop : signals::Ref[Option[RoveStopEntry]] = signals::ref_new(None)
   RovingFocus::{
-    items: [],
-    pruning: .Idle,
+    items: Members::new(fn(e) { e.node }, emptied=fn() { rove_stop_end(stop) }),
     axis: axis,
     roving: roving,
     wraps: wraps,
     rtl: rtl,
     last: signals::signal(Option::None),
-    made: signals::signal(0),
+    stop: stop,
     recovery: FocusRecovery::new(),
+    left: signals::ref_new(None),
   }
 }
 
@@ -88,46 +75,57 @@ pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bo
   let disabled = match disabled { Some(v) => v, None => default_false }
   let preferred = match preferred { Some(v) => v, None => default_false }
 
-  self.add_member(v, disabled, preferred, true)
+  self.add_member(v, disabled, preferred)
 }
 
 ///|
 // `keeps`: `v` disabled keeps the focus it has (`focusable(keeps=true)`), and hands it on only as it goes.
-fn RovingFocus::add_member(self : RovingFocus, v : view::View, disabled : () -> Bool, preferred : () -> Bool, order_now : Bool, keeps~ : Bool = false) -> Unit {
-  self.items.push(RoveEntry::{ node: v, off: disabled, first: preferred })
-  // keep roving members in visual tree order as dynamic items mount.
-  if order_now { insert_last_by_tree_order(self.items, fn(e) { e.node }) }
-  self.made.set(self.made.untracked() + 1)
-  let prepare = fn() {
-    self.track_members()
-    v.tree.track_order_of(v.id())
-    sort_views_by_tree_order(self.items, fn(e) { e.node })
-    // Keep only local IDs. Holding the views would retain removed subtrees.
-    let order : Array[view::NodeId] = Array::with_capacity(self.items.length())
-    for e in self.items {
-      if physical_equal(e.node.tree, v.tree) && view_attached(e.node) && !e.node.leaving_now() {
-        order.push(e.node.id())
-      }
-    }
-    fn() { self.neighbour(v, order) }
-  }
+fn RovingFocus::add_member(self : RovingFocus, v : view::View, disabled : () -> Bool, preferred : () -> Bool, keeps~ : Bool = false) -> Unit {
+  self.items.add(RoveEntry::{ node: v, off: disabled, first: preferred })
   // recover focus when a focused roving member is disabled (including via `disabled=` predicate alone).
-  self.recovery.track_with(v, prepare, !keeps, off=disabled)
-  v.owns(fn() {
-    if self.items.is_empty() || self.pruning is RovePrune::Unread { return }
-    let schedule = self.pruning is RovePrune::Idle
-    self.pruning = .Unread
-    if schedule { signals::after_flush(fn() { self.prune() }) }
-    self.made.set(self.made.untracked() + 1)
-  })
-  |> ignore
+  self.recovery.track_with(v, fn() {
+    self.order_seen(v)
+    fn() { self.beside(v) }
+  }, !keeps, off=disabled)
   if self.roving {
     // O(1)-fanout Keyed selector over shared stop_at across all members.
     let stop_sel = rove_stop_keyed(self, v)
-    v.tab_stop(.By(fn() { stop_sel.has(rove_id(v)) })) |> ignore
+    v.tab_stop(.By(fn() { stop_sel.has(member_id(v)) })) |> ignore
     v.reacts(fn() { v.focused() }, fn(f) {
-      if f { self.last.set(Some(rove_id(v))) }
+      if f { self.last.set(Some(member_id(v))) }
     })
+  }
+}
+
+///|
+/// The members of `v`'s tree that stand now, in the order they are shown in: one parked or on its way out takes no
+/// place, a disabled one does.
+fn RovingFocus::standing(self : RovingFocus, v : view::View) -> Array[RoveEntry] {
+  let out : Array[RoveEntry] = Array::with_capacity(self.items.length())
+  for e in self.items.list() {
+    if physical_equal(e.node.tree, v.tree) && view_attached(e.node) && !e.node.leaving_now() { out.push(e) }
+  }
+  sort_views_by_tree_order(out, fn(e) { e.node })
+  out
+}
+
+///|
+/// The order the members stand in now kept, `v` having the focus (followed): what `beside` finds its neighbour by.
+fn RovingFocus::order_seen(self : RovingFocus, v : view::View) -> Unit {
+  self.items.follow()
+  v.tree.track_order_of(v.id())
+  let order : Array[view::NodeId] = Array::with_capacity(self.items.length())
+  for e in self.standing(v) { order.push(e.node.id()) }
+  self.left.v = Some((v.id(), order))
+}
+
+///|
+/// Who takes the focus from member `v`, the last that had it, once it has gone or is disabled: the member after where it
+/// stood that takes input, else the one before.
+fn RovingFocus::beside(self : RovingFocus, v : view::View) -> Option[view::View] {
+  match self.left.v {
+    Some((id, order)) if id == v.id() => self.neighbour(v, order)
+    _ => None
   }
 }
 
@@ -139,14 +137,7 @@ fn RovingFocus::neighbour(self : RovingFocus, v : view::View, order : Array[view
   for id in order {
     if id == v.id() { before = false } else { old.set(id, before) }
   }
-  // Parked and departing rows occupy no slot. Disabled rows still do.
-  let rows : Array[RoveEntry] = []
-  for e in self.items {
-    if physical_equal(e.node.tree, v.tree) && view_attached(e.node) && !e.node.leaving_now() {
-      rows.push(e)
-    }
-  }
-  sort_views_by_tree_order(rows, fn(e) { e.node })
+  let rows = self.standing(v)
   // A section on either side can reorder independently. Find the last
   // surviving predecessor and first surviving successor in the final order.
   let mut gap = 0
@@ -178,35 +169,12 @@ fn RovingFocus::neighbour(self : RovingFocus, v : view::View, order : Array[view
 }
 
 ///|
-fn RovingFocus::prune(self : RovingFocus) -> Unit {
-  self.pruning = .Idle
-  let mut write = 0
-  for read, e in self.items {
-    // Tree disposal can run outside a batch. Drop the whole tree at once.
-    if e.node.alive() && e.node.tree.alive() > 0 {
-      if read != write { self.items[write] = e }
-      write += 1
-    }
-  }
-  self.items.truncate(write)
-  if self.items.is_empty() { rove_stop_cache_drop(self) }
-}
-
-///|
-fn RovingFocus::track_members(self : RovingFocus) -> Unit {
-  if self.pruning is RovePrune::Unread { self.pruning = .Read }
-  self.made.get() |> ignore
-}
-
-///|
 /// The live enabled members that currently take input, in visual tree order. Tracked when read inside a binding.
 pub fn RovingFocus::live(self : RovingFocus) -> Array[view::View] {
   // track membership & ancestor slot order/park changes, sort in visual tree order, and exclude parked nodes.
-  self.track_members()
-  track_views_slot_order(self.items, fn(e) { e.node })
   let out : Array[view::View] = Array::with_capacity(self.items.length())
-  for e in self.items {
-    if view_attached(e.node) && e.node.takes_input() && !(e.off)() {
+  for e in self.items.followed() {
+    if e.takes_focus() {
       out.push(e.node)
     }
   }
@@ -226,24 +194,15 @@ pub fn RovingFocus::stop_at(self : RovingFocus) -> Option[view::NodeId] {
 }
 
 fn RovingFocus::stop_node(self : RovingFocus) -> Option[view::View] {
-  self.track_members()
   // track ancestor slot order/park changes so parking `last` or reordering items updates the Tab stop,
   // while static subtrees and unrelated lists elsewhere in the tree subscribe to zero signals.
-  track_views_slot_order(self.items, fn(e) { e.node })
-  let live : Array[RoveEntry] = Array::with_capacity(self.items.length())
-  for e in self.items {
-    if view_attached(e.node) && e.node.takes_input() && !(e.off)() {
-      live.push(e)
-    }
+  let all = self.items.followed()
+  if self.last.get() is Some(id) && self.items.get(id) is Some(e) && e.takes_focus() {
+    return Some(e.node)
   }
-  match self.last.get() {
-    Some(id) =>
-    { for let mut i = 0; i < live.length(); i = i + 1 {
-      if rove_id(live[i].node) == id {
-        return Some(live[i].node)
-      }
-    } }
-    Option::None => ()
+  let live : Array[RoveEntry] = Array::with_capacity(all.length())
+  for e in all {
+    if e.takes_focus() { live.push(e) }
   }
   // Read preferences only when the last stop is unavailable. Reuse the
   // candidate buffer for visual-order fallback if nobody is preferred.
@@ -264,7 +223,7 @@ fn RovingFocus::stop_node(self : RovingFocus) -> Option[view::View] {
 ///|
 /// The disabled member that still has the focus, and how many of `live` stand before it.
 fn RovingFocus::kept_off(self : RovingFocus, live : Array[view::View]) -> Option[(view::View, Int)] {
-  for e in self.items {
+  for e in self.items.list() {
     if view_attached(e.node) && e.node.focused() && (e.off)() {
       let mut before = 0
       while before < live.length() && view_drawn_after(e.node, live[before]) { before += 1 }

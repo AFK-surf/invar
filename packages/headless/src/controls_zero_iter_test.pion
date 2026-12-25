@@ -74,9 +74,9 @@ test "focus and navigation skip disabled items and release registrations" {
   rf.step(group_key_end)
   assert(live[1].focused(), "end skips disabled")
   let rg = radios[0]
-  rg.refocus.v = Some((rg.items[0].node, 1))
+  rg.refocus.v = Some((rg.items.list()[0].node, 1))
   rg.hand_on()
-  assert(rg.items[1].node.focused(), "transfer focus to chosen radio")
+  assert(rg.items.list()[1].node.focused(), "transfer focus to chosen radio")
   let cb = boxes[0]
   cb.step(.Next, true, None)
   assert(active.v == Some(3), "skip disabled option")
@@ -84,10 +84,10 @@ test "focus and navigation skip disabled items and release registrations" {
   assert(active.v == Some(1), "wrap to first enabled option")
   let nav = navs[0]
   assert(nav.row.live().length() == 2 && nav.row.step(group_key_end, false) is Some(_), "navigation targets")
-  assert(nav.contents.v.length() == 1 && !nav.intent.hovered(), "unpointed content")
+  assert(nav.contents.length() == 1 && !nav.intent.hovered(), "unpointed content")
   t.dispose()
   assert(rf.items.is_empty() && rg.items.is_empty() && rg.stops.is_empty(), "focus cleanup")
-  assert(nav.row.items.is_empty() && nav.triggers.is_empty() && nav.intent.triggers.is_empty() && nav.contents.v.is_empty(), "navigation cleanup")
+  assert(nav.row.items.is_empty() && nav.triggers.is_empty() && nav.intent.triggers.is_empty() && nav.contents.is_empty(), "navigation cleanup")
 }
 
 test "calendar, menu, menubar, listbox and tree unregister disposed nodes" {
