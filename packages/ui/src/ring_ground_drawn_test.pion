@@ -83,6 +83,8 @@ test "a flush ring meets its ground wherever that is drawn, as on a node laid ou
     ("off, smaller, of corners of its own", { dx: 10.0, dy: 4.0, dw: -40.0, dh: -8.0, corners: Some((8.0, 8.0, 8.0, 8.0)) }, 34.0, 28.0, 60.0, 32.0, 8.0),
     ("square", { ..laid, dw: -40.0, corners: Some((0.0, 0.0, 0.0, 0.0)) }, 24.0, 24.0, 60.0, 40.0, 0.0),
     ("between the pixels", { ..laid, dx: 10.375, dy: 4.125, dw: -39.875, dh: 8.375 }, 34.375, 28.125, 60.125, 48.375, 20.0),
+    // (the same code sets both on the pixels there; a node laid out on those nearest, two a point, needs none of it)
+    ("between the pixels, set on them", { ..laid, dx: 10.375, dy: 4.125, dw: -39.875, dh: 8.375 }, 34.5, 28.0, 60.0, 48.5, 20.0),
     ("a circle", { ..laid, dw: -60.0 }, 24.0, 24.0, 40.0, 40.0, 20.0),
   ]
   // (its ground made to meet the ring, or, an edge between them, the seal under both)
