@@ -869,9 +869,11 @@ int64_t up_mac_open_app(
     const char *state_dir,
     const char *env_prefix,
     int64_t timeout_ms,
+    int64_t *out_end,
     char *err_buf,
     int64_t err_cap) {
   (void)app_path; (void)nonce; (void)build; (void)state_dir; (void)env_prefix; (void)timeout_ms;
+  if (out_end) *out_end = -1;
   set_err(err_buf, err_cap, "mac open is only available on macOS");
   return -ENOTSUP;
 }
