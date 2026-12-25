@@ -160,6 +160,74 @@ IFS= read -r -n 1 -t 5 -u 9 token || { echo "FAIL: lost slot 9" >&2; exit 1; }
 printf '\n' >&9
 echo "OK: compile, test, and gpu slots bound concurrency and survive failed commands"
 
+# Verify INVAR_GPU_WAIT_FILE holds run_gpu_t before taking RUN_JOBS/GPU_JOBS slots so CPU run_t tasks
+# proceed concurrently, releases run_gpu_t as soon as the file appears, and does not delay run_gpu_t
+# when unset. Exercises the real run_timed definition from scripts/check-ios-host.sh.
+(
+  set -euo pipefail
+  sub="$WORK/gpu-wait"
+  mkdir -p "$sub"
+  native_slots "$sub" 1 1 1
+  BUILD_ONLY=0
+  eval "$(awk '/^run_t\(\)/,/^}/' "$ROOT/scripts/check-ios-host.sh")"
+
+  gate="$sub/web-shaders-gpu.done"
+  events="$sub/events"
+  rm -f "$gate" "$events" "$sub/timed-out"
+  cat > "$sub/gpu-job" <<'GPUJOB'
+set -eu
+echo "gpu-start" >> "$1"
+GPUJOB
+  cat > "$sub/cpu-job" <<'CPUJOB'
+set -eu
+sleep 0.3
+if [ -e "$1" ] && grep -qx "gpu-start" "$1"; then
+  echo "FAIL: run_gpu_t ran before INVAR_GPU_WAIT_FILE existed" >&2
+  exit 1
+fi
+echo "cpu-done" >> "$1"
+: > "$2"
+CPUJOB
+  (
+    INVAR_GPU_WAIT_FILE="$gate" run_gpu_t "$BASH" "$sub/gpu-job" "$events"
+  ) &
+  pid_gpu=$!
+  (
+    run_t "$BASH" "$sub/cpu-job" "$events" "$gate"
+  ) &
+  pid_cpu=$!
+  (
+    sleep_pid=""
+    trap '[ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null || true; [ -n "$sleep_pid" ] && wait "$sleep_pid" 2>/dev/null || true; exit 0' TERM
+    sleep 15 &
+    sleep_pid=$!
+    wait "$sleep_pid" 2>/dev/null || exit 0
+    : > "$sub/timed-out"
+    kill "$pid_gpu" "$pid_cpu" 2>/dev/null || true
+  ) 7<&- 8<&- 9<&- &
+  pid_wd=$!
+  rc_gpu=0 rc_cpu=0
+  wait "$pid_gpu" || rc_gpu=$?
+  wait "$pid_cpu" || rc_cpu=$?
+  kill "$pid_wd" 2>/dev/null || true
+  wait "$pid_wd" 2>/dev/null || true
+  if [ -e "$sub/timed-out" ]; then
+    echo "FAIL: INVAR_GPU_WAIT_FILE test timed out" >&2
+    exit 1
+  fi
+  [ "$rc_gpu" -eq 0 ] && [ "$rc_cpu" -eq 0 ] || { echo "FAIL: INVAR_GPU_WAIT_FILE rc gpu=$rc_gpu cpu=$rc_cpu" >&2; exit 1; }
+  [ "$(tr '\n' ' ' < "$events")" = "cpu-done gpu-start " ] || { echo "FAIL: unexpected order: $(cat "$events")" >&2; exit 1; }
+
+  # When unset, run_gpu_t runs immediately without waiting.
+  rm -f "$events"
+  (
+    unset INVAR_GPU_WAIT_FILE
+    run_gpu_t "$BASH" "$sub/gpu-job" "$events"
+  )
+  [ "$(tr '\n' ' ' < "$events")" = "gpu-start " ] || { echo "FAIL: unset INVAR_GPU_WAIT_FILE did not run immediately" >&2; exit 1; }
+  echo "OK: INVAR_GPU_WAIT_FILE defers run_gpu_t without blocking run_t"
+)
+
 w() { mkdir -p "$(dirname "$1")"; printf '%b' "$2" > "$1"; }
 
 # expect <REBUILD|FRESH> <case>: builds the target once and checks what build_one said.

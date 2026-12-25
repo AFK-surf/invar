@@ -385,6 +385,16 @@ run_timed() {
     echo "  BUILT  ${*##*/} (not run: --build-only)"
     return 0
   fi
+  if [ "$when" = "gpu" ] && [ -n "${INVAR_GPU_WAIT_FILE:-}" ]; then
+    local wait_start=$SECONDS wait_limit="${INVAR_GPU_WAIT_TIMEOUT:-150}"
+    while [ ! -e "$INVAR_GPU_WAIT_FILE" ]; do
+      if [ $((SECONDS - wait_start)) -ge "$wait_limit" ]; then
+        echo "  WARN   ${*##*/}: timed out after ${wait_limit}s waiting for $INVAR_GPU_WAIT_FILE; proceeding" >&2
+        break
+      fi
+      sleep 0.2
+    done
+  fi
   case "$when" in
     now) "$@" 7<&- 8<&- 9<&- || rc=$? ;;
     gpu) native_with_two_slots 9 8 "$@" || rc=$? ;;
