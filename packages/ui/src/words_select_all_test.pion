@@ -71,7 +71,7 @@ fn wsa_look(wrap? : Bool) -> view::WordsLook {
     balance: false,
     max_lines: 0,
     tabular: Option::None,
-    diagonal_fractions: false,
+    diagonal_fractions: false, pretty: false,
   }
 }
 

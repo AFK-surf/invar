@@ -60,17 +60,18 @@ fn Node::text_layout(self : Node, max_w : Double) -> TextLayout {
 /// Words `tl` laid out greedily (`laid`: them in a width) laid out again in the narrowest width found that keeps as many
 /// lines (CSS's text-wrap: balance): halving the range between a low bound (the widest line now over the number of
 /// lines, no wider than any width that many lines need) and the widest line now, to within half a pixel, `balance_steps`
-/// at most. Their lines come out more even, a short last one drawn in toward the others; a word longer than a line or a
-/// line break said in the words may still leave one short. On one line, as they are.
+/// at most, no word cut for it. Their lines come out more even, a short last one drawn in toward the others; a word longer
+/// than a line or a line break said in the words may still leave one short. On one line, as they are.
 fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
   let lines = tl.line_count()
   if lines < 2 {
     return tl
   }
-  let mut lo = tl.w / lines.to_double()
   let mut hi = tl.w
   // A paragraph with only hard breaks may not have needed its soft break table yet.
   tl.shaped.breaks(tl.text())
+  // (none so narrow that a word whole now would be cut to even them out)
+  let mut lo = dmax(tl.w / lines.to_double(), tl.whole_least())
   let set : Array[WordsSet] = []
   for _ in 0..<balance_steps {
     let mid = (lo + hi) / 2.0
@@ -89,19 +90,21 @@ fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
 ///|
 /// Words laid out in `w` as a node's are, the old tree's (Node::text_layout) and the window's tree's (measured,
 /// drawn, their bones): wrapped where `wrap`, cut after their `max_lines`th line where they come to more (lines_cut),
-/// else broken by balanced where `balance` says, else as layout_text breaks them.
-fn layout_words(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, trim~ : Bool = false, spacing~ : Double, style~ : Int, max_lines~ : Int = 0, rtl~ : Bool = false) -> TextLayout {
+/// else broken by balanced where `balance` says, else as layout_text breaks them, no paragraph ending on one short word
+/// where `pretty` says (unrunted).
+fn layout_words(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, pretty~ : Bool = false, line~ : Double, trim~ : Bool = false, spacing~ : Double, style~ : Int, max_lines~ : Int = 0, rtl~ : Bool = false) -> TextLayout {
   let tl = layout_text(text, size, weight, w, wrap, line=line, trim=trim, spacing=spacing, style=style, rtl=rtl)
   // (neither cut nor balanced unless wrapped: layout_words_cut's, without its call)
-  if !wrap || (max_lines <= 0 && !balance) {
+  if !wrap || (max_lines <= 0 && !balance && !pretty) {
     return tl
   }
-  layout_words_cut(tl, text, size, weight, w, wrap, balance, line, trim, spacing, style, max_lines, rtl)
+  layout_words_cut(tl, text, size, weight, w, wrap, balance, pretty, line, trim, spacing, style, max_lines, rtl)
 }
 
 ///|
-/// layout_words' once layout_text has laid its words out (`tl`): cut after their `max_lines`th line, or balanced.
-fn layout_words_cut(tl : TextLayout, text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance : Bool, line : Double, trim : Bool, spacing : Double, style : Int, max_lines : Int, rtl : Bool) -> TextLayout {
+/// layout_words' once layout_text has laid its words out (`tl`): cut after their `max_lines`th line, balanced, or
+/// with no paragraph ending on one short word.
+fn layout_words_cut(tl : TextLayout, text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance : Bool, pretty : Bool, line : Double, trim : Bool, spacing : Double, style : Int, max_lines : Int, rtl : Bool) -> TextLayout {
   // (cut after their last line where they say how many they are drawn on, unbalanced: Node::text_layout's)
   if max_lines > 0 && wrap && words_past(tl, max_lines, w) {
     lines_cut(text, tl, w, max_lines, fn(s, w, wrap) {
@@ -111,6 +114,8 @@ fn layout_words_cut(tl : TextLayout, text : String, size : Double, weight : Int,
     balanced(tl, fn(bw : Double) {
       layout_text(text, size, weight, bw, wrap, line=line, trim=trim, spacing=spacing, style=style, rtl=rtl)
     })
+  } else if pretty && wrap {
+    unrunted(tl, size, w)
   } else {
     tl
   }
@@ -506,6 +511,8 @@ fn rich_same(a : Option[Rich], b : Option[Rich]) -> Bool {
     a.max_lines == b.max_lines &&
     a.faces == b.faces &&
     a.shaped_in == b.shaped_in &&
+    a.balance == b.balance &&
+    a.pretty == b.pretty &&
     (physical_equal(a.runs, b.runs) || a.runs == b.runs)
     (None, None) => true
     _ => false

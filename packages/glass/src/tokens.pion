@@ -157,7 +157,7 @@ pub fn words_at(size : Double, weight? : Int, wrap? : Bool, lines? : Int) -> vie
     wrap: wrap,
     tracking: if size >= 18.0 { .Points(-0.25) } else { .Points(0.0) },
     balance: false,
-    max_lines: lines, diagonal_fractions: false, tabular: Option::None
+    max_lines: lines, pretty: false, diagonal_fractions: false, tabular: Option::None
   }
 }
 

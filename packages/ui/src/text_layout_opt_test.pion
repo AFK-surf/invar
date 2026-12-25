@@ -27,6 +27,8 @@ fn opt_kept_rich(runs : Array[text::Run]) -> Rich {
     cjk_override: Option::None,
     code_cjk_override: Option::None,
     rtl: false,
+    balance: false,
+    pretty: false,
   }
 }
 
@@ -177,7 +179,7 @@ test "counting lines during balance matches laying out every probe" {
       let mut best = greedy
       let lines = greedy.line_count()
       if lines >= 2 {
-        let mut lo = greedy.w / lines.to_double()
+        let mut lo = dmax(greedy.w / lines.to_double(), greedy.whole_least())
         let mut hi = greedy.w
         for _ in 0..<balance_steps {
           let mid = (lo + hi) / 2.0
