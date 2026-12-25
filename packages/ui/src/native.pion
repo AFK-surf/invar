@@ -74,7 +74,9 @@ pub struct NativeView {
   priv mut icon : String
   priv mut error : String
   priv mut error_kind : hostapi::BrowserErrorKind
+  priv mut error_url : String
   priv mut refused : String
+  priv mut refused_url : String
   priv mut scale : Double
   priv mut told_zoom : Double
   priv mut told_page_scale : Double
@@ -359,7 +361,9 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     icon: "",
     error: "",
     error_kind: hostapi::BrowserErrorKind::None,
+    error_url: "",
     refused: refused,
+    refused_url: "",
     scale: 1.0,
     told_zoom: 1.0,
     told_page_scale: 1.0,
@@ -921,7 +925,7 @@ fn site_start_ok(start : String) -> Bool {
 /// browser of the default partition keeps its with the app's sites' (one store for an app), and one of any other
 /// partition loads no page at all (fail-closed: `page_error` says why); where they have profiles but cannot clear one
 /// whole, none loads a page, the default partition's neither. Where it is, its title, whether it loads and can go back
-/// or forward: `page_at`; why its last page did not load (offline, a certificate, refused): `page_error`. Driven as a site is: `go_back`,
+/// or forward: `page_at`; why its last page did not load (offline, a certificate, refused): `page_error`, of which address: `page_error_url`. Driven as a site is: `go_back`,
 /// `go_forward`, `reload`, `load` (`load` of an address not allowed changes nothing but `page_error`). Kept whole as it
 /// moves between the windows of a run (the same web view: its page, history and scroll as they were). A host with no
 /// such view (the browser's, whose frames most sites refuse; Windows without WebView2; Linux without WebKitGTK 6.0)
@@ -1018,11 +1022,11 @@ fn site_start_ok(start : String) -> Bool {
 /// registration failures degrade cleanly (no-op mute / no audio callback) without failing view creation.
 /// `page_at()`'s URL is that of the document on screen, from its commit (its other resources may load still) and through
 /// its own same-document changes (`pushState`, a hash), never that of a navigation under way or an optimistic `load()`
-/// write; one that fails, is stopped or refused changes nothing. (On iOS an address the old document gives itself while
+/// write; one that fails, is stopped or refused changes nothing. (On iOS and Linux an address the old document gives itself while
 /// another navigation is under way shows once that navigation is over.) It starts as `""` until the first commit
 /// (callers using `page_at()` as an address bar should keep the requested URL separately if they want to display it
-/// pre-commit). Initial implicit `about:blank` before the first real commit is ignored on Windows; Linux and Android
-/// navigation reporting is unchanged.
+/// pre-commit; `page_error_url()` says which address failed). The initial implicit `about:blank` before the first real
+/// commit is ignored on Windows and Android, and is no page of the other hosts'. The same on every host with browsers.
 /// With either given, `script` runs in its main frame as in a page's (`script`, its order, waiting for the page
 /// there): where neither is, `script` still runs nothing. Nothing else of the app's is added: no audio hook, no other
 /// handler.
@@ -1056,6 +1060,9 @@ pub fn NativeView::browser(url : String, leave? : (String) -> Unit, leave_gestur
   }
   let opts = BrowserOpts::{ persistent: persistent && partition != "", open_tab: open_tab is Some(_), hover: hover_url is Some(_), download: download is Some(_), download_ask: download_ask is Some(_), dialog_ask: dialog_ask is Some(_), media_ask: media_ask is Some(_), background_playback: background_playback, muted: muted, background: background, user_agent_app: user_agent_app, bridge: said is Some(_), preload: preload }
   let v = NativeView::make(5, url + browser_settings(partition, leave_zones, opts=opts), Option::None, leave=both, said=said, refused=refused, path="", open_tab=open_tab, hover=hover_url, download=download, download_ask=download_ask, download_event=download_event, media_ask=media_ask, dialog_ask=dialog_ask, dialog_gone=dialog_gone, media_gone=media_gone, on_focus=on_focus, on_fullscreen=on_fullscreen, on_audio_playing=on_audio_playing, background=background, bridged=bridged)
+  if refused != "" {
+    v.refused_url = url
+  }
   for z in leave_zones {
     v.zones.push(z)
   }
@@ -2207,6 +2214,7 @@ pub fn NativeView::user_activated(self : NativeView, window_ms~ : Double = 5000.
 fn NativeView::navigates(self : NativeView) -> Unit {
   if self.kind == 5 && self.refused != "" {
     self.refused = ""
+    self.refused_url = ""
     self.page_told.set(self.page_told.untracked() + 1)
   }
 }
@@ -2217,6 +2225,7 @@ fn NativeView::navigates(self : NativeView) -> Unit {
 pub fn NativeView::load(self : NativeView, path : String) -> Unit {
   if self.kind == 5 && self.id != 0 && !self.closed && !browser_url_allowed(path) {
     self.refused = browser_refused(path)
+    self.refused_url = path
     self.page_told.set(self.page_told.untracked() + 1)
     return
   }
@@ -2333,6 +2342,22 @@ pub fn NativeView::page_error(self : NativeView) -> String {
     self.refused
   } else {
     self.error
+  }
+}
+
+///|
+/// The address `page_error()` is about ("" where there is no error), updated atomically with it on `page_told`: the one
+/// that did not load, a redirect's own where one was followed, or was not let go to (`browser_url_allowed`; as it was
+/// given); for a page whose process ended or stopped answering, the page's own (the one asked for where none had
+/// committed yet). `page_at()` stays at the page on screen meanwhile, so an app that shows "could not open ..." or tries
+/// again (`load(page_error_url())`) takes the address from here. As untrusted as `page_at()`'s, and it may carry a
+/// query's tokens: not one to log.
+pub fn NativeView::page_error_url(self : NativeView) -> String {
+  self.page_told.get()
+  if self.refused != "" {
+    self.refused_url
+  } else {
+    self.error_url
   }
 }
 
@@ -3820,7 +3845,7 @@ fn NativeView::take_site(self : NativeView) -> Unit {
     match (match codec::parse_json(st) { Ok(v) => Some(v), Err(_) => None }) {
       Some(.Object(m)) => {
         let flag = fn(k : String) { m.get(k) is Option::Some(.True) }
-        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.progress)
+        let was = (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.error_url, v.progress)
         match m.get("path") {
           Option::Some(String(p)) if v.kind == 5 || p != "" => v.path = p
           _ => ()
@@ -3843,8 +3868,8 @@ fn NativeView::take_site(self : NativeView) -> Unit {
           v.icon = if ic == "" || (utf16::len(ic) <= 2048 && browser_url_allowed(ic)) { ic } else { "" }
           _ => ()
         }
-        // (a browser's error message and classified error kind updated together so page_error() and
-        // page_error_kind() never expose an intermediate mismatch; refused client-side errors stay apart)
+        // (a browser's error message, its kind and its address updated together so page_error(),
+        // page_error_kind() and page_error_url() never expose an intermediate mismatch; refused client-side errors stay apart)
         if v.kind == 5 {
           match (m.get("error"), m.get("error_kind")) {
             (Option::Some(String(e)), Option::Some(String(ek))) => {
@@ -3857,12 +3882,17 @@ fn NativeView::take_site(self : NativeView) -> Unit {
             }
             _ => ()
           }
+          v.error_url = match m.get("error_url") {
+            Option::Some(String(u)) if v.error != "" => u
+            _ => ""
+          }
         }
         if v.kind == 5 && v.refused != "" && was.0 != v.path {
           v.refused = ""
+          v.refused_url = ""
           v.page_told.set(v.page_told.untracked() + 1)
         }
-        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.progress) {
+        if was != (v.path, v.can_back, v.can_forward, v.loading, v.title, v.icon, v.framed, v.error, v.error_kind, v.error_url, v.progress) {
           g().read_changed("view \{v.id}'s page (where it is, its title, whether it loads)")
           v.page_told.set(v.page_told.untracked() + 1)
         }

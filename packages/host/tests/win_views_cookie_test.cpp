@@ -4950,10 +4950,16 @@ static void test_browser_focus_fullscreen_error_committed_url(void) {
     CHECK(!v->browser_focused && v->said.size() == 2 && said_has(v, L"\"focus\":false"));
     v->said.clear();
     // Atomic error + error_kind transitions including RendererUnresponsive recovery.
+    // (the address with them: the page's own, the first asked for where none committed yet; one given, that)
     set_browser_error(v, L"hung", 2);
-    CHECK(v->error == L"hung" && v->error_kind == 2);
+    CHECK(v->error == L"hung" && v->error_kind == 2 && v->error_url == L"https://example.invalid/start");
     browser_clear_unresponsive(v);
-    CHECK(v->error.empty() && v->error_kind == 0);
+    CHECK(v->error.empty() && v->error_kind == 0 && v->error_url.empty());
+    v->committed_url = L"https://example.invalid/here";
+    set_browser_error(v, L"hung", 2);
+    CHECK(v->error_url == L"https://example.invalid/here");
+    set_browser_error(v, L"offline", 1, L"https://example.invalid/there");
+    CHECK(v->error_url == L"https://example.invalid/there");
     set_browser_error(v, L"browser gone", 4);
     fail(v, "fallback", E_FAIL);
     CHECK(v->error == L"browser gone" && v->error_kind == 4);
@@ -5007,6 +5013,8 @@ static void test_browser_focus_fullscreen_error_committed_url(void) {
           if (strstr(buf, "GET /slow ")) {
             resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
                    "<!doctype html><title>slow</title><body><img src='/held'>slow</body>";
+          } else if (strstr(buf, "GET /redir-down ")) {
+            resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/down\r\nConnection: close\r\n\r\n";
           } else if (strstr(buf, "GET /redir ")) {
             resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:" + std::to_string(port) +
                    "/two\r\nConnection: close\r\n\r\n";
@@ -5068,7 +5076,11 @@ static void test_browser_focus_fullscreen_error_committed_url(void) {
                    url_two.c_str(), lv->error_kind);
           }
           CHECK(lv->committed_url == uri_wide(url_two) && lv->error_kind == 1);
-
+          // (the address that failed told with it, in the state the app reads)
+          CHECK(lv->error_url == L"http://127.0.0.1:1/fail" && lv->nav_urls.empty());
+          moonbit_string_t told = mb_host_view_site_state(lvid);
+          CHECK(std::wstring((const wchar_t *)told, Moonbit_array_length(told))
+                    .find(L"\"error_kind\":\"load_failed\",\"error_url\":\"http://127.0.0.1:1/fail\"") != std::wstring::npos);
           // The address told is the document's on screen, whatever its load is at. `until`: it is `path` within 10 s,
           // and the load still going on (`busy`) or not looked at.
           std::string base = "http://127.0.0.1:" + std::to_string(port);
@@ -5116,8 +5128,14 @@ static void test_browser_focus_fullscreen_error_committed_url(void) {
           // The history walked: the address of the page come back to.
           mb_host_view_site_load(lvid, U16Arg(url_one).ptr());
           CHECK(until("/one", false));
+          CHECK(lv->error_url.empty());
           mb_host_view_control(lvid, 5, 0);
           CHECK(until("/slow", false));
+          // Redirected to one that fails: that one, not the one asked for.
+          mb_host_view_site_load(lvid, U16Arg(base + "/redir-down").ptr());
+          for (ULONGLONG t = GetTickCount64(); GetTickCount64() - t < 5000 && lv->error_kind == 0; Sleep(10))
+            drain_calls_and_messages();
+          CHECK(lv->error_kind == 1 && lv->error_url == L"http://127.0.0.1:1/down" && until("/slow", false));
         }
         mb_host_view_close(lvid);
       }

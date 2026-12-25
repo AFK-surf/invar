@@ -96,10 +96,14 @@ static void vlog(NSString *fmt, ...) {
 @property(nonatomic) int32_t nextReq;
 @property(nonatomic) double scale;
 // a browser's (kind 5): why its last page did not load ("" none), its classified error kind (0 none, 1 load_failed,
-// 2 renderer_unresponsive, 3 renderer_exited, 4 browser_exited), the address of the document on screen (settleAddress,
+// 2 renderer_unresponsive, 3 renderer_exited, 4 browser_exited), the address that error is about ("" none), the
+// address of the document on screen (settleAddress,
 // its only writer; "" before the first commit), favicon URL ("" none), and whether its web view is watched (KVO)
 @property(nonatomic, copy) NSString *pageError;
 @property(nonatomic) NSInteger pageErrorKind;
+@property(nonatomic, copy) NSString *pageErrorURL;
+// (where its last navigation to start was going, as it started: an error's address where WebKit does not say it)
+@property(nonatomic, copy) NSString *goingURL;
 @property(nonatomic, copy) NSString *committedURL;
 // where WebKit does not say the document's address itself (settleAddress): whether `web.URL` is the committed document's
 // while it still loads (from its commit till another navigation starts), and whether a load the app asked for has not

@@ -513,8 +513,14 @@ typedef struct View {
   int html_len;
   int needs_tap;  // a page's: nothing in it sounds before a person's tap (NativeView::page's `media_needs_tap`)
   char *start;  // a site's first path; a browser's first address
-  char *error;  // a browser's (kind 5): why its last page did not load (NULL none), and its kind as told
-  const char *error_kind;
+  char *error;  // a browser's (kind 5): why its last page did not load (NULL none), its kind as told, and the address
+  const char *error_kind;  // it is about
+  char *error_url;
+  // a browser's (kind 5): the address of the document on screen (settle_address, its only writer; NULL before the first
+  // commit), whether WebKit's address is that document's while it still loads (from its commit till another navigation
+  // starts), and whether a load the app asked for has not started yet (WebKit's address is that load's meanwhile)
+  char *committed;
+  int owns_address, load_asked;
   char *icon;   // a browser's (kind 5): validated http(s) favicon URL (NULL none)
   unsigned int icon_gen;
   // a browser's partition (its network session's: browser_session_of) and the zones it leaves by (leave_zones)
@@ -1013,14 +1019,41 @@ static int browser_addr_ok(const char *u) {
   return u && browser_rule_of(u, 0) == 'g' && g_ascii_strncasecmp(u, "about:", 6);
 }
 
-static void set_error_of(View *v, const char *why, const char *kind) {
+// Why a browser's page is not there (NULL: it is), its kind and the address that is about: `url`, or where none is given
+// the page it had, else the first it was to have.
+static void set_error_of(View *v, const char *why, const char *kind, const char *url) {
   g_free(v->error);
+  g_free(v->error_url);
   v->error = why && *why ? g_strdup(why) : NULL;
   v->error_kind = v->error ? kind : NULL;
+  v->error_url = v->error ? g_strdup(url && *url ? url : v->committed ? v->committed : v->start) : NULL;
   mb_host_request_frame();
 }
 
-static void set_error(View *v, const char *why) { set_error_of(v, why, "load_failed"); }
+static void set_error(View *v, const char *why, const char *url) { set_error_of(v, why, "load_failed", url); }
+
+// The address of the document a browser shows: the one place it is taken (`page_at`), whenever the app reads the state,
+// a document commits, the app asks for a load or its page's process ends. WebKit's own address alone is no such thing: it
+// is the address asked for from the moment a load is asked for or starts, and the document's again once that load has
+// failed, was stopped or was refused. So it is taken where nothing loads (however the last load ended), and while the
+// document itself still loads (from its commit till another navigation is asked for or starts). An address the old
+// document gives itself while another load is under way is then seen once that load has ended.
+// (none said, a process gone: the last one kept)
+static void settle_address(View *v) {
+  if (v->kind != 5 || !v->web) return;
+  if (wk.webkit_web_view_is_loading(v->web) && (!v->owns_address || v->load_asked)) return;
+  const char *u = wk.webkit_web_view_get_uri(v->web);
+  if (!u || !*u || !g_strcmp0(u, v->committed)) return;
+  g_free(v->committed);
+  v->committed = g_strdup(u);
+}
+
+// The app is about to have the web view load, reload or walk its history: WebKit's address is that load's from here on.
+static void asks_load(View *v) {
+  if (v->kind != 5) return;
+  settle_address(v);
+  v->load_asked = 1;
+}
 
 // whether a site's page may be at `u`: its own scheme's, or about:
 static int site_own(const char *u) {
@@ -1185,7 +1218,7 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
       if (rule == 'g' && (!method || g_ascii_strcasecmp(method, "GET"))) {
         // (a form sent to a new window, or one whose method this WebKitGTK does not say: its data not handed over
         // here, so not sent again as a GET; said)
-        set_error(v, "a form sent to a new window was not followed (its data would have been lost)");
+        set_error(v, "a form sent to a new window was not followed (its data would have been lost)", u);
         vlog("view %d: browser new window %s not followed", v->vid, method ? method : "unknown");
       } else if (rule == 'g' && g_ascii_strncasecmp(u, "about:", 6) && v->opts.open_tab) {
         // (the app asked to be told of new windows: an http(s) address told as a tab to open, nothing loaded here)
@@ -1195,7 +1228,8 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
         say(v, e);
         vlog("view %d: browser new window told as a tab%s", v->vid, gesture ? " (gesture)" : "");
       } else if (rule == 'g' && g_ascii_strncasecmp(u, "about:", 6)) {
-        set_error(v, NULL);
+        set_error(v, NULL, NULL);
+        asks_load(v);
         wk.webkit_web_view_load_uri(v->web, u);
       } else if (rule == 'l') {
         leave_by(v, u, gesture);
@@ -1445,6 +1479,7 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
   if (!v) return;
   mb_host_request_frame();
   if (event == WK_LOAD_STARTED) {
+    v->owns_address = v->load_asked = 0;
     // (a site's page going elsewhere, not set off by the person: stopped, said; the page it was stays. An unbridged
     // site's: anywhere but its own pages, about:blank, about:srcdoc and blob: stopped quietly, as on_policy)
     const char *u = wk.webkit_web_view_get_uri(v->web);
@@ -1489,6 +1524,8 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
   // so downloads, 204 responses, or stopped loads never erase the current page's icon.
   if (event == WK_LOAD_COMMITTED) {
     if (v->kind == 5) {
+      v->owns_address = 1;
+      settle_address(v);
       v->icon_gen++;
       set_icon(v, NULL);
     }
@@ -1502,7 +1539,7 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
   if (v->load_broke) return;
   // (a browser's page that loaded: whatever failed before is past)
   if (v->kind == 5) {
-    set_error(v, NULL);
+    set_error(v, NULL, NULL);
     fetch_page_icon(v);
   }
   v->there = 1;
@@ -1536,7 +1573,7 @@ static gboolean on_load_failed(GtkWidget *web, int event, const char *uri, GErro
     v->loading = 0;
     v->icon_gen++;
     set_icon(v, NULL);
-    set_error(v, e->message && *e->message ? e->message : "the page could not be loaded");
+    set_error(v, e->message && *e->message ? e->message : "the page could not be loaded", uri);
     tell(v, 1);
     return TRUE;
   }
@@ -1557,7 +1594,8 @@ static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
   if (v->kind == 5) {
     v->icon_gen++;
     set_icon(v, NULL);
-    set_error_of(v, "the page's process ended", "renderer_exited");
+    settle_address(v);
+    set_error_of(v, "the page's process ended", "renderer_exited", NULL);
     dismiss_dialogs(v, 1);
   }
 }
@@ -3305,6 +3343,8 @@ void mb_host_view_close(int32_t vid) {
   g_free(v->html);
   g_free(v->start);
   g_free(v->error);
+  g_free(v->error_url);
+  g_free(v->committed);
   g_free(v->icon);
   g_free(v->find);
   g_free(v->hovered);
@@ -3362,11 +3402,14 @@ void mb_host_view_control(int32_t vid, int32_t op, double value) {
   }
   if (!v || (v->kind != 3 && v->kind != 5) || !v->web) return;
   // (a browser asked to go somewhere: what failed before is past)
-  if (v->kind == 5 && op >= 5 && op <= 7) set_error(v, NULL);
+  if (v->kind == 5 && op >= 5 && op <= 7) set_error(v, NULL, NULL);
   switch (op) {
-    case 5: if (wk.webkit_web_view_can_go_back(v->web)) wk.webkit_web_view_go_back(v->web); break;
-    case 6: if (wk.webkit_web_view_can_go_forward(v->web)) wk.webkit_web_view_go_forward(v->web); break;
-    case 7: value != 0 ? wk.webkit_web_view_reload_bypass_cache(v->web) : wk.webkit_web_view_reload(v->web); break;
+    case 5: if (wk.webkit_web_view_can_go_back(v->web)) asks_load(v), wk.webkit_web_view_go_back(v->web); break;
+    case 6: if (wk.webkit_web_view_can_go_forward(v->web)) asks_load(v), wk.webkit_web_view_go_forward(v->web); break;
+    case 7:
+      asks_load(v);
+      value != 0 ? wk.webkit_web_view_reload_bypass_cache(v->web) : wk.webkit_web_view_reload(v->web);
+      break;
     case 12: wk.webkit_web_view_stop_loading(v->web); break;  // (its load stopped: what came of it stays)
     // laid out at its rect over the scale, drawn at the scale
     case 8:
@@ -3685,11 +3728,11 @@ void mb_host_view_site_end(int32_t vid, int32_t req, moonbit_string_t error) {
 moonbit_string_t mb_host_view_site_state(int32_t vid) {
   View *v = find(vid);
   if (v && v->kind == 5) {
-    const char *uri = v->web ? wk.webkit_web_view_get_uri(v->web) : NULL;
+    settle_address(v);
     const char *title = v->web ? wk.webkit_web_view_get_title(v->web) : NULL;
     int back = v->web && wk.webkit_web_view_can_go_back(v->web), fwd = v->web && wk.webkit_web_view_can_go_forward(v->web);
     GString *e = g_string_new("{\"path\":");
-    jquote(e, uri && *uri ? uri : v->start);
+    jquote(e, v->committed ? v->committed : "");
     g_string_append_printf(e, ",\"back\":%s,\"forward\":%s,\"loading\":%s,\"title\":", back ? "true" : "false",
                            fwd ? "true" : "false", v->loading ? "true" : "false");
     jquote(e, title ? title : "");
@@ -3697,7 +3740,8 @@ moonbit_string_t mb_host_view_site_state(int32_t vid) {
     jquote(e, v->icon ? v->icon : "");
     g_string_append(e, ",\"error\":");
     jquote(e, v->error ? v->error : "");
-    g_string_append_printf(e, ",\"error_kind\":\"%s\"", v->error_kind ? v->error_kind : "none");
+    g_string_append_printf(e, ",\"error_kind\":\"%s\",\"error_url\":", v->error_kind ? v->error_kind : "none");
+    jquote(e, v->error_url ? v->error_url : "");
     // (in 0..1, none that is no number; written as JSON has it whatever the locale: GTK sets LC_NUMERIC, and a
     // decimal comma would make the whole state no JSON)
     double p = v->web && wk_progress ? wk_progress(v->web) : (v->loading ? 0.0 : 1.0);
@@ -3751,7 +3795,7 @@ void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
   if (v && v->kind == 5 && v->web) {
     // (an http(s) address only, as the app checked: refused here too)
     char *u = utf8(path);
-    if (browser_addr_ok(u)) set_error(v, NULL), wk.webkit_web_view_load_uri(v->web, u);
+    if (browser_addr_ok(u)) set_error(v, NULL, NULL), asks_load(v), wk.webkit_web_view_load_uri(v->web, u);
     else vlog("view %d: browser refused a load", vid);
     g_free(u);
     return;

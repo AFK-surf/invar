@@ -465,7 +465,9 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
     NSString *method = a.request.HTTPMethod.uppercaseString ?: @"GET";
     BOOL bodyless = !a.request.HTTPBody && !a.request.HTTPBodyStream;
     if ([rule isEqualToString:@"go"] && ![method isEqualToString:@"GET"] && bodyless) {
-      [self setBrowserError:@"a form sent to a new window was not followed (its data would have been lost)" kind:1];
+      [self setBrowserError:@"a form sent to a new window was not followed (its data would have been lost)"
+                       kind:1
+                        url:a.request.URL.absoluteString];
       vlog(@"view %d: browser new window %@ not followed", self.vid, method);
       mb_host_request_frame();
     } else if ([rule isEqualToString:@"go"] && self.openTab && [method isEqualToString:@"GET"]) {
@@ -544,10 +546,18 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
   if (notify && !self.closed) [self say:@{@"media_gone" : @(0)}];
 }
 
-- (void)setBrowserError:(NSString *)msg kind:(NSInteger)kind {
+// Why its page is not there ("": it is), its kind and the address that is about: `url`, or where none is given the page
+// it had, else the one it was going to.
+- (void)setBrowserError:(NSString *)msg kind:(NSInteger)kind url:(NSString *)url {
   NSString *m = msg ?: @"";
   self.pageError = m;
   self.pageErrorKind = m.length ? kind : 0;
+  if (!m.length) self.pageErrorURL = @"";
+  else self.pageErrorURL = url.length ? url : self.committedURL.length ? self.committedURL : self.goingURL ?: @"";
+}
+
+- (void)setBrowserError:(NSString *)msg kind:(NSInteger)kind {
+  [self setBrowserError:msg kind:kind url:nil];
 }
 
 // The address of the document a browser shows: the one place it is taken (`page_at`), whenever the app reads the state,
@@ -688,6 +698,7 @@ static BOOL is_page(MBNative *v) { return v.kind == 2 || v.kind == 3 || v.kind =
   if (self.kind == 5) {
     self.documentOwnsURL = NO;
     self.loadAsked = NO;
+    self.goingURL = wv.URL.absoluteString ?: @"";
     [self setBrowserError:@"" kind:0];
   }
   mb_host_request_frame();
@@ -865,7 +876,11 @@ static NSString *new_audio_token(void) {
       return;
     self.pageIcon = @"";
     self.iconGen++;
-    [self setBrowserError:(e.localizedDescription ?: @"the page could not be loaded") kind:1];
+    // (the address that failed as WebKit says it: a redirect's own, where one was followed)
+    NSURL *at = e.userInfo[NSURLErrorFailingURLErrorKey];
+    [self setBrowserError:(e.localizedDescription ?: @"the page could not be loaded")
+                     kind:1
+                      url:[at isKindOfClass:NSURL.class] ? at.absoluteString : self.goingURL];
     // (its domain and code on the log: the system's words, the app's to show, may carry the address)
     vlog(@"view %d: browser page failed: %@ %ld", self.vid, e.domain, (long)e.code);
     [self tell:1];
@@ -1331,6 +1346,8 @@ static void wire_browser(MBNative *v, WKWebView *wv, MBBrowserOpts opts, BOOL br
   v.scale = 1;
   v.pageError = @"";
   v.pageErrorKind = 0;
+  v.pageErrorURL = @"";
+  v.goingURL = @"";
   v.committedURL = @"";
   v.loadAsked = YES;
   v.pageIcon = @"";

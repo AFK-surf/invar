@@ -1947,19 +1947,20 @@ public final class NativeViews {
                 // (one that loads no page at all: the address asked for shown, its refusal said again, never a page
                 // waiting for a load that cannot come)
                 if (b.refused != null) {
-                    b.url = path;
-                    b.failed(b.refused);
+                    b.asked = path;
+                    b.failed(b.refused.at(path));
                     return;
                 }
-                b.error = PageError.NONE;
+                b.doc.error = PageError.NONE;
                 // (its WebView not made yet (made once the window has had the focus), or its profile not yet cleared
                 // (Profiles.prepare): the latest address kept for it)
                 if (b.web == null || !b.loadable) {
                     b.loadStopped = false;
                     b.pending = path;
-                    b.url = path;
+                    b.asked = path;
                     return;
                 }
+                b.asked = path;
                 b.web.loadUrl(path);
             });
             return;
@@ -3737,8 +3738,11 @@ public final class NativeViews {
          * the app asks of it after (an address, a reload).
          */
         PageError refused;
-        volatile String url, title = "", icon = "";
-        volatile PageError error = PageError.NONE;
+        /** The document on screen and the failure standing (`page_at`, `page_error`). */
+        final PageLoad doc = new PageLoad();
+        volatile String title = "", icon = "";
+        /** (main thread) The address the app last asked for. */
+        String asked;
         volatile boolean back, forward, loading = true;
         float scale = 1;
 
@@ -3790,7 +3794,7 @@ public final class NativeViews {
         Browser(int id, String url, BrowserSettings settings) {
             super(id, 5);
             this.start = url;
-            this.url = url;
+            this.asked = url;
             this.settings = settings;
             this.mediaAsk = settings.mediaAsk;
             this.partition = settings.partition;
@@ -3934,21 +3938,24 @@ public final class NativeViews {
         }
 
         String state() {
-            PageError e = error;
+            PageError e = doc.error;
             try {
-                return new org.json.JSONObject().put("path", url).put("back", back).put("forward", forward)
+                return new org.json.JSONObject().put("path", doc.url).put("back", back).put("forward", forward)
                         .put("loading", loading).put("title", title).put("icon", icon).put("error", e.why)
-                        .put("error_kind", e.kind).put("progress", progress)
+                        .put("error_kind", e.kind).put("error_url", e.url).put("progress", progress)
                         .toString();
             } catch (org.json.JSONException bad) {
                 return null;
             }
         }
 
-        /** Where the page is now, its history, whether it loads: on the main thread. */
+        /** The address its page is at, or was to be at first. */
+        String at() {
+            return doc.url.isEmpty() ? asked : doc.url;
+        }
+
+        /** Its history, whether it loads, its title now: on the main thread. */
         void moved(WebView w, Boolean busy) {
-            String u = w.getUrl();
-            if (u != null) url = u;
             back = w.canGoBack();
             forward = w.canGoForward();
             if (busy != null) loading = busy;
@@ -3957,13 +3964,9 @@ public final class NativeViews {
             Host.requestFrame();
         }
 
-        void failed(String why) {
-            failed(PageError.loadFailed(why));
-        }
-
         void failed(PageError e) {
             icon = "";
-            error = e;
+            doc.error = e;
             loading = false;
             Host.log("view " + id + ": browser page failed: " + e.why);
             if (state == 0) {
@@ -4027,7 +4030,7 @@ public final class NativeViews {
 
         /** It loads no page at all (`why`): said as its error, and again whatever the app asks of it after. */
         void refuse(String why) {
-            refuse(PageError.loadFailed(why));
+            refuse(PageError.loadFailed(why, asked));
         }
 
         void refuse(PageError e) {
@@ -4195,6 +4198,7 @@ public final class NativeViews {
 
                 @Override
                 public void doUpdateVisitedHistory(WebView view, String u, boolean isReload) {
+                    doc.committed(u);
                     moved(view, null);
                 }
 
@@ -4212,12 +4216,13 @@ public final class NativeViews {
                     denyPendingMedia(true);
                     icon = "";
                     pageStarted();
-                    error = PageError.NONE;
+                    doc.started(u);
                     moved(view, true);
                 }
 
                 @Override
                 public void onPageFinished(WebView view, String u) {
+                    doc.finished(u);
                     if (profile != null) Profiles.flush(profile);
                     pageLoaded();
                     if (state == 0) {
@@ -4233,7 +4238,9 @@ public final class NativeViews {
                 @Override
                 public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError e) {
                     if (request.isForMainFrame()) {
-                        failed(String.valueOf(e.getDescription()));
+                        PageError f = doc.failed(String.valueOf(e.getDescription()), request.getUrl().toString());
+                        if (f == null) return;
+                        failed(f);
                         moved(view, false);
                     }
                 }
@@ -4241,7 +4248,7 @@ public final class NativeViews {
                 @Override
                 public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler h, android.net.http.SslError e) {
                     h.cancel();
-                    failed("the site's certificate was refused");
+                    failed(PageError.loadFailed("the site's certificate was refused", e.getUrl()));
                 }
 
                 @Override
@@ -4251,8 +4258,8 @@ public final class NativeViews {
                     denyPendingMedia(true);
                     // (its own WebView's, for good: a reload or an address asked of it after says this again,
                     // never a load that cannot come)
-                    if (web == view) refuse(PageError.rendererExited());
-                    else failed(PageError.rendererExited());
+                    if (web == view) refuse(PageError.rendererExited(at()));
+                    else failed(PageError.rendererExited(at()));
                     if (web == view) {
                         clip.removeView(view);
                         web = null;
@@ -4320,14 +4327,14 @@ public final class NativeViews {
             }
             // (one that loads no page at all: a reload says its refusal again, nothing else done)
             if (refused != null) {
-                if (op == 7) failed(refused);
+                if (op == 7) failed(refused.at(asked));
                 return;
             }
             // (a reload before its first load could begin (its WebView not made, or its profile being cleared): its
             // stop let go of, its first load begun as soon as it can be)
             if (op == 7 && (web == null || !loadable)) {
                 loadStopped = false;
-                error = PageError.NONE;
+                doc.error = PageError.NONE;
                 loading = true;
                 Host.requestFrame();
                 return;
@@ -4345,10 +4352,10 @@ public final class NativeViews {
                 case 5: if (web.canGoBack()) web.goBack(); break;
                 case 6: if (web.canGoForward()) web.goForward(); break;
                 case 7:
-                    error = PageError.NONE;
+                    doc.error = PageError.NONE;
                     // (no page in it yet, its first load stopped before it began: the address last asked for loaded,
                     // as a WebView's reload of no page loads nothing)
-                    if (web.getUrl() == null && addressOk(url)) web.loadUrl(url);
+                    if (web.getUrl() == null && addressOk(asked)) web.loadUrl(asked);
                     else web.reload();
                     break;
                 case 12:

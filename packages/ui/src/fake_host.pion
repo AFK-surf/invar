@@ -2710,6 +2710,7 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
       loading: false,
       error: "",
       error_kind: "none",
+      error_url: "",
       focused: false,
       fullscreen: false,
       audio_playing: false,
@@ -2758,7 +2759,7 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
 
 ///|
 /// A fake browser's view (kind 5): the addresses of its history and where it is in it, its title, whether it loads, why
-/// its last page did not load, how many times it was loaded again.
+/// its last page did not load and which address that was, how many times it was loaded again.
 struct FakeBrowser {
   hist : Array[String]
   mut at : Int
@@ -2767,6 +2768,7 @@ struct FakeBrowser {
   mut loading : Bool
   mut error : String
   mut error_kind : String
+  mut error_url : String
   mut focused : Bool
   mut fullscreen : Bool
   mut audio_playing : Bool
@@ -3151,6 +3153,7 @@ fn FakeBrowser::go(self : FakeBrowser, url : String) -> Unit {
   self.icon = ""
   self.error = ""
   self.error_kind = "none"
+  self.error_url = ""
 }
 
 ///|
@@ -3165,6 +3168,7 @@ fn FakeBrowser::state(self : FakeBrowser) -> String {
     ("icon", codec::Json::string(self.icon)),
     ("error", codec::Json::string(self.error)),
     ("error_kind", codec::Json::string(self.error_kind)),
+    ("error_url", codec::Json::string(self.error_url)),
     ("progress", codec::Json::number(self.progress)),
   ])).stringify()
 }
@@ -3292,18 +3296,21 @@ fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -
       b.icon = ""
       b.error = ""
       b.error_kind = "none"
+      b.error_url = ""
     } else if op == 6 && b.at + 1 < b.hist.length() {
       fake_dialog_gone(self, id, 0)
       b.at += 1
       b.icon = ""
       b.error = ""
       b.error_kind = "none"
+      b.error_url = ""
     } else if op == 7 {
       fake_dialog_gone(self, id, 0)
       b.reloads += 1
       b.icon = ""
       b.error = ""
       b.error_kind = "none"
+      b.error_url = ""
     } else if op == 12 {
       b.stops += 1
       b.loading = false
