@@ -76,7 +76,7 @@ jobs:
             printf 'run_host_remote=%s\nrun_update_kill=%s\n' "$host_remote" "$update_kill" >> "$GITHUB_OUTPUT"
             echo "macos-arm64: $1, macos-smoke: $smoke, host-remote: $host_remote, update-kill: $update_kill ($2)"
           }
-          field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
+          field() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' <<< "$res"; }
           # Default to running both checks. Only explicit negative decisions can skip work.
           scopes() {
             local native=${4:-true}
@@ -2762,7 +2762,7 @@ jobs:
               "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" >> "$GITHUB_OUTPUT"
             echo "linux-x86_64=$1, linux-web-android=$2, linux-static-js-java=$3, linux_native=$7, native-incremental=$8, linux-update-kill=$9 (wire=$4 web_js=$5 android_java=$6; ${10})"
           }
-          field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
+          field() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' <<< "$res"; }
 
           # Query PR changed files while the local self-tests run in parallel.
           DECIDED=0
@@ -3980,7 +3980,7 @@ jobs:
             printf 'linux_native=%s\ngles_render=%s\nwebkit_probe=%s\n' "$1" "$2" "$webkit" >> "$GITHUB_OUTPUT"
             echo "linux-host inputs touched: $1, gles_render_test inputs touched: $2, webkit probe inputs touched: $webkit ($3)"
           }
-          field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
+          field() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' <<< "$res"; }
           if [ "$EVENT" != pull_request ]; then
             # push:main: the probe runs when the push changed one of its inputs; a before it cannot read (a new branch's
             # all-zero one, a force push's gone one) or any other error runs it. --no-renames: a renamed input's old path is
@@ -5000,7 +5000,7 @@ jobs:
                 ni_reason="pull_request touches native-incremental input or gate output unavailable"
               fi
             elif [ "$EVENT_NAME" = "push" ] && [ -n "${BEFORE//0/}" ]; then
-              ni_field() { printf '%s\n' "$1" | awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
+              ni_field() { awk -v k="$2" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' <<< "$1"; }
               if timeout -k 2s 15s git fetch -q --no-tags --depth=1 origin "$BEFORE" \
                 && names=$(git diff --no-renames --name-only "$BEFORE" "$HEAD_SHA") \
                 && res=$(printf '%s\n' "$names" | python3 scripts/ci-linux-relevant.py --paths) \
