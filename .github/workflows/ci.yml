@@ -1175,6 +1175,8 @@ jobs:
           key: pion-v7-macos-arm64-${{ env.PION_SHA }}
 
       - name: Wait for checkout and start Metal remote check
+        env:
+          GPU_FETCH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           PID="$(cat "${{ runner.temp }}/early-checkout.pid" 2>/dev/null || true)"
@@ -1215,6 +1217,8 @@ jobs:
           set -uo pipefail
           SECONDS=0
           child=""
+          gpu_token="${GPU_FETCH_TOKEN:-}" # for the download alone: check_metal.sh runs without it
+          unset GPU_FETCH_TOKEN
           early_cache="$RUNNER_TEMP/early-gpu-cache"
           cpu_s() {
             local f; f=$(mktemp "$RUNNER_TEMP/times.XXXXXX") || return 0
@@ -1249,23 +1253,11 @@ jobs:
           dl_ok=0
           if printf '%s' "$gpu_rev" | grep -Eq '^[0-9a-f]{40}$'; then
             gpu_dir="$early_cache/$gpu_rev/packages/gpu/native"
-            mkdir -p "$gpu_dir"
-            pids=()
-            for f in pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_metal.m; do
-              (
-                curl -fsSL --retry 2 --max-time 15 \
-                  "https://raw.githubusercontent.com/AFK-surf/pion-native/${gpu_rev}/packages/gpu/native/${f}" \
-                  -o "$gpu_dir/${f}.tmp" && mv -f "$gpu_dir/${f}.tmp" "$gpu_dir/${f}"
-              ) &
-              pids+=($!)
-            done
-            dl_ok=1
-            for p in "${pids[@]}"; do
-              wait "$p" || dl_ok=0
-            done
-            if [ ! -s "$gpu_dir/pion_gpu.c" ] || [ ! -s "$gpu_dir/pion_gpu_metal.m" ]; then
-              dl_ok=0
-            fi
+            GH_TOKEN="$gpu_token" bash packages/host/remote/fetch_gpu_native.sh "$gpu_rev" "$gpu_dir" \
+              pion_gpu.h pion_gpu_host.h pion_gpu_backend.h pion_gpu.c pion_gpu_metal.m &
+            child=$!
+            wait "$child" && dl_ok=1
+            child=""
           fi
           if [ "$dl_ok" -eq 1 ]; then
             IV_GPU_NATIVE_DIR="$gpu_dir" bash packages/host/remote/check_metal.sh &
