@@ -1,0 +1,473 @@
+import "signals"
+import "view"
+
+fn sln_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("field_single_line_newline_test: " + msg)
+  }
+}
+
+fn sln_sel_str(p : (Int, Int)) -> String {
+  "(\{p.0}, \{p.1})"
+}
+
+test "field_single_line_newline: paste trailing newline keeps text visible and scroll at zero" {
+  let fld = Field::new(text="")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.as_col().size(400.0, 44.0).padding((8.0, 8.0, 8.0, 8.0))
+      let _ = field(root, fld, placeholder="URL", font_size=15.0, line=20.0, max_lines=1, label="Address").width(360.0)
+    },
+    w=400.0,
+    h=44.0,
+    scale=2.0,
+  )
+  fld.focus()
+  t.draw()
+
+  fld.st.retell = false
+  on_text(text_paste, "https://example.com/path/\n", 0, 0)
+  sln_check(fld.text() == "https://example.com/path/", "trailing LF must be stripped: got '\{fld.text()}'")
+  sln_check(fld.selection() == (25, 25), "caret must be at end: got \{sln_sel_str(fld.selection())}")
+  sln_check(fld.st.retell, "rewritten paste must set retell=true")
+  t.draw()
+  sln_check(!fld.st.retell, "draw must consume retell via sync_ime")
+  sln_check(fld.st.scroll == 0.0, "single-line scroll must remain 0.0 after paste: got \{fld.st.scroll}")
+  let mut saw_url = false
+  for r in t.text_runs() {
+    if r.text == "https://example.com/path/" {
+      saw_url = true
+    }
+  }
+  sln_check(saw_url, "visible area must draw full sanitized text")
+
+  fld.set("")
+  t.paste("https://example.com/path/\r\n")
+  sln_check(fld.text() == "https://example.com/path/", "trailing CRLF must be stripped: got '\{fld.text()}'")
+  sln_check(fld.selection() == (25, 25), "caret must be at end after CRLF paste: got \{sln_sel_str(fld.selection())}")
+  t.draw()
+  sln_check(fld.st.scroll == 0.0, "single-line scroll must remain 0.0 after CRLF paste: got \{fld.st.scroll}")
+  t.dispose()
+}
+
+test "field_single_line_newline: leading, trailing, and internal line breaks sanitize cleanly" {
+  let fld = Field::new(text="")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, label="Input").width(300.0)
+  })
+  fld.focus()
+  t.draw()
+
+  t.paste("\n\r\nfoo\n")
+  sln_check(fld.text() == "foo", "leading/trailing line breaks must be stripped: got '\{fld.text()}'")
+  sln_check(fld.selection() == (3, 3), "caret after foo: got \{sln_sel_str(fld.selection())}")
+
+  fld.set("")
+  t.paste("a\r\n\r\nb\u{2028}c\u{2029}d")
+  sln_check(fld.text() == "a b c d", "internal consecutive line breaks must collapse to single space: got '\{fld.text()}'")
+  sln_check(fld.selection() == (7, 7), "caret after collapsed text: got \{sln_sel_str(fld.selection())}")
+
+  fld.set("")
+  t.paste("hello\nworld")
+  sln_check(fld.text() == "hello world", "single internal LF collapses to space: got '\{fld.text()}'")
+  t.dispose()
+}
+
+test "field_single_line_newline: pure line-break paste preserves selection and sets retell" {
+  let fld = Field::new(text="hello world")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, label="Input").width(300.0)
+  })
+  fld.focus()
+  t.draw()
+
+  fld.pick(0, 5)
+  fld.st.retell = false
+  on_text(text_paste, "\n", 0, 0)
+  sln_check(fld.text() == "hello world", "pure LF must not delete selection: got '\{fld.text()}'")
+  sln_check(fld.selection() == (0, 5), "selection must remain intact after pure LF: got \{sln_sel_str(fld.selection())}")
+  sln_check(fld.st.retell, "pure LF must set retell=true")
+  t.draw()
+
+  fld.st.retell = false
+  on_text(text_paste, "\r\n", 0, 0)
+  sln_check(fld.text() == "hello world", "pure CRLF must not delete selection: got '\{fld.text()}'")
+  sln_check(fld.selection() == (0, 5), "selection must remain intact after pure CRLF: got \{sln_sel_str(fld.selection())}")
+  sln_check(fld.st.retell, "pure CRLF must set retell=true")
+  t.draw()
+
+  fld.st.retell = false
+  on_text(text_paste, "\u{2028}\n\u{2029}", 0, 0)
+  sln_check(fld.text() == "hello world", "pure Unicode separators must not delete selection: got '\{fld.text()}'")
+  sln_check(fld.selection() == (0, 5), "selection must remain intact after Unicode separators: got \{sln_sel_str(fld.selection())}")
+  sln_check(fld.st.retell, "pure Unicode separators must set retell=true")
+  t.draw()
+  t.dispose()
+}
+
+test "field_single_line_newline: max_length counts sanitized length" {
+  let fld = Field::new(text="")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, max_length=5, label="Cap").width(300.0)
+  })
+  fld.focus()
+  t.draw()
+
+  t.paste("\nhello\r\n")
+  sln_check(fld.text() == "hello", "sanitized 5-char text must not be truncated by stripped newlines: got '\{fld.text()}'")
+
+  fld.set("")
+  t.paste("ab\r\n\r\ncd")
+  sln_check(fld.text() == "ab cd", "collapsed 5-char text must fit max_length=5: got '\{fld.text()}'")
+  t.dispose()
+}
+
+test "field_single_line_newline: Enter and Shift+Enter protection and composing commit" {
+  let fld_send = Field::new(text="abc")
+  let submitted_send : Array[String] = []
+  let t1 = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld_send, max_lines=1, enter_sends=true, submitted=fn(s) { submitted_send.push(s) }, label="Send").width(300.0)
+  })
+  fld_send.focus()
+  t1.draw()
+
+  // Shift+Enter on single-line field must neither insert newline nor submit.
+  t1.key(key_enter, mods=mod_shift)
+  sln_check(fld_send.text() == "abc", "Shift+Enter must not insert newline: got '\{fld_send.text()}'")
+  sln_check(submitted_send.is_empty(), "Shift+Enter must not submit")
+
+  // While composing, Enter and Shift+Enter commit composition first without submitting.
+  t1.compose("xy")
+  t1.key(key_enter, mods=mod_shift)
+  sln_check(fld_send.text() == "abcxy", "Shift+Enter during compose must commit marked text: got '\{fld_send.text()}'")
+  sln_check(fld_send.st.marked == "", "marked must clear after Shift+Enter commit")
+  sln_check(submitted_send.is_empty(), "Shift+Enter during compose must not submit")
+
+  t1.compose("z")
+  t1.key(key_enter)
+  sln_check(fld_send.text() == "abcxyz", "Enter during compose must commit marked text: got '\{fld_send.text()}'")
+  sln_check(fld_send.st.marked == "", "marked must clear after Enter commit")
+  sln_check(submitted_send.is_empty(), "Enter during compose must not submit")
+
+  // Plain Enter when not composing submits normally.
+  t1.key(key_enter)
+  sln_check(submitted_send.length() == 1 && submitted_send[0] == "abcxyz", "plain Enter must submit: got len=\{submitted_send.length()}")
+  t1.dispose()
+
+  // Single-line field with enter_sends=false: Enter must neither insert newline nor submit.
+  let fld_no_send = Field::new(text="abc")
+  let submitted_no : Array[String] = []
+  let t2 = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld_no_send, max_lines=1, enter_sends=false, submitted=fn(s) { submitted_no.push(s) }, label="NoSend").width(300.0)
+  })
+  fld_no_send.focus()
+  t2.draw()
+  t2.key(key_enter)
+  sln_check(fld_no_send.text() == "abc", "Enter with enter_sends=false must not insert newline: got '\{fld_no_send.text()}'")
+  sln_check(submitted_no.is_empty(), "Enter with enter_sends=false must not submit")
+  t2.key(key_enter, mods=mod_shift)
+  sln_check(fld_no_send.text() == "abc", "Shift+Enter with enter_sends=false must not insert newline: got '\{fld_no_send.text()}'")
+  sln_check(submitted_no.is_empty(), "Shift+Enter with enter_sends=false must not submit")
+  t2.dispose()
+}
+
+test "field_single_line_newline: drop_words sanitizes newlines on single-line field" {
+  let fld = Field::new(text="")
+  let fid : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(col : view::View) {
+        col.width(320.0).height(60.0) |> ignore
+        let fv = field(col, fld, max_lines=1, label="DropTarget")
+        fv.width(280.0).height(32.0) |> ignore
+        fid.v = Some(fv.id())
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=60.0,
+  )
+  t.frame(ms=16.0)
+  let fnode = match fid.v {
+    Some(id) => id
+    Option::None => panic("missing field node")
+  }
+  let (fx, fy, fw, fh) = match view_tree() {
+    Some(tr) => tr.drawn_bounds(fnode, drawn=true).unwrap_or((0.0, 0.0, 0.0, 0.0))
+    Option::None => (0.0, 0.0, 0.0, 0.0)
+  }
+  t.drop_words(fx + fw * 0.5, fy + fh * 0.5, "line1\r\nline2\n")
+  t.frame(ms=16.0)
+  sln_check(fld.text() == "line1 line2", "dropped words must be sanitized: got '\{fld.text()}'")
+  t.dispose()
+}
+
+test "field_single_line_newline: Android text_state remaps UTF-16 offsets across CJK and emoji" {
+  let fld = Field::new(text="")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, label="Android").width(300.0)
+  })
+  fld.focus()
+  t.draw()
+
+  // "你好\r\n😀\n" (UTF-16 lengths: 你=1, 好=1, \r=1, \n=1, 😀=2, \n=1 -> total 7)
+  // Sanitized: "你好 😀" (UTF-16 lengths: 你=1, 好=1, ' '=1, 😀=2 -> total 5)
+  // Composing on 😀: raw ca=4, cb=6, caret sa=6 -> remapped ca=3, cb=5, marked="😀", marked_caret=2
+  fld.st.retell = false
+  on_text(text_composing, "", 4, 6)
+  on_text(text_state, "\u{4F60}\u{597D}\r\n\u{1F600}\n", 6, 6)
+  sln_check(fld.text() == "\u{4F60}\u{597D} ", "committed text before emoji composing: got '\{fld.text()}'")
+  sln_check(fld.st.marked == "\u{1F600}", "composing text must remap to emoji: got '\{fld.st.marked}'")
+  sln_check(fld.st.caret == 3 && fld.st.anchor == 3, "caret/anchor must remap to 3: got (\{fld.st.anchor}, \{fld.st.caret})")
+  sln_check(fld.st.marked_caret == 2, "marked_caret must remap to 2 (end of emoji): got \{fld.st.marked_caret}")
+  sln_check(fld.st.retell, "sanitized text_state must set retell=true")
+  t.draw()
+
+  // Commit with leading + internal + trailing line breaks and selection over emoji:
+  // "\n你好\u{2028}😀\r\n" -> raw len 8 (0:\n, 1:你, 2:好, 3:\u{2028}, 4..6:😀, 6:\r, 7:\n)
+  // Sanitized: "你好 😀" -> len 5, selection [4, 6] remaps to [3, 5]
+  fld.st.retell = false
+  on_text(text_state, "\n\u{4F60}\u{597D}\u{2028}\u{1F600}\r\n", 4, 6)
+  sln_check(fld.text() == "\u{4F60}\u{597D} \u{1F600}", "sanitized full text: got '\{fld.text()}'")
+  sln_check(fld.selection() == (3, 5), "selection over emoji must remap to (3, 5): got \{sln_sel_str(fld.selection())}")
+  sln_check(fld.st.retell, "sanitized non-composing text_state must set retell=true")
+  t.draw()
+
+  // Appending pure trailing newline leaves text unchanged, keeps caret at end, and sets retell=true
+  fld.st.retell = false
+  on_text(text_state, "\u{4F60}\u{597D} \u{1F600}\n", 6, 6)
+  sln_check(fld.text() == "\u{4F60}\u{597D} \u{1F600}", "trailing newline text_state keeps text unchanged: got '\{fld.text()}'")
+  sln_check(fld.selection() == (5, 5), "caret must remap to end (5, 5): got \{sln_sel_str(fld.selection())}")
+  sln_check(fld.st.retell, "no-op trailing newline text_state must still set retell=true")
+  t.draw()
+  t.dispose()
+}
+
+test "field_single_line_newline: dynamic max_lines_by switches between multi-line and single-line" {
+  let lines_sig = signals::signal(3)
+  let fld = Field::new(text="")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines_by=fn() { lines_sig.get() }, label="Dyn").width(300.0)
+  })
+  fld.focus()
+  t.draw()
+
+  // At max_lines = 3: newlines preserved
+  t.paste("a\nb")
+  sln_check(fld.text() == "a\nb", "max_lines=3 must preserve newline on paste: got '\{fld.text()}'")
+
+  // Switch to max_lines = 1: newlines sanitized, Shift+Enter ignored
+  lines_sig.set(1)
+  t.draw()
+  fld.set("")
+  t.paste("x\ny\n")
+  sln_check(fld.text() == "x y", "max_lines=1 via max_lines_by must sanitize paste: got '\{fld.text()}'")
+  t.key(key_enter, mods=mod_shift)
+  sln_check(fld.text() == "x y", "max_lines=1 via max_lines_by must block Shift+Enter: got '\{fld.text()}'")
+
+  // Switch back to max_lines = 3: newlines preserved again
+  lines_sig.set(3)
+  t.draw()
+  fld.set("")
+  t.paste("p\nq")
+  sln_check(fld.text() == "p\nq", "switching back to max_lines=3 must preserve newline: got '\{fld.text()}'")
+  t.key(key_enter, mods=mod_shift)
+  sln_check(fld.text() == "p\nq\n", "switching back to max_lines=3 must allow Shift+Enter: got '\{fld.text()}'")
+  t.dispose()
+}
+
+test "field_single_line_newline: Ctx::editor with max_lines=1 matches ui::field behavior" {
+  let fld = Field::new(text="")
+  let t = Tester::new(
+    fn(c : Ctx) {
+      let _ = c.editor("single", field=fld, max_lines=1)
+    },
+    w=300.0,
+    h=100.0,
+  )
+  t.draw()
+  t.tap(14.0, 14.0)
+  t.draw()
+
+  t.paste("https://example.com/\n")
+  sln_check(fld.text() == "https://example.com/", "Ctx::editor max_lines=1 must strip trailing LF: got '\{fld.text()}'")
+
+  fld.pick(0, 5)
+  fld.st.retell = false
+  on_text(text_paste, "\r\n", 0, 0)
+  sln_check(fld.text() == "https://example.com/", "Ctx::editor pure CRLF must keep text: got '\{fld.text()}'")
+  sln_check(fld.selection() == (0, 5), "Ctx::editor pure CRLF must preserve selection: got \{sln_sel_str(fld.selection())}")
+  sln_check(fld.st.retell, "Ctx::editor pure CRLF must set retell=true")
+  t.draw()
+
+  fld.pick(20, 20)
+  t.key(key_enter, mods=mod_shift)
+  sln_check(fld.text() == "https://example.com/", "Ctx::editor Shift+Enter must not insert newline: got '\{fld.text()}'")
+
+  fld.st.retell = false
+  on_text(text_state, "foo\r\nbar\n", 9, 9)
+  sln_check(fld.text() == "foo bar", "Ctx::editor text_state must sanitize: got '\{fld.text()}'")
+  sln_check(fld.selection() == (7, 7), "Ctx::editor text_state must remap caret to 7: got \{sln_sel_str(fld.selection())}")
+  sln_check(fld.st.retell, "Ctx::editor text_state must set retell=true")
+  t.draw()
+  t.dispose()
+}
+
+test "field_single_line_newline: VT, FF, and NEL line breaks sanitize via is_nl" {
+  let fld = Field::new(text="")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.as_col().size(320.0, 44.0).padding((8.0, 8.0, 8.0, 8.0))
+      let _ = field(root, fld, font_size=15.0, line=20.0, max_lines=1, label="AllNL").width(280.0)
+    },
+    w=320.0,
+    h=44.0,
+  )
+  fld.focus()
+  t.draw()
+
+  // Trailing VT, FF, NEL
+  for suffix in ["\u{000B}", "\u{000C}", "\u{0085}"] {
+    fld.set("")
+    t.paste("abc" + suffix)
+    sln_check(fld.text() == "abc", "trailing VT/FF/NEL must be stripped: got '\{fld.text()}'")
+    t.draw()
+    let tl = match fld.st.tl { Some(x) => x, Option::None => panic("missing tl") }
+    sln_check(tl.line_count() == 1, "trailing VT/FF/NEL must stay 1 line: got \{tl.line_count()}")
+    sln_check(fld.st.scroll == 0.0, "trailing VT/FF/NEL scroll must be 0.0: got \{fld.st.scroll}")
+  }
+
+  // Internal VT, FF, NEL collapse to single space
+  fld.set("")
+  t.paste("a\u{000B}b\u{000C}c\u{0085}d")
+  sln_check(fld.text() == "a b c d", "internal VT/FF/NEL must collapse to space: got '\{fld.text()}'")
+
+  // Pure VT/FF/NEL preserves selection and sets retell
+  fld.set("hello world")
+  fld.pick(0, 5)
+  for pure in ["\u{000B}", "\u{000C}", "\u{0085}"] {
+    fld.st.retell = false
+    on_text(text_paste, pure, 0, 0)
+    sln_check(fld.text() == "hello world", "pure VT/FF/NEL must preserve text: got '\{fld.text()}'")
+    sln_check(fld.selection() == (0, 5), "pure VT/FF/NEL must preserve selection: got \{sln_sel_str(fld.selection())}")
+    sln_check(fld.st.retell, "pure VT/FF/NEL must set retell=true")
+    t.draw()
+  }
+  t.dispose()
+}
+
+test "field_single_line_newline: text_set caret move preserves programmatic newlines" {
+  let fld = Field::new(text="A\nB")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, label="ProgNL").width(300.0)
+  })
+  fld.focus()
+  t.draw()
+
+  on_text(text_state, "A\nB", 0, 0)
+  sln_check(fld.text() == "A\nB", "caret-only text_state must not rewrite programmatic newline: got '\{fld.text()}'")
+  sln_check(fld.selection() == (0, 0), "caret must move to (0, 0): got \{sln_sel_str(fld.selection())}")
+  t.dispose()
+}
+
+test "field_single_line_newline: text_set tail append preserves newline-bearing atomic span" {
+  let fld = Field::new(text="")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, label="SpanTail").width(300.0)
+  })
+  fld.set("p\nq x", spans=[AtomicSpan::new(0, 3, 1)])
+  fld.focus()
+  t.draw()
+
+  on_text(text_state, "p\nq xy", 6, 6)
+  sln_check(fld.text() == "p\nq xy", "tail append must preserve existing newline text: got '\{fld.text()}'")
+  sln_check(fld.spans() == [AtomicSpan::new(0, 3, 1)], "atomic span [0, 3) must remain intact")
+  t.dispose()
+}
+
+test "field_single_line_newline: text_set preserves pending_edit_ops and shifts atomic span" {
+  let fld = Field::new(text="")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, label="PendingOps").width(300.0)
+  })
+  fld.set("@a @a", spans=[AtomicSpan::new(3, 5, 7)])
+  fld.focus()
+  t.draw()
+
+  fld.st.retell = false
+  on_text(text_edit_op, "@a\n", 3, 3)
+  on_text(text_state, "@a @a\n@a", 6, 6)
+  sln_check(fld.text() == "@a @a@a", "pending_edit_op trailing newline stripped: got '\{fld.text()}'")
+  sln_check(fld.selection() == (5, 5), "caret must remap to (5, 5): got \{sln_sel_str(fld.selection())}")
+  sln_check(fld.spans() == [AtomicSpan::new(5, 7, 7)], "atomic span must survive and shift to [5, 7)")
+  sln_check(fld.st.retell, "sanitized pending_edit_op must set retell=true")
+  t.draw()
+
+  // Internal newline inside pending_edit_op: "@a\nb" -> "@a b" (len 4), shifts span from [3, 5) to [7, 9)
+  fld.set("@a @a", spans=[AtomicSpan::new(3, 5, 7)])
+  fld.st.retell = false
+  on_text(text_edit_op, "@a\nb", 3, 3)
+  on_text(text_state, "@a @a\nb@a", 7, 7)
+  sln_check(fld.text() == "@a @a b@a", "pending_edit_op internal newline collapsed: got '\{fld.text()}'")
+  sln_check(fld.selection() == (7, 7), "caret must remap to (7, 7): got \{sln_sel_str(fld.selection())}")
+  sln_check(fld.spans() == [AtomicSpan::new(7, 9, 7)], "atomic span must survive and shift to [7, 9)")
+  sln_check(fld.st.retell, "sanitized internal-newline pending_edit_op must set retell=true")
+  t.draw()
+  t.dispose()
+}
+
+test "field_single_line_newline: pure line-break paste clears active composing state" {
+  let fld = Field::new(text="abc")
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, max_lines=1, label="CompPure").width(300.0)
+  })
+  fld.focus()
+  t.draw()
+
+  t.compose("xy")
+  sln_check(fld.st.marked == "xy" && fld.st.marked_caret == 2 && !fld.st.marked_ins_ranges.is_empty(), "precondition: active composing")
+  fld.st.retell = false
+  on_text(text_paste, "\n", 0, 0)
+  sln_check(fld.st.marked == "", "pure newline paste must clear marked: got '\{fld.st.marked}'")
+  sln_check(fld.st.marked_caret == 0, "pure newline paste must reset marked_caret: got \{fld.st.marked_caret}")
+  sln_check(fld.st.marked_ins_ranges.is_empty(), "pure newline paste must clear marked_ins_ranges")
+  sln_check(fld.st.retell, "pure newline paste during compose must set retell=true")
+  t.draw()
+  t.dispose()
+}
+
+test "field_single_line_newline: IME composing kind 1 sanitizes line breaks on single-line field" {
+  let fld = Field::new(text="hi")
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.as_col().size(320.0, 44.0).padding((8.0, 8.0, 8.0, 8.0))
+      let _ = field(root, fld, font_size=15.0, line=20.0, max_lines=1, label="CompNL").width(280.0)
+    },
+    w=320.0,
+    h=44.0,
+  )
+  fld.focus()
+  t.draw()
+
+  fld.st.retell = false
+  on_text(1, "a\nb", 0, 3)
+  sln_check(fld.st.marked == "a b", "kind 1 composing must sanitize newline: got '\{fld.st.marked}'")
+  sln_check(fld.st.marked_caret == 3, "kind 1 composing caret must remap to 3: got \{fld.st.marked_caret}")
+  sln_check(fld.st.retell, "sanitized kind 1 composing must set retell=true")
+  t.draw()
+  let tl = match fld.st.tl { Some(x) => x, Option::None => panic("missing tl") }
+  sln_check(tl.line_count() == 1, "sanitized composing must stay 1 line: got \{tl.line_count()}")
+  sln_check(fld.st.scroll == 0.0, "sanitized composing scroll must be 0.0: got \{fld.st.scroll}")
+
+  // Pure line-break composing must not delete existing selection
+  fld.set("hello world")
+  fld.pick(0, 5)
+  fld.st.retell = false
+  on_text(1, "\n", 0, 1)
+  sln_check(fld.text() == "hello world", "pure newline kind 1 composing must not delete selection: got '\{fld.text()}'")
+  sln_check(fld.selection() == (0, 5), "selection must remain intact: got \{sln_sel_str(fld.selection())}")
+  sln_check(fld.st.marked == "", "pure newline kind 1 composing yields empty marked")
+  sln_check(fld.st.retell, "pure newline kind 1 composing must set retell=true")
+  t.draw()
+  t.dispose()
+}
