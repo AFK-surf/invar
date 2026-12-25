@@ -375,3 +375,5 @@ int mb_views_take_moved(void);
 #define MB_FROSTS 16
 #define MB_FROST_N 16
 int mb_views_frost(int n, const double *frosts);
+// Diagnostic only: a change to this file, to build what depends on it.
+// (again, for the run cancelled midway)

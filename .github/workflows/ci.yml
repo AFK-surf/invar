@@ -2147,7 +2147,7 @@ jobs:
           # check-ios-host.sh --incremental rebuilds only the targets whose fingerprinted inputs changed.
           NATIVE_HOST_PREFIX="native-host-v4-macos-arm64-${ImageOS:-macos}-${CC_FP}-ios${IOS_SDK_FP}-mac${MAC_SDK_FP}"
           echo "native_host_prefix=${NATIVE_HOST_PREFIX}" >> "$GITHUB_OUTPUT"
-          echo "native_host_key=${NATIVE_HOST_PREFIX}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
+          echo "native_host_key=diag-${NATIVE_HOST_PREFIX}-${NATIVE_HASH}" >> "$GITHUB_OUTPUT"
 
       - name: Probe main's native host cache (pull request touching no apple-native input)
         # Lookup only (nothing is downloaded): an exact hit means main built this very NATIVE_HASH on this compiler and
@@ -2245,7 +2245,7 @@ jobs:
             KEEP=0
             if [ "${{ steps.native-host-cache.outputs.cache-hit }}" = "true" ]; then
               IOS_HOST_ARGS+=(--reuse-archive)
-            elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            elif true; then
               IOS_HOST_ARGS+=(--incremental)
               KEEP=1
             else
@@ -2293,7 +2293,7 @@ jobs:
 
       - name: Check if Apple native build artifacts are ready
         id: native-ready
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/none' && steps.native-host-cache.outputs.cache-hit != 'true' }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ ! -f "${{ runner.temp }}/apple-native.build-ok" ]; then
@@ -2309,7 +2309,7 @@ jobs:
         # main only (PRs restore main's, so a prefix restore never picks up a pull request's build), once the pipelined
         # step's look at every target wrote apple-native.build-ok (a failed test does not keep a whole build unsaved).
         id: native-save
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-host-cache.outputs.cache-hit != 'true' && steps.native-ready.outputs.ready == 'true' }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/none' && steps.native-host-cache.outputs.cache-hit != 'true' && steps.native-ready.outputs.ready == 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # The whole directory: the archive, its objects, every test program and each target's fingerprint stamp
@@ -2318,7 +2318,7 @@ jobs:
           key: ${{ steps.native-env.outputs.native_host_key }}
 
       - name: Prune older main native host caches (keep newest 2)
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-save.outcome == 'success' }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/none' && steps.native-save.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 1
         env:
@@ -2326,7 +2326,7 @@ jobs:
           NATIVE_PREFIX: ${{ steps.native-env.outputs.native_host_prefix }}
         run: |
           if [ -n "$NATIVE_PREFIX" ]; then
-            bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 "${NATIVE_PREFIX}-"
+            true || bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 "${NATIVE_PREFIX}-"
           fi
 
       - name: Timing report
