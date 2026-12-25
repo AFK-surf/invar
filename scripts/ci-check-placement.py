@@ -73,6 +73,7 @@ COMMANDS = {
     "embed-host-macos": re.compile(r"examples/embed_host/run_smoke\.sh\b"),
     "cli-macos-native": re.compile(r"scripts/test-invar-cli\.sh --only-macos-native\b"),
     "ws-test-macos-verify": re.compile(r"scripts/ci-macos-pkgs\.py --verify-json\b"),
+    "warm-smoke-cas": re.compile(r"scripts/ci-warm-smoke-cas\.py\b"),
 }
 EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     # linux-gate (PR) and main-gate (push) run the full-checkout self-tests before job selection.
@@ -107,6 +108,7 @@ EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
     "ws-test-linux-run-pure": "ci.yml:linux-x86_64",
     "ws-test-full-json": "ci.yml:linux-x86_64",
     "ws-test-macos-verify": "ci.yml:macos-arm64",
+    "warm-smoke-cas": "ci.yml:macos-arm64",
     "damage-parity-release": "ci.yml:linux-x86_64",
     "mt-stress-macos": ("ci.yml:macos-smoke", "ci.yml:linux-x86_64"),
     "jsx-build-macos": "ci.yml:macos-smoke",
@@ -836,6 +838,16 @@ def macos_pkgs_self_test_errors(root: Path) -> list[str]:
     return []
 
 
+def warm_smoke_cas_self_test_errors(root: Path) -> list[str]:
+    """Run scripts/ci-warm-smoke-cas.py --self-test once (kept out of workflow mutation loops)."""
+    p = subprocess.run([sys.executable, str(root / "scripts" / "ci-warm-smoke-cas.py"), "--self-test"],
+                       capture_output=True, text=True, cwd=root)
+    if p.returncode != 0:
+        detail = (p.stderr or p.stdout).strip()
+        return [f"scripts/ci-warm-smoke-cas.py --self-test failed (rc={p.returncode}): {detail}"]
+    return []
+
+
 def linux_pkgs_self_test_errors(root: Path) -> list[str]:
     """Run scripts/ci-linux-pkgs.py --self-test once (kept out of workflow mutation loops)."""
     p = subprocess.run([sys.executable, str(root / "scripts" / "ci-linux-pkgs.py"), "--self-test"],
@@ -1172,6 +1184,7 @@ def main() -> int:
     workflows, script = load(ROOT)
     errors, where = check(workflows, script, ROOT)
     errors += macos_pkgs_self_test_errors(ROOT)
+    errors += warm_smoke_cas_self_test_errors(ROOT)
     errors += linux_pkgs_self_test_errors(ROOT)
     print("Where each moved check runs:")
     report(errors, where)

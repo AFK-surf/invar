@@ -395,6 +395,7 @@ SELF_TEST = {
     "examples/embed_host/run_smoke.sh": True,
     "scripts/ci-trim-cas.py": True,
     "scripts/ci-main-reuse.py": True,
+    "scripts/ci-warm-smoke-cas.py": True,
     "scripts/ci-caches/restore/index.js": True,
     "scripts/test-ci-caches.mjs": True,
     "scripts/ci-install-linux-deps.sh": False,
