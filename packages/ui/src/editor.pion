@@ -797,9 +797,15 @@ fn EditorState::float_x0(self : EditorState, tl : TextLayout) -> Double {
 ///|
 /// The offset nearest to (`x`, `y`) in the window, laid out as `tl`, its line moved across as it is drawn (line_dx: in
 /// the middle where centred, at its end right to left), short of the text's end; and the letter a caret there
-/// stands beside (TextLayout::offset_on's). What a press, a widening drag and a handle read.
-fn EditorState::offset_at_point(self : EditorState, tl : TextLayout, x : Double, y : Double) -> (Int, CaretBy) {
-  let line = imin(imax(((y - self.oy) / tl.line_h).to_int(), 0), imax(tl.line_count() - 1, 0))
+/// stands beside (TextLayout::offset_on's). In a wrapping (multi-line) field, points at or below the bottom of the
+/// last line resolve to the end of the text unless `below_to_end` is `false` (touch caret and selection handles keep
+/// projecting by `x` on the clamped last line while dragged beneath it). What a press, a widening drag and a handle read.
+fn EditorState::offset_at_point(self : EditorState, tl : TextLayout, x : Double, y : Double, below_to_end~ : Bool = true) -> (Int, CaretBy) {
+  let lines = tl.line_count()
+  if below_to_end && self.wrap && lines > 0 && tl.line_h > 0.0 && y >= self.oy + lines.to_double() * tl.line_h {
+    return (utf16::len(self.text), CaretBy::Before)
+  }
+  let line = imin(imax(((y - self.oy) / tl.line_h).to_int(), 0), imax(lines - 1, 0))
   let (off, by) = tl.offset_on(x - self.ox - self.line_dx(tl, line), line)
   (imin(off, utf16::len(self.text)), by)
 }
@@ -807,9 +813,9 @@ fn EditorState::offset_at_point(self : EditorState, tl : TextLayout, x : Double,
 ///|
 /// The caret put nearest to (`x`, `y`) in the window, laid out as `tl` (the anchor left where it is), beside the letter
 /// the point is on: shown on its line, at its end where the point is past it and the line wraps into the next there.
-fn EditorState::caret_to_point(self : EditorState, tl : TextLayout, x : Double, y : Double, widen? : Bool) -> Unit {
+fn EditorState::caret_to_point(self : EditorState, tl : TextLayout, x : Double, y : Double, widen? : Bool, below_to_end~ : Bool = true) -> Unit {
   let widen = widen.unwrap_or(false)
-  let (raw, by) = self.offset_at_point(tl, x, y)
+  let (raw, by) = self.offset_at_point(tl, x, y, below_to_end~)
   self.last_raw_off = raw
   let snapped = if widen {
     if raw >= self.anchor {
@@ -2733,6 +2739,7 @@ fn EditorState::placed_in(self : EditorState, b : FieldBox) -> Unit {
   self.room_h = b.h
   self.centered = b.centered
   self.rtl = b.rtl
+  self.wrap = b.wrap
   self.center_w = dmax(b.w - b.pad_l - b.pad_r, 0.0)
 }
 
@@ -3644,6 +3651,7 @@ fn EditorState::fresh(text : String, now : Double) -> EditorState {
     room_h: 0.0,
     centered: false,
     rtl: false,
+    wrap: false,
     center_w: 0.0,
     said_words: Option::None,
     said_composed: Option::None,
@@ -4576,7 +4584,8 @@ fn EditorState::sel_handle_to(self : EditorState, which : Int, x : Double, y : D
     Option::None => return
   }
   let tip = y - dy
-  let (off, _) = self.offset_at_point(tl, x, tip - tl.line_h / 2.0)
+  // Touch selection handles stay below the last line while sliding left/right; keep projecting by x there.
+  let (off, _) = self.offset_at_point(tl, x, tip - tl.line_h / 2.0, below_to_end=false)
   let (a, b) = self.sel()
   if which == 2 {
     self.anchor = b
