@@ -489,7 +489,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
       -Ipackages/host/native packages/host/tests/gpu3d_exec_test.c \
       -lm -o "$OUT_DIR/gpu3d_exec_test"
-    run_gpu_t "$OUT_DIR/gpu3d_exec_test"
+    run_t "$OUT_DIR/gpu3d_exec_test"
   ) > "$SLOT_DIR/gpu3d-exec.log" 2>&1 &
   PID_GPU3D_EXEC=$!
 
@@ -886,7 +886,7 @@ PY
         packages/host/tests/gpu3d_tex_lifetime_test.m \
         "$GPU_NATIVE_DIR/pion_gpu.c" "$GPU_NATIVE_DIR/pion_gpu_metal.m" \
         -framework Metal -framework Foundation -lm -o "$OUT_DIR/gpu3d_tex_lifetime_test"
-      run_t "$OUT_DIR/gpu3d_tex_lifetime_test"
+      run_gpu_t "$OUT_DIR/gpu3d_tex_lifetime_test"
     else
       echo "ERROR: could not locate pion_gpu_host.h for gpu3d_tex_lifetime_test (run pionc check packages/host_gpu3d first)" >&2
       exit 1
