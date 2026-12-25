@@ -14,6 +14,17 @@ import "view"
 // How it goes on is known only by the frame after: a jump past the end of the room stops there as a steady way does. So
 // what was said is set aside (RoomAside) and both are asked again with the next frame's sample; it is let go only if they
 // still hold. Seen no more before that, or the Tester over, it is said as it was.
+//
+// So too where a column as wide as `min(most, room - kept clear)` goes from one of the two to the other as its holder
+// goes: as wide as it was, half of what its holder grew was round it; now it grows with its holder and stands still in it.
+// Its edge stops dead that frame, or its size does, and its middle goes on as its holder's. That is the layout's where,
+// over the frames judged (CentreTrack::changes_side):
+// - on one side of the change it is as long as it was while its room grows or shrinks, on the other the room less it is
+//   what it was while both do, and in the one frame between it grew or shrank by some of what its room did;
+// - its middle is its holder's in every frame;
+// - its room goes, and steadily, by the same rule: in a holder standing still, or itself stopping dead, all is said.
+// And what is left of its way without that, and its way had it not changed over, go steadily, as above. One frame after
+// the change is not enough to know the other side by, so it too is set aside until the next.
 
 ///|
 /// The last places of what is in the middle, one way: from when (`at`), how far in it was drawn (`lead`) and how far it
@@ -26,6 +37,9 @@ struct CentreTrack {
   at : FixedArray[Double]
   lead : FixedArray[Double]
   free : FixedArray[Double]
+  // (as drawn: the room it is in, and how long it is)
+  rooms : FixedArray[Double]
+  longs : FixedArray[Double]
   // (the room as last seen with some left, and whether it was its holder's least size)
   mut room : Double
   mut by_least : Bool
@@ -76,6 +90,10 @@ let centre_kept : Int = 12
 let centre_none : Double = 0.001
 
 ///|
+/// Below this a room, or what is in it, is as long as it was.
+let centre_same : Double = 0.01
+
+///|
 fn CentreBook::new() -> CentreBook {
   CentreBook::{ lines: [], down: [], across: [], read: FixedArray::make(view::centred_len, 0.0), asked: [], kept: [], laid: 0, tree: Option::None, tree_id: -1 }
 }
@@ -113,17 +131,14 @@ fn centre_track(all : Array[Option[CentreTrack]], at : Int, gen : Int) -> Option
 }
 
 ///|
-fn CentreTrack::push(self : CentreTrack, now : Double, lead : Double, free : Double) -> Unit {
+fn CentreTrack::push(self : CentreTrack, now : Double, lead : Double, free : Double, room : Double, long : Double) -> Unit {
   let n = self.len
-  if n > 0 && self.lead[n - 1] == lead && self.free[n - 1] == free {
+  if n > 0 && self.lead[n - 1] == lead && self.free[n - 1] == free && self.rooms[n - 1] == room && self.longs[n - 1] == long {
     return
   }
-  if n > 0 && self.at[n - 1] == now {
-    self.lead[n - 1] = lead
-    self.free[n - 1] = free
-    return
-  }
-  let i = if n < centre_kept {
+  let i = if n > 0 && self.at[n - 1] == now {
+    n - 1
+  } else if n < centre_kept {
     self.len = n + 1
     n
   } else {
@@ -131,12 +146,16 @@ fn CentreTrack::push(self : CentreTrack, now : Double, lead : Double, free : Dou
       self.at[j - 1] = self.at[j]
       self.lead[j - 1] = self.lead[j]
       self.free[j - 1] = self.free[j]
+      self.rooms[j - 1] = self.rooms[j]
+      self.longs[j - 1] = self.longs[j]
     }
     n - 1
   }
   self.at[i] = now
   self.lead[i] = lead
   self.free[i] = free
+  self.rooms[i] = room
+  self.longs[i] = long
 }
 
 ///|
@@ -151,7 +170,7 @@ fn CentreTrack::index_at(self : CentreTrack, t : Double) -> Int {
 
 ///|
 /// The track of node `at` in `all` brought up to `now`: `found`, what `read` says of it, drawn `scale` as big; else in no
-/// middle now. None is made for one that has had no room round it yet: it can run out of none.
+/// middle now. None is made for one past its holder's ends that has had no room round it yet: it can run out of none.
 fn CentreBook::keep(self : CentreBook, all : Array[Option[CentreTrack]], at : Int, gen : Int, epoch : Int, found : Bool, goes_down : Bool, scale : Double, now : Double) -> Unit {
   let was = match centre_track(all, at, gen) {
     Some(t) if t.epoch != epoch => {
@@ -165,7 +184,7 @@ fn CentreBook::keep(self : CentreBook, all : Array[Option[CentreTrack]], at : In
     if was is Some(t) {
       let nan = Double::from_bits(0x7ff8000000000000L)
       if t.len > 0 && t.lead[t.len - 1] == t.lead[t.len - 1] {
-        t.push(now, nan, nan)
+        t.push(now, nan, nan, nan, nan)
       }
     }
     return
@@ -178,7 +197,8 @@ fn CentreBook::keep(self : CentreBook, all : Array[Option[CentreTrack]], at : In
   let t = match was {
     Some(t) => t
     Option::None => {
-      guard some_left else { return }
+      // (as long as its room: it may yet be only as long as it is let)
+      guard some_left || (lead.abs() <= centre_none && (room - long).abs() <= centre_none) else { return }
       let t = CentreTrack::{
         gen,
         epoch,
@@ -186,6 +206,8 @@ fn CentreBook::keep(self : CentreBook, all : Array[Option[CentreTrack]], at : In
         at: FixedArray::make(centre_kept, 0.0),
         lead: FixedArray::make(centre_kept, 0.0),
         free: FixedArray::make(centre_kept, 0.0),
+        rooms: FixedArray::make(centre_kept, 0.0),
+        longs: FixedArray::make(centre_kept, 0.0),
         room,
         by_least: false,
         goes_down,
@@ -219,7 +241,7 @@ fn CentreBook::keep(self : CentreBook, all : Array[Option[CentreTrack]], at : In
     }
     dmin(0.0, (had - long) / 2.0)
   }
-  t.push(now, lead * scale, free * scale)
+  t.push(now, lead * scale, free * scale, room * scale, long * scale)
 }
 
 ///|
@@ -320,14 +342,93 @@ fn CentreTrack::ran_out(self : CentreTrack, seen : Array[(Double, Double, Double
 }
 
 ///|
-/// The places `seen` of node `i` of `tb` (down, or across; in its row where `in_row`), its own and what it hangs from
-/// each asked for the room round it, out to what it is measured in: what is left of them without what a room that ran
-/// out moved it by, and as they would be had it not run out. None where none did.
-fn CentreBook::without(self : CentreBook, tb : SizesTreeBuf, tr : view::Tree, i : Int, down : Bool, seen : Array[(Double, Double, Double)]) -> Option[(Array[(Double, Double, Double)], Array[(Double, Double, Double)])] {
+/// Whether over the frames judged what is in the middle of `t` went from as long as it was to as long as its room lets
+/// it, or back, as its room went (this file's head); if so what that moved it by (`sizes`: made it longer by) is taken out
+/// of `rest`, `on` put where it would be had it not changed over, and the room it was in put into `room`. So too where
+/// the last frame is the change itself, the other side not seen yet: the next tells.
+fn CentreTrack::changes_side(self : CentreTrack, seen : Array[(Double, Double, Double)], sizes : Bool, rest : FixedArray[Double], on : FixedArray[Double], room : FixedArray[Double]) -> Bool {
+  // (0: neither side seen yet; 1: as long as it was; 2: as long as its room lets it)
+  let mut first = 0
+  let mut second = 0
+  let mut changed = false
+  let mut was = -1
+  // (the last frame on the first side: where it would go on from)
+  let mut last = 0
+  for j, s in seen {
+    let i = self.index_at(s.1)
+    guard i >= 0 && self.lead[i] == self.lead[i] else { return false }
+    // (its middle its holder's)
+    guard (self.lead[i] - (self.rooms[i] - self.longs[i]) / 2.0).abs() <= centre_same else { return false }
+    if j > 0 {
+      let dr = self.rooms[i] - self.rooms[was]
+      let dl = self.longs[i] - self.longs[was]
+      if dr.abs() <= centre_same && dl.abs() <= centre_same {
+        // (both as they were: on whichever side it was, but for the change itself)
+        guard !changed || second != 0 else { return false }
+        if second == 0 { last = j }
+      } else {
+        let side = if dl.abs() <= centre_same { 1 } else if (dr - dl).abs() <= centre_same { 2 } else { 0 }
+        if side == 0 {
+          // (the change: by some of what its room went, the same way)
+          guard first != 0 && second == 0 && !changed && dr * dl > 0.0 && dl.abs() < dr.abs() else { return false }
+          changed = true
+        } else if first == 0 || (side == first && !changed && second == 0) {
+          first = side
+          last = j
+        } else {
+          guard side != first else { return false }
+          second = side
+        }
+      }
+    }
+    was = i
+  }
+  guard first != 0 && (second != 0 || changed) else { return false }
+  let k = self.index_at(seen[last].1)
+  for j, s in seen {
+    let i = self.index_at(s.1)
+    let long = if j <= last { self.longs[i] } else if first == 1 { self.longs[k] } else { self.longs[k] + self.rooms[i] - self.rooms[k] }
+    if sizes {
+      rest[j] = rest[j] - self.longs[i]
+      on[j] = on[j] + long - self.longs[i]
+    } else {
+      rest[j] = rest[j] - self.lead[i]
+      on[j] = on[j] + (self.longs[i] - long) / 2.0
+    }
+    room[j] = self.rooms[i]
+  }
+  true
+}
+
+///|
+/// What told a stop (CentreBook::explains), a bit each.
+let told_by_room : Int = 1
+let told_by_side : Int = 2
+
+///|
+/// Whether what node `i` (of the frame being judged) was said of its places `seen`, or of its `sizes`, down or across, is
+/// the room round what is laid in the middle run out or come back (told_by_room), or what is there come to be as long as
+/// its room lets it, or no longer (told_by_side; both, their sum; 0: neither): its own middle and that of each it hangs
+/// from asked, out to what it is measured in, `judge` says nothing of what is left without it, nor of its going on as
+/// though it had not.
+fn CentreBook::explains(self : CentreBook, i : Int, down : Bool, sizes : Bool, seen : Array[(Double, Double, Double)], judge : (Array[(Double, Double, Double)]) -> (Option[String], Double)) -> Int {
+  guard self.tree is Some(tr) else { return 0 }
+  let tb = sizes_tree_buf
   let n = seen.length()
   let rest = FixedArray::make(n, 0.0)
   let on = FixedArray::make(n, 0.0)
-  let mut any = false
+  let room = FixedArray::make(n, 0.0)
+  let with_by = fn(by : FixedArray[Double]) {
+    let out = Array::with_capacity(n)
+    for j, s in seen { out.push((s.0, s.1, s.2 + by[j])) }
+    out
+  }
+  let rooms_steady = fn() {
+    let out = Array::with_capacity(n)
+    for j, s in seen { out.push((s.0, s.1, room[j])) }
+    judge(out).0 is Option::None
+  }
+  let mut by = 0
   let mut q = i
   while q >= 0 && q < tb.len {
     let p = tb.parent[q]
@@ -337,39 +438,31 @@ fn CentreBook::without(self : CentreBook, tb : SizesTreeBuf, tr : view::Tree, i 
     if at >= 0 && tr.lifted_at(at) {
       break
     }
-    if p >= 0 && (tb.tree_rows[p] || tb.scroll_held[q] || tb.kind[p] == kind_list || tb.kind[p] == kind_scroll || tb.is_scroller[p]) {
+    if !sizes && p >= 0 && (tb.tree_rows[p] || tb.scroll_held[q] || tb.kind[p] == kind_list || tb.kind[p] == kind_scroll || tb.is_scroller[p]) {
       break
     }
     if at >= 0 {
-      if centre_track(if down { self.down } else { self.across }, at, gen) is Some(t) && t.ran_out(seen, rest, on) {
-        any = true
-      }
       let (h, hgen) = tr.on_line_of(at, gen)
-      if centre_track(self.lines, h, hgen) is Some(t) && t.goes_down == down && t.ran_out(seen, rest, on) {
-        any = true
+      let line = match centre_track(self.lines, h, hgen) {
+        Some(t) if t.goes_down == down => Some(t)
+        _ => Option::None
       }
+      for t in [centre_track(if down { self.down } else { self.across }, at, gen), line] {
+        guard t is Some(t) else { continue }
+        if t.changes_side(seen, sizes, rest, on, room) {
+          guard rooms_steady() else { return 0 }
+          by = by | told_by_side
+          // (a size is told by the nearest that changed over: what holds that is in it)
+          if sizes { break }
+        } else if !sizes && t.ran_out(seen, rest, on) {
+          by = by | told_by_room
+        }
+      }
+      if by != 0 && sizes { break }
     }
     q = p
   }
-  guard any else { return Option::None }
-  let left = Array::with_capacity(n)
-  let gone_on = Array::with_capacity(n)
-  for j, s in seen {
-    left.push((s.0, s.1, s.2 + rest[j]))
-    gone_on.push((s.0, s.1, s.2 + on[j]))
-  }
-  Some((left, gone_on))
-}
-
-///|
-/// Whether what node `i` (of the frame being judged) was said of its places `seen` is the room round what is laid in the
-/// middle run out, or come back: without it, and as though it had not, `judge` says nothing of them.
-fn CentreBook::explains(self : CentreBook, i : Int, down : Bool, seen : Array[(Double, Double, Double)], judge : (Array[(Double, Double, Double)]) -> (Option[String], Double)) -> Bool {
-  guard self.tree is Some(tr) else { return false }
-  match self.without(sizes_tree_buf, tr, i, down, seen) {
-    Some((rest, on)) => judge(rest).0 is Option::None && judge(on).0 is Option::None
-    Option::None => false
-  }
+  if by != 0 && judge(with_by(rest)).0 is Option::None && judge(with_by(on)).0 is Option::None { by } else { 0 }
 }
 
 ///|
@@ -381,6 +474,8 @@ struct RoomAside {
   // (the node in the frame it was found in, and how far its place went in it)
   node : Int
   went : Double
+  // (what told it: told_by_room, told_by_side)
+  by_what : Int
   fault : String
   // (as it is said, of whom: "" until that frame is judged)
   mut said : String
@@ -396,10 +491,18 @@ let rooms_aside : Array[RoomAside] = []
 
 ///|
 /// Sets a fault of `seen`'s measure `slot` aside, in the place of one of the same frame.
-fn room_aside_put(seen : SizesSeen, slot : Int, across : Bool, node : Int, went : Double, fault : String) -> Unit {
+fn room_aside_put(seen : SizesSeen, slot : Int, across : Bool, node : Int, went : Double, by_what : Int, fault : String) -> Unit {
   room_aside_explained(seen, slot)
   seen.aside = seen.aside | (1 << slot)
-  rooms_aside.push(RoomAside::{ seen, slot, across, node, went, fault, said: "", by: Option::None, lapsed: false })
+  rooms_aside.push(RoomAside::{ seen, slot, across, node, went, by_what, fault, said: "", by: Option::None, lapsed: false })
+}
+
+///|
+/// Whether the next frame, told `by` (0: by neither), bears out what was set aside of `seen`'s measure `slot`: a change
+/// over is borne out only by one, not by a room run out.
+fn room_aside_holds(seen : SizesSeen, slot : Int, by : Int) -> Bool {
+  let i = room_aside_at(seen, slot)
+  by != 0 && (i < 0 || (rooms_aside[i].by_what & told_by_side & (by ^ told_by_side)) == 0)
 }
 
 ///|
