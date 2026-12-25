@@ -1,5 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
+#import <QuartzCore/QuartzCore.h>
+#include <stdatomic.h>
 #include "remote_common.h"
 #include "remote_ops.h"
 #include "../../host/remote/iv_layout.h"
@@ -107,6 +109,22 @@ static uint64_t tick_head_stream_gen, tick_head_seq, tick_prev_sent_op_seq;
 static int tick_retry_wids[MaxSurfaces];
 static int tick_retry_count;
 static double event_ms = -1;
+
+// INVAR_MAC_FRAME_TRACE=1: one `invar.trace ...` line on stderr (ms) for each
+// deferred/ticked/submitted/presented/retired frame. Unset, a cached atomic int alone.
+static atomic_int remote_frame_trace = -1;
+static int remote_frame_trace_on(void) {
+  int on = atomic_load_explicit(&remote_frame_trace, memory_order_relaxed);
+  if (on < 0) {
+    const char *v = getenv("INVAR_MAC_FRAME_TRACE");
+    on = v && v[0] == '1' && v[1] == 0;
+    atomic_store_explicit(&remote_frame_trace, on, memory_order_relaxed);
+  }
+  return on;
+}
+void ivr_test_reset_frame_trace(void) {
+  atomic_store_explicit(&remote_frame_trace, -1, memory_order_relaxed);
+}
 
 static void add_tick_retry_wid(int wid) {
   for (int i = 0; i < tick_retry_count; ++i)
@@ -453,6 +471,9 @@ void iv_remote_presented(const iv_gpu_lease *l) {
   IVSurface *s = surfaces[@(l->surface)];
   if (!s) return;
   uint64_t ticket = iv_remote_slots_presented(&s->frames, l);
+  if (remote_frame_trace_on())
+    fprintf(stderr, "invar.trace presented wid=%d slot=%u serial=%llu epoch=%llu now=%.3f\n", s->wid, l->slot,
+            (unsigned long long)l->serial, (unsigned long long)l->epoch, CACurrentMediaTime() * 1000.0);
   if (ticket) iv_host_cancel(s->host, ticket);
 }
 void iv_remote_retire(const iv_gpu_lease *l, int outcome) {
@@ -461,6 +482,9 @@ void iv_remote_retire(const iv_gpu_lease *l, int outcome) {
   int was_full;
   if (!s || !iv_remote_slots_retire(&s->frames, l, &outcome, &was_full)) return;
   iv_host_retire(s->host, l, outcome);
+  if (outcome != IV_RELEASED && remote_frame_trace_on())
+    fprintf(stderr, "invar.trace retired wid=%d slot=%u serial=%llu epoch=%llu outcome=%d now=%.3f\n", s->wid, l->slot,
+            (unsigned long long)l->serial, (unsigned long long)l->epoch, outcome, CACurrentMediaTime() * 1000.0);
   if (outcome == IV_CANCELED || (s->pending && (was_full || (!scheduled_in_tick && !scheduled_external)))) schedule(s);
 }
 void iv_remote_abort(int id) {
@@ -1372,6 +1396,10 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
     diagnose(s, IV_DIAG_ENCODE_FAILED, result, 0);
     return;
   }
+  if (remote_frame_trace_on())
+    fprintf(stderr, "invar.trace submitted wid=%d slot=%u serial=%llu epoch=%llu inst=%u now=%.3f\n", s->wid,
+            lease.slot, (unsigned long long)lease.serial, (unsigned long long)lease.epoch, frame.instance_count,
+            CACurrentMediaTime() * 1000.0);
   s->atlas_retry = NO;
   if (saved_stream_gen == ivo_g.stream_gen) {
     ivo_sent(&batch, sent_ops, s->wid);
@@ -1462,9 +1490,16 @@ iv_result iv_remote_tick(double ms) {
   for (IVSurface *s in surfaces.allValues) @autoreleasepool {
     if (!s->host || !s->pending || s->paused) continue;
     unsigned slot = available(s, ms);
-    if (slot == IV_SLOTS) continue;
+    if (slot == IV_SLOTS) {
+      if (remote_frame_trace_on())
+        fprintf(stderr, "invar.trace defer wid=%d reason=slot_busy ms=%.3f\n", s->wid, ms);
+      continue;
+    }
     result = iv_host_begin(s->host, slot, &s->target_bounds, &frame);
     if (result == IV_OK) {
+      if (remote_frame_trace_on())
+        fprintf(stderr, "invar.trace tick wid=%d slot=%u ms=%.3f now=%.3f\n", s->wid, slot, ms,
+                CACurrentMediaTime() * 1000.0);
       current = drawing = s;
       s->full = s->pending = 0;
       frame_lost = mb_render_atlas_lost_bumps();
