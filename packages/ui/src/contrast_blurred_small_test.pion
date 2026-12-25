@@ -1,0 +1,39 @@
+// What lies under glass that blurs it is taken as faint as the blur leaves it, the way it is wide and the way it is tall:
+// a small face is a smear under a panel's words, a stripe as thin still shows along its length.
+
+import "paint"
+import "view"
+
+/// Words on frosted glass (its blur 14 pt, so its reach 35) over something orange `w` by `h`, on a dark window: what the
+/// contrast rule says.
+fn words_over_blurred(w : Double, h : Double) -> Array[String] {
+  let t = Tester::tree(fn(root : view::View) {
+    root.ground(rgba(22, 24, 29, 255))
+    root.box(fn(mark : view::View) {
+      mark.over_at((Some(100.0 - w / 2.0), Some(50.0 - h / 2.0), None, None)).size(w, h).ground(rgba(224, 112, 42, 255))
+    })
+    root.box(fn(panel : view::View) {
+      panel.over_at((Some(0.0), Some(0.0), None, None)).size(200.0, 100.0)
+      panel.glass(paint::Glass::frosted(blur=14.0, tint=0x60626680L, solid=0x303236FFL))
+      panel.box(fn(line : view::View) {
+        line.over_at((Some(40.0), Some(40.0), None, None)).width(120.0).height(20.0)
+        line.words("three hours ago", ink=rgba(189, 196, 210, 255), look=view::WordsLook::of(12.0))
+      })
+    })
+  }, w=200.0, h=100.0)
+  let faults = t.contrast_faults()
+  t.dispose()
+  faults
+}
+
+test "contrast: under glass, something small both ways is as faint as the blur leaves it both ways" {
+  let face = words_over_blurred(18.0, 18.0)
+  if face.length() != 0 { panic("an 18 by 18 face is a smear under a blur that reaches 35: " + face.join(" | ")) }
+}
+
+test "contrast: under glass, a stripe or a block is still the ground of the words over it" {
+  let stripe = words_over_blurred(200.0, 18.0)
+  if stripe.length() != 1 || !stripe[0].contains("three hours ago") { panic("a stripe 18 high and as wide as the window shows along it: " + stripe.join(" | ")) }
+  let block = words_over_blurred(60.0, 60.0)
+  if block.length() != 1 || !block[0].contains("three hours ago") { panic("a block wider and taller than the reach shows whole: " + block.join(" | ")) }
+}

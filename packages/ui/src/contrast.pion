@@ -850,13 +850,14 @@ fn liquid_glass_ground(bg : Rgb, tint : Rgb, col_a : Double, vis_a : Double, sat
 ///|
 /// How much of instance `j` (a fill) is seen at a point of it under glass blurring by `blur` (CSS blur()'s deviation): all
 /// of it where it is wider and taller than the blur's reach (2.5 deviations), else as much as the blur leaves of it
-/// spread across that reach (a split's 5 pt grip under a panel's 14 pt blur: a seventh). Something that narrow under
-/// frosted or liquid glass shows as a faint smear, not as the ground of words drawn over the glass.
+/// spread across that reach, the way it is wide and the way it is tall (a split's 5 pt grip under a panel's 14 pt blur: a
+/// seventh; a face 18 across, small both ways: a quarter). Something that small under frosted or liquid glass shows as a
+/// faint smear, not as the ground of words drawn over the glass.
 fn blurred_under(a : FixedArray[Float], j : Int, blur : Double) -> Double {
   let b = j * inst_size
-  let side = contrast_min(a[b + 2].to_double(), a[b + 3].to_double())
   let reach = blur * 2.5
-  if side >= reach { 1.0 } else { contrast_max(side, 0.0) / reach }
+  let left = fn(side : Double) { if side >= reach { 1.0 } else { contrast_max(side, 0.0) / reach } }
+  left(a[b + 2].to_double()) * left(a[b + 3].to_double())
 }
 
 ///|
